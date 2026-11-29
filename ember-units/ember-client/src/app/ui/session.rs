@@ -201,9 +201,7 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::enrol_flow::WARN_ADDR_DIFFERS,
     crate::app::ui::enrol_flow::WARN_NAME_DIFFERS,
     crate::app::ui::enrol_flow::WARN_PUBLIC_ADDR,
-    crate::app::ui::enrol_flow::NOTE_PROPOSED,
     crate::app::ui::enrol_flow::WARN_INFORMS,
-    crate::app::ui::enrol_flow::PEER_ID_UNUSED,
     crate::app::ui::enrol_flow::PEER_ONLY_NOTE,
     crate::app::ui::enrol_flow::TYPED_FINGERPRINT_HELP,
     crate::app::ui::enrol_flow::FINGERPRINT_MISMATCH,
@@ -378,9 +376,9 @@ fn server_machine_host(server_url: &str) -> ComputerHost {
 
 /// How to reach the session's computer. The server's own computer is the server machine
 /// ([`server_machine_host`]): on another machine its loopback ports stay closed and its other
-/// ports use the server's host. A registered computer uses the host the server reports (from
-/// `url` for an older server); a loopback host there is the server machine again, never this
-/// device. A computer registered by peer only has no host.
+/// ports use the server's host. A registered computer uses the host the server reports (the IP
+/// of its first transport address, FR-X9h); a loopback host there is the server machine again,
+/// never this device. A computer registered by peer id only has no host.
 pub fn computer_host(computer: &crate::app::server::ComputerView, server_url: &str) -> ComputerHost {
     use crate::app::server::ComputerAddress;
     if computer.local || computer.address == ComputerAddress::Server {
@@ -388,8 +386,7 @@ pub fn computer_host(computer: &crate::app::server::ComputerView, server_url: &s
     }
     let host = match &computer.address {
         ComputerAddress::Host { host } if !host.is_empty() => Some(host.clone()),
-        ComputerAddress::Peer => None,
-        _ => url_host(&computer.url),
+        _ => None,
     };
     match host {
         Some(h) if is_loopback_host(&h) => server_machine_host(server_url),
@@ -2583,7 +2580,7 @@ mod tests {
     use crate::app::server::{ComputerAddress, ComputerView};
 
     fn view(local: bool, address: ComputerAddress) -> ComputerView {
-        ComputerView { id: "c1".into(), name: "box".into(), local, url: String::new(), peer: None, address }
+        ComputerView { id: "c1".into(), name: "box".into(), local, peer: None, address }
     }
 
     fn server_view() -> ComputerView {
@@ -2782,13 +2779,10 @@ mod tests {
         assert_eq!(computer_host(&view(false, ComputerAddress::Unknown), "http://127.0.0.1:8740"), no_host(NoHost::Unknown));
     }
 
-    /// An older server sends no `address`: the host comes from `url`, and a computer with only a
-    /// peer id is peer-only.
+    /// An older server sends no `address`: a computer with only a peer id is peer-only (FR-X9h:
+    /// no host is ever taken from a URL).
     #[test]
     fn fr_l18_web_computer_host_from_an_older_server() {
-        let mut by_url = view(false, ComputerAddress::Unknown);
-        by_url.url = "http://user:pw@192.168.0.20:8740/x".into();
-        assert_eq!(computer_host(&by_url, ""), remote("192.168.0.20"));
         let mut by_peer = view(false, ComputerAddress::Unknown);
         by_peer.peer = Some("abcd".into());
         assert_eq!(computer_host(&by_peer, ""), no_host(NoHost::PeerComputer));

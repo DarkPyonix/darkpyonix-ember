@@ -1,8 +1,9 @@
 //! Computers and switching a session between them (SPEC FR-X1–FR-X3, FR-S7 v0).
 //!
-//! A *computer* is an ember node (`ember-units/ember-node/`) this server can reach, with a bearer token, either by
-//! HTTP URL or by transport peer ([`ember_network::transport::PeerAddr`], SPEC `FR-N1`): a peer-addressed
-//! node is dialed through the server's transport ([`crate::transport`]) for `ember-node`, and
+//! A *computer* is an ember node (`ember-units/ember-node/`) this server reaches by its transport
+//! peer id ([`ember_network::transport::PeerAddr`], SPEC `FR-N1`, `FR-X9h`), with any transport
+//! addresses given at registration as direct-dial hints. Every call to a node goes through the
+//! server's transport dialer ([`crate::transport`]); no computer is reached by an HTTP URL, and
 //! the node admits the server only if the server's peer id is on its allow-list (`FR-N3`). The
 //! server itself is the implicit computer [`LOCAL`]. Each session has a *current computer*; a
 //! session that was never switched has none recorded and behaves exactly as before (local, no
@@ -12,7 +13,7 @@
 //!
 //! - **Codex**: the start request carries a [`RemoteExec`]; the Codex adapter registers it with
 //!   `environment/add`. The exec-server URL is a loopback relay in this process ([`relay`]) that
-//!   forwards to the node's `/exec-server`, which runs `codex exec-server --listen stdio`
+//!   forwards over the transport to the node's `/exec-server`, which runs `codex exec-server --listen stdio`
 //!   there. Shell, PTY and file changes then run on the node.
 //! - **Claude Code**: `CLAUDE_CODE_SHELL_PREFIX` points at the `ember-exec` shim ([`shim`]), so
 //!   the Bash tool runs on the node over the work wire (FR-X9b). The shim is a separate process
@@ -86,17 +87,17 @@ pub const ENV_TIMEOUT: Duration = Duration::from_secs(20);
 // ---------------------------------------------------------------------------------------------
 // Records
 
+/// Most transport addresses a registration may give for one computer (FR-X9h).
+pub const MAX_ADDRS: usize = 8;
+
 /// A registered ember node.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Computer {
     pub id: String,
     pub name: String,
-    /// `http://host:port` of the node API; empty when the node is addressed by [`Computer::peer`].
-    /// Kept whole in memory and on disk for node calls; serialised through [`url_for_clients`]
-    /// (FR-L18, #519), so no answer or event that carries a `Computer` echoes credentials.
-    #[serde(serialize_with = "serialize_url_for_clients")]
-    pub url: String,
-    /// The node's transport address, for a node reached over the transport (`FR-N1`).
+    /// The node's transport address (FR-X9h): its peer id, and the `host:port` addresses of its
+    /// letify listener given at registration as `direct` hints. `None` only for a stored identity
+    /// that fails revalidation (`FR-N6`): such a computer cannot be reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<PeerAddr>,
     /// Bearer token for the node API. Never serialised to clients.
@@ -105,19 +106,19 @@ pub struct Computer {
     pub created_at: i64,
 }
 
-/// Where a client can reach a computer's own ports (FR-L18, #519): the host of its node URL and
-/// nothing else of it. Never the port, path, user name, password or token.
+/// Where a client can reach a computer's own ports (FR-L18, #519): the IP of the first transport
+/// address given at registration (FR-X9h) and nothing else. Never the port or the token.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComputerAddress {
-    /// Registered by URL: the host of that URL (a name or an IP address, IPv6 without brackets).
+    /// Registered with a transport address: its IP (IPv6 without brackets).
     Host { host: String },
-    /// Registered by peer only: reached over the transport, so it has no host.
+    /// Registered by peer id only: reached over the transport, so it has no host.
     Peer,
     /// [`LOCAL`]: the machine this server runs on. The client knows the server by its own
     /// address; the server does not know which address that is.
     Server,
-    /// A record that no longer resolves, or a stored URL with no host.
+    /// A record that no longer resolves, or a stored identity that failed revalidation.
     Unknown,
 }
 
@@ -139,20 +140,8 @@ fn split_http_url(url: &str) -> Option<(&str, &str, &str)> {
     Some((scheme, authority, path))
 }
 
-/// The host of a node URL: a name or an IP address, IPv6 without its brackets. `None` when the
-/// URL is not `http(s)://` or has no host.
-pub fn url_host(url: &str) -> Option<String> {
-    let (_, authority, _) = split_http_url(url)?;
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    };
-    (!host.is_empty()).then(|| host.to_string())
-}
-
-/// A node URL as clients see it: without user name, password, query or fragment, which can hold
-/// credentials. Anything that is not `http(s)://` is shown as it is stored (it is empty for a
-/// peer-addressed computer).
+/// A URL as clients see it: without user name, password, query or fragment, which can hold
+/// credentials. Anything that is not `http(s)://` is returned as it is.
 pub fn url_for_clients(url: &str) -> String {
     match split_http_url(url) {
         Some((scheme, authority, path)) => format!("{scheme}{authority}{path}"),
@@ -160,13 +149,9 @@ pub fn url_for_clients(url: &str) -> String {
     }
 }
 
-fn serialize_url_for_clients<S: serde::Serializer>(url: &str, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_str(&url_for_clients(url))
-}
-
 /// `text` with every `http(s)://` or `ws(s)://` URL in it passed through [`url_for_clients`],
-/// for error texts and log lines that may quote a node URL (a transport error names the URL
-/// it failed on).
+/// for error texts and log lines that may quote a URL (an error from a hub or a relay may name
+/// the URL it failed on).
 pub fn strip_urls_in_text(text: &str) -> String {
     rewrite_urls_in_text(text, url_for_clients)
 }
@@ -223,10 +208,7 @@ fn rewrite_urls_in_text(text: &str, clean: impl Fn(&str) -> String) -> String {
 pub struct ComputerView {
     pub id: String,
     pub name: String,
-    /// Empty for [`LOCAL`] and for peer-addressed computers. Without user name, password,
-    /// query or fragment ([`url_for_clients`]).
-    pub url: String,
-    /// The node's peer id (hex), for a computer reached over the transport.
+    /// The node's peer id (hex); absent for [`LOCAL`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
     pub local: bool,
@@ -239,7 +221,6 @@ impl ComputerView {
         ComputerView {
             id: LOCAL.into(),
             name: LOCAL_NAME.into(),
-            url: String::new(),
             peer: None,
             local: true,
             address: ComputerAddress::Server,
@@ -247,15 +228,16 @@ impl ComputerView {
     }
 
     fn of(c: &Computer) -> Self {
-        let address = match (url_host(&c.url), &c.peer) {
-            (Some(host), _) => ComputerAddress::Host { host },
-            (None, Some(_)) => ComputerAddress::Peer,
-            (None, None) => ComputerAddress::Unknown,
+        let address = match &c.peer {
+            Some(p) => match p.direct.iter().find(|a| !a.ip().is_unspecified()) {
+                Some(a) => ComputerAddress::Host { host: a.ip().to_string() },
+                None => ComputerAddress::Peer,
+            },
+            None => ComputerAddress::Unknown,
         };
         ComputerView {
             id: c.id.clone(),
             name: c.name.clone(),
-            url: url_for_clients(&c.url),
             peer: c.peer.as_ref().map(|p| p.peer.to_string()),
             local: false,
             address,
@@ -305,6 +287,9 @@ pub enum ComputerError {
     EgressInUse(String, Vec<String>),
     #[error("{0}")]
     BadRequest(String),
+    /// A registration without a peer id (FR-X9h): every computer is reached by its peer id.
+    #[error("a computer is registered by its peer id; give peer (64 hex characters)")]
+    MissingPeerId,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -388,27 +373,12 @@ impl Registry {
         Ok(Registry { store: Arc::new(Store::open_in_memory()?) })
     }
 
-    pub fn insert(&self, name: &str, url: &str, token: &str) -> Result<Computer, ComputerError> {
-        self.insert_with(name, url, None, token)
-    }
-
-    /// A computer reached over the transport at `peer` (its `url` is empty).
+    /// A computer reached over the transport at `peer` (FR-X9h).
     pub fn insert_peer(&self, name: &str, peer: &PeerAddr, token: &str) -> Result<Computer, ComputerError> {
-        self.insert_with(name, "", Some(peer.clone()), token)
-    }
-
-    fn insert_with(
-        &self,
-        name: &str,
-        url: &str,
-        peer: Option<PeerAddr>,
-        token: &str,
-    ) -> Result<Computer, ComputerError> {
         let c = Computer {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.to_string(),
-            url: url.to_string(),
-            peer,
+            peer: Some(peer.clone()),
             token: token.to_string(),
             created_at: now_ms(),
         };
@@ -453,9 +423,9 @@ impl Registry {
             }
         }
         let res = conn.execute(
-            "INSERT INTO computers (id, name, url, token, created_at, peer_json, peer_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![c.id, c.name, c.url, c.token, c.created_at, peer_json, peer_id],
+            "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![c.id, c.name, c.token, c.created_at, peer_json, peer_id],
         );
         match res {
             Ok(_) => Ok(c),
@@ -487,7 +457,7 @@ impl Registry {
         let conn = self.store.conn();
         Ok(conn
             .query_row(
-                "SELECT id, name, url, token, created_at, peer_json FROM computers WHERE id = ?1",
+                "SELECT id, name, token, created_at, peer_json FROM computers WHERE id = ?1",
                 params![id],
                 row_to_computer,
             )
@@ -497,7 +467,7 @@ impl Registry {
     pub fn list(&self) -> Result<Vec<Computer>, ComputerError> {
         let conn = self.store.conn();
         let mut stmt =
-            conn.prepare("SELECT id, name, url, token, created_at, peer_json FROM computers ORDER BY name")?;
+            conn.prepare("SELECT id, name, token, created_at, peer_json FROM computers ORDER BY name")?;
         let rows = stmt.query_map([], row_to_computer)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -634,7 +604,7 @@ impl Registry {
 }
 
 fn row_to_computer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Computer> {
-    let peer_json: Option<String> = r.get(5)?;
+    let peer_json: Option<String> = r.get(4)?;
     let peer = match peer_json {
         // Every stored identity is re-validated (FR-N6): a non-canonical or small-order key
         // written before that rule is refused and logged, and the computer loses its peer
@@ -652,10 +622,9 @@ fn row_to_computer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Computer> {
     Ok(Computer {
         id: r.get(0)?,
         name: r.get(1)?,
-        url: r.get(2)?,
         peer,
-        token: r.get(3)?,
-        created_at: r.get(4)?,
+        token: r.get(2)?,
+        created_at: r.get(3)?,
     })
 }
 
@@ -730,52 +699,45 @@ impl NodeApi for LocalNode {
 pub type Connector =
     Arc<dyn Fn(Option<&Computer>) -> anyhow::Result<Arc<dyn NodeApi>> + Send + Sync>;
 
-/// A [`NodeClient`] for `c`: over HTTP for a URL, over the transport (through `dialer`) for a
-/// peer. A peer-addressed computer without a transport is an error.
-pub fn node_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<NodeClient> {
-    match &c.peer {
-        Some(addr) => {
-            let dialer = dialer.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "computer {} is reached over the transport, but this server has none (set {}=1)",
-                    c.name,
-                    crate::transport::ENABLE_ENV
-                )
-            })?;
-            Ok(NodeClient::over_transport(dialer.clone(), addr.clone(), &c.token))
-        }
-        None => Ok(NodeClient::new(&c.url, &c.token)?),
-    }
-}
-
-/// The peer address `c` takes work at (FR-X9h): a computer registered without a peer id is not
-/// reachable for work.
-pub fn work_peer(c: &Computer) -> anyhow::Result<PeerAddr> {
+/// The peer address `c` is dialed at (FR-X9h): its peer id with the transport addresses given at
+/// registration. A computer whose stored identity failed revalidation has none.
+pub fn peer_addr(c: &Computer) -> anyhow::Result<PeerAddr> {
     c.peer.clone().ok_or_else(|| {
-        anyhow::anyhow!("computer {} was registered without a peer id, so it cannot take work; enrol it again", c.name)
+        anyhow::anyhow!("computer {} has no valid peer id, so it cannot be reached; enrol it again", c.name)
     })
 }
 
-/// The work client of `c` (FR-X9b): its work wire over the server's transport.
-pub fn work_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<WorkClient> {
-    let peer = work_peer(c)?;
-    let dialer = dialer.ok_or_else(|| {
+/// The server's dialer, or the error that this server has no transport to reach `c` with.
+fn need_dialer<'a>(c: &Computer, dialer: Option<&'a Dialer>) -> anyhow::Result<&'a Dialer> {
+    dialer.ok_or_else(|| {
         anyhow::anyhow!(
             "computer {} is reached over the transport, but this server has none (set {}=1)",
             c.name,
             crate::transport::ENABLE_ENV
         )
-    })?;
-    Ok(WorkClient::new(dialer.clone(), peer))
+    })
 }
 
-/// The real connector without a transport: [`NodeClient`] over HTTP for nodes, [`LocalNode`]
-/// (roots = `$HOME`) for this server. Peer-addressed computers are unreachable.
+/// A [`NodeClient`] for `c` over the transport, through `dialer` (FR-X9h). Without a transport
+/// no computer is reachable.
+pub fn node_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<NodeClient> {
+    let addr = peer_addr(c)?;
+    Ok(NodeClient::over_transport(need_dialer(c, dialer)?.clone(), addr, &c.token))
+}
+
+/// The work client of `c` (FR-X9b): its work wire over the server's transport.
+pub fn work_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<WorkClient> {
+    let peer = peer_addr(c)?;
+    Ok(WorkClient::new(need_dialer(c, dialer)?.clone(), peer))
+}
+
+/// The real connector without a transport: [`LocalNode`] (roots = `$HOME`) for this server; every
+/// registered computer is unreachable.
 pub fn default_connector() -> Connector {
     connector(None)
 }
 
-/// The real connector: [`node_client`] for nodes (HTTP, or the transport through `dialer`),
+/// The real connector: [`node_client`] for nodes (the transport through `dialer`),
 /// [`LocalNode`] (roots = `$HOME`) for this server.
 pub fn connector(dialer: Option<Dialer>) -> Connector {
     Arc::new(move |c: Option<&Computer>| -> anyhow::Result<Arc<dyn NodeApi>> {
@@ -890,8 +852,7 @@ pub struct CurrentComputer {
 /// back from the designated computer to the main server (true) or a return (false).
 pub type MoveListener = Arc<dyn Fn(&SwitchOutcome, bool) + Send + Sync>;
 
-/// Called with a computer's id right after its row is created ([`Computers::register`],
-/// [`Computers::register_peer`]), so the computer gets its editor settings at enrolment (FR-W7a).
+/// Called with a computer's id right after its row is created ([`Computers::register`]), so the computer gets its editor settings at enrolment (FR-W7a).
 /// It runs on the caller's thread and must not block.
 pub type RegisterListener = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -904,7 +865,8 @@ pub struct Computers {
     relays: Mutex<HashMap<String, relay::ExecServerRelay>>,
     /// Project mounts for Claude Code's file tools, when enabled ([`Computers::enable_mounts`]).
     mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, mount::CtlSocket)>,
-    /// The server's transport dialer, for peer-addressed computers (`None`: no transport).
+    /// The server's transport dialer, through which every computer is reached (`None`: no
+    /// transport, so no computer is reachable).
     dialer: Option<Dialer>,
     /// The `ember-exec` shim's channel to nodes (FR-X9i), started on first use.
     bridge: Mutex<Option<bridge::ExecBridge>>,
@@ -961,8 +923,8 @@ impl Computers {
         Self::with_transport(registry, connector, shim, None)
     }
 
-    /// With the server's transport dialer, so computers registered by peer work: the relay and
-    /// the shim bridge dial through it. `connector` should be [`connector`]`(dialer)` (or a fake).
+    /// With the server's transport dialer, so registered computers can be reached: every node
+    /// client, the relay and the shim bridge dial through it. `connector` should be [`connector`]`(dialer)` (or a fake).
     pub fn with_transport(
         registry: Registry,
         connector: Connector,
@@ -1052,13 +1014,13 @@ impl Computers {
     }
 
     /// The project mount's way to open a computer's file API: the same client as
-    /// [`Computers::client`] (HTTP, or the transport through this server's dialer), with the
+    /// [`Computers::client`] (the transport through this server's dialer), with the
     /// mount's per-request deadline. For [`mount::ProjectMounts::from_env`].
     pub fn node_fs(&self) -> mount::NodeFsConnector {
         mount::node_fs(self.dialer.clone())
     }
 
-    /// A [`NodeClient`] for a registered computer (HTTP or transport).
+    /// A [`NodeClient`] for a registered computer, over the transport.
     pub fn client(&self, id: &str) -> Result<NodeClient, ComputerError> {
         let c = self.resolve(id)?.ok_or_else(|| {
             ComputerError::BadRequest("the local computer has no node client".into())
@@ -1161,21 +1123,6 @@ impl Computers {
         }
     }
 
-    pub fn register(&self, name: &str, url: &str, token: &str) -> Result<Computer, ComputerError> {
-        let name = name.trim();
-        if name.is_empty() || name == LOCAL || name == LOCAL_NAME {
-            return Err(ComputerError::BadRequest(format!("invalid computer name {name:?}")));
-        }
-        if token.is_empty() {
-            return Err(ComputerError::BadRequest("token must not be empty".into()));
-        }
-        // Validates the URL form the client accepts.
-        NodeClient::new(url, token).map_err(|e| ComputerError::BadRequest(e.to_string()))?;
-        let c = self.registry.insert(name, url.trim_end_matches('/'), token)?;
-        self.registered(&c.id);
-        Ok(c)
-    }
-
     /// Adds a listener called with the id of every computer registered from now on (FR-W7a).
     pub fn add_register_listener(&self, listener: RegisterListener) {
         self.register_listeners.lock().unwrap().push(listener);
@@ -1188,9 +1135,10 @@ impl Computers {
         }
     }
 
-    /// Register a node reached over the transport (`FR-N1`) by its peer address. The node must
-    /// list this server's peer id among its allowed peers (`FR-N3`).
-    pub fn register_peer(&self, name: &str, peer: &PeerAddr, token: &str) -> Result<Computer, ComputerError> {
+    /// Register a node by its peer address (FR-X9h, `FR-N1`): its peer id and, optionally, the
+    /// `host:port` addresses of its letify listener as `direct` hints (at most [`MAX_ADDRS`]).
+    /// The node must list this server's peer id among its allowed peers (`FR-N3`).
+    pub fn register(&self, name: &str, peer: &PeerAddr, token: &str) -> Result<Computer, ComputerError> {
         let name = name.trim();
         if name.is_empty() || name == LOCAL || name == LOCAL_NAME {
             return Err(ComputerError::BadRequest(format!("invalid computer name {name:?}")));
@@ -1198,9 +1146,12 @@ impl Computers {
         if token.is_empty() {
             return Err(ComputerError::BadRequest("token must not be empty".into()));
         }
+        if peer.direct.len() > MAX_ADDRS {
+            return Err(ComputerError::BadRequest(format!("at most {MAX_ADDRS} transport addresses")));
+        }
         let Some(dialer) = &self.dialer else {
             return Err(ComputerError::BadRequest(format!(
-                "this server has no transport; set {}=1 to register computers by peer",
+                "this server has no transport; set {}=1 to register computers",
                 crate::transport::ENABLE_ENV
             )));
         };
@@ -1253,8 +1204,7 @@ impl Computers {
         if let Some(l) = listeners.get(&c.id) {
             return Ok(Some(l.proxy_url()));
         }
-        let node = NodeClient::new(&c.url, &c.token).map_err(|e| ComputerError::BadRequest(e.to_string()))?;
-        let l = egress::EgressListener::start(node)?;
+        let l = egress::EgressListener::start(node_client(&c, self.dialer.as_ref())?)?;
         let url = l.proxy_url();
         tracing::info!(computer = %c.name, "browser egress listener on {url}");
         listeners.insert(c.id.clone(), l);
@@ -1280,7 +1230,6 @@ impl Computers {
             _ => ComputerView {
                 id: id.into(),
                 name: id.into(),
-                url: String::new(),
                 peer: None,
                 local: false,
                 address: ComputerAddress::Unknown,
@@ -1587,7 +1536,7 @@ impl Computers {
         anyhow::ensure!(shim.is_absolute(), "EMBER_EXEC_BIN must be an absolute path");
         // The shim has no transport identity: it reaches the node through the server's bridge,
         // with a secret of its own (FR-X9i). No node URL or token goes into its environment.
-        let peer = work_peer(c)?;
+        let peer = peer_addr(c)?;
         let (address, secret) = self.bridge_grant(c, peer)?;
         let mut vars = vec![
             ("CLAUDE_CODE_SHELL_PREFIX".to_string(), shim.to_string_lossy().into_owned()),
@@ -1675,8 +1624,8 @@ impl Computers {
             // ACP agents ask the client (Ember) to read/write files and run commands; the ACP
             // adapter serves those requests through this computer's node API.
             AgentKind::Acp(_) => {
-                // Commands go over the work wire (FR-X9b); a computer without a peer id keeps its
-                // file calls and refuses commands.
+                // File calls through the node client, commands over the work wire (FR-X9b), both
+                // over the transport.
                 req.computer = Some(crate::agents::RemoteComputer {
                     node: node_client(&c, self.dialer.as_ref())?,
                     work: work_client(&c, self.dialer.as_ref()).ok(),
@@ -1758,15 +1707,27 @@ pub fn find_shim() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn fr_l18_serialised_computer_and_error_texts_carry_no_url_credentials() {
+    fn fr_x9h_a_serialised_computer_carries_its_peer_and_no_url_or_token() {
+        let peer = ember_network::transport::SecretKey::generate().peer_id();
+        let c = Computer {
+            id: "c".into(),
+            name: "n".into(),
+            peer: Some(PeerAddr::new(peer)),
+            token: "node-secret".into(),
+            created_at: 0,
+        };
+        let json = serde_json::to_value(&c).unwrap();
+        assert!(json.get("url").is_none(), "{json}");
+        assert!(json.get("token").is_none(), "{json}");
+        assert_eq!(json["peer"]["peer"], peer.to_string());
+        let view = serde_json::to_value(ComputerView::of(&c)).unwrap();
+        assert!(view.get("url").is_none(), "{view}");
+        assert_eq!(view["peer"], peer.to_string());
+    }
+
+    #[test]
+    fn fr_l18_error_texts_carry_no_url_credentials() {
         let raw = "http://user:pass@host:8741/?q=1#frag";
-        let c = Computer { id: "c".into(), name: "n".into(), url: raw.into(), token: "t".into(), created_at: 0, peer: None };
-        let json = serde_json::to_string(&c).unwrap();
-        assert!(json.contains("\"url\":\"http://host:8741/\""), "{json}");
-        for bad in ["user", "pass", "q=1", "frag"] {
-            assert!(!json.contains(bad), "{bad}: {json}");
-        }
-        assert_eq!(c.url, raw, "the record keeps the whole URL");
         assert_eq!(
             strip_urls_in_text(&format!("error sending request for url ({raw}): refused; ws://u:p@h:1/events?after=3")),
             "error sending request for url (http://host:8741/): refused; ws://h:1/events"
@@ -1810,7 +1771,7 @@ mod tests {
             store
                 .conn()
                 .execute(
-                    "INSERT INTO computers (id, name, url, token, created_at, peer_json) VALUES (?1, ?2, '', 't', 0, ?3)",
+                    "INSERT INTO computers (id, name, token, created_at, peer_json) VALUES (?1, ?2, 't', 0, ?3)",
                     params![id, name, peer],
                 )
                 .unwrap();
@@ -1829,10 +1790,11 @@ mod tests {
     #[test]
     fn registry_round_trip_and_unique_names() {
         let r = Registry::open_in_memory().unwrap();
-        let a = r.insert("pi", "http://10.0.0.2:8741", "t1").unwrap();
+        let key = || PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
+        let a = r.insert_peer("pi", &key(), "t1").unwrap();
         assert_eq!(r.get(&a.id).unwrap().unwrap(), a);
-        assert!(matches!(r.insert("pi", "http://x:1", "t"), Err(ComputerError::BadRequest(_))));
-        let b = r.insert("mac", "http://10.0.0.3:8741", "t2").unwrap();
+        assert!(matches!(r.insert_peer("pi", &key(), "t"), Err(ComputerError::BadRequest(_))));
+        let b = r.insert_peer("mac", &key(), "t2").unwrap();
         let names: Vec<_> = r.list().unwrap().into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["mac", "pi"]);
         // The token never reaches clients.
@@ -1855,55 +1817,60 @@ mod tests {
         let back = r.get(&c.id).unwrap().unwrap();
         assert_eq!(back, c);
         assert_eq!(back.peer.as_ref(), Some(&addr));
-        assert_eq!(back.url, "");
         let view = serde_json::to_value(ComputerView::of(&back)).unwrap();
         assert_eq!(view["peer"], peer.to_string());
-        // Without a transport, a peer computer cannot be reached.
+        // Without a transport, no computer can be reached.
         assert!(node_client(&back, None).is_err());
-        // FR-L18 (#519): registered by peer only, so it has no host, and says so.
-        assert_eq!(view["address"], serde_json::json!({ "kind": "peer" }));
-        assert_eq!(view["url"], "");
-        assert!(!view.to_string().contains("192.0.2.1"), "the peer's direct addresses are not shown: {view}");
+        assert!(work_client(&back, None).is_err());
+        // FR-L18 (#519): the host is the IP of its first transport address, never the port.
+        assert_eq!(view["address"], serde_json::json!({ "kind": "host", "host": "192.0.2.1" }));
+        assert!(!view.to_string().contains("7777"), "{view}");
     }
 
     // ---- The address clients see (FR-L18, #519) ----------------------------------------------
 
-    fn url_computer(url: &str) -> Computer {
+    fn peer_computer(direct: &[&str]) -> Computer {
         Computer {
             id: "c1".into(),
             name: "box".into(),
-            url: url.into(),
-            peer: None,
+            peer: Some(PeerAddr {
+                peer: ember_network::transport::SecretKey::generate().peer_id(),
+                relays: Vec::new(),
+                direct: direct.iter().map(|a| a.parse().unwrap()).collect(),
+            }),
             token: "node-secret-token".into(),
             created_at: 0,
         }
     }
 
     #[test]
-    fn fr_l18_computer_address_is_the_host_of_the_node_url() {
-        let host = |url: &str| serde_json::to_value(ComputerView::of(&url_computer(url))).unwrap()["address"].clone();
-        assert_eq!(host("http://192.168.0.20:8740"), serde_json::json!({ "kind": "host", "host": "192.168.0.20" }));
-        assert_eq!(host("https://gpu.example.com"), serde_json::json!({ "kind": "host", "host": "gpu.example.com" }));
-        assert_eq!(host("http://[fd00::2]:8740/base"), serde_json::json!({ "kind": "host", "host": "fd00::2" }));
-        // A stored address with no host (it cannot be registered, but a row may be old).
-        assert_eq!(host("http://"), serde_json::json!({ "kind": "unknown" }));
-        assert_eq!(host(""), serde_json::json!({ "kind": "unknown" }));
+    fn fr_l18_computer_address_is_the_ip_of_its_first_transport_address() {
+        let host = |direct: &[&str]| serde_json::to_value(ComputerView::of(&peer_computer(direct))).unwrap()["address"].clone();
+        assert_eq!(host(&["192.168.0.20:7000"]), serde_json::json!({ "kind": "host", "host": "192.168.0.20" }));
+        assert_eq!(host(&["[fd00::2]:7000", "10.0.0.1:1"]), serde_json::json!({ "kind": "host", "host": "fd00::2" }));
+        // An unspecified address says nothing about where the node is.
+        assert_eq!(host(&["0.0.0.0:7000", "10.0.0.1:1"]), serde_json::json!({ "kind": "host", "host": "10.0.0.1" }));
+        assert_eq!(host(&["0.0.0.0:7000"]), serde_json::json!({ "kind": "peer" }));
+        assert_eq!(host(&[]), serde_json::json!({ "kind": "peer" }));
+        // A stored identity that failed revalidation.
+        let mut lost = peer_computer(&[]);
+        lost.peer = None;
+        assert_eq!(serde_json::to_value(ComputerView::of(&lost)).unwrap()["address"], serde_json::json!({ "kind": "unknown" }));
     }
 
     #[test]
-    fn fr_l18_computer_address_never_carries_credentials_or_the_token() {
-        let view = ComputerView::of(&url_computer("http://admin:hunter2@192.168.0.20:8740/x?key=abc#f"));
+    fn fr_l18_computer_address_never_carries_the_port_or_the_token() {
+        let view = ComputerView::of(&peer_computer(&["192.168.0.20:8740"]));
         let v = serde_json::to_value(&view).unwrap();
         assert_eq!(v["address"], serde_json::json!({ "kind": "host", "host": "192.168.0.20" }));
-        assert_eq!(v["url"], "http://192.168.0.20:8740/x", "user name, password, query and fragment are removed");
         let text = v.to_string();
-        for secret in ["admin", "hunter2", "node-secret-token", "key=abc", "token"] {
+        for secret in ["8740", "node-secret-token", "token"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         // Every wrapper a client reads carries the same view, so the same holds for them.
         let status = serde_json::to_value(not_probed(view)).unwrap();
         assert_eq!(status["address"]["host"], "192.168.0.20", "ComputerStatus flattens the view");
-        assert!(!status.to_string().contains("hunter2"));
+        assert!(!status.to_string().contains("node-secret-token"));
     }
 
     #[test]
@@ -1940,9 +1907,7 @@ mod tests {
         let b = ember_network::transport::SecretKey::generate().peer_id();
         r.insert_peer("one", &PeerAddr::new(a), "t1").unwrap();
         r.insert_peer("two", &PeerAddr::new(b), "t2").unwrap();
-        // A URL computer has no peer id and never collides.
-        r.insert("three", "http://10.0.0.3:8741", "t3").unwrap();
-        assert_eq!(r.list().unwrap().len(), 3);
+        assert_eq!(r.list().unwrap().len(), 2);
     }
 
     #[test]
@@ -1989,7 +1954,7 @@ mod tests {
         store
             .conn()
             .execute(
-                "INSERT INTO computers (id, name, url, token, created_at, peer_json) VALUES ('bad', 'bad', '', 't', 0, ?1)",
+                "INSERT INTO computers (id, name, token, created_at, peer_json) VALUES ('bad', 'bad', 't', 0, ?1)",
                 params!["{not json"],
             )
             .unwrap();
@@ -2060,14 +2025,14 @@ mod tests {
         store
             .conn()
             .execute(
-                "INSERT INTO computers (id, name, url, token, created_at, peer_json, peer_id)
-                 VALUES ('c1', 'one', '', 't1', 0, ?1, ?2)",
+                "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id)
+                 VALUES ('c1', 'one', 't1', 0, ?1, ?2)",
                 params![format!(r#"{{"peer":"{id}"}}"#), id.to_string()],
             )
             .unwrap();
         let dup = store.conn().execute(
-            "INSERT INTO computers (id, name, url, token, created_at, peer_json, peer_id)
-             VALUES ('c2', 'two', '', 't2', 0, ?1, ?2)",
+            "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id)
+             VALUES ('c2', 'two', 't2', 0, ?1, ?2)",
             params![format!(r#"{{"peer":"{id}"}}"#), id.to_string()],
         );
         assert!(dup.is_err(), "partial UNIQUE index on computers(peer_id) must reject a second row");
@@ -2134,7 +2099,12 @@ mod tests {
                 .query_row("SELECT peer_id FROM computers WHERE id = ?1", params![id], |row| row.get(0))
                 .unwrap()
         };
-        assert_eq!(row_peer_id("url-only"), None);
+        // FR-X9h: the later URL migration deletes the row registered by URL alone.
+        let url_only: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM computers WHERE id = 'url-only'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(url_only, 0);
         assert_eq!(row_peer_id("bad-json"), None);
         assert_eq!(row_peer_id("weak-key"), None);
         assert_eq!(row_peer_id("good-a1").as_deref(), Some(peer_a.to_string().as_str()));
@@ -2161,9 +2131,68 @@ mod tests {
     }
 
     #[test]
+    fn fr_x9h_the_url_migration_deletes_url_only_computers_and_what_names_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let before = crate::store::migration_position(schema::URL_DROP_MIGRATION).unwrap();
+        let peer = ember_network::transport::SecretKey::generate().peer_id();
+        {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            crate::store::migrate_up_to(&mut conn, before).unwrap();
+            conn.execute(
+                "INSERT INTO computers (id, name, url, token, created_at, peer_json, peer_id)
+                 VALUES ('by-url', 'by-url', 'http://10.0.0.2:8741', 't', 1, NULL, NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO computers (id, name, url, token, created_at, peer_json, peer_id)
+                 VALUES ('by-peer', 'by-peer', '', 't', 2, ?1, ?2)",
+                params![format!(r#"{{"peer":"{peer}"}}"#), peer.to_string()],
+            )
+            .unwrap();
+            for id in ["by-url", "by-peer"] {
+                conn.execute(
+                    "INSERT INTO session_computer (session_id, computer_id, switched_at) VALUES (?1, ?1, 0)",
+                    params![id],
+                )
+                .unwrap();
+                conn.execute("INSERT INTO session_designated (session_id, computer_id) VALUES (?1, ?1)", params![id])
+                    .unwrap();
+                conn.execute(
+                    "INSERT INTO browser_egress (project, kind, value, updated_at) VALUES (?1, 'computer', ?1, 0)",
+                    params![id],
+                )
+                .unwrap();
+            }
+        }
+        let store = Arc::new(Store::open(&path).unwrap());
+        let r = Registry::new(store.clone());
+        let ids: Vec<String> = r.list().unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["by-peer"]);
+        assert!(r.session_computer("by-url").unwrap().is_none());
+        assert!(r.designated("by-url").unwrap().is_none());
+        assert_eq!(r.session_computer("by-peer").unwrap().unwrap().computer_id, "by-peer");
+        assert_eq!(r.designated("by-peer").unwrap().as_deref(), Some("by-peer"));
+        let egress: Vec<String> = {
+            let conn = store.conn();
+            let mut st = conn.prepare("SELECT project FROM browser_egress ORDER BY project").unwrap();
+            let rows = st.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            rows
+        };
+        assert_eq!(egress, ["by-peer"]);
+        // The column is gone.
+        let has_url: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM pragma_table_info('computers') WHERE name = 'url'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(has_url, 0);
+    }
+
+    #[test]
     fn session_computer_replaces_and_notice_is_taken_once() {
         let r = Registry::open_in_memory().unwrap();
-        let c = r.insert("pi", "http://10.0.0.2:8741", "t").unwrap();
+        let c = r.insert_peer("pi", &PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id()), "t").unwrap();
         assert!(r.session_computer("s1").unwrap().is_none());
         r.set_session_computer("s1", &c.id, Some(&sample_env()), Some("moved")).unwrap();
         let sc = r.session_computer("s1").unwrap().unwrap();
@@ -2213,9 +2242,20 @@ mod tests {
     async fn claude_sessions_on_a_node_get_their_cwd_mounted() {
         let f = mount::tests::fx(false);
         let proj = f.base.join("proj");
-        let c = Computers::with_shim(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()));
+        // FR-X9h: the node is reached over the transport (here the in-memory one).
+        let net = ember_network::transport::mem::MemNetwork::new();
+        let st = crate::transport::ServerTransport::new(net.transport());
+        let c = Computers::with_transport(
+            Registry::open_in_memory().unwrap(),
+            default_connector(),
+            Some("/x/ember-exec".into()),
+            Some(st.dialer.clone()),
+        );
+        let runtime = tempfile::tempdir().unwrap();
+        c.set_runtime_dir(runtime.path().to_path_buf());
         c.enable_mounts(f.mounts.clone()).unwrap();
-        let pi = c.register("pi", "http://pi:8741", "tok").unwrap();
+        let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
+        let pi = c.register("pi", &node, "tok").unwrap();
         for s in ["claude", "codex"] {
             c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
         }

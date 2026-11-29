@@ -63,7 +63,7 @@ const MAX_DISPLAY_NAME_CHARS: usize = 64;
 const MAX_DISPLAY_ID_CHARS: usize = 128;
 
 pub const USAGE: &str = "usage: ember-node enrol <code|-> --server <url> [--server-fingerprint <id>] \
-[--trust-unverified-server] [--url <http://host:port>] [--transport] [--state-dir <dir>] [--yes] \
+[--trust-unverified-server] [--addr <host:port>] [--transport] [--state-dir <dir>] [--yes] \
 [--allow-http] [--replace]
 
 A code given as an argument is visible in `ps` and in your shell history for as long as it lives
@@ -127,8 +127,10 @@ pub struct Options {
     pub pin: Option<String>,
     /// `--trust-unverified-server`: trust the delivered id with no pin and no prompt.
     pub trust_unverified: bool,
-    /// `--url`: how the server reaches this node.
-    pub url: Option<String>,
+    /// `--addr`: `host:port` of this node's letify listener, reported as a transport dial hint
+    /// beside the peer id (FR-X9h). Never an HTTP address: the server reaches nodes over the
+    /// transport only.
+    pub addr: Option<String>,
     /// `--transport`: also report this node's peer id.
     pub transport: bool,
     pub state_dir: PathBuf,
@@ -152,7 +154,7 @@ impl std::fmt::Debug for Options {
             .field("server", &self.server)
             .field("pin", &self.pin)
             .field("trust_unverified", &self.trust_unverified)
-            .field("url", &self.url)
+            .field("addr", &self.addr)
             .field("transport", &self.transport)
             .field("state_dir", &self.state_dir)
             .field("yes", &self.yes)
@@ -173,7 +175,7 @@ impl Options {
             server,
             pin: None,
             trust_unverified: false,
-            url: None,
+            addr: None,
             transport: false,
             state_dir,
             yes: false,
@@ -204,7 +206,7 @@ pub(crate) fn parse_args_with(
     let mut code: Option<String> = None;
     let mut server: Option<String> = None;
     let mut pin: Option<String> = None;
-    let mut url: Option<String> = None;
+    let mut addr: Option<String> = None;
     let mut state_dir: Option<PathBuf> = None;
     let (mut trust, mut transport, mut yes, mut allow_http, mut replace) = (false, false, false, false, false);
     let mut seen: Vec<&str> = Vec::new();
@@ -214,7 +216,7 @@ pub(crate) fn parse_args_with(
         if a.starts_with('-') && a != "-" {
             ensure!(!seen.contains(&a), "{a} was given twice");
             match a {
-                "--server" | "--server-fingerprint" | "--url" | "--state-dir" => {
+                "--server" | "--server-fingerprint" | "--addr" | "--state-dir" => {
                     let v = it
                         .next()
                         .filter(|v| !v.starts_with("--"))
@@ -223,7 +225,7 @@ pub(crate) fn parse_args_with(
                     match a {
                         "--server" => server = Some(v),
                         "--server-fingerprint" => pin = Some(v),
-                        "--url" => url = Some(v),
+                        "--addr" => addr = Some(v),
                         _ => state_dir = Some(PathBuf::from(v)),
                     }
                 }
@@ -259,7 +261,7 @@ pub(crate) fn parse_args_with(
     let mut o = Options::new(code, server, state_dir);
     o.pin = pin;
     o.trust_unverified = trust;
-    o.url = url;
+    o.addr = addr;
     o.transport = transport;
     o.yes = yes;
     o.allow_http = allow_http;
@@ -852,8 +854,12 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     // 1. Validate, before any file or network access.
     let server = classify_server_url(&opts.server).context("--server")?;
     let pin = opts.pin.as_deref().map(parse_pin).transpose().context("--server-fingerprint")?;
-    let node_url = match opts.url.as_deref() {
-        Some(u) => Some(classify_server_url(u).context("--url")?.base),
+    let node_addr = match opts.addr.as_deref() {
+        Some(a) => Some(
+            a.trim()
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| anyhow!("--addr must be host:port of this node's transport listener, such as 192.168.0.9:7000"))?,
+        ),
         None => None,
     };
     check_transport_policy(&server, opts.allow_http)?;
@@ -911,8 +917,8 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     let mut own_fingerprint: Option<String> = None;
     if let Some(obj) = info.as_object_mut() {
         obj.insert("enrol_key".into(), json!(node_key_hex));
-        if let Some(u) = &node_url {
-            obj.insert("url".into(), json!(u));
+        if let Some(a) = &node_addr {
+            obj.insert("addrs".into(), json!([a.to_string()]));
         }
         if opts.transport {
             let key = ember_network::node_proto::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
@@ -1446,8 +1452,8 @@ mod tests {
             "--server-fingerprint",
             &full,
             "--trust-unverified-server",
-            "--url",
-            "http://10.0.0.9:8741",
+            "--addr",
+            "10.0.0.9:7000",
             "--transport",
             "--state-dir",
             "/tmp/node",
@@ -1460,7 +1466,7 @@ mod tests {
         assert_eq!(o.server, "https://ember.example");
         assert_eq!(o.pin.as_deref(), Some(full.as_str()));
         assert!(o.trust_unverified && o.transport && o.yes && o.allow_http && o.replace);
-        assert_eq!(o.url.as_deref(), Some("http://10.0.0.9:8741"));
+        assert_eq!(o.addr.as_deref(), Some("10.0.0.9:7000"));
         assert_eq!(o.state_dir, PathBuf::from("/tmp/node"));
         assert_eq!(o.poll_every, Duration::from_secs(2));
         assert_eq!(o.http_timeout, Duration::from_secs(15));
@@ -1471,7 +1477,7 @@ mod tests {
     fn fr_c2_node_cli_parse_args_defaults() {
         let o = parse(&["--server", "http://10.0.0.1:8741", "dpe_code"]).unwrap();
         assert_eq!(o.state_dir, PathBuf::from("/state"));
-        assert!(o.pin.is_none() && o.url.is_none());
+        assert!(o.pin.is_none() && o.addr.is_none());
         assert!(!o.trust_unverified && !o.transport && !o.yes && !o.allow_http && !o.replace);
         assert!(parse_args_with(&args(&["c", "--server", "http://10.0.0.1"]), None, &mut no_stdin()).is_err());
     }
@@ -1513,8 +1519,8 @@ mod tests {
         assert_eq!(o.code, "dpe_fromstdin");
         assert_eq!(calls, 1);
         // As a flag value it is a plain value, and stdin is not read.
-        let o = parse(&["c", "--server", "http://10.0.0.1", "--url", "-"]).unwrap();
-        assert_eq!(o.url.as_deref(), Some("-"));
+        let o = parse(&["c", "--server", "http://10.0.0.1", "--addr", "-"]).unwrap();
+        assert_eq!(o.addr.as_deref(), Some("-"));
         // An empty line is no code.
         let r = parse_args_with(&args(&["-", "--server", "http://10.0.0.1"]), Some(PathBuf::from("/s")), &mut || {
             Ok("\n".to_string())

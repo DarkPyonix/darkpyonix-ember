@@ -3198,9 +3198,10 @@ pub struct EnrolNodeInfo {
     #[serde(default)]
     pub node_version: String,
     #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
     pub peer_id: Option<String>,
+    /// `host:port` of the node's letify listener, transport dial hints (FR-X9h).
+    #[serde(default)]
+    pub addrs: Vec<String>,
 }
 
 impl fmt::Debug for EnrolNodeInfo {
@@ -3219,15 +3220,13 @@ pub struct EnrolStatus {
     pub node_info: Option<EnrolNodeInfo>,
     #[serde(default)]
     pub observed_addr: Option<String>,
-    #[serde(default)]
-    pub proposed_url: Option<String>,
     /// Short form of the NODE's peer id, to compare with the node's screen.
     #[serde(default)]
     pub fingerprint: Option<String>,
     #[serde(default)]
     pub confirm_deadline_ms: Option<i64>,
-    /// How the server will register the computer: `url`, `peer` or `observed`. Appears while the
-    /// owner can decide; absent from an older server.
+    /// How the server will register the computer: `peer` (FR-X9h). Appears while the owner can
+    /// decide and the server would register the node.
     #[serde(default)]
     pub registered_by: Option<String>,
 }
@@ -3399,7 +3398,7 @@ mod enrol_tests {
         let st: EnrolStatus = serde_json::from_value(json!({
             "status": "awaiting_confirmation", "name": "lab", "observed_addr": "10.0.0.5:5000",
             "node_info": {"hostname": "box", "os": "linux", "arch": "x86_64", "node_version": "0.1"},
-            "fingerprint": "ab12 cd34", "confirm_deadline_ms": 9, "proposed_url": "http://10.0.0.5:8741"
+            "fingerprint": "ab12 cd34", "confirm_deadline_ms": 9
         }))
         .unwrap();
         assert_eq!(st.node_info.as_ref().map(|n| n.hostname.as_str()), Some("box"));

@@ -761,7 +761,7 @@ impl ServerHub {
             t.add_peer_addr(rec.to_peer_addr());
         }
         let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&device.name);
-        Ok(computers.register_peer(name, &PeerAddr::new(id), token)?)
+        Ok(computers.register(name, &PeerAddr::new(id), token)?)
     }
 
     /// Removes one of the account's devices on the hub (it loses its token, record and relay

@@ -292,7 +292,7 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
 pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc<dyn NodeFs>> + Send + Sync>;
 
 /// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
-/// over HTTP for a URL, over the transport through `dialer` for a peer-addressed computer,
+/// over the transport through `dialer` (FR-X9h),
 /// with every request bounded by the deadline
 /// ([`ember_network::node_proto::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
 /// get one with the server's own dialer.
@@ -302,8 +302,8 @@ pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     })
 }
 
-/// [`node_fs`] without a transport: URL-addressed computers only (a peer-addressed one fails
-/// to connect with a clear error).
+/// [`node_fs`] without a transport: every computer fails to connect with a clear error (FR-X9h:
+/// computers are reached over the transport only).
 pub fn default_node_fs() -> NodeFsConnector {
     node_fs(None)
 }
@@ -754,7 +754,7 @@ pub(crate) mod tests {
     }
 
     fn computer(id: &str) -> Computer {
-        Computer { id: id.into(), name: format!("{id}-name"), url: "http://x:1".into(), token: "t".into(), created_at: 0, peer: None }
+        Computer { id: id.into(), name: format!("{id}-name"), token: "t".into(), created_at: 0, peer: None }
     }
 
     /// Project mounts over a fake node and a fake mounter; `base` is a temp directory that

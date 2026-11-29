@@ -126,11 +126,8 @@ pub struct ComputerStatus {
     pub id: String,
     pub name: String,
     #[serde(default)]
-    pub url: String,
-    #[serde(default)]
     pub local: bool,
-    /// The node's transport peer id (hex); `None` for a computer registered by plain HTTP and
-    /// for the server's own computer.
+    /// The node's transport peer id (hex); `None` for the server's own computer (FR-X9h).
     #[serde(default)]
     pub peer: Option<String>,
     /// `None` when not probed.
@@ -144,12 +141,12 @@ pub struct ComputerStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComputerAddress {
-    /// Registered by URL: the host of its node URL.
+    /// Registered with a transport address: its IP (FR-X9h).
     Host {
         #[serde(default)]
         host: String,
     },
-    /// Registered by peer only: it has no host.
+    /// Registered by peer id only: it has no host.
     Peer,
     /// The server's own computer: its host is the host of the app's server address.
     Server,
@@ -165,11 +162,7 @@ pub struct ComputerView {
     pub name: String,
     #[serde(default)]
     pub local: bool,
-    /// The node URL without credentials; empty for the server's own computer and for a
-    /// peer-addressed computer.
-    #[serde(default)]
-    pub url: String,
-    /// The node's transport peer id (hex), for a computer reached over the transport.
+    /// The node's transport peer id (hex); absent for the server's own computer.
     #[serde(default)]
     pub peer: Option<String>,
     #[serde(default)]
@@ -1268,25 +1261,23 @@ mod tests {
                 serde_json::from_value(json!({ "session_id": "s1", "computer": computer })).unwrap();
             c.computer
         };
-        let by_url = read(json!({
-            "id": "c1", "name": "box", "url": "http://192.168.0.20:8740", "local": false,
+        let with_addr = read(json!({
+            "id": "c1", "name": "box", "peer": "ef01", "local": false,
             "address": { "kind": "host", "host": "192.168.0.20" }
         }));
-        assert_eq!(by_url.address, ComputerAddress::Host { host: "192.168.0.20".into() });
-        assert_eq!(by_url.url, "http://192.168.0.20:8740");
+        assert_eq!(with_addr.address, ComputerAddress::Host { host: "192.168.0.20".into() });
         let by_peer = read(json!({
-            "id": "c2", "name": "gpu", "url": "", "peer": "abcd", "local": false, "address": { "kind": "peer" }
+            "id": "c2", "name": "gpu", "peer": "abcd", "local": false, "address": { "kind": "peer" }
         }));
         assert_eq!(by_peer.address, ComputerAddress::Peer);
         assert_eq!(by_peer.peer.as_deref(), Some("abcd"));
-        let server = read(json!({ "id": "local", "name": "this server", "url": "", "local": true, "address": { "kind": "server" } }));
+        let server = read(json!({ "id": "local", "name": "this server", "local": true, "address": { "kind": "server" } }));
         assert_eq!(server.address, ComputerAddress::Server);
         // A kind this app does not know, and an older server with no address at all.
         let later = read(json!({ "id": "c3", "name": "x", "address": { "kind": "relay", "via": "r1" } }));
         assert_eq!(later.address, ComputerAddress::Unknown);
         let older = read(json!({ "id": "c4", "name": "y", "local": false }));
         assert_eq!(older.address, ComputerAddress::Unknown);
-        assert_eq!(older.url, "");
         assert_eq!(older.peer, None);
     }
 
@@ -1665,8 +1656,8 @@ mod tests {
         assert!(!ide.target("ember").unwrap().available);
 
         let cs: Vec<ComputerStatus> = serde_json::from_value(json!([
-            { "id": "local", "name": "This computer", "url": "", "local": true, "reachable": null },
-            { "id": "c1", "name": "studio", "url": "http://studio:8741", "local": false, "reachable": false, "error": "timeout" }
+            { "id": "local", "name": "This computer", "local": true, "reachable": null },
+            { "id": "c1", "name": "studio", "peer": "ab12", "local": false, "reachable": false, "error": "timeout" }
         ]))
         .unwrap();
         assert_eq!(cs[1].reachable, Some(false));

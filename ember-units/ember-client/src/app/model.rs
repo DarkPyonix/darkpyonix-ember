@@ -905,7 +905,6 @@ mod tests {
         let fresh = |r: Option<bool>| ComputerStatus {
             id: "c1".into(),
             name: "studio".into(),
-            url: String::new(),
             local: false,
             peer: None,
             reachable: r,

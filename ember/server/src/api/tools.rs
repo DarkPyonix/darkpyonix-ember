@@ -22,8 +22,7 @@ pub(crate) const MIGRATION: &str = "
 CREATE TABLE tool_clis (
     id             TEXT PRIMARY KEY,
     name           TEXT NOT NULL,
-    command        TEXT NOT NULL,
-    node_override  TEXT,
+    command        TEXT NOT NULL UNIQUE,
     server_path    TEXT,
     version        TEXT
 );
@@ -41,7 +40,6 @@ struct RegisteredCli {
     id: String,
     name: String,
     command: String,
-    node_override: Option<String>,
     server_path: Option<String>,
     version: Option<String>,
 }
@@ -104,17 +102,15 @@ fn storage_error(err: impl std::fmt::Display) -> Response {
 
 fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     let conn = store.conn();
-    let mut query = conn.prepare(
-        "SELECT id, name, command, node_override, server_path, version FROM tool_clis ORDER BY id",
-    )?;
+    let mut query =
+        conn.prepare("SELECT id, name, command, server_path, version FROM tool_clis ORDER BY id")?;
     let rows = query.query_map([], |row| {
         Ok(RegisteredCli {
             id: row.get(0)?,
             name: row.get(1)?,
             command: row.get(2)?,
-            node_override: row.get(3)?,
-            server_path: row.get(4)?,
-            version: row.get(5)?,
+            server_path: row.get(3)?,
+            version: row.get(4)?,
         })
     })?;
     rows.collect()
@@ -223,10 +219,9 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
         && identifier(&cli.command, b"-_.")
         && text(&cli.name, 128)
         && cli
-            .node_override
+            .server_path
             .as_ref()
-            .is_none_or(|key| identifier(key, b"_"))
-        && cli.server_path.as_ref().is_none_or(|path| text(path, 1024))
+            .is_none_or(|path| text(path, 1024) && std::path::Path::new(path).is_absolute())
         && cli
             .version
             .as_ref()
@@ -248,23 +243,16 @@ async fn register_cli(
         .store
         .conn()
         .execute(
-            "INSERT INTO tool_clis (id, name, command, node_override, server_path, version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO NOTHING",
-            params![
-                cli.id,
-                cli.name,
-                cli.command,
-                cli.node_override,
-                cli.server_path,
-                cli.version
-            ],
+            "INSERT INTO tool_clis (id, name, command, server_path, version)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+            params![cli.id, cli.name, cli.command, cli.server_path, cli.version],
         )
         .map_err(storage_error)?;
     if inserted == 0 {
         return Err(error(
             StatusCode::CONFLICT,
             "conflict",
-            "This CLI id is already registered",
+            "This CLI id or command is already registered",
         ));
     }
     Ok((StatusCode::CREATED, Json(cli)))

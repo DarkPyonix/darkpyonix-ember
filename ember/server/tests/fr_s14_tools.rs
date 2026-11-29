@@ -36,6 +36,7 @@ async fn request(app: &Router, method: Method, uri: &str, body: Value) -> (Statu
 async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registered_clis() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("ember.db");
+    let server_path = dir.path().join("gh");
     {
         let store = Arc::new(Store::open(&db).unwrap());
         let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
@@ -55,7 +56,7 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
             "/api/tools/clis",
             json!({
                 "id": "github-cli", "name": "GitHub CLI", "command": "gh",
-                "node_override": "NODE_GH", "server_path": "/opt/tools/bin/gh"
+                "server_path": server_path.to_str().unwrap()
             }),
         )
         .await;
@@ -73,8 +74,11 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
     assert_eq!(catalogue["mcp_servers"][0]["detail"], "stdio · mcp-example");
     assert_eq!(catalogue["mcp_servers"][0]["access"]["default"], "allow");
     assert_eq!(catalogue["clis"][0]["command"], "gh");
-    assert_eq!(catalogue["clis"][0]["node_override"], "NODE_GH");
-    assert_eq!(catalogue["clis"][0]["detail"], "/opt/tools/bin/gh");
+    assert!(catalogue["clis"][0].get("node_override").is_none());
+    assert_eq!(
+        catalogue["clis"][0]["detail"],
+        server_path.to_str().unwrap()
+    );
     assert_eq!(catalogue["clis"][0]["access"]["default"], "ask");
     assert!(!catalogue
         .to_string()
@@ -82,7 +86,7 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
 }
 
 #[tokio::test]
-async fn fr_s14_cli_registration_refuses_paths_as_node_commands_and_preserves_ids() {
+async fn fr_s14_cli_registration_requires_unique_names_and_a_server_install() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
@@ -103,6 +107,25 @@ async fn fr_s14_cli_registration_refuses_paths_as_node_commands_and_preserves_id
         request(&app, Method::POST, "/api/tools/clis", body).await.0,
         StatusCode::CONFLICT
     );
+    for (body, expected) in [
+        (
+            json!({"id": "other-git", "name": "Other Git", "command": "git"}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({"id": "gh", "name": "GitHub CLI", "command": "gh", "server_path": "./gh"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"id": "gh", "name": "GitHub CLI", "command": "gh", "node_override": "NODE_GH"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(
+            request(&app, Method::POST, "/api/tools/clis", body).await.0,
+            expected
+        );
+    }
 }
 
 #[tokio::test]

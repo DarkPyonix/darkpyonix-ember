@@ -1232,3 +1232,11 @@ Rejected:
 - a crate per endpoint at depth 2.
 
 **Webviews** *[user, 2026-11-27: "아니 뭔 소리야 extended에 있어야지. 그리고 그걸 compose-rust랑 dioxus-compose에 넣어야지. 왜 자꾸 웹뷰를 안쓴다는 말을 과대 해석하는거지? 개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아"]*: "no webview" means a toolkit's own UI is never drawn with a webview; it does not mean the toolkits offer no webview. The OS webview host (WKWebView, WebView2, WebKitGTK, Android WebView) belongs in compose-multiplatform-core-extended and is exposed as a widget by compose-rust and dioxus-compose. Ember's `ember/ide-webview` moves onto that widget.
+
+**Update 2026-11-29: mobile, tools and CLIs** *[user, relayed by the leader]*:
+- **Tool access** ("프로젝트 화면이랑 세션별 개별 세팅에는 넣어줘. 각 프로젝트별로, 그리고 각 대화 세션별로 허용할 수 있어야 하니까"): access is set per project, per agent and per conversation session. The project screen and each session's settings have a tool access section, and the Tools screen keeps its place. The most restrictive level that is set wins (SPEC `FR-S14`, `FR-L38`).
+- **Registered CLIs run on the server** ("...너는 그럼 cli가 의존하는 로그인 등을 노드마다 따로 할 생각으로 나한테 이런식으로 말을 하는건 아니지? 겨우 그런 원시적인 방법이 우리 방식이 아닐텐데?"). A CLI registered in the Tools section is never installed or logged in per node. When a node's terminal meets its name, the call runs on the server and the I/O is relayed (SPEC `FR-X8`). Rejected: looking the CLI up on the node's environment, with one install and login per computer.
+- **The phone** ("5 그렇게 해"):
+  1. **The Ember editor on a phone goes the vscode.dev way first.** The OSE workbench runs with the web extension host, and files come through the node's file work (`FR-X9`). There is no Node on the phone and no rewrite of the OSE server. Rejected for now: a `serve-web`-compatible Rust backend on the phone.
+  2. **No phone shell in 1.0** (no `ls`, `cp` on the phone). CLIs registered on the server are callable from the phone through the terminal abstraction; they run on the server (`FR-X8`).
+  3. **Mobile Use** builds on the DarkPyonix Python kernel (python-multiplatform), plus accessibility for screen control (Android `AccessibilityService`, `adb`). This answers the 2026-11-27 open question. Rejected: terminal emulation and OSE on Node on the phone.

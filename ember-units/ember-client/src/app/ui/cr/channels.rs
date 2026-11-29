@@ -55,9 +55,13 @@ pub fn list_width(width_dp: f32) -> f32 {
     }
 }
 
-/// The local zone's offset in seconds. TODO: read the device zone; UTC until the app can.
-fn local_tz() -> i64 {
-    0
+/// The device zone's offset from UTC in seconds at the unix time `at`, so the rooms' times and
+/// day dividers are local (FR-L12). A time the zone cannot place reads as UTC.
+pub fn local_tz(at: i64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|utc| i64::from(chrono::Local.offset_from_utc_datetime(&utc.naive_utc()).fix().local_minus_utc()))
+        .unwrap_or(0)
 }
 
 /// The placeholder picture: a circle in the harness colour (an agent) or the grey family (a
@@ -483,7 +487,7 @@ fn RoomIcon(room_id: &str, project: &str, size: f32) {
 /// One room in the list: the container's `on_click` (compose-rust#372), named by its text.
 fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, open: &MutableState<Option<String>>, feed: Option<Feed>) {
     let p = ember_theme().palette;
-    let time = row.last_at.map(|t| time_label(t, local_tz())).unwrap_or_default();
+    let time = row.last_at.map(|t| time_label(t, local_tz(t))).unwrap_or_default();
     let (open, id) = (open.clone(), row.id.clone());
     let detail = detail_state();
     let unread = row.unread;
@@ -539,7 +543,7 @@ fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, o
 fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     // The person is the member `user` (shown as 나) on the server, `me` in the samples.
-    let items = feed(room, me_id(room), local_tz());
+    let items = feed(room, me_id(room), &local_tz);
     let owner = super::channel_owner::OwnerState::new(&room.id);
     // `.room{background:var(--room)}`: the room is on `--surface`, not the page.
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(p.surface)), {
@@ -948,10 +952,23 @@ mod tests {
         assert!(!room_closed_by_back(false, true, None));
     }
 
+    /// FR-L12: times and day dividers are in the device's zone, at each message's own instant.
+    #[test]
+    fn fr_l12_times_are_in_the_device_zone() {
+        use chrono::{Offset, TimeZone};
+        for at in [0_i64, 1_761_393_600, 1_774_000_000, 1_790_000_000] {
+            let utc = chrono::DateTime::from_timestamp(at, 0).unwrap().naive_utc();
+            let want = chrono::Local.offset_from_utc_datetime(&utc).fix().local_minus_utc();
+            assert_eq!(local_tz(at), i64::from(want), "at {at}");
+            assert!(local_tz(at).abs() <= 14 * 3_600 + 1_800, "a real zone offset");
+        }
+        assert_eq!(local_tz(i64::MAX), 0, "out of range reads as UTC");
+    }
+
     #[test]
     fn fr_l12_sample_rooms_feed_dividers_and_sides() {
         let rooms = sample_rooms();
-        let items = feed(&rooms[0], "me", 0);
+        let items = feed(&rooms[0], "me", &|_| 0);
         assert!(items.iter().any(|i| matches!(i, FeedItem::Divider(_))));
         assert!(items.iter().any(|i| matches!(i, FeedItem::Bubble(b) if b.side == Side::Right)));
     }

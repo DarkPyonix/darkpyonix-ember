@@ -82,8 +82,9 @@ dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
 alacritty_terminal = { version = "0.26", default-features = false }
 base64 = "0.22"
-# The routine form validates and previews cron in the scheduler's IANA time zones.
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
+# device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
 croner = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

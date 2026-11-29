@@ -1,8 +1,8 @@
 //! FR-L40 test (1) (#1177): where the DarkPyonix logo appears.
 //!
-//! The app bar (the console's brand block, `ui/cr/shell.rs` `Brand`) draws the simplified mark
+//! The app bar (the console's brand block, `src/app/ui/cr/shell.rs` `Brand`) draws the simplified mark
 //! `assets/brand/mark-simple.svg`. The full logo (`mark.svg`, `mark-sm.svg`) is drawn only at the
-//! Ember editor's top left, whose `icon:mark` image `ui/editor_icons.rs` resolves. The app icon
+//! Ember editor's top left, whose `icon:mark` image `src/app/ui/editor_icons.rs` resolves. The app icon
 //! (`app-icon.svg`, `favicon.svg`) goes only to the icon bundle the release workflow packs; no
 //! screen draws it. This scans the sources as text, so it needs no renderer.
 
@@ -24,9 +24,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The source files (relative to `src/app/`, with `/` separators) whose text contains `needle`.
+/// The source files (relative to `src/`, with `/` separators) whose text contains `needle`.
 fn files_naming(needle: &str) -> Vec<String> {
-    let src = app_dir().join("src/app");
+    let src = app_dir().join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
     let mut hits: Vec<String> = files
@@ -39,7 +39,7 @@ fn files_naming(needle: &str) -> Vec<String> {
 }
 
 /// The files that may draw the full logo: the editor top bar's image resolver.
-const EDITOR_TOP_BAR: &[&str] = &["ui/editor_icons.rs"];
+const EDITOR_TOP_BAR: &[&str] = &["app/ui/editor_icons.rs"];
 
 #[test]
 fn fr_l40_full_logo_only_in_the_editor_top_bar() {
@@ -47,12 +47,12 @@ fn fr_l40_full_logo_only_in_the_editor_top_bar() {
         for file in files_naming(asset) {
             assert!(
                 EDITOR_TOP_BAR.contains(&file.as_str()),
-                "src/app/{file} names the full logo {asset}; only the editor's top left may draw it (FR-L40)"
+                "src/{file} names the full logo {asset}; only the editor's top left may draw it (FR-L40)"
             );
         }
     }
     // The editor top bar still draws it.
-    assert_eq!(files_naming("brand/mark-sm.svg"), vec!["ui/editor_icons.rs".to_string()]);
+    assert_eq!(files_naming("brand/mark-sm.svg"), vec!["app/ui/editor_icons.rs".to_string()]);
     let workbench = std::fs::read_to_string(app_dir().join("src/app/ui/editor_workbench.rs")).unwrap();
     assert!(workbench.contains("src: \"icon:mark\""), "the editor top bar lost its logo image");
 }
@@ -76,7 +76,7 @@ fn fr_l40_app_icon_only_in_the_icon_bundle() {
 
 #[test]
 fn fr_l40_app_bar_draws_the_simplified_mark() {
-    assert_eq!(files_naming("brand/mark-simple.svg"), vec!["ui/shell.rs".to_string()]);
+    assert_eq!(files_naming("brand/mark-simple.svg"), vec!["app/ui/shell.rs".to_string()]);
     let cr_shell = std::fs::read_to_string(app_dir().join("src/app/ui/cr/shell.rs")).unwrap();
     let start = cr_shell.find("pub fn Brand(").expect("the app bar's Brand block");
     let end = start + cr_shell[start..].find("\n}\n").expect("end of Brand");

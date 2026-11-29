@@ -13,7 +13,7 @@
 //!
 //! Flow (each step prints its duration):
 //!
-//! 0. Start `dpx-ose-server` with the flags `ember/proxy/dpx` uses (`--host 127.0.0.1 --port P
+//! 0. Start `dpx-ose-server` with the flags of `.github/scripts/ose/smoke.sh` (`--host 127.0.0.1 --port P
 //!    --without-connection-token --accept-server-license-terms --server-data-dir D
 //!    --telemetry-level off`) on a free port, with `extensions.verifySignature: false` in
 //!    `D/data/Machine/settings.json` like `.github/scripts/ose/smoke.sh`, in its own process group; wait for the
@@ -170,7 +170,7 @@ struct Server {
 impl Server {
     fn start(bin: &Path, root: &Path) -> Self {
         let data = root.join("data");
-        // .github/scripts/ose/smoke.sh and ember/proxy/dpx/vscode/runtime.py: Code-OSS has no Marketplace signature
+        // As .github/scripts/ose/smoke.sh does: Code-OSS has no Marketplace signature
         // verifier, so OSE runs with signature verification off.
         let machine = data.join("data").join("Machine");
         std::fs::create_dir_all(&machine).unwrap();

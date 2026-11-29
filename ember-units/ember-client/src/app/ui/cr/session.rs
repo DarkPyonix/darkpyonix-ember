@@ -44,7 +44,7 @@ pub use crate::app::ui::session::{
     view_from_saved, visible_panes,
 };
 
-use crate::app::ide::{IdeAction, IdeKind, open_external, open_ide_relay, open_ide_window, plan};
+use crate::app::ide::{IdeAction, IdeKind, open_external, plan};
 use crate::app::server::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
@@ -195,30 +195,6 @@ pub fn launch_ide_shared(
     };
     let label = ide_label(kind);
     match plan(kind, target.as_ref()) {
-        IdeAction::OpenIdeWindow(url) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || open_ide_window(&url))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
-        IdeAction::OpenIdeRelay(relay) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || open_ide_relay(&relay))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
         // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
         // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).
         IdeAction::StartVsCode => {
@@ -2317,8 +2293,8 @@ pub fn InfoPanel(session: &str) {
                                                         Pill("PR #139 보기", PillTone::Grey, true);
                                                     }) };
                                                 for (f_path, add_s, del_s) in [
-                                                    ("ember/proxy/src/shim.rs", "+14", "-3"),
-                                                    ("ember/proxy/src/router.rs", "+6", "-2"),
+                                                    ("ember-units/ember-server/src/session_shim.rs", "+14", "-3"),
+                                                    ("ember-units/ember-server/src/session.rs", "+6", "-2"),
                                                     ("docs/SPEC.md", "+3", "-1"),
                                                 ] {
                                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {

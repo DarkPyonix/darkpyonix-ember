@@ -11,8 +11,8 @@
 //! - Positions are **0-based** `(line, column)`, like LSP; `detach.js` converts Monaco's
 //!   1-based values.
 //!
-//! Keep in sync with `ember/proxy/static/detach.js` (`buildDetachMessage`,
-//! `buildWorkspaceQuery`). `ember-units/ember-server/vectors/bridge/detach_vectors.json` is checked by both.
+//! Keep in sync with `ember-units/ember-client/assets/ide-webview/detach.js` (`buildDetachMessage`,
+//! `buildWorkspaceQuery`). `ember-units/ember-server/vectors/bridge/detach_vectors.json` pins the URL side.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -396,7 +396,7 @@ mod tests {
         expected_path: Option<String>,
     }
 
-    /// The same vectors ember/proxy/tests/js/detach.test.js checks buildWorkspaceQuery against.
+    /// The shared vectors for the browser-fallback URL that detach.js's buildWorkspaceQuery builds.
     #[test]
     fn browser_url_matches_shared_vectors() {
         let vectors: Vectors =

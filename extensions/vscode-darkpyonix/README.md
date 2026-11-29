@@ -41,6 +41,49 @@ Contract (darkpyonix-core, read-only here): `docs/FORMAT.md`, `docs/api/manager.
 The client id is generated once per machine (VS Code global state) and sent as
 `X-DarkPyonix-Client` / `?client_id=`.
 
+## Persistent terminals and debuggees (Ember)
+
+The extension also carries Ember's persistent terminals (SPEC FR-P5, FR-P6;
+`docs/design/TERMINALS.md` §3). It used to be a separate companion extension next to the proxy's
+`code serve-web`; it is part of this extension since #1184, so OSE stages it with the rest of the
+extension. An integrated terminal becomes a `Pseudoterminal` whose process is a session owned by
+ember node on the workspace's computer, reached over `/__terms` (HTTP + `wss://.../__terms/{id}/attach`).
+The process keeps running when every window is closed and reappears, with its scrollback, in any
+window on any device.
+
+| Feature | Requirement | Where |
+|---|---|---|
+| Terminal profile **Ember (persistent)**: creates a session (`origin: ide-vscode`, project = first workspace folder) and attaches to it; closing the tab with the trash icon kills it, closing or reloading the window only detaches | FR-P1, FR-P2 | `src/terminals/core.ts` (`EmberPty`), `src/terminals/activate.ts` |
+| On start, on focus and every 5 s while focused: shows this project's running VS Code terminals from any device, and VS Code tasks that finished in the last 10 minutes | FR-P2, FR-P6 | `planAutoAttach` |
+| Several devices on one terminal; *Take/Release Control of Terminal*; "(controlled by <device>)" in the tab name; refused input is reported | FR-P3, FR-P4 | `EmberPty` |
+| *Use Persistent Terminals for New Terminals and Tasks*: writes `terminal.integrated.defaultProfile.<os>` and, unless left empty, `automationProfile.<os>` = `ember-term` (tasks run through ember-term) | FR-P5 | `setupSettings` |
+| Debuggees: a `launch` with `"console": "integratedTerminal"` of `node`/`pwa-node` (runtime `node`) or `debugpy`/`python` runs in a session with the debugger on 127.0.0.1 and VS Code attaches to it, so the program outlives the window; *Re-attach Debugger to a Running Debuggee…* and an offer on start | FR-P5 | `src/terminals/debug.ts` |
+
+**Where it runs.** `main` (`dist/extension.js`) runs in the Node extension host: notebooks and
+terminals. `browser` (`dist/web/extension.js`, `src/web.ts`) runs in VS Code Web's web worker
+extension host when there is no Node extension host: terminals only, because notebooks need Node.
+When both hosts exist (OSE, `code serve-web`), VS Code runs `main`. The web worker reaches
+`/__terms` on the window's origin with the session cookie; the Node extension host has no window
+origin, so there the terminals work only with `ember.terminals.proxyUrl` set. Without an endpoint the
+profile and commands report why they fail, and polling and debug routing stay off, so desktop
+VS Code without Ember debugs as usual.
+
+| Setting | Default | |
+|---|---|---|
+| `ember.terminals.proxyUrl` | (empty) | base URL that serves `/__terms`; empty = the window's origin (web worker only) |
+| `ember.terminals.device` | (empty) | name shown to other devices; empty = derived from the browser |
+| `ember.terminals.autoAttach` | `true` | show this project's running persistent terminals in this window |
+| `ember.terminals.killOnClose` | `true` | the trash icon kills the session (a window close never does) |
+| `ember.terminals.emberTermPath` | (empty) | ember-term for tasks, used by the setup command; empty = `ember-term` on the VS Code server's `PATH` |
+| `ember.debug.persistent` | `true` | route debuggees into sessions; per configuration `"emberPersistent": false` |
+| `ember.debug.onStop` | `ask` | after a debug session stops in this window: `ask`, `kill` or `keep` the debuggee |
+| `ember.debug.offerReattach` | `true` | offer to re-attach to this project's running debuggees |
+| `ember.debug.debugpyPath` | (empty) | directory containing `debugpy` on the workspace computer; empty = importable by the interpreter (`uv add debugpy`) |
+
+Tests: `test/unit/terminals.test.ts` and `test/unit/terminals-debug.test.ts` (vitest, no VS Code;
+the debugpy bootstrap is compiled with `python3` when it is there). Not run against a real VS Code
+yet (TERMINALS.md §5).
+
 ## Design notes
 
 - **Echo-free sync.** The session keeps the server's version of every cell. Remote changes go into
@@ -64,7 +107,7 @@ The client id is generated once per machine (VS Code global state) and sent as
 npm install
 npm run typecheck
 npm test            # vitest: format round trip, event application, client + session + runs against a fake manager
-npm run build       # esbuild → dist/extension.js
+npm run build       # esbuild → dist/extension.js (main) and dist/web/extension.js (browser)
 npm run test:e2e    # the real extension inside an installed VS Code (VSCODE_PATH; nothing is downloaded)
 DARKPYONIX_CLI=/path/to/darkpyonix npm run test:real   # client, runs and outputs against the real manager
 npm run package     # → vscode-darkpyonix-<version>.vsix

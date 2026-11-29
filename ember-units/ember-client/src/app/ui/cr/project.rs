@@ -38,7 +38,7 @@ use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
-use crate::app::ide::{open_external, open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
+use crate::app::ide::{open_external, plan, IdeAction, IdeKind};
 use crate::app::server::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
@@ -975,30 +975,6 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
     };
     let label = ide_name(kind);
     match plan(kind, target.as_ref()) {
-        IdeAction::OpenIdeWindow(url) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || open_ide_window(&url))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
-        IdeAction::OpenIdeRelay(relay) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || open_ide_relay(&relay))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
         // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
         // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).
         IdeAction::StartVsCode => {

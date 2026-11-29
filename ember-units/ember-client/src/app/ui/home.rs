@@ -6,9 +6,8 @@
 //! The decisions are plain functions and types in the first half of this file, unit-tested
 //! without a renderer. The components in the second half only hand them to dioxus-compose.
 //!
-//! Only numbers the client holds are shown. Tokens, cost and approval wait are not in the
-//! client's state yet (FR-U7 has no endpoint), so those tiles say [`UNAVAILABLE`] and carry a
-//! TODO, never an estimate.
+//! Only numbers the client or the server reports are shown, never an estimate. A tile whose
+//! figure the server does not report says [`UNAVAILABLE`].
 
 use crate::core::wire::DailyUsage;
 use crate::core::state::{LauncherStatus, Reachability, State};
@@ -1141,6 +1140,7 @@ pub fn kpis(
     ]
 }
 
+/// Minutes with one decimal, for the median approval wait (FR-L23).
 pub fn approval_wait_minutes(ms: u64) -> String {
     format!("{:.1}", ms as f64 / 60_000.0)
 }

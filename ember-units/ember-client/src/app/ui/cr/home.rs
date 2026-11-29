@@ -2127,6 +2127,8 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
     }) };
 }
 
+/// 승인 대기 시간 (FR-L23): the seven-day median and the five-bucket histogram of
+/// `GET /api/usage/approval-wait`.
 fn ApprovalWaitTile(load: &usage::Load<crate::core::api::ApprovalWait>, height: Option<f32>) {
     let p = ember_theme().palette;
     TileH(height, || {
@@ -2159,7 +2161,7 @@ fn ApprovalWaitTile(load: &usage::Load<crate::core::api::ApprovalWait>, height: 
     });
 }
 
-/// TODO(server, FR-U7, FR-X7): per-member efficiency and computer load.
+/// A tile for a figure the server does not report: the title and "준비 중입니다".
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableH(icon, title, None);
 }

@@ -63,7 +63,7 @@ The `darkpyonix-ember` repository covers these deliverables. [user]
 
 | Component | What it is |
 | --------- | ---------- |
-| **ember** | The multiplatform client: everything described in this document. Its IDE window reaches files mainly through VS Code's own `serve-web`. For Android and iOS, where there is no Node, it also supports a `serve-web`-compatible Rust backend, or no backend at all with direct local access through web APIs (the `vscode.dev` model). Hosted for outside access through a dedicated manager. |
+| **ember** | The multiplatform client: everything described in this document. Its IDE window reaches files mainly through VS Code's own `serve-web`. On Android and iOS agents run on the device as on a desktop computer, with Mobile-use in place of Computer-use (corrected 2026-11-27, see "Mobile runs agents"). Hosted for outside access through a dedicated manager. |
 | **vscode-darkpyonix** | VS Code extension rendering DarkPyonix notebook files (`.py`, `.pynb`). Installed by default. |
 | **vscode-darkpyonix-theme** | VS Code theme extension in the DarkPyonix Ember (phoenix) design language. Installed by default. |
 | **intellij-darkpyonix** | IntelliJ / PyCharm plugin rendering DarkPyonix notebook files (`.py`, `.pynb`). Installed by default. |
@@ -277,11 +277,7 @@ So:
 - Ember never downloads, bundles or installs Microsoft's server.
 - OSE uses Open VSX only; the Microsoft Marketplace's terms are for Microsoft products.
 
-**Mobile without Node.** [user] On Android and iOS the IDE window must work without Node, through a
-`serve-web`-compatible Rust backend or by direct local access through web APIs. This does **not**
-reimplement the Extension Host (E4): without Node there is no Node extension host at all, so only
-extensions that ship a web build (VS Code's browser web-worker extension host, as on `vscode.dev`)
-run there. Extensions that need Node require a VS Code server on a computer.
+**Mobile runs agents.** *[user, 2026-11-27: "INTENT에도 안드로이드·iOS에서 Node 없이 IDE 창이 동작해야 한다 >> 이건 잘못된 기록이야. 안드로이드랑 iOS도 에이전트가 그 안에서 돌 수 있어야지. Computer-use와 Mobile-use로 구분될 뿐인거잖아."]* Android and iOS devices run agents inside them, the same as desktop computers. The only difference is the kind of device use an agent has there: Computer-use on a desktop computer, Mobile-use on a phone or tablet. The earlier entry here, "On Android and iOS the IDE window must work without Node, through a `serve-web`-compatible Rust backend or by direct local access through web APIs", was a wrong record and is withdrawn. What follows from it (the node on the device, how the agent CLIs run there, Mobile-use, and what the IDE window uses on a phone) is to be written into SPEC as its own change.
 
 *[Note, 2026-11-22]* #80 is 1.0 work by the owner's decision of 2026-11-22 (relayed by the leader):
 the mobile client without Node, plus the phone webview part of #10. iOS waits on the owner's answer
@@ -583,7 +579,7 @@ Rejected: messages as the only channel between sessions.
 
 ### D23: Ember vendors Code-OSS CSS by script and builds the workbench chrome rsx
 
-**Decision.** [provisional, leader decision 2026-10-25, user confirmation pending] *(Scope, corrected 2026-11-06: this decides how the chrome is drawn, not how it looks; the design is D25 and the mockup, see D38.)* Ember carries the Code-OSS CSS the workbench chrome needs, in `ember/app/assets/code-oss/`. `ember/ose/vendor-workbench-css.sh` fetches it from the Code-OSS commit the OSE build pins (`PINNED_COMMIT` in `ember/editor-conn/src/lib.rs`, tag in `ember/ose/VERSION`) and records the commit hash and the MIT notice in every file. Ember's only edit is `workbench-has.patch`, which turns `:has()` rules into state classes (#142). Ember builds the workbench chrome rsx (tree rows, view filter, title bar command center, action widget) and sets those classes (#143). Hover and chat markdown are drawn with `dioxus-compose-markdown` Compose widgets; there is no HTML `.rendered-markdown` path, so `renderedMarkdown.css` is not vendored.
+**Decision.** [provisional, leader decision 2026-10-25, user confirmation pending] *(Scope, corrected 2026-11-06: this decides how the chrome is drawn, not how it looks; the design is D25 and the mockup, see D38.)* Ember carries the Code-OSS CSS the workbench chrome needs, in `ember/app/assets/code-oss/`. `.github/scripts/ose/vendor-workbench-css.sh` fetches it from the Code-OSS commit the OSE build pins (`PINNED_COMMIT` in `ember/editor-conn/src/lib.rs`, tag in `.github/scripts/ose/VERSION`) and records the commit hash and the MIT notice in every file. Ember's only edit is `workbench-has.patch`, which turns `:has()` rules into state classes (#142). Ember builds the workbench chrome rsx (tree rows, view filter, title bar command center, action widget) and sets those classes (#143). Hover and chat markdown are drawn with `dioxus-compose-markdown` Compose widgets; there is no HTML `.rendered-markdown` path, so `renderedMarkdown.css` is not vendored.
 
 **Rejected.** Copying the CSS by hand (it drifts from the pinned Code-OSS and loses the commit record). A stylo patch for `:has()` (the replacement cost is small). Rendering markdown as HTML with `.rendered-markdown`.
 
@@ -841,7 +837,7 @@ silhouette rounder. It is not scheduled; it starts only when the owner asks agai
 
 ### D36: The main server is the relay; the transport moves to letify-link
 
-**Decision.** [user, 2026-10-30, answering "채택, SPEC에 반영"; the opinion was relayed from the letify side] "Ember에 relay가 필요하면 main server가 그 역할을 하면 됩니다. main server는 관리하는 기기이고, 위치가 바뀌지 않습니다. 각 기기는 main server와 홀펀칭으로 연결합니다. 기기끼리 직결이 안 될 때는 main server가 중계합니다. 그래서 relay.darkpyonix.dev 같은 별도 relay VPS를 운영할 필요가 없어집니다." The transport moves from iroh (QUIC) to **letify-link**, a Rust/tokio crate: Noise IK sessions over TCP subflows and UDP, TCP hole punching, path migration between TCP and UDP, its own stream multiplexing, ed25519 node keys reusable from the iroh NodeId, version negotiation, rendezvous as a trait, relay as a role any node can run, and relay-to-direct promotion with hysteresis. Spec draft: DarkPyonix/letify#76. **Update 2026-11-04 (#229)**: letify-link has shipped and is the default backend [provisional]; iroh stays behind its feature for one release [provisional], then is removed (follow-up issue).
+**Decision.** [user, 2026-10-30, answering "채택, SPEC에 반영"; the opinion was relayed from the letify side] "Ember에 relay가 필요하면 main server가 그 역할을 하면 됩니다. main server는 관리하는 기기이고, 위치가 바뀌지 않습니다. 각 기기는 main server와 홀펀칭으로 연결합니다. 기기끼리 직결이 안 될 때는 main server가 중계합니다. 그래서 relay.darkpyonix.dev 같은 별도 relay VPS를 운영할 필요가 없어집니다." The transport moves from iroh (QUIC) to **letify-link**, a Rust/tokio crate: Noise IK sessions over TCP subflows and UDP, TCP hole punching, path migration between TCP and UDP, its own stream multiplexing, ed25519 node keys reusable from the iroh NodeId, version negotiation, rendezvous as a trait, relay as a role any node can run, and relay-to-direct promotion with hysteresis. Spec draft: DarkPyonix/letify#76. **Update 2026-11-04 (#229)**: letify-link has shipped and is the default backend [provisional]; iroh stays behind its feature for one release [provisional], then is removed (follow-up issue). **Update 2026-11-27 (#1163)**: done. The iroh backend, its `iroh` feature and the `EMBER_TRANSPORT_BACKEND` selection are removed [user, 2026-11-27: "iroh 백엔드 당장 지워서 develop에 머지해"]; letify-link is the only backend.
 
 **Previous design.** D8 and `FR-N2`: `darkpyonix.dev` ran an iroh-relay (`relay.darkpyonix.dev`) and an address directory, and iroh's QUIC hole punching fell back to that relay.
 
@@ -1091,7 +1087,7 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 
 ### D49: OSE has a Windows target, built natively on a Windows runner
 
-**Decision.** [leader, provisional, 2026-11-15] Ember runs on Windows (P1, #83), so OSE gains a fifth target, `windows-x64`. It is built natively on a GitHub `windows-2022` runner with Code-OSS's own `vscode-reh-web-win32-x64-min-ci` gulp task, driven by the same `ember/ose/build.sh` under Git Bash. The archive keeps the shared shape `dpx-ose-<tag>-windows-x64.tar.gz` plus `.sha256` (Windows 10 and later ship `tar.exe`, which reads it). `ember-node` starts the Windows server by running the bundled `node.exe` on `out/server-main.js`, the two things `bin/dpx-ose-server.cmd` runs, instead of the `.cmd` itself.
+**Decision.** [leader, provisional, 2026-11-15] Ember runs on Windows (P1, #83), so OSE gains a fifth target, `windows-x64`. It is built natively on a GitHub `windows-2022` runner with Code-OSS's own `vscode-reh-web-win32-x64-min-ci` gulp task, driven by the same `.github/scripts/ose/build.sh` under Git Bash. The archive keeps the shared shape `dpx-ose-<tag>-windows-x64.tar.gz` plus `.sha256` (Windows 10 and later ship `tar.exe`, which reads it). `ember-node` starts the Windows server by running the bundled `node.exe` on `out/server-main.js`, the two things `bin/dpx-ose-server.cmd` runs, instead of the `.cmd` itself.
 
 **Rejected** *[provisional]*. Cross-compiling from Linux (native modules such as node-pty and spdlog are compiled for the build host; upstream builds Windows on Windows). A PowerShell twin of `build.sh` (two build scripts drift; Git Bash is on every Windows runner). A `.zip` archive like upstream's (the fetch script, the live job and the release would need two formats). Spawning the `.cmd` (Rust runs it through `cmd.exe`, so killing the child leaves `node.exe` running, and `cmd.exe` argument quoting is its own risk).
 
@@ -1202,3 +1198,26 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 **Rejected.** Forking Gateway or JetBrains Client (closed licences, above). Keeping the Gateway command (Gateway is being deprecated).
 
 **Status.** Draft. Not built. SPEC `FR-L7`.
+
+### D58: Ember is rebuilt as units, drivers and extensions; the node receives work *[user, 2026-11-27]*
+
+The owner reviewed the Ember tree on 2026-11-27 and found it built against the intent. This decision records the target structure. Code is not changed yet; each change goes INTENT, then SPEC, then code.
+
+**Units** (`ember-units/`; a unit never references another unit):
+
+- **ember-client**: the interface only. A CLI endpoint and a GUI endpoint: the Ember agent console (compose-rust) and the Ember editor (dioxus-compose).
+- **ember-server**: the main server. It runs every agent CLI. It has a **Tools** section: integrations (GitHub, calendar and others), MCP servers, and CLIs registered on the server. Access to each tool is set per project and per agent.
+- **ember-node**: receives work from the server and carries it out. *[user]* "지금 구현은 Intent와 반대로 구현됨 >> 지금은 노드의 자원을 http로 공개하여 ember-server가 쓰도록 하는데 그건 보안상 미친 구현이고, 내가 의도한건 작업을 노드로 보내는 것." The node does not expose its resources over HTTP; the wire is a schema-defined binary protocol (protobuf or the like), not HTTP. Kinds: Common Agent, Computer Use Agent, Mobile Use Agent, Browser Use Agent. A tool CLI registered on the server is found on the node through the terminal abstraction (environment first). Open question for Mobile Use: terminal emulation, OSE on Node, Python only (the DarkPyonix kernel on python-multiplatform), or accessibility only (adb and the like).
+
+Agent CLIs never run on a phone; they run on ember-server. *[user, 2026-11-27, correcting the leader]*
+
+**Drivers** (`drivers/`, each with its own design pattern):
+
+- **ember-network**: OSI-like layers (transport, security, session to application), injected into each unit. letify covers transport, security and session; where a presentation-level protocol such as file transfer belongs is open and needs a plan.
+- **ember-platform**: the OS abstraction each unit takes as a driver.
+
+**Extensions** (`extensions/`): `intellij-darkpyonix` (with the DarkPyonix theme), `vscode-darkpyonix`, `vscode-darkpyonix-theme`.
+
+**Client screens** *[user, 2026-11-27]*: the integration parts of the main page's dashboard move to the Tools section. The dashboard opens by pulling the main page down (overscroll at the top; pulled all the way it pours out) and by pressing the DarkPyonix logo, not by scrolling down. The app bar logo is a simplified mark; the full DarkPyonix logo is used only at the Ember editor's top left and as the app's taskbar/dock icon.
+
+**Webviews** *[user, 2026-11-27: "아니 뭔 소리야 extended에 있어야지. 그리고 그걸 compose-rust랑 dioxus-compose에 넣어야지. 왜 자꾸 웹뷰를 안쓴다는 말을 과대 해석하는거지? 개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아"]*: "no webview" means a toolkit's own UI is never drawn with a webview; it does not mean the toolkits offer no webview. The OS webview host (WKWebView, WebView2, WebKitGTK, Android WebView) belongs in compose-multiplatform-core-extended and is exposed as a widget by compose-rust and dioxus-compose. Ember's `ember/ide-webview` moves onto that widget.

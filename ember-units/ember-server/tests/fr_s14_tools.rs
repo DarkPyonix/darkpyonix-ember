@@ -259,6 +259,23 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
     mcp.install(&sessions);
     let app = tools::router(store, mcp);
     let uri = format!("/api/tools/mcp_servers/{}/access", entry.id);
+    let start = |project: &str, agent| {
+        sessions
+            .create(NewSession {
+                project: project.into(),
+                agent,
+                cwd: dir.path().to_path_buf(),
+                model: None,
+                title: "Tools".into(),
+            })
+            .unwrap()
+            .id
+    };
+
+    // No level set and no stored policy: the MCP default (allow) applies.
+    let id = start("alpha", AgentKind::Scripted);
+    sessions.send(&id, "hi").await.unwrap();
+    assert_eq!(starts.try_recv().unwrap().mcp_servers.len(), 1);
 
     for policy in [
         json!({"scope": "default", "mode": "ask"}),
@@ -280,16 +297,7 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
         ("alpha", AgentKind::Scripted, "deny", false),
         ("alpha", AgentKind::Scripted, "ask", false),
     ] {
-        let id = sessions
-            .create(NewSession {
-                project: project.into(),
-                agent,
-                cwd: dir.path().to_path_buf(),
-                model: None,
-                title: "Tools".into(),
-            })
-            .unwrap()
-            .id;
+        let id = start(project, agent);
         let (status, policy) = request(
             &app,
             Method::PUT,
@@ -313,16 +321,7 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let id = sessions
-        .create(NewSession {
-            project: "alpha".into(),
-            agent: AgentKind::Scripted,
-            cwd: dir.path().to_path_buf(),
-            model: None,
-            title: "Tools".into(),
-        })
-        .unwrap()
-        .id;
+    let id = start("alpha", AgentKind::Scripted);
     sessions.send(&id, "hi").await.unwrap();
     assert!(starts.try_recv().unwrap().mcp_servers.is_empty());
 }

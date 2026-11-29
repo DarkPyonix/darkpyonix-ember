@@ -5,7 +5,9 @@
 //! project browser (FR-R3, `crate::browser::agent`), so Claude Code receives it in
 //! `--mcp-config`, Codex as `-c mcp_servers.<name>.…` overrides and Antigravity in its session
 //! root's `mcp_config.json`. A server applies to every project (`scope: "all"`) or to one
-//! (`"project:<name>"`), and can be switched off without deleting it.
+//! (`"project:<name>"`), and can be switched off without deleting it. Within its scope, a session
+//! gets it only when the server's Tools access (FR-S14, `crate::api::tools::access`) is allow
+//! for the session's project, agent kind and session.
 //!
 //! # Secrets
 //!
@@ -395,24 +397,25 @@ impl McpRegistry {
         Ok(())
     }
 
-    /// The enabled servers that apply to `project`, with their environment, as the adapters
-    /// take them. A server whose environment cannot be decrypted is left out (logged by name).
-    pub fn servers_for(&self, project: &str) -> anyhow::Result<Vec<McpServer>> {
-        self.servers_for_matching(project, |_| Ok(true))
-    }
+    /// The enabled servers a session starts with, with their environment, as the adapters take
+    /// them: a server whose `scope` applies to the session's project and whose Tools access
+    /// (FR-S14) is allow for the session's project, agent kind and session. Ask and deny attach
+    /// nothing at start. A server whose environment cannot be decrypted is left out (logged by
+    /// name).
+    pub fn servers_for(&self, rec: &SessionRecord) -> anyhow::Result<Vec<McpServer>> {
+        use crate::api::tools::access::{self, AccessMode, ToolKind};
 
-    fn servers_for_matching(
-        &self,
-        project: &str,
-        mut allowed: impl FnMut(&McpEntry) -> anyhow::Result<bool>,
-    ) -> anyhow::Result<Vec<McpServer>> {
         let mut out = Vec::new();
         for e in self.list()? {
             if !e.enabled {
                 continue;
             }
-            let applies = McpScope::parse(&e.scope).map(|s| s.applies_to(project)).unwrap_or(false);
-            if !applies || !allowed(&e)? {
+            let applies = McpScope::parse(&e.scope).map(|s| s.applies_to(&rec.project)).unwrap_or(false);
+            if !applies {
+                continue;
+            }
+            let policy = access::read(&self.store.conn(), ToolKind::Mcp, &e.id)?;
+            if policy.effective(&rec.project, rec.agent.as_str(), &rec.id) != AccessMode::Allow {
                 continue;
             }
             let env = match self.env_of(&e.id) {
@@ -434,16 +437,10 @@ impl McpRegistry {
         Ok(out)
     }
 
-    /// Add the registry's servers for the session's project to `req`, after whatever earlier
-    /// hooks added (the project browser). A name already present is not added twice.
+    /// Add the registry's servers for the session (`servers_for`) to `req`, after whatever
+    /// earlier hooks added (the project browser). A name already present is not added twice.
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
-        use crate::api::tools::access::{self, AccessMode, ToolKind};
-
-        let servers = self.servers_for_matching(&rec.project, |entry| {
-            let policy = access::read(&self.store.conn(), ToolKind::Mcp, &entry.id)?;
-            Ok(policy.effective(&rec.project, rec.agent.as_str(), &rec.id) == AccessMode::Allow)
-        })?;
-        for server in servers {
+        for server in self.servers_for(rec)? {
             if req.mcp_servers.iter().any(|s| s.name == server.name) {
                 tracing::warn!(mcp = %server.name, session = %rec.id, "MCP server name already in use for this session; registry entry skipped");
                 continue;

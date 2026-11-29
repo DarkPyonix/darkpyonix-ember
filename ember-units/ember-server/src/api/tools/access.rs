@@ -39,7 +39,6 @@ pub(crate) struct AccessPolicy {
     pub default: AccessMode,
     pub projects: BTreeMap<String, AccessMode>,
     pub agents: BTreeMap<String, AccessMode>,
-    #[serde(default)]
     pub sessions: BTreeMap<String, AccessMode>,
 }
 
@@ -86,8 +85,9 @@ impl ToolKind {
         }
     }
 
-    // Existing MCP registrations already have a separate per-project scope. Preserve it until
-    // the operator sets a Tools rule. New kinds require an explicit grant or approval.
+    /// The default of a tool with no stored policy (FR-S14): allow for an MCP server, which the
+    /// owner added to the registry to hand to sessions (FR-A7), and ask for an integration or a
+    /// CLI, which hold the server's credentials and logins.
     fn default_mode(self) -> AccessMode {
         match self {
             Self::Mcp => AccessMode::Allow,
@@ -199,7 +199,20 @@ pub(crate) fn update(
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessMode, AccessPolicy};
+    use super::{AccessMode, AccessPolicy, ToolKind};
+
+    #[test]
+    fn fr_s14_a_tool_with_no_policy_defaults_by_kind() {
+        assert_eq!(ToolKind::Mcp.default_mode(), AccessMode::Allow);
+        assert_eq!(ToolKind::Integration.default_mode(), AccessMode::Ask);
+        assert_eq!(ToolKind::Cli.default_mode(), AccessMode::Ask);
+    }
+
+    #[test]
+    fn fr_s14_a_stored_policy_names_all_three_levels() {
+        let missing = r#"{"default":"ask","projects":{},"agents":{}}"#;
+        assert!(serde_json::from_str::<AccessPolicy>(missing).is_err());
+    }
 
     #[test]
     fn fr_s14_the_most_restrictive_of_all_three_levels_wins() {
@@ -227,10 +240,10 @@ mod tests {
     #[test]
     fn fr_s14_only_a_fully_unset_policy_uses_the_default() {
         use AccessMode::{Allow, Ask, Deny};
-        let mut policy: AccessPolicy =
-            serde_json::from_str(r#"{"default":"ask","projects":{"alpha":"allow"},"agents":{}}"#)
-                .unwrap();
-        assert!(policy.sessions.is_empty());
+        let mut policy: AccessPolicy = serde_json::from_str(
+            r#"{"default":"ask","projects":{"alpha":"allow"},"agents":{},"sessions":{}}"#,
+        )
+        .unwrap();
         assert_eq!(policy.effective("alpha", "codex", "conversation-a"), Allow);
         assert_eq!(policy.effective("beta", "codex", "conversation-a"), Ask);
         policy.sessions.insert("conversation-a".into(), Deny);

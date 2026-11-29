@@ -153,6 +153,9 @@ jobs:
     name: Editor-conn pin matches OSE
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # The gen-actors scripts download from raw.githubusercontent.com with this token.
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
       - name: Regenerate rpc_ids.rs at the .github/scripts/ose/VERSION tag and compare

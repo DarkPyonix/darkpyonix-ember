@@ -305,22 +305,25 @@ pub fn caption_reserved_width(windows: bool) -> f32 {
     if windows { WINDOWS_CAPTION_BUTTONS_DP } else { 0.0 }
 }
 
-/// The temporary Ember logo (logo B, phoenix fold; D35, rework pending).
-pub const MARK_SVG: &str = include_str!("../../../assets/brand/mark.svg");
-pub const MARK_SM_SVG: &str = include_str!("../../../assets/brand/mark-sm.svg");
-pub const APP_ICON_SVG: &str = include_str!("../../../assets/brand/app-icon.svg");
-pub const FAVICON_SVG: &str = include_str!("../../../assets/brand/favicon.svg");
+/// The simplified DarkPyonix mark for the app bar (FR-L40, #1177): one flat `currentColor`
+/// silhouette, tinted to `BRAND_MARK_LIGHT` or `BRAND_MARK_DARK` (the mockup's `--brand-mark`).
+/// The full logo is drawn only at the Ember editor's top left (`editor_icons.rs`) and as the app
+/// icon the release workflow packs; `tests/fr_l40_logo_use.rs` keeps it that way.
+pub const MARK_SIMPLE_SVG: &str = include_str!("../../../assets/brand/mark-simple.svg");
 
-/// Up to this size (dp) the small mark is used, above it the full one.
-pub const MARK_SM_MAX: f32 = 32.0;
+/// The mockup's `--brand-mark` in the light theme (`#e8642f`).
+pub const BRAND_MARK_LIGHT: u32 = 0xffe8_642f;
+/// The mockup's `--brand-mark` in the dark theme (`#ff8a4c`).
+pub const BRAND_MARK_DARK: u32 = 0xffff_8a4c;
 
-/// Which SVG a mark of `size` dp uses.
-pub fn mark_svg_for(size: f32) -> &'static str {
-    if size <= MARK_SM_MAX {
-        MARK_SM_SVG
-    } else {
-        MARK_SVG
-    }
+/// The app bar mark's colour for the scheme.
+pub fn brand_mark_argb(dark: bool) -> u32 {
+    if dark { BRAND_MARK_DARK } else { BRAND_MARK_LIGHT }
+}
+
+/// The app bar mark as an SVG document tinted for the scheme.
+pub fn brand_mark_doc(dark: bool) -> String {
+    tinted_svg(MARK_SIMPLE_SVG, 28.0, brand_mark_argb(dark))
 }
 
 #[cfg(test)]
@@ -549,23 +552,12 @@ mod tests {
     }
 
     #[test]
-    fn logo_assets_exist_and_are_svg() {
-        for (name, svg) in [
-            ("mark", MARK_SVG),
-            ("mark-sm", MARK_SM_SVG),
-            ("app-icon", APP_ICON_SVG),
-            ("favicon", FAVICON_SVG),
-        ] {
-            assert!(svg.trim_start().starts_with("<svg"), "{name} is not an SVG");
-            assert!(svg.contains("</svg>"), "{name} is not closed");
-        }
-    }
-
-    #[test]
-    fn logo_uses_the_small_mark_at_32_or_less() {
-        assert_eq!(mark_svg_for(28.0), MARK_SM_SVG);
-        assert_eq!(mark_svg_for(32.0), MARK_SM_SVG);
-        assert_eq!(mark_svg_for(48.0), MARK_SVG);
+    fn fr_l40_brand_mark_is_tinted_per_scheme() {
+        assert!(MARK_SIMPLE_SVG.contains("currentColor"));
+        let light = brand_mark_doc(false);
+        let dark = brand_mark_doc(true);
+        assert!(light.contains("#e8642f") && !light.contains("currentColor"), "{light}");
+        assert!(dark.contains("#ff8a4c") && !dark.contains("currentColor"), "{dark}");
     }
 
     #[test]

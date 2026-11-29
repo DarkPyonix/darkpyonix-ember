@@ -1,6 +1,7 @@
 //! The Home screen (FR-L11, FR-L15, FR-L16, FR-L23, `docs/DESIGN.md` section 6.1): a chat-first
 //! top (greeting, the large composer, project, model, mode and computer chips, suggestion
-//! chips) and the dashboard below it.
+//! chips) and the dashboard, which a pull from the top or the app bar's mark opens over the page
+//! (FR-L39, `ui::dash_pull`).
 //!
 //! The decisions are plain functions and types in the first half of this file, unit-tested
 //! without a renderer. The components in the second half only hand them to dioxus-compose.

@@ -64,8 +64,10 @@ pub fn local_tz(at: i64) -> i64 {
         .unwrap_or(0)
 }
 
-/// The placeholder picture: a circle in the harness colour (an agent) or the grey family (a
-/// person), with the first letter. TODO(FR-L22): the team characters replace it for agents.
+/// The letter picture: a circle in the harness colour or the grey family (a person), with the
+/// first letter. An agent whose harness is known is drawn as its team character instead
+/// (FR-L22, [`crate::app::ui::channels::avatar_kind`]); this picture is for people, for an agent
+/// whose harness the message does not name, and for a row with no member, as FR-L12 says.
 pub fn Avatar(name: &str, harness: &str, size: f32) {
     let (fg, bg) = pill_colors(harness_tone(harness).into(), ember_theme().palette);
     let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();

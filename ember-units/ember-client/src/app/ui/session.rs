@@ -13,15 +13,15 @@
 //!
 //! What the pinned toolkit or the server cannot do yet, with the workaround used
 //! (`GAPS-WORKLIST.md`):
-//! - no drag and drop between panes (GAPS: 앱 내부 드래그 앤 드롭): a pane's menu moves it left
-//!   or right, and a member picked in the side list is added as a pane. TODO: drag to swap and
-//!   split on an edge when the toolkit has drag sources and targets;
+//! - panes are not dragged yet (FR-L18 asks for drag to swap or split): a pane's menu moves it
+//!   left or right ([`move_pane`]), and a member picked in the side list is added as a pane;
 //! - no back stack (GAPS: 뒤로 가기 스택): the side list sheet and the right panel sheet close
 //!   with their own buttons;
 //! - only three size classes (GAPS: 창 폭 레이아웃): expanded shows the side list as a column
 //!   and two panes per row; medium and compact use a sheet and one pane at a time;
-//! - the Terminal toggle is read-only (`term_pane`) and says "no terminal" for a member until
-//!   there is a way to attach to an agent session's terminal (TODO(#325));
+//! - the Terminal toggle attaches read-only to the project's agent terminal (`term_pane`,
+//!   `terminal_stream::pick_agent_terminal`); the node's list does not link a terminal to a
+//!   session, so with two or more running it names none rather than guess;
 //! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
 
 use std::collections::HashSet;

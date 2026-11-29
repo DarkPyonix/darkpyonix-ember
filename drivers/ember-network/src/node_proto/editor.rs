@@ -1,9 +1,6 @@
 //! The bodies of the node's editor routes: `POST /ide/ose` (SPEC FR-W4b, `INTENT.md` D55) and
 //! `/editor/settings` (SPEC FR-W7a, D56), with the checks both the server and the node run on
 //! them.
-//!
-//! They came from ember-node's `ose_api`, `editor_settings`, `editor_manager` and `ose` modules in
-//! #1182, which re-export them. Their JSON is unchanged.
 
 use std::path::PathBuf;
 

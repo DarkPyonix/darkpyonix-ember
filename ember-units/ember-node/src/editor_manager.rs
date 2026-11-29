@@ -38,8 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// One extension of [`EditorPresets`], in the network driver since #1182 (SPEC FR-D1).
-pub use ember_network::node_proto::editor::EditorExtension;
+use ember_network::node_proto::editor::EditorExtension;
 
 /// The file in the node's state dir that names the manager (`{url, token}`, mode 0600).
 pub const MANAGER_FILE: &str = "manager.json";

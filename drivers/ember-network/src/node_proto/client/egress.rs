@@ -1,5 +1,5 @@
 //! Client side of the node's `/egress` (SPEC FR-R1): one raw SOCKS5 byte stream to the node per
-//! proxied TCP connection. It came from ember-node's `egress` module in #1182.
+//! proxied TCP connection.
 //!
 //! The WebSocket carries the bytes in Binary frames (Text frames are treated as bytes too). An
 //! empty Binary frame means "no more bytes in this direction" (TCP FIN); a side that has both

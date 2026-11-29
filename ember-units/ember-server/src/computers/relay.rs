@@ -17,7 +17,7 @@
 //! present the node's bearer token. Whether codex keeps a URL path when it connects is **[U]**.
 
 use anyhow::Context;
-use crate::computers::node_client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};

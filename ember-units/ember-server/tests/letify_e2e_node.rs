@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_server::computers::node_client::{shell, NodeClient};
+use ember_network::node_proto::client::{shell, NodeClient};
 use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
 use ember_server::transport::ServerTransport;

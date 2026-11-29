@@ -48,7 +48,7 @@ use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 
 use crate::policy::PathPolicy;
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {

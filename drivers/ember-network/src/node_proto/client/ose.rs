@@ -1,9 +1,9 @@
 //! Client side of the node's editor routes, `POST /ide/ose` and its relay (SPEC FR-W4b,
-//! `INTENT.md` D55). It came from ember-node's `ose_api` module in #1182.
+//! `INTENT.md` D55).
 
 use std::path::Path as FsPath;
 
-use ember_network::node_proto::editor::{OseLaunchRequest, OseLaunchResponse, OseTarget};
+use crate::node_proto::editor::{OseLaunchRequest, OseLaunchResponse, OseTarget};
 
 use super::{ClientError, NodeClient, NodeIo};
 

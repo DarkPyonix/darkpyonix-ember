@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ember_node::api::Node;
-use ember_server::computers::node_client::{shell, NodeClient};
+use ember_network::node_proto::client::{shell, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;

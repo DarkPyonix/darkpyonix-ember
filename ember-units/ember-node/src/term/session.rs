@@ -27,7 +27,7 @@ use super::screen::Screen;
 use super::Shared;
 use crate::exec::{kill_group, DRAIN_GRACE};
 use crate::jobs::now_ms;
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 /// Events queued per client before it is considered too slow and dropped.
 pub const CLIENT_QUEUE: usize = 512;

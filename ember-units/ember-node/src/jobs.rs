@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 use crate::exec::{self, kill_group};
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 /// Bytes of output kept per job.
 pub const TAIL_BYTES: usize = 256 * 1024;

@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 
 #[path = "common/term_server.rs"]
 mod term_server;

@@ -23,7 +23,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use sysinfo::{Components, Disks, Networks, ProcessesToUpdate, System, MINIMUM_CPU_UPDATE_INTERVAL};
 
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 pub const DEFAULT_TOP: usize = 20;
 pub const MAX_TOP: usize = 200;

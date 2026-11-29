@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::jobs::{now_ms, Jobs, Removal};
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 #[cfg(unix)]
 use self::pty::Pty;

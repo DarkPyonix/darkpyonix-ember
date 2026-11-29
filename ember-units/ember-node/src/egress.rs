@@ -53,13 +53,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::api::Node;
-use crate::client::{ClientError, NodeClient};
-use crate::proto::{ErrorBody, ErrorCode};
-
-/// The SOCKS5 values and the small SOCKS5 client both ends of `/egress` share, in the network
-/// driver since #1182 (SPEC FR-D1).
-pub use ember_network::node_proto::socks5::{
-    client_connect, reply, Target, ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6, CMD_CONNECT, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT,
+use ember_network::node_proto::{ErrorBody, ErrorCode};
+use ember_network::node_proto::socks5::{
+    reply, Target, ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6, CMD_CONNECT, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT,
     METHOD_NONE_ACCEPTABLE, METHOD_NO_AUTH, METHOD_USER_PASS, SOCKS_VERSION,
 };
 
@@ -451,65 +447,10 @@ async fn pump_axum<IO: AsyncRead + AsyncWrite>(ws: WebSocket, io: IO) {
     let _ = sink.close().await;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Client side
-
-/// Client side of `/egress`: one raw SOCKS5 byte stream to the node.
-pub type EgressStream = tokio_tungstenite::WebSocketStream<crate::client::NodeIo>;
-
-impl NodeClient {
-    /// Open `/egress`. Bytes go both ways as Binary frames; see the module docs.
-    pub async fn egress(&self) -> Result<EgressStream, ClientError> {
-        self.websocket("/egress").await
-    }
-}
-
-/// Copy bytes between `io` (e.g. a TCP connection from Chrome) and an `/egress` stream until
-/// both directions are done or either side closes. ember server's loopback SOCKS listener calls
-/// this once per accepted connection.
-pub async fn bridge<IO: AsyncRead + AsyncWrite>(io: IO, ws: EgressStream) -> anyhow::Result<()> {
-    use tokio_tungstenite::tungstenite::Message as TMessage;
-    let (mut sink, mut stream) = ws.split();
-    let (mut rd, mut wr) = tokio::io::split(io);
-    let mut buf = vec![0u8; PIPE_BUF];
-    let (mut in_eof, mut out_eof) = (false, false);
-    loop {
-        if in_eof && out_eof {
-            let _ = sink.send(TMessage::Close(None)).await;
-            break;
-        }
-        tokio::select! {
-            m = stream.next() => {
-                let bytes: Vec<u8> = match m {
-                    Some(Ok(TMessage::Binary(b))) => b.to_vec(),
-                    Some(Ok(TMessage::Text(t))) => t.as_str().as_bytes().to_vec(),
-                    Some(Ok(TMessage::Ping(_) | TMessage::Pong(_) | TMessage::Frame(_))) => continue,
-                    Some(Ok(TMessage::Close(_))) | None => break,
-                    Some(Err(e)) => return Err(e.into()),
-                };
-                if bytes.is_empty() {
-                    in_eof = true;
-                    let _ = wr.shutdown().await;
-                } else if !in_eof {
-                    wr.write_all(&bytes).await?;
-                }
-            }
-            r = rd.read(&mut buf), if !out_eof => match r {
-                Ok(0) | Err(_) => {
-                    out_eof = true;
-                    sink.send(TMessage::binary(Vec::<u8>::new())).await?;
-                }
-                Ok(n) => sink.send(TMessage::binary(buf[..n].to_vec())).await?,
-            },
-        }
-    }
-    let _ = sink.close().await;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_network::node_proto::socks5::client_connect;
 
     /// A TCP echo server; returns its address.
     async fn echo(bind: &str) -> Option<SocketAddr> {

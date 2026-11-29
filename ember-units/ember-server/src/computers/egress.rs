@@ -7,7 +7,7 @@
 //! ```
 //!
 //! The listener does not parse SOCKS5: each accepted connection gets its own `/egress` stream
-//! and bytes are copied unchanged ([`super::node_client::bridge`]), so Chrome's SOCKS5 client
+//! and bytes are copied unchanged ([`ember_network::node_proto::client::bridge`]), so Chrome's SOCKS5 client
 //! talks to the node's SOCKS5 server end to end and DNS is resolved on the node. Chrome cannot
 //! authenticate to a SOCKS5 proxy, so the listener is bound to loopback without authentication:
 //! any local process on the ember server can use it while it runs (the same trust boundary as the
@@ -16,7 +16,7 @@
 use std::net::SocketAddr;
 
 use anyhow::Context;
-use crate::computers::node_client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 
 /// A running listener for one computer. Dropping it stops accepting connections; connections
 /// already open finish on their own.
@@ -66,7 +66,7 @@ impl EgressListener {
                             return;
                         }
                     };
-                    if let Err(e) = super::node_client::bridge(stream, ws).await {
+                    if let Err(e) = ember_network::node_proto::client::bridge(stream, ws).await {
                         tracing::debug!("egress connection ended: {e:#}");
                     }
                 });

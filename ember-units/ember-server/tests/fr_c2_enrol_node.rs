@@ -1429,7 +1429,7 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     let node = Node::new(NodeConfig::new(new_token, vec![node_dir.path().to_path_buf()])).unwrap();
     let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list(allowed)).unwrap());
 
-    let stale_client = ember_server::computers::node_client::NodeClient::over_transport(
+    let stale_client = ember_network::node_proto::client::NodeClient::over_transport(
         dialer.clone(),
         PeerAddr::new(node_key.peer_id()),
         &old_token,

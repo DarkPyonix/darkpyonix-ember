@@ -1,7 +1,6 @@
-//! Client side of the node's `/editor/settings` (SPEC FR-W7a, `INTENT.md` D56). It came from
-//! ember-node's `editor_settings` module in #1182.
+//! Client side of the node's `/editor/settings` (SPEC FR-W7a, `INTENT.md` D56).
 
-use ember_network::node_proto::editor::{ApplyReport, EditorSettingsState, NodeEditorSettings};
+use crate::node_proto::editor::{ApplyReport, EditorSettingsState, NodeEditorSettings};
 
 use super::{ClientError, NodeClient};
 

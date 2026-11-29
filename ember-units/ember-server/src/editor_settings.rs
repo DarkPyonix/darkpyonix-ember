@@ -40,7 +40,7 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use crate::computers::node_client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_node::editor_manager::EditorRelays;
 use ember_node::editor_settings::Cli;
 use ember_network::node_proto::editor::{validate_parts, ApplyReport, EditorExtension, EditorServer, NodeEditorSettings};

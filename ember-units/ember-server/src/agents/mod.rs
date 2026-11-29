@@ -181,7 +181,7 @@ pub struct StartRequest {
     /// The node API of the session's current computer, when it is not this server. Set for
     /// adapters that perform the agent's tool I/O themselves: the ACP adapter serves the agent's
     /// `fs/*` and `terminal/*` requests through it ([`acp`]). `None` = this server.
-    pub computer: Option<crate::computers::node_client::NodeClient>,
+    pub computer: Option<ember_network::node_proto::client::NodeClient>,
     /// Start as a native fork of another session instead of a new or resumed one (FR-S5). Set only
     /// for a fork whose parent the agent can fork. `resume_native_id` is `None` then. An adapter
     /// that fails to fork returns an error; the session layer falls back to the conversation copy.

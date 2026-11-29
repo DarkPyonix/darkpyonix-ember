@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use ember_server::computers::node_client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_network::node_proto::ErrorCode;
 use ember_server::computers::local_node::denied_paths;
 use ember_server::computers::{self, Computers, Registry};

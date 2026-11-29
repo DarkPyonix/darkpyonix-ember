@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_node::client::{shell, ClientError, NodeClient};
+use ember_network::node_proto::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 
 const TOKEN: &str = "test-token";
 
@@ -317,7 +317,7 @@ async fn dropping_the_exec_connection_kills_the_command() {
 }
 
 /// Collect PTY output until `needle` appears.
-async fn pty_until(s: &mut ember_node::client::ExecSession, out: &mut String, needle: &str) {
+async fn pty_until(s: &mut ember_network::node_proto::client::ExecSession, out: &mut String, needle: &str) {
     while !out.contains(needle) {
         let next = tokio::time::timeout(Duration::from_secs(60), s.recv())
             .await

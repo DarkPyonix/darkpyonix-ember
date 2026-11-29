@@ -24,8 +24,7 @@ use std::time::{Duration, Instant};
 mod process;
 use process::ManagedChild;
 
-/// The check of an extension id and version, in the network driver since #1182 (SPEC FR-D1).
-pub use ember_network::node_proto::editor::extension_spec;
+use ember_network::node_proto::editor::extension_spec;
 
 /// The message of an extension command refused because there is no OSE binary on the server's
 /// machine. It names the install step (SPEC FR-W4 acceptance step 6, #83).

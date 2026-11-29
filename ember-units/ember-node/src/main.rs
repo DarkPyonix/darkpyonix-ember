@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
         return Err(ember_node::exec_server::run_stdio());
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_node::keystore::install_from_env()?;
+    ember_network::node_proto::keystore::install_from_env()?;
     if args.get(1).map(String::as_str) == Some("hub") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -141,7 +141,7 @@ async fn serve() -> anyhow::Result<()> {
         println!("ember node peer addr: {}", serde_json::to_string(&addr)?);
         tracing::info!(
             peer = %t.peer_id(),
-            service = transport::NODE_SERVICE,
+            service = ember_network::node_proto::NODE_SERVICE,
             allowed = allowed.len(),
             "ember node serving over the transport"
         );

@@ -29,9 +29,9 @@ use std::collections::BTreeMap;
 use std::process::exit;
 use std::time::{Duration, Instant};
 
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::LocalEndpoint;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 use ember_platform::types::{Program, PtySize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
@@ -289,8 +289,9 @@ async fn run(cmd: Cmd, o: Opts) -> anyhow::Result<i32> {
     }
 }
 
+/// `-l` where the shell starts as a login shell (macOS, as Terminal and VS Code do there).
 fn login_flag() -> Option<String> {
-    cfg!(target_os = "macos").then(|| "-l".to_string())
+    ember_platform::os::current().is_macos().then(|| "-l".to_string())
 }
 
 async fn create(client: &NodeClient, o: &Opts, argv: Vec<String>, mode: &str) -> anyhow::Result<String> {

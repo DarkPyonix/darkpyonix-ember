@@ -291,13 +291,14 @@ pub fn detect() -> Option<Tool> {
             .status()
             .is_ok_and(|s| s.success())
     };
-    if cfg!(target_os = "macos") {
+    let os = ember_platform::os::current();
+    if os.is_macos() {
         let bin = first_file([PathBuf::from("/usr/bin/sandbox-exec")])?;
         let truth = first_file([PathBuf::from("/usr/bin/true"), PathBuf::from("/bin/true")])?;
         let t = truth.to_string_lossy().into_owned();
         return probe(&bin, &["-p", "(version 1)(allow default)", &t]).then_some(Tool::SandboxExec(bin));
     }
-    if cfg!(target_os = "linux") {
+    if os.is_linux() {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let bin = first_file(std::env::split_paths(&path).map(|d| d.join("bwrap")))?;
         let truth = first_file([PathBuf::from("/usr/bin/true"), PathBuf::from("/bin/true")])?;

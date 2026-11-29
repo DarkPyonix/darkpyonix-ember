@@ -1,7 +1,8 @@
 //! Secret storage backend for the `MainThreadSecretState` actor
 //! (`$getPassword`, `$setPassword`, `$deletePassword`).
 //!
-//! Desktop builds default to the OS keychain through the `keyring` crate using the same service
+//! Desktop builds default to the OS keychain through the platform driver
+//! ([`ember_platform::keychain`]) using the same service
 //! name as Ember's node and server keystore (`dev.darkpyonix.ember`). Tests inject
 //! [`InMemorySecretStore`] via `SessionConfig::with_secret_store` so they never touch the host
 //! keychain.
@@ -136,83 +137,61 @@ impl SecretStore for InMemorySecretStore {
     }
 }
 
-/// OS keychain backend via the `keyring` crate (macOS Keychain, Windows Credential Manager,
-/// Linux Secret Service).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// OS keychain backend through the platform driver ([`ember_platform::keychain`]: macOS
+/// Keychain, Windows Credential Manager, Linux Secret Service; none on Android and iOS, where
+/// [`OsSecretStore::available`] is `false`).
 #[derive(Debug, Clone)]
 pub struct OsSecretStore {
-    service: String,
+    keychain: ember_platform::keychain::Keychain,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Default for OsSecretStore {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl OsSecretStore {
     pub fn new() -> Self {
-        Self {
-            service: KEYCHAIN_SERVICE.to_owned(),
-        }
+        Self::with_service(KEYCHAIN_SERVICE)
     }
 
     pub fn with_service(service: impl Into<String>) -> Self {
         Self {
-            service: service.into(),
+            keychain: ember_platform::keychain::Keychain::new(service),
         }
     }
 
     /// Probe whether the OS keychain answers on this host without writing any entry.
     pub fn available(&self) -> bool {
-        match keyring::Entry::new(&self.service, "editor-secret-probe")
-            .and_then(|e| e.get_password())
-        {
-            Ok(_) | Err(keyring::Error::NoEntry) => true,
+        match self.keychain.probe() {
+            Ok(()) => true,
             Err(e) => {
-                tracing::debug!(
-                    "ember-editor: OS keychain unavailable for MainThreadSecretState: {e}"
-                );
+                tracing::debug!("ember-editor: OS keychain unavailable for MainThreadSecretState: {e}");
                 false
             }
         }
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl SecretStore for OsSecretStore {
     fn get(&self, extension_id: &str, key: &str) -> Result<Option<String>, String> {
-        let account = account_key(extension_id, key);
-        let entry = keyring::Entry::new(&self.service, &account).map_err(|e| e.to_string())?;
-        match entry.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        self.keychain.get(&account_key(extension_id, key))
     }
 
     fn set(&self, extension_id: &str, key: &str, value: &str) -> Result<(), String> {
-        let account = account_key(extension_id, key);
-        let entry = keyring::Entry::new(&self.service, &account).map_err(|e| e.to_string())?;
-        entry.set_password(value).map_err(|e| e.to_string())
+        self.keychain.set(&account_key(extension_id, key), value)
     }
 
     fn delete(&self, extension_id: &str, key: &str) -> Result<(), String> {
-        let account = account_key(extension_id, key);
-        let entry = keyring::Entry::new(&self.service, &account).map_err(|e| e.to_string())?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        self.keychain.delete(&account_key(extension_id, key))
     }
 }
 
 /// Default [`SecretStore`] used when `SessionConfig::secret_store` is `None`.
 ///
-/// Honours `EMBER_KEYSTORE=file` (in-memory fallback without touching the OS keychain). On desktop
-/// platforms, probes [`OsSecretStore`] and falls back to [`InMemorySecretStore`] when no keychain
+/// Honours `EMBER_KEYSTORE=file` (in-memory fallback without touching the OS keychain). Otherwise
+/// probes [`OsSecretStore`] and falls back to [`InMemorySecretStore`] when no keychain
 /// is available.
 pub fn default_secret_store() -> Arc<dyn SecretStore> {
     if std::env::var("EMBER_KEYSTORE")
@@ -223,14 +202,11 @@ pub fn default_secret_store() -> Arc<dyn SecretStore> {
     {
         return Arc::new(InMemorySecretStore::new());
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let os = OsSecretStore::new();
-        if os.available() {
-            return Arc::new(os);
-        }
-        tracing::info!("ember-editor: OS keychain unavailable; using in-memory secret store");
+    let os = OsSecretStore::new();
+    if os.available() {
+        return Arc::new(os);
     }
+    tracing::info!("ember-editor: OS keychain unavailable; using in-memory secret store");
     Arc::new(InMemorySecretStore::new())
 }
 

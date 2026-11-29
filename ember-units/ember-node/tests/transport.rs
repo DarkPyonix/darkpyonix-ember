@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_node::client::{shell, ClientError, NodeClient};
+use ember_network::node_proto::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 use ember_platform::types::{Program, PtySize};
 use ember_node::transport;
 use ember_network::transport::mem::MemNetwork;
@@ -192,7 +192,7 @@ async fn deadlines_bound_requests_over_the_transport() {
 
     // A peer that accepts streams for the node service but never answers.
     let stuck = f.net.transport();
-    let mut listener = stuck.listen(ember_node::client::NODE_SERVICE).unwrap();
+    let mut listener = stuck.listen(ember_network::node_proto::NODE_SERVICE).unwrap();
     let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let h = held.clone();
     tokio::spawn(async move {

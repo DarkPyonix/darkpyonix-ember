@@ -41,8 +41,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ember_node::client::NodeClient;
-use ember_node::proto::Health;
+use ember_network::node_proto::client::NodeClient;
+use ember_network::node_proto::Health;
 use ember_platform::types::EnvInfo;
 use ember_network::transport::{Dialer, PeerAddr};
 use rusqlite::{params, OptionalExtension};
@@ -683,8 +683,8 @@ impl NodeApi for NodeClient {
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
-        use ember_node::client::ClientError;
-        use ember_node::proto::{ErrorCode, ReadRequest};
+        use ember_network::node_proto::client::ClientError;
+        use ember_network::node_proto::{ErrorCode, ReadRequest};
         let req = ReadRequest { path: path.into(), offset: 0, len: Some(0), hash: true };
         match NodeClient::read(self, &req).await {
             Ok(r) => r

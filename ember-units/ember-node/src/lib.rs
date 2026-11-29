@@ -10,8 +10,8 @@
 //!   peers only (SPEC `FR-N1`, `FR-N3`).
 //! - [`hub`]: registering this computer to the user's darkpyonix.dev account, and the hub's
 //!   address directory and relay (SPEC `FR-N2`).
-//! - [`client`]: the typed client ember server uses, over HTTP or the transport.
-//! - [`proto`]: wire types shared by both.
+//! - The typed client of this API and its wire types are the network driver's
+//!   (`ember_network::node_proto`, SPEC `FR-D1`), shared with ember server.
 //! - [`term`]: persistent terminal sessions (SPEC §P), owned by the daemon, attachable by many
 //!   clients, with a terminal model for redraw on attach; the `ember-term` binary
 //!   (`src/bin/ember-term.rs`) attaches a local terminal (e.g. VS Code's) to one.
@@ -24,12 +24,10 @@
 //!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
 pub mod api;
-pub mod client;
 pub mod config;
 pub mod egress;
 pub mod enrol;
 pub mod enrol_cli;
-pub mod enrol_seal;
 pub mod exec_server;
 pub mod fs;
 pub mod fs_watch;
@@ -37,14 +35,12 @@ pub mod git;
 pub mod git_conflict;
 pub mod hub;
 pub mod jobs;
-pub mod keystore;
 pub mod metrics;
 pub mod editor_manager;
 pub mod editor_settings;
 pub mod ose;
 pub mod ose_api;
 pub mod policy;
-pub mod proto;
 pub mod term;
 pub mod transfers;
 pub mod transport;

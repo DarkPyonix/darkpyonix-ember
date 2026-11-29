@@ -7,15 +7,16 @@ license = "Apache-2.0"
 
 [dependencies]
 anyhow = "1"
-# The ember node API types and typed client (computers, FR-X1–FR-X3).
+# The node run in this process for the local computer, its editor manager and the OSE code.
 ember-node = { path = "../ember-node" }
 # The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
 ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
-# streams (SPEC FR-F1..FR-F10, #487).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer"] }
+# streams (SPEC FR-F1..FR-F10, #487). `node-client`: the node API's messages, the key store, the
+# enrolment seal and the one typed node client (SPEC FR-D1, #1182).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -56,10 +57,6 @@ nfsserve = { version = "0.11", optional = true }
 # apart from other read errors by type (it was a dev dependency only until #591).
 http-body-util = "0.1"
 
-# Project mount, Linux server: FUSE through fusermount3 (MIT; edition 2024, rustc >= 1.85).
-[target.'cfg(target_os = "linux")'.dependencies]
-fuser = { version = "0.18", optional = true }
-
 # The owner claim pipe on Windows (FR-S12, #815): the pipe's access list, the client's pid and
 # user, and the process snapshot. windows-sys 0.61.2 is already in Cargo.lock (through tokio and
 # others); these features were checked in its registry sources.
@@ -77,7 +74,9 @@ windows-sys = { version = "0.61", features = [
 # Mount a Claude Code session's project directory from its computer (src/computers/mount.rs).
 # macOS: `mount-nfs`; Linux: `mount-fuse` (or `mount-nfs`, which needs root to mount there).
 mount-nfs = ["dep:nfsserve"]
-mount-fuse = ["dep:fuser"]
+# The FUSE front end is the platform driver's (`ember_platform::fuse`: fuser and fusermount3 on
+# Linux, `Unsupported` elsewhere).
+mount-fuse = ["ember-platform/fuse"]
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
 

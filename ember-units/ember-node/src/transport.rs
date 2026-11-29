@@ -28,7 +28,7 @@ use ember_network::transport::http::HttpListener;
 use ember_network::transport::{PeerGate, PeerId, Transport};
 
 use crate::api::{self, Node};
-pub use crate::client::NODE_SERVICE;
+use ember_network::node_proto::NODE_SERVICE;
 
 pub const ENABLE_ENV: &str = "EMBER_NODE_TRANSPORT";
 pub const ALLOWED_PEERS_ENV: &str = "EMBER_NODE_ALLOWED_PEERS";
@@ -73,7 +73,7 @@ impl TransportMode {
         if let Some(dir) = state_dir {
             // A key moved to the OS keystore leaves `transport.key.migrated` (FR-S13).
             let has_key = dir.join(KEY_FILE).is_file()
-                || crate::keystore::migrated_marker(&dir.join(KEY_FILE)).is_file();
+                || ember_network::node_proto::keystore::migrated_marker(&dir.join(KEY_FILE)).is_file();
             let has_server_peer = crate::enrol::read_enrolment(dir)
                 .ok()
                 .flatten()
@@ -138,7 +138,7 @@ pub fn allowed_peers(state_dir: Option<&Path>) -> anyhow::Result<Vec<PeerId>> {
 /// the hub's relay and directory when the node is registered ([`crate::hub::discovered_transport_config`]),
 /// otherwise with the relay from `EMBER_RELAY_URL`.
 pub async fn bind(state_dir: &Path) -> anyhow::Result<Transport> {
-    let key = crate::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
+    let key = ember_network::node_proto::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
     Ok(Transport::bind(crate::hub::discovered_transport_config(state_dir, key).await?).await?)
 }
 

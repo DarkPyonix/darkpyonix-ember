@@ -60,7 +60,7 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 # launcher's dependency graph (`.github/scripts/checks/check-no-webview.sh` and
 # `tests/no_webview.rs` check the default features). The three `tracing-subscriber` features are
 # that crate's defaults, which the host's logger had as its own crate.
-ide-webview = ["dep:wry", "dep:tao", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
+ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
 
 [dependencies]
 # The one-time token the shell hands its editor windows (SPEC FR-S12, #1042).
@@ -85,6 +85,11 @@ dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "
 # server uses. `hub`: the darkpyonix.dev hub, where the app registers as a `client` device and
 # pairs with a main server of the account (SPEC FR-N9, FR-N2, #1044).
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
+# The platform driver (SPEC FR-D3): the OS value the UI branches on, the URL handler, the
+# non-blocking token open, the OS keychain (`keychain`) and Velopack's installer
+# (`self-update`, NFR-R2). Not its `host` feature: the client does not link the PTY and process
+# crates. `ide-webview` adds its `webview` feature.
+ember-platform = { path = "../../drivers/ember-platform", default-features = false, features = ["keychain", "self-update"] }
 alacritty_terminal = { version = "0.26", default-features = false }
 base64 = "0.22"
 # The routine form validates and previews cron in the scheduler's IANA time zones.
@@ -137,16 +142,6 @@ uuid = { version = "1", features = ["v4"] }
 tao = { version = "0.33", optional = true }
 wry = { version = "0.51", optional = true }
 
-# Installs and updates the desktop app (SPEC NFR-R2, #880): the startup hook and the update
-# check against the feed on GitHub Releases. Not on Android or iOS, which Velopack does not
-# install. 1.2.161 matches the `vpk` the release job packs with.
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-velopack = "1.2.161"
-# OS keychain for the editor core's MainThreadSecretState (macOS Keychain, Windows Credential
-# Manager, Linux Secret Service). The same crate and features as ember-node; Android and iOS use
-# the fallback backend.
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
-
 [dev-dependencies]
 tempfile = "3"
 # The in-process hub for the hub pairing tests (`tests/fr_n9_hub_pairing.rs`, #1044).
@@ -166,7 +161,3 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 # Compile-fail cases (`tests/compile_fail.rs`): calls the UI API must refuse to build.
 trybuild = "1"
-
-# Only to check the spelled O_NONBLOCK in src/core/token.rs against the real value (#430).
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"

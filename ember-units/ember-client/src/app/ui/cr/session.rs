@@ -6,7 +6,7 @@
 //! views: **멀티** (panes side by side, pane tabs per project), **싱글** (one member's
 //! conversation plus a right panel) and **상태** (kanban).
 //!
-//! The pure decisions (`SessionView`, `PaneLayout`, `SideListMode`, `KanbanColumn`, `IdeChoice`,
+//! The pure decisions (`SessionView`, `SideListMode`, `KanbanColumn`, `IdeChoice`,
 //! `PaneMove`, `PaneTab`, `ProjectPanes`, `PaneToggle`, `InfoCard`, `side_sections`, `kanban`,
 //! `lease_plan`, `model_chip_label`, `mode_chip_label`, `environment_rows`, etc.) live in
 //! `crate::app::ui::session` and are re-exported here unchanged.
@@ -35,11 +35,11 @@ pub use crate::app::ui::session::{
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
     SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
     cpu_fill_tone, pr_count_text, pr_rows, session_count_rows, subagent_tree, token_rows,
-    token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneLayout, PaneMove, PaneTab,
+    token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
-    move_pane, multi_pane_layout, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
+    move_pane, multi_view_paged, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
     side_sections, single_target, toolbar_fold_level, toolbar_width, view_chips_below,
     view_from_saved, visible_panes, tab_rows, drop_pane,
 };
@@ -1551,7 +1551,7 @@ pub fn Pane(
     member: &Member,
     all: &[String],
     order: &[String],
-    per_row: usize,
+    columns: usize,
     arm: Option<DragArm>,
     on_enlarge: impl Fn(String) + Clone + 'static,
 ) {
@@ -1564,14 +1564,13 @@ pub fn Pane(
     let all_owned = all.to_vec();
     let order_owned = order.to_vec();
     let narrow_pane = window.width_dp < 1150.0;
-    let pane_cols = if window.width_dp >= 700.0 { 2 } else { 1 };
     let nav_dp = match crate::app::ui::shell::nav_mode(window.width_dp, false) {
         crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
         crate::app::ui::shell::ShellMode::Rail => RAIL_W,
         crate::app::ui::shell::ShellMode::Sidebar => SIDE_W,
     };
     let icon_toggle =
-        pane_header_uses_icon_toggle(pane_width(window.width_dp, pane_cols, nav_dp));
+        pane_header_uses_icon_toggle(pane_width(window.width_dp, columns, nav_dp));
 
     let toggle = remember_with_key(id.clone(), || mutable_state_of(PaneToggle::Conversation));
     let menu = remember_with_key(id.clone(), || mutable_state_of(false));
@@ -1713,7 +1712,7 @@ pub fn Pane(
                                 move || {
                                     let (all_c, id_c) = (all_close.clone(), id_close.clone());
                                     edit_panes(&ui_close, &proj_close, move |pp| {
-                                        close_pane(pp.active_tab_mut(), &all_c, per_row, &id_c);
+                                        close_pane(pp.active_tab_mut(), &all_c, &id_c);
                                     });
                                 },
                                 || NavIcon(ICON_CLOSE_SVG, p.muted.to_argb(), 14.0),
@@ -1758,7 +1757,7 @@ pub fn Pane(
                     if let Some(&dir) = move_dirs.get(idx) {
                         let (all_c, id_c) = (all_mv.clone(), id_mv.clone());
                         edit_panes(&ui_mv, &proj_mv, move |pp| {
-                            reorder_pane(pp.active_tab_mut(), &all_c, per_row, &id_c, dir);
+                            reorder_pane(pp.active_tab_mut(), &all_c, &id_c, dir);
                         });
                     }
                 },
@@ -1850,7 +1849,6 @@ fn PaneGrid(
     members: &[Member],
     all: &[String],
     rows: &[Vec<String>],
-    per_row: usize,
     on_enlarge: impl Fn(String) + Clone + 'static,
 ) {
     let ui = shared_ui().clone();
@@ -1906,7 +1904,6 @@ fn PaneGrid(
                                 let _ = drop_pane(
                                     pp.active_tab_mut(),
                                     &all,
-                                    per_row,
                                     &drop.source,
                                     &drop.target,
                                     drop.zone,
@@ -1957,6 +1954,7 @@ fn PaneGrid(
             let (pr, ms, al, vs, enl, arm, dimmed) =
                 (proj.clone(), members.clone(), all.clone(), flat.clone(), on_enlarge.clone(), arm.clone(), dimmed.clone());
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = row_mod, content = move || {
+                    let columns = row_c.len();
                     for id in row_c.iter() {
                         let m_opt = ms.iter().find(|m| &m.session_id == id).cloned();
                         let alpha = if dimmed.as_deref() == Some(id.as_str()) { DRAG_SOURCE_ALPHA } else { 1.0 };
@@ -1967,7 +1965,7 @@ fn PaneGrid(
                                     .fill_max_height()
                                     .alpha(alpha), content = move || {
                                 if let Some(m) = m_opt {
-                                    Pane(&pr_p, &m, &al_p, &vs_p, per_row, Some(arm_p), enl_p);
+                                    Pane(&pr_p, &m, &al_p, &vs_p, columns, Some(arm_p), enl_p);
                                 }
                             }) };
                     }
@@ -2022,7 +2020,7 @@ pub fn MultiView(
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
-    let layout = multi_pane_layout(window.width_dp, window.class);
+    let paged = multi_view_paged(window.width_dp, window.class);
     let proj_owned = project.to_string();
     let members_vec = members.to_vec();
 
@@ -2031,7 +2029,7 @@ pub fn MultiView(
 
     let all: Vec<String> = members_vec.iter().map(|m| m.session_id.clone()).collect();
     let panes = panes_of(&ui, &proj_owned);
-    let rows = tab_rows(panes.active_tab(), &all, layout.per_row);
+    let rows = tab_rows(panes.active_tab(), &all);
     let vis: Vec<String> = rows.iter().flatten().cloned().collect();
     use_leases_cr(&vis, focus.as_deref());
 
@@ -2133,7 +2131,7 @@ pub fn MultiView(
                                         );
                                     }) };
                             }) };
-                    } else if layout.paged {
+                    } else if paged {
                         // Sideways strip, one pane per screen width (mockup `.mv` at 560 px,
                         // `scroll-snap-type:x mandatory`), instead of a previous / next pager.
                         // Each slot is a direct child of the ScrollRow and as wide as the strip,
@@ -2167,7 +2165,6 @@ pub fn MultiView(
                             &members_vec,
                             &all,
                             &rows,
-                            layout.per_row,
                             on_enlarge.clone(),
                         );
                     }
@@ -2181,7 +2178,6 @@ pub fn MultiView(
                 let u_add = ui.clone();
                 let pr_add = proj_owned.clone();
                 let all_add = all.clone();
-                let per_row_add = layout.per_row;
                 OptionSheet(
                     add_menu.get(),
                     &labels,
@@ -2192,7 +2188,7 @@ pub fn MultiView(
                         if let Some(m) = hidden_c.get(idx) {
                             let (al, id) = (all_add.clone(), m.session_id.clone());
                             edit_panes(&u_add, &pr_add, move |pp| {
-                                add_pane(pp.active_tab_mut(), &al, per_row_add, &id);
+                                add_pane(pp.active_tab_mut(), &al, &id);
                             });
                         }
                     },
@@ -4887,10 +4883,8 @@ pub fn SessionScreen(focus: Option<String>) {
             match now {
                 SessionView::Multi if same => {
                     let all: Vec<String> = members.iter().map(|m| m.session_id.clone()).collect();
-                    let window = crate::app::ui::window_size::window_size_untracked();
-                    let per_row = multi_pane_layout(window.width_dp, window.class).per_row;
                     edit_panes(&ui, &proj, move |pp| {
-                        add_pane(pp.active_tab_mut(), &all, per_row, &id);
+                        add_pane(pp.active_tab_mut(), &all, &id);
                     });
                 }
                 SessionView::Status => {
@@ -5651,7 +5645,7 @@ mod tests {
         let src = include_str!("session.rs").split("mod tests {").next().unwrap();
         let mv = src.split("pub fn MultiView(").nth(1).unwrap();
         let mv = mv.split("\npub fn ").next().unwrap();
-        let paged = mv.split("} else if layout.paged {").nth(1).unwrap();
+        let paged = mv.split("} else if paged {").nth(1).unwrap();
         let paged = paged.split("PaneGrid(").next().unwrap();
         assert!(paged.contains("ScrollRow!("));
         assert!(paged.contains(".width(pane_w)"));
@@ -5659,7 +5653,10 @@ mod tests {
         assert!(paged.contains("snap = Snap::ItemStart"));
         assert!(!paged.contains("TODO(compose-rust#547)"));
         assert!(!paged.contains("spacing = SWIPE_GAP"));
-        assert!(mv.contains("multi_pane_layout(window.width_dp, window.class)"));
+        assert!(mv.contains("multi_view_paged(window.width_dp, window.class)"));
+        // FR-L18.2: above 560 dp the saved rows are the layout; no width sets a per-row count.
+        assert!(mv.contains("tab_rows(panes.active_tab(), &all)"));
+        assert!(!mv.contains("per_row"));
         assert!(!paged.contains("\"이전\""));
         assert!(!paged.contains("\"다음\""));
     }

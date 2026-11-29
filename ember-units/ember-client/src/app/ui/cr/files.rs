@@ -985,18 +985,21 @@ pub fn receiver_is_this_device(server_url: &str, over_transport: bool) -> bool {
 }
 
 /// The OS command that shows `path` selected in its folder (`FR-F8`): Finder's `open -R`,
-/// Explorer's `/select,`, or the folder itself with `xdg-open`. Never a shell.
-pub fn reveal_file_command(path: &std::path::Path) -> (&'static str, Vec<std::ffi::OsString>) {
+/// Explorer's `/select,`, or the folder itself with `xdg-open`. Never a shell. `os` is the
+/// running platform's name (`std::env::consts::OS`), passed in so no `cfg` picks it (FR-D3).
+pub fn reveal_file_command(os: &str, path: &std::path::Path) -> (&'static str, Vec<std::ffi::OsString>) {
     use std::ffi::OsString;
-    if cfg!(target_os = "macos") {
-        ("open", vec![OsString::from("-R"), path.as_os_str().to_os_string()])
-    } else if cfg!(target_os = "windows") {
-        let mut arg = OsString::from("/select,");
-        arg.push(path.as_os_str());
-        ("explorer", vec![arg])
-    } else {
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(path);
-        ("xdg-open", vec![dir.as_os_str().to_os_string()])
+    match os {
+        "macos" => ("open", vec![OsString::from("-R"), path.as_os_str().to_os_string()]),
+        "windows" => {
+            let mut arg = OsString::from("/select,");
+            arg.push(path.as_os_str());
+            ("explorer", vec![arg])
+        }
+        _ => {
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(path);
+            ("xdg-open", vec![dir.as_os_str().to_os_string()])
+        }
     }
 }
 
@@ -1017,7 +1020,7 @@ pub fn reveal_received_file(path: &std::path::Path) -> Result<(), &'static str> 
     if !path.is_file() {
         return Err(RECEIVED_FILE_MISSING);
     }
-    let (program, args) = reveal_file_command(path);
+    let (program, args) = reveal_file_command(std::env::consts::OS, path);
     let mut cmd = std::process::Command::new(program);
     #[cfg(windows)]
     {
@@ -2056,14 +2059,13 @@ mod tests {
     fn fr_f8_reveal_uses_the_file_manager_without_a_shell() {
         use std::ffi::OsString;
         let target = std::path::Path::new("/data/received/notes.pdf");
-        let (bin, args) = reveal_file_command(target);
-        assert!(!matches!(bin, "sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell"));
-        #[cfg(target_os = "macos")]
-        assert_eq!((bin, args), ("open", vec![OsString::from("-R"), OsString::from(target)]));
-        #[cfg(target_os = "windows")]
-        assert_eq!((bin, args), ("explorer", vec![OsString::from(format!("/select,{}", target.display()))]));
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        assert_eq!((bin, args), ("xdg-open", vec![OsString::from("/data/received")]));
+        for os in ["macos", "windows", "linux"] {
+            let (bin, _) = reveal_file_command(os, target);
+            assert!(!matches!(bin, "sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell"), "{os}");
+        }
+        assert_eq!(reveal_file_command("macos", target), ("open", vec![OsString::from("-R"), OsString::from(target)]));
+        assert_eq!(reveal_file_command("windows", target), ("explorer", vec![OsString::from(format!("/select,{}", target.display()))]));
+        assert_eq!(reveal_file_command("linux", target), ("xdg-open", vec![OsString::from("/data/received")]));
     }
 
     /// FR-F8 (#1221): the cache is the OS cache folder's `ember/`, else the data folder's

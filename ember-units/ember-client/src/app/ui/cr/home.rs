@@ -715,7 +715,7 @@ fn PhoneLogo(ui: &SharedUi) {
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().padding(SP[2]), {
         super::components::NamedClickable(
             super::a11y::DASH_OPEN,
-            Modifier::new().size(36.0, 36.0).corner_radius(CORNER_SM),
+            Modifier::new().size(36.0, 36.0).squircle(CORNER_SM),
             Alignment::Center,
             move || u.dash.set(u.dash.get_untracked().on_logo()),
             move || {

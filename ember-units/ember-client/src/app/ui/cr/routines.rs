@@ -3689,10 +3689,12 @@ mod tests {
     #[test]
     fn fr_l25_detail_inset_panel_fills_its_width() {
         let src = include_str!("components.rs");
-        // `InsetPanel` hands its arguments to `InsetPanelSized`, which builds the row (#886).
+        // `InsetPanel` hands its arguments to `InsetPanelSized`, which builds the panel (#886).
+        // The panel and its column both take the width, so the prompt is not one word per line
+        // (#492); the padding is the panel's own (compose-rust#982, #1201).
         let inset = src.split("pub fn InsetPanelSized(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(inset.contains("Row!(modifier = Modifier::new().fill_max_width_if(fill_max_width), {"));
-        assert!(inset.contains("Column!(modifier = Modifier::new().weight(1.0), content = content)"));
+        assert!(inset.contains("let mut m = Modifier::new().fill_max_width_if(fill_max_width);"));
+        assert!(inset.contains("Column!(modifier = Modifier::new().fill_max_width_if(fill_max_width), content = content)"));
     }
 
     #[test]

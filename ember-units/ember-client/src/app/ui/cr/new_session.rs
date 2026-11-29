@@ -4,13 +4,14 @@
 //! for the project. Accounts come from the harness profile (`FR-L17`), never a per-session
 //! choice.
 //!
-//! v0.0.7: #374 fixed (`TextField::text`); workaround kept until checked on a display (a
-//! controlled value must not move the caret while typing), so remembered text (folder) is
-//! shown as the placeholder and an untouched field means "use it".
+//! The folder field holds the remembered or derived folder as its text (`TextField` starts
+//! from it, and a project change that brings another default puts that one in through the
+//! field's handle, compose-rust#1075) unless the person typed a folder of their own.
 
 #![allow(non_snake_case)]
 
-use compose_rust::runtime::{mutable_state_of, remember_with_key, MutableState};
+use compose_rust::runtime::{launched_effect, mutable_state_of, remember_with_key, MutableState};
+use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{ColorRole, Paint, SpaceRole, TypeRole};
 
@@ -28,7 +29,7 @@ use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::shared_ui;
 use crate::app::ui::home::{
     default_option, harness_block, mode_after_harness_change, model_catalog, modes_for,
-    needs_approve_all, Harness, ModelOption, PermMode, Selection,
+    Harness, ModelOption, PermMode, Selection,
 };
 
 /// Width of the option popups, a little under the 560 px sheet's field.
@@ -51,6 +52,14 @@ pub fn NewSessionDialog() {
     if let Some(preset) = shared_ui().new_session.get() {
         NewSessionForm(&preset);
     }
+}
+
+/// The folder the field takes when the default moves from `old_default` to `new_default`: the
+/// new default while the field is empty or still holds the old one, `None` when the person typed
+/// a folder of their own.
+pub fn folder_for_new_default(typed: &str, old_default: &str, new_default: &str) -> Option<String> {
+    let typed = typed.trim();
+    (typed.is_empty() || typed == old_default.trim()).then(|| new_default.to_string())
 }
 
 /// Whether Start is enabled: not already starting, and a project, a folder and an agent chosen.
@@ -132,7 +141,7 @@ pub fn build_request(
     computer: Option<String>,
 ) -> (NewSession, LastUsed) {
     let agent = option.harness.kind().to_string();
-    let model = Some(option.model.to_string());
+    let model = option.model_id();
     let title = title.trim();
     let body = NewSession {
         project: project.to_string(),
@@ -141,6 +150,10 @@ pub fn build_request(
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
         account: None,
+        // FR-L16a: the server starts the session in this mode (bypass included).
+        mode: Some(mode.key().to_string()),
+        // FR-L16a: the agent gets the picked effort (none for a harness without one).
+        effort: option.effort.map(str::to_string),
     };
     let remember = LastUsed {
         agent,
@@ -197,6 +210,9 @@ fn NewSessionForm(preset: &str) {
     let mode = remember_with_key(key.clone(), || mutable_state_of(initial.2));
     let computer = remember_with_key(key.clone(), || mutable_state_of(initial.3.clone()));
     let cwd = remember_with_key(key.clone(), || mutable_state_of(String::new()));
+    let cwd_field = remember_with_key(key.clone(), cu::TextFieldHandle::new);
+    // The default the folder field was last given.
+    let cwd_default = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let title = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let busy = remember_with_key(key, || mutable_state_of(false));
 
@@ -281,12 +297,18 @@ fn NewSessionForm(preset: &str) {
         .filter(|c| !c.is_empty())
         .or_else(|| services().client.read(|s| model::latest_cwd(s, &effective_project)))
         .unwrap_or_default();
+    {
+        let (cwd, field, given, new_default) = (cwd.clone(), cwd_field.clone(), cwd_default.clone(), default_cwd.clone());
+        launched_effect(default_cwd.clone(), move || async move {
+            if let Some(folder) = folder_for_new_default(&cwd.get_untracked(), &given.get_untracked(), &new_default) {
+                field.set_text(&folder);
+                cwd.set(folder);
+            }
+            given.set(new_default);
+        });
+    }
     let cwd_text = cwd.get();
-    let cwd_value = if cwd_text.trim().is_empty() {
-        default_cwd.clone()
-    } else {
-        cwd_text.trim().to_string()
-    };
+    let cwd_value = cwd_text.trim().to_string();
     let can_start = can_start(
         busy.get(),
         &effective_project,
@@ -314,7 +336,6 @@ fn NewSessionForm(preset: &str) {
             busy.set(true);
             let computer_id = computers.get(computer_index).and_then(|c| c.value.clone());
             let t = title.get_untracked();
-            let bypass = needs_approve_all(effective_mode);
             let (body, remember) = build_request(
                 &effective_project,
                 effective_option,
@@ -337,15 +358,6 @@ fn NewSessionForm(preset: &str) {
                             notice = Some(format!(
                                 "메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"
                             ));
-                        }
-                    }
-                    if bypass {
-                        if let Err(e) = s.set_approve_all(&rec.id, true).await {
-                            let msg = format!("모두 허용을 켜지 못했습니다({e})");
-                            notice = Some(match notice {
-                                Some(prev) => format!("{prev} / {msg}"),
-                                None => msg,
-                            });
                         }
                     }
                     Ok::<_, String>((rec, notice))
@@ -428,11 +440,9 @@ fn NewSessionForm(preset: &str) {
                     let v = cwd.clone();
                     EmberField(FieldOptions {
                         fill_max_width: true,
-                        placeholder: if default_cwd.is_empty() {
-                            "/path/to/project".to_string()
-                        } else {
-                            default_cwd.clone()
-                        },
+                        placeholder: "/path/to/project".to_string(),
+                        text: Some(if cwd_text.is_empty() { default_cwd.clone() } else { cwd_text.clone() }),
+                        text_handle: Some(cwd_field.clone()),
                         on_value_change: Some(Box::new(move |t| v.set(t))),
                         ..Default::default()
                     });
@@ -551,6 +561,18 @@ mod tests {
     use compose_rust::{Host, Recomposer};
 
     #[test]
+    fn fr_l8_the_folder_field_takes_a_new_default_unless_a_folder_was_typed() {
+        // Empty, or still the default it was given: the project's new default goes in.
+        assert_eq!(folder_for_new_default("", "", "/work"), Some("/work".to_string()));
+        assert_eq!(folder_for_new_default("/work ", "/work", "/other"), Some("/other".to_string()));
+        // A folder the person typed stays.
+        assert_eq!(folder_for_new_default("/mine", "/work", "/other"), None);
+        let production = include_str!("new_session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("text_handle: Some(cwd_field.clone())"));
+        assert!(!production.contains(concat!("workaround kept", " until")));
+    }
+
+    #[test]
     fn fr_l8_start_needs_a_project_a_folder_and_an_agent() {
         assert!(can_start(false, "ember", "/work", "codex"));
         assert!(!can_start(true, "ember", "/work", "codex"));
@@ -582,6 +604,8 @@ mod tests {
         assert_eq!(body.title.as_deref(), Some("Fix it"));
         assert_eq!(body.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(body.account, None);
+        assert_eq!(body.mode.as_deref(), Some("edits"), "FR-L16a: the mode goes to the server");
+        assert_eq!(body.effort.as_deref(), Some("High"), "FR-L16a: the effort goes to the server");
         assert_eq!(remember.agent, "codex");
         assert_eq!(remember.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(remember.effort.as_deref(), Some("High"));
@@ -594,6 +618,17 @@ mod tests {
         assert_eq!(blank.title, None);
         assert_eq!(blank.account, None);
         assert_eq!(rem_blank.mode.as_deref(), Some("ask"));
+    }
+
+    #[test]
+    fn fr_l16a_the_mode_goes_to_the_server() {
+        for mode in [PermMode::Ask, PermMode::Edits, PermMode::Plan, PermMode::Bypass] {
+            let (body, _) = build_request("p", default_option(Harness::ClaudeCode), mode, "/w", "t", None);
+            assert_eq!(body.mode.as_deref(), Some(mode.key()));
+        }
+        let source = include_str!("new_session.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("set_approve_all"), "the server turns bypass on, not a second call");
     }
 
     #[test]

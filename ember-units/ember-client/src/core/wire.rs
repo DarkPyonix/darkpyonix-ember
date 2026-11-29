@@ -561,6 +561,14 @@ pub struct NewSession {
     /// The account (FR-U2); `None` lets the server's router choose (FR-U3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The permission mode (`ask`, `edits`, `plan`, `bypass`, FR-L16a); the server acts on it.
+    /// `None` takes the agent's stored mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The effort (`Low`, `Medium`, `High`, FR-L16a), only for an agent that takes one; `None`
+    /// takes the agent's stored effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[cfg(test)]
@@ -576,11 +584,17 @@ mod new_session_tests {
             model: None,
             title: None,
             account: Some("a1".into()),
+            mode: None,
+            effort: None,
         };
         assert_eq!(
             serde_json::to_value(&b).unwrap(),
             serde_json::json!({ "project": "p", "agent": "codex", "cwd": "/w", "account": "a1" })
         );
+        let with_mode = NewSession { mode: Some("bypass".into()), ..b };
+        assert_eq!(serde_json::to_value(&with_mode).unwrap()["mode"], "bypass", "FR-L16a: the mode goes to the server");
+        let with_effort = NewSession { effort: Some("High".into()), ..with_mode };
+        assert_eq!(serde_json::to_value(&with_effort).unwrap()["effort"], "High", "FR-L16a: the effort goes to the server");
         assert_eq!(crate::core::api::seg("a b/c"), "a%20b%2Fc");
     }
 }

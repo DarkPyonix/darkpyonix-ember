@@ -27,7 +27,7 @@ pub use crate::app::ui::channels::{
     LIST_HEAD_PAD_TOP, LIST_PANE_INSET, ROOM_HEAD_H, ROOM_HEAD_ICON, ROOM_HEAD_PAD, ROOM_ROW_GAP, ROOM_ROW_PAD_H,
 };
 use super::components::{
-    pill_colors, AppButton, ButtonKind, EmberField, FieldOptions, Label, Pill, PillTone, SearchField,
+    pill_colors, AppButton, ApplyFieldReset, ButtonKind, EmberField, FieldOptions, FieldReset, Label, Pill, PillTone, SearchField,
 };
 use super::theme::*;
 use super::notice;
@@ -368,8 +368,6 @@ fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>,
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_HEAD_PAD_SIDE)) };
             }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(LIST_HEAD_PAD_BOTTOM)) };
-        // v0.0.7: #376 and #374 fixed (`TextField::text`); workaround kept until checked on a
-        // display (a controlled value must not move the caret), so the field is uncontrolled.
         // `.searchbox{display:none}` up to 900 dp: no search field on a phone. Its margin is
         // `0 12 8`.
         if !narrow {
@@ -483,7 +481,7 @@ fn RoomIcon(room_id: &str, project: &str, size: f32) {
         RoomMotif::Wave => ROOM_WAVE_SVG,
         RoomMotif::Spark => ROOM_SPARK_SVG,
     };
-    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(size, size).background(paint(a.soft)).corner_radius(CORNER_MD), content = || super::shell::NavIcon(svg, a.strong.to_argb(), size * 0.6)) };
+    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(size, size).background(paint(a.soft)).squircle(CORNER_MD), content = || super::shell::NavIcon(svg, a.strong.to_argb(), size * 0.6)) };
 }
 
 /// One room in the list: the container's `on_click` (compose-rust#372), named by its text.
@@ -625,32 +623,35 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
 
 /// `.inputbar`: a white pill with a 1 px border, 740 wide at most and centered, holding a plus
 /// button, the field, an emoji button and the ink send button.
-/// v0.0.7: #376 and #375 fixed (the field takes the node's frame, and `Modifier::shadows`);
-/// workaround kept until checked on a display (the bare field in the pill and the bar's
-/// `--shadow-lg` must be compared with the mockup).
+/// The pill draws the frame and the `--shadow-lg` (`.inputbar`), so the field in it is bare
+/// (`.inputbar input{border:0;background:none}`).
 fn InputBar(room_id: &str, live: Option<Feed>) {
-    // The text typed so far, kept per room; sending bumps `generation`, which draws a fresh,
-    // empty field (the field is uncontrolled and has no way to be cleared).
+    // The text typed so far, kept per room. The field is uncontrolled; a send that the server
+    // took gives it the text left over through its handle (compose-rust#1075), on the same node.
     let draft = remember_with_key(room_id.to_string(), || mutable_state_of(String::new()));
-    let generation = remember_with_key(room_id.to_string(), || mutable_state_of(0_u64));
+    let field = remember_with_key(room_id.to_string(), cu::TextFieldHandle::new);
+    // The send's answer comes off the UI thread, so it asks for the leftover text through a
+    // `FieldReset`, which the composition hands to the field's handle.
+    let reset = remember_with_key(room_id.to_string(), FieldReset::new);
+    ApplyFieldReset(&reset, &field);
     let state = remember_with_key(room_id.to_string(), || mutable_state_of(SendState::Idle));
     // The draft stays until the server answers Ok; on failure it is left as typed.
     let send = {
-        let (draft, generation, live, id, state) =
-            (draft.clone(), generation.clone(), live.clone(), room_id.to_string(), state.clone());
+        let (draft, reset, live, id, state) =
+            (draft.clone(), reset.clone(), live.clone(), room_id.to_string(), state.clone());
         move |text: String| {
             if let Some(f) = &live {
                 if state.get_untracked().can_send(&text) {
                     state.set(SendState::Sending);
-                    let (draft, generation, state) = (draft.clone(), generation.clone(), state.clone());
+                    let (draft, reset, state) = (draft.clone(), reset.clone(), state.clone());
                     let sent = text.clone();
                     f.send(&id, &text, move |ok| {
                         state.set(SendState::Idle);
                         let now = draft.get_untracked();
                         let next = draft_after_send(ok, &now, sent.trim());
                         if next != now {
+                            reset.set(next.clone());
                             draft.set(next);
-                            generation.update(|g| *g += 1);
                         }
                     });
                 }
@@ -665,13 +666,12 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
     let width = (room_w - 32.0).clamp(240.0, 740.0);
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[3]), {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::CenterStart, modifier = Modifier::new()
+        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::CenterStart, modifier = with_shadows(Modifier::new(), ember_theme().shadow_lg())
                     .width(width)
                     .height(50.0)
                     .background(paint(p.surface))
                     .border(1.0, paint(p.line))
                     .shape_role(compose_rust::ShapeRole::Full), {
-                let _generation = generation.get();
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
                 // The attach (+) and emoji glyphs do nothing yet, so they are hidden from
                 // assistive technology (compose-rust v0.0.7, #429) until they have a handler.
@@ -687,6 +687,7 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                     height: Some(H_BTN),
                     placeholder: "메시지 입력".to_string(),
                     enabled: Some(live.is_some()),
+                    text_handle: Some(field.clone()),
                     on_value_change: Some(Box::new({
                         let draft = draft.clone();
                         move |v| draft.set(v)
@@ -1168,6 +1169,21 @@ mod review_tests {
 
     fn sample_screen() {
         ChannelsScreenWith(sample_rooms());
+    }
+
+    /// FR-L10.2: the composer pill carries `.inputbar`'s `--shadow-lg`, and a send the server
+    /// took clears the same field through its handle (compose-rust#1075), not by drawing a fresh
+    /// one under a new generation.
+    #[test]
+    fn fr_l10_2_input_bar_has_the_large_shadow_and_clears_through_the_handle() {
+        let src = include_str!("channels.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        let bar = production.split("fn InputBar(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(bar.contains("with_shadows(Modifier::new(), ember_theme().shadow_lg())"), "{bar}");
+        assert!(bar.contains("text_handle: Some(field.clone())"));
+        assert!(bar.contains("reset.set(next.clone())") && bar.contains("ApplyFieldReset(&reset, &field);"));
+        assert!(!bar.contains("generation"));
+        assert!(!production.contains(concat!("workaround kept", " until")));
     }
 
     /// CH3: the list pane is on `surface-2`, around the title.

@@ -52,6 +52,7 @@ pub const ICON_BACK_SVG: &str = include_str!("../../../../assets/nav/back.svg");
 
 use crate::app::model;
 use crate::app::ui::coexist::{shared_ui, SharedUi};
+use crate::app::ui::dash_pull::DashPull;
 use crate::app::ui::Route;
 
 fn transparent() -> Paint {
@@ -93,6 +94,11 @@ pub fn choose(ui: &SharedUi, menu: NavMenu) {
     }
     ui.detail_open.set(false);
     ui.set_menu(menu);
+    // Every menu choice, 홈 included, leaves the Home dashboard closed (FR-L39); the mark opens
+    // it again ([`press_logo`]).
+    if ui.dash.get_untracked() != DashPull::Closed {
+        ui.dash.set(DashPull::Closed);
+    }
 }
 
 /// Open the global search screen, asking the discard question first when leaving a dirty routine
@@ -215,7 +221,7 @@ pub fn RailItem(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnM
     let tip = menu.label().to_string();
     NamedClickable(
         menu.label(),
-        Modifier::new().size(44.0, 44.0).background(bg).corner_radius(12.0),
+        Modifier::new().size(44.0, 44.0).background(bg).squircle(12.0),
         Alignment::Center,
         on_click,
         move || {
@@ -257,7 +263,7 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
         let tip = a11y.to_string();
         NamedClickable(
             a11y,
-            Modifier::new().size(44.0, 40.0).corner_radius(CORNER_SM),
+            Modifier::new().size(44.0, 40.0).squircle(CORNER_SM),
             Alignment::Center,
             on_click,
             move || {
@@ -269,7 +275,7 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
         return;
     }
     Clickable(
-        Modifier::new().fill_max_width().height(34.0).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(34.0).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         || {
@@ -283,43 +289,101 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
     );
 }
 
-/// The brand block: mark, "Ember" 15 px semibold and the org line 12 px muted. A click folds
-/// or unfolds the sidebar (the mockup's logo button, `aria-label="사이드바 접기/펼치기"`, #501).
-pub fn Brand(compact: bool, on_click: impl FnMut() + 'static) {
-    let p = ember_theme().palette;
-    let size = 32.0;
-    let mark = crate::app::ui::shell::mark_svg_for(size).as_bytes();
-    let m = Modifier::new().fill_max_width_if(!compact);
-    if compact {
-        let tip = super::a11y::SIDEBAR_TOGGLE.to_string();
-        NamedClickable(super::a11y::SIDEBAR_TOGGLE, m, Alignment::Center, on_click, move || {
-            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, {
-                    { use ::compose_rust::ui::Row; Row!({
-                        { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
-                    }) };
-                }) };
-            }) };
-        });
+/// The mockup's `sidebar-close` and `sidebar-open` (`icons.js`): the fold control's two faces.
+pub const ICON_SIDEBAR_CLOSE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5\"/></svg>";
+pub const ICON_SIDEBAR_OPEN_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m5.25 4.5 7.5 7.5-7.5 7.5m6-15 7.5 7.5-7.5 7.5\"/></svg>";
+
+/// The DarkPyonix mark's press (FR-L39, FR-L40, #1179). On Home it opens the dashboard, or
+/// closes it when it is open; on another screen it goes to Home and opens it (the mockup's
+/// `location.href="home.html#dash"`). A navigation the 루틴 form holds back (#596) opens nothing.
+pub fn press_logo(ui: &SharedUi) {
+    let on_home = || active_menu(&ui.route.get_untracked(), ui.menu.get_untracked()) == NavMenu::Home;
+    if on_home() {
+        ui.dash.set(ui.dash.get_untracked().on_logo());
         return;
     }
-    Clickable(m, Alignment::CenterStart, on_click, || {
-        // A Box centers both children on the cross axis: the logo against the two-line text.
-        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, {
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
-                // 6 side padding, the 32 px mark, then the 10 px gap.
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0 + size + 10.0)) };
-                { use ::compose_rust::ui::Column; Column!(spacing = 6.0, {
-                    Label("Ember", Fs::Lg, Weight::Semibold, None, None);
-                    Label(ORG_NAME, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+    choose(ui, NavMenu::Home);
+    if on_home() {
+        ui.dash.set(DashPull::Open);
+    }
+}
+
+/// The brand block (FR-L40, FR-L39): the simplified mark, which opens the Home dashboard
+/// (`.logobtn`, `data-act="dash"`, [`press_logo`]), "Ember" 15 px semibold over the org line
+/// 12 px muted, and the fold control (`.sidetoggle`, 30 px, `sidebar-close`) at the row's end.
+/// In the rail the mark sits over the fold control (`sidebar-open`). Until #1179 the whole
+/// block folded the sidebar; the mockup gives the mark to the dashboard and folding its own
+/// control, so both keep working. Below 1280 dp the width decides the rail and the fold control
+/// changes nothing, as the mark did before (`toggled_collapse`, #218).
+pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let size = 32.0;
+    // FR-L40 (#1177): the app bar draws the simplified mark, 28 px in the 32 px slot (the
+    // mockup's `BRAND.mark`), in `--brand-mark`. The full logo stays in the editor's top left.
+    let mark_size = 28.0;
+    let mark = leak_doc(crate::app::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
+    if compact {
+        { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopCenter, {
+            LogoButton(mark, size, mark_size, on_dash);
+            FoldButton(true, on_fold);
+        }) };
+        return;
+    }
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+        // 6 side padding, the 32 px mark, then the 10 px gap.
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
+        LogoButton(mark, size, mark_size, on_dash);
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0)) };
+        { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().weight(1.0), {
+            Label("Ember", Fs::Lg, Weight::Semibold, None, None);
+            Label(ORG_NAME, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+        }) };
+        FoldButton(false, on_fold);
+    }) };
+}
+
+/// `.logobtn`: the mark as a 32 px button named "대시보드 열기" (FR-L39).
+fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
+    let tip = super::a11y::DASH_OPEN.to_string();
+    NamedClickable(
+        super::a11y::DASH_OPEN,
+        Modifier::new().size(slot, slot).corner_radius(CORNER_SM),
+        Alignment::Center,
+        on_dash,
+        move || {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
+                BrandMark(mark, slot, size);
+            }) };
+        },
+    );
+}
+
+/// `.sidetoggle`: the 30 px fold control, `--muted`, named "사이드바 접기/펼치기" (#501). The
+/// sidebar shows `sidebar-close`, the rail `sidebar-open`.
+fn FoldButton(rail: bool, on_fold: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let tip = super::a11y::SIDEBAR_TOGGLE.to_string();
+    let svg = if rail { ICON_SIDEBAR_OPEN_SVG } else { ICON_SIDEBAR_CLOSE_SVG };
+    NamedClickable(
+        super::a11y::SIDEBAR_TOGGLE,
+        Modifier::new().size(30.0, 30.0).corner_radius(CORNER_SM),
+        Alignment::Center,
+        on_fold,
+        move || {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(30.0, 30.0), alignment = Alignment::Center, {
+                    NavIcon(svg, p.muted.to_argb(), 18.0);
                 }) };
             }) };
-            { use ::compose_rust::ui::Row; Row!({
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-                { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
-            }) };
-        }) };
-    });
+        },
+    );
+}
+
+/// The simplified mark centred in its `slot` (FR-L40).
+fn BrandMark(mark: &'static [u8], slot: f32, size: f32) {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(slot, slot), alignment = Alignment::Center, {
+        { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
+    }) };
 }
 
 /// The user row at the foot of the sidebar: blue round avatar, name, handle. In the rail only
@@ -386,7 +450,8 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
                     { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if rail { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(top)) };
-                            Brand(rail, on_collapse);
+                            let ud = ui.clone();
+                            Brand(rail, move || press_logo(&ud), on_collapse);
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(below_brand)) };
                             for menu in NavMenu::ALL {
                                 let u = ui.clone();
@@ -436,9 +501,13 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     }) };
 }
 
-/// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges.
-/// TODO(compose-rust#300): backdrop blur (Liquid Glass on iOS) and the safe-area inset; only the
-/// 10 px gap is added.
+/// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges. It
+/// floats [`TABBAR_BOTTOM_GAP`] above the window's bottom safe area (`.side{bottom:calc(
+/// var(--tabbar-gap) + env(safe-area-inset-bottom))}`), which the toolkit reports in
+/// `WindowSize::safe_area` (compose-rust#300, #311). On iOS the bar is Liquid Glass (D25,
+/// FR-L28; `:root[data-platform=ios] .side`): `surface` at 52 % over a 24 px blur at 1.9
+/// saturation (`Modifier::backdrop`, which paints the tint opaque where the Renderer cannot blur
+/// or the reader asked for reduced transparency). Everywhere else it is opaque `surface`.
 pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(BottomTab) + Clone + 'static) {
     let theme = ember_theme();
     let p = theme.palette;
@@ -446,10 +515,14 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
-            { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_md())
-                        .weight(1.0)
-                        .height(TABBAR_H)
-                        .background(paint(p.surface))
+            let bar = with_shadows(Modifier::new(), theme.shadow_md()).weight(1.0).height(TABBAR_H);
+            let platform = crate::app::services::try_services().map(|s| s.config.platform).unwrap_or_default();
+            let bar = if tabbar_is_glass(platform) {
+                bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))
+            } else {
+                bar.background(paint(p.surface))
+            };
+            { use ::compose_rust::ui::Box; Box!(modifier = bar
                         .border(1.0, paint(p.line))
                         .corner_radius(TABBAR_RADIUS), alignment = Alignment::Center, {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -492,8 +565,30 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                 }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
         }) };
-        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(TABBAR_BOTTOM_GAP)) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(tabbar_bottom_room(compose_rust::runtime::current_window_size().safe_area.bottom))) };
     }) };
+}
+
+/// `backdrop-filter: blur(24px) saturate(1.9)` on the iOS bar.
+pub const TABBAR_GLASS_BLUR: f32 = 24.0;
+pub const TABBAR_GLASS_SATURATION: f32 = 1.9;
+
+/// Whether the floating bar is Liquid Glass: on iOS only (D25, FR-L28). The platform is the one
+/// the entry point put in the app config (`AppConfig::platform`).
+pub fn tabbar_is_glass(platform: crate::app::config::AppPlatform) -> bool {
+    platform == crate::app::config::AppPlatform::Ios
+}
+
+/// `color-mix(in srgb, var(--surface) 52%, transparent)`: the colour at 52 % opacity.
+pub fn glass_tint(surface: compose_rust::Color) -> compose_rust::Color {
+    let alpha = (0.52_f32 * 255.0).round() as u32;
+    compose_rust::Color::argb((alpha << 24) | (surface.to_argb() & 0x00ff_ffff))
+}
+
+/// The room under the floating bar: its 10 px gap above the bottom safe area (the home
+/// indicator or gesture bar), never less than the gap.
+pub fn tabbar_bottom_room(safe_area_bottom: f32) -> f32 {
+    TABBAR_BOTTOM_GAP + safe_area_bottom.max(0.0)
 }
 
 /// Whether the phone layout draws its floating bottom bar. A detail view (an open conversation
@@ -535,7 +630,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .width(168.0)
                             .background(paint(p.surface))
                             .border(1.0, paint(p.line))
-                            .corner_radius(CORNER_MD)
+                            .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
                             let (u, o) = (ui.clone(), open.clone());
@@ -581,7 +676,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
 fn menu_item(svg: &'static str, label: &str, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     Clickable(
-        Modifier::new().fill_max_width().height(38.0).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         || {
@@ -658,6 +753,7 @@ pub fn shell() {
                         Screen::Home => super::home::HomeScreen(),
                         Screen::VersionControl => super::vcs::VcsScreen(),
                         Screen::Agents => super::agents::AgentsScreen(),
+                        Screen::Tools => super::tools::ToolsScreen(),
                         Screen::Routines => super::routines::RoutinesScreen(),
                         Screen::Sessions => super::session::SessionScreen(None),
                         Screen::Conversation(id) => super::session::SessionScreen(Some(id.clone())),
@@ -667,7 +763,10 @@ pub fn shell() {
         }) };
     };
 
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(theme.palette.bg)), {
+    // The app's back (FR-L36): an open sheet hears it first, then this root takes one step.
+    let back_ui = ui.clone();
+    let on_back = move |event: compose_rust::BackRequested| crate::app::ui::back::on_back_requested(&back_ui, &event);
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(theme.palette.bg)), on_back_requested = Some(on_back), {
             if mode == ShellMode::BottomTabs {
                 let detail = ui.detail_open.get();
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -825,6 +924,12 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
             ui.set_menu(NavMenu::Agents);
             shell
         }
+        // FR-L38: `EMBER_CR_TOOLS_FILTER`, `EMBER_CR_TOOLS_SHEET` and `EMBER_CR_TOOLS_READONLY`
+        // pick the kind, the open access sheet and the read-only view (`ui::cr::tools`).
+        Some("tools") => {
+            ui.set_menu(NavMenu::Tools);
+            shell
+        }
         Some("routines") => {
             ui.set_menu(NavMenu::Routines);
             shell
@@ -862,6 +967,26 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
 mod tests {
     use super::*;
     use crate::app::ui::cr::a11y;
+
+    #[test]
+    fn fr_l28_the_floating_bar_sits_above_the_safe_area_and_is_glass_on_ios_only() {
+        use crate::app::config::AppPlatform as Platform;
+        // `.side{bottom:calc(var(--tabbar-gap) + env(safe-area-inset-bottom))}`.
+        assert_eq!(tabbar_bottom_room(0.0), TABBAR_BOTTOM_GAP);
+        assert_eq!(tabbar_bottom_room(34.0), TABBAR_BOTTOM_GAP + 34.0);
+        assert_eq!(tabbar_bottom_room(-1.0), TABBAR_BOTTOM_GAP);
+        assert!(tabbar_is_glass(Platform::Ios));
+        for other in [Platform::Desktop, Platform::Android] {
+            assert!(!tabbar_is_glass(other), "{other:?}");
+        }
+        // 52 % of `surface`, the colour itself unchanged.
+        let tint = glass_tint(compose_rust::Color::argb(0xff_fbfaf7));
+        assert_eq!(tint.to_argb(), 0x85_fbfaf7);
+        let production = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))"));
+        assert!(!production.contains(concat!("TODO(compose-rust#", "300)")));
+        assert!(!production.contains("storage::Platform"), "no hidden toolkit API");
+    }
 
     #[test]
     fn fr_l10_choosing_a_menu_changes_the_menu_and_leaves_a_conversation() {
@@ -1085,6 +1210,73 @@ mod tests {
         let (node_id, handler_id) = rail_handlers[index];
         rail.dispatch(HostEvent::new(node_id, handler_id, EventPayload::Clicked)).expect("click rail search");
         assert_eq!(ui.route.get_untracked(), Route::Search);
+        ui.go(Route::Projects);
+    }
+
+    thread_local! {
+        static FOLDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    #[Composable]
+    fn fold_probe() {
+        Sidebar(false, NavMenu::Home, NavCounts::default(), || FOLDS.with(|f| f.set(f.get() + 1)), || {});
+    }
+
+    #[test]
+    fn fr_l39_the_app_bar_mark_opens_the_dashboard_and_the_fold_control_folds() {
+        // FR-L39 test (3), #1179: the mark is "대시보드 열기" and toggles the dashboard; from
+        // another menu it goes to Home and opens it; folding moved to its own control.
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
+        use std::collections::HashMap;
+
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| Box::new(Recomposer::new(fold_probe)));
+        let (clicks, names) = {
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            let mut clicks: HashMap<u32, u64> = HashMap::new();
+            let mut names: HashMap<u32, String> = HashMap::new();
+            for m in &batch {
+                match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::OnClick, value: PropertyValue::Integer(h) } => {
+                        clicks.insert(*node_id, *h as u64);
+                    }
+                    Mutation::SetProp { node_id, property: PropertyKind::AccessibleName, value: PropertyValue::String(s) } => {
+                        names.insert(*node_id, s.to_string());
+                    }
+                    _ => {}
+                }
+            }
+            (clicks, names)
+        };
+        let target = |name: &str| -> (u32, u64) {
+            let node = *names.iter().find(|(id, n)| n.as_str() == name && clicks.contains_key(id)).unwrap_or_else(|| panic!("no button {name}: {names:?}")).0;
+            (node, clicks[&node])
+        };
+        let (mark, mark_h) = target(a11y::DASH_OPEN);
+        let (fold, fold_h) = target(a11y::SIDEBAR_TOGGLE);
+        assert_ne!(mark, fold, "the mark and the fold control are two buttons");
+
+        let ui = shared_ui();
+        ui.go(Route::Projects);
+        ui.set_menu(NavMenu::Home);
+        ui.dash.set(DashPull::Closed);
+        host.dispatch(HostEvent::new(mark, mark_h, EventPayload::Clicked)).expect("press the mark");
+        assert_eq!(ui.dash.get_untracked(), DashPull::Open, "the mark opens the dashboard");
+        host.dispatch(HostEvent::new(mark, mark_h, EventPayload::Clicked)).expect("press the mark again");
+        assert_eq!(ui.dash.get_untracked(), DashPull::Closed, "pressed again it closes");
+
+        ui.set_menu(NavMenu::Agents);
+        host.dispatch(HostEvent::new(mark, mark_h, EventPayload::Clicked)).expect("press the mark elsewhere");
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Home, "from another screen it goes Home");
+        assert_eq!(ui.dash.get_untracked(), DashPull::Open, "and opens the dashboard there");
+        choose(ui, NavMenu::Projects);
+        assert_eq!(ui.dash.get_untracked(), DashPull::Closed, "a menu choice leaves it closed");
+
+        let before = FOLDS.with(|f| f.get());
+        host.dispatch(HostEvent::new(fold, fold_h, EventPayload::Clicked)).expect("press the fold control");
+        assert_eq!(FOLDS.with(|f| f.get()), before + 1, "the fold control still folds the sidebar");
+        assert_eq!(ui.dash.get_untracked(), DashPull::Closed, "and leaves the dashboard alone");
         ui.go(Route::Projects);
     }
 
@@ -1421,9 +1613,11 @@ mod tests {
             (click_nodes, mods, widgets, parents, texts, names)
         };
 
-        // 1. Standard rail (`Sidebar(true, ...)`): 1 logo + 8 nav items + 3 footer tools = 12 buttons.
+        // 1. Standard rail (`Sidebar(true, ...)`): the mark (opens the dashboard, FR-L39), the
+        // fold control, 8 nav items and 3 footer tools = 13 buttons.
         let (rail_clicks, rail_mods, rail_widgets, rail_parents, rail_texts, rail_names) = extract_buttons(rail_probe);
-        let expected_standard: Vec<&str> = std::iter::once(a11y::SIDEBAR_TOGGLE)
+        let expected_standard: Vec<&str> = [a11y::DASH_OPEN, a11y::SIDEBAR_TOGGLE]
+            .into_iter()
             .chain(NavMenu::ALL.iter().map(|m| m.label()))
             .chain([a11y::THEME, a11y::SEARCH, a11y::SETTINGS])
             .collect();

@@ -220,8 +220,57 @@ pub fn usage(now: i64) -> Vec<DailyUsage> {
 /// The 14-day token summary of `GET /api/usage/summary` for the demo, oldest day first, with
 /// sample numbers. The cost stays unknown, as on the server.
 /// The Home GitHub card's sample in the demo (FR-L35). The card marks it (예시).
-pub fn github_state() -> crate::app::ui::home::GithubState {
-    crate::app::ui::home::sample_github_state(crate::app::ui::home::GithubSampleKind::Ok)
+pub fn github_state() -> crate::app::ui::github_card::GithubState {
+    crate::app::ui::github_card::sample_github_state(crate::app::ui::github_card::GithubSampleKind::Ok)
+}
+
+/// The Tools screen's catalog in the demo (FR-L38): the mockup's tools (`data.js`
+/// `EMBER_DEMO.integrations` and `EMBER_DEMO.tools`), with its defaults and its settings moved
+/// onto the demo's two projects, its two agent kinds (`claude-code`, `codex`) and its sessions
+/// (`demo-s1` to `demo-s9`). The screen marks it (예시).
+pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
+    use crate::core::api::ToolMode::{Allow, Ask, Deny};
+    use crate::core::api::{ToolAccess, ToolEntry, ToolMode, ToolsCatalog};
+    type Lv<'a> = &'a [(&'a str, ToolMode)];
+    let map = |v: Lv| -> std::collections::BTreeMap<String, ToolMode> { v.iter().map(|(k, m)| (k.to_string(), *m)).collect() };
+    let tool = |id: &str, name: &str, state: &str, detail: &str, def: ToolMode, projects: Lv, agents: Lv, sessions: Lv| ToolEntry {
+        id: id.into(),
+        name: name.into(),
+        access: ToolAccess { default: def, projects: map(projects), agents: map(agents), sessions: map(sessions) },
+        status_path: None,
+        state: Some(state.into()),
+        detail: Some(detail.into()),
+    };
+    const P1: &str = "demo-project";
+    const P2: &str = "second-project";
+    const CC: &str = "claude-code";
+    const CX: &str = "codex";
+    ToolsCatalog {
+        integrations: vec![
+            ToolEntry {
+                status_path: Some("/api/integrations/github".into()),
+                ..tool("github", "GitHub", "on", "DarkPyonix · 1분 전 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[], &[("demo-s4", Ask), ("demo-s9", Deny)])
+            },
+            tool("calendar", "Google 캘린더", "on", "ncmnd13 · 5분 전 동기화", Deny, &[(P1, Ask)], &[], &[("demo-s5", Allow)]),
+            tool("slack", "Slack", "on", "darkpyonix · 방금 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[]),
+            tool("discord", "Discord", "off", "연결 안 됨", Deny, &[], &[], &[]),
+            tool("mail", "Gmail", "warn", "me@example.com · 2일 전 동기화", Deny, &[(P2, Ask)], &[(CC, Ask)], &[("demo-s5", Allow)]),
+            tool("linear", "Linear", "off", "연결 안 됨", Deny, &[], &[], &[]),
+        ],
+        mcp_servers: vec![
+            tool("playwright", "Playwright", "on", "stdio · npx @playwright/mcp · 도구 21개", Ask, &[(P1, Allow)], &[], &[("demo-s2", Deny), ("demo-s1", Allow)]),
+            tool("github-mcp", "GitHub MCP", "on", "http · https://api.githubcopilot.com/mcp · 도구 38개", Ask, &[(P1, Allow), (P2, Allow)], &[], &[]),
+            tool("postgres", "Postgres (읽기 전용)", "warn", "stdio · uv run mcp-server-postgres · 도구 4개", Deny, &[(P2, Ask)], &[(CX, Deny)], &[("demo-s3", Allow)]),
+            tool("figma", "Figma", "off", "http · http://127.0.0.1:3845/mcp · 도구 7개", Deny, &[(P1, Ask)], &[], &[("demo-s2", Allow)]),
+        ],
+        clis: vec![
+            tool("gh", "gh", "on", "2.62.0 · /opt/homebrew/bin/gh · 서버 로그인 DarkPyonix", Allow, &[], &[], &[("demo-s4", Ask)]),
+            tool("gcloud", "gcloud", "on", "497.0.0 · ~/google-cloud-sdk/bin/gcloud · 서버 로그인 ncmnd13", Deny, &[(P2, Ask)], &[], &[("demo-s6", Allow)]),
+            tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
+            tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
+            tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
+        ],
+    }
 }
 
 pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
@@ -484,6 +533,38 @@ pub fn ports() -> crate::core::api::Ports {
 /// The address the demo computer's ports are served on.
 pub const DEMO_HOST: &str = "192.168.0.10";
 
+/// The demo's model list, in the shape of `GET /api/agents/models` (FR-L20e). Demo data only.
+pub fn agent_models() -> Vec<crate::core::api::AgentModels> {
+    use crate::core::api::{AgentModelInfo, AgentModels};
+    let m = |id: &str, name: &str, efforts: &[&str], d: Option<&str>| AgentModelInfo {
+        id: id.into(),
+        name: name.into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        default_effort: d.map(str::to_string),
+    };
+    let three = ["High", "Medium", "Low"];
+    let agent = |name: &str, models: Vec<AgentModelInfo>| AgentModels { agent: name.into(), models, modes: Vec::new(), error: None };
+    vec![
+        agent(
+            "claude-code",
+            vec![
+                m("opus", "Opus 5.5", &three, Some("High")),
+                m("sonnet", "Sonnet 5.5", &three, Some("High")),
+                m("haiku", "Haiku 5.5", &three, Some("High")),
+            ],
+        ),
+        agent(
+            "codex",
+            vec![
+                m("gpt-5", "GPT-5", &three, Some("Medium")),
+                m("gpt-5-codex", "GPT-5 Codex", &three, Some("Medium")),
+                m("gpt-5-mini", "GPT-5 mini", &three, Some("Medium")),
+            ],
+        ),
+        agent("gemini", vec![m("gemini-2.5-pro", "Gemini Pro", &[], None), m("gemini-2.5-flash", "Gemini Flash", &[], None)]),
+    ]
+}
+
 pub fn agents() -> Vec<DetectedAgent> {
     vec![
         DetectedAgent {
@@ -516,6 +597,7 @@ pub fn accounts() -> Vec<Account> {
             status: "signed_in".into(),
             is_default: true,
             limited: false,
+            used_percent_now: Some(42),
         },
         Account {
             id: "demo-codex".into(),
@@ -524,6 +606,7 @@ pub fn accounts() -> Vec<Account> {
             status: "signed_in".into(),
             is_default: false,
             limited: false,
+            used_percent_now: None,
         },
     ]
 }
@@ -1085,6 +1168,10 @@ impl DemoSource {
         }
         rec.model = body.model.clone();
         client.apply(Input::SessionLoaded(rec.clone()));
+        // As the server does for a bypass session (FR-L16a).
+        if body.mode.as_deref() == Some("bypass") {
+            client.apply(Input::ApproveAllLoaded { session_id: rec.id.clone(), enabled: true });
+        }
         rec
     }
 
@@ -1268,18 +1355,18 @@ fn demo_log(now: i64) -> Vec<Value> {
 /// first parent; the last row is the root commit.
 type DemoCommitFile = (&'static str, Option<&'static str>, &'static str, u64, u64, bool);
 const DEMO_COMMIT_FILES: &[&[DemoCommitFile]] = &[
-    &[("ember/node/src/git_log.rs", None, "added", 85, 0, false), ("ember/node/tests/git_log.rs", None, "added", 120, 0, false), ("ember/server/src/api/git.rs", None, "modified", 3, 1, false)],
-    &[("ember/app/src/ui/vcs.rs", None, "modified", 18, 6, false), ("ember/app/src/ui/cr/vcs.rs", None, "modified", 9, 2, false)],
+    &[("ember-units/ember-node/src/git_log.rs", None, "added", 85, 0, false), ("ember-units/ember-node/tests/git_log.rs", None, "added", 120, 0, false), ("ember-units/ember-server/src/api/git.rs", None, "modified", 3, 1, false)],
+    &[("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 18, 6, false), ("ember-units/ember-client/src/app/ui/cr/vcs.rs", None, "modified", 9, 2, false)],
     &[("docs/SPEC.md", None, "modified", 14, 2, false), ("AGENTS.md", None, "modified", 4, 1, false), ("docs/INTENT.md", None, "modified", 6, 0, false)],
-    &[("ember/node/tests/git_log.rs", None, "modified", 22, 0, false), ("ember/node/src/git.rs", None, "modified", 2, 0, false)],
-    &[("ember/app/src/ui/hunks.rs", None, "added", 58, 0, false), ("ember/app/src/ui/vcs.rs", None, "modified", 53, 10, false), ("ember/node/src/git.rs", None, "modified", 30, 4, false)],
-    &[("ember/app/src/ui/hunks.rs", None, "added", 58, 0, false), ("ember/app/src/ui/vcs.rs", None, "modified", 12, 3, false)],
-    &[("ember/node/src/git.rs", None, "modified", 88, 131, false), ("ember/node/src/git_status.rs", None, "added", 140, 0, false)],
-    &[("ember/node/src/git.rs", None, "modified", 9, 3, false), ("ember/node/tests/git_api.rs", None, "modified", 31, 0, false), ("docs/notes.md", Some("docs/old-notes.md"), "renamed", 2, 1, false)],
-    &[("Cargo.lock", None, "modified", 120, 118, false), ("ember/node/Cargo.toml", None, "modified", 3, 3, false), ("ember/app/assets/icon.png", None, "modified", 0, 0, true)],
-    &[("ember/node/src/git.rs", None, "modified", 64, 2, false), ("ember/client/src/api.rs", None, "modified", 11, 0, false)],
-    &[("ember/node/src/git.rs", None, "modified", 140, 0, false), ("ember/app/src/ui/vcs.rs", None, "modified", 33, 5, false), ("ember/node/src/old_commit.rs", None, "deleted", 0, 40, false)],
-    &[("README.md", None, "added", 20, 0, false), ("Cargo.toml", None, "added", 12, 0, false), ("ember/node/src/main.rs", None, "added", 45, 0, false), (".gitignore", None, "added", 6, 0, false)],
+    &[("ember-units/ember-node/tests/git_log.rs", None, "modified", 22, 0, false), ("ember-units/ember-node/src/git.rs", None, "modified", 2, 0, false)],
+    &[("ember-units/ember-client/src/app/ui/hunks.rs", None, "added", 58, 0, false), ("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 53, 10, false), ("ember-units/ember-node/src/git.rs", None, "modified", 30, 4, false)],
+    &[("ember-units/ember-client/src/app/ui/hunks.rs", None, "added", 58, 0, false), ("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 12, 3, false)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 88, 131, false), ("ember-units/ember-node/src/git_status.rs", None, "added", 140, 0, false)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 9, 3, false), ("ember-units/ember-node/tests/git_api.rs", None, "modified", 31, 0, false), ("docs/notes.md", Some("docs/old-notes.md"), "renamed", 2, 1, false)],
+    &[("Cargo.lock", None, "modified", 120, 118, false), ("ember-units/ember-node/Cargo.toml", None, "modified", 3, 3, false), ("ember-units/ember-client/assets/icon.png", None, "modified", 0, 0, true)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 64, 2, false), ("ember-units/ember-client/src/core/api.rs", None, "modified", 11, 0, false)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 140, 0, false), ("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 33, 5, false), ("ember-units/ember-node/src/old_commit.rs", None, "deleted", 0, 40, false)],
+    &[("README.md", None, "added", 20, 0, false), ("Cargo.toml", None, "added", 12, 0, false), ("ember-units/ember-node/src/main.rs", None, "added", 45, 0, false), (".gitignore", None, "added", 6, 0, false)],
 ];
 
 /// An error answer of a demo git route: the status and the `ErrorBody` fields.
@@ -1459,7 +1546,7 @@ fn demo_conflicts() -> Vec<DemoConflict> {
     };
     vec![
         DemoConflict {
-            path: "ember/app/src/ui/cr/shell.rs".into(),
+            path: "ember-units/ember-client/src/app/ui/cr/shell.rs".into(),
             blocks: vec![
                 common("use compose_rust::ui as cu;\n"),
                 block("use crate::ui::vcs::Section;\n", "use crate::ui::vcs::{Section, SectionNav};\n"),
@@ -1537,7 +1624,7 @@ impl GitState {
             staged,
             unstaged,
         };
-        let vcs = "ember/app/src/ui/vcs.rs";
+        let vcs = "ember-units/ember-client/src/app/ui/vcs.rs";
         GitState {
             current: "feat/git-api".into(),
             branches: vec![
@@ -1558,7 +1645,7 @@ impl GitState {
                     ],
                 ),
                 f(
-                    "ember/server/src/git.rs",
+                    "ember-units/ember-server/src/git.rs",
                     None,
                     Kind::New,
                     vec![hunk("@@ -0,0 +1,6 @@", &["+//! Git routes (FR-G4).", "+", "+pub fn routes() -> Vec<&'static str> {", "+    vec![\"status\", \"diff\"]", "+}", "+"])],
@@ -1572,14 +1659,14 @@ impl GitState {
                     vec![hunk("@@ -0,0 +1,4 @@", &["+# Git", "+", "+노드가 git CLI로 저장소를 읽습니다.", "+"])],
                 ),
                 f(
-                    "ember/app/src/ui/diff_view.rs",
-                    Some("ember/app/src/ui/review.rs"),
+                    "ember-units/ember-client/src/app/ui/diff_view.rs",
+                    Some("ember-units/ember-client/src/app/ui/review.rs"),
                     Kind::Renamed,
                     vec![],
                     vec![hunk("@@ -1,4 +1,4 @@", &["-//! The review view.", "+//! The diff view.", " ", " use dioxus_compose::prelude::*;", " "])],
                 ),
                 f(
-                    "ember/app/src/legacy.rs",
+                    "ember-units/ember-client/src/app/legacy.rs",
                     None,
                     Kind::Deleted,
                     vec![],
@@ -1603,7 +1690,7 @@ impl GitState {
                     unstaged: vec![hunk("@@ -1,1 +1,2 @@", &[" //! demo", &format!("+{line}")])],
                 };
                 vec![
-                    DemoStash { message: "세션 shim 작업 중".into(), branch: "feat/git-api".into(), time: now - 60 * 40, files: vec![held("ember/node/src/shim.rs", "// wip")] },
+                    DemoStash { message: "세션 shim 작업 중".into(), branch: "feat/git-api".into(), time: now - 60 * 40, files: vec![held("ember-units/ember-node/src/shim.rs", "// wip")] },
                     DemoStash { message: "릴리스 문서 초안".into(), branch: "main".into(), time: now - 86_400 * 2, files: vec![held("docs/RELEASE.md", "초안")] },
                 ]
             },
@@ -2190,7 +2277,7 @@ fn demo_head_sha(number: u64) -> String {
     format!("{:040x}", 0xdec0de00_0000_0000u64 + number)
 }
 
-/// The merge gate of FR-L19 with the node's Korean texts (`ember/node/src/git_prs.rs`).
+/// The merge gate of FR-L19 with the node's Korean texts (`ember-units/ember-node/src/git_prs.rs`).
 fn demo_gate(state: &str, draft: bool, review: &str, checks: (u32, u32, u32)) -> Value {
     let (can, reason) = if state == "merged" {
         (false, "이미 병합되었습니다.".to_string())
@@ -2865,7 +2952,7 @@ mod tests {
         assert_eq!(b["line"], 2);
         assert!(b["commit"]["sha"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(b["commit"]["summary"].is_string());
-        let changed = gs(&d, "blame", json!({ "path": "ember/app/src/ui/vcs.rs", "line": 1 })).unwrap();
+        let changed = gs(&d, "blame", json!({ "path": "ember-units/ember-client/src/app/ui/vcs.rs", "line": 1 })).unwrap();
         assert_eq!(changed["commit"], Value::Null);
         let unsaved = gs(&d, "blame", json!({ "path": "README.md", "line": 1, "contents": "x" })).unwrap();
         assert_eq!(unsaved["commit"], Value::Null);
@@ -2914,7 +3001,7 @@ mod tests {
         gs(&d, "stash/pop", json!({ "index": 0 })).unwrap();
         assert_eq!(stash_list(&d).len(), 1);
         assert_eq!(stash_list(&d)[0]["message"], "릴리스 문서 초안");
-        assert!(!file(&status(&d), "ember/node/src/shim.rs").is_null());
+        assert!(!file(&status(&d), "ember-units/ember-node/src/shim.rs").is_null());
     }
 
     #[test]
@@ -3001,12 +3088,12 @@ mod tests {
         let files = st["files"].as_array().unwrap();
         assert!((4..=6).contains(&files.len()));
         let ch = |p: &str| (file(&st, p)["index"].as_str().unwrap().to_string(), file(&st, p)["worktree"].as_str().unwrap().to_string());
-        assert_eq!(ch("ember/app/src/ui/vcs.rs"), ("M".into(), "M".into()));
-        assert_eq!(ch("ember/server/src/git.rs"), ("A".into(), ".".into()));
+        assert_eq!(ch("ember-units/ember-client/src/app/ui/vcs.rs"), ("M".into(), "M".into()));
+        assert_eq!(ch("ember-units/ember-server/src/git.rs"), ("A".into(), ".".into()));
         assert_eq!(ch("docs/GIT.md"), ("?".into(), "?".into()));
-        assert_eq!(ch("ember/app/src/ui/diff_view.rs").0, "R");
-        assert_eq!(file(&st, "ember/app/src/ui/diff_view.rs")["old_path"], "ember/app/src/ui/review.rs");
-        assert_eq!(ch("ember/app/src/legacy.rs"), (".".into(), "D".into()));
+        assert_eq!(ch("ember-units/ember-client/src/app/ui/diff_view.rs").0, "R");
+        assert_eq!(file(&st, "ember-units/ember-client/src/app/ui/diff_view.rs")["old_path"], "ember-units/ember-client/src/app/ui/review.rs");
+        assert_eq!(ch("ember-units/ember-client/src/app/legacy.rs"), (".".into(), "D".into()));
     }
 
     #[test]
@@ -3031,16 +3118,16 @@ mod tests {
     fn git_diff_has_hunks_for_staged_unstaged_and_deleted() {
         let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
         let p = |staged: bool, path: Option<&str>| gs(&d, "diff", json!({"path": path, "staged": staged})).unwrap()["patch"].as_str().unwrap().to_string();
-        let un = p(false, Some("ember/app/src/ui/vcs.rs"));
+        let un = p(false, Some("ember-units/ember-client/src/app/ui/vcs.rs"));
         assert_eq!(un.matches("\n@@ ").count() + usize::from(un.starts_with("@@")), 2);
         assert!(un.contains("@@ -140,0 +141,3 @@"));
-        let st = p(true, Some("ember/app/src/ui/vcs.rs"));
+        let st = p(true, Some("ember-units/ember-client/src/app/ui/vcs.rs"));
         assert_eq!(st.matches("\n@@ ").count(), 1);
-        assert!(p(false, Some("ember/app/src/legacy.rs")).contains("deleted file mode"));
-        assert!(p(true, Some("ember/server/src/git.rs")).contains("--- /dev/null"));
+        assert!(p(false, Some("ember-units/ember-client/src/app/legacy.rs")).contains("deleted file mode"));
+        assert!(p(true, Some("ember-units/ember-server/src/git.rs")).contains("--- /dev/null"));
         let all = p(false, None);
-        assert!(all.contains("diff --git a/docs/GIT.md") && all.contains("diff --git a/ember/app/src/legacy.rs"));
-        assert!(!all.contains("ember/server/src/git.rs"));
+        assert!(all.contains("diff --git a/docs/GIT.md") && all.contains("diff --git a/ember-units/ember-client/src/app/legacy.rs"));
+        assert!(!all.contains("ember-units/ember-server/src/git.rs"));
     }
 
     #[test]
@@ -3060,14 +3147,14 @@ mod tests {
         gs(&d, "unstage", json!({"paths": ["docs/GIT.md"]})).unwrap();
         assert_eq!(file(&status(&d), "docs/GIT.md")["index"], "?");
         // Stage one hunk by patch, leaving the other unstaged, then reverse it.
-        let patch = "diff --git a/ember/app/src/ui/vcs.rs b/ember/app/src/ui/vcs.rs\n--- a/ember/app/src/ui/vcs.rs\n+++ b/ember/app/src/ui/vcs.rs\n@@ -140,0 +141,3 @@ impl Section {\n+    pub fn demo(self) -> bool {\n+        true\n+    }\n";
+        let patch = "diff --git a/ember-units/ember-client/src/app/ui/vcs.rs b/ember-units/ember-client/src/app/ui/vcs.rs\n--- a/ember-units/ember-client/src/app/ui/vcs.rs\n+++ b/ember-units/ember-client/src/app/ui/vcs.rs\n@@ -140,0 +141,3 @@ impl Section {\n+    pub fn demo(self) -> bool {\n+        true\n+    }\n";
         gs(&d, "apply", json!({"patch": patch, "reverse": false})).unwrap();
-        let staged = gs(&d, "diff", json!({"path": "ember/app/src/ui/vcs.rs", "staged": true})).unwrap();
+        let staged = gs(&d, "diff", json!({"path": "ember-units/ember-client/src/app/ui/vcs.rs", "staged": true})).unwrap();
         assert!(staged["patch"].as_str().unwrap().contains("@@ -140,0 +141,3 @@"));
-        let unstaged = gs(&d, "diff", json!({"path": "ember/app/src/ui/vcs.rs", "staged": false})).unwrap();
+        let unstaged = gs(&d, "diff", json!({"path": "ember-units/ember-client/src/app/ui/vcs.rs", "staged": false})).unwrap();
         assert!(!unstaged["patch"].as_str().unwrap().contains("@@ -140,0 +141,3 @@"));
         gs(&d, "apply", json!({"patch": patch, "reverse": true})).unwrap();
-        let again = gs(&d, "diff", json!({"path": "ember/app/src/ui/vcs.rs", "staged": false})).unwrap();
+        let again = gs(&d, "diff", json!({"path": "ember-units/ember-client/src/app/ui/vcs.rs", "staged": false})).unwrap();
         assert!(again["patch"].as_str().unwrap().contains("@@ -140,0 +141,3 @@"));
         let err = gs(&d, "apply", json!({"patch": patch, "reverse": true})).unwrap_err();
         assert_eq!(err.status, 409);
@@ -3083,9 +3170,9 @@ mod tests {
         let st = status(&d);
         assert_eq!(st["ahead"], 3);
         // The staged added file is gone from the list as a change; the unstaged parts remain.
-        assert!(file(&st, "ember/server/src/git.rs").is_null());
-        assert_eq!(file(&st, "ember/app/src/ui/vcs.rs")["index"], ".");
-        assert_eq!(file(&st, "ember/app/src/ui/vcs.rs")["worktree"], "M");
+        assert!(file(&st, "ember-units/ember-server/src/git.rs").is_null());
+        assert_eq!(file(&st, "ember-units/ember-client/src/app/ui/vcs.rs")["index"], ".");
+        assert_eq!(file(&st, "ember-units/ember-client/src/app/ui/vcs.rs")["worktree"], "M");
         assert!(st["files"].as_array().unwrap().iter().all(|f| f["index"] != "A" && f["index"] != "M"));
         // Nothing staged now: a plain commit is a conflict, an amend is allowed and keeps ahead.
         assert_eq!(gs(&d, "commit", json!({"summary": "x"})).unwrap_err().status, 409);
@@ -3131,7 +3218,7 @@ mod tests {
         d.reset(&s.client, 0);
         let st = status(&d);
         assert_eq!((st["branch"].as_str().unwrap(), st["ahead"].as_u64().unwrap()), ("feat/git-api", 2));
-        assert_eq!(file(&st, "ember/server/src/git.rs")["index"], "A");
+        assert_eq!(file(&st, "ember-units/ember-server/src/git.rs")["index"], "A");
         // Each project has its own repository.
         gs(&d, "checkout", json!({"branch": "main"})).unwrap();
         assert_eq!(d.git("second-project", "status", &json!({})).unwrap()["branch"], "feat/git-api");

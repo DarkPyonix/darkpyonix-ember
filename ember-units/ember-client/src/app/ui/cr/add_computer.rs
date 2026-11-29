@@ -693,7 +693,7 @@ fn KV(k: &str, v: &str) {
 
 fn DeviceRowView(r: &DeviceRow) {
     let p = ember_theme().palette;
-    let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_MD);
+    let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_MD);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = m.padding(SP[3]), {
         { use ::compose_rust::ui::Row; Row!(spacing = SP[2], {
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {

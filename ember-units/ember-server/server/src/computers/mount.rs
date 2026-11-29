@@ -294,7 +294,7 @@ pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc
 /// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
 /// over HTTP for a URL, over the transport through `dialer` for a peer-addressed computer,
 /// with every request bounded by the deadline
-/// ([`ember_node::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
+/// ([`crate::computers::node_client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
 /// get one with the server's own dialer.
 pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {
@@ -460,7 +460,7 @@ impl ProjectMounts {
             .map_err(|e| MountError::Unreachable { computer: computer.name.clone(), error: format!("{e:#}") })?;
         let fs = Arc::new(RemoteFs::new(node, root.to_path_buf(), self.settings.cache.clone()));
         match fs.getattr(ROOT_ID).await {
-            Ok(a) if a.kind == ember_node::proto::FileKind::Dir => {}
+            Ok(a) if a.kind == ember_node_proto::FileKind::Dir => {}
             Ok(_) => return Err(MountError::NotADirectory { path: root.into(), computer: computer.name.clone() }),
             Err(FsErr::NoEnt) => {
                 return Err(MountError::MissingOnNode { path: root.into(), computer: computer.name.clone() })

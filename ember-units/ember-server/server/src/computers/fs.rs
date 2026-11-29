@@ -18,7 +18,7 @@
 //! | POST   | `/api/computers/{id}/fs/symlink`  | `POST /fs/symlink` |
 //! | GET (WS) | `/api/computers/{id}/fs/watch`  | `GET /fs/watch` (`FR-W4d`, [`super::fs_watch`]) |
 //!
-//! The request body is the node's (`ember_node::proto`: `PathRequest`, `ReadRequest`,
+//! The request body is the node's (`ember_node_proto`: `PathRequest`, `ReadRequest`,
 //! `GlobRequest`, `GrepRequest`, `WriteRequest`, `MkdirRequest`, `RemoveRequest`,
 //! `RenameRequest`, `SymlinkRequest`, ...) and the response is the node's, unchanged (`remove`
 //! and `rename` answer 204 with no body, as the node does). A node error keeps
@@ -69,8 +69,8 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ember_node::client::ClientError;
-use ember_node::proto::{
+use crate::computers::node_client::ClientError;
+use ember_node_proto::{
     GlobRequest, GrepRequest, MkdirRequest, PathRequest, PwriteRequest, ReadRequest, RemoveRequest, RenameRequest,
     SetAttrRequest, SymlinkRequest, WriteRequest,
 };
@@ -385,7 +385,7 @@ async fn run(r: Relay, id: String, op: &str, v: Value) -> Response {
 }
 
 /// Sends one operation to the node. Dropping this future drops the node request.
-async fn call(node: &ember_node::client::NodeClient, op: &str, v: Value) -> Response {
+async fn call(node: &crate::computers::node_client::NodeClient, op: &str, v: Value) -> Response {
     match op {
         "stat" => match body::<PathRequest>(v) {
             Ok(r) => out(node.stat(&r.path).await),

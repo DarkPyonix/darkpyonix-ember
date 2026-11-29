@@ -4,7 +4,7 @@
 //! | ------ | ---- | ---------- |
 //! | GET    | `/api/computers/{id}/ports` | `GET /ports` |
 //!
-//! The body is the node's `PortsResponse` (`ember_node::proto`), unchanged. A node error keeps
+//! The body is the node's `PortsResponse` (`ember_node_proto`), unchanged. A node error keeps
 //! its status and body; an unreachable node is 502; an unknown computer is 404. The local
 //! computer (this server) is answered by the server's in-process node, which lists the ports of
 //! the local terminals and jobs ([`Computers::relay_client`], #981). The server keeps no state.
@@ -17,8 +17,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_node::client::ClientError;
-use ember_node::proto::PortsResponse;
+use crate::computers::node_client::ClientError;
+use ember_node_proto::PortsResponse;
 use serde_json::json;
 
 use super::{ComputerError, Computers};

@@ -17,7 +17,7 @@
 //! | DELETE | `/api/computers/{id}/terms/{tid}` | `DELETE /terms/{tid}` |
 //! | GET (WS) | `/api/computers/{id}/terms/{tid}/attach` | `GET /terms/{tid}/attach` |
 //!
-//! Bodies and events are the node's (`ember_node::proto`), unchanged. A node error keeps its
+//! Bodies and events are the node's (`ember_node_proto`), unchanged. A node error keeps its
 //! status and body; an unreachable node is 502; an unknown computer is 404. The local
 //! computer (this server) is served by an in-process node on a loopback listener with a random
 //! in-memory token, started on first use ([`Computers::local_node_client`], FR-W4, #455), so
@@ -37,8 +37,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_node::client::{ClientError, NodeClient};
-use ember_node::proto::*;
+use crate::computers::node_client::{ClientError, NodeClient};
+use ember_node_proto::wire::*;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 

@@ -19,7 +19,7 @@
 use anyhow::Context;
 use ember_transport::{Dialer, PeerAddr};
 
-use ember_node::client::NODE_SERVICE;
+use ember_node_proto::NODE_SERVICE;
 
 /// A running bridge for one computer. Dropping it stops accepting connections.
 pub struct NodeBridge {

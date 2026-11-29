@@ -122,7 +122,7 @@ async fn serve_main() -> anyhow::Result<()> {
     ember_server::agents::claude_code::cleanup_stale_mcp_files(&std::env::temp_dir(), started);
 
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_node::keystore::install_from_env()?;
+    ember_node_proto::keystore::install_from_env()?;
 
     // `EMBER_DATA_DIR`, else `<HOME or USERPROFILE>/.ember`: the folder the app looks in (#1042).
     let data_dir = ember_server::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name));
@@ -414,7 +414,7 @@ async fn serve_main() -> anyhow::Result<()> {
             Box::pin(async move {
                 let node = computers.client(&computer_id).map_err(|e| e.to_string())?;
                 match node.stat(&path).await {
-                    Ok(st) if st.kind == ember_node::proto::FileKind::Dir => Ok(()),
+                    Ok(st) if st.kind == ember_node_proto::FileKind::Dir => Ok(()),
                     Ok(_) => Err(format!("{path} on computer {computer_id} is not a directory")),
                     Err(e) => Err(format!("computer {computer_id} has no directory {path} ({e})")),
                 }

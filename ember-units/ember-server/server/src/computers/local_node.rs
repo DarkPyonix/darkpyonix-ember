@@ -31,7 +31,7 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use crate::computers::node_client::NodeClient;
 use ember_node::config::{LocalEndpoint, NodeConfig};
 
 /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,

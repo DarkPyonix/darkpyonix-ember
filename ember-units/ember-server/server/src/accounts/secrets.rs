@@ -47,15 +47,15 @@ impl SecretBox {
     /// The key for `path` (`secret.key`): from the OS keystore when one is installed (moving an
     /// existing file into it, FR-S13), otherwise the file, created if missing.
     pub fn open_or_create(path: &Path) -> anyhow::Result<SecretBox> {
-        Self::open_or_create_with(ember_node::keystore::installed().as_deref(), path)
+        Self::open_or_create_with(ember_node_proto::keystore::installed().as_deref(), path)
     }
 
     /// [`SecretBox::open_or_create`] against an explicit store (tests).
     pub fn open_or_create_with(
-        store: Option<&dyn ember_node::keystore::KeyStore>,
+        store: Option<&dyn ember_node_proto::keystore::KeyStore>,
         path: &Path,
     ) -> anyhow::Result<SecretBox> {
-        use ember_node::keystore::{resolve, Resolved};
+        use ember_node_proto::keystore::{resolve, Resolved};
         let read_file = |p: &Path| -> anyhow::Result<Vec<u8>> {
             check_private(p)?;
             let bytes = std::fs::read(p)?;
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn fr_s13_secret_key_migrates_and_still_opens_old_ciphertext() {
-        use ember_node::keystore::{migrated_marker, MemoryKeyStore};
+        use ember_node_proto::keystore::{migrated_marker, MemoryKeyStore};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("secret.key");
         let file_box = SecretBox::open_or_create_with(None, &path).unwrap();
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn fr_s13_secret_key_write_failure_keeps_the_file() {
-        use ember_node::keystore::MemoryKeyStore;
+        use ember_node_proto::keystore::MemoryKeyStore;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("secret.key");
         let a = SecretBox::open_or_create_with(None, &path).unwrap();

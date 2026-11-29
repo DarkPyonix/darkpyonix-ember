@@ -134,7 +134,7 @@ async fn fr_c2_the_secrets_are_in_no_log_of_a_full_enrolment_through_the_door() 
 
     // 2. Redeem on the door, and a refused redeem with a wrong code (its warn line must not carry the code either).
     // FR-C2d: the node's one-time enrol key; the credential comes back sealed to it.
-    let node_key = ember_node::enrol_seal::NodeKey::generate();
+    let node_key = ember_node_proto::enrol_seal::NodeKey::generate();
     let info = json!({
         "hostname": "ibrew-laptop", "os": "macos", "arch": "aarch64", "node_version": "0.1.0",
         "enrol_key": node_key.public_hex()
@@ -200,7 +200,7 @@ async fn fr_c2_the_secrets_are_in_no_log_of_a_full_enrolment_through_the_door() 
     assert_eq!(confirm_st, StatusCode::OK);
     assert_eq!((joined_st, &joined["status"]), (StatusCode::OK, &json!("joined")));
     assert!(joined["credential"].get("node_token").is_none(), "no cleartext token in the answer");
-    let sealed: ember_node::enrol_seal::Sealed =
+    let sealed: ember_node_proto::enrol_seal::Sealed =
         serde_json::from_value(joined["credential"]["sealed_token"].clone()).expect("a sealed token");
     assert_eq!(node_key.open(&id, &sealed).expect("the node opens it").as_str(), token.as_str());
     assert_eq!((delivered_st, &delivered["status"]), (StatusCode::OK, &json!("delivered")));

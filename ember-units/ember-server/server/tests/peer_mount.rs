@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ember_node::api::Node;
-use ember_node::client::{ClientError, NODE_SERVICE};
+use ember_server::computers::node_client::ClientError;
+use ember_node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
-use ember_node::proto::FileKind;
+use ember_node_proto::FileKind;
 use ember_server::agents::AgentKind;
 use ember_server::computers::mount::remote_fs::{CacheConfig, FsErr, RemoteFs, SetAttr, ROOT_ID};
 use ember_server::computers::mount::{ActiveMount, MountSettings, Mounter, ProjectMounts};

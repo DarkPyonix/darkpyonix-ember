@@ -33,7 +33,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use ember_node::enrol::{read_enrolment, ENROL_FILE};
 use ember_node::enrol_cli::{run, EnrolIo, Options};
-use ember_node::enrol_seal::{seal, sign_proof, NodeKey};
+use ember_node_proto::enrol_seal::{seal, sign_proof, NodeKey};
 use ember_server::computers::enrol::{Delivery, Enrol, EnrolStatus, NodeInfo, RegisterError, Registrar};
 use ember_server::enrol_door::{EnrolDoor, ENROL_LISTEN_VAR};
 use ember_server::store::{now_ms, Store};
@@ -1429,7 +1429,7 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     let node = Node::new(NodeConfig::new(new_token, vec![node_dir.path().to_path_buf()])).unwrap();
     let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list(allowed)).unwrap());
 
-    let stale_client = ember_node::client::NodeClient::over_transport(
+    let stale_client = ember_server::computers::node_client::NodeClient::over_transport(
         dialer.clone(),
         PeerAddr::new(node_key.peer_id()),
         &old_token,

@@ -33,7 +33,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use ember_node::enrol_seal::{verify_proof, NodeKey, Sealed};
+use ember_node_proto::enrol_seal::{verify_proof, NodeKey, Sealed};
 use ember_server::computers::enrol::{
     Enrol, NodeInfo, RegisterError, Registrar, BAD_NODE_INFO_MESSAGE, CONFIRM_WINDOW_MS, GLOBAL_MAX_FAILURES,
     MAX_FAILURES, RATE_LIMITED_MESSAGE, REFUSED_MESSAGE,

@@ -112,7 +112,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use async_trait::async_trait;
-use ember_node::client::NodeClient;
+use crate::computers::node_client::NodeClient;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -949,7 +949,7 @@ impl RpcError {
         RpcError::new(code, format!("{what}: {e}"))
     }
 
-    fn node(e: &ember_node::client::ClientError, what: &str) -> RpcError {
+    fn node(e: &crate::computers::node_client::ClientError, what: &str) -> RpcError {
         let code = if e.errno() == Some("ENOENT") { RESOURCE_NOT_FOUND } else { INTERNAL_ERROR };
         RpcError::new(code, format!("{what}: {e}"))
     }
@@ -2076,7 +2076,7 @@ impl Host {
         let content = str_param(params, "content")?;
         match &self.node {
             Some(node) => {
-                let req = ember_node::proto::WriteRequest {
+                let req = ember_node_proto::WriteRequest {
                     path: path.clone(),
                     data: content.as_bytes().to_vec(),
                     expect: None,
@@ -2125,14 +2125,14 @@ impl Host {
             Some(node) => {
                 let mut argv = vec![command];
                 argv.extend(args);
-                let spec = ember_node::proto::CommandSpec {
-                    program: ember_node::proto::Program::Argv(argv),
+                let spec = ember_node_proto::CommandSpec {
+                    program: ember_node_proto::Program::Argv(argv),
                     cwd,
                     env: env.into_iter().collect(),
                     env_clear: false,
                 };
                 let session = node
-                    .exec(&ember_node::proto::ExecRequest { command: spec, pty: None })
+                    .exec(&ember_node_proto::ExecRequest { command: spec, pty: None })
                     .await
                     .map_err(|e| RpcError::node(&e, "terminal/create"))?;
                 tokio::spawn(drive_node_terminal(term.clone(), session));
@@ -2212,8 +2212,8 @@ async fn drive_local_terminal(
     term.exit.send_replace(Some(exit));
 }
 
-async fn drive_node_terminal(term: Arc<Term>, session: ember_node::client::ExecSession) {
-    use ember_node::proto::{ExecEvent, ExecInput};
+async fn drive_node_terminal(term: Arc<Term>, session: crate::computers::node_client::ExecSession) {
+    use ember_node_proto::{ExecEvent, ExecInput};
     let (mut tx, mut rx) = session.into_split();
     let _ = tx.send(ExecInput::CloseStdin).await;
     let exit = loop {

@@ -6,6 +6,10 @@
 //! the rest of the node still answers over HTTP until its callers move (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
+//!
+//! The `Work` frame is always plain protobuf. It names the encoding of every frame after it on
+//! the stream (`FR-X9f`): one [`wire::FrameWriter`] carries every `Output` and one
+//! [`wire::FrameReader`] every `Input` of that stream.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -57,37 +61,62 @@ where
     let first = match wire::read_frame::<_, wire::Work>(&mut reader).await {
         Ok(Some(first)) => first,
         Ok(None) => return,
-        Err(error) => {
-            let _ = send(&mut writer, &error.refusal()).await;
-            let _ = writer.shutdown().await;
-            return;
-        }
+        Err(error) => return refuse_plain(writer, &error.refusal()).await,
     };
     let kind = match wire::work_kind(&first) {
         Ok(kind) => kind.clone(),
-        Err(refusal) => {
-            let _ = send(&mut writer, &refusal).await;
-            let _ = writer.shutdown().await;
-            return;
+        Err(refusal) => return refuse_plain(writer, &refusal).await,
+    };
+    // Until the encoding is known to be one this node speaks, answers go plain.
+    let compression = match wire::compression(&first, &kind) {
+        Ok(compression) => compression,
+        Err(refusal) => return refuse_plain(writer, &refusal).await,
+    };
+    let (frames, input_frames) = match (wire::FrameWriter::new(compression), wire::FrameReader::new(compression)) {
+        (Ok(frames), Ok(input_frames)) => (frames, input_frames),
+        (Err(error), _) | (_, Err(error)) => {
+            return refuse_plain(writer, &wire::refused(RefusalCode::Internal, error.to_string())).await
         }
     };
+    let mut out = Out { writer, frames };
     match kind {
         work::Kind::Exec(start) => {
-            let (mut inputs, reading) = read_inputs(reader);
-            exec_work(&node, start, &mut inputs, &mut writer).await;
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            exec_work(&node, start, &mut inputs, &mut out).await;
             reading.abort();
         }
         work::Kind::TermAttach(attach) => {
-            let (mut inputs, reading) = read_inputs(reader);
-            attach_work(&node, attach, &mut inputs, &mut writer).await;
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
         unary => {
             let answer = unary_work(&node, unary).await;
-            let _ = send(&mut writer, &answer).await;
+            let _ = out.send(&answer).await;
         }
     }
+    let _ = out.writer.shutdown().await;
+}
+
+/// Answers a stream whose `Work` frame was not taken, in plain protobuf, and finishes it.
+async fn refuse_plain<W: AsyncWrite + Unpin>(mut writer: W, refusal: &wire::Output) {
+    let _ = wire::write_frame(&mut writer, refusal).await;
+    let _ = writer.flush().await;
     let _ = writer.shutdown().await;
+}
+
+/// The node's half of a stream: every `Output` after the `Work` frame, in the stream's encoding.
+struct Out<W> {
+    writer: W,
+    frames: wire::FrameWriter,
+}
+
+impl<W: AsyncWrite + Unpin> Out<W> {
+    async fn send(&mut self, output: &wire::Output) -> Result<(), wire::FrameError> {
+        self.frames.write(&mut self.writer, output).await?;
+        self.writer.flush().await?;
+        Ok(())
+    }
 }
 
 /// The server's inputs on a streaming kind, read by a task of their own so that a frame is never
@@ -95,14 +124,14 @@ where
 /// its half; a frame that does not read is the last item.
 type Inputs = mpsc::Receiver<Result<wire::Input, wire::FrameError>>;
 
-fn read_inputs<R>(mut reader: R) -> (Inputs, tokio::task::JoinHandle<()>)
+fn read_inputs<R>(mut reader: R, mut frames: wire::FrameReader) -> (Inputs, tokio::task::JoinHandle<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     let (sender, inputs) = mpsc::channel(16);
     let reading = tokio::spawn(async move {
         loop {
-            match wire::read_frame::<_, wire::Input>(&mut reader).await {
+            match frames.read::<_, wire::Input>(&mut reader).await {
                 Ok(Some(input)) => {
                     if sender.send(Ok(input)).await.is_err() {
                         return;
@@ -117,12 +146,6 @@ where
         }
     });
     (inputs, reading)
-}
-
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, output: &wire::Output) -> Result<(), wire::FrameError> {
-    wire::write_frame(writer, output).await?;
-    writer.flush().await?;
-    Ok(())
 }
 
 fn out(kind: output::Kind) -> wire::Output {
@@ -152,6 +175,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             node_version: env!("CARGO_PKG_VERSION").into(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
+            encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
         })),
         work::Kind::TermCreate(create) => {
             let request = term_create_request(create);
@@ -217,7 +241,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
 
 /// Runs a command and streams it, as `GET /exec` does. A server that drops the stream kills the
 /// command: a foreground command does not outlive the one that started it.
-async fn exec_work<W>(node: &Node, start: wire::ExecStart, inputs: &mut Inputs, writer: &mut W)
+async fn exec_work<W>(node: &Node, start: wire::ExecStart, inputs: &mut Inputs, writer: &mut Out<W>)
 where
     W: AsyncWrite + Unpin,
 {
@@ -233,12 +257,12 @@ where
     let mut running = match started {
         Ok(running) => running,
         Err(error) => {
-            let _ = send(writer, &exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })).await;
+            let _ = writer.send(&exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })).await;
             return;
         }
     };
     let pid = running.pid;
-    if send(writer, &exec_event(proto::ExecEvent::Started { pid })).await.is_err() {
+    if writer.send(&exec_event(proto::ExecEvent::Started { pid })).await.is_err() {
         kill_group(pid, exec::SIGKILL);
         return;
     }
@@ -263,15 +287,17 @@ where
                     // The server finished or dropped its half: it is gone.
                     None => break,
                     Some(Err(error)) => {
-                        let _ = send(writer, &error.refusal()).await;
+                        let _ = writer.send(&error.refusal()).await;
                         break;
                     }
                 };
                 let kind = match wire::input_for(&stream_kind, &input) {
                     Ok(input::Kind::Exec(input)) => input.kind,
+                    // An explicit cancel: the command is killed below.
+                    Ok(input::Kind::Cancel(_)) => break,
                     Ok(_) => None,
                     Err(refusal) => {
-                        let _ = send(writer, &refusal).await;
+                        let _ = writer.send(&refusal).await;
                         break;
                     }
                 };
@@ -295,11 +321,11 @@ where
 }
 
 /// Sends one exec event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`].
-async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut W, event: proto::ExecEvent) -> bool {
+async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::ExecEvent) -> bool {
     match event {
         proto::ExecEvent::Stdout { data } => {
             for chunk in wire::chunks(&data) {
-                if send(writer, &exec_event(proto::ExecEvent::Stdout { data: chunk.to_vec() })).await.is_err() {
+                if writer.send(&exec_event(proto::ExecEvent::Stdout { data: chunk.to_vec() })).await.is_err() {
                     return false;
                 }
             }
@@ -307,31 +333,31 @@ async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut W, event: proto::Ex
         }
         proto::ExecEvent::Stderr { data } => {
             for chunk in wire::chunks(&data) {
-                if send(writer, &exec_event(proto::ExecEvent::Stderr { data: chunk.to_vec() })).await.is_err() {
+                if writer.send(&exec_event(proto::ExecEvent::Stderr { data: chunk.to_vec() })).await.is_err() {
                     return false;
                 }
             }
             true
         }
-        other => send(writer, &exec_event(other)).await.is_ok(),
+        other => writer.send(&exec_event(other)).await.is_ok(),
     }
 }
 
 /// Attaches to a terminal session and streams it, as `GET /terms/{id}/attach` does. A server
 /// that drops the stream detaches; the session keeps running.
-async fn attach_work<W>(node: &Node, attach: wire::TermAttach, inputs: &mut Inputs, writer: &mut W)
+async fn attach_work<W>(node: &Node, attach: wire::TermAttach, inputs: &mut Inputs, writer: &mut Out<W>)
 where
     W: AsyncWrite + Unpin,
 {
     let id = attach.id.clone();
     let Some(session) = node.terms().get(&id) else {
-        let _ = send(writer, &term_event(proto::TermEvent::Error { message: format!("no terminal session {id}") })).await;
+        let _ = writer.send(&term_event(proto::TermEvent::Error { message: format!("no terminal session {id}") })).await;
         return;
     };
     let (client, mut events) = match session.attach(term_hello(attach)) {
         Ok(attached) => attached,
         Err(message) => {
-            let _ = send(writer, &term_event(proto::TermEvent::Error { message })).await;
+            let _ = writer.send(&term_event(proto::TermEvent::Error { message })).await;
             return;
         }
     };
@@ -356,15 +382,17 @@ where
                     Some(Ok(input)) => input,
                     None => break,
                     Some(Err(error)) => {
-                        let _ = send(writer, &error.refusal()).await;
+                        let _ = writer.send(&error.refusal()).await;
                         break;
                     }
                 };
                 let kind = match wire::input_for(&stream_kind, &input) {
                     Ok(input::Kind::Term(input)) => input.kind,
+                    // Cancelling an attach detaches; the session keeps running.
+                    Ok(input::Kind::Cancel(_)) => break,
                     Ok(_) => None,
                     Err(refusal) => {
-                        let _ = send(writer, &refusal).await;
+                        let _ = writer.send(&refusal).await;
                         break;
                     }
                 };
@@ -390,22 +418,22 @@ where
     session.detach(client);
     if !saw_last && dropped && session.is_running() {
         let message = "dropped: this client fell behind; re-attach for a fresh snapshot".to_string();
-        let _ = send(writer, &term_event(proto::TermEvent::Error { message })).await;
+        let _ = writer.send(&term_event(proto::TermEvent::Error { message })).await;
     }
 }
 
 /// Sends one terminal event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`].
-async fn send_term_event<W: AsyncWrite + Unpin>(writer: &mut W, event: proto::TermEvent) -> bool {
+async fn send_term_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::TermEvent) -> bool {
     match event {
         proto::TermEvent::Output { data } => {
             for chunk in wire::chunks(&data) {
-                if send(writer, &term_event(proto::TermEvent::Output { data: chunk.to_vec() })).await.is_err() {
+                if writer.send(&term_event(proto::TermEvent::Output { data: chunk.to_vec() })).await.is_err() {
                     return false;
                 }
             }
             true
         }
-        other => send(writer, &term_event(other)).await.is_ok(),
+        other => writer.send(&term_event(other)).await.is_ok(),
     }
 }
 
@@ -578,7 +606,7 @@ fn term_event(event: proto::TermEvent) -> wire::Output {
         proto::TermEvent::Snapshot { size, data } => {
             Kind::Snapshot(wire::TermSnapshot { size: Some(wire_size(size)), data, text: String::new() })
         }
-        proto::TermEvent::Output { data } => Kind::Output(data),
+        proto::TermEvent::Output { data } => Kind::Output(wire::TermOutput { offset: 0, data }),
         proto::TermEvent::Resized { size } => Kind::Resized(wire_size(size)),
         proto::TermEvent::Control { controller } => {
             Kind::Control(wire::TermControlChanged { controller: controller.as_ref().map(term_client) })

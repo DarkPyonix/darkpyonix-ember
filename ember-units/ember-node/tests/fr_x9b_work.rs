@@ -8,7 +8,7 @@ use std::time::Duration;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::proto::TermListQuery;
-use ember_node::work;
+use ember_node::work as node_work;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{PeerGate, RecvHalf, SendHalf, Transport};
 use ember_network::work::*;
@@ -40,7 +40,7 @@ async fn start() -> Fixture {
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
-    tokio::spawn(work::serve(&node_t, node.clone(), gate).unwrap());
+    tokio::spawn(node_work::serve(&node_t, node.clone(), gate).unwrap());
     Fixture { node, node_t, server_t, net, root, _dir: dir }
 }
 
@@ -48,21 +48,43 @@ async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), future).await.expect("timed out")
 }
 
+/// The server's end of one unit of work: the stream and the codec of its encoding.
+struct Stream {
+    send: SendHalf,
+    recv: RecvHalf,
+    writer: FrameWriter,
+    reader: FrameReader,
+}
+
+impl Stream {
+    /// The next output frame, or `None` when the node finished the stream.
+    async fn frame(&mut self) -> Option<Output> {
+        within(self.reader.read(&mut self.recv)).await.unwrap()
+    }
+}
+
 /// One unit of work: a stream from `from` to the node, with its first frame sent.
-async fn open(from: &Transport, node: &Transport, kind: work::Kind) -> (SendHalf, RecvHalf) {
+async fn open(from: &Transport, node: &Transport, kind: work::Kind) -> Stream {
+    open_work(from, node, Work { kind: Some(kind), ..Default::default() }).await
+}
+
+/// As [`open`], with the whole `Work` frame given.
+async fn open_work(from: &Transport, node: &Transport, work: Work) -> Stream {
     let conn = within(from.connect(node.peer_id(), SERVICE)).await.unwrap();
     let (mut send, recv) = within(conn.open_bi()).await.unwrap().into_split();
-    write_frame(&mut send, &Work { kind: Some(kind) }).await.unwrap();
-    (send, recv)
+    write_frame(&mut send, &work).await.unwrap();
+    let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe {}));
+    let compression = compression(&work, &kind).unwrap_or(Compression::None);
+    Stream { send, recv, writer: FrameWriter::new(compression).unwrap(), reader: FrameReader::new(compression).unwrap() }
 }
 
-async fn next(recv: &mut RecvHalf) -> output::Kind {
-    let frame: Output = within(read_frame(recv)).await.unwrap().expect("an output frame");
-    frame.kind.expect("an output kind")
+async fn next(stream: &mut Stream) -> output::Kind {
+    stream.frame().await.expect("an output frame").kind.expect("an output kind")
 }
 
-async fn input(send: &mut SendHalf, kind: input::Kind) {
-    write_frame(send, &Input { kind: Some(kind) }).await.unwrap();
+async fn input(stream: &mut Stream, kind: input::Kind) {
+    let Stream { send, writer, .. } = stream;
+    writer.write(send, &Input { kind: Some(kind) }).await.unwrap();
 }
 
 fn argv(args: &[&str]) -> Option<exec_start::Program> {
@@ -74,11 +96,11 @@ fn exec(root: &std::path::Path, args: &[&str]) -> work::Kind {
 }
 
 /// Reads exec events to the last one: (pid, stdout, stderr, exit).
-async fn run_to_exit(recv: &mut RecvHalf) -> (u32, String, String, ExitStatus) {
+async fn run_to_exit(stream: &mut Stream) -> (u32, String, String, ExitStatus) {
     let mut pid = 0;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     loop {
-        match next(recv).await {
+        match next(stream).await {
             output::Kind::Exec(ExecEvent { kind: Some(kind) }) => match kind {
                 exec_event::Kind::Started(p) => pid = p,
                 exec_event::Kind::Stdout(data) => stdout.extend(data),
@@ -93,6 +115,32 @@ async fn run_to_exit(recv: &mut RecvHalf) -> (u32, String, String, ExitStatus) {
     }
 }
 
+fn stdin(data: &[u8]) -> input::Kind {
+    input::Kind::Exec(ExecInput { kind: Some(exec_input::Kind::Stdin(data.to_vec())) })
+}
+
+/// Reads the `started` event and returns the pid.
+async fn started(stream: &mut Stream) -> u32 {
+    match next(stream).await {
+        output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Started(pid)) }) => pid,
+        other => panic!("no started event: {other:?}"),
+    }
+}
+
+/// Whether process `pid` is gone within the test timeout.
+async fn gone(pid: u32) -> bool {
+    within(async {
+        loop {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
 fn refusal_code(kind: output::Kind) -> RefusalCode {
     match kind {
         output::Kind::Refused(refused) => refused.code(),
@@ -103,32 +151,33 @@ fn refusal_code(kind: output::Kind) -> RefusalCode {
 #[tokio::test]
 async fn fr_x9a_describe_names_the_schema_and_the_common_agent_kind() {
     let f = start().await;
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, work::Kind::Describe(Describe {})).await;
-    let output::Kind::Description(description) = next(&mut recv).await else { panic!("not a description") };
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::Describe(Describe {})).await;
+    let output::Kind::Description(description) = next(&mut stream).await else { panic!("not a description") };
     assert_eq!(description.versions, [VERSION]);
     assert_eq!(description.kinds, [NodeKind::CommonAgent as i32]);
-    assert!(within(read_frame::<_, Output>(&mut recv)).await.unwrap().is_none(), "a unary kind answers once");
+    assert_eq!(description.encodings, [Encoding::Zstd as i32]);
+    assert!(stream.frame().await.is_none(), "a unary kind answers once");
 }
 
 #[tokio::test]
 async fn fr_x9b_exec_streams_output_and_the_exit_status() {
     let f = start().await;
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, exec(&f.root, &["sh", "-c", "echo out; echo err >&2; exit 3"])).await;
-    let (pid, stdout, stderr, status) = run_to_exit(&mut recv).await;
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["sh", "-c", "echo out; echo err >&2; exit 3"])).await;
+    let (pid, stdout, stderr, status) = run_to_exit(&mut stream).await;
     assert!(pid > 0);
     assert_eq!(stdout, "out\n");
     assert_eq!(stderr, "err\n");
     assert_eq!(status.code, Some(3));
-    assert!(within(read_frame::<_, Output>(&mut recv)).await.unwrap().is_none(), "exit is the last frame");
+    assert!(stream.frame().await.is_none(), "exit is the last frame");
 }
 
 #[tokio::test]
 async fn fr_x9b_exec_takes_stdin_until_it_is_closed() {
     let f = start().await;
-    let (mut send, mut recv) = open(&f.server_t, &f.node_t, exec(&f.root, &["cat"])).await;
-    input(&mut send, input::Kind::Exec(ExecInput { kind: Some(exec_input::Kind::Stdin(b"hello\n".to_vec())) })).await;
-    input(&mut send, input::Kind::Exec(ExecInput { kind: Some(exec_input::Kind::CloseStdin(Empty {})) })).await;
-    let (_, stdout, _, status) = run_to_exit(&mut recv).await;
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["cat"])).await;
+    input(&mut stream, stdin(b"hello\n")).await;
+    input(&mut stream, input::Kind::Exec(ExecInput { kind: Some(exec_input::Kind::CloseStdin(Empty {})) })).await;
+    let (_, stdout, _, status) = run_to_exit(&mut stream).await;
     assert_eq!(stdout, "hello\n");
     assert_eq!(status.code, Some(0));
 }
@@ -136,30 +185,17 @@ async fn fr_x9b_exec_takes_stdin_until_it_is_closed() {
 #[tokio::test]
 async fn fr_x9b_an_exec_the_server_drops_is_killed() {
     let f = start().await;
-    let (send, mut recv) = open(&f.server_t, &f.node_t, exec(&f.root, &["sleep", "30"])).await;
-    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Started(pid)) }) = next(&mut recv).await else {
-        panic!("no started event")
-    };
-    drop(send);
-    drop(recv);
-    let gone = within(async {
-        loop {
-            // SAFETY: signal 0 only checks that the process exists.
-            if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(gone, "pid {pid} outlived its stream");
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["sleep", "30"])).await;
+    let pid = started(&mut stream).await;
+    drop(stream);
+    assert!(gone(pid).await, "pid {pid} outlived its stream");
 }
 
 #[tokio::test]
 async fn fr_x9b_an_exec_outside_the_roots_does_not_start() {
     let f = start().await;
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, exec(std::path::Path::new("/"), &["true"])).await;
-    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Error(message)) }) = next(&mut recv).await else {
+    let mut stream = open(&f.server_t, &f.node_t, exec(std::path::Path::new("/"), &["true"])).await;
+    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Error(message)) }) = next(&mut stream).await else {
         panic!("an exec outside the roots started")
     };
     assert!(message.contains("cwd"), "{message}");
@@ -175,52 +211,51 @@ async fn fr_x9b_a_terminal_is_created_attached_typed_into_and_outlives_its_strea
         title: Some("work".into()),
         ..Default::default()
     });
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, create).await;
-    let output::Kind::TermCreated(created) = next(&mut recv).await else { panic!("not created") };
+    let mut stream = open(&f.server_t, &f.node_t, create).await;
+    let output::Kind::TermCreated(created) = next(&mut stream).await else { panic!("not created") };
     assert!(created.created);
     let term = created.term.unwrap();
     assert_eq!(term.origin, TermOrigin::Agent as i32);
     assert_eq!(term.state, TermState::Running as i32);
 
     let attach = work::Kind::TermAttach(TermAttach { id: term.id.clone(), device: "test".into(), active: true, ..Default::default() });
-    let (mut send, mut recv) = open(&f.server_t, &f.node_t, attach).await;
-    let output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Attached(attached)) }) = next(&mut recv).await else {
+    let mut stream = open(&f.server_t, &f.node_t, attach).await;
+    let output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Attached(attached)) }) = next(&mut stream).await else {
         panic!("attached is not the first event")
     };
     assert_eq!(attached.term.unwrap().id, term.id);
-    input(&mut send, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Input(b"echo hi-$((40+2))\n".to_vec())) })).await;
+    input(&mut stream, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Input(b"echo hi-$((40+2))\n".to_vec())) })).await;
     let mut screen = Vec::new();
     within(async {
         while !String::from_utf8_lossy(&screen).contains("hi-42") {
-            if let output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Output(data)) }) = next(&mut recv).await {
-                screen.extend(data);
+            if let output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Output(output)) }) = next(&mut stream).await {
+                screen.extend(output.data);
             }
         }
     })
     .await;
-    drop(send);
-    drop(recv);
+    drop(stream);
 
     // Dropping the attach stream detaches; the session keeps running.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, work::Kind::TermGet(TermGet { id: term.id.clone() })).await;
-    let output::Kind::Term(info) = next(&mut recv).await else { panic!("not a term") };
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermGet(TermGet { id: term.id.clone() })).await;
+    let output::Kind::Term(info) = next(&mut stream).await else { panic!("not a term") };
     assert_eq!(info.state, TermState::Running as i32);
     assert!(info.clients.is_empty(), "the dropped stream is still attached: {:?}", info.clients);
 
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, work::Kind::TermList(TermList::default())).await;
-    let output::Kind::TermList(list) = next(&mut recv).await else { panic!("not a list") };
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermList(TermList::default())).await;
+    let output::Kind::TermList(list) = next(&mut stream).await else { panic!("not a list") };
     assert!(list.terms.iter().any(|t| t.id == term.id));
 
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, work::Kind::TermSnapshot(TermSnapshotGet { id: term.id.clone() })).await;
-    let output::Kind::TermSnapshot(snapshot) = next(&mut recv).await else { panic!("not a snapshot") };
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermSnapshot(TermSnapshotGet { id: term.id.clone() })).await;
+    let output::Kind::TermSnapshot(snapshot) = next(&mut stream).await else { panic!("not a snapshot") };
     assert!(snapshot.text.contains("hi-42"), "{}", snapshot.text);
 
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, work::Kind::TermKill(TermKill { id: term.id.clone(), signal: 9 })).await;
-    assert!(matches!(next(&mut recv).await, output::Kind::Done(_)));
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermKill(TermKill { id: term.id.clone(), signal: 9 })).await;
+    assert!(matches!(next(&mut stream).await, output::Kind::Done(_)));
 
-    let (_send, mut recv) = open(&f.server_t, &f.node_t, work::Kind::TermGet(TermGet { id: "no-such".into() })).await;
-    assert_eq!(refusal_code(next(&mut recv).await), RefusalCode::NotFound);
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermGet(TermGet { id: "no-such".into() })).await;
+    assert_eq!(refusal_code(next(&mut stream).await), RefusalCode::NotFound);
 }
 
 #[tokio::test]
@@ -230,12 +265,13 @@ async fn fr_x9a_a_kind_the_node_lacks_and_a_wrong_input_are_refused() {
     let (mut send, mut recv) = within(conn.open_bi()).await.unwrap().into_split();
     // Field 99, length-delimited and empty: a kind a newer schema might add.
     tokio::io::AsyncWriteExt::write_all(&mut send, &[3, 0x9a, 0x06, 0x00]).await.unwrap();
-    assert_eq!(refusal_code(next(&mut recv).await), RefusalCode::UnknownKind);
+    let frame: Output = within(read_frame(&mut recv)).await.unwrap().expect("a refusal");
+    assert_eq!(refusal_code(frame.kind.unwrap()), RefusalCode::UnknownKind);
 
-    let (mut send, mut recv) = open(&f.server_t, &f.node_t, exec(&f.root, &["sleep", "30"])).await;
-    assert!(matches!(next(&mut recv).await, output::Kind::Exec(_)), "started");
-    input(&mut send, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Detach(Empty {})) })).await;
-    assert_eq!(refusal_code(next(&mut recv).await), RefusalCode::WrongInput);
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["sleep", "30"])).await;
+    assert!(matches!(next(&mut stream).await, output::Kind::Exec(_)), "started");
+    input(&mut stream, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Detach(Empty {})) })).await;
+    assert_eq!(refusal_code(next(&mut stream).await), RefusalCode::WrongInput);
 }
 
 #[tokio::test]
@@ -245,11 +281,35 @@ async fn fr_x9a_a_peer_not_on_the_allow_list_gets_no_answer() {
     let answered = tokio::time::timeout(Duration::from_secs(3), async {
         let conn = stranger.connect(f.node_t.peer_id(), SERVICE).await.ok()?;
         let (mut send, mut recv) = conn.open_bi().await.ok()?.into_split();
-        write_frame(&mut send, &Work { kind: Some(work::Kind::Describe(Describe {})) }).await.ok()?;
+        write_frame(&mut send, &Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() }).await.ok()?;
         read_frame::<_, Output>(&mut recv).await.ok().flatten()
     })
     .await
     .ok()
     .flatten();
     assert!(answered.is_none(), "a stranger was answered: {answered:?}");
+}
+
+#[tokio::test]
+async fn fr_x9f_an_exec_round_trips_with_zstd_frames() {
+    let f = start().await;
+    let work = Work { kind: Some(exec(&f.root, &["cat"])), encoding: Encoding::Zstd as i32, ..Default::default() };
+    let mut stream = open_work(&f.server_t, &f.node_t, work).await;
+    let text = "a line that repeats, a line that repeats\n".repeat(50);
+    input(&mut stream, stdin(text.as_bytes())).await;
+    input(&mut stream, input::Kind::Exec(ExecInput { kind: Some(exec_input::Kind::CloseStdin(Empty {})) })).await;
+    let (_, stdout, _, status) = run_to_exit(&mut stream).await;
+    assert_eq!(stdout, text);
+    assert_eq!(status.code, Some(0));
+    assert!(stream.frame().await.is_none(), "exit is the last frame");
+}
+
+#[tokio::test]
+async fn fr_x9f_an_encoding_the_node_lacks_is_refused() {
+    let f = start().await;
+    let work = Work { kind: Some(exec(&f.root, &["true"])), encoding: 99, ..Default::default() };
+    let mut stream = open_work(&f.server_t, &f.node_t, work).await;
+    // The refusal is plain: the node does not speak the encoding the server named.
+    let frame: Output = within(read_frame(&mut stream.recv)).await.unwrap().expect("a refusal");
+    assert_eq!(refusal_code(frame.kind.unwrap()), RefusalCode::UnsupportedEncoding);
 }

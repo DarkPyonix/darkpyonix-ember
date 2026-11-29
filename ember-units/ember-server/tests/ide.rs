@@ -1,7 +1,7 @@
 //! "Open IDE" launch targets: FR-L7 (`GET /api/sessions/{id}/ide`).
 //!
 //! The VS Code target is a launch through the server's relay like the Ember target (D55, #1064):
-//! `ide_url` is still accepted in `EMBER_IDE_COMPUTERS` but no longer makes a URL.
+//! `EMBER_IDE_COMPUTERS` has no `ide_url` (#1184).
 
 use std::sync::Arc;
 
@@ -38,8 +38,8 @@ fn config() -> IdeConfig {
           "default_computer": "mini",
           "server_url": "http://mini.local:8740",
           "computers": {
-            "mini":   { "local": true, "ide_url": "http://127.0.0.1:8890/", "os": "macos" },
-            "studio": { "ide_url": "http://studio.local:8890", "ssh_host": "studio.local",
+            "mini":   { "local": true, "os": "macos" },
+            "studio": { "ssh_host": "studio.local",
                         "ssh_user": "me", "os": "linux" },
             "bare":   {}
           }
@@ -86,7 +86,7 @@ async fn default_computer_targets() {
     assert_eq!(ember["launch"]["folder"], "/Users/me/acme app");
     assert_eq!(ember["launch"]["server_url"], "http://mini.local:8740");
 
-    // VS Code (D55, #1064): the kind alone, never a URL, even with an `ide_url` configured. It
+    // VS Code (D55, #1064): the kind alone, never a URL. It
     // starts only when picked (`POST .../ide/vscode`), so the listing says nothing more.
     assert_eq!(*target(&v, "vscode"), serde_json::json!({ "kind": "vscode" }));
 
@@ -103,7 +103,7 @@ async fn remote_computer_by_query() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["computer"]["name"], "studio");
     assert_eq!(v["computer"]["local"], false);
-    // D55: no URL from `ide_url`; VS Code is listed as the kind alone, and picking it on a
+    // D55: VS Code is listed as the kind alone, and picking it on a
     // computer with no node and not local is the pick's error.
     assert_eq!(*target(&v, "vscode"), serde_json::json!({ "kind": "vscode" }));
 

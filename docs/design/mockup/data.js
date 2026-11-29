@@ -28,13 +28,13 @@ window.EMBER_DEMO = {
  week: {labels:["일","월","화","수","목","금","토"], c:[2.1,2.8,1.6,3.3,2.6,2.4,2.5], x:[0.9,1.4,1.5,0.8,1.3,1.6,1.1], g:[0.3,0.4,0.3,0.4,0.5,0.4,0.3]},
  sessions: [
   {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
-   {k:"user", text:"Wire the shim into ember/proxy and make the integration test pass."},
+   {k:"user", text:"Wire the shim into ember-units/ember-server and make the integration test pass."},
    {k:"working", text:"1분 12초 동안 작업함"},
    {k:"agent", text:"프록시 진입점을 먼저 읽고, 기존 router 뒤에 shim 경로를 붙입니다."},
-   {k:"cmds", items:[{cmd:"rg -n \"Router::new\" ember/proxy/src", out:"ember/proxy/src/router.rs:41:    let app = Router::new().merge(ide);"},{cmd:"sed -n 1,80p ember/proxy/src/router.rs", out:"(80 lines)"},{cmd:"ls ember/proxy/src/shim", out:"mod.rs  routes.rs  state.rs"},{cmd:"git status --short", out:" M ember/proxy/src/router.rs"}]},
-   {k:"edit", file:"ember/proxy/src/router.rs", add:3, del:1, diff:["-    let app = Router::new().merge(ide);","+    let app = Router::new()","+        .merge(ide)","+        .nest(\"/shim\", shim::routes(state.clone()));"]},
+   {k:"cmds", items:[{cmd:"rg -n \"Router::new\" ember-units/ember-server/src", out:"ember-units/ember-server/src/session.rs:41:    let app = Router::new().merge(ide);"},{cmd:"sed -n 1,80p ember-units/ember-server/src/session.rs", out:"(80 lines)"},{cmd:"ls ember-units/ember-server/src/shim", out:"mod.rs  routes.rs  state.rs"},{cmd:"git status --short", out:" M ember-units/ember-server/src/session.rs"}]},
+   {k:"edit", file:"ember-units/ember-server/src/session.rs", add:3, del:1, diff:["-    let app = Router::new().merge(ide);","+    let app = Router::new()","+        .merge(ide)","+        .nest(\"/shim\", shim::routes(state.clone()));"]},
    {k:"agent", text:"라우트를 붙였습니다. 이제 통합 테스트를 돌려 /shim/health 응답을 확인합니다."},
-   {k:"approval", cmd:"cargo test -p ember-proxy --test shim", state:"pending"}
+   {k:"approval", cmd:"cargo test -p ember-server --test session_flow", state:"pending"}
   ]},
   {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
    {k:"user", text:"Code-OSS 워크벤치 CSS를 스크립트로 가져오고 :has()를 상태 클래스로 바꿔줘."},
@@ -47,11 +47,11 @@ window.EMBER_DEMO = {
   {id:"s4", role:"구현", title:"Fix session clone race", project:"ember", agent:"Claude Code", model:"claude-sonnet", computer:"ws-linux-01", account:"ncmnd · Max", status:"unread", t:6, msgs:[
    {k:"user", text:"IDE router가 세션을 가져가기 전에 clone하도록 고쳐줘 (#128)."},
    {k:"agent", text:"세션을 router에 넘기기 전에 clone하도록 바꿨습니다. 회귀 테스트를 하나 추가했고 통과합니다."},
-   {k:"edit", file:"ember/server/src/ide.rs", add:6, del:2, diff:["-    router.take(session)","+    let s = session.clone();","+    router.take(s)"]}]},
+   {k:"edit", file:"ember-units/ember-server/src/ide.rs", add:6, del:2, diff:["-    router.take(session)","+    let s = session.clone();","+    router.take(s)"]}]},
   {id:"s5", role:"인프라", title:"Egress stop on exit", project:"ember", agent:"Claude Code", model:"claude-sonnet", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:5, pinned:true, msgs:[
    {k:"user", text:"종료할 때 egress 프로세스도 멈추게 해줘."}, {k:"agent", text:"종료 경로에서 egress를 멈춥니다. 6개 파일을 바꿨고 PR #138로 병합됐습니다."}]},
   {id:"s6", role:"빌드", title:"OSE build on Windows", project:"ember", agent:"Codex", model:"gpt-5", computer:"win-desktop", account:"ncmnd · Pro", status:"fail", t:4, msgs:[
-   {k:"user", text:"Windows에서 OSE 빌드 돌려줘."}, {k:"cmds", items:[{cmd:"ember/ose/build.ps1", out:"LINK : fatal error LNK1104: cannot open file 'vscode.lib'"}]}, {k:"agent", text:"링크 단계에서 실패했습니다. win-desktop이 오프라인이 되어 재시도하지 못했습니다."}]},
+   {k:"user", text:"Windows에서 OSE 빌드 돌려줘."}, {k:"cmds", items:[{cmd:".github/scripts/ose/build.sh", out:"LINK : fatal error LNK1104: cannot open file 'vscode.lib'"}]}, {k:"agent", text:"링크 단계에서 실패했습니다. win-desktop이 오프라인이 되어 재시도하지 못했습니다."}]},
   {id:"s7", role:"보안", title:"Hub auth tokens", project:"core", agent:"Claude Code", model:"claude-opus", computer:"ws-linux-01", account:"work · Max", status:"done", t:3, msgs:[{k:"user", text:"hub 인증 토큰 만료 처리."}, {k:"agent", text:"만료 30초 전에 갱신합니다. 테스트 4개 추가."}]},
   {id:"s8", lead:true, role:"벤치", title:"Compose text layout bench", project:"pyx", agent:"Gemini CLI", model:"gemini-pro", computer:"win-desktop", account:"ncmnd · Pro", status:"done", t:2, msgs:[{k:"user", text:"텍스트 레이아웃 벤치마크 정리."}, {k:"agent", text:"결과 표를 docs/bench.md에 정리했습니다."}]},
   {id:"s9", role:"비서", title:"릴리스 전 실패 체크 요약", project:"unsorted", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:1, msgs:[{k:"user", text:"릴리스 전에 develop에서 실패한 체크 요약해줘"}, {k:"agent", text:"실패한 체크는 test-ose.yml 하나입니다. Windows 링크 단계에서 멈춥니다."}]}
@@ -193,7 +193,7 @@ window.EMBER_DEMO.vcs = {
   ],
   remotes:["origin/main","origin/develop","origin/release","origin/feat/session-shim","origin/feat/vendor-workbench-css","origin/fix/session-clone-race"],
   changes:[
-   {path:"ember/proxy/src/shim.rs", st:"M", add:14, del:3, hunks:[
+   {path:"ember-units/ember-server/src/session_shim.rs", st:"M", add:14, del:3, hunks:[
     {h:"@@ -41,9 +41,20 @@ impl SessionShim {", lines:[
      [" ","    pub fn attach(&mut self, session: &Session) -> Result<()> {",41,41],
      [" ","        let id = session.id().clone();",42,42],
@@ -214,7 +214,7 @@ window.EMBER_DEMO.vcs = {
      ["+","        self.egress.stop(id);",0,103],
      ["+","        tracing::debug!(%id, \"shim detached\");",0,104],
      [" ","    }",91,105]]}]},
-   {path:"ember/proxy/src/router.rs", st:"M", add:6, del:2, hunks:[
+   {path:"ember-units/ember-server/src/session.rs", st:"M", add:6, del:2, hunks:[
     {h:"@@ -12,7 +12,11 @@ use crate::shim::SessionShim;", lines:[
      [" ","pub struct IdeRouter {",12,12],
      ["-","    routes: HashMap<SessionId, Handle>,",13,0],
@@ -222,9 +222,9 @@ window.EMBER_DEMO.vcs = {
      ["+","    /// Sessions the shim has attached; checked before routing.",0,14],
      ["+","    attached: HashSet<SessionId>,",0,15],
      [" ","}",14,16]]}]},
-   {path:"ember/proxy/tests/shim_attach.rs", st:"A", add:22, del:0, hunks:[
+   {path:"ember-units/ember-server/tests/session_flow.rs", st:"A", add:22, del:0, hunks:[
     {h:"@@ -0,0 +1,9 @@", lines:[
-     ["+","use ember_proxy::shim::SessionShim;",0,1],
+     ["+","use ember_server::session_shim::SessionShim;",0,1],
      ["+","",0,2],
      ["+","#[tokio::test]",0,3],
      ["+","async fn attach_clones_handle_before_router() {",0,4],
@@ -240,7 +240,7 @@ window.EMBER_DEMO.vcs = {
      ["+","- PX-13 Sessions attach through the shim, which clones the handle",0,205],
      ["+","  before the IDE router takes it. [provisional]",0,206],
      ["+","- PX-14 Detach stops egress for that session. [provisional]",0,207]]}]},
-   {path:"ember/proxy/src/legacy_bridge.rs", st:"D", add:0, del:31, hunks:[
+   {path:"ember-units/ember-server/src/auth.rs", st:"D", add:0, del:31, hunks:[
     {h:"@@ -1,4 +0,0 @@", lines:[
      ["-","//! Bridge kept for the pre-shim proxy. Removed with PX-13.",1,0],
      ["-","use crate::router::IdeRouter;",2,0],
@@ -262,9 +262,9 @@ window.EMBER_DEMO.vcs = {
    {sha:"0f6b9d3", lane:2, parents:[], msg:"Chore: Release sync develop to main", who:"BREW", time:"2일 전", refs:["main","origin/main"]}
   ],
   prs:[
-   {n:146, title:"Feat: Wire the session shim into the proxy", branch:"feat/session-shim", base:"develop", by:"s1", state:"open", draft:false, ci:"run", review:"pending", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","run"],["Test (windows, stable)","wait"],["No em-dash","ok"],["No webview","ok"]], reviewers:[["s4","pending"],["BREW","pending"]], add:45, del:37, files:5, comments:[{who:"s4", file:"ember/proxy/src/shim.rs", line:44, text:"handle을 clone하면 Drop이 두 번 불리지 않는지 테스트로 확인해 주면 좋겠습니다."}]},
+   {n:146, title:"Feat: Wire the session shim into the proxy", branch:"feat/session-shim", base:"develop", by:"s1", state:"open", draft:false, ci:"run", review:"pending", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","run"],["Test (windows, stable)","wait"],["No em-dash","ok"],["No webview","ok"]], reviewers:[["s4","pending"],["BREW","pending"]], add:45, del:37, files:5, comments:[{who:"s4", file:"ember-units/ember-server/src/session_shim.rs", line:44, text:"handle을 clone하면 Drop이 두 번 불리지 않는지 테스트로 확인해 주면 좋겠습니다."}]},
    {n:145, title:"Feat: Channel unread count over PR-1 push", branch:"feat/channel-unread-push", base:"develop", by:"s10", state:"open", draft:true, ci:"fail", review:"none", checks:[["Test (ubuntu, stable)","fail"],["Test (macos, stable)","ok"],["No em-dash","ok"]], reviewers:[], add:120, del:8, files:7, comments:[]},
-   {n:143, title:"Fix: Session clone race on reconnect", branch:"fix/session-clone-race", base:"develop", by:"s4", state:"open", draft:false, ci:"ok", review:"changes", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","ok"],["Test (windows, stable)","ok"]], reviewers:[["s1","changes"]], add:31, del:12, files:3, comments:[{who:"s1", file:"ember/server/src/clone.rs", line:77, text:"재연결 중에 clone이 두 번 들어오는 경로가 아직 남아 있습니다."}]},
+   {n:143, title:"Fix: Session clone race on reconnect", branch:"fix/session-clone-race", base:"develop", by:"s4", state:"open", draft:false, ci:"ok", review:"changes", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","ok"],["Test (windows, stable)","ok"]], reviewers:[["s1","changes"]], add:31, del:12, files:3, comments:[{who:"s1", file:"ember-units/ember-server/src/clone.rs", line:77, text:"재연결 중에 clone이 두 번 들어오는 경로가 아직 남아 있습니다."}]},
    {n:141, title:"Feat: OSE build on Windows runners", branch:"feat/ose-windows", base:"develop", by:"s6", state:"open", draft:false, ci:"fail", review:"pending", checks:[["OSE build (windows-latest)","fail"],["OSE build (ubuntu-latest)","ok"]], reviewers:[["s1","pending"]], add:210, del:44, files:9, comments:[]},
    {n:144, title:"Feat: Vendor Code-OSS workbench CSS by script", branch:"feat/vendor-workbench-css", base:"develop", by:"s2", state:"merged", ci:"ok", review:"approved", checks:[["Test (ubuntu, stable)","ok"]], reviewers:[["s1","approved"]], add:380, del:12, files:14, comments:[]},
    {n:138, title:"Feat: Stop egress on exit", branch:"feat/egress-stop", base:"develop", by:"s5", state:"merged", ci:"ok", review:"approved", checks:[["Test (ubuntu, stable)","ok"]], reviewers:[["s1","approved"]], add:64, del:9, files:4, comments:[]}
@@ -274,10 +274,10 @@ window.EMBER_DEMO.vcs = {
    {id:"stash@{1}", msg:"WIP on develop: try corner-shape fallback", branch:"develop", files:3, when:"어제"}
   ],
   conflict:{from:"develop", into:"fix/session-clone-race", files:[
-   {path:"ember/server/src/clone.rs", blocks:[
+   {path:"ember-units/ember-server/src/clone.rs", blocks:[
     {ctx:["pub fn clone_session(src: &Session) -> Session {"], ours:["    let mut s = src.shallow();","    s.reset_cursor();"], theirs:["    let mut s = src.deep_clone();","    s.reset_cursor();","    s.mark_cloned_at(Instant::now());"], pick:null},
     {ctx:["    s","}"], ours:[], theirs:[], pick:"none"}]},
-   {path:"ember/server/Cargo.lock", blocks:[
+   {path:"ember-units/ember-server/Cargo.lock", blocks:[
     {ctx:["[[package]]","name = \"ember-node\""], ours:["version = \"0.4.1\""], theirs:["version = \"0.4.2\""], pick:null}]}
   ]},
   worktrees:[
@@ -375,7 +375,7 @@ window.EMBER_DEMO.vcs = {
 window.EMBER_DEMO.session = {
  ips: {"mac-mini":"192.168.0.21","macbook-pro":"192.168.0.34","ws-linux-01":"10.0.4.11","win-desktop":"192.168.0.40","gpu-box":"10.0.4.20"},
  ports: {
-  s1:[{port:8080,proc:"ember-proxy",label:"VS Code Web"}],
+  s1:[{port:8080,proc:"ember-server",label:"VS Code Web"}],
   s2:[{port:5173,proc:"vite",label:"디자인 목업"},{port:6006,proc:"storybook"}],
   s4:[{port:3000,proc:"ember-server",label:"세션 API"},{port:9229,proc:"node --inspect"}],
   s10:[{port:3001,proc:"cargo run",label:"ember-server 실험"}],
@@ -387,7 +387,7 @@ window.EMBER_DEMO.session = {
  outputs: {
   s1:[{name:"Ember Mockup",kind:"아티팩트",icon:"spark"},{name:"docs/INTENT.md",kind:"문서",icon:"edit"}],
   s2:[{name:"session.css 스냅샷 비교",kind:"이미지",icon:"spark"}],
-  s4:[{name:"ember/server/src/router.rs",kind:"코드",icon:"code"}],
+  s4:[{name:"ember-units/ember-server/src/api/mod.rs",kind:"코드",icon:"code"}],
   s3:[{name:"hub API 초안",kind:"문서",icon:"edit"}],
   s12:[{name:"VS Code Web 조사 메모",kind:"문서",icon:"edit"}]
  }
@@ -497,7 +497,7 @@ window.EMBER_DEMO.files = {
  ],
  history: [
   {name:"whiteboard-1024.heic", size:3.4, dir:"in", peer:"iphone", path:"near", day:"오늘", time:"오후 2:12", state:"done", secs:1},
-  {name:"ember-proxy.log", size:14, dir:"out", peer:"s1", agent:true, path:"near", day:"오늘", time:"오후 1:55", state:"done", secs:1},
+  {name:"ember-server.log", size:14, dir:"out", peer:"s1", agent:true, path:"near", day:"오늘", time:"오후 1:55", state:"done", secs:1},
   {name:"bench-results.csv", size:0.2, dir:"in", peer:"ws-linux-01", path:"p2p", day:"오늘", time:"오전 11:40", state:"done", secs:1},
   {name:"keynote-draft.key", size:214, dir:"out", peer:"ipad", path:"relay", day:"오늘", time:"오전 10:02", state:"declined"},
   {name:"voice-memo-설계.m4a", size:12.6, dir:"in", peer:"pixel", path:"relay", day:"어제", time:"오후 9:03", state:"done", secs:4},

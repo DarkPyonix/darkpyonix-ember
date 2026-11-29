@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::computers::{Computers, LOCAL};
-use crate::ose::{valid_computer_id, InstallError, OseManager};
+use ember_node::ose::{valid_computer_id, InstallError, OseManager};
 use ember_network::node_proto::editor::extension_spec;
 
 /// The gallery the OSE installs from (`.github/scripts/ose/README.md`, `extensionsGallery`).
@@ -329,7 +329,7 @@ async fn uninstall_on_node(st: &St, computer: &str, extension: &str) -> Response
 fn failure(err: InstallError, id: &str, done: &str) -> Response {
     match err {
         InstallError::Bad(m) => error(StatusCode::BAD_REQUEST, m),
-        InstallError::NotInstalled => error(StatusCode::SERVICE_UNAVAILABLE, crate::ose::NOT_INSTALLED),
+        InstallError::NotInstalled => error(StatusCode::SERVICE_UNAVAILABLE, ember_node::ose::NOT_INSTALLED),
         InstallError::Busy => error(StatusCode::CONFLICT, "an install is already running on this computer"),
         InstallError::Failed { message, output } => {
             let mut body = json!({ "error": message, "id": id, "output": output });

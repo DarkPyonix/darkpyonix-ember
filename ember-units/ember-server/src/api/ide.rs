@@ -73,7 +73,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::computers::{Computer, Computers, LOCAL, LOCAL_NAME};
-use crate::ose::valid_computer_id;
+use ember_node::ose::valid_computer_id;
 use crate::session::Sessions;
 use crate::store::SessionRecord;
 

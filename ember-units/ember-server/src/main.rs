@@ -129,7 +129,7 @@ async fn serve_main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     // FR-A11 (#784): agy homes and the OSE data root live in the data dir's sibling runtime dir;
     // a data dir from before is moved once (idempotent).
-    let runtime = ember_server::runtime_dir::runtime_dir(&data_dir);
+    let runtime = ember_node::ose::runtime_dir(&data_dir);
     ember_server::runtime_dir::migrate_logged(&data_dir, &runtime);
     // `ember-server rotate-token` (#369): replace `<data dir>/server-token` and exit. A running
     // server takes the new token on the next request that presents it; the old one gets 401.
@@ -152,7 +152,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // Ember's own file handlers and Claude Code's deny rules otherwise.
     {
         let mut denied = vec![std::path::absolute(&data_dir).unwrap_or_else(|_| data_dir.clone())];
-        if let Ok(ose) = ember_server::ose::data_root_from(
+        if let Ok(ose) = ember_node::ose::data_root_from(
             std::env::var_os("EMBER_OSE_DATA_DIR").map(PathBuf::from),
             Some(denied[0].clone()),
             None,
@@ -591,7 +591,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // FR-P5 (#26): OSE terminals run tasks through `ember-term`; put it on the OSE child's PATH
     // and point it at the built-in node's `local.json`. The node starts now so the file names
     // the running node before a task asks for it. [provisional]
-    let ember_term_dir = ember_server::ose::find_ember_term_dir(
+    let ember_term_dir = ember_node::ose::find_ember_term_dir(
         std::env::var_os("EMBER_TERM_BIN"),
         std::env::current_exe().ok(),
     );
@@ -604,7 +604,7 @@ async fn serve_main() -> anyhow::Result<()> {
         }
     }
     // The local computer's extension commands still run the OSE binary of this machine (FR-L31.14).
-    let ose = Arc::new(ember_server::ose::OseManager::default());
+    let ose = Arc::new(ember_node::ose::OseManager::default());
     // FR-W4c (D55, #1064): the local computer's editor launches and relays go to the DarkPyonix
     // manager of this machine, named by the local node's `manager.json`, else the environment.
     let editor = Arc::new(ember_node::editor_manager::EditorRelays::new(

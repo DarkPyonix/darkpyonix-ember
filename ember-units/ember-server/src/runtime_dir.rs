@@ -1,7 +1,8 @@
 //! The runtime dir (SPEC FR-A11, #784 answer 4): state that agents and editor servers must use,
 //! kept out of the data dir so the agent sandbox can deny the whole data dir.
 //!
-//! It is the data dir's sibling `<parent>/<name>-runtime` (`~/.ember` gives `~/.ember-runtime`,
+//! It is the data dir's sibling `<parent>/<name>-runtime` (`ember_node::ose::runtime_dir`, the rule
+//! the node's OSE manager uses too; `~/.ember` gives `~/.ember-runtime`,
 //! `EMBER_DATA_DIR=/srv/e` gives `/srv/e-runtime`). It holds:
 //! - `agy/`: Antigravity session roots and the conversation index (agy itself reads them);
 //! - `ose-data/`: the OSE data root, unless `EMBER_OSE_DATA_DIR` names another one.
@@ -14,10 +15,6 @@ use std::path::Path;
 
 /// The entries moved from the data dir to the runtime dir.
 pub const MOVED: &[&str] = &["agy", "ose-data"];
-
-/// The runtime dir for `data_dir`: its sibling `<name>-runtime`. The rule lives beside the OSE
-/// manager, which `ember-node` runs too (#896).
-pub use ember_node::ose::runtime_dir;
 
 /// The server's data folder over the variables `var` returns (an empty value counts as unset):
 /// `EMBER_DATA_DIR`, else `<home>/.ember` where `<home>` is `HOME`, or `USERPROFILE` when `HOME`
@@ -94,6 +91,7 @@ pub fn migrate_logged(data_dir: &Path, runtime: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_node::ose::runtime_dir;
     use std::path::PathBuf;
 
     #[test]

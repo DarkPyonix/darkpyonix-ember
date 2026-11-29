@@ -54,7 +54,7 @@ pub fn denied_paths(
         (None, Some(h)) => out.push(h.join(".ember")),
         (None, None) => {}
     }
-    if let Ok(ose) = crate::ose::data_root_from(ose_dir, data_dir, home) {
+    if let Ok(ose) = ember_node::ose::data_root_from(ose_dir, data_dir, home) {
         if !out.iter().any(|p| ose.starts_with(p)) {
             out.push(ose);
         }

@@ -4,8 +4,8 @@
 //! **No OSE is started here** (`INTENT.md` D55, #1064). The editor server of every computer is the
 //! DarkPyonix manager's ([`crate::editor_manager`]): the manager installs it and runs it on a 0700
 //! Unix socket, and Ember only asks it for a launch ticket and relays bytes to it. What stays here
-//! is the server's local extension install and uninstall (`ember_server::ose` re-exports this
-//! module), which still runs the OSE binary found by `EMBER_OSE_SERVER` or under
+//! is the server's local extension install and uninstall (ember-server imports this module as
+//! `ember_node::ose`), which runs the OSE binary found by `EMBER_OSE_SERVER` or under
 //! `~/.local/share/dpx-ose-*`, until those routes go to the manager too.
 //!
 //! Each computer has its own OSE data dir, `<data root>/<computer id>`, passed as

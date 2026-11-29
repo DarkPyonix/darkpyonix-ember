@@ -18,7 +18,7 @@ use axum::Router;
 use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::{self, Computers, Registry};
 use ember_network::node_proto::editor::extension_spec;
-use ember_server::ose::{data_root_from, valid_computer_id, OseManager};
+use ember_node::ose::{data_root_from, valid_computer_id, OseManager};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -172,7 +172,7 @@ fn fr_w4_ose_data_dir_a_computer_id_cannot_escape_the_root() {
     assert_eq!(ok, dir.path().join("root/local"));
     assert_eq!(mode(&ok), 0o700);
     let err = m.install_extension("../x", "a.b", None).unwrap_err();
-    assert!(matches!(err, ember_server::ose::InstallError::Bad(_)));
+    assert!(matches!(err, ember_node::ose::InstallError::Bad(_)));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn fr_w4_ose_data_dir_a_timeout_kills_the_whole_process_group() {
     let m = OseManager::with_data_root(Some(bin), dir.path().join("ose-data"))
         .with_install_timeout(Duration::from_millis(500));
     let err = m.install_extension("local", "a.b", None).unwrap_err();
-    assert!(matches!(err, ember_server::ose::InstallError::Failed { .. }), "{err:?}");
+    assert!(matches!(err, ember_node::ose::InstallError::Failed { .. }), "{err:?}");
     let pid = std::fs::read_to_string(dir.path().join("gpid.txt")).unwrap().trim().to_string();
     let mut alive = true;
     for _ in 0..100 {

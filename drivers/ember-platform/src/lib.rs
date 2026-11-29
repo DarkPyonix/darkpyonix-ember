@@ -16,7 +16,7 @@
 //! - [`fs`]: file hashes and portable errno names.
 //! - [`fs_kind`]: local disk or network share (SPEC FR-L31.24).
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
-//! - [`socket`] (unix): the per-user unix socket directory and the length check before a bind
+//! - [`socket`] (unix, feature `host`): the per-user unix socket directory and the length check before a bind
 //!   (SPEC FR-D3a).
 //! - `test_support` (feature `test-support`): a short socket directory inside the repository
 //!   for tests (SPEC FR-D3a).
@@ -44,7 +44,7 @@ pub mod machine;
 pub mod ports;
 #[cfg(feature = "host")]
 pub mod pty;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "host"))]
 pub mod socket;
 #[cfg(feature = "test-support")]
 pub mod test_support;

@@ -96,22 +96,17 @@ pub fn Character(
     role: Option<&str>,
 ) {
     let theme = ember_theme();
-    // The server's value first, this device's choice only as a fallback (FR-L26).
-    let (server, server_overrides) = crate::app::services::try_services()
-        .map(|s| {
+    let _project_revision = shared_ui().live.launcher.get();
+    let (style, override_entry) = crate::app::services::try_services()
+        .and_then(|s| {
             s.client.read(|st| {
-                st.project(project)
-                    .map(|p| (p.character_style.clone(), Some(p.character_overrides.clone())))
-                    .unwrap_or((None, None))
+                st.project(project).map(|p| (
+                    crate::app::ui::project::effective_style(p.character_style.as_deref()),
+                    p.character_overrides.get(name).cloned(),
+                ))
             })
         })
-        .unwrap_or((None, None));
-    let prefs = shared_ui().prefs.get();
-    let style = crate::app::ui::project::effective_style(server.as_deref(), prefs.saved_character_style(project));
-    let overrides = crate::app::ui::characters::effective_character_overrides(
-        server_overrides.as_ref(),
-        prefs.saved_character_overrides(project),
-    );
+        .unwrap_or_default();
     let base = CharSpec {
         style,
         name: name.to_string(),
@@ -122,7 +117,7 @@ pub fn Character(
         dark: theme.scheme == Scheme::Dark,
         pin: None,
     };
-    let spec = crate::app::ui::characters::apply_character_override(base, project, overrides.get(name));
+    let spec = crate::app::ui::characters::apply_character_override(base, project, override_entry.as_ref());
     let anim = if reduced_motion() == ReducedMotion::On {
         None
     } else {

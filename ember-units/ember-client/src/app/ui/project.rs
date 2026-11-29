@@ -846,10 +846,9 @@ pub fn follow_rename(selected: Option<&str>, old: &str, new: &str) -> Option<Str
     selected.map(|s| if s == old { new.to_string() } else { s.to_string() })
 }
 
-/// The character style to show: the server's value when it is a known id, else the one this
-/// device remembers, else the default (FR-L26). One source of truth is the server.
-pub fn effective_style(server: Option<&str>, device: Option<CharStyle>) -> CharStyle {
-    server.and_then(CharStyle::from_id).or(device).unwrap_or_default()
+/// The project's chosen style, or the default when the project has no style.
+pub fn effective_style(server: Option<&str>) -> CharStyle {
+    server.and_then(CharStyle::from_id).unwrap_or_default()
 }
 
 /// Why the link to the character screen is disabled: the draft is dirty (FR-L22).
@@ -2117,12 +2116,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l26_style_prefers_server_value() {
-        assert_eq!(effective_style(Some("crew"), Some(CharStyle::Cream)), CharStyle::Crew);
-        assert_eq!(effective_style(None, Some(CharStyle::Cream)), CharStyle::Cream);
-        assert_eq!(effective_style(Some(""), Some(CharStyle::Cream)), CharStyle::Cream);
-        assert_eq!(effective_style(Some("neon"), Some(CharStyle::Cream)), CharStyle::Cream);
-        assert_eq!(effective_style(Some("neon"), None), CharStyle::default());
+    fn fr_l26_style_uses_the_project_value_or_the_default() {
+        assert_eq!(effective_style(Some("crew")), CharStyle::Crew);
+        assert_eq!(effective_style(None), CharStyle::Mongle);
+        assert_eq!(effective_style(Some("")), CharStyle::Mongle);
+        assert_eq!(effective_style(Some("neon")), CharStyle::Mongle);
     }
 
     #[test]

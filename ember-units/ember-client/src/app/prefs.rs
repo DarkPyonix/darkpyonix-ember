@@ -61,14 +61,6 @@ pub struct Prefs {
     /// Pane tabs per project (FR-L18).
     #[serde(default)]
     pub panes: BTreeMap<String, crate::app::ui::session::ProjectPanes>,
-    /// Team character style per project id (FR-L22). Absent means the default, 몽글.
-    /// TODO(server): the project stores its own style once the server has the field.
-    #[serde(default)]
-    pub character_styles: BTreeMap<String, crate::app::ui::characters::CharStyle>,
-    /// Per-member character overrides per project id (FR-L22, #489). Fallback when the server has
-    /// none for the project.
-    #[serde(default)]
-    pub character_overrides: BTreeMap<String, BTreeMap<String, crate::core::wire::CharacterOverride>>,
     /// The editor's shortcut set (FR-L30). Older files have none, which reads as VS Code.
     #[serde(default)]
     pub keymap: crate::app::ui::keymap::Keymap,
@@ -150,8 +142,6 @@ impl Default for Prefs {
             theme: crate::app::ui::theme::ThemePref::default(),
             session_view: None,
             panes: BTreeMap::new(),
-            character_styles: BTreeMap::new(),
-            character_overrides: BTreeMap::new(),
             keymap: crate::app::ui::keymap::Keymap::default(),
             auto_save: crate::app::ui::editor_states::AutoSave::default(),
             hot_exit_backup_days: hot_exit_backup_days_default(),
@@ -166,53 +156,8 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    /// The project's team character style; 몽글 when none was chosen.
-    pub fn character_style(&self, project: &str) -> crate::app::ui::characters::CharStyle {
-        self.character_styles
-            .get(project)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// The style this device remembers for the project, if any (the fallback of FR-L26).
-    pub fn saved_character_style(&self, project: &str) -> Option<crate::app::ui::characters::CharStyle> {
-        self.character_styles.get(project).copied()
-    }
-
-    /// The per-member character overrides this device remembers for `project` (FR-L22, #489).
-    pub fn saved_character_overrides(
-        &self,
-        project: &str,
-    ) -> Option<&BTreeMap<String, crate::core::wire::CharacterOverride>> {
-        self.character_overrides.get(project)
-    }
-
-    pub fn set_character_overrides(
-        &mut self,
-        project: &str,
-        overrides: BTreeMap<String, crate::core::wire::CharacterOverride>,
-    ) {
-        if overrides.is_empty() {
-            self.character_overrides.remove(project);
-        } else {
-            self.character_overrides.insert(project.to_string(), overrides);
-        }
-    }
-
-    /// A rename moves the remembered style to the new name (FR-L26).
-    pub fn move_character_style(&mut self, old: &str, new: &str) {
-        if old != new {
-            if let Some(st) = self.character_styles.remove(old) {
-                self.character_styles.entry(new.to_string()).or_insert(st);
-            }
-            if let Some(ov) = self.character_overrides.remove(old) {
-                self.character_overrides.entry(new.to_string()).or_insert(ov);
-            }
-        }
-    }
-
     /// A rename moves every per-project entry to the new name (FR-L26, #412): last-used
-    /// combination, pane tabs, character style and the last selected project. If the new name
+    /// combination, pane tabs, IDE choice and the last selected project. If the new name
     /// already has an entry, it is kept and the old one is dropped, because the new key is the
     /// one this device used most recently under that name.
     pub fn rename_project_keys(&mut self, old: &str, new: &str) {
@@ -228,7 +173,6 @@ impl Prefs {
         if let Some(v) = self.ide_targets.remove(old) {
             self.ide_targets.entry(new.to_string()).or_insert(v);
         }
-        self.move_character_style(old, new);
         if self.last_project.as_deref() == Some(old) {
             self.last_project = Some(new.to_string());
         }
@@ -254,10 +198,6 @@ impl Prefs {
             return;
         }
         self.ide_targets.insert(project.to_string(), kind.key().to_string());
-    }
-
-    pub fn set_character_style(&mut self, project: &str, style: crate::app::ui::characters::CharStyle) {
-        self.character_styles.insert(project.to_string(), style);
     }
 
     /// The debugger state the workspace `folder` on `computer` kept (FR-L31.42); empty when it
@@ -439,21 +379,22 @@ mod tests {
         assert_eq!(load(&path).theme, ThemePref::Dark);
     }
 
-    // FR-L22: the project character style is kept per device, default 몽글.
     #[test]
-    fn fr_l22_character_style_round_trips_per_project() {
-        use crate::app::ui::characters::CharStyle;
+    fn fr_l22_old_prefs_drop_duplicate_character_keys_keeps_other_choices() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        std::fs::write(&path, br#"{"format":1}"#).unwrap();
-        assert_eq!(load(&path).character_style("ember"), CharStyle::Mongle);
-        let mut p = Prefs::default();
-        p.set_character_style("ember", CharStyle::Crew);
-        save(&path, &p).unwrap();
-        let back = load(&path);
-        assert_eq!(back.character_style("ember"), CharStyle::Crew);
-        assert_eq!(back.character_style("other"), CharStyle::Mongle);
-        back.clone().set_character_style("ember", CharStyle::Mongle);
+        std::fs::write(&path, br#"{
+            "format":1,
+            "last_project":"ember",
+            "character_styles":{"ember":"crew"},
+            "character_overrides":{"ember":{"lead":{"style":"cream"}}}
+        }"#).unwrap();
+        let prefs = load(&path);
+        assert_eq!(prefs.last_project.as_deref(), Some("ember"));
+        save(&path, &prefs).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["last_project"], "ember");
+        assert!(raw.get("character_styles").is_none() && raw.get("character_overrides").is_none());
     }
 
     #[test]
@@ -537,18 +478,6 @@ mod tests {
     }
 
     #[test]
-    fn fr_l26_prefs_key_moves_on_rename() {
-        use crate::app::ui::characters::CharStyle;
-        let mut p = Prefs::default();
-        p.set_character_style("old", CharStyle::Crew);
-        p.move_character_style("old", "new");
-        assert_eq!(p.saved_character_style("new"), Some(CharStyle::Crew));
-        assert_eq!(p.saved_character_style("old"), None);
-        p.move_character_style("missing", "x");
-        assert_eq!(p.saved_character_style("x"), None);
-    }
-
-    #[test]
     fn fr_l26_rename_moves_last_used() {
         let mut p = Prefs::default();
         p.last_used.insert("old".into(), LastUsed { agent: "claude".into(), ..Default::default() });
@@ -568,14 +497,10 @@ mod tests {
     }
 
     #[test]
-    fn fr_l26_rename_moves_character_style_and_last_project() {
-        use crate::app::ui::characters::CharStyle;
+    fn fr_l26_rename_moves_last_project() {
         let mut p = Prefs::default();
-        p.set_character_style("old", CharStyle::Crew);
         p.last_project = Some("old".into());
         p.rename_project_keys("old", "new");
-        assert_eq!(p.saved_character_style("new"), Some(CharStyle::Crew));
-        assert_eq!(p.saved_character_style("old"), None);
         assert_eq!(p.last_project.as_deref(), Some("new"));
     }
 

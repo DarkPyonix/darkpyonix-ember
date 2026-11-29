@@ -9,7 +9,7 @@
 //! #166 workarounds: the toolkit has no animation, so a state shows as a static pose (eyes, mouth
 //! and a small mark), not as motion. TODO(animation): breathe, blink and wave when it lands.
 //!
-//! TODO(server): the project's style is kept per device in prefs until the server stores it.
+//! The server project record supplies the style and saved member overrides.
 
 use std::fmt::Write as _;
 
@@ -1018,18 +1018,6 @@ pub fn style_apply_needed(current: CharStyle, chosen: CharStyle) -> bool {
     current != chosen
 }
 
-/// Effective per-member character overrides for a project: the server's map when non-empty, else
-/// this device's saved map, else empty (FR-L22, #489).
-pub fn effective_character_overrides(
-    server: Option<&std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>>,
-    device: Option<&std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>>,
-) -> std::collections::BTreeMap<String, crate::core::wire::CharacterOverride> {
-    if let Some(m) = server.filter(|m| !m.is_empty()) {
-        return m.clone();
-    }
-    device.cloned().unwrap_or_default()
-}
-
 /// Apply a saved [`crate::core::wire::CharacterOverride`] to a base [`CharSpec`] (FR-L22, #489).
 pub fn apply_character_override(
     base: CharSpec,
@@ -1678,27 +1666,20 @@ mod tests {
     }
 
     #[test]
-    fn fr_l22_override_maps_prefer_server_and_track_save_or_reset() {
-        let mut device = std::collections::BTreeMap::new();
-        let dev_ov = build_character_override(0, 0, Some(CharStyle::Crew), CharState::Idle, None, CharStyle::Mongle);
-        device.insert("ember-리더".to_string(), dev_ov.clone());
-        let empty = std::collections::BTreeMap::new();
-        assert_eq!(effective_character_overrides(None, Some(&device)), device);
-        assert_eq!(effective_character_overrides(Some(&empty), Some(&device)), device);
-
+    fn fr_l22_override_map_tracks_save_and_reset() {
         let mut server = std::collections::BTreeMap::new();
         let srv_ov = build_character_override(2, 3, Some(CharStyle::Malang), CharState::Wait, Some(4), CharStyle::Mongle);
         server.insert("ember-리더".to_string(), srv_ov.clone());
-        assert_eq!(effective_character_overrides(Some(&server), Some(&device)), server);
+        let edited = build_character_override(0, 0, Some(CharStyle::Crew), CharState::Idle, None, CharStyle::Mongle);
 
         assert!(!editor_save_needed("ember-리더", &srv_ov, &server));
-        assert!(editor_save_needed("ember-리더", &dev_ov, &server));
-        assert!(!editor_save_needed("   ", &dev_ov, &server));
-        assert!(!editor_save_needed("bad\nname", &dev_ov, &server));
+        assert!(editor_save_needed("ember-리더", &edited, &server));
+        assert!(!editor_save_needed("   ", &edited, &server));
+        assert!(!editor_save_needed("bad\nname", &edited, &server));
 
-        let saved = updated_character_overrides(&server, "ember-구현", Some(dev_ov.clone()));
+        let saved = updated_character_overrides(&server, "ember-구현", Some(edited.clone()));
         assert_eq!(saved.get("ember-리더"), Some(&Some(srv_ov.clone())));
-        assert_eq!(saved.get("ember-구현"), Some(&Some(dev_ov)));
+        assert_eq!(saved.get("ember-구현"), Some(&Some(edited)));
         let cleared = updated_character_overrides(&server, "ember-리더", None);
         assert!(!cleared.contains_key("ember-리더"));
     }

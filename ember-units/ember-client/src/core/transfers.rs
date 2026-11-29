@@ -228,8 +228,6 @@ pub enum TransferError {
     Unauthorized,
     /// The server has no transfer API (an older server).
     Unsupported,
-    /// The computer is reached over plain HTTP, so the server does not send files to it (`FR-F14`).
-    InsecureTarget,
     /// The receiving computer has not enough free space (`FR-F16`); nothing moved.
     NoSpace,
     /// Anything else the server refused, with its status code.
@@ -258,9 +256,6 @@ impl TransferError {
             }
             TransferError::Unauthorized => "서버가 이 앱의 인증을 거부했습니다.".into(),
             TransferError::Unsupported => "이 서버는 파일 전송을 지원하지 않습니다.".into(),
-            TransferError::InsecureTarget => {
-                "이 컴퓨터는 암호화되지 않은 연결로 등록되어 있어서 파일을 보낼 수 없습니다.".into()
-            }
             TransferError::NoSpace => "받는 컴퓨터의 저장 공간이 부족해서 보낼 수 없습니다.".into(),
             TransferError::Server(status) => format!("전송에 실패했습니다. (서버 응답 {status})"),
         }
@@ -279,9 +274,6 @@ impl TransferError {
             ApiError::Status { status: 410, .. } => TransferError::Expired,
             ApiError::Status { status: 413, .. } => TransferError::TooLarge,
             ApiError::Status { status: 507, .. } => TransferError::NoSpace,
-            ApiError::Status { status: 403, message, .. } if message.contains("InsecureTarget") => {
-                TransferError::InsecureTarget
-            }
             ApiError::Status { status: 403, message, .. } if message.contains("ReceiveOff") => TransferError::ReceiveOff,
             ApiError::Status { status: 403, message, .. } if message.contains("NotRegistered") => {
                 TransferError::NotRegistered
@@ -768,7 +760,6 @@ mod tests {
             TransferError::Connection,
             TransferError::Unauthorized,
             TransferError::Unsupported,
-            TransferError::InsecureTarget,
             TransferError::NoSpace,
             TransferError::Server(500),
         ]
@@ -802,10 +793,6 @@ mod tests {
         assert_eq!(TransferError::from_api(&status(400, "SHA-256 mismatch for \"a\": expected 00, got ff")), TransferError::HashMismatch);
         assert_eq!(TransferError::from_api(&status(404, "")), TransferError::Unsupported);
         assert_eq!(TransferError::from_api(&status(507, "NoSpace: 5 bytes")), TransferError::NoSpace);
-        assert_eq!(
-            TransferError::from_api(&status(403, "InsecureTarget: computer lan is reached over plain HTTP")),
-            TransferError::InsecureTarget
-        );
         assert_eq!(TransferError::from_api(&status(500, "boom")), TransferError::Server(500));
         assert_eq!(TransferError::from_api(&ApiError::Peer("gone".into())), TransferError::Connection);
         assert_eq!(TransferError::from_api(&ApiError::Unauthorized("no".into())), TransferError::Unauthorized);

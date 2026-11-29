@@ -22,6 +22,9 @@ pub struct Server {
     /// The transport's loopback address, when started with [`Options::transport`].
     pub transport: Option<SocketAddr>,
     pub data_dir: PathBuf,
+    /// The lines the server printed on standard output so far, when started with
+    /// [`Options::stdout`] (e.g. the owner door's console code).
+    pub stdout: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -32,6 +35,13 @@ pub struct Options {
     pub transport: bool,
     /// Extra environment variables.
     pub env: Vec<(String, String)>,
+    /// Listen on this address instead of a free port, e.g. one a client already dials.
+    pub listen: Option<SocketAddr>,
+    /// Start with this server token (written to `<data dir>/server-token`, mode 0600, before
+    /// start; the server keeps a token it finds), e.g. one a client already holds.
+    pub token: Option<String>,
+    /// Keep the server's standard output in [`Server::stdout`] instead of dropping it.
+    pub stdout: bool,
 }
 
 /// The binary, or `None` (with a message) when a local run has no `EMBER_SERVER_BIN`. In CI a
@@ -55,8 +65,10 @@ pub async fn start(opts: Options) -> Option<Server> {
     let data_dir = dir.path().join("data");
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let port = free_port();
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    if let Some(token) = &opts.token {
+        write_token(&data_dir, token);
+    }
+    let addr: SocketAddr = opts.listen.unwrap_or_else(|| format!("127.0.0.1:{}", free_port()).parse().unwrap());
     let mut cmd = Command::new(&bin);
     cmd.env("EMBER_DATA_DIR", &data_dir)
         .env("HOME", &home)
@@ -67,7 +79,7 @@ pub async fn start(opts: Options) -> Option<Server> {
         .env("EMBER_OWNER_PRESENCE", "warn")
         .env("EMBER_NODE_KEEP_PTY", "0")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(if opts.stdout { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::inherit());
     let transport = opts.transport.then(|| {
         let t: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
@@ -77,9 +89,31 @@ pub async fn start(opts: Options) -> Option<Server> {
     for (k, v) in &opts.env {
         cmd.env(k, v);
     }
-    let child = cmd.spawn().unwrap_or_else(|e| panic!("cannot start {}: {e}", bin.display()));
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("cannot start {}: {e}", bin.display()));
+    let stdout = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+    if let Some(out) = child.stdout.take() {
+        let lines = stdout.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                lines.lock().unwrap().push(line);
+            }
+        });
+    }
     let token = wait_ready(addr, &data_dir).await;
-    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, _dir: dir })
+    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir })
+}
+
+/// Writes `token` as the server's token file, mode 0600 as the server keeps it.
+fn write_token(data_dir: &Path, token: &str) {
+    std::fs::create_dir_all(data_dir).unwrap();
+    let path = data_dir.join("server-token");
+    std::fs::write(&path, format!("{token}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 fn free_port() -> u16 {

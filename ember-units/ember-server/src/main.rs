@@ -159,6 +159,15 @@ async fn serve_main() -> anyhow::Result<()> {
         ) {
             denied.push(std::path::absolute(&ose).unwrap_or(ose));
         }
+        // The unix socket directory holds the shim and PTY keeper sockets (FR-D3a). It is made
+        // here, before any agent starts, so the OS sandbox can hide it (bwrap hides only what
+        // exists); agents reach only its `agent/` subdirectory (`sandbox::allowed_for`).
+        #[cfg(unix)]
+        {
+            let sockets = ember_platform::socket::dir();
+            ember_platform::socket::ensure_private_dir(&sockets)?;
+            denied.push(sockets);
+        }
         ember_server::sandbox::install(ember_server::sandbox::from_env(denied));
     }
     // Agents run under per-session shims and outlive this server (FR-S8, EMBER_SESSION_SHIM=off

@@ -2187,7 +2187,9 @@ mod tests {
         let mut req = StartRequest { cwd: proj.clone(), ..Default::default() };
         c.configure_start(&claude, &mut req).unwrap();
         let ctl = req.env.iter().find(|(k, _)| k == mount::ENV_CTL).map(|(_, v)| v.clone()).unwrap();
-        assert!(ctl.ends_with("ctl.sock"), "{ctl}");
+        let ctl = std::path::Path::new(&ctl);
+        assert_eq!(ctl.parent(), Some(ember_platform::socket::dir().join(mount::AGENT_SOCKETS).as_path()), "{}", ctl.display());
+        assert!(ctl.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", ctl.display());
 
         // Back on this server: the mount is released.
         c.registry().set_session_computer("claude", LOCAL, None, None).unwrap();

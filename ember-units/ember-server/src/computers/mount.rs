@@ -650,6 +650,9 @@ fn remove_dirs(created: &[PathBuf]) {
 // ---------------------------------------------------------------------------------------------
 // Control socket for the `ember-exec` shim
 
+/// The subdirectory of the socket directory for the sockets agents reach (SPEC FR-D3a, FR-A11).
+pub const AGENT_SOCKETS: &str = "agent";
+
 /// A private datagram socket the shim notifies after each remote command (`invalidate`).
 pub struct CtlSocket {
     pub path: PathBuf,
@@ -657,13 +660,14 @@ pub struct CtlSocket {
 }
 
 impl CtlSocket {
-    /// Bind `<dir>/ctl.sock` in a fresh 0700 directory under the temp dir.
+    /// Bind `agent/mount-<12 hex>.sock` in the per-user socket directory (SPEC FR-D3a), which
+    /// is private to this user (0700) and short enough for `sun_path` whatever `TMPDIR` is. The
+    /// agent sandbox hides the socket directory but lets agents reach [`AGENT_SOCKETS`], because
+    /// `ember-exec` runs inside it (FR-A11).
     #[cfg(unix)]
     pub fn start(mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("ember-mount-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join("ctl.sock");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let path = ember_platform::socket::socket_path_under(AGENT_SOCKETS, &format!("mount-{}.sock", &id[..12]))?;
         let sock = tokio::net::UnixDatagram::bind(&path)?;
         let task = tokio::spawn(async move {
             let mut buf = [0u8; 4096];
@@ -688,9 +692,6 @@ impl Drop for CtlSocket {
     fn drop(&mut self) {
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
-        if let Some(d) = self.path.parent() {
-            let _ = std::fs::remove_dir(d);
-        }
     }
 }
 
@@ -915,6 +916,22 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(seen, b"2");
+    }
+
+    /// The control socket is in the per-user socket directory, never under `TMPDIR` or the data
+    /// dir, fits `sun_path`, and is removed when the socket is dropped (SPEC FR-D3a).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_ctl_socket_lives_in_the_socket_dir() {
+        let f = fx(false);
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts)).unwrap();
+        let path = ctl.path.clone();
+        assert_eq!(path.parent(), Some(ember_platform::socket::dir().join(AGENT_SOCKETS).as_path()));
+        assert!(path.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", path.display());
+        assert!(path.as_os_str().len() <= ember_platform::socket::max_path_len());
+        assert!(path.exists());
+        drop(ctl);
+        assert!(!path.exists(), "dropping the socket removes its file");
     }
 
     #[test]

@@ -611,7 +611,7 @@ impl Extensions {
         let (computer, id, name) = (self.computer.clone(), id.to_string(), name.to_string());
         crate::app::services::run_shared(
             async move {
-                let server = &crate::app::services::services().server;
+                let server = crate::app::services::services().client.api();
                 match op {
                     Op::Install => server.ide_extension_install(&computer, &id).await,
                     Op::Uninstall => server.ide_extension_uninstall(&computer, &id).await,

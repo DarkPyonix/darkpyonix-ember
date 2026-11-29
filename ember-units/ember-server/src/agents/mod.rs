@@ -14,6 +14,7 @@ use crate::events::{AgentEvent, ApprovalDecision};
 
 pub mod acp;
 pub mod antigravity;
+pub mod catalog;
 pub mod claude_code;
 pub mod codex;
 pub mod proc;
@@ -197,6 +198,12 @@ pub struct StartRequest {
     /// `mcp_servers.<server>.tools.<tool>.approval_mode="approve"` for a server this request
     /// registers. Other adapters ignore it: their approval flow asks the person.
     pub allowed_tools: Vec<String>,
+    /// The harness's own sandbox switch from the settings (FR-L20c). Only Antigravity has one
+    /// (agy `--sandbox`); `None` keeps the adapter's default (`EMBER_AGY_SANDBOX`).
+    pub sandbox: Option<bool>,
+    /// Start in plan mode (FR-L16a): Claude Code gets `--permission-mode plan`. Set from the
+    /// session's mode on every start; other adapters have no plan mode and are never asked.
+    pub plan: bool,
 }
 
 /// The native session a fork starts from (FR-S5).
@@ -335,6 +342,13 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Is the agent installed on this server, and which version? Missing is not an error.
     async fn detect(&self) -> Detected;
+
+    /// The models the agent offers (FR-L20e). `Ok(empty)`: the agent runs its own default and
+    /// the pickers offer only that. `Err`: the list could not be read; the answer says why and
+    /// never invents a list. Default: none.
+    async fn models(&self) -> anyhow::Result<Vec<catalog::ModelInfo>> {
+        Ok(Vec::new())
+    }
 
     /// What the agent's own session fork can do (FR-S5). Default: nothing, so a fork copies the
     /// conversation.

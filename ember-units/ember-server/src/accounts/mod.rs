@@ -50,6 +50,7 @@
 //! account clears the mark.
 
 pub mod api;
+pub mod profiles;
 pub mod schema;
 pub mod secrets;
 
@@ -610,6 +611,10 @@ impl Accounts {
             }
             return Ok(Some((acc.id, reason)));
         }
+        // The harness's profile decides when it has one (FR-L17, FR-L20d).
+        if let Some(profile) = profiles::effective(&self.store, agent).map_err(|e| format!("{e:#}"))? {
+            return self.route_profile(agent, &profile, now).map(Some);
+        }
         let accounts = self.list(Some(agent)).map_err(|e| format!("{e:#}"))?;
         if accounts.is_empty() {
             return Ok(None);
@@ -647,6 +652,69 @@ impl Accounts {
             reason += &format!("; skipped {}", skipped.join("; "));
         }
         Ok(Some((best.id.clone(), reason)))
+    }
+
+    /// The account a profile gives a new session (FR-L20d): its accounts in its order (`most_left`:
+    /// fewest tokens today first), skipping deleted, logged-out and limited ones. When the account
+    /// it would take first cannot be used, `wait` and `stop` refuse instead of going on.
+    fn route_profile(
+        &self,
+        agent: AgentKind,
+        profile: &profiles::Profile,
+        now: i64,
+    ) -> Result<AccountChoice, String> {
+        let used = self.tokens_today().map_err(|e| format!("{e:#}"))?;
+        let mut order: Vec<(String, Option<Account>)> = profile
+            .body
+            .accounts
+            .iter()
+            .map(|id| (id.clone(), self.get(id).ok().flatten().filter(|a| a.agent == agent)))
+            .collect();
+        let most_left = profile.body.policy == profiles::Policy::MostLeft;
+        if most_left {
+            // Stable: ties keep the profile's order; a deleted account goes last.
+            order.sort_by_key(|(_, a)| a.as_ref().map_or(u64::MAX, |a| used.get(&a.id).copied().unwrap_or(0)));
+        }
+        let name = &profile.body.name;
+        let mut skipped: Vec<String> = Vec::new();
+        let mut first = true;
+        for (id, acc) in order {
+            let Some(acc) = acc else {
+                skipped.push(format!("{id} (deleted)"));
+                continue;
+            };
+            let why = if acc.limited_at(now) {
+                Some(limited_text(&acc))
+            } else if acc.status == "logged_out" {
+                Some("not logged in".to_string())
+            } else {
+                None
+            };
+            match why {
+                None => {
+                    let how = if most_left {
+                        format!("fewest tokens today ({})", used.get(&acc.id).copied().unwrap_or(0))
+                    } else {
+                        "first available in its order".to_string()
+                    };
+                    let mut reason = format!("profile {name}: {how}: {}", acc.label);
+                    if !skipped.is_empty() {
+                        reason += &format!("; skipped {}", skipped.join("; "));
+                    }
+                    return Ok((acc.id, reason));
+                }
+                Some(why) if first && profile.body.on_fail != profiles::OnFail::NextAccount => {
+                    let what = match profile.body.on_fail {
+                        profiles::OnFail::Wait => "waits for it",
+                        _ => "stops",
+                    };
+                    return Err(format!("profile {name}: {} is {why}; the profile {what}", acc.label));
+                }
+                Some(why) => skipped.push(format!("{} ({why})", acc.label)),
+            }
+            first = false;
+        }
+        Err(format!("profile {name}: no {} account is available: {}", agent.as_str(), skipped.join("; ")))
     }
 
     /// Track limits from a stored event of an account's session.

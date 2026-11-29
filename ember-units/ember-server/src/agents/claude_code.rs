@@ -126,6 +126,13 @@ impl ClaudeCodeAdapter {
             args.push("--model".into());
             args.push(model.clone());
         }
+        // FR-L16a: plan mode, `--permission-mode plan` (claude 2.1.332 `--help`: choices
+        // acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). The other modes are the
+        // server's: edits and bypass answer the permission prompts this process sends.
+        if req.plan {
+            args.push("--permission-mode".into());
+            args.push("plan".into());
+        }
         if let Some(text) = &req.instructions {
             // Equals form, so instructions starting with "-" are never read as a flag.
             args.push(format!("--append-system-prompt={text}"));
@@ -327,6 +334,11 @@ impl AgentAdapter for ClaudeCodeAdapter {
 
     fn binary(&self) -> Option<PathBuf> {
         Some(self.bin.clone())
+    }
+
+    /// FR-L20e: the `--model` aliases of `claude --help`; Claude Code has no list command.
+    async fn models(&self) -> anyhow::Result<Vec<super::catalog::ModelInfo>> {
+        Ok(super::catalog::claude_models())
     }
 
     async fn detect(&self) -> Detected {
@@ -1465,6 +1477,8 @@ mod tests {
             fork_from: None,
             mem_limit_mb: None,
             allowed_tools: Vec::new(),
+            sandbox: None,
+            plan: false,
         };
         let args = ClaudeCodeAdapter::args(&req);
         assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
@@ -1472,6 +1486,16 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         assert!(args.windows(2).any(|w| w == ["--model", "haiku"]));
         assert!(args.contains(&"--resume=abc".to_string()));
+    }
+
+    #[test]
+    fn fr_l16a_plan_mode_adds_the_permission_flag() {
+        let plain = StartRequest { cwd: ".".into(), ..StartRequest::default() };
+        assert!(!ClaudeCodeAdapter::args(&plain).iter().any(|a| a == "--permission-mode"));
+        let plan = StartRequest { cwd: ".".into(), plan: true, ..StartRequest::default() };
+        let args = ClaudeCodeAdapter::args(&plan);
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "plan still asks through stdio");
     }
 
     #[test]

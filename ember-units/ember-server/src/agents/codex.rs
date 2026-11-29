@@ -183,6 +183,11 @@ impl AgentAdapter for CodexAdapter {
         Some(self.bin.clone())
     }
 
+    /// FR-L20e: Codex lists its own models (`model/list` on a short-lived app-server).
+    async fn models(&self) -> anyhow::Result<Vec<super::catalog::ModelInfo>> {
+        super::catalog::codex_model_list(&self.bin).await
+    }
+
     async fn detect(&self) -> Detected {
         let out = tokio::time::timeout(
             Duration::from_secs(10),

@@ -88,6 +88,8 @@ async fn codex_read_edit_run_with_approval_then_resume() {
         fork_from: None,
         mem_limit_mb: None,
         allowed_tools: Vec::new(),
+        sandbox: None,
+        plan: false,
     };
     let mut run = adapter.start(req, tx).await.unwrap();
     let thread_id = match rx.recv().await.unwrap() {
@@ -133,6 +135,8 @@ async fn codex_read_edit_run_with_approval_then_resume() {
         fork_from: None,
         mem_limit_mb: None,
         allowed_tools: Vec::new(),
+        sandbox: None,
+        plan: false,
     };
     let mut run = adapter.start(req, tx).await.unwrap();
     assert_eq!(rx.recv().await.unwrap(), AgentEvent::NativeSession { native_id: thread_id });
@@ -153,4 +157,20 @@ async fn missing_binary_is_reported_not_installed() {
     let d = CodexAdapter::new("/nonexistent/codex-for-ember-test").detect().await;
     assert!(!d.installed);
     assert_eq!(d.version, None);
+}
+
+/// FR-L20e: the real CLI answers `model/list` and the adapter reads it (no model turn, no tokens).
+#[tokio::test]
+#[ignore = "runs the real codex CLI against the user's account; set EMBER_E2E_CODEX=1"]
+async fn fr_l20e_codex_model_list_live() {
+    if std::env::var("EMBER_E2E_CODEX").as_deref() != Ok("1") {
+        eprintln!("EMBER_E2E_CODEX!=1, skipping");
+        return;
+    }
+    let adapter = CodexAdapter::from_env();
+    let models = adapter.models().await.expect("codex model/list");
+    eprintln!("codex models: {models:?}");
+    assert!(!models.is_empty(), "a logged-in codex lists at least one model");
+    assert!(models.iter().all(|m| !m.id.is_empty() && !m.name.is_empty()));
+    assert!(models.iter().all(|m| m.efforts.iter().all(|e| ["High", "Medium", "Low"].contains(&e.as_str()))));
 }

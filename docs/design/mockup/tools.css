@@ -1,5 +1,5 @@
-/* tools.html only (INTENT D58, owner 2026-11-27): integrations (moved from the Home dashboard), MCP servers, server CLIs,
-   and the per-project, per-agent access sheet. The int-* card rules came from home.css unchanged. */
+/* tools.html only (INTENT D58, owner 2026-11-27 and 2026-11-29): integrations (moved from the Home dashboard), MCP servers,
+   server CLIs, and the access sheet (project, agent, session). Shared access rows and the three-state control are in toolacc.css. The int-* card rules came from home.css unchanged. */
 .main.tools{display:flex;flex-direction:column;gap:var(--sp5)}
 .main.tools>.head{margin-bottom:0}
 .tools>*{max-width:1240px;width:100%;margin-left:auto;margin-right:auto}
@@ -62,7 +62,7 @@
 .int-stats b{font-size:var(--fs-2xl);line-height:var(--lh-2xl);font-weight:var(--fw-regular)}
 .tools .int-fs b{font-weight:var(--fw-regular)}
 .int-sec{margin-top:0}
-@supports (corner-shape:squircle){.hm-ico,.hm-insight,.int-logo,.int-rule,.int-meta>div,.tl-node,.tl-meta>div{corner-shape:squircle}.tl-tri,.tl-opt,.tl-c{corner-shape:round}}
+@supports (corner-shape:squircle){.hm-ico,.hm-insight,.int-logo,.int-rule,.int-meta>div,.tl-meta>div{corner-shape:squircle}.tl-c{corner-shape:round}}
 
 /* ember-server strip */
 .tl-server .card-b{display:flex;align-items:center;gap:var(--sp5);flex-wrap:wrap}
@@ -93,11 +93,8 @@
 .tl-main>.flex{min-width:0}
 .tl-cliname{font-size:var(--fs-md)}
 .tl-side{display:flex;align-items:center;gap:var(--sp3);flex:none}
-.tl-nodes{display:flex;gap:var(--sp1);flex-wrap:wrap;margin-top:var(--sp1)}
-.tl-node{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:var(--r-xs);border:1px dashed var(--line);font-size:var(--fs-2xs);color:var(--muted)}
-.tl-node svg{width:12px;height:12px}
-.tl-node em{font-style:normal;font-family:var(--mono);opacity:.8}
-.tl-node.ok{border-style:solid;background:var(--c-green-soft);border-color:transparent;color:var(--c-green)}
+.tl-relay{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;height:22px;margin-top:var(--sp1);padding:0 8px;border-radius:var(--pill);background:var(--c-blue-soft);color:var(--c-blue);font-size:var(--fs-2xs);font-weight:var(--fw-medium);white-space:nowrap}
+.tl-relay svg{width:12px;height:12px}
 .tl-rule{display:flex;gap:var(--sp2);align-items:flex-start;margin:0;line-height:var(--lh-xs)}
 .tl-rule svg{width:16px;height:16px;flex:none}
 
@@ -110,34 +107,15 @@
 .tl-sbody{padding:var(--sp4) var(--sp5) var(--sp6);display:flex;flex-direction:column;gap:var(--sp2)}
 .tl-tabs{margin-bottom:var(--sp2)}
 .tl-intro{margin:0;line-height:var(--lh-sm)}
-.tl-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp2);margin:var(--sp2) 0}
+.tl-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp2);margin:var(--sp2) 0}
 .tl-meta>div{display:flex;flex-direction:column;gap:2px;background:var(--surface-2);border-radius:var(--r);padding:10px 12px;min-width:0}
 .tl-meta b{font-size:var(--fs-sm);font-weight:var(--fw-medium)}
 .tl-h3{margin:var(--sp4) 0 0;font-size:var(--fs-md);font-weight:var(--fw-semibold)}
 .tl-pf{margin:var(--sp1) 0}
 .tl-pf button{height:28px;font-size:var(--fs-xs)}
-.tl-arow{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp2) 0;border-top:1px solid var(--line);min-width:0}
-.tl-h3+.tl-arow,.tl-def{border-top:0}
+.tl-h3+.tl-arow,.tl-intro+.tl-arow,.tl-pf+.tl-arow,.tl-def{border-top:0}
+.tl-rule2{margin-top:var(--sp1)}
 .tl-def{background:var(--surface-2);border-radius:var(--r);padding:var(--sp2) var(--sp3)}
-.tl-an{flex:1;min-width:0;gap:0}
-.tl-an b{font-size:var(--fs-sm)}
-.sm-tile{width:30px;height:30px}
-.sm-tile svg.i{width:16px;height:16px}
-.tl-arow.blocked .tl-an b{color:var(--muted)}
-/* three-state control: 허용 / 확인 / 차단 */
-.tl-tri{display:inline-flex;flex:none;padding:2px;gap:2px;border:1px solid var(--line);border-radius:var(--pill);background:var(--surface)}
-.tl-opt{height:28px;min-width:46px;padding:0 10px;border:0;border-radius:var(--pill);background:none;color:var(--muted);font:var(--fw-medium) var(--fs-xs)/1 var(--font);cursor:pointer;white-space:nowrap}
-.tl-opt:hover:not(:disabled){background:var(--hover);color:var(--text)}
-.tl-opt:focus-visible{outline:2px solid var(--c-blue);outline-offset:1px}
-.tl-opt.on.o-allow{background:var(--c-green-soft);color:var(--c-green)}
-.tl-opt.on.o-ask{background:var(--c-orange-soft);color:var(--c-orange)}
-.tl-opt.on.o-deny{background:var(--c-red-soft);color:var(--c-red)}
-/* following the parent: the inherited state is outlined, not filled */
-.tl-opt.ghost{box-shadow:inset 0 0 0 1px currentColor}
-.tl-opt.ghost.o-allow{color:var(--c-green)}.tl-opt.ghost.o-ask{color:var(--c-orange)}.tl-opt.ghost.o-deny{color:var(--c-red)}
-.tl-tri.dis{opacity:.55}
-.tl-tri.dis .tl-opt{cursor:not-allowed}
-
 /* 1024 */
 @media (max-width:1279px){
 .int-card,.int-card.int-linear{grid-column:span 6}.int-card.int-wide{grid-row:auto;grid-column:span 12}.int-flow{grid-column:span 12}
@@ -156,10 +134,6 @@
 .tl-sh .btn .lbl,.tl-sh .btn{font-size:var(--fs-xs)}
 .tl-sbody{padding:var(--sp3) var(--sp4) calc(var(--sp6) + env(safe-area-inset-bottom))}
 .tl-meta{grid-template-columns:minmax(0,1fr)}
-.tl-arow{flex-wrap:wrap;row-gap:var(--sp1)}
-.tl-arow .tl-an{flex:1 1 calc(100% - 48px)}
-.tl-arow .tl-tri{margin-left:auto}
-.tl-opt{min-width:44px;padding:0 8px}
 }
 
 /* the filter row keeps its height inside the screen's flex column */

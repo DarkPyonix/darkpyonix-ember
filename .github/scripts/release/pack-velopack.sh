@@ -10,7 +10,7 @@ set -euo pipefail
 
 # ---- inputs (environment) -------------------------------------------------------------------
 COMPOSE_RUST_DIR="${COMPOSE_RUST_DIR:-compose-rust}"          # the compose-rust checkout
-PROJECT_DIR="${PROJECT_DIR:-ember-units/ember-client/app}"                       # Cargo.toml and Dioxus.toml (app id dev.darkpyonix.ember)
+PROJECT_DIR="${PROJECT_DIR:-ember-units/ember-client}"                       # Cargo.toml and Dioxus.toml (app id dev.darkpyonix.ember)
 EXECUTABLE="${EXECUTABLE:?EXECUTABLE: the built ember-app binary}"
 PACK_VERSION="${PACK_VERSION:?PACK_VERSION: the tag without the v}"
 PACK_TITLE="${PACK_TITLE:-Ember}"

@@ -1,7 +1,7 @@
 # Persistent terminals (SPEC §P)
 
 Status: **partial.** ember node's persistent sessions and the VS Code companion are implemented
-(#37, #42); `ember-units/ember-node/node` tests run in CI (Linux; `tests/terms.rs` is known to fail on macOS). The
+(#37, #42); `ember-units/ember-node` tests run in CI (Linux; `tests/terms.rs` is known to fail on macOS). The
 Ember editor's terminal panel is not built and the acceptance runs are not verified (#26). Requirements:
 `docs/SPEC.md` §P, FR-P1–FR-P6, NFR-P1.
 
@@ -12,21 +12,21 @@ here is verified on two machines or on a real systemd or launchd.
 
 | Criterion | Status | Evidence |
 |---|---|---|
-| FR-P1 a process outlives every window | Built (node) | session independent of clients: `ember-units/ember-node/node/src/term/mod.rs` (`Terms`), test `session_outlives_every_client` (`ember-units/ember-node/node/tests/terms.rs:167`) |
+| FR-P1 a process outlives every window | Built (node) | session independent of clients: `ember-units/ember-node/src/term/mod.rs` (`Terms`), test `session_outlives_every_client` (`ember-units/ember-node/tests/terms.rs:167`) |
 | FR-P1 the same in the Ember editor | Open (UI) | the editor terminal panel is not built (#333 to #337 own it) |
-| FR-P2 scrollback of at least 10,000 lines | Built | `SCROLLBACK_LINES = 10_000` (`ember-units/ember-node/node/src/term/screen.rs:39`), unit tests in `screen.rs` |
+| FR-P2 scrollback of at least 10,000 lines | Built | `SCROLLBACK_LINES = 10_000` (`ember-units/ember-node/src/term/screen.rs:39`), unit tests in `screen.rs` |
 | FR-P2 screen, TUI and cursor carry over | Built, with gaps | snapshot `Screen::snapshot` (`screen.rs:205`): alternate screen, modes, cursor, title; gaps listed in `screen.rs:22` (scroll region, origin mode, saved cursor, charsets, tab stops, OSC 8); test `create_attach_detach_and_reattach_with_snapshot` (`terms.rs:118`) |
-| FR-P3 several devices attach at once | Built | any number of clients per session (`session.rs`); relay `/api/computers/{id}/terms/{tid}/attach` (`ember-units/ember-server/server/src/computers/terms.rs:54`); 100 ms on a LAN not measured |
+| FR-P3 several devices attach at once | Built | any number of clients per session (`session.rs`); relay `/api/computers/{id}/terms/{tid}/attach` (`ember-units/ember-server/src/computers/terms.rs:54`); 100 ms on a LAN not measured |
 | FR-P4 all clients type, in arrival order | Built | test `two_clients_type_and_both_see_everything_in_order` (`terms.rs:188`) |
-| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay `terms.rs:52`; test `take_and_release_control` (`terms.rs:219`); typed client `Api::computer_term_control` (`ember-units/ember-client/core/src/api.rs`, this change) |
+| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay `terms.rs:52`; test `take_and_release_control` (`terms.rs:219`); typed client `Api::computer_term_control` (`ember-units/ember-client/src/core/api.rs`, this change) |
 | FR-P4 size follows the controller | Built | test `size_follows_controller_else_most_recently_active_client` (`terms.rs:274`) |
 | FR-P5 tasks and debuggees | Built (VS Code), not run against a real VS Code | `ember-term`, companion (§3); Ember editor run actions not built |
-| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs:262`), relay `terms.rs:49`; typed client `Api::computer_terms` returns `TermSummary` with `origin` (this change; before it `ember-units/ember-client/core` had no terminal call) |
+| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs:262`), relay `terms.rs:49`; typed client `Api::computer_terms` returns `TermSummary` with `origin` (this change; before it `ember-units/ember-client/src/core` had no terminal call) |
 | FR-P6 kill from the list | Built | relay `terms.rs:53`, typed `Api::computer_term_kill` / `computer_term_remove` (this change) |
 | FR-P6 survive an ember server restart, remote node | Built by design | the server keeps no terminal state (§2), the node process is separate |
-| FR-P6 survive an ember server restart, local computer | **Was a gap, built here** | the in-process local node (`ember-units/ember-server/server/src/computers/local_node.rs`) had no state dir and no keeper, so its terminals were children of the server and ended with it. Now `LocalNodeOptions` gives it `<data dir>/local-node` and the server binary as keeper (`ember-server __keep-pty`, `ember-units/ember-server/server/src/main.rs`); `Computers::shutdown` saves the screens; at start `resume_local_node` re-adopts the records. Test `ember-units/ember-server/server/tests/fr_p6_local_terms_survive_restart.rs` |
+| FR-P6 survive an ember server restart, local computer | **Was a gap, built here** | the in-process local node (`ember-units/ember-server/src/computers/local_node.rs`) had no state dir and no keeper, so its terminals were children of the server and ended with it. Now `LocalNodeOptions` gives it `<data dir>/local-node` and the server binary as keeper (`ember-server __keep-pty`, `ember-units/ember-server/src/main.rs`); `Computers::shutdown` saves the screens; at start `resume_local_node` re-adopts the records. Test `ember-units/ember-server/tests/fr_p6_local_terms_survive_restart.rs` |
 | FR-P6 survive an ember node restart (best effort) | Built | keeper + re-adoption (`mod.rs:133`), test `a_new_node_readopts_running_sessions_and_reports_lost_ones` (`terms.rs:405`); real systemd/launchd not verified |
-| NFR-P1 attach in 500 ms, 2 MB per idle session | Built on loopback | `ember-units/ember-node/node/tests/term_nfr.rs`; LAN not measured |
+| NFR-P1 attach in 500 ms, 2 MB per idle session | Built on loopback | `ember-units/ember-node/tests/term_nfr.rs`; LAN not measured |
 
 What the VS Code Web part still needs, and what #26 decided for it [provisional, 2026-11-13]:
 
@@ -49,7 +49,7 @@ What the VS Code Web part still needs, and what #26 decided for it [provisional,
    it also sets `EMBER_NODE_STATE_DIR` to the built-in node's state dir, where that node now
    writes `local.json` (0600) at start, and the server starts the node at boot when ember-term is
    found, so the file names the running node. No token goes into the environment. Tests
-   `ose.rs` (`fr_p5_*`), `ember-units/ember-server/server/tests/fr_p5_local_node_endpoint_file.rs`.
+   `ose.rs` (`fr_p5_*`), `ember-units/ember-server/tests/fr_p5_local_node_endpoint_file.rs`.
 3. **Setup command.** *Use Persistent Terminals for New Terminals and Tasks* writes
    `defaultProfile.<os>` and, unless left empty, `automationProfile.<os>` = `{ path: "ember-term" }`
    (the bare name, the new default; an absolute path still works). Pure part `setupSettings`,
@@ -79,9 +79,9 @@ editor), agents and people are clients that attach and detach.
 
 ## 1. ember node: sessions
 
-Code: `ember-units/ember-node/node/src/term/` (`mod.rs` registry, `session.rs` one session, `screen.rs` VT model,
-`pty.rs` PTY + keeper, `store.rs` metadata), routes in `ember-units/ember-node/node/src/api.rs`, wire types in
-`ember-units/ember-node/node/src/proto.rs`, typed client in `ember-units/ember-node/node/src/client.rs`.
+Code: `ember-units/ember-node/src/term/` (`mod.rs` registry, `session.rs` one session, `screen.rs` VT model,
+`pty.rs` PTY + keeper, `store.rs` metadata), routes in `ember-units/ember-node/src/api.rs`, wire types in
+`ember-units/ember-node/src/proto.rs`, typed client in `ember-units/ember-node/src/client.rs`.
 
 A persistent session is separate from `/exec` (whose PTY lives as long as its WebSocket) and
 from jobs (pipes, no terminal). It is created by one request and runs until the program exits or
@@ -130,12 +130,12 @@ someone kills it. Attaching and detaching never start or stop it.
     including keepers and shells). launchd: `AbandonProcessGroup=true` in the plist, so stopping
     the job does not kill what remains of its process group (keepers and shells are in their
     own sessions already; this guards against launchd versions that track descendants). Both
-    units are in `ember-units/ember-node/node/service/` (`ember-node.service`, `ember.node.plist`), and
+    units are in `ember-units/ember-node/service/` (`ember-node.service`, `ember.node.plist`), and
     `.github/scripts/checks/check-node-units.sh` fails CI when a file or one of these keys is
     missing. Whether a real systemd or launchd keeps the keepers alive is not yet verified.
   - Disable with `EMBER_NODE_KEEP_PTY=0` (sessions then end with the daemon). Without a state dir
     there are no keepers and no records.
-  - **The server's local node** (`ember-units/ember-server/server/src/computers/local_node.rs`, FR-W4, #474) gets a
+  - **The server's local node** (`ember-units/ember-server/src/computers/local_node.rs`, FR-W4, #474) gets a
     state dir (`<data dir>/local-node`) and keepers like a standalone node (FR-P6, #26), so a
     restarted server re-adopts its terminals. With `EMBER_NODE_KEEP_PTY=0` it has no state dir,
     starts no keepers and writes no records; its terminals are then children of the server process
@@ -153,7 +153,7 @@ output ≈ 0.5–1.5 MB, hard cap 3 MB for pathological long coloured lines) + t
 (PTY reader, writer, exit waiter; small stacks, mostly virtual) + alacritty's row cache, released
 by `Screen::compact` after 10 s idle. Typical sessions stay under 2 MB; a session that printed
 10,000 very long coloured lines can exceed it (bounded by the 3 MB cap). Measured in
-`ember-units/ember-node/node/tests/term_nfr.rs` (`fifty_idle_sessions_cost_under_2_mb_each`, macOS arm64): 50 idle
+`ember-units/ember-node/tests/term_nfr.rs` (`fifty_idle_sessions_cost_under_2_mb_each`, macOS arm64): 50 idle
 sessions after `Screen::compact` add 2,326,528 B of RSS total, or **46,530 B (45.4 KiB) per
 session** (limit 2 MiB); loopback attach-to-snapshot (`attach_to_snapshot_is_under_500_ms_on_loopback`)
 is **662.25 µs** worst of 10 (limit 500 ms). Two-machine LAN attach latency is not measured yet.
@@ -197,7 +197,7 @@ is base64.
 **Attach protocol** (one WebSocket per attached view):
 
 1. Client → `TermHello`:
-   `{"device": "Ember on iPad", "kind": "ember-editor", "pid": null, "size": {"rows":50,"cols":90},
+   `{"device": "Ember on iPad", "kind": "ember_client::editor", "pid": null, "size": {"rows":50,"cols":90},
    "active": true, "read_only": false, "snapshot": true}`.
    `active: true` when the user opened or focused the terminal (the PTY may resize to this
    client); `false` for background restores. `read_only: true` for viewers (agents watching).
@@ -233,12 +233,12 @@ over the node link.
 
 Built (#318, #352, #455) [provisional]: ember server relays the node routes under
 `/api/computers/{id}/terms` (list, create, get, snapshot, control, kill, remove) and
-`/api/computers/{id}/terms/{tid}/attach` (WebSocket), in `ember-units/ember-server/server/src/computers/terms.rs`.
+`/api/computers/{id}/terms/{tid}/attach` (WebSocket), in `ember-units/ember-server/src/computers/terms.rs`.
 The server keeps no terminal state, so a dropped client connection or a server restart leaves the
 sessions on the node. The attach socket carries the `TermHello` first, then `TermInput` frames, and
 returns `TermEvent` frames unchanged. For `id = local`, the server lazily starts one in-process
-loopback node (`ember-units/ember-server/server/src/computers/local_node.rs`, #455) and relays `/api/computers/local/terms*`
-through it. Tests: `ember-units/ember-server/server/tests/terms_relay.rs`, `ember-units/ember-server/server/tests/fr_w4_local_terms.rs`.
+loopback node (`ember-units/ember-server/src/computers/local_node.rs`, #455) and relays `/api/computers/local/terms*`
+through it. Tests: `ember-units/ember-server/tests/terms_relay.rs`, `ember-units/ember-server/tests/fr_w4_local_terms.rs`.
 
 ## 3. VS Code Web (no VS Code source patch)
 
@@ -273,7 +273,7 @@ Install: copy `ember/proxy/companion/` into the VS Code server's extensions dire
 `darkpyonix.ember-terminals-0.1.0/` (for `code serve-web`, the `extensions` folder under its server
 data dir, or pass `--extensions-dir`), or package it with `vsce package` and install the `.vsix`.
 
-**b) `ember-term` binary: `ember-units/ember-node/node/src/bin/ember-term.rs`** (tasks; also usable as a plain profile).
+**b) `ember-term` binary: `ember-units/ember-node/src/bin/ember-term.rs`** (tasks; also usable as a plain profile).
 A small client that attaches the terminal it runs in to a node session: `ember-term` (new shell),
 `ember-term -c "<cmd>"` (new session running `$SHELL -c`, exits with its status), `ember-term
 attach <id> [--passive]`, `attach-or-create --key k [-- argv]`, `list`, `kill`. It forwards its
@@ -404,7 +404,7 @@ the adapter reasons above.
 
 ## 4. Tests
 
-- `ember-units/ember-node/node/tests/terms.rs`: create / attach / detach / re-attach with snapshot; a session outliving
+- `ember-units/ember-node/tests/terms.rs`: create / attach / detach / re-attach with snapshot; a session outliving
   every client (a socket dropped without detach); two clients typing alternately (both see both
   inputs in order); take control / refusal / release over HTTP / release on detach; size follows
   the controller, else the most recently active client (checked with `stty size`), passive
@@ -412,7 +412,7 @@ the adapter reasons above.
   its output then its exit status; remove; idempotent `key`; list filters; cwd outside the roots;
   re-adoption by a second node through the keeper with the snapshot of a graceful stop, and a
   `lost` record.
-- Unit tests in `ember-units/ember-node/node/src/term/screen.rs` (round trips of plain text, colours, wide characters,
+- Unit tests in `ember-units/ember-node/src/term/screen.rs` (round trips of plain text, colours, wide characters,
   alternate screen + modes, title, 10,000-line scrollback size, soft-wrap joining, shrink),
   `session.rs` (terminal-answer detection), `pty.rs` (fd passing), `config.rs` (endpoint file).
 - `ember/proxy/tests/test_terms_relay.py`, `ember/proxy/companion/test/extension.test.js`,
@@ -441,5 +441,5 @@ the adapter reasons above.
 - Crash restarts of ember node lose the model (scrollback) of re-adopted sessions; exit status of
   re-adopted sessions is unknown. Windows has no PTY keeper (node's PTY code is unix-only).
 - `NFR-P1` idle-session memory (46,530 B per session) and attach-to-snapshot latency (662.25 µs
-  worst of 10) are measured on loopback (`ember-units/ember-node/node/tests/term_nfr.rs`); two-machine LAN attach
+  worst of 10) are measured on loopback (`ember-units/ember-node/tests/term_nfr.rs`); two-machine LAN attach
   latency is not measured yet.

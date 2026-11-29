@@ -156,7 +156,7 @@ marketplaces never mix; settings there are separate from a desktop VS Code's.
 | `--announce-file PATH` | (none) | none |
 
 The URL it announces is what ember server's "Open IDE" returns as the `vscode` target
-(`EMBER_IDE_COMPUTERS` → `ide_url`, see `ember-units/ember-server/server/src/api/ide.rs`).
+(`EMBER_IDE_COMPUTERS` → `ide_url`, see `ember-units/ember-server/src/api/ide.rs`).
 
 Tests (stdlib only; the middleware test is skipped without FastAPI):
 `python3 -m unittest discover -s tests -t .`

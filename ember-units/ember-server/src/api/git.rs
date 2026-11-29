@@ -148,21 +148,23 @@ async fn relay(
     resp
 }
 
-/// This server as a computer: an in-process node rooted at `$HOME`, built on first use.
+/// This server as a computer: an in-process node rooted at `$HOME`, built on first use. It is
+/// called in process only (`oneshot`), never through a listener, so it uses the node's router
+/// without a bearer check ([`ember_node::api::peer_router`]). The node's configuration still
+/// needs a loopback token, which nothing here serves: a random one, never sent or written.
 pub(crate) async fn local_call(local: &Mutex<Option<Router>>, path: &str, body: &Value) -> anyhow::Result<(u16, Vec<u8>)> {
-    const TOKEN: &str = "local";
     let app = {
         let mut slot = local.lock().unwrap();
         if slot.is_none() {
             let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).into_iter().collect();
-            *slot = Some(ember_node::api::router(Node::new(NodeConfig::new(TOKEN, roots))?));
+            let token = crate::computers::local_node::new_token()?;
+            *slot = Some(ember_node::api::peer_router(Node::new(NodeConfig::new(token, roots))?));
         }
         slot.clone().expect("just set")
     };
     let req = Request::builder()
         .method("POST")
         .uri(path)
-        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))?;
     let resp = app.oneshot(req).await?;

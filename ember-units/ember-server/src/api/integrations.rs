@@ -36,7 +36,6 @@ use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::git::{local_call, new_local};
 use crate::computers::{Computers, LOCAL};
 use crate::session::Sessions;
 
@@ -86,7 +85,6 @@ pub fn router_with_limits(sessions: Arc<Sessions>, computers: Arc<Computers>, tt
     Router::new().route("/api/integrations/github", get(github)).with_state(State_ {
         sessions,
         computers,
-        local: new_local(),
         ttl,
         fail_ttl,
         deadline,
@@ -262,13 +260,10 @@ async fn refresh(s: &State_) -> anyhow::Result<(Value, bool)> {
 async fn call_node(s: &State_, computer_id: &str, cwd: &str) -> Outcome {
     let body = json!({ "repo": cwd });
     let path = "/git/github";
-    let result: Result<(u16, Vec<u8>), String> = if computer_id == LOCAL {
-        local_call(&s.local, path, &body).await.map_err(|e| format!("{e:#}"))
-    } else {
-        match s.computers.client(computer_id) {
-            Ok(c) => c.post_raw(path, &body).await.map_err(|e| format!("computer {computer_id}: {e}")),
-            Err(e) => Err(format!("{e:#}")),
-        }
+    // The local computer's node answers like a registered one (FR-D1).
+    let result: Result<(u16, Vec<u8>), String> = match s.computers.relay_client(computer_id) {
+        Ok(c) => c.post_raw(path, &body).await.map_err(|e| format!("computer {computer_id}: {e}")),
+        Err(e) => Err(format!("{e:#}")),
     };
     match result {
         Ok((200, bytes)) => match serde_json::from_slice::<Value>(&bytes) {

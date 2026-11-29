@@ -830,11 +830,7 @@ Security boundary:
   descendants. Both OSE servers and extension commands run in their own process group on Unix.
   On Windows they join a kill-on-close Job Object before the launcher starts running.
   A failed start also cleans up the process tree.
-- Tests in `ember-units/ember-server/tests/fr_w4_ose_data_dir.rs`:
-  `fr_w4_ose_data_dir_a_timeout_kills_the_whole_process_group`,
-  `fr_w4_ose_shutdown_cancels_an_active_install_and_its_descendant` and
-  `fr_w4_ose_start_failure_kills_the_launcher_descendant`. The Windows node/server CI job
-  runs `fr_w4_windows_ose_kills_the_tree_even_if_the_launcher_exits_first`.
+- #1183 (FR-D1 process structure) removed the server's own OSE runner (`ember_node::ose::OseManager`) and its tests (`fr_w4_ose_data_dir.rs`, the Windows process-tree test): the local computer's extensions are installed through its node like any computer's (`POST /ide/extensions`, the DarkPyonix manager), so the process-group and Job Object rules above are the manager's.
 - Still open: the `@version` form and `--list-extensions` against the real OSE, and running
   several OSE processes against one data dir. On Unix a forced daemon exit (SIGKILL or abort)
   can leave descendants. Windows token file ACLs remain open.

@@ -26,24 +26,21 @@
 //! The server does not interpret the body. It adds `repo`, the working directory of the
 //! project's most recent unarchived session (or of the session named by `?session=<id>`), and
 //! posts it to `/git/<op>` on that session's computer (the project's first assigned remote
-//! computer when the session has none recorded, else this server, through an in-process node).
+//! computer when the session has none recorded, else this machine's node, which the composing binary
+//! hands the server, SPEC FR-D1).
 //! The node's status and body come back unchanged, so a 404 `not_a_repo` or a 409 reaches the
 //! client as the node sent it. An unreachable node is 502; an unknown project, op or a project
 //! without a session is 404.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ember_node::api::Node;
-use ember_node::config::NodeConfig;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 use crate::computers::{Computers, LOCAL};
 use crate::session::Sessions;
@@ -56,18 +53,12 @@ pub const OPS: &[&str] =
 struct GitState {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
-    local: Arc<Mutex<Option<Router>>>,
-}
-
-/// A fresh slot for the in-process node used by [`local_call`].
-pub(crate) fn new_local() -> Arc<Mutex<Option<Router>>> {
-    Arc::new(Mutex::new(None))
 }
 
 pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>) -> Router {
     Router::new()
         .route("/api/projects/{name}/git/{*op}", post(relay))
-        .with_state(GitState { sessions, computers, local: Arc::new(Mutex::new(None)) })
+        .with_state(GitState { sessions, computers })
 }
 
 fn error(code: StatusCode, msg: impl Into<String>) -> Response {
@@ -127,48 +118,17 @@ async fn relay(
     let body = Value::Object(body);
     let path = format!("/git/{op}");
 
-    let (status, bytes) = if computer_id == LOCAL {
-        match local_call(&s.local, &path, &body).await {
-            Ok(r) => r,
-            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        }
-    } else {
-        let client = match s.computers.client(&computer_id) {
-            Ok(c) => c,
-            Err(e) => return error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
-        };
-        match client.post_raw(&path, &body).await {
-            Ok(r) => r,
-            Err(e) => return error(StatusCode::BAD_GATEWAY, format!("computer {computer_id}: {e}")),
-        }
+    // The local computer's node answers like a registered one (FR-D1 process structure).
+    let client = match s.computers.relay_client(&computer_id) {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    };
+    let (status, bytes) = match client.post_raw(&path, &body).await {
+        Ok(r) => r,
+        Err(e) => return error(StatusCode::BAD_GATEWAY, format!("computer {computer_id}: {e}")),
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut resp = (status, bytes).into_response();
     resp.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
     resp
-}
-
-/// This server as a computer: an in-process node rooted at `$HOME`, built on first use. It is
-/// called in process only (`oneshot`), never through a listener, so it uses the node's router
-/// without a bearer check ([`ember_node::api::peer_router`]). The node's configuration still
-/// needs a loopback token, which nothing here serves: a random one, never sent or written.
-pub(crate) async fn local_call(local: &Mutex<Option<Router>>, path: &str, body: &Value) -> anyhow::Result<(u16, Vec<u8>)> {
-    let app = {
-        let mut slot = local.lock().unwrap();
-        if slot.is_none() {
-            let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).into_iter().collect();
-            let token = crate::computers::local_node::new_token()?;
-            *slot = Some(ember_node::api::peer_router(Node::new(NodeConfig::new(token, roots))?));
-        }
-        slot.clone().expect("just set")
-    };
-    let req = Request::builder()
-        .method("POST")
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))?;
-    let resp = app.oneshot(req).await?;
-    let status = resp.status().as_u16();
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await?;
-    Ok((status, bytes.to_vec()))
 }

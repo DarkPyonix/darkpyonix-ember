@@ -165,12 +165,11 @@ impl CiWatcher {
 pub struct NodeCiSource {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
-    local: Arc<std::sync::Mutex<Option<axum::Router>>>,
 }
 
 impl NodeCiSource {
     pub fn new(sessions: Arc<Sessions>, computers: Arc<Computers>) -> NodeCiSource {
-        NodeCiSource { sessions, computers, local: crate::api::git::new_local() }
+        NodeCiSource { sessions, computers }
     }
 
     async fn ask(&self, project: &str) -> anyhow::Result<CiReport> {
@@ -187,15 +186,13 @@ impl NodeCiSource {
         };
         let body = json!({ "repo": rec.cwd, "failed_runs": true });
         let path = "/git/github";
-        let (status, bytes) = if computer_id == LOCAL {
-            crate::api::git::local_call(&self.local, path, &body).await?
-        } else {
-            self.computers
-                .client(&computer_id)?
-                .post_raw(path, &body)
-                .await
-                .map_err(|e| anyhow::anyhow!("computer {computer_id}: {e}"))?
-        };
+        // The local computer's node answers like a registered one (FR-D1).
+        let (status, bytes) = self
+            .computers
+            .relay_client(&computer_id)?
+            .post_raw(path, &body)
+            .await
+            .map_err(|e| anyhow::anyhow!("computer {computer_id}: {e}"))?;
         anyhow::ensure!(status == 200, "node answered {status}");
         parse_node_answer(&serde_json::from_slice(&bytes)?)
     }

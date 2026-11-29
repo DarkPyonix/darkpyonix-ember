@@ -27,10 +27,9 @@
 //!
 //! **The editor server is the DarkPyonix manager's** (SPEC FR-W4a, FR-W4b, FR-W4c, D55, #1064).
 //! Ember starts no OSE. A launch asks the manager of the computer for a ticket: a registered
-//! computer's node does it (`POST /ide/ose {folder, target}`), and for the local computer this
-//! server asks the manager of its own machine itself, with the same client
-//! ([`ember_node::editor_manager`], the manager named by the local node's
-//! `<state dir>/manager.json`, else `DARKPYONIX_MANAGER_URL` and `DARKPYONIX_TOKEN`). Both targets
+//! computer's node does it (`POST /ide/ose {folder, target}`), and the local computer's node,
+//! which the composing binary hands this server (SPEC FR-D1 process structure), does it the same
+//! way ([`Computers::relay_client`]). Every target
 //! get the same `ose`: `{relay: "/api/computers/{id}/ide/relay/{launch_id}", path: "/ide/ose/",
 //! ticket, ose_commit?}`, with no endpoint and no token. The relay joins the client's bytes to the
 //! manager's endpoint (the local computer's here, a node's through the node) and replaces nothing.
@@ -63,9 +62,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ember_network::node_proto::client::ClientError;
-use ember_node::editor_manager::{EditorRelays, ManagerError, ManagerSource, RelayLookupError, OSE_RUNTIME};
 use ember_network::node_proto::client::OseRelayStream;
-use ember_node::ose_api::pump_ose_relay;
 use ember_network::node_proto::editor::{OseLaunchResponse, OseTarget};
 use ember_network::node_proto::ErrorCode;
 use futures::{SinkExt, StreamExt};
@@ -73,7 +70,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::computers::{Computer, Computers, LOCAL, LOCAL_NAME};
-use ember_node::ose::valid_computer_id;
+use crate::computers::valid_computer_id;
 use crate::session::Sessions;
 use crate::store::SessionRecord;
 
@@ -429,14 +426,6 @@ pub fn launch_targets(
     launch_targets_with(rec, &c, server_url, connection)
 }
 
-/// A launch from the manager of this server's own machine: the manager's ticket kept under a new
-/// relay id, behind `/api/computers/local/ide/relay/{launch_id}` whatever name the local computer
-/// has in `EMBER_IDE_COMPUTERS` (SPEC FR-W4c, D55).
-pub async fn local_connection(editor: &EditorRelays) -> Result<EmberOseConnection, ManagerError> {
-    let l = editor.launch(OSE_RUNTIME).await?;
-    Ok(connection_of(LOCAL, &l.launch_id, l.launch.path, l.launch.ticket, l.launch.commit))
-}
-
 /// The launch of `rec`'s folder on `target`, with `ose` as its connection.
 fn launch_of(
     rec: &SessionRecord,
@@ -547,35 +536,6 @@ pub const NODE_ERROR: &str = "node_error";
 /// `code` of a 500 for an internal failure (the store, a task).
 pub const INTERNAL: &str = "internal";
 
-/// The error of the VS Code pick when the manager of this server's machine gave no launch (SPEC
-/// FR-W4c (1c), D55).
-pub fn manager_launch_error(e: ManagerError) -> VscodeLaunchError {
-    match e {
-        ManagerError::NotInstalled(m) => VscodeLaunchError::new(StatusCode::SERVICE_UNAVAILABLE, MANAGER_NOT_INSTALLED, m),
-        ManagerError::Refused { status: 409, error } => {
-            VscodeLaunchError::new(StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED, error)
-        }
-        ManagerError::Refused { status, error } => {
-            VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_ERROR, format!("the manager answered {status}: {error}"))
-        }
-        ManagerError::Unreachable(m) => VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE, m),
-    }
-}
-
-/// The local computer's VS Code launch of `rec`'s folder, from the manager of this server's
-/// machine (SPEC FR-W4c (1c), D55).
-pub async fn local_vscode_launch(
-    rec: &SessionRecord,
-    target: &IdeComputer,
-    server_url: Option<&str>,
-    editor: &EditorRelays,
-) -> Result<EmberLaunch, VscodeLaunchError> {
-    match local_connection(editor).await {
-        Ok(conn) => Ok(launch_of(rec, target, server_url, Some(conn))),
-        Err(e) => Err(manager_launch_error(e)),
-    }
-}
-
 /// The answer to a node's `POST /ide/ose {folder, target: "vscode"}` for computer `id`, as the
 /// launch of `rec`'s folder or the error of route (1c). The node's manager codes pass through.
 /// Pure, for tests.
@@ -622,62 +582,28 @@ pub fn node_vscode_launch(
 struct IdeState {
     sessions: Arc<Sessions>,
     config: Arc<IdeConfig>,
-    /// The launches and relays of the local computer, through the manager of this machine.
-    editor: Arc<EditorRelays>,
     computers: Option<Arc<Computers>>,
     /// Env names already warned about (one warning per name).
     warned: Arc<Mutex<HashSet<String>>>,
 }
 
-/// The routes without a registry: the computers are the `EMBER_IDE_COMPUTERS` list alone, with
-/// no manager known for the local computer (tests).
+/// The routes without a registry: the computers are the `EMBER_IDE_COMPUTERS` list alone (tests).
 pub fn router(sessions: Arc<Sessions>, config: Arc<IdeConfig>) -> Router {
-    build(sessions, config, None, Arc::new(EditorRelays::new(ManagerSource::none())))
+    build(sessions, config, None)
 }
 
-/// Like [`router`] with the local computer's launches and relays through `editor`.
-pub fn router_with_editor(sessions: Arc<Sessions>, config: Arc<IdeConfig>, editor: Arc<EditorRelays>) -> Router {
-    build(sessions, config, None, editor)
+/// The routes with the computers registry (`FR-L7`, `FR-W4`). The local computer is reached
+/// through the node the composing binary handed `computers`, like a registered one.
+pub fn router_with_computers(sessions: Arc<Sessions>, config: Arc<IdeConfig>, computers: Arc<Computers>) -> Router {
+    build(sessions, config, Some(computers))
 }
 
-/// The routes with the computers registry (`FR-L7`, `FR-W4`), with no manager known for the local
-/// computer (tests).
-pub fn router_with_computers(
-    sessions: Arc<Sessions>,
-    config: Arc<IdeConfig>,
-    computers: Arc<Computers>,
-) -> Router {
-    build(sessions, config, Some(computers), Arc::new(EditorRelays::new(ManagerSource::none())))
-}
-
-/// The registry routes with the local computer's launches and relays through `editor` (what the
-/// server runs: the manager named by the local node's state dir, else the environment).
-pub fn router_with_computers_and_editor(
-    sessions: Arc<Sessions>,
-    config: Arc<IdeConfig>,
-    computers: Arc<Computers>,
-    editor: Arc<EditorRelays>,
-) -> Router {
-    build(sessions, config, Some(computers), editor)
-}
-
-fn build(
-    sessions: Arc<Sessions>,
-    config: Arc<IdeConfig>,
-    computers: Option<Arc<Computers>>,
-    editor: Arc<EditorRelays>,
-) -> Router {
+fn build(sessions: Arc<Sessions>, config: Arc<IdeConfig>, computers: Option<Arc<Computers>>) -> Router {
     Router::new()
         .route("/api/sessions/{id}/ide", get(ide_targets))
         .route("/api/sessions/{id}/ide/vscode", post(ide_vscode))
         .route("/api/computers/{computer}/ide/relay/{launch_id}", get(ide_relay))
-        .with_state(IdeState {
-            sessions,
-            config,
-            editor,
-            computers,
-            warned: Arc::new(Mutex::new(HashSet::new())),
-        })
+        .with_state(IdeState { sessions, config, computers, warned: Arc::new(Mutex::new(HashSet::new())) })
 }
 
 async fn ide_relay(
@@ -707,17 +633,11 @@ async fn ide_relay(
         // FR-W4c: the OSE of a registered computer runs on its node.
         return node_relay(c, &computer, &launch_id, ws).await;
     }
-    // The local computer: the relay joins the bytes to the manager of this machine (D55).
-    let target = match st.editor.open_relay(&launch_id) {
-        Ok(t) => t,
-        Err(RelayLookupError::NotFound) => {
-            return error(StatusCode::NOT_FOUND, format!("unknown OSE launch: {launch_id}"))
-        }
-        Err(RelayLookupError::TooManyRelays) => {
-            return error(StatusCode::TOO_MANY_REQUESTS, "too many active IDE relays".into())
-        }
-    };
-    ws.on_upgrade(move |socket| pump_ose_relay(socket, target)).into_response()
+    // The local computer: the relay goes through its node, like a registered one (FR-D1).
+    match &st.computers {
+        Some(c) => node_relay(c, LOCAL, &launch_id, ws).await,
+        None => error(StatusCode::NOT_FOUND, format!("unknown OSE launch: {launch_id}")),
+    }
 }
 
 /// True for an id this server may put into a node path: the manager's 32 hex characters, and in
@@ -752,7 +672,7 @@ async fn node_ose_connection(
     folder: &str,
     target: OseTarget,
 ) -> Result<EmberOseConnection, String> {
-    let node = computers.client(id).map_err(|e| format!("{e:#}"))?.with_deadline(NODE_OSE_START_TIMEOUT);
+    let node = computers.relay_client(id).map_err(|e| format!("{e:#}"))?.with_deadline(NODE_OSE_START_TIMEOUT);
     match node.ide_ose_for(folder, target).await {
         Ok(launch) => connection_from_node(id, launch),
         Err(ClientError::Api { body, .. }) => Err(body.error),
@@ -768,7 +688,7 @@ async fn node_relay(computers: &Computers, computer: &str, launch_id: &str, ws: 
     if !safe_launch_id(launch_id) {
         return error(StatusCode::NOT_FOUND, format!("unknown OSE launch: {launch_id}"));
     }
-    let node = match computers.client(computer) {
+    let node = match computers.relay_client(computer) {
         Ok(n) => n,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };
@@ -961,9 +881,10 @@ fn resolve(
     });
     // FR-W4c: a registered computer's manager is asked by its node. A computer marked local in
     // `EMBER_IDE_COMPUTERS` uses the manager of this machine; one known only from it has none.
-    let on_node = !computer.ide.local
-        && computer.id != LOCAL
-        && registered.as_deref().is_some_and(|l| l.iter().any(|c| c.id == computer.id));
+    // The local computer's node is asked the same way (FR-D1 process structure).
+    let on_node = computer.id == LOCAL
+        || registered.as_deref().is_some_and(|l| l.iter().any(|c| c.id == computer.id));
+    let on_node = on_node && registered.is_some();
     Ok(Resolved { rec, computer: computer.clone(), on_node, server_url })
 }
 
@@ -980,7 +901,6 @@ async fn ide_targets(
     // Only the Ember target is launched here; the VS Code target is launched on pick (FR-W4c (1b)).
     let connection = match &st.computers {
         Some(computers) if on_node => node_ose_connection(computers, &computer.id, &rec.cwd, OseTarget::Ember).await,
-        _ if computer.ide.local => local_connection(&st.editor).await.map_err(|e| e.to_string()),
         _ => Err(LOCAL_ONLY.into()),
     };
     let mut launch = launch_targets_with(&rec, &computer, server_url.as_deref(), connection);
@@ -1006,13 +926,12 @@ async fn ide_vscode(
     };
     let launch = match &st.computers {
         Some(computers) if on_node => {
-            let answer = match computers.client(&computer.id) {
+            let answer = match computers.relay_client(&computer.id) {
                 Ok(node) => node.with_deadline(NODE_OSE_START_TIMEOUT).ide_ose_for(&rec.cwd, OseTarget::Vscode).await,
                 Err(e) => Err(ClientError::Transport(format!("{e:#}"))),
             };
             node_vscode_launch(&rec, &computer, server_url.as_deref(), answer)
         }
-        _ if computer.ide.local => local_vscode_launch(&rec, &computer, server_url.as_deref(), &st.editor).await,
         // Known only from `EMBER_IDE_COMPUTERS` and not local: no manager to relay to.
         _ => Err(VscodeLaunchError::new(StatusCode::CONFLICT, VSCODE_UNAVAILABLE, LOCAL_ONLY)),
     };
@@ -1052,31 +971,6 @@ mod tests {
             status: crate::events::SessionStatus::Idle, title: String::new(), created_at: 0,
             updated_at: 0, last_seq: 0, account_id: None, account_reason: None,
             pinned: false, archived: false,
-        }
-    }
-
-    /// FR-W4c (D55, #1064): with no manager on this machine the local Ember target is unavailable
-    /// with the reason, and the VS Code pick is 503 `manager_not_installed`.
-    #[tokio::test]
-    async fn fr_w4c_no_local_manager_omits_connection() {
-        let dir = tempfile::tempdir().unwrap();
-        let editor = EditorRelays::new(ManagerSource::none());
-        let connection = local_connection(&editor).await.map_err(|e| e.to_string());
-        let targets = launch_targets(&record(dir.path()), "local", &ComputerIde { local: true, ..Default::default() }, None, connection);
-        let ember = &targets.targets[0];
-        assert_eq!(ember.available, Some(false));
-        assert!(ember.reason.as_ref().unwrap().contains("not installed"), "{ember:?}");
-        assert!(serde_json::to_value(ember).unwrap()["launch"].get("ose").is_none());
-        let target = IdeComputer { id: "local".into(), name: "local".into(), ide: ComputerIde { local: true, ..Default::default() }, aliases: vec![], named: false };
-        let e = local_vscode_launch(&record(dir.path()), &target, None, &editor).await.unwrap_err();
-        assert_eq!((e.status, e.code), (StatusCode::SERVICE_UNAVAILABLE, MANAGER_NOT_INSTALLED));
-        for (err, status, code) in [
-            (ManagerError::Refused { status: 409, error: "not installed".into() }, StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED),
-            (ManagerError::Refused { status: 403, error: "share token".into() }, StatusCode::BAD_GATEWAY, MANAGER_ERROR),
-            (ManagerError::Unreachable("down".into()), StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE),
-        ] {
-            let e = manager_launch_error(err);
-            assert_eq!((e.status, e.code), (status, code));
         }
     }
 

@@ -194,19 +194,23 @@ resized, control, refused, clients, title, exit, error). The fields are the ones
 
 ## Calls from the node (FR-X8)
 
-*[provisional, 2026-11-30, #1170]* A CLI registered on the server (FR-S14) runs on the server,
-with its I/O relayed to the node's terminal. It is the one kind of work the node opens.
+*[user, 2026-11-29 and 2026-11-30; #1170]* A CLI registered on the server (FR-S14) runs on the
+server, with its I/O relayed to the node's terminal, in the session's project folder. It is the
+one kind of work the node opens.
 
-- The server puts the registered command names in the work that starts a process:
-  `ExecStart.server_clis` and `TermCreate.server_clis`. It records that work's id, for that
-  node, with the session the work serves (or the project, for a terminal of no session).
+- The server puts the registered command names and the project folder in the work that starts
+  a process: `ExecStart.server_clis` and `TermCreate.server_clis` (`ServerClis`). It records that
+  work's id, for that node, with the session the work serves (or the project, for a terminal of
+  no session) and the project folder.
 - For that work the node makes a directory of shims, one link per name to its
   `ember-server-cli` binary, puts it in front of the process's `PATH`, and adds
   `EMBER_SERVER_CLI_SOCKET` and `EMBER_SERVER_CLI_TOKEN`. The token stands for the work id and
   stops working when the work ends.
 - A shim sends the token and a `Work { server_cli: ServerCliCall }` over the node's local socket.
-  The node puts the token's work id in `ServerCliCall.origin`, whatever the shim sent, and opens a
-  stream on the `ember-work` connection the server dialed. It relays the frames as they are, both
+  The node puts the token's work id in `ServerCliCall.origin`, whatever the shim sent, sets
+  `project_cwd` to the shim's directory relative to the project folder (refusing a call from
+  outside it with `FORBIDDEN_PATH`), and opens a stream on the `ember-work` connection the server
+  dialed. It relays the frames as they are, both
   legs with encoding `ENCODING_NONE`.
 - On that stream the roles turn around: the node sends the `Work` and `Input` frames
   (`ExecInput`: stdin, close stdin, resize, kill; or `Cancel`), the server sends `Output` frames
@@ -215,7 +219,11 @@ with its I/O relayed to the node's terminal. It is the one kind of work the node
 - The server takes the session, project and agent from its own record of the origin, never from
   the node, and applies the CLI's Tools access when the call is made: `ACCESS_DENIED` for deny or
   a denied ask, `UNKNOWN_ORIGIN` for work it did not send to that node, `NOT_FOUND` for a name no
-  longer registered. Otherwise it runs its own binary under a PTY of the caller's size (or with
+  longer registered. Ask with a session raises the session's approval; ask with no session sends
+  `ServerCliAsk`, the shim asks the person on its terminal and the node relays the
+  `ServerCliAnswer`. Then the server opens the project folder through its project mount (the
+  node's folder at the same path, served over the node's file work; `NO_PROJECT_FILES` when it
+  cannot), runs its own binary in `project_cwd` there under a PTY of the caller's size (or with
   pipes) and streams events as for an exec. `Cancel`, or a lost stream, kills the process group.
   When the shim goes away the node sends `Cancel`.
 

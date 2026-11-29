@@ -458,9 +458,6 @@ impl EditorHost {
                 config.user_settings = user_layer;
                 config.user_files = user_files.paths();
                 config.server_settings = true;
-                // An old server's VS Code URL, echoed into the fallback (SPEC FR-E10). The window's
-                // button opens `VsCodeFallback::for_editor(&target)`, which prefers the relay launch.
-                config.vscode_url = (!target.vscode_url.trim().is_empty()).then(|| target.vscode_url.clone());
                 // With a relay path every socket goes through the server's relay route, over the transport or
                 // HTTP as the app reaches the server (FR-N9.1); direct TCP only without one (the demo endpoint).
                 // The server's commit is checked at connect; an unsupported one is a fallback, not an
@@ -871,7 +868,7 @@ mod tests {
         let mut state = HostState { reconnecting: true, ..Default::default() };
         state.connect_failed("connection refused");
         assert!(state.fallback.is_none(), "a network error is not a fallback");
-        let target = FallbackTarget { fallback: Fallback::OpenInVsCode { server_commit: Some("abc123".into()) }, vscode_url: None };
+        let target = FallbackTarget { fallback: Fallback::OpenInVsCode { server_commit: Some("abc123".into()) } };
         state.fall_back(target.clone());
         assert_eq!(state.fallback, Some(target));
         assert!(state.error.is_none(), "the fallback replaces the connect error");
@@ -979,7 +976,6 @@ mod tests {
             server_url: String::new(),
             computer: String::new(),
             relay: String::new(),
-            vscode_url: String::new(),
             vscode_relay: String::new(),
             vscode_path: String::new(),
             vscode_ticket: String::new(),
@@ -1014,7 +1010,6 @@ mod tests {
             server_url: "https://Ember.Example.com/".into(),
             computer: computer.into(),
             relay: format!("/api/computers/{computer}/ide/relay/1"),
-            vscode_url: String::new(),
             vscode_relay: String::new(),
             vscode_path: String::new(),
             vscode_ticket: String::new(),

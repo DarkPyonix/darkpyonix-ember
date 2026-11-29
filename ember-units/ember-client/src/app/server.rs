@@ -474,7 +474,8 @@ mod editor_connection_tests {
             Some(VsCodeFallback::Start { session: "s".into() })
         );
 
-        // An old server's target with `url` and no relay launch still offers the URL.
+        // A target with a `url` and no relay launch never opens the url (the IDE window has no URL
+        // mode, #1184): the button asks for the session's launch.
         l.targets.pop();
         l.targets.push(IdeTarget {
             kind: "vscode".into(),
@@ -486,7 +487,7 @@ mod editor_connection_tests {
         });
         assert_eq!(
             IdeLaunch::editor_connection(Some(&Ok(l))).vscode,
-            Some(VsCodeFallback::Url("http://c:8890/?folder=%2Fw".into()))
+            Some(VsCodeFallback::Start { session: "s".into() })
         );
     }
 

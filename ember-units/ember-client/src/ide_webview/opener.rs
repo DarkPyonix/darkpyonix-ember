@@ -125,13 +125,13 @@ impl<B: WebviewBridge> WindowRegistry<B> {
     }
 }
 
-/// Initialization script injected before page scripts run.
+/// The bridge shim, the first part of [`vscode_init_script`].
 ///
 /// Sets the logical window id in `sessionStorage` so `detach.js` reports the
 /// host-assigned id, exposes `window.webkit.messageHandlers.emberBridge`
 /// forwarding to `window.ipc.postMessage`, and tags the document with the
 /// native chrome mode and DarkPyonix dark pre-paint background.
-pub fn bridge_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
+fn bridge_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
     let id_json = serde_json::to_string(window_id).expect("window id serializes as JSON");
     let handler_json = serde_json::to_string(HANDLER_NAME).expect("handler name serializes as JSON");
     let chrome_attr = match chrome_mode {
@@ -181,7 +181,7 @@ pub fn bridge_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
 /// Web proxy was deleted (#1184).
 pub const DETACH_JS: &str = include_str!("../../assets/ide-webview/detach.js");
 
-/// The workbench settings defaults the `--vscode` window adds: VS Code's own drag-a-tab-out-of-the-window
+/// The workbench settings defaults the window adds: VS Code's own drag-a-tab-out-of-the-window
 /// gesture would open a second window for the same gesture as tab detach. `detach.js` also
 /// guards at run time when a user turns it on.
 pub const WORKBENCH_DEFAULTS_JSON: &str = r#"{"workbench.editor.dragToOpenWindow":false}"#;
@@ -229,8 +229,9 @@ pub fn workbench_defaults_script() -> String {
     )
 }
 
-/// The `--vscode` window's initialization script: the bridge shim of [`bridge_init_script`], the
-/// workbench defaults, then tab detach. Nothing that changes VS Code's own UI shapes: the VS Code
+/// The window's initialization script, injected before page scripts run: the bridge shim of
+/// [`bridge_init_script`], the workbench defaults, then tab detach. The page is always the VS
+/// Code target with no proxy in front of it (INTENT D55). Nothing that changes VS Code's own UI shapes: the VS Code
 /// target takes Ember's design only as its colour theme extension (INTENT D55).
 pub fn vscode_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
     format!(
@@ -239,17 +240,6 @@ pub fn vscode_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
         workbench_defaults_script(),
         DETACH_JS
     )
-}
-
-/// The initialization script of a window: [`vscode_init_script`] with `--vscode` (no proxy in
-/// front of the page, INTENT D55), else [`bridge_init_script`] (the `--url` mode, which served
-/// pages behind the deleted VS Code Web proxy; its removal is a follow-up of #1184).
-pub fn init_script(window_id: &str, chrome_mode: ChromeMode, vscode: bool) -> String {
-    if vscode {
-        vscode_init_script(window_id, chrome_mode)
-    } else {
-        bridge_init_script(window_id, chrome_mode)
-    }
 }
 
 /// JavaScript snippet that delivers a native-to-webview JSON payload to `detach.js`.
@@ -370,13 +360,13 @@ mod tests {
         assert_eq!(again.remaining, 2);
     }
 
-    /// SPEC FR-L7, INTENT D55 (#1064): with no proxy on the desktop, a window opened with
-    /// `--vscode` injects tab detach and the `dragToOpenWindow` default itself, and nothing of the
-    /// deleted proxy's overlay; without the flag (the `--url` mode) it injects neither.
+    /// SPEC FR-L7, INTENT D55 (#1064): with no proxy on the desktop, every window injects tab
+    /// detach and the `dragToOpenWindow` default itself, and nothing of a proxy overlay.
     #[test]
-    fn fr_l7_vscode_flag_injects_detach_and_the_drag_default() {
-        let crate::ide_webview::cli::CliAction::Run(cfg) = crate::ide_webview::cli::parse_args_with_env(
-            ["ember-ide-webview", "--url", "http://127.0.0.1:41234/?folder=%2Fw&egw=t", "--vscode"],
+    fn fr_l7_window_injects_detach_and_the_drag_default() {
+        let crate::ide_webview::cli::CliAction::Run(cfg) = crate::ide_webview::cli::parse_args_with_url_env(
+            ["ember-ide-webview"],
+            Some("http://127.0.0.1:41234/?folder=%2Fw&egw=t"),
             None,
             None,
             None,
@@ -386,8 +376,7 @@ mod tests {
         .expect("parse") else {
             panic!("expected Run");
         };
-        assert!(cfg.vscode);
-        let script = init_script(&cfg.window_id, cfg.chrome_mode, cfg.vscode);
+        let script = vscode_init_script(&cfg.window_id, cfg.chrome_mode);
         assert_eq!(script, vscode_init_script("win-1", ChromeMode::Integrated));
         assert!(script.contains(DETACH_JS), "detach.js is injected whole");
         assert!(script.contains("tab_detach") && script.contains("__emberBridge"));
@@ -400,12 +389,8 @@ mod tests {
         assert!(script.contains("MutationObserver"), "the meta is patched as the parser inserts it");
         // No proxy overlay: neither its files nor its CSS hooks nor any stylesheet.
         for overlay in ["__overlay", "overlay.css", "data-xmo", "xmo-", "insertRule", "createElement('style')", "<link", "<style"] {
-            assert!(!script.contains(overlay), "the --vscode init script must not carry {overlay:?}");
+            assert!(!script.contains(overlay), "the init script must not carry {overlay:?}");
         }
-        // The `--url` mode does not inject them.
-        let plain = init_script("win-1", ChromeMode::Integrated, false);
-        assert_eq!(plain, bridge_init_script("win-1", ChromeMode::Integrated));
-        assert!(!plain.contains("tab_detach") && !plain.contains("dragToOpenWindow"));
     }
 
     #[test]

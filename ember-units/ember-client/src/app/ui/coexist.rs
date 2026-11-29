@@ -274,7 +274,6 @@ impl SharedUi {
                 target.vscode_ticket = r.ticket;
                 target.vscode_folder = r.folder;
             }
-            Some(crate::app::ide::VsCodeFallback::Url(u)) => target.vscode_url = u,
             Some(crate::app::ide::VsCodeFallback::Start { session }) => target.vscode_session = session,
             None => {}
         }
@@ -408,7 +407,6 @@ mod tests {
         let target = ui.editor.get_untracked().unwrap();
         assert_eq!(target.vscode_relay, "/api/computers/node-a/ide/relay/v1");
         assert_eq!(target.vscode_folder, "/work");
-        assert_eq!(target.vscode_url, "");
         assert_eq!(target.relay, "/api/computers/node-a/ide/relay/l1");
         assert_eq!((target.server_url.as_str(), target.computer.as_str()), ("http://srv:1", "node-a"));
         assert_eq!((target.vscode_path.as_str(), target.vscode_ticket.as_str()), ("/ide/ose/", "tk-v1"));

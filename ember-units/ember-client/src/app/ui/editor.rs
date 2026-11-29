@@ -25,10 +25,6 @@ pub struct EditorTarget {
     /// The server's relay route to the OSE (`/api/computers/{id}/ide/relay/{launch}`, FR-W4),
     /// dialed instead of `endpoint` when set (FR-N9.1). Empty when unknown.
     pub relay: String,
-    /// An old server's VS Code target URL (a target with `url` and no relay launch), which the
-    /// window offers when the server is a Code-OSS commit the editor does not support (SPEC
-    /// FR-E10, #32). Empty when the target has a relay launch or the server offered none.
-    pub vscode_url: String,
     /// The VS Code target's relay path (`launch.ose.relay`, FR-W4c, INTENT D55), which the
     /// fallback opens in the `--vscode-window` helper on [`Self::server_url`]
     /// (`crate::app::ide::VsCodeFallback`). Empty when the server sent no relay launch.
@@ -56,7 +52,6 @@ impl std::fmt::Debug for EditorTarget {
             .field("server_url", &self.server_url)
             .field("computer", &self.computer)
             .field("relay", &self.relay)
-            .field("vscode_url", &self.vscode_url)
             .field("vscode_relay", &self.vscode_relay)
             .field("vscode_path", &self.vscode_path)
             .field("vscode_ticket", &"[REDACTED]")
@@ -2884,7 +2879,6 @@ mod tests {
             server_url: "http://srv:1".into(),
             computer: "node-a".into(),
             relay: "/api/computers/node-a/ide/relay/l1".into(),
-            vscode_url: String::new(),
             vscode_relay: String::new(),
             vscode_path: String::new(),
             vscode_ticket: "vs-s3cret".into(),

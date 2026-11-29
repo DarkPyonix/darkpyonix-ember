@@ -1,67 +1,16 @@
-//! SPEC FR-D1 test (1a): the work interface hands values over in memory. A fake handler stands
-//! for the node; the same handler also answers over a framed stream through `serve_stream`.
+//! SPEC FR-D1 test (1a): the work interface hands values over in memory. The driver's fake handler
+//! (`work::fake::FakeWork`) stands for the node; the same handler also answers over a framed stream through `serve_stream`.
 
-#![cfg(feature = "work")]
+#![cfg(all(feature = "work", feature = "fake"))]
 
 use std::sync::Arc;
 
 use ember_network::work::client::{WorkClient, WorkError};
-use ember_network::work::{
-    exec_event, exec_input, input, output, work, ExecEvent, ExecStart, ExitStatus, Inputs, NodeDescription, Output,
-    Outputs, RefusalCode, Work, WorkHandler, MAX_FRAME,
-};
-use futures::future::BoxFuture;
-
-/// Answers describe, and runs a pretend exec: started, then every stdin value echoed as one
-/// stdout value, then the exit when stdin closes. A program of `refuse` is refused.
-struct Fake;
-
-fn out(kind: output::Kind) -> Output {
-    Output { kind: Some(kind) }
-}
-
-fn exec(kind: exec_event::Kind) -> Output {
-    out(output::Kind::Exec(ExecEvent { kind: Some(kind) }))
-}
-
-impl WorkHandler for Fake {
-    fn handle(&self, work: Work, mut inputs: Inputs, mut outputs: Outputs) -> BoxFuture<'static, ()> {
-        Box::pin(async move {
-            match work.kind {
-                Some(work::Kind::Describe(_)) => {
-                    let description = NodeDescription { versions: vec!["ember.work.v1".into()], ..Default::default() };
-                    let _ = outputs.send(&out(output::Kind::Description(description))).await;
-                }
-                Some(work::Kind::Exec(start)) if start.cwd == "refuse" => {
-                    let _ = outputs.send(&ember_network::work::refused(RefusalCode::ForbiddenPath, "no")).await;
-                }
-                Some(work::Kind::Exec(_)) => {
-                    let _ = outputs.send(&exec(exec_event::Kind::Started(7))).await;
-                    while let Some(Ok(given)) = inputs.recv().await {
-                        match given.kind {
-                            Some(input::Kind::Exec(e)) => match e.kind {
-                                Some(exec_input::Kind::Stdin(bytes)) => {
-                                    let _ = outputs.send(&exec(exec_event::Kind::Stdout(bytes))).await;
-                                }
-                                Some(exec_input::Kind::CloseStdin(_)) => break,
-                                _ => {}
-                            },
-                            _ => break,
-                        }
-                    }
-                    let status = ExitStatus { code: Some(0), signal: None };
-                    let _ = outputs.send(&exec(exec_event::Kind::Exit(status))).await;
-                }
-                _ => {
-                    let _ = outputs.send(&ember_network::work::refused(RefusalCode::UnknownKind, "unknown")).await;
-                }
-            }
-        })
-    }
-}
+use ember_network::work::fake::FakeWork;
+use ember_network::work::{exec_event, output, work, ExecStart, ExitStatus, Output, RefusalCode, Work, MAX_FRAME};
 
 fn client() -> WorkClient {
-    WorkClient::in_process(Arc::new(Fake))
+    WorkClient::in_process(Arc::new(FakeWork))
 }
 
 #[tokio::test]
@@ -101,7 +50,7 @@ async fn fr_d1_in_process_carries_a_value_over_the_frame_limit() {
 #[tokio::test]
 async fn fr_d1_serve_stream_carries_the_same_handler() {
     let (server_side, node_side) = tokio::io::duplex(1 << 16);
-    tokio::spawn(ember_network::work::serve_stream(Arc::new(Fake), node_side));
+    tokio::spawn(ember_network::work::serve_stream(Arc::new(FakeWork), node_side));
     let (mut reader, mut writer) = tokio::io::split(server_side);
     let describe = Work { kind: Some(work::Kind::Describe(Default::default())), ..Default::default() };
     ember_network::work::write_frame(&mut writer, &describe).await.unwrap();

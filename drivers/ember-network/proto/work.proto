@@ -251,6 +251,8 @@ message TermCreate {
   optional string title = 9;
   optional string key = 10;
   map<string, string> tags = 11;
+  // The Ember session the terminal serves, so a session's pane lists its own terminals.
+  optional string session = 12;
 }
 
 message TermCreated {
@@ -290,6 +292,7 @@ message TermInfo {
   bool survives_node_restart = 18;
   bool adopted = 19;
   bool has_screen = 20;
+  optional string session = 21;
 }
 
 // Lists sessions. Replaces GET /terms.
@@ -297,6 +300,8 @@ message TermList {
   optional string project = 1;
   optional TermOrigin origin = 2;
   optional bool running = 3;
+  // Only the terminals of this Ember session.
+  optional string session = 4;
 }
 
 message TermInfoList {

@@ -42,6 +42,7 @@ fn info() -> TermInfo {
         survives_node_restart: true,
         adopted: false,
         has_screen: true,
+        session: Some("s1".into()),
     }
 }
 
@@ -72,8 +73,9 @@ fn works() -> Vec<work::Kind> {
             title: Some("watch".into()),
             key: Some("k".into()),
             tags: HashMap::from([("a".into(), "b".into())]),
+            session: Some("s1".into()),
         }),
-        work::Kind::TermList(TermList { project: Some("/work/app".into()), origin: Some(TermOrigin::User as i32), running: Some(true) }),
+        work::Kind::TermList(TermList { project: Some("/work/app".into()), origin: Some(TermOrigin::User as i32), running: Some(true), session: Some("s1".into()) }),
         work::Kind::TermGet(TermGet { id: "t1".into() }),
         work::Kind::TermSnapshot(TermSnapshotGet { id: "t1".into() }),
         work::Kind::TermAttach(TermAttach {

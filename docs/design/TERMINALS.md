@@ -30,19 +30,13 @@ here is verified on two machines or on a real systemd or launchd.
 
 What the VS Code Web part still needs, and what #26 decided for it [provisional, 2026-11-13]:
 
-1. **Proxy endpoint with only the built-in node.** The proxy's `/__terms` first looks for an
-   ember node daemon (`DPX_EMBER_NODE_URL` + `DPX_EMBER_NODE_TOKEN`, else
-   `~/.ember/node/local.json`). When there is none, it relays to ember server's
-   `/api/computers/local/terms*` with the server token (`DPX_EMBER_SERVER_TOKEN`, else the
-   server's token file `$EMBER_DATA_DIR/server-token`, re-read on every request so a rotation is
-   followed; URL `DPX_EMBER_SERVER_URL`, default `http://127.0.0.1:8740`, empty turns it off).
-   Reason: the built-in node is persistent since FR-P6 and the server relay already speaks the
-   node's bodies, events and attach protocol, so one prefix is the whole change. Rejected: the
-   proxy reading the built-in node's own `local.json` directly, because that couples the proxy
-   to the server's data dir layout and skips the server's auth. Code
-   `ember/proxy/dpx/terms/node.py` (`discover_server`, `NodeEndpoint.prefix`); tests
-   `ember/proxy/tests/test_terms_relay.py` (`DiscoverServerTest`,
-   `test_server_relay_paths_carry_the_prefix`).
+1. **`/__terms` endpoint: open (TODO, question with the owner, #1184).** The VS Code Web proxy
+   served `/__terms`: it used an ember node daemon when one ran, else it relayed to ember server's
+   `/api/computers/local/terms*` with the server token, so the token never reached the browser.
+   The owner deleted the proxy on 2026-11-29 ("2번 지워", #1184), and nothing serves `/__terms`
+   now. What serves it for VS Code's terminals (and with which authentication) is the owner's
+   question; no relay is built in its place until it is answered. Until then the persistent
+   terminals of `vscode-darkpyonix` have no endpoint unless `ember.terminals.proxyUrl` names one.
 2. **`ember-term` on the OSE's PATH.** The server finds `ember-term` (`EMBER_TERM_BIN`, else next
    to `ember-server`; the release tarball of the server now carries it) and puts its folder first
    on the OSE child's `PATH` (`ose::TerminalEnv`, `find_ember_term_dir`). For the local computer
@@ -60,7 +54,7 @@ Since #1184 the terminals are part of `vscode-darkpyonix`, which
 `.github/scripts/ose/stage-extensions.sh` stages into OSE as a built-in extension, so an OSE window
 gets the "Ember (persistent)" profile as well. In OSE the extension runs in the server's Node
 extension host (`main`), which has no window origin, so `/__terms` comes from
-`ember.terminals.proxyUrl`; what serves `/__terms` once `ember/proxy` is deleted is open in #1184.
+`ember.terminals.proxyUrl`; what serves `/__terms` is open (item 1, #1184).
 Not verified against a real VS Code: that `automationProfile.path` = a bare name is resolved on
 the server's PATH, that tasks run through it, and the whole relay against a real
 `code serve-web` (owner checklist).
@@ -72,7 +66,7 @@ editor), agents and people are clients that attach and detach.
 
 ```
  VS Code Web tab ─ Pseudoterminal ─┐  wss /__terms/{id}/attach      ┌────────── ember node ──────────┐
- (vscode-darkpyonix)               ├─ DarkPyonix proxy (same origin) ┤ session: PTY master, VT model,  │
+ (vscode-darkpyonix)               ├─ /__terms endpoint (open #1184) ┤ session: PTY master, VT model,  │
  VS Code task ─ ember-term ────────┼──── ws://127.0.0.1 /terms ───┤ clients, input order, control  │
  Ember editor ─────────────────────┤  (via ember server / P2P)        │      │ dup of the master fd     │
  agent tool call ──────────────────┘                                  └──────┼──────────────────────────┘
@@ -163,8 +157,8 @@ is **662.25 µs** worst of 10 (limit 500 ms). Two-machine LAN attach latency is 
 
 ## 2. Attach API (for the Ember editor and any other client)
 
-All routes need `Authorization: Bearer <node token>`. Over the DarkPyonix proxy the same routes
-are under `/__terms` with the session cookie instead (section 3). JSON on the wire; binary data
+All routes need `Authorization: Bearer <node token>`. VS Code's terminals use the same routes
+under `/__terms`; what serves that prefix is open (section 0, item 1, #1184). JSON on the wire; binary data
 is base64.
 
 | Method | Path | Body → Response |
@@ -248,8 +242,8 @@ through it. Tests: `ember-units/ember-server/tests/terms_relay.rs`, `ember-units
 Two pieces, both on the VS Code extension/settings surface:
 
 **a) Persistent terminals in `vscode-darkpyonix`: `extensions/vscode-darkpyonix/src/terminals/`**
-(integrated terminals). Until #1184 this was a separate `browser`-only companion extension in
-`ember/proxy/companion/`, installed next to the proxy's `code serve-web`. It is now a module of
+(integrated terminals). Until #1184 this was a separate `browser`-only companion extension,
+installed next to the VS Code Web proxy's `code serve-web` (the proxy was deleted by #1184). It is now a module of
 `vscode-darkpyonix`, wired from both of its entries: `main` (`src/extension.ts`, Node extension
 host, with the notebooks) and `browser` (`src/web.ts`, VS Code Web's web worker extension host when
 there is no Node one; terminals only, because notebooks need Node). When both hosts exist, VS Code
@@ -257,7 +251,7 @@ runs `main`. It contributes the terminal
 profile **"Ember (persistent)"** (`contributes.terminal.profiles` +
 `window.registerTerminalProfileProvider`) whose `TerminalProfile` carries a
 **`Pseudoterminal`**: `open` creates a session (`origin: ide-vscode`, project = first workspace
-folder path, a fresh `key`) and attaches over `wss://<proxy>/__terms/{id}/attach`; `handleInput`,
+folder path, a fresh `key`) and attaches over `wss://<endpoint>/__terms/{id}/attach`; `handleInput`,
 `setDimensions` and `close` map to `input`, `resize`, `detach`; `onDidChangeName` shows
 "(controlled by <device>)". On activation (`onStartupFinished`), on window focus and every 5 s
 while focused, it lists the project's sessions and shows the ones not yet in the window with
@@ -271,11 +265,10 @@ the computer, any origin), *New Persistent Terminal*, *Take/Release Control*, *K
 Terminals for New Terminals and Tasks* (writes the settings below). Unit tests:
 `test/unit/terminals.test.ts` in `extensions/vscode-darkpyonix` (`npm test`).
 
-The proxy side is `ember/proxy/dpx/terms/` (`/__terms/*`, see its docstring): same-origin with the
-workbench, so the session cookie authenticates both `fetch` and the WebSocket (which also checks
-`Origin`); the token (the node's from `~/.ember/node/local.json`, or the server token when it relays to the built-in node, see §0) never reaches the browser; a
-browser may create only `ide-vscode` / `ide-ember` sessions. Unit tests:
-`cd ember/proxy && python3 -m unittest tests.test_terms_relay`.
+The `/__terms` side was the proxy's: same-origin with the workbench, so the session cookie
+authenticated both `fetch` and the WebSocket (which also checked `Origin`); the token never reached
+the browser; a browser could create only `ide-vscode` / `ide-ember` sessions. It went with the proxy
+(#1184). What serves `/__terms` now is open (section 0, item 1).
 
 Install: nothing separate. OSE stages `vscode-darkpyonix` as a built-in extension like the rest
 of it (`.github/scripts/ose/stage-extensions.sh`, FR-W6); elsewhere install its `.vsix`
@@ -383,7 +376,7 @@ in time). For a `launch` with `"console": "integratedTerminal"` of a supported t
    leaves `--inspect-brk` once breakpoints are set), debugpy `{request: attach, connect: {host,
    port}, justMyCode, rules, subProcess…}`.
 
-When node or the proxy is unreachable the configuration is returned unchanged (an ordinary,
+When node or the `/__terms` endpoint is unreachable the configuration is returned unchanged (an ordinary,
 non-persistent launch, with a warning). Per-configuration opt-out: `"emberPersistent": false`;
 global: `ember.debug.persistent`.
 
@@ -425,7 +418,7 @@ the adapter reasons above.
 - Unit tests in `ember-units/ember-node/src/term/screen.rs` (round trips of plain text, colours, wide characters,
   alternate screen + modes, title, 10,000-line scrollback size, soft-wrap joining, shrink),
   `session.rs` (terminal-answer detection), `pty.rs` (fd passing), `config.rs` (endpoint file).
-- `ember/proxy/tests/test_terms_relay.py`; in `extensions/vscode-darkpyonix`,
+- In `extensions/vscode-darkpyonix`,
   `test/unit/terminals.test.ts` and `test/unit/terminals-debug.test.ts` (ported from the companion's
   `node --test` suites by #1184; debug routing: which configurations are rewritten, the
   session body, endpoint parsing, attach / re-attach configurations, the launch-and-wait loop; the
@@ -448,8 +441,9 @@ the adapter reasons above.
 - In the web worker the terminals rely on the extension host being same-origin with `/__terms`
   (the session cookie authenticates `fetch` and the WebSocket); a `vscode-cdn.net`-hosted worker
   would need a token handshake instead of the cookie. In the Node extension host (OSE since #1184)
-  there is no window origin and no cookie: `/__terms` comes from `ember.terminals.proxyUrl`, and
-  which endpoint and authentication serve it once `ember/proxy` is gone is open (#1184).
+  there is no window origin and no cookie: `/__terms` comes from `ember.terminals.proxyUrl`.
+  Which endpoint and authentication serve `/__terms` now that the proxy is gone is the owner's
+  open question (section 0, item 1, #1184).
 - VS Code cannot render an extension terminal at a fixed size: a passive viewer whose viewport is
   smaller than the PTY sees wrapped lines instead of a scaled view (the Ember editor can scale).
 - Crash restarts of ember node lose the model (scrollback) of re-adopted sessions; exit status of

@@ -26,7 +26,6 @@ pub use crate::app::ui::characters::{
 
 use super::components::{Label, Txt};
 use super::theme::*;
-use crate::app::ui::coexist::shared_ui;
 
 thread_local! {
     /// Drawn documents by their text. The toolkit takes `'static` bytes, so each distinct
@@ -96,7 +95,7 @@ pub fn Character(
     role: Option<&str>,
 ) {
     let theme = ember_theme();
-    // The style from the server only (FR-L26.3); the overrides fall back to this device's (FR-L22).
+    // The style and the per-member overrides from the server only (FR-L26.3).
     let (server, server_overrides) = crate::app::services::try_services()
         .map(|s| {
             s.client.read(|st| {
@@ -106,12 +105,8 @@ pub fn Character(
             })
         })
         .unwrap_or((None, None));
-    let prefs = shared_ui().prefs.get();
     let style = crate::app::ui::project::effective_style(server.as_deref());
-    let overrides = crate::app::ui::characters::effective_character_overrides(
-        server_overrides.as_ref(),
-        prefs.saved_character_overrides(project),
-    );
+    let overrides = crate::app::ui::characters::effective_character_overrides(server_overrides.as_ref());
     let base = CharSpec {
         style,
         name: name.to_string(),

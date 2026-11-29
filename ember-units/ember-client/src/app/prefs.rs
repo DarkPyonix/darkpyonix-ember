@@ -67,9 +67,11 @@ pub struct Prefs {
     /// only while an entry is still waiting to move. Removal date 2027-03-01 (`FR-L26.3`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub character_styles: BTreeMap<String, crate::app::ui::characters::CharStyle>,
-    /// Per-member character overrides per project id (FR-L22, #489). Fallback when the server has
-    /// none for the project.
-    #[serde(default)]
+    /// The per-member character overrides per project that clients before FR-L26.3 kept on the
+    /// device. They live on the project record now (`character_overrides`); this field is read
+    /// only by the one on-read migration ([`Prefs::overrides_migration`]) and written only while
+    /// an entry is still waiting to move. Removal date 2027-03-01 (`FR-L26.3`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub character_overrides: BTreeMap<String, BTreeMap<String, crate::core::wire::CharacterOverride>>,
     /// The editor's shortcut set (FR-L30). Older files have none, which reads as VS Code.
     #[serde(default)]
@@ -134,15 +136,21 @@ impl DebugStore {
     }
 }
 
-/// The plan of the FR-L26.3 migration: entries to drop at once and entries to upload (each
-/// dropped once the server accepts it).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StyleMigration {
+/// The plan of an FR-L26.3 migration, per project: entries to drop at once and entries to upload
+/// (each dropped once the server accepts it, or refuses it as invalid).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceMove<T> {
     pub drop: Vec<String>,
-    pub upload: Vec<(String, crate::app::ui::characters::CharStyle)>,
+    pub upload: Vec<(String, T)>,
 }
 
-impl StyleMigration {
+impl<T> Default for DeviceMove<T> {
+    fn default() -> Self {
+        DeviceMove { drop: Vec::new(), upload: Vec::new() }
+    }
+}
+
+impl<T> DeviceMove<T> {
     pub fn is_empty(&self) -> bool {
         self.drop.is_empty() && self.upload.is_empty()
     }
@@ -186,9 +194,12 @@ impl Prefs {
     /// `server_style(project)` is `None` when the server has no such project, else the project's
     /// `character_style`. The server wins: an entry whose project already has a known style, or
     /// whose project is gone, is dropped; an entry whose project has none is uploaded.
-    pub fn style_migration(&self, server_style: impl Fn(&str) -> Option<Option<String>>) -> StyleMigration {
+    pub fn style_migration(
+        &self,
+        server_style: impl Fn(&str) -> Option<Option<String>>,
+    ) -> DeviceMove<crate::app::ui::characters::CharStyle> {
         use crate::app::ui::characters::CharStyle;
-        let mut m = StyleMigration::default();
+        let mut m = DeviceMove::default();
         for (project, style) in &self.character_styles {
             match server_style(project) {
                 None => m.drop.push(project.clone()),
@@ -206,37 +217,34 @@ impl Prefs {
         }
     }
 
-    /// The per-member character overrides this device remembers for `project` (FR-L22, #489).
-    pub fn saved_character_overrides(
+    /// What the on-read migration of FR-L26.3 does with the per-member overrides this device
+    /// kept. `server_has(project)` is `None` when the server has no such project, else whether the
+    /// project already has overrides. The server wins: an entry whose project has overrides, or
+    /// whose project is gone, is dropped; an entry whose project has none is uploaded whole.
+    pub fn overrides_migration(
         &self,
-        project: &str,
-    ) -> Option<&BTreeMap<String, crate::core::wire::CharacterOverride>> {
-        self.character_overrides.get(project)
-    }
-
-    pub fn set_character_overrides(
-        &mut self,
-        project: &str,
-        overrides: BTreeMap<String, crate::core::wire::CharacterOverride>,
-    ) {
-        if overrides.is_empty() {
-            self.character_overrides.remove(project);
-        } else {
-            self.character_overrides.insert(project.to_string(), overrides);
-        }
-    }
-
-    /// A rename moves the remembered character overrides to the new name (FR-L26).
-    pub fn move_character_overrides(&mut self, old: &str, new: &str) {
-        if old != new {
-            if let Some(ov) = self.character_overrides.remove(old) {
-                self.character_overrides.entry(new.to_string()).or_insert(ov);
+        server_has: impl Fn(&str) -> Option<bool>,
+    ) -> DeviceMove<BTreeMap<String, crate::core::wire::CharacterOverride>> {
+        let mut m = DeviceMove::default();
+        for (project, map) in &self.character_overrides {
+            match server_has(project) {
+                None | Some(true) => m.drop.push(project.clone()),
+                Some(false) if map.is_empty() => m.drop.push(project.clone()),
+                Some(false) => m.upload.push((project.clone(), map.clone())),
             }
+        }
+        m
+    }
+
+    /// Forget the moved or dropped entries of the FR-L26.3 overrides migration.
+    pub fn drop_device_overrides(&mut self, projects: &[String]) {
+        for p in projects {
+            self.character_overrides.remove(p);
         }
     }
 
     /// A rename moves every per-project entry to the new name (FR-L26, #412): last-used
-    /// combination, pane tabs, IDE pick, character overrides and the last selected project. If the new name
+    /// combination, pane tabs, IDE pick and the last selected project. If the new name
     /// already has an entry, it is kept and the old one is dropped, because the new key is the
     /// one this device used most recently under that name.
     pub fn rename_project_keys(&mut self, old: &str, new: &str) {
@@ -252,7 +260,6 @@ impl Prefs {
         if let Some(v) = self.ide_targets.remove(old) {
             self.ide_targets.entry(new.to_string()).or_insert(v);
         }
-        self.move_character_overrides(old, new);
         if self.last_project.as_deref() == Some(old) {
             self.last_project = Some(new.to_string());
         }
@@ -473,7 +480,7 @@ mod tests {
         use crate::app::ui::characters::CharStyle;
         let p = device_styles(&[("ember", CharStyle::Crew)]);
         let m = p.style_migration(|_| Some(Some("cream".to_string())));
-        assert_eq!(m, StyleMigration { drop: vec!["ember".into()], upload: vec![] });
+        assert_eq!(m, DeviceMove { drop: vec!["ember".into()], upload: vec![] });
     }
 
     #[test]
@@ -481,7 +488,7 @@ mod tests {
         use crate::app::ui::characters::CharStyle;
         let p = device_styles(&[("gone", CharStyle::Pocket)]);
         let m = p.style_migration(|_| None);
-        assert_eq!(m, StyleMigration { drop: vec!["gone".into()], upload: vec![] });
+        assert_eq!(m, DeviceMove { drop: vec!["gone".into()], upload: vec![] });
     }
 
     #[test]
@@ -613,16 +620,56 @@ mod tests {
         assert_eq!(load(&path), p);
     }
 
+    fn device_overrides(projects: &[&str]) -> (Prefs, BTreeMap<String, crate::core::wire::CharacterOverride>) {
+        let ov = crate::core::wire::CharacterOverride { role: Some("lead".into()), ..Default::default() };
+        let map = BTreeMap::from([("kim".to_string(), ov)]);
+        let mut p = Prefs::default();
+        for name in projects {
+            p.character_overrides.insert((*name).to_string(), map.clone());
+        }
+        (p, map)
+    }
+
+    #[test]
+    fn fr_l26_3_overrides_migration_server_wins_and_drops_unknown_projects() {
+        let (p, _) = device_overrides(&["has", "gone"]);
+        let m = p.overrides_migration(|name| if name == "has" { Some(true) } else { None });
+        assert_eq!(m.drop, vec!["gone".to_string(), "has".to_string()]);
+        assert!(m.upload.is_empty());
+    }
+
+    #[test]
+    fn fr_l26_3_overrides_migration_uploads_when_the_server_has_none() {
+        let (mut p, map) = device_overrides(&["a", "b"]);
+        p.character_overrides.insert("empty".into(), BTreeMap::new());
+        let m = p.overrides_migration(|_| Some(false));
+        assert_eq!(m.drop, vec!["empty".to_string()]);
+        assert_eq!(m.upload, vec![("a".to_string(), map.clone()), ("b".to_string(), map)]);
+        // Only the accepted upload is forgotten; the other waits for the next refresh.
+        p.drop_device_overrides(&["a".to_string(), "empty".to_string()]);
+        assert_eq!(p.character_overrides.keys().collect::<Vec<_>>(), vec!["b"]);
+    }
+
+    #[test]
+    fn fr_l26_3_old_overrides_file_reads_and_rewrites_without_moved_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, br#"{"format":1,"character_overrides":{"ember":{"kim":{"role":"lead"}}}}"#).unwrap();
+        let mut p = load(&path);
+        assert_eq!(p.character_overrides["ember"]["kim"].role.as_deref(), Some("lead"));
+        p.drop_device_overrides(&["ember".to_string()]);
+        save(&path, &p).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("character_overrides"), "nothing left to move, no field: {raw}");
+    }
+
     #[test]
     fn fr_l26_prefs_key_moves_on_rename() {
-        let ov = crate::core::wire::CharacterOverride { role: Some("lead".into()), ..Default::default() };
-        let mut p = Prefs::default();
-        p.set_character_overrides("old", BTreeMap::from([("kim".to_string(), ov.clone())]));
-        p.move_character_overrides("old", "new");
-        assert_eq!(p.saved_character_overrides("new").and_then(|m| m.get("kim")), Some(&ov));
-        assert!(p.saved_character_overrides("old").is_none());
-        p.move_character_overrides("missing", "x");
-        assert!(p.saved_character_overrides("x").is_none());
+        // A rename moves this device's per-project choices; the character data is the server's.
+        let (mut p, map) = device_overrides(&["old"]);
+        p.rename_project_keys("old", "new");
+        assert_eq!(p.character_overrides.get("old"), Some(&map), "the migration's entry is not renamed");
+        assert!(!p.character_overrides.contains_key("new"));
     }
 
     #[test]

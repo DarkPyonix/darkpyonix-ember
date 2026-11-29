@@ -62,17 +62,11 @@ fn save_character_override(
     saving.set(true);
     message.set(None);
     let patch_map = updated_character_overrides(&current_overrides, &member_name, override_entry.clone());
-    let prefs_map: std::collections::BTreeMap<String, crate::core::wire::CharacterOverride> = patch_map
-        .iter()
-        .filter_map(|(k, v)| v.clone().map(|o| (k.clone(), o)))
-        .collect();
     let patch = crate::core::wire::ProjectPatch {
         character_overrides: Some(patch_map),
         ..Default::default()
     };
     let sent = patch.clone();
-    let ui = shared_ui().clone();
-    let for_prefs = project.clone();
     let reset = override_entry.is_none();
     run_shared(
         async move { services().patch_project(&project, &patch).await.map(|_| ()) },
@@ -80,7 +74,6 @@ fn save_character_override(
             saving.set(false);
             match r {
                 Ok(()) => {
-                    ui.update_prefs(|pr| pr.set_character_overrides(&for_prefs, prefs_map));
                     let text = if reset {
                         format!("{member_name} 팀원의 캐릭터 설정을 초기화했습니다")
                     } else {
@@ -256,12 +249,8 @@ pub fn CharactersScreen() {
             })
         })
         .unwrap_or((None, None));
-    let prefs = ui.prefs.get();
     let current = effective_style(server.as_deref());
-    let current_overrides = effective_character_overrides(
-        server_overrides.as_ref(),
-        prefs.saved_character_overrides(&project_name),
-    );
+    let current_overrides = effective_character_overrides(server_overrides.as_ref());
     // The project's real members, for the team preview (sessions of the project).
     let members = svc
         .as_ref()
@@ -924,7 +913,6 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
         svc.reset_demo();
-        shared_ui().update_prefs(|p| p.set_character_overrides("demo-project", std::collections::BTreeMap::new()));
         shared_ui().open_characters("demo-project");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
@@ -947,25 +935,18 @@ mod tests {
         for _ in 0..40 {
             let synced = svc
                 .client
-                .read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty()))
-                && shared_ui()
-                    .prefs
-                    .get_untracked()
-                    .saved_character_overrides("demo-project")
-                    .is_some_and(|m| !m.is_empty());
+                .read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty()));
             if synced {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(
-            shared_ui()
-                .prefs
-                .get_untracked()
-                .saved_character_overrides("demo-project")
-                .is_some_and(|m| !m.is_empty()),
-            "prefs must persist saved character_overrides"
+            svc.client.read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty())),
+            "the demo project must hold the saved character_overrides"
         );
+        // The device keeps no copy (FR-L26.3).
+        assert!(!shared_ui().prefs.get_untracked().character_overrides.contains_key("demo-project"));
 
         // Reopen the screen and verify the reset control appears and clears both server and prefs.
         let mut host2 = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
@@ -984,12 +965,7 @@ mod tests {
         for _ in 0..40 {
             let cleared = svc
                 .client
-                .read(|st| st.project("demo-project").is_some_and(|p| p.character_overrides.is_empty()))
-                && shared_ui()
-                    .prefs
-                    .get_untracked()
-                    .saved_character_overrides("demo-project")
-                    .is_none();
+                .read(|st| st.project("demo-project").is_some_and(|p| p.character_overrides.is_empty()));
             if cleared {
                 break;
             }
@@ -999,14 +975,6 @@ mod tests {
             svc.client
                 .read(|st| st.project("demo-project").is_some_and(|p| p.character_overrides.is_empty())),
             "clicking 초기화 must clear project character_overrides"
-        );
-        assert!(
-            shared_ui()
-                .prefs
-                .get_untracked()
-                .saved_character_overrides("demo-project")
-                .is_none(),
-            "clicking 초기화 must clear prefs character_overrides"
         );
         shared_ui().close_characters();
     }

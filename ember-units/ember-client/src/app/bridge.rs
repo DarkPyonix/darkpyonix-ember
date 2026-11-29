@@ -488,34 +488,64 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     }
 }
 
-/// The one on-read migration of FR-L26.3 (removal date 2027-03-01): the team character styles an
-/// older client kept in this device's prefs move to the projects on the server. The plan reads a
-/// freshly loaded project list, so an entry is never dropped because the list was not loaded yet.
-/// The server wins; an upload the server refuses stays for the next refresh.
+/// The one on-read migration of FR-L26.3 (removal date 2027-03-01): the team character styles and
+/// per-member character overrides an older client kept in this device's prefs move to the
+/// projects on the server. The plans read a freshly loaded project list, so an entry is never
+/// dropped because the list was not loaded yet. The server wins. An upload the server refuses as
+/// invalid (400) can never move and is dropped; any other failure stays for the next refresh.
 async fn move_device_styles(s: &'static Services) {
-    if s.ui.prefs.get_untracked().character_styles.is_empty() {
+    let prefs = s.ui.prefs.get_untracked();
+    if prefs.character_styles.is_empty() && prefs.character_overrides.is_empty() {
         return;
     }
     let projects = match s.client.load_projects().await {
         Ok(list) => list,
         Err(e) => {
-            tracing::debug!("projects for the style migration failed: {e}");
+            tracing::debug!("projects for the character migration failed: {e}");
             return;
         }
     };
-    let plan = s.ui.prefs.get_untracked().style_migration(|name| {
-        projects.iter().find(|p| p.name == name).map(|p| p.character_style.clone())
-    });
-    let mut done = plan.drop;
-    for (project, style) in plan.upload {
+    let find = |name: &str| projects.iter().find(|p| p.name == name);
+    let styles = prefs.style_migration(|name| find(name).map(|p| p.character_style.clone()));
+    let overrides = prefs.overrides_migration(|name| find(name).map(|p| !p.character_overrides.is_empty()));
+
+    let mut styles_done = styles.drop;
+    for (project, style) in styles.upload {
         let patch = crate::core::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
-        match s.client.patch_project(&project, &patch).await {
-            Ok(_) => done.push(project),
-            Err(e) => tracing::info!("moving the character style of a project to the server failed: {e}"),
+        if moved(s.client.patch_project(&project, &patch).await) {
+            styles_done.push(project);
         }
     }
-    if !done.is_empty() {
-        s.ui.update_prefs(|p| p.drop_device_styles(&done));
+    let mut overrides_done = overrides.drop;
+    for (project, map) in overrides.upload {
+        let patch = crate::core::wire::ProjectPatch {
+            character_overrides: Some(map.into_iter().map(|(k, v)| (k, Some(v))).collect()),
+            ..Default::default()
+        };
+        if moved(s.client.patch_project(&project, &patch).await) {
+            overrides_done.push(project);
+        }
+    }
+    if !styles_done.is_empty() || !overrides_done.is_empty() {
+        s.ui.update_prefs(|p| {
+            p.drop_device_styles(&styles_done);
+            p.drop_device_overrides(&overrides_done);
+        });
+    }
+}
+
+/// Whether a migration upload is finished: accepted, or refused as invalid so it can never move.
+fn moved<T>(r: Result<T, crate::core::api::ProjectPatchError>) -> bool {
+    match r {
+        Ok(_) => true,
+        Err(e) if e.status() == Some(400) => {
+            tracing::info!("the server refused a device character setting as invalid; it is dropped: {e}");
+            true
+        }
+        Err(e) => {
+            tracing::info!("moving a device character setting to the server failed: {e}");
+            false
+        }
     }
 }
 
@@ -554,5 +584,23 @@ mod push_read_tests {
         assert_eq!(pushed_reads(&ch), (true, true));
         let ch = Changes { projects: true, ..Default::default() };
         assert_eq!(pushed_reads(&ch), (false, false));
+    }
+}
+
+#[cfg(test)]
+mod device_move_tests {
+    use super::moved;
+    use crate::core::api::{ApiError, ProjectPatchError};
+
+    /// FR-L26.3: an accepted upload or one refused as invalid is finished; a refusal for any other
+    /// reason (owner key, server down) waits for the next refresh.
+    #[test]
+    fn fr_l26_3_invalid_upload_is_dropped_and_others_wait() {
+        assert!(moved::<()>(Ok(())));
+        let invalid = ProjectPatchError::Rejected { status: 400, code: Some("invalid_field".into()), message: "x".into() };
+        assert!(moved::<()>(Err(invalid)));
+        let owner = ProjectPatchError::Rejected { status: 403, code: Some("owner_required".into()), message: "x".into() };
+        assert!(!moved::<()>(Err(owner)));
+        assert!(!moved::<()>(Err(ProjectPatchError::Api(ApiError::Peer("down".into())))));
     }
 }

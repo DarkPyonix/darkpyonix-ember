@@ -280,8 +280,9 @@ impl std::fmt::Debug for Minted {
 /// What a node says about itself at redeem. UNTRUSTED display data: the other machine wrote it.
 /// Everything is length-capped by [`NodeInfo::validated`] and free of control, format (bidi,
 /// zero-width) and line-separator characters, and the app MUST render it as plain text, never
-/// as HTML. The core uses none of it for a decision; a confirmed computer is registered at `url`
-/// when given (else at the observed address plus [`PROPOSED_NODE_PORT`], shown to the owner).
+/// as HTML. The core uses none of it for a decision but `peer_id`: a confirmed computer is
+/// registered by its peer id, and a node without one is refused (FR-X9h). `url` is never an HTTP
+/// path to the node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeInfo {
@@ -293,7 +294,8 @@ pub struct NodeInfo {
     pub arch: String,
     #[serde(default)]
     pub node_version: String,
-    /// `http(s)://host:port` where the server should reach the node API.
+    /// `http(s)://host:port` the node reports. Shown to the owner only: every node is reached by
+    /// its peer id (FR-X9h).
     #[serde(default)]
     pub url: Option<String>,
     /// The node's transport peer id, 64 hex characters.
@@ -535,10 +537,9 @@ pub struct StatusDetail {
     pub fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_deadline_ms: Option<i64>,
-    /// How a confirm would register this node: `"url"` (its reported url, even when it also
-    /// reported a peer id), `"peer"` (its peer id over the transport) or `"observed"` (the
-    /// address the door saw). Present only while the optional detail fields are, and only when
-    /// a registrar is set.
+    /// How a confirm would register this node: `"peer"`, its peer id over the transport (the only
+    /// way, FR-X9h). Absent when the registrar would refuse the node (no peer id), and present
+    /// only while the optional detail fields are, and only when a registrar is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registered_by: Option<&'static str>,
 }
@@ -604,6 +605,10 @@ pub enum EnrolError {
     /// they compared. Nothing was registered.
     #[error("This computer is registered by its peer id; confirm with expect_fingerprint set to the fingerprint shown on the other machine")]
     FingerprintRequired,
+    /// The node reported no peer id, so it could not be reached for work (FR-X9h). Nothing was
+    /// registered and the enrolment stays awaiting confirmation.
+    #[error("The other machine reported no peer id; every computer is reached by its peer id, so update ember-node there and enrol it again")]
+    MissingPeerId,
     #[error("illegal enrolment transition {from} to {to}")]
     IllegalTransition { from: &'static str, to: &'static str },
     /// The enrol door is off: no code is minted, because a command could not work.
@@ -630,6 +635,8 @@ impl From<rusqlite::Error> for EnrolError {
 #[derive(Debug)]
 pub enum RegisterError {
     NameTaken,
+    /// The node reported no peer id: it cannot be reached for work (FR-X9h).
+    MissingPeerId,
     /// A fixed text, never one that could carry the token.
     Failed(String),
 }
@@ -640,60 +647,43 @@ pub trait Registrar: Send + Sync {
     /// True when a computer of that name exists (compared without regard to case).
     fn name_taken(&self, name: &str) -> bool;
     /// Register the computer with the freshly minted `token`; returns its computer id.
-    /// `info` and `observed_addr` are untrusted; the address comes from [`NodeInfo::url`] or
-    /// [`observed_node_url`].
+    /// `info` and `observed_addr` are untrusted. The real registrar reaches the node by
+    /// [`NodeInfo::peer_id`] only (FR-X9h).
     fn register(&self, name: &str, token: &str, info: &NodeInfo, observed_addr: &str) -> Result<String, RegisterError>;
     /// Undo a registration (when recording it failed). Best effort.
     fn remove(&self, computer_id: &str);
-    /// How [`Registrar::register`] would address this node: `Some("url")`, `Some("peer")` or
-    /// `Some("observed")`, `None` when it would refuse. The default is `None` (a registrar that
+    /// How [`Registrar::register`] would address this node: `Some("peer")` (every node is reached
+    /// by its peer id, FR-X9h; a fake may say `"url"` or `"observed"`), `None` when it would refuse. The default is `None` (a registrar that
     /// cannot say), which makes neither the confirm view nor the peer-path rule apply.
     fn registers_by(&self, _info: &NodeInfo, _observed_addr: &str) -> Option<&'static str> {
         None
     }
 }
 
-/// Where a confirmed node is registered: by HTTP URL, or by its transport peer id.
-#[derive(Debug, PartialEq)]
-pub enum Target {
-    Url(String),
-    Peer(ember_network::transport::PeerId),
-}
-
-/// The address rule for a confirmed node (FR-C2c), pure so it is testable without a transport.
-/// 1. `info.url` present: by URL (it wins over a peer id).
-/// 2. No url, a peer id, and `transport_on`: by peer.
-/// 3. No url, a peer id, no transport: the observed URL (a LAN node enrolled with `--transport`
-///    against a server without the transport still works).
-/// 4. Neither: the observed URL, or the "no address" error when none can be derived.
-///
-/// A peer id equal to `server_id` (the node claims to be this server) is refused in every case.
-/// The peer id is the node's own claim; the owner compares its fingerprint at confirm.
+/// The address rule for a confirmed node (FR-C2c, FR-X9h), pure so it is testable without a
+/// transport. Every node is reached over the transport by its peer id: a node that reported none
+/// is refused ([`RegisterError::MissingPeerId`]), and so is every node when this server has no
+/// transport. A reported URL never selects an HTTP path to the node. A peer id equal to
+/// `server_id` (the node claims to be this server) is refused. The peer id is the node's own
+/// claim; the owner compares its fingerprint at confirm.
 fn register_target(
     info: &NodeInfo,
-    observed: &str,
     transport_on: bool,
     server_id: Option<&str>,
-) -> Result<Target, RegisterError> {
-    let peer = info.peer_id.as_ref().map(|p| p.parse::<ember_network::transport::PeerId>().ok());
-    if let (Some(Some(p)), Some(own)) = (&peer, server_id) {
-        if p.to_string() == own.to_ascii_lowercase() {
-            return Err(RegisterError::Failed("the node's peer id is this server's own".into()));
-        }
+) -> Result<ember_network::transport::PeerId, RegisterError> {
+    let Some(given) = &info.peer_id else {
+        return Err(RegisterError::MissingPeerId);
+    };
+    let Ok(peer) = given.parse::<ember_network::transport::PeerId>() else {
+        return Err(RegisterError::Failed("the node's peer id is not valid".into()));
+    };
+    if server_id.is_some_and(|own| peer.to_string() == own.to_ascii_lowercase()) {
+        return Err(RegisterError::Failed("the node's peer id is this server's own".into()));
     }
-    if let Some(url) = &info.url {
-        return Ok(Target::Url(url.clone()));
+    if !transport_on {
+        return Err(RegisterError::Failed("this server has no transport, so it cannot reach the node by its peer id".into()));
     }
-    if transport_on {
-        match peer {
-            Some(Some(p)) => return Ok(Target::Peer(p)),
-            Some(None) => return Err(RegisterError::Failed("the node's peer id is not valid".into())),
-            None => {}
-        }
-    }
-    observed_node_url(observed)
-        .map(Target::Url)
-        .ok_or_else(|| RegisterError::Failed("the node reported no address and none could be derived".into()))
+    Ok(peer)
 }
 
 /// [`Registrar`] over the computers registry.
@@ -725,12 +715,9 @@ impl Registrar for ComputersRegistrar {
             .unwrap_or(true)
     }
 
-    fn register(&self, name: &str, token: &str, info: &NodeInfo, observed_addr: &str) -> Result<String, RegisterError> {
-        let target = register_target(info, observed_addr, self.computers.dialer().is_some(), self.server_peer_id.as_deref())?;
-        let result = match target {
-            Target::Url(url) => self.computers.register(name, &url, token),
-            Target::Peer(peer) => self.computers.register_peer(name, &ember_network::transport::PeerAddr::from(peer), token),
-        };
+    fn register(&self, name: &str, token: &str, info: &NodeInfo, _observed_addr: &str) -> Result<String, RegisterError> {
+        let peer = register_target(info, self.computers.dialer().is_some(), self.server_peer_id.as_deref())?;
+        let result = self.computers.register_peer(name, &ember_network::transport::PeerAddr::from(peer), token);
         match result {
             Ok(c) => {
                 // FR-C2c: probe the registered computer once without blocking confirm.
@@ -749,14 +736,9 @@ impl Registrar for ComputersRegistrar {
         }
     }
 
-    fn registers_by(&self, info: &NodeInfo, observed_addr: &str) -> Option<&'static str> {
-        let target =
-            register_target(info, observed_addr, self.computers.dialer().is_some(), self.server_peer_id.as_deref()).ok()?;
-        Some(match target {
-            Target::Peer(_) => "peer",
-            Target::Url(_) if info.url.is_some() => "url",
-            Target::Url(_) => "observed",
-        })
+    fn registers_by(&self, info: &NodeInfo, _observed_addr: &str) -> Option<&'static str> {
+        register_target(info, self.computers.dialer().is_some(), self.server_peer_id.as_deref()).ok()?;
+        Some("peer")
     }
 
     fn remove(&self, computer_id: &str) {
@@ -1374,6 +1356,7 @@ impl Enrol {
         let computer_id = match registrar.register(&name, token.expose(), &info, &observed) {
             Ok(id) => id,
             Err(RegisterError::NameTaken) => return Err(EnrolError::NameTaken(name)),
+            Err(RegisterError::MissingPeerId) => return Err(EnrolError::MissingPeerId),
             Err(RegisterError::Failed(msg)) => return Err(EnrolError::BadRequest(msg)),
         };
         // The credential is in memory before the row says `confirmed`, so a settle can never
@@ -1600,6 +1583,7 @@ impl IntoResponse for ApiError {
             EnrolError::Expired(_) => (StatusCode::GONE, Some("expired")),
             EnrolError::FingerprintMismatch => (StatusCode::CONFLICT, Some("fingerprint_mismatch")),
             EnrolError::FingerprintRequired => (StatusCode::CONFLICT, Some("fingerprint_required")),
+            EnrolError::MissingPeerId => (StatusCode::CONFLICT, Some("peer_id_missing")),
             EnrolError::DoorOff => (StatusCode::CONFLICT, Some("door_off")),
             EnrolError::DoorUrlUnknown => (StatusCode::CONFLICT, Some("door_url_unknown")),
             EnrolError::DoorUnavailable => (StatusCode::SERVICE_UNAVAILABLE, Some("door_unavailable")),
@@ -3230,7 +3214,7 @@ mod tests {
         assert!(e.pending.lock().unwrap().is_empty());
     }
 
-    // ---- C4: register by the node's peer id (FR-C2c) ----
+    // ---- C4: register by the node's peer id (FR-C2c, FR-X9h) ----
 
     fn real_id() -> String {
         ember_network::transport::SecretKey::generate().peer_id().to_string()
@@ -3244,42 +3228,31 @@ mod tests {
     }
 
     #[test]
-    fn fr_c2_target_url_wins_over_a_peer_id() {
+    fn fr_x9h_a_url_with_a_peer_id_registers_by_the_peer_id() {
         let id = real_id();
-        let i = node(Some("http://10.1.1.1:8741"), Some(&id));
-        for on in [true, false] {
-            assert_eq!(register_target(&i, SRC, on, None).unwrap(), Target::Url("http://10.1.1.1:8741".into()));
-        }
-    }
-
-    #[test]
-    fn fr_c2_target_peer_only_with_transport_registers_by_peer() {
-        let id = real_id();
-        let i = node(None, Some(&id));
         let want: ember_network::transport::PeerId = id.parse().unwrap();
-        assert_eq!(register_target(&i, SRC, true, Some(&real_id())).unwrap(), Target::Peer(want));
+        let i = node(Some("http://10.1.1.1:8741"), Some(&id));
+        assert_eq!(register_target(&i, true, Some(&real_id())).unwrap(), want);
         // Upper-case hex from the node parses to the same peer.
         let up = node(None, Some(&id.to_ascii_uppercase()));
-        assert_eq!(register_target(&up, SRC, true, None).unwrap(), Target::Peer(want));
+        assert_eq!(register_target(&up, true, None).unwrap(), want);
     }
 
     #[test]
-    fn fr_c2_target_peer_only_without_transport_falls_back_to_the_observed_url() {
-        let i = node(None, Some(&real_id()));
-        assert_eq!(register_target(&i, "192.168.0.9:5000", false, None).unwrap(), Target::Url("http://192.168.0.9:8741".into()));
-    }
-
-    #[test]
-    fn fr_c2_target_neither_uses_the_observed_url_or_the_old_error() {
-        let i = node(None, None);
-        for on in [true, false] {
-            assert_eq!(register_target(&i, "10.0.0.7:5000", on, None).unwrap(), Target::Url("http://10.0.0.7:8741".into()));
-            match register_target(&i, "unknown", on, None) {
-                Err(RegisterError::Failed(m)) => {
-                    assert_eq!(m, "the node reported no address and none could be derived")
-                }
-                other => panic!("{other:?}"),
+    fn fr_x9h_a_url_alone_is_refused_naming_the_missing_peer_id() {
+        for i in [node(Some("http://10.1.1.1:8741"), None), node(None, None)] {
+            for on in [true, false] {
+                assert!(matches!(register_target(&i, on, None), Err(RegisterError::MissingPeerId)));
             }
+        }
+        assert!(EnrolError::MissingPeerId.to_string().contains("peer id"));
+    }
+
+    #[test]
+    fn fr_x9h_a_server_without_a_transport_registers_no_node() {
+        match register_target(&node(Some("http://10.1.1.1:8741"), Some(&real_id())), false, None) {
+            Err(RegisterError::Failed(m)) => assert!(m.contains("no transport"), "{m}"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -3287,7 +3260,7 @@ mod tests {
     fn fr_c2_target_refuses_the_servers_own_peer_id() {
         let own = real_id();
         for i in [node(None, Some(&own)), node(None, Some(&own.to_ascii_uppercase())), node(Some("http://10.1.1.1:8741"), Some(&own))] {
-            match register_target(&i, SRC, true, Some(&own)) {
+            match register_target(&i, true, Some(&own)) {
                 Err(RegisterError::Failed(m)) => assert_eq!(m, "the node's peer id is this server's own"),
                 other => panic!("{other:?}"),
             }
@@ -3299,12 +3272,12 @@ mod tests {
         // 64 hex digits that are not an Ed25519 point of large order (all 0xff: y >= p, refused).
         for bad in ["ff".repeat(32), "zz".repeat(32), "ab".repeat(31)] {
             let i = node(None, Some(&bad));
-            match register_target(&i, SRC, true, None) {
-                Err(RegisterError::Failed(m)) => assert_eq!(m, "the node's peer id is not valid", "{bad}"),
-                other => panic!("{other:?}"),
+            for on in [true, false] {
+                match register_target(&i, on, None) {
+                    Err(RegisterError::Failed(m)) => assert_eq!(m, "the node's peer id is not valid", "{bad}"),
+                    other => panic!("{other:?}"),
+                }
             }
-            // Without the transport the peer id is not used at all.
-            assert!(matches!(register_target(&i, SRC, false, None), Ok(Target::Url(_))), "{bad}");
         }
     }
 

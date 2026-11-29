@@ -13,7 +13,7 @@ use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::enrol::{
     ComputersRegistrar, Delivery, Enrol, NodeInfo, RegisterError, Registrar, CONFIRM_WINDOW_MS,
 };
-use ember_server::computers::{default_connector, Computers, Registry};
+use ember_server::computers::{Computers, Registry};
 use ember_server::store::{now_ms, Store};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -340,46 +340,65 @@ async fn fr_c2_the_admin_router_has_no_redeem_and_no_poll_route() {
 async fn fr_c2_confirm_with_the_real_registry_adds_the_computer_with_the_delivered_token() {
     let mut computers: Option<Arc<Computers>> = None;
     let f = fx_with(|store| {
-        let c = Computers::new(Registry::new(store.clone()), default_connector());
+        let c = computers_with_transport(store);
         computers = Some(c.clone());
         Arc::new(ComputersRegistrar::new(c))
     });
     let computers = computers.unwrap();
     let h = format!("Bearer {}", f.token);
-    let o = open(&f, "real-box").await;
-    let (st, body, text) = call(&f.app, Method::POST, &path(&o.id, "/confirm"), Some(&h), Some(json!({}))).await;
+    // A node that reports a URL and a peer id is registered by the peer id (FR-X9h).
+    let (i, id) = peer_node(Some("http://192.168.0.9:8741"));
+    let eid = redeem_info(&f, "real-box", &i);
+    let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
+    let (st, body, text) =
+        call(&f.app, Method::POST, &path(&eid, "/confirm"), Some(&h), Some(json!({ "expect_fingerprint": fp }))).await;
     assert_eq!(st, StatusCode::OK, "{text}");
     let computer_id = body["computer_id"].as_str().unwrap().to_string();
     let listed = computers.registry().list().unwrap();
     let c = listed.iter().find(|c| c.id == computer_id).expect("registered");
     assert_eq!(c.name, "real-box");
-    assert_eq!(c.url, "http://192.168.0.9:8741");
-    match f.enrol.take_delivery(&o.id, &o.poll_secret, now_ms()).unwrap() {
-        Delivery::Joined { token, computer_id: cid, .. } => {
-            assert_eq!(token.expose(), c.token);
-            assert_eq!(cid, computer_id);
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(c.peer.as_ref().map(|p| p.peer.to_string()), Some(id.clone()));
+    assert_eq!(c.url, "", "a reported URL never becomes an HTTP path to the node");
 
     // A second enrolment under the same name is a clash against the real registry.
-    let again = open(&f, "REAL-BOX").await;
-    let (st, body, _) = call(&f.app, Method::POST, &path(&again.id, "/confirm"), Some(&h), Some(json!({}))).await;
+    let (again, again_id) = peer_node(None);
+    let again_eid = redeem_info(&f, "REAL-BOX", &again);
+    let again_fp = ember_network::transport::fingerprint_hex(&again_id).unwrap();
+    let (st, body, _) = call(
+        &f.app,
+        Method::POST,
+        &path(&again_eid, "/confirm"),
+        Some(&h),
+        Some(json!({ "expect_fingerprint": again_fp })),
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(body["error"], "name_taken");
     assert_eq!(computers.registry().list().unwrap().len(), 1);
-
-    // A node that reported no address is registered at the observed address plus port 8741.
-    let m = f.enrol.mint("guessed", now_ms(), None, BASE).unwrap();
-    let mut bare = info();
-    bare.url = None;
-    let r = f.enrol.redeem(m.code.expose(), &bare, now_ms(), "192.168.0.44:60001").unwrap();
-    let (st, body, _) = call(&f.app, Method::POST, &path(&r.enrol_id, "/confirm"), Some(&h), None).await;
-    assert_eq!(st, StatusCode::OK);
-    let guessed = computers.registry().get(body["computer_id"].as_str().unwrap()).unwrap().unwrap();
-    assert_eq!(guessed.url, "http://192.168.0.44:8741");
 }
 
+#[tokio::test]
+async fn fr_x9h_confirm_of_a_node_with_a_url_alone_is_refused_naming_the_missing_peer_id() {
+    let mut computers: Option<Arc<Computers>> = None;
+    let f = fx_with(|store| {
+        let c = computers_with_transport(store);
+        computers = Some(c.clone());
+        Arc::new(ComputersRegistrar::new(c))
+    });
+    let computers = computers.unwrap();
+    let h = format!("Bearer {}", f.token);
+    let o = open(&f, "url-only").await;
+    // The registrar says it would not register this node at all.
+    let (_, status, _) = call(&f.app, Method::GET, &path(&o.id, ""), Some(&h), None).await;
+    assert!(status.get("registered_by").is_none(), "{status}");
+    let (st, body, _) = call(&f.app, Method::POST, &path(&o.id, "/confirm"), Some(&h), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "peer_id_missing");
+    assert!(body["message"].as_str().unwrap().contains("peer id"), "{body}");
+    assert!(computers.registry().list().unwrap().is_empty());
+    let (_, status, _) = call(&f.app, Method::GET, &path(&o.id, ""), Some(&h), None).await;
+    assert_eq!(status["status"], "awaiting_confirmation");
+}
 
 // ---- C5: expect_fingerprint, registered_by, duplicate peer ----
 

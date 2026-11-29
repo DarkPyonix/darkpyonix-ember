@@ -2,6 +2,8 @@
 
 use std::io::Write;
 
+use prost::Message as _;
+
 use ember_network::work::*;
 
 fn attach() -> work::Kind {

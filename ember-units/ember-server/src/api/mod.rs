@@ -34,6 +34,7 @@
 //! | Method | Path | Response |
 //! | ------ | ---- | -------- |
 //! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
+//! | GET    | `/api/sessions/activity?project=` | `[{session_id, kind, text, at}]` (FR-S17) |
 //! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
 //!
@@ -93,6 +94,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/search", get(search))
         .route("/api/usage/summary", get(usage_summary))
         .route("/api/sessions/{id}/subagents", get(subagents))
+        .route("/api/sessions/activity", get(activities))
         .route("/api/sessions/{id}/usage", get(session_usage))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{name}", get(get_project).patch(patch_project).delete(delete_project))
@@ -398,6 +400,16 @@ async fn usage_summary(
         None => (now_ms(), q.days.unwrap_or(7)),
     };
     Ok(Json(s.store().usage_summary(now, days, q.project.as_deref())?))
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    project: Option<String>,
+}
+
+/// FR-S17: every session's latest activity.
+async fn activities(State(s): State<Arc<Sessions>>, Query(q): Query<ActivityQuery>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(s.store().activities(q.project.as_deref())?))
 }
 
 /// FR-S16: a session's sub-agent threads.

@@ -29,7 +29,14 @@ use crate::store::{SessionPatch, SessionRecord, Store, StoredEvent};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Push {
     SessionCreated { session: SessionRecord },
-    Event { status: SessionStatus, event: StoredEvent },
+    /// One stored event. `activity` is the session's latest activity after it (FR-S17), sent
+    /// with the events that can change it; absent otherwise.
+    Event {
+        status: SessionStatus,
+        event: StoredEvent,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activity: Option<crate::activity::SessionActivity>,
+    },
     /// A session's metadata changed (title, pinned, archived: FR-L9). Carries the whole record;
     /// a client takes the metadata fields from it and keeps its own activity fields
     /// (`last_seq`, `status`, `updated_at`), which events update.
@@ -611,7 +618,16 @@ impl Sessions {
         for hook in hooks {
             hook(&stored);
         }
-        let _ = self.push.send(Push::Event { status, event: stored });
+        // FR-S17: the member row's activity line updates with the event that changed it.
+        let activity = if crate::activity::changes_activity(event) {
+            self.store.session_activity(session_id).unwrap_or_else(|e| {
+                tracing::warn!(session = %session_id, "session activity: {e:#}");
+                None
+            })
+        } else {
+            None
+        };
+        let _ = self.push.send(Push::Event { status, event: stored, activity });
         Ok(())
     }
 

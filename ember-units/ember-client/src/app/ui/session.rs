@@ -1689,34 +1689,33 @@ pub fn vendor_accent(agent: &str) -> StatusTone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TokenRow {
     pub member: Member,
-    /// Thousands of tokens today.
-    pub k: u32,
+    pub total: u64,
 }
 
-/// Token rows, biggest first. The server sends no per-member usage yet (TODO(server): FR-U7), so
-/// outside the demo there are none.
-pub fn token_rows(demo: bool, members: &[Member]) -> Vec<TokenRow> {
-    if !demo {
+/// Token rows for current project members with a usage report today.
+pub fn token_rows(
+    load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>,
+    today: &str,
+    members: &[Member],
+) -> Vec<TokenRow> {
+    let crate::app::ui::usage::Load::Ready(summary) = load else { return Vec::new() };
+    let Some(by_session) = summary.by_session.as_ref().filter(|_| summary.to == today) else {
         return Vec::new();
-    }
-    const SAMPLE: [u32; 4] = [360, 210, 90, 40];
-    let mut rows: Vec<TokenRow> = members
+    };
+    let mut rows: Vec<_> = members
         .iter()
-        .enumerate()
-        .map(|(i, m)| TokenRow { member: m.clone(), k: SAMPLE[i % SAMPLE.len()] })
+        .filter_map(|member| {
+            let &total = by_session.get(&member.session_id)?;
+            Some(TokenRow { member: member.clone(), total })
+        })
         .collect();
-    rows.sort_by(|a, b| b.k.cmp(&a.k));
+    rows.sort_by(|a, b| b.total.cmp(&a.total));
     rows
 }
 
 /// The bar fill width in percent, relative to the biggest value; 0 when there is none.
-pub fn token_width_pct(k: u32, max: u32) -> f32 {
-    if max == 0 { 0.0 } else { (k.min(max) as f32 / max as f32) * 100.0 }
-}
-
-/// The text at the right of a token row.
-pub fn token_value_text(k: u32) -> String {
-    format!("{k}k")
+pub fn token_width_pct(tokens: u64, max: u64) -> f32 {
+    if max == 0 { 0.0 } else { (tokens.min(max) as f32 / max as f32) * 100.0 }
 }
 
 /// One computer row of the 컴퓨터 block.
@@ -3035,7 +3034,6 @@ mod tests {
         let ms = two_members();
         assert!(pr_rows(false).is_empty());
         assert!(subagent_tree(false, &ms).is_empty());
-        assert!(token_rows(false, &ms).is_empty());
         assert_eq!(PR_EMPTY, "서버 데이터를 기다리고 있습니다");
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
@@ -3050,7 +3048,6 @@ mod tests {
         let ms = two_members();
         assert!(pr_rows(true).len() >= 2);
         assert!(!subagent_tree(true, &ms).is_empty());
-        assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
         let mut sample = crate::app::demo::usage_summary(now);
         let today = crate::app::demo::day_string(now);
@@ -3135,12 +3132,26 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_status_token_rows_sorted_descending() {
-        let mut ms = two_members();
-        ms.push(member("c", LauncherStatus::Idle, false, 3));
-        let rows = token_rows(true, &ms);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.windows(2).all(|w| w[0].k >= w[1].k));
+    fn fr_u7_status_token_rows_use_todays_reports_for_current_members() {
+        use crate::app::ui::usage::Load;
+
+        let mut members = two_members();
+        members.push(member("c", LauncherStatus::Idle, false, 3));
+        let day = "2026-11-06";
+        let usage = Load::Ready(crate::core::api::UsageSummary {
+            to: day.into(),
+            by_session: Some([
+                (members[0].session_id.clone(), 0),
+                (members[1].session_id.clone(), 820),
+                ("former".into(), 42_000),
+            ].into_iter().collect()),
+            ..Default::default()
+        });
+        let rows = token_rows(&usage, day, &members);
+        assert_eq!(rows.iter().map(|r| r.total).collect::<Vec<_>>(), [820, 0]);
+        assert_eq!(rows[0].member.session_id, members[1].session_id);
+        assert!(token_rows(&usage, "2026-11-07", &members).is_empty());
+        assert!(token_rows(&Load::Loading, day, &members).is_empty());
     }
 
     #[test]
@@ -3148,12 +3159,6 @@ mod tests {
         assert_eq!(token_width_pct(50, 100), 50.0);
         assert_eq!(token_width_pct(100, 100), 100.0);
         assert_eq!(token_width_pct(5, 0), 0.0);
-        assert_eq!(token_value_text(360), "360k");
-    }
-
-    #[test]
-    fn fr_l18_status_token_rows_empty_without_demo() {
-        assert!(token_rows(false, &two_members()).is_empty());
     }
 
     #[test]

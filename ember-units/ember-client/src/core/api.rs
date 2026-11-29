@@ -2676,6 +2676,7 @@ pub struct UsageDayRow {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct UsageSummary {
+    pub by_session: Option<std::collections::BTreeMap<String, u64>>,
     pub from: String,
     pub to: String,
     pub days: Vec<UsageDayRow>,

@@ -131,6 +131,38 @@ async fn fr_u7_day_summary_totals_sessions_and_agents() {
 }
 
 #[tokio::test]
+async fn fr_u7_project_day_summary_reports_only_sessions_with_usage_on_that_day() {
+    use ember_server::events::AgentEvent::Usage;
+
+    let s = sessions();
+    let app = ember_server::api::router(s.clone());
+    let active = s.create(new_session("acme")).unwrap();
+    let zero = s.create(new_session("acme")).unwrap();
+    let silent = s.create(new_session("acme")).unwrap();
+    let other = s.create(new_session("other")).unwrap();
+    for (id, input, output) in [
+        (&active.id, 13, 7),
+        (&active.id, 2, 3),
+        (&zero.id, 0, 0),
+        (&other.id, 99, 9),
+    ] {
+        s.store().append(id, &Usage { input_tokens: input, output_tokens: output }).unwrap();
+    }
+    let (status, result) = get(&app, "/api/usage/summary?days=1&project=acme").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = result["by_session"].as_object().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[&active.id], 25);
+    assert_eq!(rows[&zero.id], 0);
+    assert!(!rows.contains_key(&silent.id) && !rows.contains_key(&other.id));
+
+    let (_, old) = get(&app, "/api/usage/summary?day=2020-01-01&project=acme").await;
+    assert!(old["by_session"].as_object().unwrap().is_empty());
+    let (_, unscoped) = get(&app, "/api/usage/summary?days=1").await;
+    assert!(unscoped.get("by_session").is_none());
+}
+
+#[tokio::test]
 async fn fr_u7_cost_is_null_with_a_reason_not_an_estimate() {
     let s = sessions();
     let app = ember_server::api::router(s.clone());

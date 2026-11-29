@@ -35,7 +35,7 @@ pub use crate::app::ui::session::{
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
     SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
     cpu_fill_tone, pr_count_text, pr_rows, session_count_rows, subagent_tree, token_rows,
-    token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneLayout, PaneMove, PaneTab,
+    token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneLayout, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
@@ -3419,7 +3419,7 @@ fn LoadCard(weighted: bool, d: StatusCardsData) {
             if d.tokens.is_empty() {
                 EmptyText(TOKENS_EMPTY);
             }
-            let max = d.tokens.iter().map(|t| t.k).max().unwrap_or(0);
+            let max = d.tokens.iter().map(|t| t.total).max().unwrap_or(0);
             for t in d.tokens.iter() {
                 let m = t.member.clone();
                 let project = d.project.clone();
@@ -3437,9 +3437,9 @@ fn LoadCard(weighted: bool, d: StatusCardsData) {
                     },
                     &t.member.name,
                     name_w,
-                    token_width_pct(t.k, max),
+                    token_width_pct(t.total, max),
                     tone_color(vendor_accent(&t.member.agent), p),
-                    &token_value_text(t.k),
+                    &crate::app::ui::agents::format_tokens(t.total),
                 );
             }
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
@@ -3549,6 +3549,11 @@ pub fn StatusView(
         ((total_cnt.saturating_sub(fail_cnt)) * 100) / total_cnt
     };
 
+    crate::app::bridge::request_project_day(&proj_owned);
+    let today = crate::app::ui::home::today_utc();
+    let project_day = services().ui.live.project_day.get().get(&proj_owned).cloned().unwrap_or_default();
+    let (tokens_value, tokens_sub) = token_tile(&project_day, &today);
+    let member_tokens = token_rows(&project_day, &today, &members_for_cards);
     let kpis: Vec<(String, String, String, Option<Color>)> = vec![
         (
             "팀원".to_string(),
@@ -3582,12 +3587,7 @@ pub fn StatusView(
             },
             Some(p.red.strong),
         ),
-        {
-            crate::app::bridge::request_project_day(&proj_owned);
-            let load = services().ui.live.project_day.get().get(&proj_owned).cloned().unwrap_or_default();
-            let (value, sub) = token_tile(&load, &crate::app::ui::home::today_utc());
-            ("오늘 토큰".to_string(), value, sub, None)
-        },
+        ("오늘 토큰".to_string(), tokens_value, tokens_sub, None),
         (
             "성공률".to_string(),
             format!("{ok_pct}%"),
@@ -3689,7 +3689,7 @@ pub fn StatusView(
                             project: proj_owned.clone(),
                             prs: pr_rows(demo_cards),
                             tree: subagent_tree(demo_cards, &members_for_cards),
-                            tokens: token_rows(demo_cards, &members_for_cards),
+                            tokens: member_tokens.clone(),
                             computers: computer_rows(&computers, &proj_owned, demo_cards),
                             counts: session_count_rows(&members_for_cards),
                             compact: window.width_dp <= 560.0,

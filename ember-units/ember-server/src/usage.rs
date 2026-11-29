@@ -78,6 +78,9 @@ pub struct DayUsage {
 /// Totals over a run of days.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageSummary {
+    /// One-day project summaries cover only sessions that reported usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_session: Option<BTreeMap<String, u64>>,
     pub from: String,
     pub to: String,
     /// Oldest first, every day in the range present (zeros for days with no report).
@@ -190,8 +193,25 @@ impl Store {
             totals.add(input, output, turns);
             agents.entry(agent).or_default().add(input, output, turns);
         }
+        let by_session = if let (1, Some(project)) = (days, project) {
+            let mut stmt = conn.prepare(
+                "SELECT s.id, SUM(COALESCE(json_extract(e.event, '$.input_tokens'), 0)
+                                 + COALESCE(json_extract(e.event, '$.output_tokens'), 0))
+                 FROM sessions s JOIN events e ON e.session_id = s.id
+                 WHERE s.project = ?1 AND e.at >= ?2 AND e.at < ?3
+                   AND json_extract(e.event, '$.kind') = 'usage'
+                 GROUP BY s.id",
+            )?;
+            let rows = stmt.query_map(params![project, first, today + DAY_MS], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
+            })?;
+            Some(rows.collect::<rusqlite::Result<_>>()?)
+        } else {
+            None
+        };
         let days: Vec<DayUsage> = by_day.into_values().collect();
         Ok(UsageSummary {
+            by_session,
             from: days.first().map(|d| d.day.clone()).unwrap_or_default(),
             to: days.last().map(|d| d.day.clone()).unwrap_or_default(),
             days,

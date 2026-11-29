@@ -252,6 +252,7 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
     days.reverse();
     let sum = |f: fn(&UsageDayRow) -> u64| days.iter().map(f).sum::<u64>();
     UsageSummary {
+        by_session: None,
         from: days.first().map(|d| d.day.clone()).unwrap_or_default(),
         to: days.last().map(|d| d.day.clone()).unwrap_or_default(),
         input_tokens: sum(|d| d.input_tokens),

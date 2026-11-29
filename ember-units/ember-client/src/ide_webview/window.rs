@@ -1,7 +1,6 @@
 //! Native `tao` window and `wry` webview event loop.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::time::Duration;
 
 use crate::bridge::{BridgeError, BridgeHost, HostOutcome, WebviewBridge};
@@ -61,14 +60,7 @@ impl WebviewBridge for ManagedWindow {
 
 /// Opens an external `http://` or `https://` link in the OS default browser.
 fn open_external_link(url: &str) {
-    let argv: Vec<&str> = if cfg!(target_os = "macos") {
-        vec!["open", url]
-    } else if cfg!(target_os = "windows") {
-        vec!["rundll32", "url.dll,FileProtocolHandler", url]
-    } else {
-        vec!["xdg-open", url]
-    };
-    if let Err(err) = Command::new(argv[0]).args(&argv[1..]).spawn() {
+    if let Err(err) = ember_platform::open::url(url) {
         tracing::warn!(url = %url, error = %err, "failed to open external link");
     }
 }
@@ -88,17 +80,9 @@ fn spawn_window(
         .with_min_inner_size(LogicalSize::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT))
         .with_theme(Some(Theme::Dark));
 
-    #[cfg(target_os = "macos")]
     if chrome_mode == ChromeMode::Integrated {
-        use tao::platform::macos::WindowBuilderExtMacOS;
-        wb = wb
-            .with_titlebar_transparent(true)
-            .with_fullsize_content_view(true)
-            .with_title_hidden(true);
+        wb = ember_platform::webview::integrated_title_bar(wb);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    let _ = chrome_mode;
 
     if let Some(pos) = cmd.screen {
         wb = wb.with_position(LogicalPosition::new(pos.x.max(0.0), pos.y.max(0.0)));
@@ -168,22 +152,7 @@ fn spawn_window(
             });
         });
 
-    #[cfg(target_os = "linux")]
-    let webview = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        let vbox = window
-            .default_vbox()
-            .ok_or_else(|| "GTK window has no default vbox".to_owned())?;
-        builder
-            .build_gtk(vbox)
-            .map_err(|e| format!("failed to create GTK webview: {e}"))?
-    };
-
-    #[cfg(not(target_os = "linux"))]
-    let webview = builder
-        .build(&window)
-        .map_err(|e| format!("failed to create webview: {e}"))?;
+    let webview = ember_platform::webview::build(builder, &window)?;
 
     Ok((
         tao_id,

@@ -179,6 +179,12 @@ async fn serve() -> anyhow::Result<()> {
                 }
             });
         }
+        // The work receiver (FR-X9a) beside the HTTP routes while their callers move to it.
+        let taking_work = ember_node::work::serve(&t, node.clone(), gate.clone())?;
+        servers.push(Box::pin(async move {
+            taking_work.await;
+            Ok(())
+        }));
         servers.push(Box::pin(transport::serve(&t, node.clone(), gate)?));
         bound = Some(t);
     }

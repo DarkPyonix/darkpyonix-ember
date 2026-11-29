@@ -253,9 +253,8 @@ impl SharedUi {
     /// Open an editor with the remote connection when one is available: the relay route, the
     /// DarkPyonix manager's path and ticket (FR-W4c (1), INTENT D55), or the demo's endpoint.
     pub fn open_editor_connection(&self, c: crate::app::server::EditorConnection) {
-        // The VS Code target travels as its relay launch (route, manager's path and ticket, and
-        // folder; the server is the editor's own), an old server's URL, or the session whose
-        // launch the button asks for (SPEC FR-E10, FR-W4c (1c)).
+        // The VS Code target travels as the session whose launch the button asks for (SPEC
+        // FR-E10, FR-W4c (1c)).
         let mut target = EditorTarget {
             project: c.project.clone(),
             folder: c.folder.clone(),
@@ -267,16 +266,8 @@ impl SharedUi {
             relay: c.relay.unwrap_or_default(),
             ..Default::default()
         };
-        match c.vscode {
-            Some(crate::app::ide::VsCodeFallback::Relay(r)) => {
-                target.vscode_relay = r.relay;
-                target.vscode_path = r.path;
-                target.vscode_ticket = r.ticket;
-                target.vscode_folder = r.folder;
-            }
-            Some(crate::app::ide::VsCodeFallback::Url(u)) => target.vscode_url = u,
-            Some(crate::app::ide::VsCodeFallback::Start { session }) => target.vscode_session = session,
-            None => {}
+        if let Some(crate::app::ide::VsCodeFallback::Start { session }) = c.vscode {
+            target.vscode_session = session;
         }
         let (project, folder) = (c.project, c.folder);
         #[cfg(not(test))]
@@ -397,21 +388,12 @@ mod tests {
             server_url: Some("http://srv:1".into()),
             computer: Some("node-a".into()),
             relay: Some("/api/computers/node-a/ide/relay/l1".into()),
-            vscode: Some(crate::app::ide::VsCodeFallback::Relay(crate::app::ide::IdeRelay {
-                relay: "/api/computers/node-a/ide/relay/v1".into(),
-                path: "/ide/ose/".into(),
-                ticket: "tk-v1".into(),
-                folder: "/work".into(),
-                server_url: "http://srv:1".into(),
-            })),
+            vscode: Some(crate::app::ide::VsCodeFallback::Start { session: "s1".into() }),
         });
         let target = ui.editor.get_untracked().unwrap();
-        assert_eq!(target.vscode_relay, "/api/computers/node-a/ide/relay/v1");
-        assert_eq!(target.vscode_folder, "/work");
-        assert_eq!(target.vscode_url, "");
+        assert_eq!(target.vscode_session, "s1");
         assert_eq!(target.relay, "/api/computers/node-a/ide/relay/l1");
         assert_eq!((target.server_url.as_str(), target.computer.as_str()), ("http://srv:1", "node-a"));
-        assert_eq!((target.vscode_path.as_str(), target.vscode_ticket.as_str()), ("/ide/ose/", "tk-v1"));
         assert_eq!(target.endpoint, "");
         assert_eq!((target.ose_path.as_str(), target.ticket.as_str()), ("/ide/ose/", "secret"));
     }

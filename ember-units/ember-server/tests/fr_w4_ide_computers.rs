@@ -104,14 +104,14 @@ async fn fr_l7_fr_w4_env_override_merges_onto_a_registry_computer_by_name() {
     let f = fx();
     let c = cfg(
         r#"{"default_computer":"local","computers":{"local":{"local":true},
-            "studio":{"ide_url":"http://studio.local:8890","ssh_host":"studio.local","os":"linux"}}}"#,
+            "studio":{"ssh_host":"studio.local","os":"linux"}}}"#,
     );
     let (status, v) = get_with(&f, c, true, "?computer=studio").await;
     assert_eq!(status, StatusCode::OK);
     // The id is the registry id, the IDE details are the env entry's.
     assert_eq!(v["computer"]["name"], f.node_id.as_str());
-    // D55 (#1064): the VS Code target of a registered computer comes from its node on pick, not
-    // from `ide_url`; the listing carries the kind alone and asks the node nothing for it.
+    // D55 (#1064): the VS Code target of a registered computer comes from its node on pick; the
+    // listing carries the kind alone and asks the node nothing for it.
     assert_eq!(*target(&v, "vscode"), serde_json::json!({ "kind": "vscode" }));
     assert_eq!(target(&v, "gateway")["available"], true);
     assert_eq!(target(&v, "ember")["launch"]["computer"], f.node_id.as_str());
@@ -122,12 +122,12 @@ async fn fr_l7_fr_w4_env_name_without_a_registry_match_keeps_working() {
     let f = fx();
     let c = cfg(
         r#"{"default_computer":"local","computers":{"local":{"local":true},
-            "lab":{"ide_url":"http://lab:8890"}}}"#,
+            "lab":{}}}"#,
     );
     let (status, v) = get_with(&f, c, true, "?computer=lab").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["computer"]["name"], "lab");
-    // D55 (#1064): `ide_url` no longer makes a URL; VS Code is listed as the kind alone, and
+    // D55 (#1064): VS Code is listed as the kind alone, and
     // picking it here (no node, not local) is the pick's error.
     assert_eq!(*target(&v, "vscode"), serde_json::json!({ "kind": "vscode" }));
 }
@@ -136,7 +136,7 @@ async fn fr_l7_fr_w4_env_name_without_a_registry_match_keeps_working() {
 async fn fr_l7_fr_w4_query_by_id_name_and_env_name_resolve_the_same() {
     let f = fx();
     let c = r#"{"default_computer":"local","computers":{"local":{"local":true},
-        "studio":{"ide_url":"http://studio.local:8890"}}}"#;
+        "studio":{}}}"#;
     let mut seen = Vec::new();
     for q in [f.node_id.clone(), "studio".to_string()] {
         let (status, v) = get_with(&f, cfg(c), true, &format!("?computer={q}")).await;
@@ -175,7 +175,7 @@ async fn fr_l7_fr_w4_node_computer_ember_target_is_unavailable_when_its_node_is_
 async fn fr_l7_fr_w4_env_only_non_local_computer_has_no_ose() {
     let f = fx();
     let c = r#"{"default_computer":"local","computers":{"local":{"local":true},
-        "lab":{"ide_url":"http://lab:8890"}}}"#;
+        "lab":{}}}"#;
     let (status, v) = get_with(&f, cfg(c), true, "?computer=lab").await;
     assert_eq!(status, StatusCode::OK);
     let ember = target(&v, "ember");
@@ -187,7 +187,7 @@ async fn fr_l7_fr_w4_env_only_non_local_computer_has_no_ose() {
 async fn fr_l7_fr_w4_env_only_configuration_yields_the_old_json() {
     let f = fx();
     let c = r#"{"default_computer":"mini","server_url":"http://mini.local:8740","computers":{
-        "mini":{"local":true,"ide_url":"http://127.0.0.1:8890/","os":"macos"}}}"#;
+        "mini":{"local":true,"os":"macos"}}}"#;
     let (status, v) = get_with(&f, cfg(c), false, "").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["computer"], json!({"name": "mini", "local": true}));

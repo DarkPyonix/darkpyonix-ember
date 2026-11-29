@@ -27,33 +27,30 @@ pub fn config_for(files_dir: &str, server_url: Option<String>) -> AppConfig {
 
 #[cfg(target_os = "android")]
 mod entry {
-    use std::sync::OnceLock;
-
     use crate::app::services::services;
     use crate::app::ui::cr::shell;
 
-    /// The root chosen at start (`EMBER_CR_ROUTE` can pick a preview root in a debug build).
-    static CONTENT: OnceLock<fn()> = OnceLock::new();
-
-    /// Services first, then the shell's own builder: the theme, fonts and root are the ones
-    /// the desktop binary opens with.
-    pub fn builder() -> compose_rust::LaunchBuilder {
+    /// Services first, then the shell's own builder and root: the theme, fonts and root are the
+    /// ones the desktop binary opens with. An open editor fills the one window.
+    pub fn builder() -> (compose_rust::LaunchBuilder, fn()) {
         crate::app::prepare();
         crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
-        let (builder, content) = shell::launch_parts(pref);
-        let _ = CONTENT.set(content);
-        builder
-    }
-
-    pub fn root() {
-        if let Some(content) = CONTENT.get() {
-            content();
-        }
+        shell::launch_parts(pref)
     }
 }
 
-compose_rust::android_application!({ crate::app::android::entry::builder() }, crate::app::android::entry::root);
+/// The entry the toolkit's `JNI_OnLoad` calls (what `compose_rust::android_application!`
+/// declares), launching the shell's root as a composition that holds Dioxus trees, so an editor
+/// can be opened in it.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn compose_rust_android_main() {
+    let (builder, root) = entry::builder();
+    let _ = builder
+        .with_mode(compose_rust::LoopMode::Platform)
+        .try_launch_runtime(dioxus_compose::composition_runtime(root));
+}
 
 #[cfg(test)]
 mod tests {

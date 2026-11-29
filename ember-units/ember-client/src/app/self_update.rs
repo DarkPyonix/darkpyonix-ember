@@ -3,8 +3,7 @@
 //! Velopack installs and updates the desktop app. Three parts:
 //!
 //! - [`startup`]: Velopack's startup hook, the first thing the desktop `main` runs, so the
-//!   install, update and uninstall hooks exit before any window (also in the `--editor`
-//!   process). A downloaded update is not applied at start on its own: applying is the user's
+//!   install, update and uninstall hooks exit before any window. A downloaded update is not applied at start on its own: applying is the user's
 //!   choice (NFR-R2 (5)).
 //! - [`Updater`]: a small state machine over an [`UpdateBackend`]. The real backend is
 //!   Velopack's `UpdateManager` (desktop only); the tests use a fake one. Every call on it

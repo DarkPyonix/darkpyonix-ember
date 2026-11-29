@@ -1023,8 +1023,7 @@ impl Scm {
     }
 
     fn redraw(revision: dioxus_compose::prelude::SyncSignal<u64>) {
-        let mut revision = revision;
-        *revision.write() += 1;
+        crate::app::editor_host::redraw(revision);
     }
 
     /// The branch the bars show, once a status has been read.
@@ -1306,15 +1305,17 @@ impl Scm {
         }
         Self::redraw(self.revision);
         let (this, project, state, revision) = (self.clone(), self.project.clone(), self.state.clone(), self.revision);
+        // The answer comes back on a worker, which is in no window: its notice goes to this one.
+        let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move { crate::app::ui::vcs::run_remote(&project, action).await },
             move |result| {
                 state.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
                 match result {
                     Ok(output) => {
-                        crate::app::ui::cr::notice::post(crate::app::ui::vcs::remote_done_text(action, &output));
+                        crate::app::ui::cr::notice::post_to(window, crate::app::ui::vcs::remote_done_text(action, &output));
                     }
-                    Err(e) => crate::app::ui::cr::notice::post(failure_text(&action.label(), &e)),
+                    Err(e) => crate::app::ui::cr::notice::post_to(window, failure_text(&action.label(), &e)),
                 }
                 Self::redraw(revision);
                 this.refresh();
@@ -1408,16 +1409,18 @@ impl Scm {
         Self::redraw(self.revision);
         let (this, project, state, revision, content_owned, path_owned) =
             (self.clone(), self.project.clone(), self.state.clone(), self.revision, content.to_string(), path.to_string());
+        // The answer comes back on a worker, which is in no window: its notice goes to this one.
+        let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move { crate::app::ui::vcs::run_resolve(&project, &path_owned, &content_owned).await },
             move |result| {
                 state.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
                 match result {
                     Ok(_) => {
-                        crate::app::ui::cr::notice::post("충돌을 해결하고 스테이지했습니다.");
+                        crate::app::ui::cr::notice::post_to(window, "충돌을 해결하고 스테이지했습니다.");
                         state.lock().unwrap_or_else(|e| e.into_inner()).conflict = None;
                     }
-                    Err(e) => crate::app::ui::cr::notice::post(e),
+                    Err(e) => crate::app::ui::cr::notice::post_to(window, e),
                 }
                 Self::redraw(revision);
                 this.refresh();
@@ -1476,6 +1479,8 @@ impl Scm {
     fn run_discard(&self, path: &str, abs_path: &str, host: &crate::app::editor_host::EditorHost) {
         let (this, project, path_str, abs_str, host_clone) =
             (self.clone(), self.project.clone(), path.to_string(), abs_path.to_string(), host.clone());
+        // The answer comes back on a worker, which is in no window: its notice goes to this one.
+        let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move {
                 let d: Result<GitDiff, ApiError> = git_call(&project, "diff", json!({ "path": path_str, "staged": false, "include_untracked": false })).await;
@@ -1489,11 +1494,11 @@ impl Scm {
                             this.refresh();
                         }
                         _ => {
-                            crate::app::ui::cr::notice::post("되돌릴 변경 사항을 찾지 못했습니다.");
+                            crate::app::ui::cr::notice::post_to(window, "되돌릴 변경 사항을 찾지 못했습니다.");
                         }
                     },
                     Err(e) => {
-                        crate::app::ui::cr::notice::post(failure_text("변경 사항 취소", &e));
+                        crate::app::ui::cr::notice::post_to(window, failure_text("변경 사항 취소", &e));
                     }
                 }
             },
@@ -1545,15 +1550,17 @@ impl Scm {
         let (this, project) = (self.clone(), self.project.clone());
         let state = self.state.clone();
         let revision = self.revision;
+        // The answer comes back on a worker, which is in no window: its notice goes to this one.
+        let window = crate::app::open_editors::current();
         crate::app::services::run_shared(async move { git_call::<Value>(&project, op, body).await }, move |result| {
             state.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
             match result {
                 Ok(_) => {
                     if let Some(text) = done {
-                        crate::app::ui::cr::notice::post(text);
+                        crate::app::ui::cr::notice::post_to(window, text);
                     }
                 }
-                Err(e) => crate::app::ui::cr::notice::post(failure_text(what, &e)),
+                Err(e) => crate::app::ui::cr::notice::post_to(window, failure_text(what, &e)),
             }
             Self::redraw(revision);
             this.refresh();
@@ -1592,6 +1599,8 @@ impl Scm {
         Self::redraw(self.revision);
         let (this, project, state, revision) = (self.clone(), self.project.clone(), self.state.clone(), self.revision);
         let submitted = format!("{}\n{}", req.summary, req.description);
+        // The answer comes back on a worker, which is in no window: its notice goes to this one.
+        let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move { git_call::<GitCommitted>(&project, "commit", commit_body(&req)).await },
             move |result| {
@@ -1606,7 +1615,7 @@ impl Scm {
                         }
                     }
                 }
-                crate::app::ui::cr::notice::post(match result {
+                crate::app::ui::cr::notice::post_to(window, match result {
                     Ok(done) => commit_done_text(&done.sha),
                     Err(e) => failure_text("커밋", &e),
                 });
@@ -1650,11 +1659,9 @@ pub mod view {
         path.rfind('/').map(|i| &path[..i]).unwrap_or("")
     }
 
-    thread_local! {
-        /// The paths 파일 열기 asked the session to open and that have not opened or failed yet, so
-        /// a failure among them is said in a notice (FR-L31.9, #781).
-        static OPEN_ASKED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
-    }
+    /// The paths 파일 열기 asked the session to open and that have not opened or failed yet, so
+    /// a failure among them is said in a notice (FR-L31.9, #781).
+    static OPEN_ASKED: crate::app::open_editors::PerWindow<std::cell::RefCell<std::collections::HashSet<String>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(std::collections::HashSet::new()));
 
     /// Opens the file of a repository path in a tab: below the folder as the explorer opens it,
     /// outside it by its absolute path (FR-L31.9). While the connection is lost the host would drop
@@ -1691,10 +1698,8 @@ pub mod view {
         }
     }
 
-    thread_local! {
-        /// The working-tree document this window's diff asked the session to open (FR-L31.10).
-        static DIFF_DOC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    }
+    /// The working-tree document this window's diff asked the session to open (FR-L31.10).
+    static DIFF_DOC: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
 
     /// Keeps the document of an open working-tree diff open in the session, and lets it go when the
     /// diff closes or moves to another file: closed when nothing else holds it, kept when a tab does,

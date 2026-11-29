@@ -532,8 +532,7 @@ impl Extensions {
     }
 
     fn redraw(revision: dioxus_compose::prelude::SyncSignal<u64>) {
-        let mut revision = revision;
-        *revision.write() += 1;
+        crate::app::editor_host::redraw(revision);
     }
 
     /// The ids disabled on this computer, from this device's prefs.
@@ -604,6 +603,8 @@ impl Extensions {
         Self::redraw(self.revision);
         let (state, revision, host) = (self.state.clone(), self.revision, host.clone());
         let (computer, id, name) = (self.computer.clone(), id.to_string(), name.to_string());
+        // The answer comes back on a worker, which is in no window: its notice goes to this one.
+        let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move {
                 let server = &crate::app::services::services().server;
@@ -620,7 +621,7 @@ impl Extensions {
                 let done = outcome.is_ok();
                 state.lock().unwrap_or_else(|e| e.into_inner()).finish_op(outcome);
                 if done {
-                    crate::app::ui::cr::notice::post(op.done_text(&name));
+                    crate::app::ui::cr::notice::post_to(window, op.done_text(&name));
                     host.send(crate::app::editor_host::HostCommand::RescanExtensions);
                 }
                 Self::redraw(revision);
@@ -651,7 +652,7 @@ pub mod view {
         show_builtin: Signal<bool>,
     }
 
-    thread_local! { static UI: Cell<Option<Ui>> = const { Cell::new(None) }; }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
 
     fn ui() -> Ui {
         UI.with(|cell| {

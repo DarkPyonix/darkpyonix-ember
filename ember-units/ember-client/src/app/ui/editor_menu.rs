@@ -204,9 +204,7 @@ pub fn menu_style() -> String {
     format!("position:fixed; grid-row:1; grid-column:1; top:{TOP}px; right:{RIGHT}; width:{WIDTH}px; z-index:41;")
 }
 
-thread_local! {
-    static OPEN: Cell<Option<Submenu>> = const { Cell::new(None) };
-}
+static OPEN: crate::app::open_editors::PerWindow<Cell<Option<Submenu>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
 
 /// The submenu now open.
 pub fn open_submenu() -> Option<Submenu> {

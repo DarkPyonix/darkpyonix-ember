@@ -611,7 +611,7 @@ pub fn current_mode(collapsed: bool) -> ShellMode {
 #[Composable]
 pub fn shell() {
     let ui = shared_ui().clone();
-    super::notice::NoticeHost();
+    super::notice::NoticeHost(super::notice::SHELL_WINDOW);
     let theme = ember_theme();
     let collapsed = remember(|| mutable_state_of(false));
     let more_open = remember(|| mutable_state_of(false));
@@ -777,15 +777,19 @@ pub fn window_chrome(window: Window) -> Window {
     }
 }
 
-/// Opens the compose-rust shell instead of the app and returns when it is closed.
+/// Opens the compose-rust shell and returns when its last window is closed.
 /// `services` must be installed.
 pub fn launch(pref: ThemePref) {
-    let (builder, content) = launch_parts(pref);
-    builder.launch(content);
+    let (builder, root) = launch_parts(pref);
+    builder.launch_runtime(dioxus_compose::composition_runtime(root));
 }
 
+/// What the main window shows: the shell, or a preview root `EMBER_CR_ROUTE` asked for.
+static SCREEN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 /// The builder and the root every entry point opens the shell with, so the Android entry
-/// (FR-L36) draws what the desktop binary draws.
+/// (FR-L36) draws what the desktop binary draws. The root is a composition holding Dioxus trees
+/// (the editor windows), so it is launched with `dioxus_compose::composition_runtime`.
 pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     shared_ui().theme_pref.set(pref);
     let scheme = pref.color_scheme();
@@ -855,10 +859,165 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         }
         _ => shell,
     };
+    let _ = SCREEN.set(content);
     let builder = compose_rust::LaunchBuilder::new()
         .with_theme(crate::app::ui::fonts::app_theme(scheme))
         .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
-    (builder, content)
+    // The editors are windows of this process beside the shell's (FR-L31). Android has one
+    // window, the screen, and shows an open editor in it instead.
+    let builder = if MULTI_WINDOW {
+        // The process ends with its last window on every system, macOS included, so the exit
+        // path (prefs, cache, the editors' backups) runs as it did with one window.
+        builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
+    } else {
+        builder
+    };
+    (builder, ShellRoot)
+}
+
+/// Whether the app runs several platform windows: every desktop. Android has the one window.
+pub const MULTI_WINDOW: bool = !cfg!(target_os = "android");
+
+/// The main window's screen chosen at launch, the shell when nothing was chosen (tests).
+fn screen() {
+    (SCREEN.get().copied().unwrap_or(shell as fn()))();
+}
+
+/// The application's root: on a desktop the shell's window and one window per open editor, all
+/// in this process (FR-L31); on Android the shell, or the newest editor in its place.
+#[Composable]
+pub fn ShellRoot() {
+    let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
+    if MULTI_WINDOW {
+        ShellWindows(screen, editor);
+    } else {
+        SingleWindowRoot(screen, editor);
+    }
+}
+
+/// The desktop windows: the shell's, while it is open, and each editor's, holding `editor_app`
+/// (the editor's root; a test gives a smaller one).
+///
+/// Closing the shell's window leaves the editors open, as it did when each editor was a process
+/// of its own; the process ends with the last window.
+#[Composable]
+pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
+    use compose_rust::ui::Window;
+    let shell_open = remember(|| mutable_state_of(true));
+    let editors = shared_ui().editors.get();
+    if shell_open.get() {
+        let (w, h) = requested_size();
+        let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
+        let close = shell_open.clone();
+        Window!(
+            move || close.set(false),
+            title = "Ember",
+            size = (f32::from(w), f32::from(h)),
+            report_size = true,
+            chrome = chrome,
+            {
+                main_screen();
+            }
+        );
+    }
+    for editor in editors {
+        compose_rust::runtime::key(editor.key, || EditorWindow(editor.clone(), editor_app));
+    }
+}
+
+/// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
+/// size beside the owner's, else 1280 x 820.
+pub fn editor_size() -> (f32, f32) {
+    let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+        })
+        .unwrap_or((1280, 820));
+    (f32::from(w), f32::from(h))
+}
+
+/// The title of an editor's window.
+pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
+    format!("{} - Ember", editor.target.project)
+}
+
+/// One editor's window (FR-L31): the editor's theme over the app's, the chrome every Ember window
+/// takes, and the editor's Dioxus tree inside. Its close button closes this editor only.
+#[Composable]
+pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn() -> dioxus_compose::Element) {
+    use compose_rust::ui::Window;
+    let key = editor.key;
+    let title = editor_title(&editor);
+    let (w, h) = editor_size();
+    let scheme = shared_ui().theme_pref.get().color_scheme();
+    let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
+    Window!(
+        move || shared_ui().close_editor_key(key),
+        title = title.as_str(),
+        size = (w, h),
+        report_size = true,
+        chrome = chrome,
+        theme = crate::app::ui::fonts::editor_theme(scheme),
+        {
+            EditorPane(editor.clone(), (w, h), editor_app);
+        }
+    );
+}
+
+/// The editor inside a window (or Android's one window): the window is registered with its
+/// editor before the editor's tree is built, so the page finds its target, and forgotten with
+/// everything kept for it when the window goes. Notices the editor posts show here.
+#[Composable]
+pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f32), editor_app: fn() -> dioxus_compose::Element) {
+    use crate::app::open_editors;
+    let handle = compose_rust::windows::current_window();
+    let window = handle.map_or(0, |w| w.id());
+    let registered = editor.clone();
+    let _ = remember(move || {
+        open_editors::register(window, registered);
+        // The opened size stands in for a size the renderer has not reported yet (FR-L10.3,
+        // FR-L31.41).
+        if MULTI_WINDOW {
+            crate::app::ui::window_size::record_opened_in(window, opened.0, opened.1);
+        }
+        window
+    });
+    compose_rust::runtime::disposable_effect(window, move || {
+        compose_rust::runtime::on_dispose(move || {
+            open_editors::unregister(window);
+            crate::app::ui::window_size::forget_window(window);
+            shared_ui().editor_notices.update(|notices| {
+                notices.remove(&window);
+            });
+        })
+    });
+    // Opening the same editor again brings its window to the front.
+    let focus = editor.focus;
+    compose_rust::runtime::disposable_effect(focus, move || {
+        if focus > 0 {
+            if let Some(handle) = handle {
+                handle.focus();
+            }
+        }
+        compose_rust::runtime::on_dispose(|| {})
+    });
+    super::notice::NoticeHost(window);
+    dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+}
+
+/// Android's one window: the newest open editor fills it; closing it shows the shell again.
+#[Composable]
+pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
+    let editors = shared_ui().editors.get();
+    match editors.last() {
+        Some(editor) => {
+            let editor = editor.clone();
+            compose_rust::runtime::key(editor.key, || EditorPane(editor.clone(), (0.0, 0.0), editor_app));
+        }
+        None => main_screen(),
+    }
 }
 
 #[cfg(test)]
@@ -1495,5 +1654,96 @@ mod tests {
             trigger_mods.iter().any(|s| s.starts_with("Semantics") && s.contains("Button")),
             "phone menu trigger carries Role::Button: {trigger_mods:?}"
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The editor windows (FR-L31): one composition, one Window node and one Dioxus tree each.
+    // -----------------------------------------------------------------------------------------
+
+    /// The main window's screen in these tests: nothing in it.
+    fn blank_screen() {}
+
+    /// An editor's Dioxus tree in these tests: one text naming the window it is in.
+    fn window_probe() -> dioxus_compose::Element {
+        use dioxus_compose::prelude::*;
+        let window = crate::app::open_editors::current();
+        let project = crate::app::open_editors::editor_in(window).map(|e| e.target.project).unwrap_or_default();
+        rsx! { Text { text: "editor {project} in {window}" } }
+    }
+
+    /// The desktop root with the test's screen and editor.
+    fn windows_root() {
+        ShellWindows(blank_screen, window_probe);
+    }
+
+    /// The `Window` nodes a batch creates.
+    fn created_windows(batch: &[compose_rust::protocol::Mutation<'_>]) -> Vec<u32> {
+        use compose_rust::protocol::Mutation;
+        batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::Create { node_id, widget: compose_rust::schema::WidgetKind::Window } => Some(*node_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The texts a batch sets.
+    fn batch_texts(batch: &[compose_rust::protocol::Mutation<'_>]) -> String {
+        batch.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    /// Two open editors are two `Window` nodes of the shell's composition, each holding its own
+    /// Dioxus tree that knows its window; closing one removes only its window and forgets it
+    /// (FR-L31).
+    #[test]
+    fn fr_l31_two_editors_are_two_windows_with_a_tree_each() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        // No renderer is installed: the probe tree is a Text, which the Host never measures.
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let ui = shared_ui();
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert_eq!(created_windows(&first).len(), 1, "the shell's window alone at start");
+
+        let a = ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "alpha".into(), folder: "/a".into(), ..Default::default() });
+        let b = ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "beta".into(), folder: "/b".into(), ..Default::default() });
+        let opened = decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode");
+        let windows = created_windows(&opened);
+        assert_eq!(windows.len(), 2, "one window per editor: {opened:?}");
+        let (wa, wb) = (
+            crate::app::open_editors::window_of(a).expect("the first editor's window is registered"),
+            crate::app::open_editors::window_of(b).expect("the second editor's window is registered"),
+        );
+        assert_ne!(wa, wb);
+        assert!(windows.contains(&wa) && windows.contains(&wb));
+        // Each window holds a Dioxus tree of its own, and the tree reads its own window.
+        let text = batch_texts(&opened);
+        assert!(text.contains(&format!("editor alpha in {wa}")), "{text}");
+        assert!(text.contains(&format!("editor beta in {wb}")), "{text}");
+        let tree_roots = opened
+            .iter()
+            .filter(|m| matches!(m, Mutation::Insert { node_id, .. } if (0x2000_0000..0x4000_0000).contains(node_id)))
+            .count();
+        assert_eq!(tree_roots, 2, "two trees hung in the batch: {opened:?}");
+
+        // Opening the first again opens nothing new.
+        ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "alpha".into(), folder: "/a".into(), ..Default::default() });
+        let again = decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode");
+        assert!(created_windows(&again).is_empty(), "no second window for the same editor");
+
+        // Closing the first removes its window only.
+        ui.close_editor(wa);
+        let closed = decode_batch(host.render_frame(48_000_000).expect("render")).expect("decode");
+        assert!(closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == wa)), "{closed:?}");
+        assert!(!closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == wb)), "{closed:?}");
+        assert_eq!(crate::app::open_editors::window_of(a), None, "the closed window is forgotten");
+        assert_eq!(crate::app::open_editors::window_of(b), Some(wb));
+        ui.close_editor_key(b);
+        let _ = host.render_frame(64_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(b), None);
+        compose_rust::window::reset_window_size();
     }
 }

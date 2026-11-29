@@ -975,9 +975,10 @@ impl Computers {
     }
 
     /// Mount Claude Code sessions' project directories from their computers (before
-    /// [`Computers::install`]). Starts the shim's control socket.
-    pub fn enable_mounts(&self, mounts: Arc<mount::ProjectMounts>) -> anyhow::Result<()> {
-        let ctl = mount::CtlSocket::start(Arc::downgrade(&mounts))?;
+    /// [`Computers::install`]). Starts the shim's control socket in `sockets`, else in the
+    /// per-user socket directory (SPEC FR-D3a; tests give their own).
+    pub fn enable_mounts(&self, mounts: Arc<mount::ProjectMounts>, sockets: Option<&std::path::Path>) -> anyhow::Result<()> {
+        let ctl = mount::CtlSocket::start(Arc::downgrade(&mounts), sockets)?;
         self.mounts.set((mounts, ctl)).map_err(|_| anyhow::anyhow!("project mounts already enabled"))
     }
 
@@ -2171,7 +2172,8 @@ mod tests {
         let f = mount::tests::fx(false);
         let proj = f.base.join("proj");
         let c = Computers::with_shim(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()));
-        c.enable_mounts(f.mounts.clone()).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
         let pi = c.register("pi", "http://pi:8741", "tok").unwrap();
         for s in ["claude", "codex"] {
             c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
@@ -2190,7 +2192,7 @@ mod tests {
         #[cfg(unix)]
         {
             let ctl = std::path::Path::new(&ctl);
-            assert_eq!(ctl.parent(), Some(ember_platform::socket::dir().join(mount::AGENT_SOCKETS).as_path()), "{}", ctl.display());
+            assert_eq!(ctl.parent(), Some(sockets.path().join(mount::AGENT_SOCKETS).as_path()), "{}", ctl.display());
             assert!(ctl.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", ctl.display());
         }
 

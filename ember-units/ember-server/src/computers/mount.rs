@@ -664,10 +664,15 @@ impl CtlSocket {
     /// is private to this user (0700) and short enough for `sun_path` whatever `TMPDIR` is. The
     /// agent sandbox hides the socket directory but lets agents reach [`AGENT_SOCKETS`], because
     /// `ember-exec` runs inside it (FR-A11).
+    /// `sockets` replaces the per-user socket directory (tests give their own).
     #[cfg(unix)]
-    pub fn start(mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
+    pub fn start(mounts: std::sync::Weak<ProjectMounts>, sockets: Option<&Path>) -> anyhow::Result<CtlSocket> {
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let path = ember_platform::socket::socket_path_under(AGENT_SOCKETS, &format!("mount-{}.sock", &id[..12]))?;
+        let name = format!("mount-{}.sock", &id[..12]);
+        let path = match sockets {
+            Some(dir) => ember_platform::socket::socket_path_under_in(dir, AGENT_SOCKETS, &name)?,
+            None => ember_platform::socket::socket_path_under(AGENT_SOCKETS, &name)?,
+        };
         let sock = tokio::net::UnixDatagram::bind(&path)?;
         let task = tokio::spawn(async move {
             let mut buf = [0u8; 4096];
@@ -683,7 +688,7 @@ impl CtlSocket {
     }
 
     #[cfg(not(unix))]
-    pub fn start(_mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
+    pub fn start(_mounts: std::sync::Weak<ProjectMounts>, _sockets: Option<&Path>) -> anyhow::Result<CtlSocket> {
         anyhow::bail!("mount control socket is only supported on Unix")
     }
 }
@@ -905,7 +910,8 @@ pub(crate) mod tests {
         assert_eq!(fs.read(a.id, 0, 10).await.unwrap().0, b"1");
         f.node.put_file(proj.join("a").to_str().unwrap(), b"2");
 
-        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts)).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap();
         notify_invalidate(&ctl.path);
         let mut seen = Vec::new();
         for _ in 0..50 {
@@ -918,15 +924,17 @@ pub(crate) mod tests {
         assert_eq!(seen, b"2");
     }
 
-    /// The control socket is in the per-user socket directory, never under `TMPDIR` or the data
-    /// dir, fits `sun_path`, and is removed when the socket is dropped (SPEC FR-D3a).
+    /// The control socket is in the socket directory's `agent/`, never under `TMPDIR` or the data
+    /// dir, fits `sun_path`, and is removed when the socket is dropped (SPEC FR-D3a). The test's
+    /// socket directory is inside the repository.
     #[cfg(unix)]
     #[tokio::test]
     async fn fr_d3a_ctl_socket_lives_in_the_socket_dir() {
         let f = fx(false);
-        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts)).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap();
         let path = ctl.path.clone();
-        assert_eq!(path.parent(), Some(ember_platform::socket::dir().join(AGENT_SOCKETS).as_path()));
+        assert_eq!(path.parent(), Some(sockets.path().join(AGENT_SOCKETS).as_path()));
         assert!(path.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", path.display());
         assert!(path.as_os_str().len() <= ember_platform::socket::max_path_len());
         assert!(path.exists());

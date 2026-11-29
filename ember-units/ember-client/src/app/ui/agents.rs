@@ -228,7 +228,7 @@ pub fn takes_effort(h: AgentHarness) -> bool {
 /// nothing when it takes none.
 pub fn model_effort_note(efforts: &[&str]) -> Option<String> {
     (!efforts.is_empty())
-        .then(|| format!("추론 강도: {}", efforts.iter().map(|e| home::effort_name(e)).collect::<Vec<_>>().join(" · ")))
+        .then(|| format!("추론 강도: {}", efforts.iter().copied().map(home::effort_name).collect::<Vec<_>>().join(" · ")))
 }
 
 /// The memory limits the card steps through, `None` first (no limit).

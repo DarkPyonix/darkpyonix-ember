@@ -3537,8 +3537,9 @@ mod tests {
         });
         crate::app::ui::window_size::set_opened_for_test(None);
         assert_eq!(MODEL_TEXT_LINES, 2);
-        // GPT-5 Codex is not the default, so its name is a plain label.
-        for t in ["GPT-5 Codex", "긴 코딩 작업에 맞춥니다"] {
+        // GPT-5 Codex is not the default, so its name is a plain label; the second line is the
+        // efforts the server lists for it (the demo list in unit tests).
+        for t in ["GPT-5 Codex", "추론 강도: 높음 · 보통 · 낮음"] {
             let n = text_node(&nodes, t);
             assert!(n.props.iter().any(|p| p == "MaxLines=Integer(2)"), "{t}: {:?}", n.props);
         }
@@ -3546,7 +3547,7 @@ mod tests {
         // its own width right after the name.
         let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
         assert!(production.contains("NameThenPillLines(m.name, Fs::Md, Weight::Medium, None, false, MODEL_TEXT_LINES, SP[1], || Pill(\"기본\", PillTone::Blue, true));"));
-        assert!(production.contains("Label(m.note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(MODEL_TEXT_LINES));"));
+        assert!(production.contains("Label(&note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(MODEL_TEXT_LINES));"));
     }
 
     #[test]
@@ -4337,9 +4338,10 @@ mod tests {
             for want in ["명령마다 확인", "아직 정하지 않았습니다"] {
                 assert!(names.iter().any(|n| n == want), "missing button {want} at {w} dp: {names:?}");
             }
-            // A radio and a switch name their model.
+            // A model's radio names its model (FR-L20e: the server's models; the visibility
+            // switch the server never kept is gone).
             assert!(names.iter().any(|n| n.ends_with(" 기본 모델로 선택") && n.len() > " 기본 모델로 선택".len()));
-            assert!(names.iter().any(|n| n.ends_with(" 활성화") && n.len() > " 활성화".len()));
+            assert!(!names.iter().any(|n| n.ends_with(" 활성화")), "{names:?}");
         }
     }
 

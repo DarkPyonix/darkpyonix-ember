@@ -426,6 +426,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         }
         Err(e) => tracing::debug!("agents refresh failed: {e}"),
     }
+    s.ui.live.running_shims.set(s.server.running_shim_count().await.ok());
     let defaults = s.server.agent_defaults().await.ok();
     let settings = s.server.agent_settings().await.ok();
     if let Some(ref d) = defaults {

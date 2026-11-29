@@ -856,6 +856,16 @@ impl ServerApi {
         self.json(reqwest::Method::PUT, "/agents/defaults", Some(body), false).await
     }
 
+    pub async fn running_shim_count(&self) -> ServerResult<usize> {
+        #[derive(Deserialize)]
+        struct AgentShims {
+            running: usize,
+        }
+
+        let shims: AgentShims = self.json(reqwest::Method::GET, "/agents/shims", None, false).await?;
+        Ok(shims.running)
+    }
+
     /// `GET /api/agents/settings`: per-harness settings (`mem_limit_mb`, FR-L20, FR-S8).
     pub async fn agent_settings(&self) -> ServerResult<AgentSettingsResponse> {
         self.json(reqwest::Method::GET, "/agents/settings", None, false).await

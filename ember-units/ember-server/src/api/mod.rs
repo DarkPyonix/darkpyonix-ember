@@ -81,6 +81,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
         .route("/api/whoami", get(crate::devices::scope::whoami))
         .route("/api/agents", get(agents))
+        .route("/api/agents/shims", get(agent_shims))
         // `/api/agents/settings` has three segments, `/api/agents/{agent}/settings` four: no overlap.
         .route("/api/agents/settings", get(get_agent_settings))
         .route("/api/agents/defaults", get(get_agent_defaults).put(put_agent_defaults))
@@ -151,6 +152,11 @@ type ApiResult<T> = Result<T, ApiError>;
 
 async fn agents(State(s): State<Arc<Sessions>>) -> impl IntoResponse {
     Json(s.probe_agents().await)
+}
+
+async fn agent_shims() -> ApiResult<impl IntoResponse> {
+    let running = crate::agents::proc::running_shim_count().await?;
+    Ok(Json(json!({ "running": running })))
 }
 
 /// `GET /api/agents/settings`: the stored per-harness settings (FR-L20, FR-S8), only for

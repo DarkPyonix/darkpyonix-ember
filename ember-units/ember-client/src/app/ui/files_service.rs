@@ -585,7 +585,7 @@ fn lock(book: &Mutex<Book>) -> std::sync::MutexGuard<'_, Book> {
 }
 
 /// Redraws the 파일 screen (it reads the launcher revision; the service has no signal of its own).
-fn redraw() {
+pub(crate) fn redraw() {
     if let Some(s) = crate::app::services::try_services() {
         crate::app::ui::coexist::SharedLive::bump(&s.ui.live.launcher);
     }

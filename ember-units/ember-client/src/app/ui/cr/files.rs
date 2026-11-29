@@ -951,7 +951,7 @@ fn inbox() -> Option<String> {
 }
 
 /// The notice when a received file is not in its folder any more (`FR-F8`).
-pub const RECEIVED_FILE_MISSING: &str = "받은 파일을 찾을 수 없습니다";
+pub const RECEIVED_FILE_MISSING: &str = crate::core::transfers::ReceivedFileError::Missing.text_ko();
 /// The notice when the OS could not open a received file.
 pub const RECEIVED_FILE_OPEN_FAILED: &str = "파일을 열 수 없습니다";
 /// The notice when the OS could not show a received file in its folder.
@@ -1046,14 +1046,162 @@ pub fn reveal_received_file(path: &std::path::Path) -> Result<(), &'static str> 
     })
 }
 
-/// The received file as a path on this device, when the receiving computer is this device
-/// and its folder is known (`FR-F8`).
-fn local_received(name: &str) -> Option<std::path::PathBuf> {
+/// Where 열기 and 폴더에서 보기 find a received file's bytes (`FR-F8`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReceivedAt {
+    /// The receiving computer is this device: the file itself.
+    Here(std::path::PathBuf),
+    /// The receiving computer is another device: a copy downloaded into this device's cache
+    /// (#1221).
+    Remote,
+}
+
+/// Where the received file `name` is reached; `None` in the demo and before the receiving
+/// computer's folder is known (`FR-F8`).
+fn received_at(name: &str) -> Option<ReceivedAt> {
     let s = crate::app::services::try_services()?;
-    if !receiver_is_this_device(&s.config.server_url, s.client.api().peer().is_some()) {
+    if s.demo.is_some() {
         return None;
     }
-    received_path(&inbox()?, name)
+    let inbox = inbox()?;
+    if receiver_is_this_device(&s.config.server_url, s.client.api().peer().is_some()) {
+        return received_path(&inbox, name).map(ReceivedAt::Here);
+    }
+    Some(ReceivedAt::Remote)
+}
+
+/// This device's cache folder for files it downloads (`FR-F8`, #1221): the OS cache folder's
+/// `ember/`, else `cache/` in the app's data folder. `None` when neither is an absolute folder.
+pub fn cache_root(os_cache: Option<std::path::PathBuf>, data_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    os_cache
+        .map(|d| d.join("ember"))
+        .or_else(|| data_dir.map(|d| d.join("cache")))
+        .filter(|d| d.is_absolute())
+}
+
+/// One folder name per server, from its base URL (`http://host:port` or `peer:<id>`): every
+/// character other than an ASCII letter, a digit, `.` or `-` becomes `_`, so the name is safe
+/// on every OS and two servers do not share their cached copies.
+pub fn server_cache_key(server_url: &str) -> String {
+    let key: String = server_url
+        .trim_end_matches('/')
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    if key.is_empty() || key.chars().all(|c| c == '.') { "_".into() } else { key }
+}
+
+/// Where the downloaded copy of the received file `name` goes:
+/// `<cache>/received/<server>/<name>`, with the same rules as [`received_path`].
+pub fn received_cache_path(cache: &std::path::Path, server_url: &str, name: &str) -> Option<std::path::PathBuf> {
+    let folder = cache.join("received").join(server_cache_key(server_url));
+    received_path(folder.to_str()?, name)
+}
+
+/// The received files being downloaded, by name, with the bytes so far and the total.
+#[derive(Debug, Default)]
+pub struct Downloads(std::collections::HashMap<String, (u64, Option<u64>)>);
+
+impl Downloads {
+    /// Starts `name`; `false` when it is already downloading, so a second tap starts nothing.
+    pub fn begin(&mut self, name: &str) -> bool {
+        if self.0.contains_key(name) {
+            return false;
+        }
+        self.0.insert(name.to_string(), (0, None));
+        true
+    }
+
+    pub fn set(&mut self, name: &str, done: u64, total: Option<u64>) {
+        if let Some(p) = self.0.get_mut(name) {
+            *p = (done, total);
+        }
+    }
+
+    pub fn end(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
+    pub fn progress(&self, name: &str) -> Option<(u64, Option<u64>)> {
+        self.0.get(name).copied()
+    }
+}
+
+fn downloads() -> std::sync::MutexGuard<'static, Downloads> {
+    static DOWNLOADS: std::sync::OnceLock<std::sync::Mutex<Downloads>> = std::sync::OnceLock::new();
+    DOWNLOADS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The percent done, when the total is known and not zero.
+pub fn download_percent(done: u64, total: Option<u64>) -> Option<u32> {
+    total.filter(|t| *t > 0).map(|t| ((done.min(t) as u128 * 100) / t as u128) as u32)
+}
+
+/// The card's line while a received file downloads.
+pub fn download_label(done: u64, total: Option<u64>) -> String {
+    match download_percent(done, total) {
+        Some(pct) => format!("내려받는 중 {pct}% \u{b7} {} / {}", format_bytes(done), format_bytes(total.unwrap_or(done))),
+        None => format!("내려받는 중 {}", format_bytes(done)),
+    }
+}
+
+/// How often a download redraws the card: each percent, or each MiB without a total.
+fn download_step(done: u64, total: Option<u64>) -> u64 {
+    download_percent(done, total).map(u64::from).unwrap_or(done >> 20)
+}
+
+/// What to do with a downloaded copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterDownload {
+    Open,
+    Reveal,
+}
+
+/// Downloads the received file `name` from the receiving computer into this device's cache,
+/// then opens it or shows it in its folder (`FR-F8`, #1221). A tap while it downloads starts
+/// nothing; a failure is said in one sentence.
+fn download_received(name: &str, then: AfterDownload) {
+    use crate::core::transfers::ReceivedFileError;
+    let Some(s) = crate::app::services::try_services() else { return };
+    let Some(cache) = cache_root(dirs::cache_dir(), s.config.data_dir.as_deref()) else {
+        notice::post(ReceivedFileError::NoCache.text_ko());
+        return;
+    };
+    let Some(dest) = received_cache_path(&cache, &s.config.server_url, name) else {
+        notice::post(ReceivedFileError::Refused.text_ko());
+        return;
+    };
+    if !downloads().begin(name) {
+        return;
+    }
+    crate::app::ui::files_service::redraw();
+    let api = s.client.api().clone();
+    let name = name.to_string();
+    s.spawn(async move {
+        let mut step = None;
+        let got = api
+            .download_received_file(&name, &dest, |done, total| {
+                downloads().set(&name, done, total);
+                let now = download_step(done, total);
+                if step != Some(now) {
+                    step = Some(now);
+                    crate::app::ui::files_service::redraw();
+                }
+            })
+            .await;
+        downloads().end(&name);
+        crate::app::ui::files_service::redraw();
+        let shown = match got {
+            Ok(_) => match then {
+                AfterDownload::Open => open_received_file(&dest),
+                AfterDownload::Reveal => reveal_received_file(&dest),
+            },
+            Err(e) => Err(e.text_ko()),
+        };
+        if let Err(e) = shown {
+            notice::post(e);
+        }
+    });
 }
 
 /// The incoming offer (FR-F3) as the mockup's floating card (`.fl-offer`): the sender's icon and
@@ -1294,22 +1442,43 @@ fn ReceivedTile(f: &ReceivedFile, at: Option<&str>) {
         if let Some(dir) = inbox() {
             Label(&dir, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
         }
-        // Open and show in folder act on the file itself, so they are offered only where the
-        // receiving computer is this device (FR-F8).
-        if let Some(path) = local_received(&f.name) {
-            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
-                let open = path.clone();
-                AppButton("열기", None, ButtonKind::Default, true, true, false, move || {
-                    if let Err(e) = open_received_file(&open) {
-                        notice::post(e);
-                    }
-                });
-                RoundGlyph(ICON_FOLDER, "폴더에서 보기", move || {
-                    if let Err(e) = reveal_received_file(&path) {
-                        notice::post(e);
-                    }
-                });
-            }) };
+        // Open and show in folder act on the file itself where the receiving computer is this
+        // device, and on a copy downloaded into this device's cache where it is another (FR-F8).
+        match received_at(&f.name) {
+            Some(ReceivedAt::Here(path)) => {
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
+                    let open = path.clone();
+                    AppButton("열기", None, ButtonKind::Default, true, true, false, move || {
+                        if let Err(e) = open_received_file(&open) {
+                            notice::post(e);
+                        }
+                    });
+                    RoundGlyph(ICON_FOLDER, "폴더에서 보기", move || {
+                        if let Err(e) = reveal_received_file(&path) {
+                            notice::post(e);
+                        }
+                    });
+                }) };
+            }
+            Some(ReceivedAt::Remote) => match downloads().progress(&f.name) {
+                Some((done, total)) => {
+                    Bar(download_percent(done, total).unwrap_or(0), 6.0, p.blue.strong);
+                    Label(&download_label(done, total), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }
+                None => {
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
+                        let open = f.name.clone();
+                        AppButton("열기", None, ButtonKind::Default, true, true, false, move || {
+                            download_received(&open, AfterDownload::Open);
+                        });
+                        let reveal = f.name.clone();
+                        RoundGlyph(ICON_FOLDER, "폴더에서 보기", move || {
+                            download_received(&reveal, AfterDownload::Reveal);
+                        });
+                    }) };
+                }
+            },
+            None => {}
         }
     }) };
 }
@@ -1909,6 +2078,63 @@ mod tests {
         assert_eq!((bin, args), ("explorer", vec![OsString::from(format!("/select,{}", target.display()))]));
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         assert_eq!((bin, args), ("xdg-open", vec![OsString::from("/data/received")]));
+    }
+
+    /// FR-F8 (#1221): the cache is the OS cache folder's `ember/`, else the data folder's
+    /// `cache/`; a relative folder is not a cache.
+    #[test]
+    fn fr_f8_received_cache_root_prefers_the_os_cache() {
+        use std::path::{Path, PathBuf};
+        let abs = |s: &str| if cfg!(windows) { PathBuf::from(format!("C:\\{s}")) } else { PathBuf::from(format!("/{s}")) };
+        assert_eq!(cache_root(Some(abs("cache")), Some(&abs("data"))), Some(abs("cache").join("ember")));
+        assert_eq!(cache_root(None, Some(&abs("data"))), Some(abs("data").join("cache")));
+        assert_eq!(cache_root(None, None), None);
+        assert_eq!(cache_root(None, Some(Path::new("data"))), None);
+    }
+
+    /// FR-F8 (#1221): a downloaded copy is `<cache>/received/<server>/<name>`, one folder per
+    /// server, and nothing that leaves the folder resolves.
+    #[test]
+    fn fr_f8_received_cache_path_is_per_server_and_stays_inside() {
+        let cache = if cfg!(windows) { std::path::PathBuf::from(r"C:\cache\ember") } else { std::path::PathBuf::from("/cache/ember") };
+        assert_eq!(server_cache_key("http://192.168.0.2:8740/"), "http___192.168.0.2_8740");
+        assert_eq!(server_cache_key("peer:ab12"), "peer_ab12");
+        assert_eq!(server_cache_key(".."), "_");
+        assert_eq!(server_cache_key(""), "_");
+        assert_ne!(server_cache_key("http://a:1"), server_cache_key("http://b:1"));
+        let base = cache.join("received").join("peer_ab12");
+        assert_eq!(received_cache_path(&cache, "peer:ab12", "photos/a.png"), Some(base.join("photos").join("a.png")));
+        for bad in ["", "..", "../x", "a/../../x", "/etc/passwd", "a\\b"] {
+            assert_eq!(received_cache_path(&cache, "peer:ab12", bad), None, "{bad:?}");
+        }
+    }
+
+    /// FR-F8 (#1221): one download per file at a time, and the card's progress line.
+    #[test]
+    fn fr_f8_received_download_progress_and_one_at_a_time() {
+        let mut d = Downloads::default();
+        assert!(d.begin("a.png"));
+        assert!(!d.begin("a.png"), "a second tap starts nothing");
+        assert!(d.begin("b.png"));
+        d.set("a.png", 512 << 10, Some(1 << 20));
+        assert_eq!(d.progress("a.png"), Some((512 << 10, Some(1 << 20))));
+        d.end("a.png");
+        assert_eq!(d.progress("a.png"), None);
+        assert!(d.begin("a.png"), "a finished download can run again");
+
+        assert_eq!(download_percent(0, Some(0)), None);
+        assert_eq!(download_percent(5, None), None);
+        assert_eq!(download_percent(1, Some(3)), Some(33));
+        assert_eq!(download_percent(9, Some(3)), Some(100));
+        assert_eq!(download_percent(u64::MAX, Some(u64::MAX)), Some(100));
+        assert!(download_label(512 << 10, Some(1 << 20)).starts_with("내려받는 중 50% \u{b7} "));
+        assert!(download_label(3, None).starts_with("내려받는 중 "));
+    }
+
+    /// FR-F8 (#1221): the card's missing-file sentence is the download error's.
+    #[test]
+    fn fr_f8_missing_sentence_is_shared_with_the_download() {
+        assert_eq!(RECEIVED_FILE_MISSING, crate::core::transfers::ReceivedFileError::Missing.text_ko());
     }
 
     /// FR-F8: a received file that is gone is said, and the OS is not asked to open it.

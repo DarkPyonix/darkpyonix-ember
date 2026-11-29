@@ -1901,6 +1901,179 @@ impl Api {
     }
 }
 
+// ---- received files on the receiving computer (FR-F8, #1221) ---------------------------------
+
+/// Path of `GET /transfers/received/{*path}` for a received file's `name` (the path below the
+/// received-files folder, `/`-separated, as the snapshot lists it): each part encoded, the `/`
+/// between them kept.
+pub(crate) fn received_file_path(name: &str) -> String {
+    let parts: Vec<String> = name.split('/').map(seg).collect();
+    format!("/transfers/received/{}", parts.join("/"))
+}
+
+/// The file a download writes before it is complete: `<dest>.part`.
+pub fn received_part_path(dest: &std::path::Path) -> std::path::PathBuf {
+    let mut name = dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+/// A response body read chunk by chunk, whichever way the server is reached.
+enum Download {
+    Http(reqwest::Response),
+    Peer(hyper::body::Incoming),
+}
+
+impl Download {
+    async fn chunk(&mut self) -> ApiResult<Option<Bytes>> {
+        match self {
+            Download::Http(r) => Ok(r.chunk().await?),
+            Download::Peer(b) => loop {
+                match b.frame().await {
+                    None => return Ok(None),
+                    Some(Err(e)) => return Err(peer_err(e)),
+                    Some(Ok(f)) => {
+                        if let Ok(data) = f.into_data() {
+                            return Ok(Some(data));
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+impl Api {
+    /// Opens `GET <path>` and answers its body unread with the declared length; a refusal is
+    /// read whole and answered as [`Api::check`] would.
+    async fn open_get(&self, path: &str) -> ApiResult<(Download, Option<u64>)> {
+        match &self.reach {
+            Reach::Http(http) => {
+                let url = format!("{}/api{path}", self.base);
+                let request = |auth: Option<header::HeaderMap>| {
+                    let mut req = http.get(&url);
+                    if let Some(headers) = auth {
+                        req = req.headers(headers);
+                    }
+                    req.send()
+                };
+                let mut res = request(self.auth_headers()).await?;
+                // A rotated server token (#369): re-read it once and retry when it changed.
+                if res.status() == StatusCode::UNAUTHORIZED && self.reload_token() {
+                    res = request(self.auth_headers()).await?;
+                }
+                let status = res.status();
+                if !status.is_success() {
+                    let body = res.bytes().await?;
+                    return Err(Self::check(Raw { status, body }).expect_err("a failure status is an error"));
+                }
+                let len = res.content_length();
+                Ok((Download::Http(res), len))
+            }
+            Reach::Peer { dialer, addr } => {
+                let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
+                let mut sender =
+                    ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
+                let req = hyper::Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("http://{PEER_HOST}/api{path}"))
+                    .header(header::HOST, PEER_HOST)
+                    .body(Full::default())
+                    .map_err(peer_err)?;
+                let resp = sender.send_request(req).await.map_err(peer_err)?;
+                let status = resp.status();
+                let len = resp
+                    .headers()
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok());
+                if !status.is_success() {
+                    let body = resp.into_body().collect().await.map_err(peer_err)?.to_bytes();
+                    return Err(Self::check(Raw { status, body }).expect_err("a failure status is an error"));
+                }
+                Ok((Download::Peer(resp.into_body()), len))
+            }
+        }
+    }
+
+    /// Downloads the received file `name` from the receiving computer (`FR-F8`, #1221,
+    /// `GET /api/transfers/received/{*path}`) into `dest`, a chunk at a time, and answers the
+    /// bytes written. `progress` gets the bytes so far and the declared total after each chunk.
+    ///
+    /// The bytes go to `<dest>.part` ([`received_part_path`]) and are renamed to `dest` only
+    /// when every declared byte arrived, so `dest` is never a partial file; a failed download
+    /// removes the part file. The parent folders of `dest` are created.
+    pub async fn download_received_file(
+        &self,
+        name: &str,
+        dest: &std::path::Path,
+        mut progress: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<u64, crate::core::transfers::ReceivedFileError> {
+        use crate::core::transfers::ReceivedFileError;
+        // A URL resolves `.` and `..` parts before it is sent, so such a name would reach
+        // another route; it is refused here, as the server refuses it (`FR-F8`).
+        let climbs = name.split('/').any(|p| p.is_empty() || p == "." || p == "..");
+        if climbs || name.contains('\\') || name.contains('\0') {
+            return Err(ReceivedFileError::Refused);
+        }
+        let (mut body, total) = self.open_get(&received_file_path(name)).await.map_err(|e| {
+            tracing::warn!("downloading a received file failed: {e}");
+            ReceivedFileError::from_api(&e)
+        })?;
+        let part = received_part_path(dest);
+        let written = Self::write_download(&mut body, total, &part, &mut progress).await;
+        let written = match written {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e);
+            }
+        };
+        if let Err(e) = tokio::fs::rename(&part, dest).await {
+            tracing::warn!("storing a received file in the cache failed: {e}");
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ReceivedFileError::Disk);
+        }
+        Ok(written)
+    }
+
+    async fn write_download(
+        body: &mut Download,
+        total: Option<u64>,
+        part: &std::path::Path,
+        progress: &mut (impl FnMut(u64, Option<u64>) + Send),
+    ) -> Result<u64, crate::core::transfers::ReceivedFileError> {
+        use crate::core::transfers::ReceivedFileError;
+        use tokio::io::AsyncWriteExt;
+        let disk = |e: std::io::Error| {
+            tracing::warn!("writing a received file to the cache failed: {e}");
+            ReceivedFileError::Disk
+        };
+        if let Some(dir) = part.parent() {
+            tokio::fs::create_dir_all(dir).await.map_err(disk)?;
+        }
+        let mut file = tokio::fs::File::create(part).await.map_err(disk)?;
+        let mut done = 0u64;
+        progress(done, total);
+        loop {
+            let chunk = body.chunk().await.map_err(|e| {
+                tracing::warn!("a received file's download broke off: {e}");
+                ReceivedFileError::Incomplete
+            })?;
+            let Some(chunk) = chunk else { break };
+            file.write_all(&chunk).await.map_err(disk)?;
+            done += chunk.len() as u64;
+            progress(done, total);
+        }
+        file.flush().await.map_err(disk)?;
+        file.sync_all().await.map_err(disk)?;
+        if total.is_some_and(|t| t != done) {
+            return Err(ReceivedFileError::Incomplete);
+        }
+        Ok(done)
+    }
+}
+
 /// Percent-encode one path segment (ids are UUIDs today, but approval ids come from agents).
 pub(crate) fn seg(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -2426,6 +2599,19 @@ mod whoami_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-F8 (#1221): a received file's path keeps its folders and encodes each part.
+    #[test]
+    fn received_download_path_encodes_each_part() {
+        assert_eq!(received_file_path("notes.pdf"), "/transfers/received/notes.pdf");
+        assert_eq!(received_file_path("photos/a b.png"), "/transfers/received/photos/a%20b.png");
+        assert_eq!(received_file_path("스샷.png"), "/transfers/received/%EC%8A%A4%EC%83%B7.png");
+        assert_eq!(received_file_path("a?b#c"), "/transfers/received/a%3Fb%23c");
+        assert_eq!(
+            received_part_path(std::path::Path::new("/cache/ember/received/s/a.png")),
+            std::path::PathBuf::from("/cache/ember/received/s/a.png.part")
+        );
+    }
 
     #[test]
     fn fr_t11_answer_question_posts_exact_body() {

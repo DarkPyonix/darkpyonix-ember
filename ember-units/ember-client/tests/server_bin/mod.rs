@@ -78,6 +78,7 @@ pub async fn start(opts: Options) -> Option<Server> {
         .env("EMBER_SESSION_SHIM", "off")
         .env("EMBER_OWNER_PRESENCE", "warn")
         .env("EMBER_NODE_KEEP_PTY", "0")
+        .env("EMBER_KEYSTORE", "file")
         .stdin(Stdio::null())
         .stdout(if opts.stdout { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::inherit());
@@ -247,8 +248,9 @@ impl Server {
     }
 
     /// The `HOME` the binary runs with (inside its temp dir).
+    /// The server's `HOME`, canonical, so paths compare equal to the ones its local node reports.
     pub fn home(&self) -> PathBuf {
-        self._dir.path().join("home")
+        self._dir.path().join("home").canonicalize().expect("the server home exists")
     }
 
     /// Stops the binary and starts it again on the same data dir (so the same transport key),
@@ -290,5 +292,121 @@ impl Server {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         self.token = std::fs::read_to_string(self.data_dir.join("server-token")).unwrap().trim().to_string();
+    }
+}
+
+// ---- Transport identity, the home folder and a second node (FR-F14, FR-W4d, #1183) ----
+
+impl Server {
+    /// The server's transport address (identity from `<data dir>/transport.key`, direct address
+    /// the loopback listener), once the listener accepts. Needs [`Options::transport`].
+    pub async fn transport_peer(&self) -> ember_network::transport::PeerAddr {
+        use ember_network::transport::{PeerAddr, SecretKey};
+        let direct = self.transport.expect("start the server with Options { transport: true, .. }");
+        let key_file = self.data_dir.join("transport.key");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if key_file.exists() && tokio::net::TcpStream::connect(direct).await.is_ok() {
+                let peer = SecretKey::load_or_generate(&key_file).expect("the server's transport key").peer_id();
+                return PeerAddr { peer, relays: Vec::new(), direct: vec![direct] };
+            }
+            assert!(Instant::now() < deadline, "the server's transport did not come up on {direct} within 30 s");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Registers a node as a computer by its peer id (FR-X9h) and answers the computer's id.
+    pub async fn register_computer(&self, name: &str, node: &NodeProc) -> String {
+        let r = self
+            .request(reqwest::Method::POST, "/api/computers")
+            .json(&serde_json::json!({ "name": name, "peer": node.addr.peer, "addrs": node.addr.direct }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 201, "register {name}: {}", r.text().await.unwrap_or_default());
+        let v: serde_json::Value = r.json().await.unwrap();
+        v["id"].as_str().expect("the computer's id").to_string()
+    }
+}
+
+/// The variable naming the node binary.
+pub const NODE_BIN_ENV: &str = "EMBER_NODE_BIN";
+
+/// The node binary, or `None` (with a message) when a local run has no `EMBER_NODE_BIN`. In CI a
+/// missing variable fails the test.
+pub fn node_binary() -> Option<PathBuf> {
+    match std::env::var_os(NODE_BIN_ENV).filter(|v| !v.is_empty()) {
+        Some(p) => Some(PathBuf::from(p)),
+        None if std::env::var_os("CI").is_some() => panic!("{NODE_BIN_ENV} is not set in CI: build ember-node and export its path"),
+        None => {
+            eprintln!("skipped: set {NODE_BIN_ENV} to an ember-node binary");
+            None
+        }
+    }
+}
+
+/// A running `ember-node` binary on the transport, with its own state dir and home; killed when
+/// dropped.
+pub struct NodeProc {
+    child: Child,
+    /// Its transport identity and the addresses printed at start (with a loopback twin of each
+    /// direct port).
+    pub addr: ember_network::transport::PeerAddr,
+    pub home: PathBuf,
+    pub state_dir: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+/// Starts the node binary admitting only `server` over the transport, or `None` when
+/// [`node_binary`] gives none.
+pub async fn start_node(server: ember_network::transport::PeerId) -> Option<NodeProc> {
+    use std::io::BufRead;
+    let bin = node_binary()?;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let home = dir.path().join("home");
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut child = Command::new(&bin)
+        .env("HOME", &home)
+        .env("EMBER_NODE_ROOTS", &home)
+        .env("EMBER_NODE_STATE_DIR", &state_dir)
+        .env("EMBER_NODE_LISTEN", format!("127.0.0.1:{}", free_port()))
+        .env("EMBER_NODE_ALLOWED_PEERS", server.to_string())
+        .env("EMBER_NODE_KEEP_PTY", "0")
+        .env("EMBER_KEYSTORE", "file")
+        .env("EMBER_HUB_URL", "off")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {}: {e}", bin.display()));
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Keeps draining after the address line, so the node never meets a closed pipe.
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(json) = line.strip_prefix("ember node peer addr: ") {
+                let _ = tx.send(json.to_string());
+            }
+        }
+    });
+    let json = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(60)))
+        .await
+        .unwrap()
+        .expect("ember-node printed no peer addr within 60 s");
+    let mut addr: ember_network::transport::PeerAddr = serde_json::from_str(&json).expect("the node's peer addr");
+    let loopback: Vec<SocketAddr> = addr.direct.iter().map(|a| SocketAddr::from(([127, 0, 0, 1], a.port()))).collect();
+    for a in loopback {
+        if !addr.direct.contains(&a) {
+            addr.direct.push(a);
+        }
+    }
+    Some(NodeProc { child, addr, home, state_dir, _dir: dir })
+}
+
+impl Drop for NodeProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

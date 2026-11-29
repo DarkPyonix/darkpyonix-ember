@@ -370,6 +370,15 @@ jobs:
           bin="$PWD/target/debug/ember-server"
           test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
+      # The transfer test needs a second computer: the real node binary (SPEC FR-D1 test hooks).
+      - name: cargo build (ember-node for the client tests)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
+        working-directory: ember-units/ember-node
+        run: |
+          cargo build --locked --bin ember-node
+          bin="$PWD/target/debug/ember-node"
+          test -x "$bin" || { echo "ember-node was not built at $bin" >&2; exit 1; }
+          echo "EMBER_NODE_BIN=$bin" >> "$GITHUB_ENV"
       # The default features. For the client that is everything but the IDE window host, and
       # for the network crate its own dev-dependency turns on `hub`, `transfer` and `fake`.
       - name: cargo test

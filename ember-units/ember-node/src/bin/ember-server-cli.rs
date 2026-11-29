@@ -7,7 +7,9 @@
 //! own login. This process relays its standard input, output and error, the terminal size (when
 //! it runs in a terminal or the Windows console, it switches it to raw mode and the call gets a
 //! server PTY of that size that follows resizes, through `ember_platform::console`) and exits
-//! with the server process's status (128 + signal when it was killed). A refusal is printed and
+//! with the server process's status (128 + signal when it was killed). When the CLI's access is
+//! ask and the work belongs to no session, the server asks first and this process puts the
+//! question to the person on its terminal (no terminal: no). A refusal is printed and
 //! ends the shim with 126 (access refused), 127 (the server does not have the command) or 1.
 
 use std::ffi::OsString;
@@ -15,7 +17,10 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::exit;
 
-use ember_network::work::{self as wire, exec_event, exec_input, input, output, Cancel, Empty, ExecInput, Input, Output, ServerCliCall};
+use ember_network::work::{
+    self as wire, exec_event, exec_input, input, output, Cancel, Empty, ExecInput, Input, Output, ServerCliAnswer,
+    ServerCliCall,
+};
 use ember_node::server_cli::{refusal_exit_code, shim_hello, ENV_SOCKET, ENV_TOKEN};
 use ember_platform::console;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -67,11 +72,45 @@ async fn run(command: &str, args: Vec<String>, socket: OsString, token: String) 
         pty,
         origin: Vec::new(),
         node_cwd: std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        // The node sets it from node_cwd and the work's project root.
+        project_cwd: String::new(),
     };
     if let Err(error) = shim_hello(&mut to_node, &token, call).await {
         eprintln!("{command}: {error}");
         return 1;
     }
+    // Until the process starts, the server may ask the person at this terminal (access ask with
+    // no session), or refuse.
+    loop {
+        let frame: Output = match wire::read_frame(&mut from_node).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) | Err(_) => {
+                eprintln!("{command}: the connection to the Ember server was lost");
+                return 1;
+            }
+        };
+        match frame.kind {
+            Some(output::Kind::Exec(wire::ExecEvent { kind: Some(exec_event::Kind::Started(_)) })) => break,
+            Some(output::Kind::ServerCliAsk(ask)) => {
+                let allow = answer(command, ask.prompt).await;
+                let answer = Input { kind: Some(input::Kind::ServerCliAnswer(ServerCliAnswer { allow })) };
+                if wire::write_frame(&mut to_node, &answer).await.is_err() {
+                    eprintln!("{command}: the connection to the Ember server was lost");
+                    return 1;
+                }
+            }
+            Some(output::Kind::Refused(ref refused)) => {
+                eprintln!("{command}: {}", refused.message);
+                return refusal_exit_code(&frame);
+            }
+            Some(output::Kind::Exec(wire::ExecEvent { kind: Some(exec_event::Kind::Error(message)) })) => {
+                eprintln!("{command}: {message}");
+                return 1;
+            }
+            _ => {}
+        }
+    }
+
     // Raw while the call runs, so keys reach the server's PTY as typed; restored on return.
     let _raw = pty.and_then(|_| console::RawMode::enter());
 
@@ -128,6 +167,18 @@ async fn run(command: &str, args: Vec<String>, socket: OsString, token: String) 
             }
             _ => {}
         }
+    }
+}
+
+/// Asks the person at this terminal, on the terminal itself; without a terminal the answer is no.
+async fn answer(command: &str, prompt: String) -> bool {
+    if !console::is_terminal() {
+        eprintln!("{command}: {prompt} No terminal to answer on, so no.");
+        return false;
+    }
+    match tokio::task::spawn_blocking(move || console::ask(&prompt)).await {
+        Ok(Ok(allow)) => allow,
+        _ => false,
     }
 }
 

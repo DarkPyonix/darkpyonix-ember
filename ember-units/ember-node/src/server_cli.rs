@@ -6,9 +6,12 @@
 //! of shims, one per name, each a link to the `ember-server-cli` binary, and puts it in front of
 //! the process's `PATH` with a socket and a token ([`ServerCliShims::prepare`]). A shim that
 //! runs connects to the socket, presents the token and sends a `server_cli` call. The node
-//! replaces the call's origin with the work id the token stands for, opens a stream to the server
-//! on its work connection and relays the frames both ways; it never resolves or runs the
-//! command itself (`docs/design/NODE-WORK.md`, "Calls from the node").
+//! replaces the call's origin with the work id the token stands for, sets its directory relative
+//! to the work's project root (the server runs the CLI in that directory of the project folder,
+//! which it sees through its project mount over the node's file work), opens a stream to the
+//! server on its work connection and relays the frames both ways; it never resolves or runs the
+//! command itself (`docs/design/NODE-WORK.md`, "Calls from the node"). A call from outside the
+//! project folder is refused here with `FORBIDDEN_PATH`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -52,6 +55,8 @@ fn valid_name(name: &str) -> bool {
 struct Prepared {
     token: String,
     dir: PathBuf,
+    /// The project folder the calls work in (`ServerClis.project_root`).
+    project_root: PathBuf,
 }
 
 /// The shims of the work running on this node, and the socket their calls come in on.
@@ -65,8 +70,8 @@ pub struct ServerCliShims {
     open: OpenCall,
     /// Work id to its token and shim directory.
     work: Mutex<HashMap<Vec<u8>, Prepared>>,
-    /// Token to work id.
-    tokens: Mutex<HashMap<String, Vec<u8>>>,
+    /// Token to work id and project root.
+    tokens: Mutex<HashMap<String, (Vec<u8>, PathBuf)>>,
 }
 
 impl ServerCliShims {
@@ -85,11 +90,12 @@ impl ServerCliShims {
     }
 
     /// The variables to add to the environment of the process that `work_id` starts, so that
-    /// each of `names` runs on the server. `path` is the `PATH` the process would have had.
-    /// No names: no variables, and nothing on disk.
-    pub fn prepare(&self, work_id: &[u8], names: &[String], path: Option<OsString>) -> io::Result<BTreeMap<String, String>> {
-        let names: Vec<&String> = names.iter().filter(|n| valid_name(n)).collect();
-        if names.is_empty() {
+    /// each command of `clis` runs on the server. `path` is the `PATH` the process would have
+    /// had. No commands, or no absolute project root: no variables, and nothing on disk.
+    pub fn prepare(&self, work_id: &[u8], clis: &wire::ServerClis, path: Option<OsString>) -> io::Result<BTreeMap<String, String>> {
+        let names: Vec<&String> = clis.commands.iter().filter(|n| valid_name(n)).collect();
+        let project_root = PathBuf::from(&clis.project_root);
+        if names.is_empty() || !project_root.is_absolute() {
             return Ok(BTreeMap::new());
         }
         let dir = self.root.join(hex::encode(work_id));
@@ -110,12 +116,13 @@ impl ServerCliShims {
             (ENV_SOCKET.to_string(), self.socket.to_string_lossy().into_owned()),
             (ENV_TOKEN.to_string(), token.clone()),
         ]);
-        let old = self.work.lock().unwrap().insert(work_id.to_vec(), Prepared { token: token.clone(), dir });
+        let prepared = Prepared { token: token.clone(), dir, project_root: project_root.clone() };
+        let old = self.work.lock().unwrap().insert(work_id.to_vec(), prepared);
         let mut tokens = self.tokens.lock().unwrap();
         if let Some(old) = old {
             tokens.remove(&old.token);
         }
-        tokens.insert(token, work_id.to_vec());
+        tokens.insert(token, (work_id.to_vec(), project_root));
         Ok(env)
     }
 
@@ -128,7 +135,7 @@ impl ServerCliShims {
         }
     }
 
-    fn origin(&self, token: &str) -> Option<Vec<u8>> {
+    fn origin(&self, token: &str) -> Option<(Vec<u8>, PathBuf)> {
         self.tokens.lock().unwrap().get(token).cloned()
     }
 
@@ -179,7 +186,7 @@ impl ServerCliShims {
         if shim_in.read_exact(&mut token).await.is_err() {
             return;
         }
-        let Some(origin) = std::str::from_utf8(&token).ok().and_then(|t| self.origin(t)) else {
+        let Some((origin, project_root)) = std::str::from_utf8(&token).ok().and_then(|t| self.origin(t)) else {
             let refusal = wire::refused(RefusalCode::UnknownOrigin, "this terminal's server CLI token is not valid");
             let _ = wire::write_frame(&mut shim_out, &refusal).await;
             return;
@@ -199,6 +206,15 @@ impl ServerCliShims {
         };
         // The origin is the work the token was made for, whatever the shim said.
         call.origin = origin;
+        let Some(project_cwd) = relative_to(&project_root, Path::new(&call.node_cwd)) else {
+            let refusal = wire::refused(
+                RefusalCode::ForbiddenPath,
+                format!("{} runs on the server in the project folder {}; this directory is outside it", call.command, project_root.display()),
+            );
+            let _ = wire::write_frame(&mut shim_out, &refusal).await;
+            return;
+        };
+        call.project_cwd = project_cwd;
         let mut work_id = Vec::with_capacity(16);
         work_id.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
         work.context = Some(WorkContext { work_id, ..WorkContext::default() });
@@ -250,6 +266,20 @@ impl ServerCliShims {
             () = async { upstream.await; std::future::pending::<()>().await } => {}
         }
     }
+}
+
+/// `cwd` below `root` as plain names joined with `/` (empty at the root); `None` outside it.
+fn relative_to(root: &Path, cwd: &Path) -> Option<String> {
+    let rest = cwd.strip_prefix(root).ok()?;
+    let mut names = Vec::new();
+    for part in rest.components() {
+        match part {
+            std::path::Component::Normal(name) => names.push(name.to_str()?.to_string()),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(names.join("/"))
 }
 
 /// Only the node's user may open the shim directories.

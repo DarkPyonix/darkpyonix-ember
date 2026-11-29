@@ -26,16 +26,32 @@ fn shims(dir: &Path) -> (Arc<ServerCliShims>, tokio::sync::mpsc::Receiver<Duplex
     (shims, server)
 }
 
+const ROOT: &str = "/home/me/app";
+
+fn clis(names: &[&str]) -> wire::ServerClis {
+    wire::ServerClis { commands: names.iter().map(|n| n.to_string()).collect(), project_root: ROOT.into() }
+}
+
 fn call() -> ServerCliCall {
-    ServerCliCall { command: "gh".into(), args: vec!["auth".into()], pty: None, origin: vec![1; 16], node_cwd: "/w".into() }
+    call_from(&format!("{ROOT}/src/lib"))
+}
+
+fn call_from(node_cwd: &str) -> ServerCliCall {
+    ServerCliCall {
+        command: "gh".into(),
+        args: vec!["auth".into()],
+        pty: None,
+        origin: vec![1; 16],
+        node_cwd: node_cwd.into(),
+        project_cwd: "../../made-up".into(),
+    }
 }
 
 #[test]
 fn fr_x8_prepare_puts_one_shim_per_registered_name_in_front_of_path() {
     let dir = tempfile::tempdir().unwrap();
     let (shims, _server) = shims(dir.path());
-    let names = vec!["gh".to_string(), "gcloud".to_string(), "../evil".to_string()];
-    let env = shims.prepare(&WORK, &names, Some(OsString::from("/usr/bin:/bin"))).unwrap();
+    let env = shims.prepare(&WORK, &clis(&["gh", "gcloud", "../evil"]), Some(OsString::from("/usr/bin:/bin"))).unwrap();
     let shim_dir = dir.path().join("shims").join(hex::encode(WORK));
     assert_eq!(env["PATH"], format!("{}:/usr/bin:/bin", shim_dir.display()));
     assert_eq!(env[ENV_SOCKET], dir.path().join("s").display().to_string());
@@ -44,19 +60,21 @@ fn fr_x8_prepare_puts_one_shim_per_registered_name_in_front_of_path() {
         assert_eq!(std::fs::read_link(shim_dir.join(name)).unwrap(), PathBuf::from("/bin/echo"));
     }
     assert_eq!(std::fs::read_dir(&shim_dir).unwrap().count(), 2, "an invalid name gets no shim");
-    assert_eq!(shims.origin(&env[ENV_TOKEN]), Some(WORK.to_vec()));
+    assert_eq!(shims.origin(&env[ENV_TOKEN]), Some((WORK.to_vec(), PathBuf::from(ROOT))));
 
     shims.release(&WORK);
     assert!(!shim_dir.exists(), "released work leaves no shims");
     assert_eq!(shims.origin(&env[ENV_TOKEN]), None, "nor a working token");
-    assert!(shims.prepare(&WORK, &[], None).unwrap().is_empty(), "no names, no variables");
+    assert!(shims.prepare(&WORK, &clis(&[]), None).unwrap().is_empty(), "no names, no variables");
+    let relative = wire::ServerClis { commands: vec!["gh".into()], project_root: "app".into() };
+    assert!(shims.prepare(&WORK, &relative, None).unwrap().is_empty(), "no absolute project root, no shims");
 }
 
 #[tokio::test]
 async fn fr_x8_a_call_reaches_the_server_with_the_tokens_origin_and_relays_back() {
     let dir = tempfile::tempdir().unwrap();
     let (shims, mut server) = shims(dir.path());
-    let env = shims.prepare(&WORK, &["gh".to_string()], None).unwrap();
+    let env = shims.prepare(&WORK, &clis(&["gh"]), None).unwrap();
     let (shim, node_end) = duplex(1 << 16);
     let (node_in, node_out) = split(node_end);
     let relay = tokio::spawn({
@@ -72,6 +90,7 @@ async fn fr_x8_a_call_reaches_the_server_with_the_tokens_origin_and_relays_back(
     let work: Work = wire::read_frame(&mut server_in).await.unwrap().unwrap();
     let Some(wire::work::Kind::ServerCli(got)) = work.kind else { panic!("{work:?}") };
     assert_eq!(got.origin, WORK.to_vec(), "the origin is the token's work, not what the shim said");
+    assert_eq!(got.project_cwd, "src/lib", "the directory relative to the project root, set by the node");
     assert_eq!((got.command.as_str(), got.args.as_slice()), ("gh", &["auth".to_string()][..]));
     assert_eq!(work.encoding, Encoding::None as i32);
     assert_eq!(work.context.unwrap().work_id.len(), 16);
@@ -98,7 +117,7 @@ async fn fr_x8_a_call_reaches_the_server_with_the_tokens_origin_and_relays_back(
 async fn fr_x8_a_shim_that_goes_away_cancels_the_call() {
     let dir = tempfile::tempdir().unwrap();
     let (shims, mut server) = shims(dir.path());
-    let env = shims.prepare(&WORK, &["gh".to_string()], None).unwrap();
+    let env = shims.prepare(&WORK, &clis(&["gh"]), None).unwrap();
     let (shim, node_end) = duplex(1 << 16);
     let (node_in, node_out) = split(node_end);
     let relay = tokio::spawn({
@@ -141,4 +160,35 @@ fn fr_x8_refusals_end_the_shim_with_the_shell_codes() {
     assert_eq!(refusal_exit_code(&wire::refused(RefusalCode::AccessDenied, "")), 126);
     assert_eq!(refusal_exit_code(&wire::refused(RefusalCode::NotFound, "")), 127);
     assert_eq!(refusal_exit_code(&wire::refused(RefusalCode::UnknownOrigin, "")), 1);
+}
+
+#[tokio::test]
+async fn fr_x8_a_call_from_outside_the_project_folder_is_refused_on_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shims, mut server) = shims(dir.path());
+    let env = shims.prepare(&WORK, &clis(&["gh"]), None).unwrap();
+    for outside in ["/home/me", "/home/me/app/../other", "/tmp"] {
+        let (shim, node_end) = duplex(1 << 16);
+        let (node_in, node_out) = split(node_end);
+        let relay = tokio::spawn({
+            let shims = shims.clone();
+            async move { shims.relay_call(node_in, node_out).await }
+        });
+        let (mut shim_in, mut shim_out) = split(shim);
+        shim_hello(&mut shim_out, &env[ENV_TOKEN], call_from(outside)).await.unwrap();
+        let answer: Output = wire::read_frame(&mut shim_in).await.unwrap().unwrap();
+        let Some(output::Kind::Refused(refused)) = answer.kind else { panic!("{answer:?}") };
+        assert_eq!(refused.code(), RefusalCode::ForbiddenPath, "{outside}");
+        relay.await.unwrap();
+    }
+    assert!(server.try_recv().is_err(), "nothing reached the server");
+}
+
+#[test]
+fn fr_x8_the_directory_is_relative_to_the_project_root() {
+    let root = Path::new(ROOT);
+    assert_eq!(relative_to(root, root), Some(String::new()));
+    assert_eq!(relative_to(root, Path::new("/home/me/app/./src/lib")), Some("src/lib".into()));
+    assert_eq!(relative_to(root, Path::new("/home/me/app/../x")), None);
+    assert_eq!(relative_to(root, Path::new("/home/me/apple")), None);
 }

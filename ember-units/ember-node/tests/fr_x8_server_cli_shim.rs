@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ember_network::transport::BiStream;
-use ember_network::work::{self as wire, exec_event, exec_input, input, output, ExecEvent, ExecOutput, ExitStatus, Input, Output, RefusalCode, Work};
+use ember_network::work::{
+    self as wire, exec_event, exec_input, input, output, ExecEvent, ExecOutput, ExitStatus, Input, Output, RefusalCode,
+    ServerCliAnswer, ServerCliAsk, ServerClis, Work,
+};
 use ember_node::server_cli::{OpenCall, ServerCliShims, ENV_SOCKET, ENV_TOKEN};
 use tokio::io::{duplex, split};
 
@@ -21,7 +24,8 @@ fn exec(kind: exec_event::Kind) -> Output {
 }
 
 /// A fake server: for each call, checks the origin, reads stdin to its end and answers with
-/// `server:<command> <args>:<stdin>` and exit 3, or refuses a command named `denied`.
+/// `server:<command> <args>:<stdin>@<project_cwd>` and exit 3; refuses a command named
+/// `denied`; for a command named `asks`, asks the terminal first and refuses unless it says yes.
 fn fake_server() -> OpenCall {
     Arc::new(|| {
         Box::pin(async {
@@ -36,6 +40,17 @@ fn fake_server() -> OpenCall {
                     wire::write_frame(&mut to_node, &refusal).await.unwrap();
                     return;
                 }
+                if call.command == "asks" {
+                    let ask = Output { kind: Some(output::Kind::ServerCliAsk(ServerCliAsk { prompt: "Run asks on the server?".into() })) };
+                    wire::write_frame(&mut to_node, &ask).await.unwrap();
+                    let answer: Input = wire::read_frame(&mut from_node).await.unwrap().unwrap();
+                    let Some(input::Kind::ServerCliAnswer(ServerCliAnswer { allow })) = answer.kind else { panic!("{answer:?}") };
+                    if !allow {
+                        let refusal = wire::refused(RefusalCode::AccessDenied, "asks was denied");
+                        wire::write_frame(&mut to_node, &refusal).await.unwrap();
+                        return;
+                    }
+                }
                 let mut stdin = Vec::new();
                 while let Some(frame) = wire::read_frame::<_, Input>(&mut from_node).await.unwrap() {
                     match frame.kind {
@@ -44,7 +59,7 @@ fn fake_server() -> OpenCall {
                         other => panic!("unexpected input {other:?}"),
                     }
                 }
-                let text = format!("server:{} {}:{}", call.command, call.args.join(" "), String::from_utf8_lossy(&stdin));
+                let text = format!("server:{} {}:{}@{}", call.command, call.args.join(" "), String::from_utf8_lossy(&stdin), call.project_cwd);
                 for event in [
                     exec(exec_event::Kind::Started(1)),
                     exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: text.into_bytes() })),
@@ -62,14 +77,22 @@ fn fake_server() -> OpenCall {
 struct Node {
     _dir: tempfile::TempDir,
     env: std::collections::BTreeMap<String, String>,
+    /// The project folder of the work, with a `src` directory in it.
+    project: PathBuf,
 }
 
 async fn node(names: &[&str]) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let shim = PathBuf::from(env!("CARGO_BIN_EXE_ember-server-cli"));
     let shims = ServerCliShims::new(dir.path().join("shims"), dir.path().join("s"), shim, fake_server());
-    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    let env = shims.prepare(&WORK, &names, std::env::var_os("PATH")).unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+    let clis = ServerClis {
+        commands: names.iter().map(|n| n.to_string()).collect(),
+        project_root: project.to_string_lossy().into_owned(),
+    };
+    let env = shims.prepare(&WORK, &clis, std::env::var_os("PATH")).unwrap();
     tokio::spawn(shims.serve());
     for _ in 0..50 {
         if dir.path().join("s").exists() {
@@ -77,13 +100,19 @@ async fn node(names: &[&str]) -> Node {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    Node { _dir: dir, env }
+    Node { _dir: dir, env, project }
 }
 
-/// Runs `command` in a shell with the node's variables, as a terminal or exec the node started.
+/// Runs `command` in a shell with the node's variables, as a terminal or exec the node started,
+/// in `dir` of the project folder.
 async fn run(node: &Node, command: &str, stdin: &[u8]) -> std::process::Output {
+    run_in(node, "", command, stdin).await
+}
+
+async fn run_in(node: &Node, dir: &str, command: &str, stdin: &[u8]) -> std::process::Output {
     let mut child = Command::new("/bin/sh")
         .args(["-c", command])
+        .current_dir(node.project.join(dir))
         .envs(&node.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -101,7 +130,10 @@ async fn run(node: &Node, command: &str, stdin: &[u8]) -> std::process::Output {
 async fn fr_x8_a_registered_name_runs_on_the_server_with_its_input_output_and_status() {
     let node = node(&["ember-x8-tool"]).await;
     let out = run(&node, "ember-x8-tool auth status", b"typed").await;
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "server:ember-x8-tool auth status:typed");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "server:ember-x8-tool auth status:typed@");
+    assert_eq!(out.status.code(), Some(3), "the server process's exit status");
+    let out = run_in(&node, "src", "ember-x8-tool pr create", b"").await;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "server:ember-x8-tool pr create:@src", "the directory in the project");
     assert_eq!(out.status.code(), Some(3), "the server process's exit status");
 }
 
@@ -130,4 +162,21 @@ fn fr_x8_the_shim_outside_node_work_refuses() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(127));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fr_x8_an_ask_with_no_terminal_to_answer_is_a_no() {
+    // Pipes, not a terminal: the shim cannot ask the person, so it answers no.
+    let node = node(&["asks"]).await;
+    let out = run(&node, "asks", b"").await;
+    assert_eq!(out.status.code(), Some(126));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("asks was denied"), "{out:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fr_x8_a_call_from_outside_the_project_folder_is_refused() {
+    let node = node(&["ember-x8-tool"]).await;
+    let out = run(&node, "cd .. && ember-x8-tool status", b"").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("outside"), "{out:?}");
 }

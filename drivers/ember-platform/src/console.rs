@@ -9,6 +9,10 @@
 //! the escape sequences a PTY expects and the server's output renders), and a resize is seen by
 //! reading the size again every [`RESIZE_POLL`], because the console reports resizes only as
 //! input records that a byte reader of standard input never sees.
+//!
+//! [`ask`] asks the person at the terminal a yes or no question on the terminal itself (`/dev/tty`
+//! on Unix, `CONIN$` and `CONOUT$` on Windows), so it works whatever standard input and output
+//! are redirected to.
 
 use std::io::IsTerminal;
 use std::time::Duration;
@@ -174,9 +178,51 @@ impl Resizes {
     }
 }
 
+/// Whether an answer line means yes: `y` or `yes` in any case, around spaces. Anything else,
+/// an empty line included, is no.
+pub fn is_yes(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Writes `prompt` and ` [y/N] ` to the terminal and reads one line of answer from it, in the
+/// terminal's normal (line) mode. Blocks until the person answers.
+pub fn ask(prompt: &str) -> std::io::Result<bool> {
+    use std::io::{BufRead, Write};
+    let (input, mut output) = open_terminal()?;
+    write!(output, "{prompt} [y/N] ")?;
+    output.flush()?;
+    let mut line = String::new();
+    std::io::BufReader::new(input).read_line(&mut line)?;
+    Ok(is_yes(&line))
+}
+
+#[cfg(unix)]
+fn open_terminal() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+    let output = tty.try_clone()?;
+    Ok((tty, output))
+}
+
+#[cfg(windows)]
+fn open_terminal() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    let input = std::fs::OpenOptions::new().read(true).write(true).open("CONIN$")?;
+    let output = std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$")?;
+    Ok((input, output))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_x8_only_y_or_yes_is_yes() {
+        for yes in ["y", "Y\n", " yes \r\n", "YES"] {
+            assert!(is_yes(yes), "{yes:?}");
+        }
+        for no in ["", "\n", "n", "no", "yep", "y es"] {
+            assert!(!is_yes(no), "{no:?}");
+        }
+    }
 
     #[test]
     fn fr_x8_a_process_without_a_terminal_has_no_size_and_no_raw_mode() {

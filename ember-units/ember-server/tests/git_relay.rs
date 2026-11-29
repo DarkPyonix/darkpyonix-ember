@@ -1,5 +1,8 @@
 //! FR-G4: `/api/projects/{name}/git/<op>` relays to the project's computer node, with `repo`
-//! added, and returns the node's status and body unchanged. The node is a stub.
+//! added, and returns the node's status and body unchanged. The node is a stub, reached over the
+//! in-memory transport by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +13,9 @@ use axum::routing::post;
 use axum::{Json, Router};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
-use ember_server::computers::{self, Computers, Registry};
+use ember_network::transport::PeerAddr;
+use ember_server::computers::{Computers, Registry};
+use mem_node::{nobody, MemNet};
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
@@ -19,8 +24,8 @@ use tower::ServiceExt;
 
 type Seen = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
 
-/// A node that records each `/git/<op>` call (op, bearer token, body) and answers per op.
-async fn stub_node() -> (String, Seen) {
+/// A node on `mem` that records each `/git/<op>` call (op, bearer token, body) and answers per op.
+async fn stub_node(mem: &MemNet) -> (PeerAddr, Seen) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     async fn git(
         State(seen): State<Seen>,
@@ -40,26 +45,25 @@ async fn stub_node() -> (String, Seen) {
         }
     }
     let app = Router::new().route("/git/{*op}", post(git)).with_state(seen.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, seen)
+    (mem.serve_router(app).addr, seen)
 }
 
 struct Fixture {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
     app: Router,
+    mem: MemNet,
 }
 
 fn fixture() -> Fixture {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::new(store));
     let app = ember_server::api::router(sessions.clone())
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()));
-    Fixture { sessions, computers, app }
+    Fixture { sessions, computers, app, mem }
 }
 
 fn new_session(s: &Sessions, project: &str, cwd: &str) -> String {
@@ -91,9 +95,9 @@ async fn call(app: &Router, uri: &str, body: Option<Value>) -> (StatusCode, Valu
 /// A project `alpha` whose session lives at `cwd` on the stub node.
 async fn on_node(cwd: &str) -> (Fixture, Seen) {
     let f = fixture();
-    let (url, seen) = stub_node().await;
+    let (addr, seen) = stub_node(&f.mem).await;
     new_session(&f.sessions, "alpha", cwd);
-    let c = f.computers.registry().insert("studio", &url, "tok").unwrap();
+    let c = f.computers.registry().insert_peer("studio", &addr, "tok").unwrap();
     f.sessions.store().assign_computer("alpha", &c.id).unwrap();
     (f, seen)
 }
@@ -216,7 +220,7 @@ async fn fr_g4_unknown_project_op_or_missing_session_is_404_and_a_dead_node_is_5
 
     let f3 = fixture();
     new_session(&f3.sessions, "beta", "/work/beta");
-    let c = f3.computers.registry().insert("down", "http://127.0.0.1:1", "t").unwrap();
+    let c = f3.computers.registry().insert_peer("down", &nobody(), "t").unwrap();
     f3.sessions.store().assign_computer("beta", &c.id).unwrap();
     let (st, _) = call(&f3.app, "/api/projects/beta/git/status", Some(json!({}))).await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);

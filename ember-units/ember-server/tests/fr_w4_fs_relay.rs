@@ -25,6 +25,9 @@ use ember_server::store::Store;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+mod mem_node;
+use mem_node::MemNet;
+
 const TOKEN: &str = "node-token";
 
 async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -38,6 +41,7 @@ struct Fx {
     outside: std::path::PathBuf,
     node_url: String,
     c: reqwest::Client,
+    _mem: MemNet,
     _dir: tempfile::TempDir,
 }
 
@@ -48,7 +52,8 @@ impl Fx {
         (st, r.json::<Value>().await.unwrap_or(Value::Null))
     }
 
-    /// The same operation sent straight to the node, bypassing the server.
+    /// The same operation sent straight to the node's own TCP listener, bypassing the server
+    /// (the server reaches the node over the transport only, FR-X9h).
     async fn direct(&self, op: &str, body: Value) -> (StatusCode, Value) {
         let r = self.c.post(format!("{}/fs/{op}", self.node_url)).bearer_auth(TOKEN).json(&body).send().await.unwrap();
         let st = StatusCode::from_u16(r.status().as_u16()).unwrap();
@@ -57,7 +62,7 @@ impl Fx {
 }
 
 /// A node whose only root is `<tmp>/root`, with `<tmp>/outside/secret.txt` beside it, and a
-/// server with that node registered.
+/// server with that node registered by its peer id on the in-memory transport (FR-X9h).
 async fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let tmp = dir.path().canonicalize().unwrap();
@@ -76,22 +81,24 @@ async fn fx() -> Fx {
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()]).with_denied(vec![root.join(".ember")])).unwrap();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node));
+    tokio::spawn(api::serve(l, node.clone()));
+    let mem = MemNet::new();
+    let peer = mem.serve(node).addr.peer.to_string();
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let computers = mem.computers(Registry::new(store));
     let app = computers::fs::router(computers.clone()).merge(computers::api::router(computers, sessions));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
     let c = reqwest::Client::new();
-    let r = c.post(format!("{base}/api/computers")).json(&json!({ "name": "box", "url": node_url, "token": TOKEN })).send().await.unwrap();
+    let r = c.post(format!("{base}/api/computers")).json(&json!({ "name": "box", "peer": peer, "token": TOKEN })).send().await.unwrap();
     assert_eq!(r.status(), 201);
     let cid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
-    Fx { base, cid, root, outside, node_url, c, _dir: dir }
+    Fx { base, cid, root, outside, node_url, c, _mem: mem, _dir: dir }
 }
 
 #[tokio::test]
@@ -505,11 +512,11 @@ async fn fr_w4_fs_relay_errors_map_unknown_404_unreachable_502() {
         // A body of the wrong shape is a 400 from the server, before the node.
         let (st, _) = f.post("grep", json!({ "root": f.root })).await;
         assert!(st == 400 || st == 422, "{st}");
-        // A registered computer that is down.
+        // A registered computer that is down (no node answers for its peer id).
         let r = f
             .c
             .post(format!("{}/api/computers", f.base))
-            .json(&json!({ "name": "down", "url": "http://127.0.0.1:1", "token": "t" }))
+            .json(&json!({ "name": "down", "peer": mem_node::nobody().peer.to_string(), "token": "t" }))
             .send()
             .await
             .unwrap();
@@ -681,8 +688,8 @@ async fn fr_w4_fs_relay_path_edge_cases_pass_the_nodes_answer_unchanged() {
     .await;
 }
 
-/// A fake node that answers `/fs/stat` only after `delay`.
-async fn slow_node(delay: Duration, started: Arc<std::sync::atomic::AtomicUsize>) -> String {
+/// A fake node that answers `/fs/stat` only after `delay`, served on `mem`.
+async fn slow_node(mem: &MemNet, delay: Duration, started: Arc<std::sync::atomic::AtomicUsize>) -> String {
     use axum::routing::post;
     let app = Router::new().route(
         "/fs/stat",
@@ -695,24 +702,21 @@ async fn slow_node(delay: Duration, started: Arc<std::sync::atomic::AtomicUsize>
             }
         }),
     );
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    url
+    mem.serve_router(app).addr.peer.to_string()
 }
 
-async fn limited_server(limits: computers::fs::FsLimits, node_url: &str) -> (String, String) {
+async fn limited_server(mem: &MemNet, limits: computers::fs::FsLimits, peer: &str) -> (String, String) {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let computers = mem.computers(Registry::new(store));
     let app = computers::fs::router_with(computers.clone(), limits).merge(computers::api::router(computers, sessions));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let r = reqwest::Client::new()
         .post(format!("{base}/api/computers"))
-        .json(&json!({ "name": "slow", "url": node_url, "token": TOKEN }))
+        .json(&json!({ "name": "slow", "peer": peer, "token": TOKEN }))
         .send()
         .await
         .unwrap();
@@ -725,9 +729,10 @@ async fn limited_server(limits: computers::fs::FsLimits, node_url: &str) -> (Str
 async fn fr_w4_fs_relay_times_out_with_504() {
     within(async {
         let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let node = slow_node(Duration::from_secs(30), started).await;
+        let mem = MemNet::new();
+        let node = slow_node(&mem, Duration::from_secs(30), started).await;
         let limits = computers::fs::FsLimits { concurrent: 4, timeout: Duration::from_millis(300) };
-        let (base, cid) = limited_server(limits, &node).await;
+        let (base, cid) = limited_server(&mem, limits, &node).await;
         let t = std::time::Instant::now();
         let r = reqwest::Client::new().post(format!("{base}/api/computers/{cid}/fs/stat")).json(&json!({ "path": "/x" })).send().await.unwrap();
         assert_eq!(r.status(), 504);
@@ -740,9 +745,10 @@ async fn fr_w4_fs_relay_times_out_with_504() {
 async fn fr_w4_fs_relay_concurrency_is_bounded_by_the_semaphore() {
     within(async {
         let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let node = slow_node(Duration::from_millis(1500), started.clone()).await;
+        let mem = MemNet::new();
+        let node = slow_node(&mem, Duration::from_millis(1500), started.clone()).await;
         let limits = computers::fs::FsLimits { concurrent: 2, timeout: Duration::from_millis(800) };
-        let (base, cid) = limited_server(limits, &node).await;
+        let (base, cid) = limited_server(&mem, limits, &node).await;
         let c = reqwest::Client::new();
         let mut tasks = Vec::new();
         for _ in 0..5 {
@@ -765,9 +771,10 @@ async fn fr_w4_fs_relay_concurrency_is_bounded_by_the_semaphore() {
 async fn fr_w4_fs_relay_client_drop_releases_the_permit() {
     within(async {
         let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let node = slow_node(Duration::from_secs(20), started.clone()).await;
+        let mem = MemNet::new();
+        let node = slow_node(&mem, Duration::from_secs(20), started.clone()).await;
         let limits = computers::fs::FsLimits { concurrent: 1, timeout: Duration::from_secs(30) };
-        let (base, cid) = limited_server(limits, &node).await;
+        let (base, cid) = limited_server(&mem, limits, &node).await;
         let url = format!("{base}/api/computers/{cid}/fs/stat");
         // The first client gives up after 300 ms and closes its connection.
         let c1 = reqwest::Client::builder().timeout(Duration::from_millis(300)).build().unwrap();

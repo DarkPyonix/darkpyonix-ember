@@ -47,7 +47,12 @@ async fn call(app: &axum::Router, method: Method, uri: &str, body: Option<Value>
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+    // A body axum refuses before the handler (an unknown field) answers plain text.
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
     (status, value)
 }
 
@@ -142,14 +147,14 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     let s = start_server(server_t.clone());
     let app = computers::api::router(s.computers.clone(), s.sessions.clone());
 
-    // Register by full PeerAddr JSON (as the node prints it) …
-    let addr = serde_json::to_value(n.node_t.local_addr()).unwrap();
-    let (st, gpu) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "gpu", "peer": addr, "token": TOKEN }))).await;
+    // Register by peer id (FR-X9h) …
+    let (st, gpu) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "gpu", "peer": n.node_t.peer_id().to_string(), "token": TOKEN }))).await;
     assert_eq!(st, StatusCode::CREATED, "{gpu}");
     assert!(gpu.get("token").is_none());
-    assert_eq!(gpu["url"], "");
+    assert!(gpu.get("url").is_none(), "{gpu}");
     let gpu_id = gpu["id"].as_str().unwrap().to_string();
-    // … or by bare peer id (another peer: the same peer id twice is refused, C5); url and peer together are refused.
+    // … another peer (the same peer id twice is refused, C5); a url field, and a full address
+    // object, are refused.
     let other_peer = ember_network::transport::SecretKey::generate().peer_id().to_string();
     let (st, _) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "gpu2", "peer": other_peer, "token": TOKEN }))).await;
     assert_eq!(st, StatusCode::CREATED);
@@ -157,8 +162,14 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "gpu3", "peer": n.node_t.peer_id().to_string(), "token": TOKEN }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.to_string().contains("already registered"), "{body}");
-    let (st, _) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "x", "url": "http://x:1", "peer": n.node_t.peer_id().to_string(), "token": TOKEN }))).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "x", "url": "http://x:1", "peer": ember_network::transport::SecretKey::generate().peer_id().to_string(), "token": TOKEN }))).await;
+    assert!(st.is_client_error() && st != StatusCode::CREATED, "{st}");
+    let full = serde_json::to_value(n.node_t.local_addr()).unwrap();
+    let (st, _) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "y", "peer": full, "token": TOKEN }))).await;
+    assert!(st.is_client_error(), "{st}");
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "z", "token": TOKEN }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "peer_id_missing", "{body}");
 
     // Health + env through the registry's probe.
     let (st, status) = within(call(&app, Method::GET, &format!("/api/computers/{gpu_id}"), None)).await;
@@ -276,7 +287,7 @@ async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
     let server_t = net.transport();
     let n = start_node(&net, &server_t);
     let s = start_server(server_t.clone());
-    let gpu = s.computers.register_peer("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
+    let gpu = s.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
     s.computers.registry().set_session_computer("s-claude", &gpu.id, None, None).unwrap();
     let mut req = StartRequest::default();
     s.computers.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
@@ -324,7 +335,7 @@ async fn node_refuses_a_revoked_server() {
     let server_t = net.transport();
     let n = start_node(&net, &server_t);
     let s = start_server(server_t.clone());
-    let gpu = s.computers.register_peer("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
+    let gpu = s.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
     assert_eq!(s.st.dialer.transport().peer_id(), server_t.peer_id());
     let client = s.computers.client(&gpu.id).unwrap();
     assert!(within(client.health()).await.unwrap().ok);
@@ -337,16 +348,16 @@ async fn node_refuses_a_revoked_server() {
 
     // Another server (unknown peer) is refused too.
     let other = start_server(net.transport());
-    let gpu = other.computers.register_peer("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
+    let gpu = other.computers.register("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
     assert!(within(other.computers.client(&gpu.id).unwrap().health()).await.is_err());
 }
 
 #[tokio::test]
-async fn registering_by_peer_needs_a_transport() {
+async fn fr_x9h_registering_needs_a_transport() {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let c = Computers::with_shim(Registry::new(store), computers::default_connector(), None);
     let peer = MemNetwork::new().transport().peer_id();
-    assert!(c.register_peer("gpu", &PeerAddr::new(peer), TOKEN).is_err());
+    assert!(c.register("gpu", &PeerAddr::new(peer), TOKEN).is_err());
 }
 
 /// GET `/api/health` over the server's transport service, as a device.

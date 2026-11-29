@@ -2,27 +2,27 @@
 //! listener for a registered computer → that node's `/egress` → a TCP target, exactly the path
 //! Chrome's `--proxy-server=socks5://127.0.0.1:<port>` takes. Plus: a computer a browser egresses
 //! through cannot be removed, and the browser manager resolves the computer to the listener.
+//! The computer is a real node on the in-memory transport, registered by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::api::{self as node_api, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::socks5::{self, reply, Target};
 use ember_server::browser::{BrowserConfig, BrowserManager, Egress, EgressResolver, EgressStore, ScreencastOptions};
-use ember_server::computers::{self, ComputerError, Computers, Registry, LOCAL};
+use ember_server::computers::{ComputerError, Registry, LOCAL};
+use mem_node::MemNet;
 use ember_server::store::Store;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const TOKEN: &str = "node-token";
 
-async fn start_node() -> String {
-    let node = Node::new(NodeConfig::new(TOKEN, vec![std::env::temp_dir()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(node_api::serve(listener, node));
-    base
+fn node() -> Node {
+    Node::new(NodeConfig::new(TOKEN, vec![std::env::temp_dir()])).unwrap()
 }
 
 async fn echo() -> SocketAddr {
@@ -49,11 +49,12 @@ async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn loopback_listener_egresses_through_the_node() {
-    let base = start_node().await;
+    let mem = MemNet::new();
+    let node = mem.serve(node());
     let target = echo().await;
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store.clone()), computers::default_connector());
-    let pi = computers.register("pi", &base, TOKEN).unwrap();
+    let computers = mem.computers(Registry::new(store.clone()));
+    let pi = computers.register("pi", &node.addr, TOKEN).unwrap();
 
     // The local computer is direct; a registered one gets a loopback SOCKS5 listener, reused.
     assert_eq!(computers.egress_proxy(LOCAL).unwrap(), None);
@@ -104,12 +105,10 @@ async fn loopback_listener_egresses_through_the_node() {
 async fn unreachable_node_closes_the_proxied_connection() {
     // A registered computer whose node is not running: the listener accepts, the node stream
     // fails, and the client sees the connection close (Chrome: ERR_SOCKS_CONNECTION_FAILED).
-    let dead = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
-    let computers = Computers::new(Registry::open_in_memory().unwrap(), computers::default_connector());
-    let c = computers.register("gone", &format!("http://{dead}"), TOKEN).unwrap();
+    let dead = echo().await;
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::open_in_memory().unwrap());
+    let c = computers.register("gone", &mem_node::nobody(), TOKEN).unwrap();
     let url = computers.egress_proxy(&c.id).unwrap().unwrap();
     within(async {
         let mut s = tokio::net::TcpStream::connect(proxy_addr(&url)).await.unwrap();

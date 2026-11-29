@@ -1,5 +1,6 @@
 //! FR-P3 / FR-P6: the node's persistent terminal routes relayed under
-//! `/api/computers/{id}/terms`, against a real `ember_node` and a real server listener.
+//! `/api/computers/{id}/terms`, against a real `ember_node` registered by its peer id and reached
+//! over the in-memory transport (FR-X9h), and a real server listener.
 //! A session outlives the server connection and a server restart (a new server instance on the
 //! same store); the node, not the server, owns it.
 
@@ -12,19 +13,26 @@ use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
-use ember_server::computers::{self, Computers, Registry};
+use ember_server::computers::{self, Registry};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+mod mem_node;
+use mem_node::MemNet;
+
 const TOKEN: &str = "node-token";
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct NodeFx {
-    url: String,
+    /// The network the node and every server instance of the test are on.
+    mem: MemNet,
+    /// The node's peer id, what the server registers.
+    peer: String,
+    /// The node's own TCP listener, used only by the test to look at the node directly.
     direct: NodeClient,
     root: std::path::PathBuf,
     _dir: tempfile::TempDir,
@@ -37,20 +45,23 @@ async fn start_node() -> NodeFx {
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    NodeFx { direct: NodeClient::new(&url, TOKEN).unwrap(), url, root, _dir: dir }
+    tokio::spawn(api::serve(listener, node.clone()));
+    let mem = MemNet::new();
+    let peer = mem.serve(node).addr.peer.to_string();
+    NodeFx { direct: NodeClient::new(&url, TOKEN).unwrap(), mem, peer, root, _dir: dir }
 }
 
-/// One server instance over `store`, listening on loopback.
+/// One server instance over `store`, listening on loopback, on `mem` (a restarted server keeps its
+/// transport identity).
 struct Server {
     base: String,
     task: tokio::task::JoinHandle<()>,
 }
 
-async fn start_server(store: Arc<Store>) -> Server {
+async fn start_server(store: Arc<Store>, mem: &MemNet) -> Server {
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let computers = mem.computers(Registry::new(store));
     let app = computers::terms::router(computers.clone()).merge(computers::api::router(computers, sessions));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = listener.local_addr().unwrap().to_string();
@@ -192,7 +203,7 @@ async fn register(s: &Server, node: &NodeFx) -> String {
     // Through the computers API, as a client would.
     let r = step(
         "register the computer",
-        reqwest::Client::new().post(http(s, "/api/computers")).json(&json!({ "name": "box", "url": node.url, "token": TOKEN })).send(),
+        reqwest::Client::new().post(http(s, "/api/computers")).json(&json!({ "name": "box", "peer": node.peer, "token": TOKEN })).send(),
     )
     .await
     .unwrap();
@@ -205,7 +216,7 @@ async fn fr_p3_create_list_attach_type_and_read_through_the_server() {
     within(async {
         let node = start_node().await;
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let s = start_server(store).await;
+        let s = start_server(store, &node.mem).await;
         let cid = register(&s, &node).await;
         let c = reqwest::Client::new();
 
@@ -254,7 +265,7 @@ async fn fr_p3_create_list_attach_type_and_read_through_the_server() {
 async fn fr_p6_the_session_keeps_running_when_the_server_connection_drops() {
     within(async {
         let node = start_node().await;
-        let s = start_server(Arc::new(Store::open_in_memory().unwrap())).await;
+        let s = start_server(Arc::new(Store::open_in_memory().unwrap()), &node.mem).await;
         let cid = register(&s, &node).await;
         let c = reqwest::Client::new();
         let created: TermCreateResponse = c
@@ -297,7 +308,7 @@ async fn fr_p6_a_restarted_server_lists_and_attaches_again() {
     within(async {
         let node = start_node().await;
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let first = start_server(store.clone()).await;
+        let first = start_server(store.clone(), &node.mem).await;
         let cid = register(&first, &node).await;
         let c = reqwest::Client::new();
         let mut ids = Vec::new();
@@ -325,7 +336,7 @@ async fn fr_p6_a_restarted_server_lists_and_attaches_again() {
         wait_no_clients(&node, &ids[0]).await;
 
         // A new instance on the same store (same computers registry).
-        let second = start_server(store).await;
+        let second = start_server(store, &node.mem).await;
         let r = step("list sessions on the second server", c.get(http(&second, &format!("/api/computers/{cid}/terms"))).send())
             .await
             .unwrap();
@@ -353,7 +364,7 @@ async fn fr_p6_a_restarted_server_lists_and_attaches_again() {
 async fn fr_p3_errors_keep_the_nodes_status_and_unreachable_nodes_are_502() {
     within(async {
         let node = start_node().await;
-        let s = start_server(Arc::new(Store::open_in_memory().unwrap())).await;
+        let s = start_server(Arc::new(Store::open_in_memory().unwrap()), &node.mem).await;
         let cid = register(&s, &node).await;
         let c = reqwest::Client::new();
 
@@ -383,7 +394,7 @@ async fn fr_p3_errors_keep_the_nodes_status_and_unreachable_nodes_are_502() {
         // A registered computer that is down.
         let r = c
             .post(http(&s, "/api/computers"))
-            .json(&json!({ "name": "down", "url": "http://127.0.0.1:1", "token": "t" }))
+            .json(&json!({ "name": "down", "peer": mem_node::nobody().peer.to_string(), "token": "t" }))
             .send()
             .await
             .unwrap();

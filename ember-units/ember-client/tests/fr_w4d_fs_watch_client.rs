@@ -1,18 +1,20 @@
-//! FR-W4d (#460): `Api::watch_fs` against an in-process server relaying a real node, over plain
-//! HTTP and over the in-memory transport. Event timing varies, so waits poll with a bound.
+//! FR-W4d (#460): `Api::watch_fs` against an in-process server relaying a real node, with the app
+//! reaching the server over plain HTTP and over the in-memory transport. The server reaches the
+//! node by its peer id over the in-memory transport (FR-X9h). Event timing varies, so waits poll
+//! with a bound.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ember_client::core::api::Api;
 use ember_client::core::fs_watch::{FsChangeKind, FsWatch, FsWatchMessage};
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::Devices;
 use ember_server::store::Store;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::Dialer;
+use ember_network::transport::{Dialer, PeerGate, Transport};
 
 const TOKEN: &str = "node-token";
 const BOUND: Duration = Duration::from_secs(20);
@@ -22,6 +24,8 @@ struct Fx {
     store: Arc<Store>,
     cid: String,
     root: std::path::PathBuf,
+    /// The node's transport, kept open for the test.
+    _node_t: Transport,
     _dir: tempfile::TempDir,
 }
 
@@ -30,13 +34,19 @@ async fn fx() -> Fx {
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node));
+    let net = MemNetwork::new();
+    let (server_t, node_t) = (net.transport(), net.transport());
+    tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list([server_t.peer_id()])).unwrap());
+    let dialer = Dialer::new(server_t);
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let c = Computers::new(Registry::new(store.clone()), computers::default_connector());
-    let cid = c.registry().insert("box", &node_url, TOKEN).unwrap().id;
-    Fx { app: computers::fs::router(c), store, cid, root, _dir: dir }
+    let c = Computers::with_transport(
+        Registry::new(store.clone()),
+        computers::connector(Some(dialer.clone())),
+        None,
+        Some(dialer),
+    );
+    let cid = c.register("box", &node_t.local_addr(), TOKEN).unwrap().id;
+    Fx { app: computers::fs::router(c), store, cid, root, _node_t: node_t, _dir: dir }
 }
 
 async fn next_until(w: &mut FsWatch, what: &str, want: impl Fn(&FsWatchMessage) -> bool) -> FsWatchMessage {

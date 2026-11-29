@@ -1,5 +1,7 @@
 //! Exercise the server's background status and transfer pushes over the public WebSocket.
 
+mod mem_node;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -12,6 +14,10 @@ use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use ember_server::computers::Registry;
+use ember_server::session::Sessions;
+use ember_server::store::Store;
+use mem_node::MemNet;
 
 type PushSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -103,9 +109,11 @@ async fn next_push(socket: &mut PushSocket, kind: &str) -> Value {
     .unwrap_or_else(|_| panic!("no {kind} push"))
 }
 
+/// The probe-on-connect path in process (the server binary's transport cannot reach an
+/// in-memory node): the stand-in node answers `/health` over the in-memory transport and is
+/// registered by its peer id (FR-X9h).
 #[tokio::test]
 async fn pr_1_server_probes_registered_computers_when_a_push_client_connects() {
-    let f = Fixture::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let node = Router::new().route(
@@ -118,12 +126,23 @@ async fn pr_1_server_probes_registered_computers_when_a_push_client_connects() {
             }
         }),
     );
+    let mem = MemNet::new();
+    let worker = mem.serve_router(node);
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let sessions = Sessions::new(store.clone(), Vec::new());
+    let computers = mem.computers(Registry::new(store));
+    let app = ember_server::api::router(sessions.clone())
+        .merge(ember_server::computers::api::router(computers.clone(), sessions.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, node).await.unwrap() });
-    let added = f
-        .post("/api/computers")
-        .json(&json!({"name":"worker","url":url,"token":"node"}))
+    let base = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let probes = {
+        let (computers, sessions) = (computers.clone(), sessions.clone());
+        tokio::spawn(async move { ember_server::computers::status_push::run(&computers, &sessions).await })
+    };
+    let added = Client::new()
+        .post(format!("http://{base}/api/computers"))
+        .json(&json!({"name":"worker","peer":worker.addr.peer.to_string(),"token":"node"}))
         .send()
         .await
         .unwrap();
@@ -131,7 +150,8 @@ async fn pr_1_server_probes_registered_computers_when_a_push_client_connects() {
     let record: Value = added.json().await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let mut push = f.push().await;
+    let request = format!("ws://{base}/api/push").into_client_request().unwrap();
+    let mut push = connect_async(request).await.unwrap().0;
     assert_eq!(
         next_push(&mut push, "computer_status").await,
         json!({
@@ -139,7 +159,8 @@ async fn pr_1_server_probes_registered_computers_when_a_push_client_connects() {
         })
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    task.abort();
+    probes.abort();
+    server.abort();
 }
 
 #[tokio::test]

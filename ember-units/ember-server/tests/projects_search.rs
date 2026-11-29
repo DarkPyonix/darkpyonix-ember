@@ -1,6 +1,8 @@
 //! Projects and computer assignment (FR-L4), session metadata (FR-L9), full-text search
 //! (FR-S4), export (FR-L9) and fork (FR-S5), over HTTP.
 
+mod mem_node;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -71,7 +73,7 @@ fn drain(rx: &mut Receiver<Push>) -> Vec<Value> {
 async fn fr_l4_assign_and_unassign_computers_is_persisted_and_pushed() {
     let f = fixture();
     new_session(&f.sessions, "alpha");
-    let studio = f.computers.registry().insert("studio", "http://studio:8741", "tok").unwrap();
+    let studio = f.computers.registry().insert_peer("studio", &mem_node::nobody(), "tok").unwrap();
     let mut rx = f.sessions.subscribe();
 
     let (st, list) = call(&f.app, Method::GET, "/api/projects", None).await;

@@ -95,7 +95,7 @@ async fn start_with(receive: ReceivePolicy) -> Fx {
         None,
         Some(dialer),
     );
-    let pi = computers.register_peer("pi", &node_t.local_addr(), TOKEN).unwrap().id;
+    let pi = computers.register("pi", &node_t.local_addr(), TOKEN).unwrap().id;
     let client = computers.client(&pi).unwrap().with_deadline(Duration::from_secs(2));
     tokio::time::timeout(Duration::from_secs(20), async {
         while client.health().await.is_err() {
@@ -232,33 +232,6 @@ async fn fr_f15_ask_waits_for_the_relay_to_decline_an_owner_offer() {
     let (status, missing) = call(&f.app, "POST", &format!("{pre}/offers/{oid}/accept"), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
     assert_eq!(missing["code"], "not_found");
-}
-
-#[tokio::test]
-async fn fr_f14_a_plain_http_computer_is_refused_before_anything_reaches_it() {
-    let f = start().await;
-    // A listener that records whether anything connected.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let h = hit.clone();
-    tokio::spawn(async move {
-        if listener.accept().await.is_ok() {
-            h.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    });
-    let lan = f.computers.register("lan", &format!("http://{addr}"), TOKEN).unwrap().id;
-    let (st, v) = call(
-        &f.app,
-        "POST",
-        &format!("/api/computers/{lan}/transfers/offers"),
-        Some(json!({ "from": "MacBook", "files": [{ "name": "a", "size": 1 }] })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    assert!(v["error"].as_str().unwrap().contains("InsecureTarget"), "{v}");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!hit.load(std::sync::atomic::Ordering::SeqCst), "nothing was sent to the plain HTTP node");
 }
 
 #[tokio::test]

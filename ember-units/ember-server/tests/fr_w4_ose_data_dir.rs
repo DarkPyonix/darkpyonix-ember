@@ -6,6 +6,7 @@
 #![cfg(unix)]
 
 mod common;
+mod mem_node;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::{self, Computers, Registry};
+use mem_node::{nobody, MemNet};
 use ember_network::node_proto::editor::extension_spec;
 use ember_node::ose::{data_root_from, valid_computer_id, OseManager};
 use ember_server::store::Store;
@@ -34,6 +36,8 @@ struct Fx {
     argv: PathBuf,
     dir: tempfile::TempDir,
     computers: Arc<Computers>,
+    /// The server's transport network, kept alive for the test.
+    _mem: MemNet,
 }
 
 fn fake(dir: &Path, body: &str) -> PathBuf {
@@ -52,7 +56,8 @@ fn fx(script: &str, timeout_ms: u64) -> Fx {
         OseManager::with_data_root(Some(bin), root.clone()).with_install_timeout(Duration::from_millis(timeout_ms)),
     );
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::new(store));
     let router = ember_server::api::ide_extensions::router(computers.clone(), ose);
     let token = auth::load_or_create_token(dir.path()).unwrap();
     let a = ServerAuth::new(token.clone(), LISTEN.parse().unwrap(), []);
@@ -64,6 +69,7 @@ fn fx(script: &str, timeout_ms: u64) -> Fx {
         argv: dir.path().join("argv.txt"),
         dir,
         computers,
+        _mem: mem,
     }
 }
 
@@ -414,7 +420,7 @@ async fn fr_w4_ose_data_dir_unknown_computer_404_bad_id_400_unreachable_node_502
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = post(&f.app, "%2E%2E", r#"{"id":"a.b"}"#, Some(&h)).await;
     assert!(st == StatusCode::BAD_REQUEST || st == StatusCode::NOT_FOUND, "{st}");
-    let c = f.computers.registry().insert("peer", "http://127.0.0.1:1", "tok").unwrap();
+    let c = f.computers.registry().insert_peer("peer", &nobody(), "tok").unwrap();
     // FR-W4c (#896): the install of a registered computer is forwarded to its node; this one does
     // not answer, and the server's own binary never runs for it.
     let (st, body) = post(&f.app, &c.id, r#"{"id":"a.b"}"#, Some(&h)).await;

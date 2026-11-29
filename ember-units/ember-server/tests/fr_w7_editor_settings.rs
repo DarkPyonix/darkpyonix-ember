@@ -2,15 +2,17 @@
 //! server's settings, inherited and overridden per computer, applied to each node through its
 //! DarkPyonix manager, and the default IDE in the IDE listing.
 //!
-//! The nodes are real in-process `ember-node`s on loopback ports. Each has its own fake manager:
+//! The nodes are real in-process `ember-node`s on the in-memory transport, registered by peer id
+//! (FR-X9h). Each has its own fake manager:
 //! an axum server with `GET /api/editor` (the `ose` runtime installed and the default, so the CLI
 //! is never run) and `PUT /api/editor/{runtime}/presets`, which records the body and answers 422
 //! `extension_failed` for the extension `fail.ext`. The routes run behind the owner layer
 //! (`owner::require`, enforce mode) with a live key, as on the local listener. Not covered: a real
-//! manager, the CLI install (the node tests cover it with a fake CLI), a node over the transport,
-//! and the app.
+//! manager, the CLI install (the node tests cover it with a fake CLI), and the app.
 
 #![cfg(unix)]
+
+mod mem_node;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,14 +21,16 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
-use ember_node::api::{self as node_api, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource};
 use ember_node::editor_settings::NO_MANAGER;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
-use ember_server::computers::{self, Computers, Registry};
+use ember_network::transport::PeerAddr;
+use ember_server::computers::{Computers, Registry};
+use mem_node::{nobody, MemNet};
 use ember_server::editor_settings::{self as es, EditorSettingsService};
 use ember_server::owner::{self, Claimant, Owner, Presence};
 use ember_server::session::Sessions;
@@ -103,7 +107,7 @@ async fn start_fake_manager() -> (String, FakeManager) {
 }
 
 struct NodeFx {
-    url: String,
+    node: Node,
     root: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -113,10 +117,7 @@ async fn start_node(source: ManagerSource) -> NodeFx {
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::with_editor(NodeConfig::new(NODE_TOKEN, vec![root.clone()]), Arc::new(EditorRelays::new(source))).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(node_api::serve(listener, node));
-    NodeFx { url, root, _dir: dir }
+    NodeFx { node, root, _dir: dir }
 }
 
 /// A node with its own fake manager.
@@ -131,12 +132,14 @@ struct ServerFx {
     owner: Arc<Owner>,
     key: String,
     app: Router,
+    mem: MemNet,
 }
 
 fn server() -> ServerFx {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
-    let computers = Computers::new(Registry::new(store.clone()), computers::default_connector());
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::new(store.clone()));
     // The local computer has no manager here, so nothing comes from this machine.
     let service = Arc::new(EditorSettingsService::new(
         store.clone(),
@@ -151,7 +154,7 @@ fn server() -> ServerFx {
     let app = es::router(service)
         .merge(ide::router_with_computers(sessions, Arc::new(IdeConfig::default()), computers.clone()));
     let app = owner::require(app, owner.clone());
-    ServerFx { store, computers, owner, key, app }
+    ServerFx { store, computers, owner, key, app, mem }
 }
 
 async fn call(app: &Router, method: Method, uri: &str, body: Option<&Value>, key: Option<&str>) -> (StatusCode, Value) {
@@ -178,8 +181,19 @@ impl ServerFx {
         call(&self.app, Method::PUT, uri, Some(body), Some(&self.key)).await
     }
 
-    fn register(&self, name: &str, url: &str) -> String {
-        self.computers.registry().insert(name, url, NODE_TOKEN).unwrap().id
+    /// Serves `node` on this server's transport network; answers its peer address.
+    fn serve(&self, node: &NodeFx) -> PeerAddr {
+        self.mem.serve(node.node.clone()).addr
+    }
+
+    fn register(&self, name: &str, node: &NodeFx) -> String {
+        let addr = self.serve(node);
+        self.computers.registry().insert_peer(name, &addr, NODE_TOKEN).unwrap().id
+    }
+
+    /// A computer no node answers for.
+    fn register_gone(&self, name: &str) -> String {
+        self.computers.registry().insert_peer(name, &nobody(), NODE_TOKEN).unwrap().id
     }
 }
 
@@ -251,7 +265,7 @@ async fn fr_w7_non_owner_cannot_change_the_record() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{key:?}: {v}");
         assert_eq!(v["code"], "owner_required");
     }
-    let id = s.register("box", "http://127.0.0.1:1");
+    let id = s.register_gone("box");
     let (status, v) =
         call(&s.app, Method::PUT, &format!("/api/computers/{id}/editor/settings"), Some(&json!({ "theme": "Hacked" })), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
@@ -300,7 +314,7 @@ async fn fr_w7_bad_values_are_400() {
     }
     assert_eq!(s.get("/api/editor/settings").await.1, defaults());
 
-    let id = s.register("box", "http://127.0.0.1:1");
+    let id = s.register_gone("box");
     for bad in [json!({ "editor_server": "vscode" }), json!({ "extensions": [{ "id": "nodot" }] }), json!({ "theme": "" })] {
         let (status, v) = s.put(&format!("/api/computers/{id}/editor/settings"), &bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {v}");
@@ -346,7 +360,7 @@ async fn fr_w7_vscode_licence_records_who_accepted() {
     assert_eq!(saved["vscode_license_accepted_at"], Value::Null);
 
     // A node's override: set by the server, effective from the override.
-    let id = s.register("box", "http://127.0.0.1:1");
+    let id = s.register_gone("box");
     let uri = format!("/api/computers/{id}/editor/settings");
     let (status, v) = s
         .put(&uri, &json!({ "editor_server": "vscode", "vscode_license_accepted": true, "vscode_license_accepted_by": "mallory" }))
@@ -369,8 +383,8 @@ async fn fr_w7a_server_change_reaches_inheriting_nodes_only() {
     let (a, ma) = node_with_manager().await;
     let (b, mb) = node_with_manager().await;
     let s = server();
-    let ida = s.register("a", &a.url);
-    let idb = s.register("b", &b.url);
+    let ida = s.register("a", &a);
+    let idb = s.register("b", &b);
 
     // B overrides the theme: its PUT applies at once.
     let (status, v) = s.put(&format!("/api/computers/{idb}/editor/settings"), &json!({ "theme": "B Theme" })).await;
@@ -420,8 +434,8 @@ async fn fr_w7a_override_on_one_node_changes_only_that_node() {
     let (a, ma) = node_with_manager().await;
     let (b, mb) = node_with_manager().await;
     let s = server();
-    let ida = s.register("a", &a.url);
-    let idb = s.register("b", &b.url);
+    let ida = s.register("a", &a);
+    let idb = s.register("b", &b);
 
     let uri_a = format!("/api/computers/{ida}/editor/settings");
     let (status, v) = s.put(&uri_a, &json!({ "theme": "Only A", "settings": { "editor.tabSize": 2 } })).await;
@@ -454,9 +468,9 @@ async fn fr_w7a_failed_apply_shows_with_the_reason() {
     let (a, ma) = node_with_manager().await;
     let bare = start_node(ManagerSource::none()).await;
     let s = server();
-    let ida = s.register("a", &a.url);
-    let idbare = s.register("bare", &bare.url);
-    let idgone = s.register("gone", "http://127.0.0.1:1");
+    let ida = s.register("a", &a);
+    let idbare = s.register("bare", &bare);
+    let idgone = s.register_gone("gone");
 
     let uri = format!("/api/computers/{ida}/editor/settings");
     let (status, v) = s.put(&uri, &json!({ "extensions": [{ "id": "fail.ext" }] })).await;
@@ -504,7 +518,7 @@ async fn fr_w7a_local_has_no_overrides_and_removal_drops_the_row() {
     let (status, _) = s.put("/api/computers/nope/editor/settings", &json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let id = s.register("box", "http://127.0.0.1:1");
+    let id = s.register_gone("box");
     let (status, _) = s.put(&format!("/api/computers/{id}/editor/settings"), &json!({ "default_ide": "gateway" })).await;
     assert_eq!(status, StatusCode::OK);
     assert!(es::applied(&s.store, &id).unwrap().is_some());
@@ -521,8 +535,8 @@ async fn fr_w7b_listing_default_ide_is_the_node_override_else_the_server() {
     let (a, _ma) = node_with_manager().await;
     let (b, _mb) = node_with_manager().await;
     let s = server();
-    let ida = s.register("a", &a.url);
-    let idb = s.register("b", &b.url);
+    let ida = s.register("a", &a);
+    let idb = s.register("b", &b);
     let sid = s.store.create_session("proj", AgentKind::Scripted, &a.root.to_string_lossy(), None, "t").unwrap().id;
 
     // A fresh server: every computer defaults to the Ember editor.
@@ -569,11 +583,13 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     assert_eq!(s.put("/api/editor/settings", &r).await.0, StatusCode::OK);
     assert!(ma.themes().is_empty());
 
-    let c = s.computers.register("fresh", &a.url, NODE_TOKEN).unwrap();
+    let a_addr = s.serve(&a);
+    let c = s.computers.register("fresh", &a_addr, NODE_TOKEN).unwrap();
     wait_for("the enrolled node applied its settings", || ma.themes() == ["Enrol Theme"]).await;
     assert_eq!(ma.presets.lock().unwrap()[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
 
-    let node = ember_network::node_proto::client::NodeClient::new(&a.url, NODE_TOKEN).unwrap();
+    // Asked straight over the transport, not through the server's routes.
+    let node = ember_network::node_proto::client::NodeClient::over_transport(s.mem.dialer(), a_addr, NODE_TOKEN);
     let deadline = Instant::now() + WAIT;
     let state = loop {
         let state = node.editor_settings().await.unwrap();

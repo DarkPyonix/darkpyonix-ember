@@ -97,8 +97,9 @@ fn info() -> NodeInfo {
         os: "macos".into(),
         arch: "aarch64".into(),
         node_version: "0.1.0".into(),
-        url: Some("http://192.168.0.9:8741".into()),
         peer_id: None,
+        // FR-X9h: a transport address hint; the server proposes none of its own.
+        addrs: vec!["192.168.0.9:7000".parse().unwrap()],
         // FR-C2d: a redeem needs an enrol key. These tests never open the credential.
         enrol_key: Some(ember_network::node_proto::enrol_seal::NodeKey::generate().public_hex()),
     }
@@ -168,9 +169,9 @@ async fn fr_c2_status_route_answers_the_node_info_for_the_owner() {
     assert!(b.get("node_info").is_none() && b.get("observed_addr").is_none());
 
     let code = body["code"].as_str().unwrap();
-    // A node that reports no url: the server proposes the observed address with port 8741.
+    // A node that reports no transport address: the server proposes none (FR-X9h).
     let mut bare = info();
-    bare.url = None;
+    bare.addrs.clear();
     let r = f.enrol.redeem(code, &bare, now_ms(), SRC).unwrap();
     let (st, b, text) = call(&f.app, Method::GET, &path(&id, ""), Some(&h), None).await;
     assert_eq!(st, StatusCode::OK, "{text}");
@@ -178,7 +179,7 @@ async fn fr_c2_status_route_answers_the_node_info_for_the_owner() {
     assert_eq!(b["name"], "desk");
     assert_eq!(b["node_info"]["hostname"], "ibrew-laptop");
     assert_eq!(b["observed_addr"], SRC);
-    assert_eq!(b["proposed_url"], "http://192.168.0.9:8741");
+    assert!(b.get("proposed_url").is_none(), "{b}");
     assert_eq!(b["confirm_deadline_ms"], r.expires_ms);
     // The secrets are in no answer.
     assert!(!text.contains(r.poll_secret.expose()) && !text.contains(code));
@@ -346,8 +347,9 @@ async fn fr_c2_confirm_with_the_real_registry_adds_the_computer_with_the_deliver
     });
     let computers = computers.unwrap();
     let h = format!("Bearer {}", f.token);
-    // A node that reports a URL and a peer id is registered by the peer id (FR-X9h).
-    let (i, id) = peer_node(Some("http://192.168.0.9:8741"));
+    // A node that reports a transport address and a peer id is registered by the peer id, with
+    // the address as a dial hint (FR-X9h).
+    let (i, id) = peer_node(Some("192.168.0.9:7000"));
     let eid = redeem_info(&f, "real-box", &i);
     let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
     let (st, body, text) =
@@ -358,7 +360,7 @@ async fn fr_c2_confirm_with_the_real_registry_adds_the_computer_with_the_deliver
     let c = listed.iter().find(|c| c.id == computer_id).expect("registered");
     assert_eq!(c.name, "real-box");
     assert_eq!(c.peer.as_ref().map(|p| p.peer.to_string()), Some(id.clone()));
-    assert_eq!(c.url, "", "a reported URL never becomes an HTTP path to the node");
+    assert_eq!(c.peer.as_ref().unwrap().direct, vec!["192.168.0.9:7000".parse::<std::net::SocketAddr>().unwrap()]);
 
     // A second enrolment under the same name is a clash against the real registry.
     let (again, again_id) = peer_node(None);
@@ -378,7 +380,7 @@ async fn fr_c2_confirm_with_the_real_registry_adds_the_computer_with_the_deliver
 }
 
 #[tokio::test]
-async fn fr_x9h_confirm_of_a_node_with_a_url_alone_is_refused_naming_the_missing_peer_id() {
+async fn fr_x9h_confirm_of_a_node_without_a_peer_id_is_refused_naming_the_missing_peer_id() {
     let mut computers: Option<Arc<Computers>> = None;
     let f = fx_with(|store| {
         let c = computers_with_transport(store);
@@ -387,7 +389,7 @@ async fn fr_x9h_confirm_of_a_node_with_a_url_alone_is_refused_naming_the_missing
     });
     let computers = computers.unwrap();
     let h = format!("Bearer {}", f.token);
-    let o = open(&f, "url-only").await;
+    let o = open(&f, "no-peer").await;
     // The registrar says it would not register this node at all.
     let (_, status, _) = call(&f.app, Method::GET, &path(&o.id, ""), Some(&h), None).await;
     assert!(status.get("registered_by").is_none(), "{status}");
@@ -428,10 +430,10 @@ fn fx_by(by: Option<&'static str>) -> (Fx, Arc<By>) {
     (fx_with(|_| reg.clone()), reg)
 }
 
-fn peer_node(url: Option<&str>) -> (NodeInfo, String) {
+fn peer_node(addr: Option<&str>) -> (NodeInfo, String) {
     let id = ember_network::transport::SecretKey::generate().peer_id().to_string();
     let mut i = info();
-    i.url = url.map(String::from);
+    i.addrs = addr.map(|a| a.parse().unwrap()).into_iter().collect();
     i.peer_id = Some(id.clone());
     (i, id)
 }
@@ -452,7 +454,7 @@ async fn status_of(f: &Fx, id: &str) -> Value {
 async fn fr_c2_confirm_accepts_a_matching_expect_fingerprint_in_any_case_and_spacing() {
     let h_of = |f: &Fx| format!("Bearer {}", f.token);
     for style in 0..3 {
-        let (f, reg) = fx_by(Some("url"));
+        let (f, reg) = fx_by(Some("peer"));
         let (i, id) = peer_node(None);
         let eid = redeem_info(&f, "box", &i);
         let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
@@ -476,7 +478,7 @@ async fn fr_c2_confirm_accepts_a_matching_expect_fingerprint_in_any_case_and_spa
 
 #[tokio::test]
 async fn fr_c2_confirm_with_a_wrong_fingerprint_is_409_and_nothing_is_registered() {
-    let (f, reg) = fx_by(Some("url"));
+    let (f, reg) = fx_by(Some("peer"));
     let h = format!("Bearer {}", f.token);
     let (i, _) = peer_node(None);
     let eid = redeem_info(&f, "box", &i);
@@ -492,7 +494,7 @@ async fn fr_c2_confirm_with_a_wrong_fingerprint_is_409_and_nothing_is_registered
 
 #[tokio::test]
 async fn fr_c2_expect_fingerprint_for_a_node_without_a_peer_id_is_a_mismatch() {
-    let (f, reg) = fx_by(Some("url"));
+    let (f, reg) = fx_by(Some("peer"));
     let h = format!("Bearer {}", f.token);
     let eid = redeem_info(&f, "box", &info());
     let (st, body, _) = call(
@@ -510,7 +512,7 @@ async fn fr_c2_expect_fingerprint_for_a_node_without_a_peer_id_is_a_mismatch() {
 
 #[tokio::test]
 async fn fr_c2_a_malformed_expect_fingerprint_is_400() {
-    let (f, reg) = fx_by(Some("url"));
+    let (f, reg) = fx_by(Some("peer"));
     let h = format!("Bearer {}", f.token);
     let (i, _) = peer_node(None);
     let eid = redeem_info(&f, "box", &i);
@@ -524,7 +526,7 @@ async fn fr_c2_a_malformed_expect_fingerprint_is_400() {
 }
 
 #[tokio::test]
-async fn fr_c2_the_peer_path_needs_expect_fingerprint_and_a_url_path_does_not() {
+async fn fr_c2_the_peer_path_needs_expect_fingerprint() {
     let (f, reg) = fx_by(Some("peer"));
     let h = format!("Bearer {}", f.token);
     let (i, id) = peer_node(None);
@@ -544,27 +546,20 @@ async fn fr_c2_the_peer_path_needs_expect_fingerprint_and_a_url_path_does_not() 
     let (st, _, text) =
         call(&f.app, Method::POST, &path(&eid, "/confirm"), Some(&h), Some(json!({ "expect_fingerprint": fp }))).await;
     assert_eq!(st, StatusCode::OK, "{text}");
-
-    // The url path confirms as before, with no fingerprint.
-    let (f, _) = fx_by(Some("url"));
-    let h = format!("Bearer {}", f.token);
-    let (i, _) = peer_node(Some("http://192.168.0.9:8741"));
-    let eid = redeem_info(&f, "box", &i);
-    let (st, _, text) = call(&f.app, Method::POST, &path(&eid, "/confirm"), Some(&h), None).await;
-    assert_eq!(st, StatusCode::OK, "{text}");
 }
 
 #[tokio::test]
 async fn fr_c2_status_route_carries_registered_by_only_while_awaiting_and_only_with_a_registrar() {
-    let (f, _) = fx_by(Some("url"));
+    let (f, _) = fx_by(Some("peer"));
     let h = format!("Bearer {}", f.token);
-    // A url and a peer id together: both are shown and the url is what would be used.
-    let (i, id) = peer_node(Some("http://192.168.0.9:8741"));
+    // A transport address and a peer id together: both are shown; the peer id is what is used.
+    let (i, id) = peer_node(Some("192.168.0.9:7000"));
     let eid = redeem_info(&f, "box", &i);
     let b = status_of(&f, &eid).await;
-    assert_eq!(b["registered_by"], "url");
+    assert_eq!(b["registered_by"], "peer");
     assert_eq!(b["node_info"]["peer_id"], id.as_str());
-    assert_eq!(b["node_info"]["url"], "http://192.168.0.9:8741");
+    assert_eq!(b["node_info"]["addrs"][0], "192.168.0.9:7000");
+    assert!(b["node_info"].get("url").is_none(), "{b}");
     let (st, _, _) = call(&f.app, Method::POST, &path(&eid, "/deny"), Some(&h), None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(status_of(&f, &eid).await.get("registered_by").is_none());
@@ -573,12 +568,6 @@ async fn fr_c2_status_route_carries_registered_by_only_while_awaiting_and_only_w
     let (i, _) = peer_node(None);
     let eid = redeem_info(&f, "box", &i);
     assert_eq!(status_of(&f, &eid).await["registered_by"], "peer");
-
-    let (f, _) = fx_by(Some("observed"));
-    let mut bare = info();
-    bare.url = None;
-    let eid = redeem_info(&f, "box", &bare);
-    assert_eq!(status_of(&f, &eid).await["registered_by"], "observed");
 
     // A registrar that cannot say (the trait default, here the plain Fake): no key.
     let f = fx(Arc::new(Fake::default()));
@@ -640,7 +629,7 @@ async fn fr_c2_post_computers_with_a_duplicate_peer_is_400_and_the_real_confirm_
     );
     let h = format!("Bearer {token}");
     let mut i = info();
-    i.url = None;
+    i.addrs.clear();
     i.peer_id = Some(id.clone());
     let m = enrol.mint("dup", now_ms(), None, BASE).unwrap();
     let eid = enrol.redeem(m.code.expose(), &i, now_ms(), SRC).unwrap().enrol_id;

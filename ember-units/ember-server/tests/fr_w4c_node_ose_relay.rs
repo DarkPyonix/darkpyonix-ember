@@ -7,14 +7,16 @@
 //! endpoint with nothing replaced, and forwards an extension install
 //! (`POST /api/computers/{id}/ide/extensions`).
 //!
-//! The node is a real in-process `ember-node` on a loopback port. Its manager is a fake: an axum
+//! The node is a real in-process `ember-node` on the in-memory transport. Its manager is a fake: an axum
 //! server with the launch and extension routes and a page under `/ide/ose/` that needs the ticket
 //! cookie, or, for relay tests, a loopback TCP listener that records and echoes (registered with
-//! `EditorRelays::register_launch_for_test`). Not covered: a real manager and editor server, a
-//! second computer, a node reached over the transport (the bridge uses the same `NodeClient`
-//! either way), and a node that hangs while a bridged relay closes.
+//! `EditorRelays::register_launch_for_test`). The node is reached over the in-memory transport by
+//! its peer id (FR-X9h). Not covered: a real manager and editor server, a second computer, and a
+//! node that hangs while a bridged relay closes.
 
 #![cfg(unix)]
+
+mod mem_node;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -25,14 +27,15 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
-use ember_node::api::{self as node_api, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerEndpoint, ManagerSource};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
 use ember_server::api::ide_extensions;
-use ember_server::computers::{self, Computers, Registry};
+use ember_server::computers::{Computer, Computers, Registry};
+use mem_node::{nobody, MemNet};
 use ember_server::channels::guest::guest_router;
 use ember_server::devices::{Devices, Scope};
 use ember_server::guest_door::GuestDoor;
@@ -180,9 +183,9 @@ async fn start_fake_manager() -> (String, FakeManager) {
     (url, m)
 }
 
-/// A real node on a loopback port, with the editor relays the test built.
+/// A real node (served to a server by [`ServerFx::add`]), with the editor relays the test built.
 struct NodeFx {
-    url: String,
+    node: Node,
     /// Allowed root (canonical).
     root: PathBuf,
     /// A sibling directory outside the root.
@@ -200,10 +203,7 @@ async fn start_node(editor: EditorRelays) -> NodeFx {
     std::fs::create_dir_all(&outside).unwrap();
     let editor = Arc::new(editor);
     let node = Node::with_editor(NodeConfig::new(NODE_TOKEN, vec![root.clone()]), editor.clone()).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(node_api::serve(listener, node));
-    NodeFx { url, root, outside, editor, _dir: dir }
+    NodeFx { node, root, outside, editor, _dir: dir }
 }
 
 /// A node with no manager: its launches are only those a test registers.
@@ -227,6 +227,7 @@ fn reg(node: &NodeFx, addr: SocketAddr) -> String {
 struct ServerFx {
     store: Arc<Store>,
     computers: Arc<Computers>,
+    mem: MemNet,
     app: Router,
     _dir: tempfile::TempDir,
 }
@@ -235,7 +236,8 @@ fn server() -> ServerFx {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
-    let computers = Computers::new(Registry::new(store.clone()), computers::default_connector());
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::new(store.clone()));
     let server_ose = Arc::new(OseManager::with_data_root(None, dir.path().join("server-ose-data")));
     let app = ide::router_with_computers_and_editor(
         sessions,
@@ -244,7 +246,21 @@ fn server() -> ServerFx {
         Arc::new(EditorRelays::new(ManagerSource::none())),
     )
     .merge(ide_extensions::router(computers.clone(), server_ose));
-    ServerFx { store, computers, app, _dir: dir }
+    ServerFx { store, computers, mem, app, _dir: dir }
+}
+
+impl ServerFx {
+    /// Serves `node` on this server's transport network (a new peer id each time) and registers
+    /// it by that peer id with `token`.
+    fn add(&self, name: &str, node: &NodeFx, token: &str) -> Computer {
+        let served = self.mem.serve(node.node.clone());
+        self.computers.registry().insert_peer(name, &served.addr, token).unwrap()
+    }
+
+    /// Registers a computer no node answers for.
+    fn add_gone(&self, name: &str, token: &str) -> Computer {
+        self.computers.registry().insert_peer(name, &nobody(), token).unwrap()
+    }
 }
 
 async fn get_json(app: &Router, uri: &str) -> (StatusCode, String) {
@@ -304,7 +320,7 @@ async fn fr_w4c_ide_launch_for_node_computer_calls_node_and_returns_server_relay
     let (manager_url, manager) = start_fake_manager().await;
     let node = start_node(with_manager(&manager_url)).await;
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
 
     let (ember, text) = ember_target_for(&s, &node.root, &computer.id).await;
     assert_eq!(ember["available"], true, "{ember}");
@@ -337,13 +353,13 @@ async fn fr_w4c_ide_launch_for_node_computer_calls_node_and_returns_server_relay
 
     // A node with no manager: unavailable, and the reason says so.
     let bare = start_node(no_manager()).await;
-    let bare_computer = s.computers.registry().insert("bare", &bare.url, NODE_TOKEN).unwrap();
+    let bare_computer = s.add("bare", &bare, NODE_TOKEN);
     let (ember, _) = ember_target_for(&s, &bare.root, &bare_computer.id).await;
     assert_eq!(ember["available"], false, "{ember}");
     assert!(ember["reason"].as_str().unwrap().contains("DarkPyonix manager is not installed"), "{ember}");
 
     // A node that does not answer: unavailable, and the reason says so.
-    let gone = s.computers.registry().insert("gone", "http://127.0.0.1:1", "tok").unwrap();
+    let gone = s.add_gone("gone", "tok");
     let (ember, _) = ember_target_for(&s, &node.root, &gone.id).await;
     assert_eq!(ember["available"], false, "{ember}");
     assert!(ember["reason"].as_str().unwrap().starts_with("node unreachable"), "{ember}");
@@ -399,7 +415,7 @@ async fn fr_w4c_server_ide_relay_bridges_to_node_and_ends_on_device_revoke() {
     let (ose_addr, fake) = start_fake_ose().await;
     let launch_id = reg(&node, ose_addr);
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
     let relay = format!("/api/computers/{}/ide/relay/{launch_id}", computer.id);
 
     // The server's routes over the transport, behind the device gate.
@@ -486,7 +502,7 @@ async fn fr_w4c_server_ide_extensions_forwards_to_node() {
     let (manager_url, manager) = start_fake_manager().await;
     let node = start_node(with_manager(&manager_url)).await;
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
     let uri = format!("/api/computers/{}/ide/extensions", computer.id);
 
     let (status, v) = post_json(&s.app, &uri, r#"{"id":"good.ext","version":"1.2.3"}"#).await;
@@ -511,14 +527,14 @@ async fn fr_w4c_server_ide_extensions_forwards_to_node() {
 
     // A node without a manager: its 503 and reason.
     let bare = start_node(no_manager()).await;
-    let bare_computer = s.computers.registry().insert("bare", &bare.url, NODE_TOKEN).unwrap();
+    let bare_computer = s.add("bare", &bare, NODE_TOKEN);
     let (status, v) =
         post_json(&s.app, &format!("/api/computers/{}/ide/extensions", bare_computer.id), r#"{"id":"a.b"}"#).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert_eq!(v["code"], "manager_not_installed", "{v}");
 
     // A node that does not answer is 502; an unknown computer is 404.
-    let gone = s.computers.registry().insert("gone", "http://127.0.0.1:1", "tok").unwrap();
+    let gone = s.add_gone("gone", "tok");
     let (status, v) =
         post_json(&s.app, &format!("/api/computers/{}/ide/extensions", gone.id), r#"{"id":"a.b"}"#).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
@@ -535,7 +551,7 @@ async fn fr_w4c_server_ide_extensions_uninstall_forwards_to_node() {
     let (manager_url, manager) = start_fake_manager().await;
     let node = start_node(with_manager(&manager_url)).await;
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
     let base = format!("/api/computers/{}/ide/extensions", computer.id);
 
     // The manager removed it: its 204 comes back.
@@ -556,7 +572,7 @@ async fn fr_w4c_server_ide_extensions_uninstall_forwards_to_node() {
     assert_eq!(v["error"]["data"]["output"], "extension not installed", "{v}");
 
     // A stale node token is 502 `node_auth_failed`, never the node's 401.
-    let stale = s.computers.registry().insert("stale", &node.url, "stale-node-token").unwrap();
+    let stale = s.add("stale", &node, "stale-node-token");
     let (status, v) = delete_json(&s.app, &format!("/api/computers/{}/ide/extensions/good.ext", stale.id)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
     assert_eq!(v["code"], "node_auth_failed", "{v}");
@@ -564,13 +580,13 @@ async fn fr_w4c_server_ide_extensions_uninstall_forwards_to_node() {
 
     // A node without a manager: its 503 and reason.
     let bare = start_node(no_manager()).await;
-    let bare_computer = s.computers.registry().insert("bare", &bare.url, NODE_TOKEN).unwrap();
+    let bare_computer = s.add("bare", &bare, NODE_TOKEN);
     let (status, v) = delete_json(&s.app, &format!("/api/computers/{}/ide/extensions/a.b", bare_computer.id)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert_eq!(v["code"], "manager_not_installed", "{v}");
 
     // A node that does not answer is 502; an unknown computer is 404.
-    let gone = s.computers.registry().insert("gone", "http://127.0.0.1:1", "tok").unwrap();
+    let gone = s.add_gone("gone", "tok");
     let (status, v) = delete_json(&s.app, &format!("/api/computers/{}/ide/extensions/a.b", gone.id)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
     assert!(v["error"].as_str().unwrap().starts_with("node unreachable"), "{v}");
@@ -656,8 +672,8 @@ async fn fr_w4c_stale_node_token_is_502_node_auth_failed_on_relay_and_install() 
     let (ose_addr, fake) = start_fake_ose().await;
     let launch_id = reg(&node, ose_addr);
     let s = server();
-    let stale = s.computers.registry().insert("stale", &node.url, STALE).unwrap();
-    let good = s.computers.registry().insert("good", &node.url, NODE_TOKEN).unwrap();
+    let stale = s.add("stale", &node, STALE);
+    let good = s.add("good", &node, NODE_TOKEN);
     let addr = serve_tcp(s.app.clone()).await;
 
     let check = |what: &str, status: u16, v: &Value| {
@@ -700,7 +716,7 @@ async fn fr_w4c_pings_alone_keep_a_bridged_relay_alive_and_silence_ends_it() {
     let (ose_addr, fake) = start_fake_ose().await;
     let launch_id = reg(&node, ose_addr);
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
     let addr = serve_tcp(s.app.clone()).await;
     let mut ws = tcp_ws(addr, &format!("/api/computers/{}/ide/relay/{launch_id}", computer.id)).await;
     wait_for("the OSE connection", WAIT, || fake.live.load(Ordering::SeqCst) == 1).await;
@@ -731,7 +747,7 @@ async fn fr_w4c_relay_refusals_origin_unreachable_limit_and_ose_down() {
     let (ose_addr, fake) = start_fake_ose().await;
     let launch_id = reg(&node, ose_addr);
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
     let relay = format!("/api/computers/{}/ide/relay/{launch_id}", computer.id);
     let addr = serve_tcp(s.app.clone()).await;
 
@@ -741,7 +757,7 @@ async fn fr_w4c_relay_refusals_origin_unreachable_limit_and_ose_down() {
     assert_eq!(fake.live.load(Ordering::SeqCst), 0, "a refused origin dialed the OSE");
 
     // A node that does not answer.
-    let gone = s.computers.registry().insert("gone", "http://127.0.0.1:1", "tok").unwrap();
+    let gone = s.add_gone("gone", "tok");
     let (status, v) =
         upgrade_answer(addr, &format!("/api/computers/{}/ide/relay/{launch_id}", gone.id), None).await;
     assert_eq!(status, 502, "{v}");
@@ -767,7 +783,7 @@ async fn fr_w4c_relay_of_a_registered_computer_needs_a_full_scope_device() {
     let (ose_addr, fake) = start_fake_ose().await;
     let launch_id = reg(&node, ose_addr);
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
     let relay = format!("/api/computers/{}/ide/relay/{launch_id}", computer.id);
 
     // The transport door as `main.rs` serves it: with the device scopes.
@@ -800,7 +816,7 @@ async fn fr_w4c_relay_of_a_registered_computer_needs_a_full_scope_device() {
 #[tokio::test]
 async fn fr_w4c_registered_computer_relay_is_404_on_the_guest_door() {
     let s = server();
-    let computer = s.computers.registry().insert("box", "http://127.0.0.1:1", NODE_TOKEN).unwrap();
+    let computer = s.add_gone("box", NODE_TOKEN);
     let sessions = Sessions::new(s.store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let door = GuestDoor::from_lookup(
         |k| (k == "EMBER_GUEST_LISTEN").then(|| "127.0.0.1:9000".to_string()),
@@ -862,7 +878,7 @@ async fn fr_w4c_vscode_target_of_a_node_computer_is_a_relay_launch_without_token
     let (manager_url, _manager) = start_fake_manager().await;
     let node = start_node(with_manager(&manager_url)).await;
     let s = server();
-    let computer = s.computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computer = s.add("box", &node, NODE_TOKEN);
 
     let sid = s.store.create_session("proj", AgentKind::Scripted, &node.root.to_string_lossy(), None, "t").unwrap().id;
     let (status, text) = get_json(&s.app, &format!("/api/sessions/{sid}/ide?computer={}", computer.id)).await;
@@ -916,8 +932,9 @@ enum NodeAnswer {
 const MANAGER_LAUNCH_ID: &str = "0123456789abcdef0123456789abcdef";
 const TCP_LAUNCH_ID: &str = "fedcba9876543210fedcba9876543210";
 
-/// A stand-in node on a loopback port that records the body of every `POST /ide/ose`.
-async fn start_recording_node(answer: NodeAnswer) -> (String, Arc<Mutex<Vec<Value>>>) {
+/// A stand-in node on `s`'s transport network that records the body of every `POST /ide/ose`;
+/// answers its peer address.
+async fn start_recording_node(s: &ServerFx, answer: NodeAnswer) -> (PeerAddr, Arc<Mutex<Vec<Value>>>) {
     use axum::routing::post;
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen = calls.clone();
@@ -940,10 +957,7 @@ async fn start_recording_node(answer: NodeAnswer) -> (String, Arc<Mutex<Vec<Valu
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, calls)
+    (s.mem.serve_router(app).addr, calls)
 }
 
 /// The targets a recorded call asked for (`ember` when the body has none).
@@ -960,9 +974,9 @@ fn recorded_targets(calls: &Mutex<Vec<Value>>) -> Vec<String> {
 /// for VS Code until it is picked.
 #[tokio::test]
 async fn fr_w4c_listing_the_targets_starts_no_vscode_ose() {
-    let (url, calls) = start_recording_node(NodeAnswer::Current).await;
     let s = server();
-    let computer = s.computers.registry().insert("box", &url, NODE_TOKEN).unwrap();
+    let (addr, calls) = start_recording_node(&s, NodeAnswer::Current).await;
+    let computer = s.computers.registry().insert_peer("box", &addr, NODE_TOKEN).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let sid = s.store.create_session("proj", AgentKind::Scripted, &folder.path().to_string_lossy(), None, "t").unwrap().id;
 
@@ -981,9 +995,9 @@ async fn fr_w4c_listing_the_targets_starts_no_vscode_ose() {
 /// computer's name resolves as on the listing.
 #[tokio::test]
 async fn fr_w4c_picking_vscode_starts_its_ose_and_answers_the_launch() {
-    let (url, calls) = start_recording_node(NodeAnswer::Current).await;
     let s = server();
-    let computer = s.computers.registry().insert("box", &url, NODE_TOKEN).unwrap();
+    let (addr, calls) = start_recording_node(&s, NodeAnswer::Current).await;
+    let computer = s.computers.registry().insert_peer("box", &addr, NODE_TOKEN).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let cwd = folder.path().to_string_lossy().into_owned();
     let sid = s.store.create_session("proj", AgentKind::Scripted, &cwd, None, "t").unwrap().id;
@@ -1039,7 +1053,7 @@ async fn fr_w4c_picking_vscode_on_an_unavailable_computer_is_an_error() {
     };
 
     // A node that does not answer.
-    let gone = s.computers.registry().insert("gone", "http://127.0.0.1:1", NODE_TOKEN).unwrap();
+    let gone = s.add_gone("gone", NODE_TOKEN);
     let (status, body) = pick(gone.id.clone()).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["code"], ide::NODE_UNREACHABLE, "{body}");
@@ -1047,7 +1061,7 @@ async fn fr_w4c_picking_vscode_on_an_unavailable_computer_is_an_error() {
 
     // A node with no manager.
     let node = start_node(no_manager()).await;
-    let bare = s.computers.registry().insert("bare", &node.url, NODE_TOKEN).unwrap();
+    let bare = s.add("bare", &node, NODE_TOKEN);
     let sid_on_node =
         s.store.create_session("proj", AgentKind::Scripted, &node.root.to_string_lossy(), None, "t").unwrap().id;
     let (status, body) =
@@ -1060,7 +1074,7 @@ async fn fr_w4c_picking_vscode_on_an_unavailable_computer_is_an_error() {
     let (manager_url, manager) = start_fake_manager().await;
     *manager.launch_status.lock().unwrap() = 409;
     let managed = start_node(with_manager(&manager_url)).await;
-    let missing = s.computers.registry().insert("missing", &managed.url, NODE_TOKEN).unwrap();
+    let missing = s.add("missing", &managed, NODE_TOKEN);
     let sid_on_managed =
         s.store.create_session("proj", AgentKind::Scripted, &managed.root.to_string_lossy(), None, "t").unwrap().id;
     let (status, body) =
@@ -1070,8 +1084,8 @@ async fn fr_w4c_picking_vscode_on_an_unavailable_computer_is_an_error() {
     assert_eq!(body["error"], "the ose editor server is not installed", "{body}");
 
     // A node older than D55: it ignored `target` and answered a token.
-    let (old_url, calls) = start_recording_node(NodeAnswer::BeforeD55).await;
-    let old = s.computers.registry().insert("old", &old_url, NODE_TOKEN).unwrap();
+    let (old_addr, calls) = start_recording_node(&s, NodeAnswer::BeforeD55).await;
+    let old = s.computers.registry().insert_peer("old", &old_addr, NODE_TOKEN).unwrap();
     let (status, body) = pick(old.id.clone()).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["code"], ide::NODE_TOO_OLD_FOR_VSCODE_CODE, "{body}");

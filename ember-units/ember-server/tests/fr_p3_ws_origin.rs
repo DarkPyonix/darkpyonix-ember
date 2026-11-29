@@ -1,16 +1,20 @@
 //! FR-P3: the terminal attach WebSocket refuses a cross-site browser page (cross-site WebSocket
 //! hijacking). Browsers send `Origin` on a WebSocket and apply no CORS, so the server checks it.
-//! No `Origin` (native clients) and a same-host or loopback `Origin` still attach.
+//! No `Origin` (native clients) and a same-host or loopback `Origin` still attach. The node is on
+//! the in-memory transport, registered by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
-use ember_server::computers::{self, Computers, Registry};
+use ember_server::computers::{self, Registry};
+use mem_node::MemNet;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use futures::{SinkExt, StreamExt};
@@ -24,6 +28,7 @@ struct Fx {
     base: String,
     cid: String,
     tid: String,
+    _mem: MemNet,
     _dir: tempfile::TempDir,
 }
 
@@ -31,15 +36,13 @@ async fn setup() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node));
+    let mem = MemNet::new();
+    let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let computers = mem.computers(Registry::new(store));
     let app = computers::terms::router(computers.clone()).merge(computers::api::router(computers, sessions));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = l.local_addr().unwrap().to_string();
@@ -48,7 +51,7 @@ async fn setup() -> Fx {
     let c = reqwest::Client::new();
     let r = c
         .post(format!("http://{base}/api/computers"))
-        .json(&json!({ "name": "box", "url": node_url, "token": TOKEN }))
+        .json(&json!({ "name": "box", "peer": node.addr.peer.to_string(), "token": TOKEN }))
         .send()
         .await
         .unwrap();
@@ -64,7 +67,7 @@ async fn setup() -> Fx {
         .await
         .unwrap();
     let created: TermCreateResponse = r.json().await.unwrap();
-    Fx { base, cid, tid: created.term.id, _dir: dir }
+    Fx { base, cid, tid: created.term.id, _mem: mem, _dir: dir }
 }
 
 fn hello() -> String {

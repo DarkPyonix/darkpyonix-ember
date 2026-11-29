@@ -1,10 +1,13 @@
 //! FR-X7: the node's metrics sample relayed under `/api/computers/{id}/metrics`, against a
 //! real `ember_node` and a real server listener.
+//! The node is on the in-memory transport, registered by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::MetricsSample;
 use ember_server::agents::scripted::ScriptedAdapter;
@@ -12,6 +15,7 @@ use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
+use mem_node::MemNet;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "node-token";
@@ -25,15 +29,13 @@ async fn fr_x7_metrics_relay_returns_the_node_sample_and_errors_map() {
     within(async {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let node_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(api::serve(listener, node));
+        let mem = MemNet::new();
+        let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap());
 
         let store = Arc::new(Store::open_in_memory().unwrap());
         let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
         let sessions = Sessions::new(store.clone(), adapters);
-        let computers = Computers::new(Registry::new(store), computers::default_connector());
+        let computers = mem.computers(Registry::new(store));
         let app = computers::metrics::router(computers.clone()).merge(computers::api::router(computers, sessions));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -42,7 +44,7 @@ async fn fr_x7_metrics_relay_returns_the_node_sample_and_errors_map() {
         let c = reqwest::Client::new();
         let r = c
             .post(format!("{base}/api/computers"))
-            .json(&json!({ "name": "box", "url": node_url, "token": TOKEN }))
+            .json(&json!({ "name": "box", "peer": node.addr.peer.to_string(), "token": TOKEN }))
             .send()
             .await
             .unwrap();

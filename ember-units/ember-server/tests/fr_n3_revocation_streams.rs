@@ -16,6 +16,10 @@
 //! hyper drops it is hyper's behaviour; a request that already reached a handler may finish its
 //! side effects), and the wire of the real transport backends (`CLOSE_REVOKED` over real sockets is
 //! covered by the transport crate's gate tests).
+//!
+//! The node is on an in-memory transport of its own, registered by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,13 +27,14 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::routing::get;
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
+use mem_node::MemNet;
 use ember_server::devices::Devices;
 use ember_server::session::{Push, Sessions};
 use ember_server::store::Store;
@@ -284,7 +289,9 @@ async fn fr_n7_session_created_by_a_revoked_device_survives_the_revocation() {
 // ---- terminal attach ----
 
 struct NodeFx {
-    url: String,
+    mem: MemNet,
+    addr: PeerAddr,
+    /// The node reached without the server's relay (the test's own view of it).
     direct: NodeClient,
     root: std::path::PathBuf,
     _dir: tempfile::TempDir,
@@ -294,11 +301,10 @@ async fn start_node() -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    NodeFx { direct: NodeClient::new(&url, NODE_TOKEN).unwrap(), url, root, _dir: dir }
+    let mem = MemNet::new();
+    let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap()).addr;
+    let direct = NodeClient::over_transport(mem.dialer(), addr.clone(), NODE_TOKEN);
+    NodeFx { mem, addr, direct, root, _dir: dir }
 }
 
 fn hello(device: &str) -> String {
@@ -320,8 +326,8 @@ fn hello(device: &str) -> String {
 async fn fr_n3_revoked_device_terminal_attach_closes_and_the_terminal_keeps_running() {
     let node = start_node().await;
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
-    let computer = computers.registry().insert("box", &node.url, NODE_TOKEN).unwrap();
+    let computers = node.mem.computers(Registry::new(store));
+    let computer = computers.register("box", &node.addr, NODE_TOKEN).unwrap();
     let f = fixture(Some(computers));
 
     let phone_t = f.net.transport();

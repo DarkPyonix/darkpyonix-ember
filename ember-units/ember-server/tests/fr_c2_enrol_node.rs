@@ -1272,7 +1272,7 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
         .find(|c| c["id"].as_str() == Some(out.computer_id.as_str()))
         .expect("enrolled transport node in list");
     assert_eq!(entry["name"].as_str(), Some("nat-box"));
-    assert_eq!(entry["url"].as_str(), Some(""));
+    assert!(entry.get("url").is_none(), "{entry}");
     assert_eq!(entry["peer"].as_str(), Some(node_peer_id.as_str()));
     assert_eq!(entry["reachable"].as_bool(), Some(true), "{entry}");
 

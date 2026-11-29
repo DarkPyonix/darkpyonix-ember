@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use ember_client::core::api::Api;
-use ember_client::core::transfers::{offer_to, prepare, sha256_hex, upload_to, TransferError, TransferTarget, UploadEnd, UploadOptions};
+use ember_client::core::transfers::{offer_to, prepare, sha256_hex, upload_to, TransferTarget, UploadEnd, UploadOptions};
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_server::computers::{self, Computers, Registry};
@@ -33,8 +33,7 @@ async fn fr_f14_upload_to_a_computer_stores_the_file_on_its_node() {
         None,
         Some(dialer),
     );
-    let pi = comps.register_peer("pi", &node_t.local_addr(), TOKEN).unwrap().id;
-    let lan = comps.register("lan", "http://127.0.0.1:9", TOKEN).unwrap().id;
+    let pi = comps.register("pi", &node_t.local_addr(), TOKEN).unwrap().id;
 
     let app = computers::transfers::router(comps);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -66,8 +65,4 @@ async fn fr_f14_upload_to_a_computer_stores_the_file_on_its_node() {
         other => panic!("unexpected end {other:?}"),
     }
     assert_eq!(std::fs::read(state.join("received/photo.jpg")).unwrap(), data);
-
-    // A computer registered by plain HTTP is refused with its own reason.
-    let refused = offer_to(&api, &TransferTarget::Computer(lan), "MacBook", None, &files).await.unwrap_err();
-    assert_eq!(refused, TransferError::InsecureTarget);
 }

@@ -1,10 +1,13 @@
 //! FR-P7: the node's listening ports relayed under `/api/computers/{id}/ports`, against a real
 //! `ember_node` (with a job that listens) and a real server listener.
+//! The node is on the in-memory transport, registered by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
+use ember_node::api::Node;
 use ember_network::node_proto::client::{shell, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::{JobRequest, PortsResponse};
@@ -14,6 +17,7 @@ use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
+use mem_node::MemNet;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "node-token";
@@ -27,15 +31,13 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
     within(async {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let node_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(api::serve(listener, node));
+        let mem = MemNet::new();
+        let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap());
 
         let store = Arc::new(Store::open_in_memory().unwrap());
         let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
         let sessions = Sessions::new(store.clone(), adapters);
-        let computers = Computers::new(Registry::new(store), computers::default_connector());
+        let computers = mem.computers(Registry::new(store));
         let app = computers::ports::router(computers.clone()).merge(computers::api::router(computers, sessions));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -44,7 +46,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
         let c = reqwest::Client::new();
         let r = c
             .post(format!("{base}/api/computers"))
-            .json(&json!({ "name": "box", "url": node_url, "token": TOKEN }))
+            .json(&json!({ "name": "box", "peer": node.addr.peer.to_string(), "token": TOKEN }))
             .send()
             .await
             .unwrap();
@@ -61,7 +63,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
         // A node job that listens shows up through the relay (Linux and macOS, with python3).
         let have_python = std::process::Command::new("python3").arg("--version").output().is_ok();
         if have_python && cfg!(any(target_os = "linux", target_os = "macos")) {
-            let nc = NodeClient::new(&node_url, TOKEN).unwrap();
+            let nc = NodeClient::over_transport(mem.dialer(), node.addr.clone(), TOKEN);
             let script = "python3 -c 'import socket,time;s=socket.socket();s.bind((\"127.0.0.1\",0));s.listen();print(s.getsockname()[1],flush=True);time.sleep(60)'";
             let job = nc.start_job(&JobRequest { command: shell(script, &root), label: None }).await.unwrap();
             let port: u16 = loop {

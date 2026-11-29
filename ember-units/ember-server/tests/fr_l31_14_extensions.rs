@@ -8,6 +8,7 @@
 #![cfg(unix)]
 
 mod common;
+mod mem_node;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ use ember_server::api::ide_extensions::{
 };
 use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::{self, Computers, Registry};
+use mem_node::{nobody, MemNet};
 use ember_node::ose::{InstallError, OseManager};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
@@ -64,6 +66,8 @@ struct Fx {
     root: PathBuf,
     dir: tempfile::TempDir,
     computers: Arc<Computers>,
+    /// The server's transport network, kept alive for the test.
+    _mem: MemNet,
 }
 
 const RECORD: &str = r#"printf '%s\n' "$@" > "$(dirname "$0")/argv.txt"; echo "ran $$" >> "$(dirname "$0")/runs.txt""#;
@@ -88,11 +92,12 @@ async fn fx(script: &str) -> Fx {
     let root = dir.path().join("ose-data");
     let ose = Arc::new(OseManager::with_data_root(Some(bin), root.clone()).with_install_timeout(Duration::from_millis(5000)));
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::new(store));
     let router = ide_extensions::router_with_gallery(computers.clone(), ose, Gallery::with_base(&base));
     let token = auth::load_or_create_token(dir.path()).unwrap();
     let a = ServerAuth::new(token.clone(), LISTEN.parse().unwrap(), []);
-    Fx { app: auth::protect(router, a), token, upstream, argv: dir.path().join("argv.txt"), root, dir, computers }
+    Fx { app: auth::protect(router, a), token, upstream, argv: dir.path().join("argv.txt"), root, dir, computers, _mem: mem }
 }
 
 fn set_answer(f: &Fx, status: u16, headers: &[(&str, &str)], body: &[u8]) {
@@ -359,7 +364,7 @@ async fn fr_l31_14_uninstall_on_an_unreachable_computer_is_502_and_an_unknown_on
     let f = fx("").await;
     let (st, _) = uninstall(&f, "nope", "a.b").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let c = f.computers.registry().insert("peer", "http://127.0.0.1:1", "tok").unwrap();
+    let c = f.computers.registry().insert_peer("peer", &nobody(), "tok").unwrap();
     let (st, body) = uninstall(&f, &c.id, "a.b").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
     assert!(body["error"].as_str().unwrap().starts_with("node unreachable"), "{body}");

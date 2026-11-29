@@ -1,5 +1,8 @@
 //! FR-G13: `GET /api/integrations/github` aggregates the nodes' `POST /git/github` answers.
-//! The node is a stub that answers per repository directory and counts its calls.
+//! The node is a stub that answers per repository directory and counts its calls, reached over
+//! the in-memory transport by its peer id (FR-X9h).
+
+mod mem_node;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -12,7 +15,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
-use ember_server::computers::{self, Computers, Registry};
+use ember_server::computers::{Computers, Registry};
+use mem_node::MemNet;
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
@@ -23,7 +27,7 @@ use tower::ServiceExt;
 type Answers = Arc<Mutex<HashMap<String, (u16, Value)>>>;
 
 struct Node {
-    url: String,
+    app: Router,
     answers: Answers,
     calls: Arc<Mutex<Vec<String>>>,
 }
@@ -44,10 +48,7 @@ async fn stub_node() -> Node {
     let answers: Answers = Arc::new(Mutex::new(HashMap::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = Router::new().route("/git/github", post(github)).with_state(S { answers: answers.clone(), calls: calls.clone() });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Node { url, answers, calls }
+    Node { app, answers, calls }
 }
 
 struct Fixture {
@@ -55,16 +56,19 @@ struct Fixture {
     computers: Arc<Computers>,
     node: Node,
     computer: String,
+    _mem: MemNet,
 }
 
 async fn fixture() -> Fixture {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let mem = MemNet::new();
+    let computers = mem.computers(Registry::new(store));
     let node = stub_node().await;
-    let c = computers.registry().insert("studio", &node.url, "tok").unwrap();
-    Fixture { sessions, computers, node, computer: c.id }
+    let served = mem.serve_router(node.app.clone());
+    let c = computers.registry().insert_peer("studio", &served.addr, "tok").unwrap();
+    Fixture { sessions, computers, node, computer: c.id, _mem: mem }
 }
 
 impl Fixture {

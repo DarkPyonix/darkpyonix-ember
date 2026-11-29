@@ -1,14 +1,17 @@
 //! FR-X6 / INTENT D19: the agent CLI's API traffic leaves through the session's current
 //! computer. A loopback HTTP CONNECT proxy per session tunnels over the node's `/egress`
 //! (in-process fake nodes here; a node that denies loopback shows up as 403, so the status tells
-//! which node dialled).
+//! which node dialled). The nodes are real nodes on the in-memory transport, reached through the
+//! server's dialer (FR-X9h).
+
+mod mem_node;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
-use ember_node::api::{self as node_api, Node};
+use ember_node::api::Node;
 use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_node::egress::EgressPolicy;
@@ -18,20 +21,18 @@ use ember_server::events::SessionStatus;
 use ember_server::store::SessionRecord;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use mem_node::MemNet;
 
 const TOKEN: &str = "node-token";
 
 /// A node; `deny_loopback` makes its egress refuse 127.0.0.0/8 (the "wrong" computer in tests).
-async fn start_node(deny_loopback: bool) -> NodeClient {
+async fn start_node(mem: &MemNet, deny_loopback: bool) -> NodeClient {
     let mut cfg = NodeConfig::new(TOKEN, vec![std::env::temp_dir()]);
     if deny_loopback {
         cfg.egress = EgressPolicy::with_deny_list("loopback").unwrap();
     }
-    let node = Node::new(cfg).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(node_api::serve(listener, node));
-    NodeClient::new(&base, TOKEN).unwrap()
+    let node = mem.serve(Node::new(cfg).unwrap());
+    NodeClient::over_transport(mem.dialer(), node.addr, TOKEN)
 }
 
 async fn echo() -> SocketAddr {
@@ -105,7 +106,8 @@ async fn fr_x6_agent_env_points_at_the_session_proxy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_x6_connect_is_dialled_by_the_node() {
-    let node = start_node(false).await;
+    let mem = MemNet::new();
+    let node = start_node(&mem, false).await;
     let target = echo().await;
     let eg = SessionEgress::new(route_to(Arc::new(Mutex::new(Some(node)))));
     let url = eg.proxy_url("s1").unwrap();
@@ -114,7 +116,7 @@ async fn fr_x6_connect_is_dialled_by_the_node() {
     echoes(&mut s).await;
 
     // A node that refuses the destination: the proxy answers 403, not a direct connection.
-    let denying = start_node(true).await;
+    let denying = start_node(&mem, true).await;
     let eg = SessionEgress::new(route_to(Arc::new(Mutex::new(Some(denying)))));
     let (status, _) = connect(&eg.proxy_url("s1").unwrap(), target).await;
     assert!(status.contains("403"), "{status}");
@@ -131,7 +133,8 @@ async fn fr_x6_main_server_location_dials_directly() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_x6_switching_computer_routes_new_connections_to_the_new_node() {
-    let (a, b) = (start_node(false).await, start_node(true).await);
+    let mem = MemNet::new();
+    let (a, b) = (start_node(&mem, false).await, start_node(&mem, true).await);
     let target = echo().await;
     let current = Arc::new(Mutex::new(Some(a)));
     let eg = SessionEgress::new(route_to(current.clone()));
@@ -224,10 +227,11 @@ async fn fr_x6_proxy_env_injected_for_all_supported_agents() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_x6_domain_target_resolves_on_node_not_server() {
+    let mem = MemNet::new();
     // A domain is sent to the node unresolved; the node resolves `localhost` and applies its
     // loopback deny list, so the 403 shows the node (not this server) did the lookup and dial.
     let echo_addr = echo().await;
-    let denying = start_node(true).await;
+    let denying = start_node(&mem, true).await;
     let eg = SessionEgress::new(route_to(Arc::new(Mutex::new(Some(denying)))));
     let (status, _) = connect_to(&eg.proxy_url("s1").unwrap(), &format!("localhost:{}", echo_addr.port())).await;
     assert!(status.contains("403"), "{status}");
@@ -238,7 +242,8 @@ async fn fr_x6_domain_target_resolves_on_node_not_server() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_x6_ending_a_session_closes_its_open_tunnels() {
-    for node in [None, Some(start_node(false).await)] {
+    let mem = MemNet::new();
+    for node in [None, Some(start_node(&mem, false).await)] {
         let target = echo().await;
         let eg = SessionEgress::new(route_to(Arc::new(Mutex::new(node))));
         let url = eg.proxy_url("s1").unwrap();

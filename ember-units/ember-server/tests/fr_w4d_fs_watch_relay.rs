@@ -1,6 +1,8 @@
 //! FR-W4d (#460): `GET /api/computers/{id}/fs/watch` relays the node's file watch socket, with
-//! the gates of the other fs relay routes. A real `ember_node` over TCP, a real server listener,
-//! and the in-memory transport for the device paths.
+//! the gates of the other fs relay routes. A real `ember_node` registered by its peer id and
+//! reached over the in-memory transport (FR-X9h), a real server listener, and the in-memory
+//! transport for the device paths. The node's own TCP listener is used only by the test to compare
+//! with a direct socket.
 //!
 //! File system event timing varies, so every wait polls with a generous bound.
 
@@ -21,6 +23,9 @@ use futures::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+mod mem_node;
+use mem_node::MemNet;
+
 const TOKEN: &str = "node-token";
 const BOUND: Duration = Duration::from_secs(20);
 /// One heartbeat, the bound FR-N3 gives for a revoked device's streams.
@@ -34,6 +39,7 @@ struct Fx {
     node: NodeClient,
     app: axum::Router,
     store: Arc<Store>,
+    _mem: MemNet,
     _dir: tempfile::TempDir,
 }
 
@@ -48,17 +54,19 @@ async fn fx(limits: WatchLimits) -> Fx {
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_watch_limits(limits);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node));
+    tokio::spawn(api::serve(l, node.clone()));
+    let mem = MemNet::new();
+    let peer = mem.serve(node).addr;
 
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store.clone()), computers::default_connector());
-    let cid = computers.registry().insert("box", &node_url, TOKEN).unwrap().id;
+    let computers = mem.computers(Registry::new(store.clone()));
+    let cid = computers.register("box", &peer, TOKEN).unwrap().id;
     let app = computers::fs::router(computers);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("127.0.0.1:{}", l.local_addr().unwrap().port());
     let served = app.clone();
     tokio::spawn(async move { axum::serve(l, served).await.unwrap() });
-    Fx { base, cid, root, outside, node: NodeClient::new(&node_url, TOKEN).unwrap(), app, store, _dir: dir }
+    Fx { base, cid, root, outside, node: NodeClient::new(&node_url, TOKEN).unwrap(), app, store, _mem: mem, _dir: dir }
 }
 
 async fn send<S>(ws: &mut S, v: Value)

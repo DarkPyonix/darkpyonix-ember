@@ -20,6 +20,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 mod common;
+mod mem_node;
 
 const DETECT: &str = "/api/computers/local/harnesses/detect";
 const LISTEN: &str = "127.0.0.1:8740";
@@ -134,7 +135,8 @@ async fn fr_a6_1_unknown_computer_is_404_and_a_registered_one_is_501() {
     let (st, body) = call(&f.app, Method::POST, "/api/computers/nope/harnesses/detect").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert!(body["error"].is_string());
-    let c = f.computers.registry().insert("studio", "http://studio.local:8741", "tok").unwrap();
+    // Never reached: detection on a registered computer is not implemented.
+    let c = f.computers.registry().insert_peer("studio", &mem_node::nobody(), "tok").unwrap();
     let (st, body) = call(&f.app, Method::POST, &format!("/api/computers/{}/harnesses/detect", c.id)).await;
     assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(body["code"], "not_implemented");

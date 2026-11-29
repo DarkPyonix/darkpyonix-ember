@@ -124,6 +124,7 @@ fn works() -> Vec<work::Kind> {
             respect_ignore: false,
             limit: None,
         }),
+        work::Kind::FsWatch(FsWatch { path: "/work/app".into(), recursive: true }),
     ]
 }
 
@@ -234,6 +235,16 @@ fn outputs() -> Vec<output::Kind> {
             matches: vec![GrepMatch { path: "/work/app/main.rs".into(), line: 1, text: "fn main() {}".into() }],
             truncated: false,
         }),
+        output::Kind::FsWatchEvent(FsWatchEvent { kind: Some(fs_watch_event::Kind::Watching("/work/app".into())) }),
+        output::Kind::FsWatchEvent(FsWatchEvent {
+            kind: Some(fs_watch_event::Kind::Changes(FsChanges {
+                events: vec![
+                    FsChange { kind: FsChangeKind::Created as i32, path: "/work/app/a.rs".into(), to: None },
+                    FsChange { kind: FsChangeKind::Renamed as i32, path: "/work/app/b".into(), to: Some("/work/app/c".into()) },
+                ],
+            })),
+        }),
+        output::Kind::FsWatchEvent(FsWatchEvent { kind: Some(fs_watch_event::Kind::Overflow(Empty {})) }),
     ]
 }
 
@@ -332,9 +343,12 @@ async fn fr_x9a_a_frame_that_does_not_decode_is_a_bad_frame() {
     assert!(matches!(error, FrameError::Truncated), "{error:?}");
 }
 
-/// The kinds that take inputs: exec, attach, and the file writes (SPEC `FR-X9j`).
+/// The kinds that take inputs: exec, attach, the file writes and the file watch (SPEC `FR-X9j`).
 fn takes_input(kind: &work::Kind) -> bool {
-    matches!(kind, work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_))
+    matches!(
+        kind,
+        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::FsWatch(_)
+    )
 }
 
 #[test]
@@ -355,6 +369,8 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
         for write in &writes {
             assert_eq!(input_for(write, &input).is_ok(), chunk || cancel, "{}", work_name(write));
         }
+        let watch = works.iter().find(|w| matches!(w, work::Kind::FsWatch(_))).unwrap();
+        assert_eq!(input_for(watch, &input).is_ok(), cancel, "a watch takes only Cancel");
         for unary in works.iter().filter(|w| !takes_input(w)) {
             let refusal = input_for(unary, &input).expect_err("a unary kind takes no input");
             let Some(output::Kind::Refused(refused)) = refusal.kind else { panic!() };

@@ -3,7 +3,8 @@
 //!
 //! The unary kinds answer one `Output`. A read answers its head and then its bytes in chunks,
 //! which the receiver sends ([`read`] returns both). A write or pwrite first takes its bytes from
-//! `FileChunk` inputs ([`receive`]) and then acts ([`write`]). Everything that changes the tree
+//! `FileChunk` inputs ([`receive`]) and then acts ([`write`]). A watch ([`watch`]) streams the
+//! changes of one path until the server cancels or drops it. Everything that changes the tree
 //! holds the node's write lock, so it never interleaves with a write's precondition check and
 //! rename.
 
@@ -13,9 +14,12 @@ use std::path::{Path, PathBuf};
 use ember_network::work as wire;
 use ember_network::work::{fs_write, input, output, set_time, work, RefusalCode};
 
-use super::{out, Inputs};
+use tokio::io::AsyncWrite;
+
+use super::{out, Inputs, Out};
 use crate::api::Node;
 use crate::fs::{self, FsError};
+use crate::fs_watch::{ChangeKind, Next, WatchRefusal, Watching};
 use crate::policy::PolicyError;
 
 /// The refusal for a failed file operation: the code its HTTP route answered with, and the
@@ -299,5 +303,79 @@ pub(super) async fn write(node: &Node, kind: work::Kind, data: Vec<u8>) -> wire:
             blocking(move || fs::pwrite(n.policy(), &request), stat).await
         }
         other => wire::refused(RefusalCode::Internal, format!("{} takes no file data", wire::work_name(&other))),
+    }
+}
+
+/// Runs one `FsWatch`: `watching` or the refusal, then its changes and overflows until the server
+/// sends `Cancel`, drops the stream, or the stream fails.
+pub(super) async fn watch<W: AsyncWrite + Unpin>(node: &Node, watch: wire::FsWatch, inputs: &mut Inputs, out: &mut Out<W>) {
+    let mut watching = match Watching::open(node, Path::new(&watch.path), watch.recursive) {
+        Ok(watching) => watching,
+        Err((refusal, message)) => {
+            let (code, errno) = match refusal {
+                WatchRefusal::BadRequest => (RefusalCode::BadRequest, "EINVAL"),
+                WatchRefusal::ForbiddenPath => (RefusalCode::ForbiddenPath, "EACCES"),
+                WatchRefusal::NotFound => (RefusalCode::NotFound, "ENOENT"),
+                WatchRefusal::TooManyWatches => (RefusalCode::Conflict, "ENOSPC"),
+                WatchRefusal::WatchFailed => (RefusalCode::Internal, "EIO"),
+            };
+            let _ = out.send(&wire::refused_errno(code, message, Some(errno))).await;
+            return;
+        }
+    };
+    if out.send(&out_watch(wire::fs_watch_event::Kind::Watching(text(watching.root())))).await.is_err() {
+        return;
+    }
+    let kind = work::Kind::FsWatch(watch);
+    loop {
+        tokio::select! {
+            input = inputs.recv() => match input {
+                Some(Ok(input)) => match wire::input_for(&kind, &input) {
+                    // Cancel is the only input a watch takes.
+                    Ok(_) => return,
+                    Err(refusal) => {
+                        let _ = out.send(&refusal).await;
+                        return;
+                    }
+                },
+                Some(Err(error)) => {
+                    let _ = out.send(&error.refusal()).await;
+                    return;
+                }
+                // The server dropped the stream.
+                None => return,
+            },
+            next = watching.next() => {
+                let kind = match next {
+                    Next::Changes(events) => wire::fs_watch_event::Kind::Changes(wire::FsChanges {
+                        events: events
+                            .into_iter()
+                            .map(|e| wire::FsChange {
+                                kind: change_kind(e.kind) as i32,
+                                path: text(&e.path),
+                                to: e.to.as_deref().map(text),
+                            })
+                            .collect(),
+                    }),
+                    Next::Overflow => wire::fs_watch_event::Kind::Overflow(wire::Empty {}),
+                };
+                if out.send(&out_watch(kind)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn out_watch(kind: wire::fs_watch_event::Kind) -> wire::Output {
+    out(output::Kind::FsWatchEvent(wire::FsWatchEvent { kind: Some(kind) }))
+}
+
+fn change_kind(kind: ChangeKind) -> wire::FsChangeKind {
+    match kind {
+        ChangeKind::Created => wire::FsChangeKind::Created,
+        ChangeKind::Changed => wire::FsChangeKind::Changed,
+        ChangeKind::Removed => wire::FsChangeKind::Removed,
+        ChangeKind::Renamed => wire::FsChangeKind::Renamed,
     }
 }

@@ -17,7 +17,7 @@
 //! | POST   | `/api/computers/{id}/fs/remove`   | `FsRemove` (204) |
 //! | POST   | `/api/computers/{id}/fs/rename`   | `FsRename` (204) |
 //! | POST   | `/api/computers/{id}/fs/symlink`  | `FsSymlink` |
-//! | GET (WS) | `/api/computers/{id}/fs/watch`  | the node's `GET /fs/watch` (`FR-W4d`, [`super::fs_watch`]) |
+//! | GET (WS) | `/api/computers/{id}/fs/watch`  | one `FsWatch` per watch (`FR-W4d`, [`super::fs_watch`]) |
 //!
 //! The request and response bodies are [`body`]'s JSON (`remove` and `rename` answer 204 with no
 //! body). A refusal is answered with the status and [`ErrorBody`] the node's file routes gave

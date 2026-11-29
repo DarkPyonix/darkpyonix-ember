@@ -163,6 +163,12 @@ where
             attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
+        // A watch is never deduplicated: it lives as long as its stream (FR-X9j).
+        work::Kind::FsWatch(watch) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            files::watch(&node, watch, &mut inputs, &mut out).await;
+            reading.abort();
+        }
         // A read is not kept by its work id: it is read again (FR-X9j).
         work::Kind::FsRead(read) => match files::read(&node, read).await {
             Ok((head, data)) => {
@@ -372,7 +378,8 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::TermAttach(_)
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)
-        | work::Kind::FsPwrite(_) => unreachable!("streaming kinds are handled apart"),
+        | work::Kind::FsPwrite(_)
+        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

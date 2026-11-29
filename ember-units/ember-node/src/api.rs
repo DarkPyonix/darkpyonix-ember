@@ -8,7 +8,6 @@
 //! | ------ | ---- | --------------- |
 //! | GET  | `/health` | → [`Health`] (no auth) |
 //! | GET  | `/env` | → [`EnvInfo`] |
-//! | GET (WS) | `/fs/watch` | file change events of watched paths ([`crate::fs_watch`], FR-W4d) |
 //! | POST | `/git/blame` | [`git_blame::GitBlameRequest`] → [`git_blame::GitBlameResponse`] (FR-L31.8: one line's last commit, `commit: null` when none holds it; 400 for a path outside the work tree or a line past the end; 504 `timeout` after 10 s) |
 //! | POST | `/git/log` | [`git_log::GitLogRequest`] → [`git_log::GitLogResponse`] |
 //! | POST | `/git/commit/show` | [`git_commit::GitCommitShowRequest`] → [`git_commit::GitCommitShowResponse`] (FR-G14: one commit with its changed files; 400 for a bad sha, 404 `not_found` for an unknown one) |
@@ -55,8 +54,8 @@
 //! | POST | `/ide/extensions` | `{id, version?}` → `{installed, id, output}` (FR-W4b: 400 for a bad id, 409 while another install runs, 502 for a failed run, 503 without an OSE binary) |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Commands and file operations run as work, not as routes (`crate::work`, SPEC `FR-X9b`,
-//! `FR-X9j`); jobs are unaffected by any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
+//! Commands, file operations and file watching run as work, not as routes (`crate::work`, SPEC
+//! `FR-X9b`, `FR-X9j`); jobs are unaffected by any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
 //! daemon: closing an attach socket only detaches. Errors are [`ErrorBody`] with a matching
 //! status code.
 //!
@@ -108,9 +107,9 @@ struct Inner {
     /// Serialises writes so a hash precondition and the rename that follows it are atomic with
     /// respect to other writes through this daemon.
     write_lock: tokio::sync::Mutex<()>,
-    /// Bounds of `GET /fs/watch` (`FR-W4d`).
+    /// Bounds of file watching (`FR-W4d`).
     watch_limits: crate::fs_watch::WatchLimits,
-    /// Watches held by all watch sockets together.
+    /// Watches held by all watch streams together.
     watch_total: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -257,8 +256,6 @@ fn routes() -> Router<Node> {
     Router::new()
         .route("/env", get(env))
         .route("/metrics", get(metrics))
-        // FR-W4d: file watching as a WebSocket.
-        .route("/fs/watch", get(crate::fs_watch::ws))
         // FR-G5: history route.
         .route("/git/log", post(git_log_handler))
         .route("/git/blame", post(git_blame_handler))

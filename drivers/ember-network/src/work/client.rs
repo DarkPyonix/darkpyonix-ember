@@ -35,7 +35,7 @@ use super::{
     carries_chunks, chunks, compression, exec_event, exec_input, fs_write, input, output, work, write_frame, Cancel,
     Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
     FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
-    FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWrite, GlobMatches, GrepMatches, Input,
+    FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
     LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE, SERVICE,
 };
 
@@ -376,6 +376,18 @@ impl WorkClient {
         }
     }
 
+    /// Watches `watch.path` and returns the stream of its changes once the node reports the
+    /// watch started. The watch ends on [`FsWatchStream::cancel`] or when the stream is dropped.
+    pub async fn fs_watch(&self, watch: FsWatch) -> Result<FsWatchStream> {
+        let mut stream = self.start(work::Kind::FsWatch(watch)).await?;
+        match stream.read().await? {
+            output::Kind::FsWatchEvent(super::FsWatchEvent { kind: Some(super::fs_watch_event::Kind::Watching(root)) }) => {
+                Ok(FsWatchStream { root, stream })
+            }
+            other => Err(unexpected("the watch to start", other)),
+        }
+    }
+
     /// Starts a command on the node and returns its live handle once the node reports it started.
     pub async fn exec(&self, start: ExecStart) -> Result<Exec> {
         let encoding = self.encoding().await?;
@@ -395,6 +407,37 @@ impl WorkClient {
         let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(Sending { send, writer })), _conn: conn.clone() };
         let events = ExecEvents { recv, reader, done: false, _conn: conn };
         Ok(Exec { pid, work_id, sender, events })
+    }
+}
+
+/// A path watched on the node ([`WorkClient::fs_watch`]). Dropping it ends the watch.
+pub struct FsWatchStream {
+    root: String,
+    stream: WorkStream,
+}
+
+impl FsWatchStream {
+    /// The canonical path watched; event paths are below it.
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
+    /// The next changes or overflow. `None` when the node ended the stream. Not cancel safe: a
+    /// stream whose `next` was dropped mid-frame is only good for [`FsWatchStream::cancel`].
+    pub async fn next(&mut self) -> Result<Option<super::fs_watch_event::Kind>> {
+        match read_output(&mut self.stream.reader, &mut self.stream.recv).await? {
+            None => Ok(None),
+            Some(output::Kind::FsWatchEvent(super::FsWatchEvent { kind: Some(kind) })) => Ok(Some(kind)),
+            Some(other) => Err(unexpected("a watch event", other)),
+        }
+    }
+
+    /// Ends the watch on the node.
+    pub async fn cancel(mut self) -> Result<()> {
+        let WorkStream { send, writer, .. } = &mut self.stream;
+        writer.write(send, &Input { kind: Some(input::Kind::Cancel(Cancel {})) }).await?;
+        send.flush().await.map_err(transport_err)?;
+        Ok(())
     }
 }
 

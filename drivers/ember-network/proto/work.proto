@@ -38,6 +38,8 @@ message Work {
     FsSetattr fs_setattr = 51;
     FsGlob fs_glob = 52;
     FsGrep fs_grep = 53;
+    // Streams the changes of one watched path until the server cancels or drops it.
+    FsWatch fs_watch = 54;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -105,6 +107,7 @@ message Output {
     LinkTarget link_target = 50;
     GlobMatches glob_matches = 52;
     GrepMatches grep_matches = 53;
+    FsWatchEvent fs_watch_event = 54;
   }
 }
 
@@ -678,4 +681,44 @@ message GrepMatch {
 message GrepMatches {
   repeated GrepMatch matches = 1;
   bool truncated = 2;
+}
+
+// Watches one path and streams its changes (SPEC FR-X9j, FR-W4d). The first answer is
+// FsWatchEvent.watching or Refused; Cancel, or the server dropping the stream, ends the watch.
+// Replaces GET /fs/watch.
+message FsWatch {
+  string path = 1;
+  // Also watch everything below the path; otherwise its direct children only.
+  bool recursive = 2;
+}
+
+enum FsChangeKind {
+  FS_CHANGE_KIND_UNSPECIFIED = 0;
+  FS_CHANGE_KIND_CREATED = 1;
+  FS_CHANGE_KIND_CHANGED = 2;
+  FS_CHANGE_KIND_REMOVED = 3;
+  FS_CHANGE_KIND_RENAMED = 4;
+}
+
+message FsChange {
+  FsChangeKind kind = 1;
+  string path = 2;
+  // The new path of a rename.
+  optional string to = 3;
+}
+
+message FsChanges {
+  // One entry per path, in first-seen order.
+  repeated FsChange events = 1;
+}
+
+message FsWatchEvent {
+  oneof kind {
+    // First event: the canonical path watched; event paths are below it.
+    string watching = 1;
+    // Changes collected over the debounce window.
+    FsChanges changes = 2;
+    // Events were lost: read the tree again.
+    Empty overflow = 3;
+  }
 }

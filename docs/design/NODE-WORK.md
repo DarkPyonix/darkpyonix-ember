@@ -1,0 +1,176 @@
+# Node work protocol (FR-X9)
+
+Status: design, not built (#1171). *[user, 2026-11-27, INTENT D58]* The server sends work to the
+node and the node exposes no resource over HTTP. Everything below that D58 does not say is
+*[provisional]* until the owner reviews it.
+
+## What changes
+
+Today ember-node serves an axum HTTP/WebSocket router (`ember/node/src/api.rs`, about 60
+routes) over TCP and over the transport service `ember-node`, one HTTP/1.1 connection per
+stream. ember-server calls it through `NodeClient`. Whoever holds the node's bearer token can
+read and change any allowed file, start any process and use the network through the node.
+
+With this protocol the node takes units of work from the server it is enrolled to. It never
+listens for HTTP. Each unit of work is one message of a closed set. The node checks it and
+carries it out, then returns results or a stream of events. A kind of work that is not in the
+schema is refused.
+
+## Layers
+
+| Layer | What | Where |
+|---|---|---|
+| Transport, security, session | letify connection between two peer ids, encrypted and authenticated | `ember-transport` today, `drivers/ember-network` later (FR-D2) |
+| Admission | the node accepts a connection only from a server peer on its allow-list (FR-N3), which enrolment writes (FR-C2) | node, at accept |
+| Work | one bidirectional stream per unit of work, carrying length-delimited protobuf frames | this document |
+
+The transport service name is `ember-work`. The server dials the node by peer id, as it does
+today for `ember-node`. A connection carries any number of streams. Opening a stream is
+cheap, so each unit of work gets one, and closing the stream ends it.
+
+## Framing
+
+A frame is an unsigned LEB128 varint giving the length in bytes, then a protobuf message of
+that length (the protobuf "length-delimited" stream form). The largest frame is 1 MiB; a byte
+payload (output, input, file data) is cut into chunks of at most 64 KiB. A frame longer than
+the limit, or one that does not decode, ends the stream with `Refused { code: BAD_FRAME }`.
+
+On each stream:
+
+1. The server sends one `Work` frame. Its `oneof kind` names the unit of work and carries its
+   arguments.
+2. The node answers with `Output` frames. A unary kind gets exactly one `Output`: its result
+   or `Refused`. A streaming kind gets events, and its last frame is a terminal event (`Exit`,
+   `Error`) or `Refused`.
+3. For a streaming kind the server may send `Input` frames after the `Work` frame (stdin,
+   resize, kill, control). An `Input` that does not belong to the stream's kind is refused.
+4. Either side finishing its send half means it sends nothing more. The node finishes after
+   the last frame. If the server drops the stream, a detach-safe kind (a terminal attach)
+   detaches and an exec is killed, as a closed WebSocket does today.
+
+## Schema
+
+The schema is `ember/work/proto/work.proto`, package `ember.work.v1`, compiled with `prost`.
+`protox` parses the `.proto` in Rust, so building needs no `protoc` binary. The crate `ember-work`
+holds the generated types and the framing codec. It sits in `ember/work/` until the network
+driver exists (FR-D2); then it moves there, because FR-X9 has the schema reach both units
+through the driver, not through a unit's crate. Neither ember-node nor ember-server owns it.
+
+Rules for changing the schema:
+
+- A field number is never reused or renumbered. A removed field's number is `reserved`.
+- A new kind of work is a new `oneof` member. An old node decodes it as `kind` unset and
+  refuses it with `UNKNOWN_KIND`, which is FR-X9 criterion 3.
+- A change an old peer would misread goes in a new package (`ember.work.v2`). `Describe`
+  says which versions a node speaks.
+
+### Envelope
+
+```proto
+message Work {
+  oneof kind {
+    Describe describe = 1;
+    ExecStart exec = 10;
+    TermCreate term_create = 20;
+    TermList term_list = 21;
+    TermGet term_get = 22;
+    TermSnapshotGet term_snapshot = 23;
+    TermAttach term_attach = 24;
+    TermControl term_control = 25;
+    TermKill term_kill = 26;
+  }
+}
+
+message Input {
+  oneof kind {
+    ExecInput exec = 10;
+    TermInput term = 24;
+  }
+}
+
+message Output {
+  oneof kind {
+    Refused refused = 1;
+    NodeDescription description = 2;
+    ExecEvent exec = 10;
+    TermCreated term_created = 20;
+    TermInfoList term_list = 21;
+    TermInfo term = 22;
+    TermSnapshot term_snapshot = 23;
+    TermEvent term_event = 24;
+    Done done = 25;
+  }
+}
+
+message Refused {
+  RefusalCode code = 1;
+  string message = 2;
+  // For a failed file operation: the portable errno name (ENOENT, EACCES, ...).
+  string errno = 3;
+}
+```
+
+`RefusalCode` replaces `ErrorCode` in `ember/node/src/proto.rs`, keeping its members (not found,
+forbidden path, conflict, timeout, too large and the rest) and adding `UNKNOWN_KIND`,
+`BAD_FRAME`, `WRONG_INPUT` and `UNSUPPORTED_VERSION`. HTTP status codes are gone; the code is
+the whole answer.
+
+`Describe` returns `NodeDescription { versions, kinds, node_version, os, arch }`. `kinds` lists
+the node kinds of FR-X10 (`COMMON_AGENT`, `COMPUTER_USE`, `MOBILE_USE`, `BROWSER_USE`). The
+server sends `Describe` on the first stream of each connection and sends a kind of work only to
+a node that announced it, which is FR-X10 criterion 1.
+
+### Exec (first group)
+
+Replaces `GET /exec` (WebSocket). The messages carry what `ExecRequest`, `ExecInput` and
+`ExecEvent` carry today, with the base64 strings replaced by `bytes`.
+
+```proto
+message ExecStart {
+  oneof program { Argv argv = 1; string shell = 2; }
+  string cwd = 3;
+  map<string, string> env = 4;
+  bool env_clear = 5;
+  PtySize pty = 6;          // unset: pipes
+}
+message ExecInput {
+  oneof kind { bytes stdin = 1; Empty close_stdin = 2; PtySize resize = 3; int32 kill = 4; }
+}
+message ExecEvent {
+  oneof kind {
+    uint32 started = 1;     // pid
+    bytes stdout = 2;
+    bytes stderr = 3;
+    ExitStatus exit = 4;    // last
+    string error = 5;       // last
+  }
+}
+```
+
+### Terminals (first group)
+
+Replaces `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`. `TermCreate`,
+`TermList`, `TermGet`, `TermSnapshotGet`, `TermControl` and `TermKill` are unary. `TermAttach`
+streams: it carries what `TermHello` carries, its inputs are `TermInput` (input, resize, take
+or release control, kill, detach) and its events are `TermEvent` (attached, snapshot, output,
+resized, control, refused, clients, title, exit, error). The fields are the ones in
+`ember/node/src/proto.rs`; `TermOrigin` and `TermState` become enums.
+
+## Moving callers
+
+The node serves both the HTTP router and `ember-work` while callers move, one group per pull
+request. Each group's HTTP routes are removed in the pull request that moves its last caller.
+
+1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
+   ACP adapter's terminal calls.
+2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
+3. Files and file watching.
+4. Git, including the `gh` routes.
+5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.
+6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
+   ember-node. The repository check of FR-X9 criterion 1 is added.
+
+`ember-term` (a local user's terminal client) and `ember/proxy` call the node's HTTP today. How
+a local client reaches terminals without a node HTTP listener is open; the candidates are
+going through ember-server like every other client (FR-D1), or a work stream over a local
+socket that only the node's user can open.

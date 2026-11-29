@@ -648,7 +648,9 @@ async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: prot
 }
 
 /// Attaches to a terminal session and streams it, as `GET /terms/{id}/attach` does. A server
-/// that drops the stream detaches; the session keeps running.
+/// that drops the stream detaches; the session keeps running. Output carries the offset of its
+/// first byte in the session's output (`FR-X9e`); an attach that names an offset the session
+/// still holds resumes from it with no snapshot.
 async fn attach_work<W>(node: &Node, attach: wire::TermAttach, inputs: &mut Inputs, writer: &mut Out<W>)
 where
     W: AsyncWrite + Unpin,
@@ -658,8 +660,9 @@ where
         let _ = writer.send(&term_event(proto::TermEvent::Error { message: format!("no terminal session {id}") })).await;
         return;
     };
-    let (client, mut events) = match session.attach(term_hello(attach)) {
-        Ok(attached) => attached,
+    let from = attach.from_offset;
+    let (client, mut events, mut offset) = match session.attach_at(term_hello(attach), from) {
+        Ok(attached) => (attached.client, attached.events, attached.offset),
         Err(message) => {
             let _ = writer.send(&term_event(proto::TermEvent::Error { message })).await;
             return;
@@ -673,7 +676,7 @@ where
             event = events.recv() => {
                 let Some(event) = event else { dropped = true; break };
                 let last = matches!(event, proto::TermEvent::Exit { .. } | proto::TermEvent::Error { .. });
-                if !send_term_event(writer, event).await {
+                if !send_term_event(writer, event, &mut offset).await {
                     break;
                 }
                 if last {
@@ -726,14 +729,16 @@ where
     }
 }
 
-/// Sends one terminal event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`].
-async fn send_term_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::TermEvent) -> bool {
+/// Sends one terminal event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`],
+/// each with its offset; `offset` is where the next output starts.
+async fn send_term_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::TermEvent, offset: &mut u64) -> bool {
     match event {
         proto::TermEvent::Output { data } => {
             for chunk in wire::chunks(&data) {
-                if writer.send(&term_event(proto::TermEvent::Output { data: chunk.to_vec() })).await.is_err() {
+                if writer.send(&term_output(*offset, chunk.to_vec())).await.is_err() {
                     return false;
                 }
+                *offset += chunk.len() as u64;
             }
             true
         }
@@ -901,6 +906,12 @@ fn exec_event(event: proto::ExecEvent) -> wire::Output {
     out(output::Kind::Exec(wire::ExecEvent { kind: Some(kind) }))
 }
 
+/// Terminal output whose first byte is at `offset` in the session's output.
+fn term_output(offset: u64, data: Vec<u8>) -> wire::Output {
+    let kind = wire::term_event::Kind::Output(wire::TermOutput { offset, data });
+    out(output::Kind::TermEvent(wire::TermEvent { kind: Some(kind) }))
+}
+
 fn term_event(event: proto::TermEvent) -> wire::Output {
     use wire::term_event::Kind;
     let kind = match event {
@@ -910,7 +921,7 @@ fn term_event(event: proto::TermEvent) -> wire::Output {
         proto::TermEvent::Snapshot { size, data } => {
             Kind::Snapshot(wire::TermSnapshot { size: Some(wire_size(size)), data, text: String::new() })
         }
-        proto::TermEvent::Output { data } => Kind::Output(wire::TermOutput { offset: 0, data }),
+        proto::TermEvent::Output { .. } => unreachable!("output is sent with its offset, by term_output"),
         proto::TermEvent::Resized { size } => Kind::Resized(wire_size(size)),
         proto::TermEvent::Control { controller } => {
             Kind::Control(wire::TermControlChanged { controller: controller.as_ref().map(term_client) })

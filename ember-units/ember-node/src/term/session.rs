@@ -35,6 +35,8 @@ pub const CLIENT_QUEUE: usize = 512;
 pub const KILL_GRACE: Duration = Duration::from_secs(3);
 /// A session without output or input for this long releases its model's row cache.
 const IDLE_COMPACT_MS: u64 = 10_000;
+/// The recent output a session keeps, so a client that re-attaches can resume from an offset.
+pub const OUTPUT_RING: usize = 1 << 20;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
@@ -116,6 +118,19 @@ struct Inner {
     /// The most recently active client (input, or an `active` attach).
     active: Option<u64>,
     compacted: bool,
+    /// The most recent output, at most [`OUTPUT_RING`] bytes, ending at `output_end`.
+    ring: std::collections::VecDeque<u8>,
+    /// The number of bytes of output since the session started (in this node run): the offset
+    /// one past the last byte.
+    output_end: u64,
+}
+
+/// An attached client: its id, its events, and the offset of the first byte of the first
+/// [`TermEvent::Output`] it will receive. Each output event continues where the one before ends.
+pub struct Attached {
+    pub client: u64,
+    pub events: mpsc::Receiver<TermEvent>,
+    pub offset: u64,
 }
 
 pub struct Session {
@@ -152,6 +167,8 @@ impl Session {
                 controller: None,
                 active: None,
                 compacted: false,
+                ring: Default::default(),
+                output_end: 0,
             }),
             shared,
         });
@@ -230,6 +247,8 @@ impl Session {
                 controller: None,
                 active: None,
                 compacted: true,
+                ring: Default::default(),
+                output_end: 0,
             }),
             shared,
         })
@@ -281,6 +300,7 @@ impl Session {
         let mut g = self.inner.lock().unwrap();
         if g.rec.state != TermState::Running {
             g.screen = None;
+            g.ring = Default::default();
         }
     }
 
@@ -320,6 +340,10 @@ impl Session {
                 let _ = w.send(replies);
             }
         }
+        g.ring.extend(data);
+        let excess = g.ring.len().saturating_sub(OUTPUT_RING);
+        g.ring.drain(..excess);
+        g.output_end += data.len() as u64;
         g.broadcast(TermEvent::Output { data: data.to_vec() });
         if let Some(title) = title_changed {
             g.broadcast(TermEvent::Title { title });
@@ -357,6 +381,12 @@ impl Session {
     /// Attach a client. Its queue starts with `attached`, then (if asked) `snapshot`, then the
     /// live stream; for a finished session, `attached`, `snapshot`, `exit`.
     pub fn attach(&self, hello: TermHello) -> Result<(u64, mpsc::Receiver<TermEvent>), String> {
+        self.attach_at(hello, None).map(|attached| (attached.client, attached.events))
+    }
+
+    /// As [`Session::attach`], resuming from output offset `from` when the session still holds
+    /// the output from there: then the queue has that output in place of the snapshot.
+    pub fn attach_at(&self, hello: TermHello, from: Option<u64>) -> Result<Attached, String> {
         let mut g = self.inner.lock().unwrap();
         if g.rec.state == TermState::Lost {
             return Err(format!("terminal session {} was lost when ember node restarted", self.id));
@@ -384,15 +414,27 @@ impl Session {
         }
         let info = g.info();
         let _ = tx.try_send(TermEvent::Attached { client: id, term: info });
-        if hello.snapshot {
-            let size = g.rec.size;
-            if let Some(screen) = g.screen.as_mut() {
-                let _ = tx.try_send(TermEvent::Snapshot { size, data: screen.snapshot() });
+        let ring_start = g.output_end - g.ring.len() as u64;
+        let mut offset = g.output_end;
+        match from.filter(|from| (ring_start..=g.output_end).contains(from)) {
+            Some(from) => {
+                let tail: Vec<u8> = g.ring.range((from - ring_start) as usize..).copied().collect();
+                if !tail.is_empty() {
+                    let _ = tx.try_send(TermEvent::Output { data: tail });
+                }
+                offset = from;
             }
+            None if hello.snapshot => {
+                let size = g.rec.size;
+                if let Some(screen) = g.screen.as_mut() {
+                    let _ = tx.try_send(TermEvent::Snapshot { size, data: screen.snapshot() });
+                }
+            }
+            None => {}
         }
         if !running {
             let _ = tx.try_send(TermEvent::Exit { code: g.rec.exit_code, signal: g.rec.signal });
-            return Ok((id, rx));
+            return Ok(Attached { client: id, events: rx, offset });
         }
         if let Some(controller) = g.controller_client() {
             let _ = tx.try_send(TermEvent::Control { controller: Some(controller) });
@@ -402,7 +444,7 @@ impl Session {
         }
         let clients = g.public_clients();
         g.broadcast(TermEvent::Clients { clients });
-        Ok((id, rx))
+        Ok(Attached { client: id, events: rx, offset })
     }
 
     /// Keystrokes from `client`. Refusals are reported on that client's own stream.

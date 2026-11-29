@@ -415,3 +415,111 @@ async fn fr_x9c_a_finished_unary_work_sent_again_returns_the_kept_result() {
     let output::Kind::TermList(list) = next(&mut stream).await else { panic!("not a list") };
     assert_eq!(list.terms.len(), 1, "the create ran twice");
 }
+
+/// Creates a terminal session running `script` with `/bin/sh -c`; returns its id.
+async fn create_term(f: &Fixture, script: &str) -> String {
+    let create = work::Kind::TermCreate(TermCreate {
+        program: Some(term_create::Program::Shell(script.into())),
+        cwd: f.root.display().to_string(),
+        ..Default::default()
+    });
+    let mut stream = open(&f.server_t, &f.node_t, create).await;
+    let output::Kind::TermCreated(created) = next(&mut stream).await else { panic!("not created") };
+    created.term.unwrap().id
+}
+
+fn attach_from(id: &str, from_offset: Option<u64>) -> work::Kind {
+    work::Kind::TermAttach(TermAttach { id: id.into(), device: "test".into(), from_offset, ..Default::default() })
+}
+
+/// What one attach received.
+#[derive(Default)]
+struct Received {
+    /// Output bytes in order.
+    data: Vec<u8>,
+    /// The offset of the first output byte, and the offset one past the last.
+    start: Option<u64>,
+    end: u64,
+    snapshot: bool,
+}
+
+/// Reads terminal events until `done` holds for what was received. Every output must start where
+/// the one before ended, and no frame may carry the session's id.
+async fn receive_until(stream: &mut Stream, id: &str, received: &mut Received, done: impl Fn(&Received) -> bool) {
+    within(async {
+        while !done(received) {
+            match next(stream).await {
+                output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Output(output)) }) => {
+                    let frame = Output { kind: Some(output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Output(output.clone())) })) };
+                    let bytes = FrameWriter::new(Compression::None).unwrap().frame(&frame).unwrap();
+                    assert!(!bytes.windows(id.len()).any(|w| w == id.as_bytes()), "an output frame names the terminal");
+                    if received.start.is_none() {
+                        received.start = Some(output.offset);
+                    } else {
+                        assert_eq!(output.offset, received.end, "a gap or a repeat in the output");
+                    }
+                    received.end = output.offset + output.data.len() as u64;
+                    received.data.extend(output.data);
+                }
+                output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Snapshot(_)) }) => received.snapshot = true,
+                output::Kind::TermEvent(_) => {}
+                other => panic!("not a terminal event: {other:?}"),
+            }
+        }
+    })
+    .await
+}
+
+fn contains(received: &Received, needle: &str) -> bool {
+    String::from_utf8_lossy(&received.data).contains(needle)
+}
+
+#[tokio::test]
+async fn fr_x9e_re_attaching_at_the_last_offset_yields_exactly_the_following_bytes() {
+    let f = start().await;
+    let id = create_term(&f, "printf 'first\\n'; sleep 1; printf 'second\\n'; sleep 30").await;
+    // From offset 0, so the first output is not folded into a snapshot.
+    let mut stream = open(&f.server_t, &f.node_t, attach_from(&id, Some(0))).await;
+    let mut before = Received::default();
+    receive_until(&mut stream, &id, &mut before, |r| contains(r, "first\r\n")).await;
+    assert_eq!(before.start, Some(0), "the first output of the session starts at 0");
+    drop(stream);
+
+    // "second" is written while nothing is attached.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut stream = open(&f.server_t, &f.node_t, attach_from(&id, Some(before.end))).await;
+    let mut after = Received::default();
+    receive_until(&mut stream, &id, &mut after, |r| contains(r, "second\r\n")).await;
+    assert!(!after.snapshot, "a resumed attach sends no snapshot");
+    assert_eq!(after.start, Some(before.end));
+    assert_eq!(after.data, b"second\r\n");
+    let whole = [before.data, after.data].concat();
+    assert_eq!(whole, b"first\r\nsecond\r\n");
+}
+
+#[tokio::test]
+async fn fr_x9e_an_offset_the_ring_no_longer_holds_yields_a_snapshot_then_live_output() {
+    let f = start().await;
+    let id = create_term(&f, "head -c 1200000 /dev/zero | tr '\\0' x; printf END; read line; echo got-$line; sleep 30").await;
+    // Wait until the session has written more than its ring holds.
+    within(async {
+        loop {
+            let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermSnapshot(TermSnapshotGet { id: id.clone() })).await;
+            if let output::Kind::TermSnapshot(snapshot) = next(&mut stream).await {
+                if snapshot.text.contains("END") {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+
+    let mut stream = open(&f.server_t, &f.node_t, attach_from(&id, Some(0))).await;
+    let mut again = Received::default();
+    receive_until(&mut stream, &id, &mut again, |r| r.snapshot).await;
+    assert!(again.data.is_empty(), "output before the snapshot");
+    input(&mut stream, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Input(b"z\n".to_vec())) })).await;
+    receive_until(&mut stream, &id, &mut again, |r| contains(r, "got-z")).await;
+    assert!(again.start.unwrap() >= 1_200_000, "live output continues the session's offsets");
+}

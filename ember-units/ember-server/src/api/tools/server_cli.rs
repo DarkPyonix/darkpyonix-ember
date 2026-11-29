@@ -3,21 +3,28 @@
 //!
 //! A registered CLI is installed and logged in once, on the server. The node puts a shim for
 //! each registered name in front of the PATH of the terminals and commands the server sends it
-//! (`ExecStart.server_clis`, `TermCreate.server_clis`); calling one opens a `server_cli` stream
-//! on the node's work connection (`docs/design/NODE-WORK.md`, "Calls from the node"). This
-//! module serves that stream: it finds the session the call belongs to from the server's own
-//! record of the work that started the calling process ([`CallOrigins`]), applies the session's
-//! Tools access (`FR-S14`: deny refuses, ask waits for the person, allow runs), starts the
-//! server's binary (under a PTY when the caller has a terminal) and relays input, output, resize
-//! and the exit status until the process ends or the node hangs up.
+//! (`ExecStart.server_clis`, `TermCreate.server_clis`, made by [`ServerClis::offer`]); calling one
+//! opens a `server_cli` stream on the node's work connection (`docs/design/NODE-WORK.md`, "Calls
+//! from the node"). This module serves that stream:
+//!
+//! 1. It finds where the call comes from in the server's own record of the work that started the
+//!    calling process ([`CallOrigins`]), never in what the node says.
+//! 2. It applies the CLI's Tools access (`FR-S14`): deny refuses; ask waits for the person (the
+//!    session's approval, or, for work of no session, a yes or no question at the calling
+//!    terminal); allow runs.
+//! 3. It opens the project folder of the work on this server ([`ProjectFiles`]: the project
+//!    mount, which reaches the node's files through its file work) and starts the server's binary
+//!    in the caller's directory there, under a PTY when the caller has a terminal.
+//! 4. It relays input, output, resize and the exit status until the process ends or the node
+//!    hangs up.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ember_network::work::{
     self as wire, exec_event, exec_input, input, output, ExecEvent as WireEvent, ExecOutput, ExitStatus,
-    FrameReader, FrameWriter, Input, Output, RefusalCode, ServerCliCall, Work,
+    FrameReader, FrameWriter, Input, Output, RefusalCode, ServerCliAsk, ServerCliCall, Work,
 };
 use ember_platform::exec::{self, Running};
 use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
@@ -36,17 +43,20 @@ pub struct Origin {
     pub session: Option<String>,
     /// The project id, for work that serves a project but no session (a user's terminal).
     pub project: Option<String>,
+    /// The project folder on the node (absolute). The call works in it, as the project mount
+    /// shows it on this server.
+    pub project_root: PathBuf,
 }
 
-/// The work the server sent each node with `server_clis`, by node and work id, so a call names
-/// its origin by work id and the server looks the session up itself (`FR-X8`).
+/// The work the server sent each node with `server_clis`, by node (computer id) and work id, so
+/// a call names its origin by work id and the server looks the session up itself (`FR-X8`).
 #[derive(Default)]
 pub struct CallOrigins {
     sent: Mutex<HashMap<(String, Vec<u8>), Origin>>,
 }
 
 impl CallOrigins {
-    /// Record work sent to `node` with a non-empty `server_clis` list.
+    /// Record work sent to `node` with `server_clis`.
     pub fn record(&self, node: &str, work_id: &[u8], origin: Origin) {
         self.sent.lock().unwrap().insert((node.to_string(), work_id.to_vec()), origin);
     }
@@ -74,36 +84,98 @@ impl Approvals for crate::session::Sessions {
     }
 }
 
+/// The project folder of a call on this server (`FR-X8`): the node's folder at the same path,
+/// served by the project mount over the node's file work.
+#[async_trait::async_trait]
+pub trait ProjectFiles: Send + Sync {
+    /// Make `root` on computer `node` readable and writable here for the call `call`, and return
+    /// where it is on this server.
+    async fn open(&self, call: &str, node: &str, root: &Path) -> Result<PathBuf, String>;
+    /// The call ended.
+    async fn close(&self, call: &str);
+}
+
+/// [`ProjectFiles`] through the server's project mounts
+/// ([`crate::computers::mount::ProjectMounts`]): NFS on a macOS server (feature `mount-nfs`),
+/// FUSE on a Linux server (feature `mount-fuse`). A Windows server has no mount provider, so a
+/// call there is refused with `NO_PROJECT_FILES`.
+pub struct MountedProjects {
+    computers: Arc<crate::computers::Computers>,
+}
+
+impl MountedProjects {
+    pub fn new(computers: Arc<crate::computers::Computers>) -> Self {
+        Self { computers }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProjectFiles for MountedProjects {
+    async fn open(&self, call: &str, node: &str, root: &Path) -> Result<PathBuf, String> {
+        let Some(mounts) = self.computers.mounts() else {
+            return Err("this server has no project mount (mount-nfs on macOS, mount-fuse on Linux; none on Windows), so a server CLI cannot see the project's files".into());
+        };
+        let computer = self
+            .computers
+            .get(node)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("computer {node} is not registered"))?;
+        let user = format!("{}{call}", crate::computers::mount::CALL_USER_PREFIX);
+        mounts.acquire(&user, &computer, root).await.map_err(|e| e.to_string())?;
+        // The mount serves the node's folder at the same absolute path.
+        Ok(root.to_path_buf())
+    }
+
+    async fn close(&self, call: &str) {
+        if let Some(mounts) = self.computers.mounts() {
+            mounts.release(&format!("{}{call}", crate::computers::mount::CALL_USER_PREFIX)).await;
+        }
+    }
+}
+
 /// What a call may do, from the registry and the Tools access of its origin.
 enum Decision {
     Run(RegisteredCli),
-    Ask { cli: RegisteredCli, session: String },
+    AskSession { cli: RegisteredCli, session: String },
+    AskTerminal(RegisteredCli),
     Refuse(RefusalCode, String),
 }
+
+/// Why a call ended before its process started: the refusal to send, if any.
+type Refusal = (RefusalCode, String);
 
 /// Serves `server_cli` calls from nodes.
 pub struct ServerClis {
     store: Arc<Store>,
     origins: Arc<CallOrigins>,
     approvals: Arc<dyn Approvals>,
-    /// The parent of each session's working directory for server CLIs.
-    workdir: PathBuf,
+    files: Arc<dyn ProjectFiles>,
 }
 
 impl ServerClis {
-    /// `workdir` is a server directory (under the data directory) that holds one working
-    /// directory per session for the CLIs it calls.
-    pub fn new(store: Arc<Store>, origins: Arc<CallOrigins>, approvals: Arc<dyn Approvals>, workdir: PathBuf) -> Self {
-        Self { store, origins, approvals, workdir }
+    pub fn new(
+        store: Arc<Store>,
+        origins: Arc<CallOrigins>,
+        approvals: Arc<dyn Approvals>,
+        files: Arc<dyn ProjectFiles>,
+    ) -> Self {
+        Self { store, origins, approvals, files }
     }
 
     pub fn origins(&self) -> &Arc<CallOrigins> {
         &self.origins
     }
 
-    /// The registered command names, for `ExecStart.server_clis` and `TermCreate.server_clis`.
-    pub fn commands(&self) -> anyhow::Result<Vec<String>> {
-        Ok(list_clis(&self.store)?.into_iter().map(|cli| cli.command).collect())
+    /// The `server_clis` of exec or terminal work the server sends `node` as `work_id`, with
+    /// the origin recorded for the calls it makes; `None` when no CLI is registered.
+    pub fn offer(&self, node: &str, work_id: &[u8], origin: Origin) -> anyhow::Result<Option<wire::ServerClis>> {
+        let commands: Vec<String> = list_clis(&self.store)?.into_iter().map(|cli| cli.command).collect();
+        if commands.is_empty() {
+            return Ok(None);
+        }
+        let project_root = origin.project_root.to_string_lossy().into_owned();
+        self.origins.record(node, work_id, origin);
+        Ok(Some(wire::ServerClis { commands, project_root }))
     }
 
     /// Read the registry and the access of `command` for a call from `origin`, now: each call is
@@ -136,11 +208,8 @@ impl ServerClis {
         );
         Ok(match (mode, &origin.session) {
             (AccessMode::Allow, _) => Decision::Run(cli),
-            (AccessMode::Ask, Some(session)) => Decision::Ask { cli, session: session.clone() },
-            (AccessMode::Ask, None) => Decision::Refuse(
-                RefusalCode::AccessDenied,
-                format!("{command} asks for approval on each use, and this terminal belongs to no session to ask in"),
-            ),
+            (AccessMode::Ask, Some(session)) => Decision::AskSession { cli, session: session.clone() },
+            (AccessMode::Ask, None) => Decision::AskTerminal(cli),
             (AccessMode::Deny, _) => Decision::Refuse(
                 RefusalCode::AccessDenied,
                 format!("Tools access denies {command} for this project, agent or session"),
@@ -148,9 +217,9 @@ impl ServerClis {
         })
     }
 
-    /// Serve one `server_cli` stream that `node` opened. The first frame is the plain `Work`;
-    /// the frames after it are in the encoding it names. Returns when the call has ended; the
-    /// server-side process never outlives the stream.
+    /// Serve one `server_cli` stream that `node` (its computer id) opened. The first frame is
+    /// the plain `Work`; the frames after it are in the encoding it names. Returns when the call
+    /// has ended; the server-side process never outlives the stream.
     pub async fn serve<R, W>(&self, node: &str, mut reader: R, mut writer: W)
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -179,41 +248,63 @@ impl ServerClis {
             let _ = wire::write_frame(&mut writer, &refusal).await;
             return;
         };
-        let codec = wire::compression(&work, &kind)
-            .and_then(|c| match (FrameReader::new(c), FrameWriter::new(c)) {
-                (Ok(r), Ok(w)) => Ok((r, w)),
-                _ => Err(wire::refused(RefusalCode::Internal, "the frame codec could not start")),
-            });
-        let (frames_in, mut frames_out) = match codec {
+        let codec = wire::compression(&work, &kind).and_then(|c| match (FrameReader::new(c), FrameWriter::new(c)) {
+            (Ok(r), Ok(w)) => Ok((r, w)),
+            _ => Err(wire::refused(RefusalCode::Internal, "the frame codec could not start")),
+        });
+        let (mut frames_in, mut frames_out) = match codec {
             Ok(codec) => codec,
             Err(refusal) => {
                 let _ = wire::write_frame(&mut writer, &refusal).await;
                 return;
             }
         };
-        let running = match self.start(node, call).await {
+        let call_id = uuid::Uuid::new_v4().to_string();
+        let admitted = self.admit(node, call, &kind, &mut reader, &mut frames_in, &mut writer, &mut frames_out).await;
+        let started = match admitted {
+            Ok((cli, origin)) => self.start(&call_id, node, call, &cli, &origin).await,
+            Err(refusal) => Err(refusal),
+        };
+        let running = match started {
             Ok(running) => running,
             Err((code, message)) => {
                 tracing::info!(node, command = %call.command, ?code, "server CLI call refused: {message}");
                 let _ = frames_out.write(&mut writer, &wire::refused(code, message)).await;
+                self.files.close(&call_id).await;
                 return;
             }
         };
         tracing::info!(node, command = %call.command, node_cwd = %call.node_cwd, "server CLI call started");
         let inputs = read_inputs(frames_in, reader);
         relay(&kind, running, inputs, &mut frames_out, &mut writer).await;
+        self.files.close(&call_id).await;
     }
 
-    /// Check the call and start the server's binary for it.
-    async fn start(&self, node: &str, call: &ServerCliCall) -> Result<Running, (RefusalCode, String)> {
+    /// Find the call's origin and apply its Tools access, asking the person when it says ask.
+    #[allow(clippy::too_many_arguments)]
+    async fn admit<R, W>(
+        &self,
+        node: &str,
+        call: &ServerCliCall,
+        kind: &wire::work::Kind,
+        reader: &mut R,
+        frames_in: &mut FrameReader,
+        writer: &mut W,
+        frames_out: &mut FrameWriter,
+    ) -> Result<(RegisteredCli, Origin), Refusal>
+    where
+        R: AsyncRead + Unpin + Send,
+        W: AsyncWrite + Unpin + Send,
+    {
         let internal = |error: anyhow::Error| (RefusalCode::Internal, error.to_string());
         let origin = self.origins.get(node, &call.origin).ok_or_else(|| {
             (RefusalCode::UnknownOrigin, "the call names work the server did not send to this node".to_string())
         })?;
+        let denied = || (RefusalCode::AccessDenied, format!("{} was denied", call.command));
         let cli = match self.decide(&call.command, &origin).map_err(internal)? {
             Decision::Run(cli) => cli,
             Decision::Refuse(code, message) => return Err((code, message)),
-            Decision::Ask { cli, session } => {
+            Decision::AskSession { cli, session } => {
                 let input = serde_json::json!({
                     "command": call.command,
                     "args": call.args,
@@ -223,25 +314,67 @@ impl ServerClis {
                 match self.approvals.ask(&session, &cli.command, input).await.map_err(internal)? {
                     // Ask means each use waits for a fresh approval: allow-always is this one use.
                     ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways => cli,
-                    ApprovalDecision::Deny => {
-                        return Err((RefusalCode::AccessDenied, format!("{} was denied in the session", call.command)))
-                    }
+                    ApprovalDecision::Deny => return Err(denied()),
                 }
             }
+            Decision::AskTerminal(cli) => {
+                let mut line = call.command.clone();
+                for arg in &call.args {
+                    line.push(' ');
+                    line.push_str(arg);
+                }
+                let prompt = format!("Run `{line}` on the Ember server with its login?");
+                let ask = Output { kind: Some(output::Kind::ServerCliAsk(ServerCliAsk { prompt })) };
+                frames_out.write(writer, &ask).await.map_err(|e| (RefusalCode::Internal, e.to_string()))?;
+                if !terminal_answer(kind, reader, frames_in).await {
+                    return Err(denied());
+                }
+                cli
+            }
         };
-        let cwd = self.session_dir(&origin).map_err(internal)?;
-        launch(&cli, call.args.clone(), &cwd, call.pty.map(pty_size))
+        Ok((cli, origin))
     }
 
-    /// The server working directory of a session's CLI calls (`FR-X8`, provisional: the
-    /// server-side process does not see the node's files).
-    fn session_dir(&self, origin: &Origin) -> anyhow::Result<PathBuf> {
-        let name = origin.session.as_deref().or(origin.project.as_deref()).unwrap_or("no-session");
-        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let dir = self.workdir.join(safe);
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+    /// Open the project folder and start the server's binary in the caller's directory there.
+    async fn start(
+        &self,
+        call_id: &str,
+        node: &str,
+        call: &ServerCliCall,
+        cli: &RegisteredCli,
+        origin: &Origin,
+    ) -> Result<Running, Refusal> {
+        let relative = project_cwd(&call.project_cwd)
+            .ok_or_else(|| (RefusalCode::ForbiddenPath, format!("{:?} is not a directory inside the project", call.project_cwd)))?;
+        let root = self
+            .files
+            .open(call_id, node, &origin.project_root)
+            .await
+            .map_err(|message| (RefusalCode::NoProjectFiles, message))?;
+        launch(cli, call.args.clone(), &root.join(relative), call.pty.map(pty_size))
     }
+}
+
+/// The node's answer to a terminal ask: the next input frame must be the answer; anything else,
+/// the end of the stream included, is no.
+async fn terminal_answer<R>(kind: &wire::work::Kind, reader: &mut R, frames_in: &mut FrameReader) -> bool
+where
+    R: AsyncRead + Unpin + Send,
+{
+    match frames_in.read::<_, Input>(reader).await {
+        Ok(Some(frame)) => matches!(
+            wire::input_for(kind, &frame),
+            Ok(input::Kind::ServerCliAnswer(wire::ServerCliAnswer { allow: true }))
+        ),
+        _ => false,
+    }
+}
+
+/// `project_cwd` as a path of plain names below the project root; `None` when it climbs out or
+/// is absolute.
+fn project_cwd(relative: &str) -> Option<PathBuf> {
+    let path = Path::new(relative);
+    path.components().all(|c| matches!(c, Component::Normal(_))).then(|| path.to_path_buf())
 }
 
 fn pty_size(size: wire::PtySize) -> PtySize {
@@ -347,9 +480,12 @@ async fn relay<W>(
                             return;
                         }
                     };
-                    let input::Kind::Exec(wire::ExecInput { kind: Some(input) }) = input else {
-                        // Cancel, or an exec input of a kind this schema lacks: the call ends.
-                        return;
+                    let input = match input {
+                        input::Kind::Exec(wire::ExecInput { kind: Some(input) }) => input,
+                        input::Kind::Cancel(_) => return,
+                        // A late answer to a terminal ask, or an exec input of a kind this
+                        // schema lacks: nothing to do.
+                        _ => continue,
                     };
                     let applied = match input {
                         exec_input::Kind::Stdin(data) => running.control.write_stdin(data).await,

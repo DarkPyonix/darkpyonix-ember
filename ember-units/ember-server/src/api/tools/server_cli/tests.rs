@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use ember_network::work::{exec_start, ExecInput as WireInput, ExecStart, PtySize as WirePty, WorkContext};
-use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 
 use super::*;
 use crate::agents::AgentKind;
@@ -30,8 +30,36 @@ impl Approvals for FakeApprovals {
     }
 }
 
+/// The project folder of a call: a server directory standing for the node's folder through the
+/// mount. Records each open and close.
+struct FakeProjectFiles {
+    root: PathBuf,
+    fail: Option<String>,
+    opened: Mutex<Vec<(String, String, PathBuf)>>,
+    closed: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl ProjectFiles for FakeProjectFiles {
+    async fn open(&self, call: &str, node: &str, root: &Path) -> Result<PathBuf, String> {
+        if let Some(error) = &self.fail {
+            return Err(error.clone());
+        }
+        self.opened.lock().unwrap().push((call.to_string(), node.to_string(), root.to_path_buf()));
+        Ok(self.root.clone())
+    }
+
+    async fn close(&self, call: &str) {
+        self.closed.lock().unwrap().push(call.to_string());
+    }
+}
+
+/// The node's project folder the fixture's work runs in.
+const NODE_ROOT: &str = "/home/me/app";
+
 struct Fixture {
     dir: tempfile::TempDir,
+    files: Arc<FakeProjectFiles>,
     store: Arc<Store>,
     session: String,
     approvals: Arc<FakeApprovals>,
@@ -42,9 +70,21 @@ struct Fixture {
 
 /// A store with `ember-test-tool` registered, its server binary a script that touches
 /// `ran`, then runs `body`; a session of project `alpha`; and the session's origin recorded for
-/// [`NODE`] and [`ORIGIN`].
+/// [`NODE`] and [`ORIGIN`], with project folder [`NODE_ROOT`] served from `<dir>/project`.
 fn fixture(body: &str, decision: ApprovalDecision) -> Fixture {
+    fixture_with(body, decision, None)
+}
+
+fn fixture_with(body: &str, decision: ApprovalDecision, mount_error: Option<&str>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    let files = Arc::new(FakeProjectFiles {
+        root: project,
+        fail: mount_error.map(str::to_owned),
+        opened: Mutex::new(Vec::new()),
+        closed: Mutex::new(Vec::new()),
+    });
     let ran = dir.path().join("ran");
     let script = dir.path().join("server-tool");
     std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n{body}\n", ran.display())).unwrap();
@@ -59,10 +99,11 @@ fn fixture(body: &str, decision: ApprovalDecision) -> Fixture {
         .unwrap();
     let rec = store.create_session("alpha", AgentKind::Scripted, "/work", None, "Fixture").unwrap();
     let origins = Arc::new(CallOrigins::default());
-    origins.record(NODE, &ORIGIN, Origin { session: Some(rec.id.clone()), project: None });
+    let origin = Origin { session: Some(rec.id.clone()), project: None, project_root: NODE_ROOT.into() };
+    origins.record(NODE, &ORIGIN, origin);
     let approvals = Arc::new(FakeApprovals { decision, asked: Mutex::new(Vec::new()) });
-    let clis = Arc::new(ServerClis::new(store.clone(), origins, approvals.clone(), dir.path().join("calls")));
-    Fixture { dir, store, session: rec.id, approvals, clis, ran }
+    let clis = Arc::new(ServerClis::new(store.clone(), origins, approvals.clone(), files.clone()));
+    Fixture { dir, files, store, session: rec.id, approvals, clis, ran }
 }
 
 fn set(f: &Fixture, change: AccessChange) {
@@ -70,13 +111,18 @@ fn set(f: &Fixture, change: AccessChange) {
 }
 
 fn call_work(command: &str, args: &[&str], pty: Option<WirePty>, origin: &[u8]) -> Work {
+    call_in(command, args, pty, origin, "")
+}
+
+fn call_in(command: &str, args: &[&str], pty: Option<WirePty>, origin: &[u8], project_cwd: &str) -> Work {
     Work {
         kind: Some(wire::work::Kind::ServerCli(ServerCliCall {
             command: command.into(),
             args: args.iter().map(|a| a.to_string()).collect(),
             pty,
             origin: origin.to_vec(),
-            node_cwd: "/home/me/app".into(),
+            node_cwd: format!("{NODE_ROOT}/{project_cwd}"),
+            project_cwd: project_cwd.into(),
         })),
         context: Some(WorkContext { work_id: vec![1; 16], ..WorkContext::default() }),
         encoding: wire::Encoding::None as i32,
@@ -223,19 +269,104 @@ async fn fr_x8_ask_waits_for_the_person_on_each_use_then_runs_or_refuses() {
     assert_eq!(denied.approvals.asked.lock().unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn fr_x8_ask_without_a_session_is_refused() {
-    let f = fixture("exit 0", ApprovalDecision::AllowOnce);
+/// Records an origin of no session (a user's terminal of project `alpha`).
+fn terminal_origin(f: &Fixture) -> [u8; 16] {
     let terminal: [u8; 16] = [6; 16];
-    f.clis.origins().record(NODE, &terminal, Origin { session: None, project: Some("alpha".into()) });
-    let mut node = open(&f.clis, call_work("ember-test-tool", &[], None, &terminal)).await;
-    assert_eq!(refusal(next(&mut node).await), RefusalCode::AccessDenied, "the default for a CLI is ask");
-    assert!(!f.ran.exists());
+    let origin = Origin { session: None, project: Some("alpha".into()), project_root: NODE_ROOT.into() };
+    f.clis.origins().record(NODE, &terminal, origin);
+    terminal
+}
 
+/// Reads the server's question to the calling terminal and answers it.
+async fn answer_terminal(node: &mut NodeSide, allow: bool) -> String {
+    let prompt = match next(node).await.and_then(|o| o.kind) {
+        Some(output::Kind::ServerCliAsk(ask)) => ask.prompt,
+        other => panic!("not a terminal question: {other:?}"),
+    };
+    let answer = Input { kind: Some(input::Kind::ServerCliAnswer(wire::ServerCliAnswer { allow })) };
+    wire::write_frame(&mut node.writer, &answer).await.unwrap();
+    prompt
+}
+
+#[tokio::test]
+async fn fr_x8_ask_without_a_session_asks_at_the_terminal_on_each_use() {
+    // The default for a CLI is ask; the terminal belongs to no session.
+    let f = fixture("printf ok", ApprovalDecision::Deny);
+    let terminal = terminal_origin(&f);
+    for _ in 0..2 {
+        let mut node = open(&f.clis, call_work("ember-test-tool", &["pr", "list"], None, &terminal)).await;
+        let prompt = answer_terminal(&mut node, true).await;
+        assert!(prompt.contains("ember-test-tool pr list"), "{prompt}");
+        send(&mut node, exec_input::Kind::CloseStdin(wire::Empty {})).await;
+        let (stdout, _, status) = run_to_exit(&mut node).await;
+        assert_eq!((stdout.as_slice(), status.code), (&b"ok"[..], Some(0)));
+    }
+    assert!(f.approvals.asked.lock().unwrap().is_empty(), "no session approval for a terminal of no session");
+
+    let f = fixture("printf ok", ApprovalDecision::AllowOnce);
+    let terminal = terminal_origin(&f);
+    let mut node = open(&f.clis, call_work("ember-test-tool", &[], None, &terminal)).await;
+    answer_terminal(&mut node, false).await;
+    assert_eq!(refusal(next(&mut node).await), RefusalCode::AccessDenied);
+    assert!(!f.ran.exists(), "a no at the terminal starts nothing");
+
+    // A node that hangs up instead of answering is a no.
+    let mut node = open(&f.clis, call_work("ember-test-tool", &[], None, &terminal)).await;
+    assert!(matches!(next(&mut node).await.and_then(|o| o.kind), Some(output::Kind::ServerCliAsk(_))));
+    node.writer.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), node.served).await.unwrap().unwrap();
+    assert!(!f.ran.exists());
+}
+
+#[tokio::test]
+async fn fr_x8_a_project_allow_runs_a_terminal_of_no_session_without_asking() {
+    let f = fixture("exit 0", ApprovalDecision::Deny);
+    let terminal = terminal_origin(&f);
     set(&f, AccessChange::Project { id: "alpha".into(), mode: Some(AccessMode::Allow) });
     let mut node = open(&f.clis, call_work("ember-test-tool", &[], None, &terminal)).await;
     send(&mut node, exec_input::Kind::CloseStdin(wire::Empty {})).await;
     assert_eq!(run_to_exit(&mut node).await.2.code, Some(0), "the project's allow applies to its terminal");
+}
+
+#[tokio::test]
+async fn fr_x8_the_call_works_in_the_callers_directory_of_the_project_folder() {
+    let f = fixture("pwd -P", ApprovalDecision::Deny);
+    set(&f, AccessChange::Default { mode: AccessMode::Allow });
+    for (relative, expected) in [("", f.files.root.clone()), ("sub", f.files.root.join("sub"))] {
+        let mut node = open(&f.clis, call_in("ember-test-tool", &[], None, &ORIGIN, relative)).await;
+        send(&mut node, exec_input::Kind::CloseStdin(wire::Empty {})).await;
+        let (stdout, _, status) = run_to_exit(&mut node).await;
+        assert_eq!(status.code, Some(0));
+        let expected = std::fs::canonicalize(expected).unwrap();
+        assert_eq!(String::from_utf8_lossy(&stdout).trim(), expected.to_string_lossy());
+    }
+    let opened = f.files.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 2);
+    for (_, node, root) in &opened {
+        assert_eq!((node.as_str(), root.as_path()), (NODE, Path::new(NODE_ROOT)), "the session's project folder on its node");
+    }
+    let closed = f.files.closed.lock().unwrap().clone();
+    assert_eq!(closed, opened.iter().map(|(call, _, _)| call.clone()).collect::<Vec<_>>(), "each call closes what it opened");
+}
+
+#[tokio::test]
+async fn fr_x8_a_directory_outside_the_project_or_no_project_files_runs_nothing() {
+    let f = fixture("exit 0", ApprovalDecision::Deny);
+    set(&f, AccessChange::Default { mode: AccessMode::Allow });
+    for outside in ["..", "sub/../..", "/etc"] {
+        let mut node = open(&f.clis, call_in("ember-test-tool", &[], None, &ORIGIN, outside)).await;
+        assert_eq!(refusal(next(&mut node).await), RefusalCode::ForbiddenPath, "{outside}");
+    }
+    assert!(f.files.opened.lock().unwrap().is_empty());
+
+    let f = fixture_with("exit 0", ApprovalDecision::Deny, Some("this server has no project mount"));
+    set(&f, AccessChange::Default { mode: AccessMode::Allow });
+    let mut node = open(&f.clis, call_work("ember-test-tool", &[], None, &ORIGIN)).await;
+    let answer = next(&mut node).await;
+    let Some(output::Kind::Refused(refused)) = answer.as_ref().and_then(|o| o.kind.clone()) else { panic!("{answer:?}") };
+    assert_eq!(refused.code(), RefusalCode::NoProjectFiles);
+    assert!(refused.message.contains("no project mount"), "{}", refused.message);
+    assert!(!f.ran.exists());
 }
 
 #[tokio::test]
@@ -330,9 +461,17 @@ async fn fr_x8_cancel_or_a_lost_stream_ends_the_server_process() {
 }
 
 #[tokio::test]
-async fn fr_x8_commands_lists_the_registered_names_for_node_work() {
+async fn fr_x8_offer_names_the_registered_clis_and_records_the_origin() {
     let f = fixture("exit 0", ApprovalDecision::Deny);
-    assert_eq!(f.clis.commands().unwrap(), vec!["ember-test-tool".to_string()]);
+    let origin = Origin { session: None, project: Some("alpha".into()), project_root: "/home/me/other".into() };
+    let offered = f.clis.offer("node-c", &[2; 16], origin.clone()).unwrap().unwrap();
+    assert_eq!(offered.commands, vec!["ember-test-tool".to_string()]);
+    assert_eq!(offered.project_root, "/home/me/other");
+    assert_eq!(f.clis.origins().get("node-c", &[2; 16]), Some(origin));
+
+    f.store.conn().execute("DELETE FROM tool_clis", []).unwrap();
+    assert!(f.clis.offer("node-c", &[3; 16], Origin::default()).unwrap().is_none(), "nothing registered, nothing offered");
+    assert_eq!(f.clis.origins().get("node-c", &[3; 16]), None);
     let _ = &f.dir;
 }
 

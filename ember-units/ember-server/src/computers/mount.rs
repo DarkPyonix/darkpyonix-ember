@@ -63,6 +63,9 @@ pub const ENV_SHADOW: &str = "EMBER_MOUNT_SHADOW";
 pub const ENV_TTL_MS: &str = "EMBER_MOUNT_TTL_MS";
 /// Path of the control socket, given to the `ember-exec` shim.
 pub const ENV_CTL: &str = "EMBER_MOUNT_CTL";
+/// The user name prefix of a mount held by a server CLI call (SPEC `FR-X8`). Such a user holds
+/// the mount until the call releases it, so the idle sweep counts it as live.
+pub const CALL_USER_PREFIX: &str = "server-cli:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mechanism {
@@ -591,7 +594,7 @@ impl ProjectMounts {
         for (p, e) in entries.iter_mut() {
             let mut any_live = false;
             for u in e.users.iter() {
-                if is_live(u.clone()).await {
+                if u.starts_with(CALL_USER_PREFIX) || is_live(u.clone()).await {
                     any_live = true;
                     break;
                 }
@@ -861,6 +864,17 @@ pub(crate) mod tests {
         let e = f.mounts.acquire("s", &computer("pi"), &proj).await.unwrap_err();
         assert!(e.to_string().contains("EMBER_MOUNT_SHADOW"), "{e}");
         assert!(f.mounted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fr_x8_a_server_cli_call_holds_its_mount_until_it_releases() {
+        let f = fx(false);
+        let call = format!("{CALL_USER_PREFIX}call-1");
+        f.mounts.acquire(&call, &computer("pi"), &f.base.join("proj")).await.unwrap();
+        f.mounts.sweep(|_| async { false }).await;
+        assert_eq!(f.unmounts.load(Ordering::SeqCst), 0, "a running call is not idle");
+        f.mounts.release(&call).await;
+        assert_eq!(f.unmounts.load(Ordering::SeqCst), 1, "the call was the last user");
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ pub mod conversation;
 pub mod session;
 pub mod routines;
 pub mod agents;
+pub mod tools;
 pub mod vcs;
 pub mod settings;
 pub mod device_scope;

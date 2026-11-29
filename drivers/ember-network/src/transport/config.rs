@@ -126,7 +126,7 @@ impl Default for LetifyConfig {
             advertise: Vec::new(),
             signal: None,
             pkarr: None,
-            resume_window: Duration::from_secs(300),
+            resume_window: Duration::from_secs(3600),
             mobile: false,
             poll_interval: Duration::from_millis(1500),
             // 25 s: 3,456 reads a day per idle pair, the same cost as one long poll of the
@@ -421,6 +421,12 @@ impl TransportConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D58 (#1188): a link that went quiet can resume within one hour.
+    #[test]
+    fn default_resume_window_is_one_hour() {
+        assert_eq!(LetifyConfig::default().resume_window, Duration::from_secs(3600));
+    }
 
     /// EM-11: punching is on by default with no observer configured (the backend then observes
     /// through the main server's relay host on UDP 7443), and `EMBER_LETIFY_UDP_PUNCH=off` is the

@@ -27,8 +27,8 @@ th="$repo/extensions/vscode-darkpyonix-theme"
 cp "$th/LICENSE" "$src/extensions/darkpyonix-theme/"
 # In OSE the DarkPyonix theme is the default colour theme (SPEC FR-W6, #15): the staged copy of
 # the manifest contributes configurationDefaults (a window-scoped setting, which Code-OSS accepts
-# from an extension). The published theme in extensions/ stays a plain theme. The values match the
-# proxy's THEME_CONFIGURATION_DEFAULTS (ember/proxy/dpx/vscode/html_rewrite.py).
+# from an extension). The published theme in extensions/ stays a plain theme. check-extensions.sh
+# checks that the `ember-ide-webview --vscode` window's workbench defaults do not disagree.
 command -v jq >/dev/null || { echo "error: jq is needed to stage the theme defaults" >&2; exit 1; }
 jq '.contributes.configurationDefaults = {
       "workbench.colorTheme": "DarkPyonix Dark",

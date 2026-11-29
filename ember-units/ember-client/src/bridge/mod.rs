@@ -1,6 +1,7 @@
 //! The IDE window bridge (SPEC §B, ARCHITECTURE.md §3, INTENT.md D11).
 //!
-//! The webview side is `ember/proxy/static/detach.js`, injected into VS Code Web. It posts
+//! The webview side is `ember-units/ember-client/assets/ide-webview/detach.js`, which the
+//! `ember-ide-webview --vscode` window injects into the VS Code workbench. It posts
 //! JSON messages through the platform's own webview message API
 //! (`WKScriptMessageHandler` named [`HANDLER_NAME`] on macOS/iOS, WebView2 `postMessage` on
 //! Windows); the native shell hands the received string to this crate.

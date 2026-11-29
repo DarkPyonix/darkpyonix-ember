@@ -24,16 +24,23 @@ for d in darkpyonix-notebook darkpyonix-theme; do
 done
 [ -f "$tmp/src/extensions/darkpyonix-notebook/dist/extension.js" ] || fail "notebook dist missing"
 ls "$tmp/src/extensions/darkpyonix-theme/themes"/*.json >/dev/null || fail "theme files missing"
-# The staged theme makes itself the default (FR-W6, #15), with labels the theme really has and the
-# same values as the proxy's defaults.
+# The staged theme makes itself the default (FR-W6, #15), with labels the theme really has. The
+# workbench defaults the `ember-ide-webview --vscode` window adds (`WORKBENCH_DEFAULTS_JSON` in
+# ember-units/ember-client/src/ide_webview/opener.rs) must not disagree: a key both set has the
+# same value (today the window sets no theme key, so the theme extension alone decides).
 theme_pkg="$tmp/src/extensions/darkpyonix-theme/package.json"
+opener="$repo/ember-units/ember-client/src/ide_webview/opener.rs"
+webview_defaults="$(sed -n 's/^pub const WORKBENCH_DEFAULTS_JSON: &str = r#"\(.*\)"#;$/\1/p' "$opener")"
+[ -n "$webview_defaults" ] || fail "WORKBENCH_DEFAULTS_JSON not found in $opener"
+echo "$webview_defaults" | jq -e 'type == "object"' >/dev/null \
+  || fail "WORKBENCH_DEFAULTS_JSON in $opener is not a JSON object"
 for key in workbench.colorTheme workbench.preferredDarkColorTheme workbench.preferredLightColorTheme; do
   value="$(jq -r --arg k "$key" '.contributes.configurationDefaults[$k] // empty' "$theme_pkg")"
   [ -n "$value" ] || fail "staged theme sets no $key default"
   jq -e --arg v "$value" '[.contributes.themes[].label] | index($v) != null' "$theme_pkg" >/dev/null \
     || fail "$key default \"$value\" is not a theme label"
-  grep -q "\"$key\": \"$value\"" "$repo/ember/proxy/dpx/vscode/html_rewrite.py" \
-    || fail "$key default \"$value\" differs from the proxy's THEME_CONFIGURATION_DEFAULTS"
+  echo "$webview_defaults" | jq -e --arg k "$key" --arg v "$value" '(has($k) | not) or (.[$k] == $v)' \
+    >/dev/null || fail "$key default \"$value\" differs from the --vscode window's WORKBENCH_DEFAULTS_JSON"
 done
 [ "$(jq -r '.contributes.configurationDefaults["workbench.colorTheme"]' "$theme_pkg")" = "DarkPyonix Dark" ] \
   || fail "OSE's default colour theme is not DarkPyonix Dark"

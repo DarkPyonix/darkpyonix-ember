@@ -176,14 +176,14 @@ pub fn bridge_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
     )
 }
 
-/// Tab detach (SPEC FR-B1, FR-B2, FR-B4), a copy of `ember/proxy/static/detach.js`. The desktop
-/// VS Code target has no proxy in front of the workbench (INTENT D55), so the window injects it.
-/// The proxy keeps its own copy for `--url` pages; a test keeps the two the same.
+/// Tab detach (SPEC FR-B1, FR-B2, FR-B4). The desktop VS Code target has no proxy in front of
+/// the workbench (INTENT D55), so the window injects it. This is the only copy since the VS Code
+/// Web proxy was deleted (#1184).
 pub const DETACH_JS: &str = include_str!("../../assets/ide-webview/detach.js");
 
 /// The workbench settings defaults the `--vscode` window adds: VS Code's own drag-a-tab-out-of-the-window
-/// gesture would open a second window for the same gesture as tab detach (the proxy's
-/// `DETACH_CONFIGURATION_DEFAULTS`). `detach.js` also guards at run time when a user turns it on.
+/// gesture would open a second window for the same gesture as tab detach. `detach.js` also
+/// guards at run time when a user turns it on.
 pub const WORKBENCH_DEFAULTS_JSON: &str = r#"{"workbench.editor.dragToOpenWindow":false}"#;
 
 /// Merges [`WORKBENCH_DEFAULTS_JSON`] into the `configurationDefaults` of the workbench web
@@ -401,19 +401,10 @@ mod tests {
         for overlay in ["__overlay", "overlay.css", "data-xmo", "xmo-", "insertRule", "createElement('style')", "<link", "<style"] {
             assert!(!script.contains(overlay), "the --vscode init script must not carry {overlay:?}");
         }
-        let proxy_css = include_str!("../../../../ember/proxy/static/overlay.css");
-        let first_rule = proxy_css.lines().find(|l| l.contains('{')).expect("overlay.css has a rule");
-        assert!(!script.contains(first_rule.trim()));
         // The `--url` mode (behind the proxy) does not inject them a second time.
         let plain = init_script("win-1", ChromeMode::Integrated, false);
         assert_eq!(plain, bridge_init_script("win-1", ChromeMode::Integrated));
         assert!(!plain.contains("tab_detach") && !plain.contains("dragToOpenWindow"));
-    }
-
-    /// The window's copy of detach.js is the proxy's, byte for byte.
-    #[test]
-    fn fr_b1_detach_js_copy_matches_the_proxy() {
-        assert_eq!(DETACH_JS, include_str!("../../../../ember/proxy/static/detach.js"));
     }
 
     #[test]

@@ -230,9 +230,10 @@ server="$(OSE_RELEASE=$tag ember-units/ember-client/scripts/fetch-ose-artifact.s
 # 2. The automated part: product.json, start, Open VSX search, install.
 .github/scripts/ose/smoke.sh "$(dirname "$(dirname "$server")")"
 
-# 3. The part that needs a person. Open the printed URL in a browser.
-export DPX_OSE_SERVER="$server"
-cd ember/proxy && python -m dpx.serve --root ~/work
+# 3. The part that needs a person. Start the server alone (see "Running it") and open
+#    http://127.0.0.1:8080/?folder=$HOME/work in a browser.
+"$server" --host 127.0.0.1 --port 8080 --without-connection-token \
+  --accept-server-license-terms --server-data-dir .scratch/ose-data --telemetry-level off
 ```
 
 In the IDE window, check three things:
@@ -292,26 +293,22 @@ Microsoft-internal resources. The upstream tree stays unpatched in every case.
 - `GITHUB_TOKEN` (the workflow's read-only token) is passed to the build to avoid GitHub API rate
   limits when built-in extensions and packages are fetched.
 
-## Running it with `ember/proxy/dpx`
+## Running it
+
+In Ember the DarkPyonix manager runs the OSE server of each computer on a 0700 Unix socket and the
+Ember server relays the IDE window to it (INTENT D55); Ember starts no OSE itself. The node's
+`ember-units/ember-node/src/ose.rs` runs the OSE binary only for extension installs and uninstalls,
+with `--server-data-dir <data dir>` and `--accept-server-license-terms`. Default extensions (FR-W6)
+are installed with `dpx-ose-server --install-extension <id> --extensions-dir <data_dir>/extensions`,
+from Open VSX.
+
+Running the server alone on loopback, for a quick look (no connection token, so loopback only):
 
 ```sh
 tar -xzf dpx-ose-1.139.1-linux-arm64.tar.gz -C ~/.local/share
-export DPX_OSE_SERVER=~/.local/share/dpx-ose-1.139.1-linux-arm64/bin/dpx-ose-server
-# optional; this is the launcher's default (ember/proxy/dpx/vscode/runtime.py DEFAULT_OSE_ARGS) plus telemetry off
-export DPX_OSE_ARGS='--host {host} --port {port} --without-connection-token --accept-server-license-terms --server-data-dir {data_dir} --telemetry-level off'
-cd ember/proxy && python -m dpx.serve --root ~/work
-```
-
-`dpx.serve` starts the OSE server on a free loopback port and fronts it with the proxy; the server
-is never exposed directly, and the proxy's login replaces the connection token (hence
-`--without-connection-token`). Default extensions (FR-W6) are installed with
-`dpx-ose-server --install-extension <id> --extensions-dir <data_dir>/extensions`, from Open VSX.
-
-Running the server alone, for a quick look:
-
-```sh
+DPX_OSE_SERVER=~/.local/share/dpx-ose-1.139.1-linux-arm64/bin/dpx-ose-server
 "$DPX_OSE_SERVER" --host 127.0.0.1 --port 8080 --without-connection-token \
-  --accept-server-license-terms --server-data-dir /tmp/ose-data --telemetry-level off
+  --accept-server-license-terms --server-data-dir .scratch/ose-data --telemetry-level off
 ```
 
 Server flags used here (from upstream `src/vs/server/node/serverEnvironmentService.ts`): `--host`,
@@ -367,7 +364,7 @@ folder. Two limits are known and not fixed (#896):
   only allows `'self'` and `*.vscode-cdn.net` as frame sources. This is not the marketplace and
   carries no telemetry, but it does mean webviews (Markdown preview, notebooks, extension webviews)
   need internet access to Microsoft's CDN. Self-hosting it needs a separate origin per webview plus
-  a CSP change in `ember/proxy/`; tracked as an open item.
+  a CSP change in front of the server (the manager's relay); tracked as an open item.
 - `defaultChatAgent.*` links (aka.ms docs, `api.github.com/copilot_internal`): the MIT-licensed
   built-in Copilot Chat extension (`extensions/copilot`) and its setup UI. It contacts GitHub only
   when a user signs in to Copilot.

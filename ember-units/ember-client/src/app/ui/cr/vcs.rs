@@ -28,9 +28,9 @@ pub use crate::app::ui::vcs::{
     ahead_behind_text, bar_fractions, build_tree, check_glyph, check_of, commit_enabled,
     commit_label, effective_tab, fetched_text, folder_check, merge_gate, pane_layout, pane_tabs,
     parse_hunk_header, parse_unified, pick_project, remote_action, repo_projects, route_section,
-    section_count, section_count_with_stash, section_nav, soon_line, tab_after_select, upstream_text, Check,
+    section_count, section_count_with_stash, section_nav, tab_after_select, upstream_text, Check,
     CiState, DiffLine, FileDiff, FileStaging, FileStatus, Hunk, LineKind, PaneLayout, PaneTab,
-    RemoteAction, RepoSnapshot, ReviewState, Section, SectionNav, Staging, TreeRow, SOON,
+    RemoteAction, RepoSnapshot, ReviewState, Section, SectionNav, Staging, TreeRow, NO_SNAPSHOT_NOTE,
 };
 use crate::app::ui::coexist::SharedUi;
 use crate::app::ui::project::{display_name, project_boxes, ProjectBox};
@@ -444,19 +444,15 @@ fn VcsRadioRow<T: Copy + PartialEq + Send + 'static>(
     });
 }
 
-/// Card shown when a section's server data is not yet available.
-pub fn Unavailable(section: Section) {
+/// A section's card while the snapshot is missing (FR-L19.3). The bar's note above it says why
+/// (loading, not a repository, the server out of reach or the node's failure line).
+pub fn NoSnapshot(section: Section) {
     let p = ember_theme().palette;
     EmberCard(false, true, None, Some(SP[3]), None, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                Label(section.label(), Fs::Lg, Weight::Semibold, None, None);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                Pill(SOON, PillTone::Grey, true);
-            }) };
+            Label(section.label(), Fs::Lg, Weight::Semibold, None, None);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
-            // TODO(server, #168): this section needs the repository endpoints listed there.
-            Label(&soon_line(section.label()), Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
+            Label(NO_SNAPSHOT_NOTE, Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
         }) };
     });
 }
@@ -696,7 +692,7 @@ fn RemoteSubNote(snap: Option<&RepoSnapshot>) {
                 }) };
         }
         None => {
-            SmallNote(SOON);
+            SmallNote("원격 상태를 읽기 전입니다");
         }
     }
 }
@@ -878,7 +874,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
                 let list_open = open.clone();
                 let rows = move || {
                     if branches.is_empty() {
-                        Label(&soon_line("브랜치 목록"), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                        Label(if has { "브랜치가 없습니다" } else { "브랜치 목록을 읽기 전입니다" }, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
                     } else if shown.is_empty() {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[2]), {
                             Label(BRANCH_POP_EMPTY, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
@@ -965,7 +961,7 @@ fn RepoBarWithActions(
     };
     let upstream = snap
         .map(|s| upstream_text(s.upstream.as_deref()))
-        .unwrap_or_else(|| SOON.to_string());
+        .unwrap_or_else(|| "추적 정보를 읽기 전입니다".to_string());
     let branches = snap.map(|s| s.branches.clone()).unwrap_or_default();
     let current_branch = snap.map(|s| s.branch.clone());
 
@@ -1512,7 +1508,7 @@ fn FilesHeader(
             CircleIconButton(ICON_STASH_SVG, remote_button_labels()[3], move || {
                 match &stash {
                     Some(a) => a.stash_now(diffs_len),
-                    None => notice::post(soon_line("스태시")),
+                    None => notice::post("서버에 연결되어 있지 않아 스태시할 수 없습니다".to_string()),
                 }
             });
         }) };
@@ -2177,7 +2173,7 @@ fn SectionContent(
         (Some(s), Section::PullRequests) => PullRequestsPane(actions, pr_count, pr_list, selected_pr, layout, Some(s.branch.clone())),
         (_, Section::Team) => TeamPane(actions, team_count, pr_list, Some(selected_pr), layout, sec_state, snap),
         (Some(_), Section::Branches) => BranchesPane(actions, branch_count, layout),
-        _ => Unavailable(sec),
+        _ => NoSnapshot(sec),
     }
 }
 
@@ -2758,7 +2754,7 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
 }
 
 /// Commits for the review captures (`EMBER_CR_ROUTE=vcs`): the only path that reaches `HistoryPane`
-/// without actions, because a screen without services has no snapshot and shows 준비 중입니다.
+/// without actions, because a screen without services has no snapshot.
 fn sample_history() -> HistoryLoad {
     let e = |short: &str, subject: &str, author: &str, time: &str, merge: bool, refs: &[(&str, crate::core::api::GitLogRefKind)], unpushed: bool, remote_only: bool| HistoryEntry {
         sha: format!("{short}0000000000000000000000000000000000"),
@@ -5369,7 +5365,6 @@ fn VcsScreenWithLoad(
                     }
                 } else {
                     Label("저장소를 둘 수 있는 프로젝트가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
-                    Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                 }
     };
     let page = || {
@@ -6360,7 +6355,6 @@ mod tests {
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(3)), Some(3));
         assert_eq!(section_count_with_stash(Section::Stash, None, Some(0)), Some(0));
         assert_eq!(section_count_with_stash(Section::Changes, Some(&snap), Some(3)), Some(1));
-        assert_eq!(SOON, "준비 중입니다");
     }
 
     #[test]
@@ -6483,13 +6477,26 @@ mod tests {
         assert!(diff_header_wraps(500.0));
     }
 
+    /// What no screen says any more: every section has its endpoint (FR-L19.3, #168).
+    const SOON_WORDS: &str = "준비 중";
+
+    #[compose_rust::runtime::Composable]
+    fn vcs_without_snapshot() {
+        VcsScreenWith(None, sample_projects(), Some("ember".to_string()));
+    }
+
     #[test]
-    fn fr_l19_without_git_data_the_vcs_screen_says_it_is_not_ready() {
+    fn fr_l19_3_no_section_says_soon() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(VcsScreen);
         assert!(text.contains("버전 관리"));
-        assert!(text.contains(SOON));
+        assert!(!text.contains(SOON_WORDS), "{text}");
+        // Without a snapshot every section card says it waits for the repository, and the bar says why.
+        let text = text_of(vcs_without_snapshot);
+        assert!(text.contains(NO_SNAPSHOT_NOTE), "{text}");
+        assert!(text.contains(crate::app::ui::vcs::UNREACHABLE_NOTE), "{text}");
+        assert!(!text.contains(SOON_WORDS), "{text}");
     }
 
     #[compose_rust::runtime::Composable]
@@ -6517,7 +6524,7 @@ mod tests {
             assert!(text.contains("모든 브랜치"));
             assert!(text.contains("로컬 전용"));
             assert!(text.contains("푸시 안 됨"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -6859,7 +6866,7 @@ mod tests {
             assert!(text.contains("체크 3/4 통과"));
             assert!(text.contains("병합할 수 있습니다"));
             assert!(text.contains("CI 체크가 실패했습니다"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
             assert!(!text.contains("병합 조건: CI 통과와 승인이 필요합니다."), "the placeholder is gone");
         }
     }
@@ -7855,7 +7862,7 @@ mod tests {
             let text = text_of(content);
             assert!(text.contains("a.rs"));
             assert!(!text.contains("충돌이 없습니다"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -7901,7 +7908,7 @@ mod tests {
             assert!(text.contains("업스트림 없음"));
             assert!(text.contains("워크트리 ui-phase-6"));
             assert!(text.contains("전환"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -7919,7 +7926,7 @@ mod tests {
             assert!(text.contains("꺼내기"));
             assert!(text.contains("삭제"));
             assert!(!text.contains("정말 삭제합니다"), "no delete is asked before the first tap");
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 

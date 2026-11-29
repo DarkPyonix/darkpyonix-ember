@@ -669,22 +669,6 @@ pub struct PaneLayout {
     pub paged: bool,
 }
 
-/// Two panes per row on expanded, one at a time otherwise.
-/// TODO(GAPS: 창 폭 레이아웃): the design allows up to four per row at wide widths and breaks at
-/// 1279 and 900; the toolkit reports only its three classes.
-pub fn pane_layout(class: WindowSizeClass) -> PaneLayout {
-    match class {
-        WindowSizeClass::Expanded => PaneLayout {
-            per_row: 2,
-            paged: false,
-        },
-        WindowSizeClass::Medium | WindowSizeClass::Compact => PaneLayout {
-            per_row: 1,
-            paged: true,
-        },
-    }
-}
-
 /// Pane indexes grouped into rows of `per_row`.
 pub fn pane_rows(n: usize, per_row: usize) -> Vec<Vec<usize>> {
     let per_row = per_row.max(1);
@@ -710,16 +694,15 @@ pub fn page_step(current: usize, count: usize, forward: bool) -> usize {
 
 /// The multi view's layout for a window width (mockup `session.css`): two panes per row
 /// from 700 dp, panes stacked one per row above 560 dp (`.mv` is a column there), and the
-/// sideways strip only at 560 dp and below. An unreported width falls back to the size class.
-pub fn multi_pane_layout(window_dp: f32, class: WindowSizeClass) -> PaneLayout {
+/// sideways strip at 560 dp and below. The window reports its width in dp on every change
+/// (`window_chrome`), so the layout reads the width, not the toolkit's three size classes.
+pub fn multi_pane_layout(window_dp: f32) -> PaneLayout {
     if window_dp >= 700.0 {
         PaneLayout { per_row: 2, paged: false }
     } else if window_dp > 560.0 {
         PaneLayout { per_row: 1, paged: false }
-    } else if window_dp > 0.0 {
-        PaneLayout { per_row: 1, paged: true }
     } else {
-        pane_layout(class)
+        PaneLayout { per_row: 1, paged: true }
     }
 }
 
@@ -1853,12 +1836,14 @@ mod tests {
 
     #[test]
     fn fr_l18_multi_layout_stacks_at_600_and_strips_only_at_phone_width() {
-        let c = WindowSizeClass::Compact;
-        assert_eq!(super::multi_pane_layout(600.0, c), PaneLayout { per_row: 1, paged: false });
-        assert_eq!(super::multi_pane_layout(561.0, c), PaneLayout { per_row: 1, paged: false });
-        assert_eq!(super::multi_pane_layout(560.0, c), PaneLayout { per_row: 1, paged: true });
-        assert_eq!(super::multi_pane_layout(390.0, c), PaneLayout { per_row: 1, paged: true });
-        assert_eq!(super::multi_pane_layout(1024.0, c), PaneLayout { per_row: 2, paged: false });
+        assert_eq!(super::multi_pane_layout(600.0), PaneLayout { per_row: 1, paged: false });
+        assert_eq!(super::multi_pane_layout(561.0), PaneLayout { per_row: 1, paged: false });
+        assert_eq!(super::multi_pane_layout(560.0), PaneLayout { per_row: 1, paged: true });
+        assert_eq!(super::multi_pane_layout(390.0), PaneLayout { per_row: 1, paged: true });
+        assert_eq!(super::multi_pane_layout(1024.0), PaneLayout { per_row: 2, paged: false });
+        assert_eq!(super::multi_pane_layout(700.0), PaneLayout { per_row: 2, paged: false });
+        // Before any report the width is 0 (the compact class): one pane at a time.
+        assert_eq!(super::multi_pane_layout(0.0), PaneLayout { per_row: 1, paged: true });
     }
 
     #[test]
@@ -1959,31 +1944,6 @@ mod tests {
     }
 
     // ---- FR-L18: layout per size class -------------------------------------------------------
-
-    #[test]
-    fn fr_l18_panes_two_per_row_on_expanded_one_at_a_time_otherwise() {
-        assert_eq!(
-            pane_layout(WindowSizeClass::Expanded),
-            PaneLayout {
-                per_row: 2,
-                paged: false
-            }
-        );
-        assert_eq!(
-            pane_layout(WindowSizeClass::Medium),
-            PaneLayout {
-                per_row: 1,
-                paged: true
-            }
-        );
-        assert_eq!(
-            pane_layout(WindowSizeClass::Compact),
-            PaneLayout {
-                per_row: 1,
-                paged: true
-            }
-        );
-    }
 
     #[test]
     fn fr_l18_pane_rows_chunk_by_columns() {

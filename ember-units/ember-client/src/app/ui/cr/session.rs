@@ -1821,7 +1821,7 @@ pub fn MultiView(
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
-    let layout = multi_pane_layout(window.width_dp, window.class);
+    let layout = multi_pane_layout(window.width_dp);
     let proj_owned = project.to_string();
     let members_vec = members.to_vec();
 
@@ -5499,7 +5499,7 @@ mod tests {
         assert!(paged.contains("snap = Snap::ItemStart"));
         assert!(!paged.contains("TODO(compose-rust#547)"));
         assert!(!paged.contains("spacing = SWIPE_GAP"));
-        assert!(mv.contains("multi_pane_layout(window.width_dp, window.class)"));
+        assert!(mv.contains("multi_pane_layout(window.width_dp)"));
         assert!(!paged.contains("\"이전\""));
         assert!(!paged.contains("\"다음\""));
     }

@@ -17,7 +17,6 @@
 //! - the status donut would need `Canvas` arcs, which are unverified here: a disc with the member
 //!   count, tinted by the most urgent status.
 
-use dioxus_compose::prelude::WindowSizeClass;
 
 use crate::core::state::Reachability;
 use std::collections::BTreeMap;
@@ -57,17 +56,6 @@ pub fn display_name(id: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------------------------
-
-/// Project box columns per size class: 3 wide, 2 medium, 1 on a phone.
-/// TODO(GAPS: 창 폭 레이아웃): the design breaks at 1279 and 900; the toolkit reports its three
-/// classes only.
-pub fn grid_columns(class: WindowSizeClass) -> usize {
-    match class {
-        WindowSizeClass::Compact => 1,
-        WindowSizeClass::Medium => 2,
-        WindowSizeClass::Expanded => 3,
-    }
-}
 
 /// Members shown in a box before the rest fold into the deck.
 pub const MAX_TILES: usize = 5;
@@ -1579,14 +1567,6 @@ mod tests {
         );
         assert_eq!(member_name(None, "demo-project", " ", ""), "demo-project");
         assert!(!member_name(None, "demo-project", "", "").ends_with('-'));
-    }
-
-    // FR-L1: 3, 2 or 1 columns by size class.
-    #[test]
-    fn grid_columns_per_size_class() {
-        assert_eq!(grid_columns(WindowSizeClass::Expanded), 3);
-        assert_eq!(grid_columns(WindowSizeClass::Medium), 2);
-        assert_eq!(grid_columns(WindowSizeClass::Compact), 1);
     }
 
     #[test]

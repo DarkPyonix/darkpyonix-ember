@@ -87,10 +87,10 @@ pub enum NavShape {
     Pills,
 }
 
-/// TODO(GAPS: 창 폭 레이아웃): the design switches at 900 px; the toolkit reports three size
-/// classes, so only the compact class gets pills.
-pub fn nav_shape(compact: bool) -> NavShape {
-    if compact {
+/// The section nav for a window width: pills up to 900 dp, a side column above (the design's
+/// break). The window reports its width in dp on every change, so the 900 break is read directly.
+pub fn nav_shape(width_dp: f32) -> NavShape {
+    if width_dp <= 900.0 {
         NavShape::Pills
     } else {
         NavShape::Side
@@ -1536,9 +1536,13 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_nav_is_pills_on_compact_and_a_side_column_otherwise() {
-        assert_eq!(nav_shape(true), NavShape::Pills);
-        assert_eq!(nav_shape(false), NavShape::Side);
+    fn fr_l20_nav_is_pills_up_to_900_dp_and_a_side_column_above() {
+        for w in [0.0, 390.0, 600.0, 840.0, 900.0] {
+            assert_eq!(nav_shape(w), NavShape::Pills, "{w}");
+        }
+        for w in [901.0, 1024.0, 1280.0, 1440.0] {
+            assert_eq!(nav_shape(w), NavShape::Side, "{w}");
+        }
     }
 
     // ---- harness defaults ----------------------------------------------------------------

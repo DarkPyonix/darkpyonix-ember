@@ -127,10 +127,6 @@ async fn serve_main() -> anyhow::Result<()> {
     // `EMBER_DATA_DIR`, else `<HOME or USERPROFILE>/.ember`: the folder the app looks in (#1042).
     let data_dir = ember_server::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name));
     std::fs::create_dir_all(&data_dir)?;
-    // FR-A11 (#784): agy homes and the OSE data root live in the data dir's sibling runtime dir;
-    // a data dir from before is moved once (idempotent).
-    let runtime = ember_node::ose::runtime_dir(&data_dir);
-    ember_server::runtime_dir::migrate_logged(&data_dir, &runtime);
     // `ember-server rotate-token` (#369): replace `<data dir>/server-token` and exit. A running
     // server takes the new token on the next request that presents it; the old one gets 401.
     if std::env::args().nth(1).as_deref() == Some("rotate-token") {

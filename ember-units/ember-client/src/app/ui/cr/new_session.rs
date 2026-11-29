@@ -140,6 +140,7 @@ pub fn build_request(
         cwd: cwd.to_string(),
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
+        account: None,
     };
     let remember = LastUsed {
         agent,
@@ -582,7 +583,6 @@ mod tests {
         assert_eq!(body.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(body.account, None);
         assert_eq!(remember.agent, "codex");
-        assert_eq!(remember.account, None);
         assert_eq!(remember.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(remember.effort.as_deref(), Some("High"));
         assert_eq!(remember.mode.as_deref(), Some("edits"));
@@ -593,7 +593,6 @@ mod tests {
         let (blank, rem_blank) = build_request("p", default_opt, PermMode::Ask, "/w", "   ", None);
         assert_eq!(blank.title, None);
         assert_eq!(blank.account, None);
-        assert_eq!(rem_blank.account, None);
         assert_eq!(rem_blank.mode.as_deref(), Some("ask"));
     }
 

@@ -622,6 +622,8 @@ impl Composer {
             cwd: cwd.clone(),
             model: Some(sel.option.model.to_string()),
             title: Some(title_from_message(&message)),
+            // The account comes from the harness profile (FR-L17); the server picks it.
+            account: None,
         };
         let computer_id = sel.computer.clone();
         let bypass = needs_approve_all(sel.mode);

@@ -6,7 +6,7 @@
 //! views: **멀티** (panes side by side, pane tabs per project), **싱글** (one member's
 //! conversation plus a right panel) and **상태** (kanban).
 //!
-//! The pure decisions (`SessionView`, `PaneLayout`, `SideListMode`, `KanbanColumn`, `IdeChoice`,
+//! The pure decisions (`SessionView`, `SideListMode`, `KanbanColumn`, `IdeChoice`,
 //! `PaneMove`, `PaneTab`, `ProjectPanes`, `PaneToggle`, `InfoCard`, `side_sections`, `kanban`,
 //! `lease_plan`, `model_chip_label`, `mode_chip_label`, `environment_rows`, etc.) live in
 //! `crate::app::ui::session` and are re-exported here unchanged.
@@ -26,7 +26,7 @@ use compose_rust::runtime::{
 use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Side};
-use compose_rust::{Alignment, AssetKind, Color, IconRole, ShapeRole, Snap, SpaceRole, TypeRole};
+use compose_rust::{Alignment, AssetKind, Color, IconRole, PointerKinds, ShapeRole, Snap, SpaceRole, TypeRole};
 
 use crate::core::LauncherStatus;
 
@@ -35,13 +35,16 @@ pub use crate::app::ui::session::{
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
     SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
     cpu_fill_tone, pr_count_text, pr_rows, session_count_rows, subagent_tree, token_rows,
-    token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneLayout, PaneMove, PaneTab,
+    token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
-    move_pane, multi_pane_layout, pane_rows, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
+    move_pane, multi_view_paged, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
     side_sections, single_target, toolbar_fold_level, toolbar_width, view_chips_below,
-    view_from_saved, visible_panes,
+    view_from_saved, visible_panes, tab_rows, drop_pane,
+};
+use crate::app::ui::pane_drag::{
+    DropZone, PaneDrag, Rect as DragRect, RowHeight, apply_drop, grid_rects,
 };
 
 use crate::app::ide::{IdeAction, IdeKind, open_external, plan};
@@ -1524,6 +1527,8 @@ pub fn Pane(
     member: &Member,
     all: &[String],
     order: &[String],
+    columns: usize,
+    arm: Option<DragArm>,
     on_enlarge: impl Fn(String) + Clone + 'static,
 ) {
     let ui = shared_ui().clone();
@@ -1535,14 +1540,13 @@ pub fn Pane(
     let all_owned = all.to_vec();
     let order_owned = order.to_vec();
     let narrow_pane = window.width_dp < 1150.0;
-    let pane_cols = if window.width_dp >= 700.0 { 2 } else { 1 };
     let nav_dp = match crate::app::ui::shell::nav_mode(window.width_dp, false) {
         crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
         crate::app::ui::shell::ShellMode::Rail => RAIL_W,
         crate::app::ui::shell::ShellMode::Sidebar => SIDE_W,
     };
     let icon_toggle =
-        pane_header_uses_icon_toggle(pane_width(window.width_dp, pane_cols, nav_dp));
+        pane_header_uses_icon_toggle(pane_width(window.width_dp, columns, nav_dp));
 
     let toggle = remember_with_key(id.clone(), || mutable_state_of(PaneToggle::Conversation));
     let menu = remember_with_key(id.clone(), || mutable_state_of(false));
@@ -1582,8 +1586,18 @@ pub fn Pane(
                         .border(1.0, paint(p.line))
                         .corner_radius(CORNER_LG)
                         .padding(SP[1]), {
-                    // Header row (.pane-h)
-                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), {
+                    // Header row (.pane-h). A press on it arms a drag of this pane (FR-L18.2):
+                    // the press is not consumed, so it goes on to the grid, which runs the drag.
+                    let arm_h = arm.clone();
+                    let id_arm = id.clone();
+                    let arm_press = move |e: compose_rust::PointerEvent| {
+                        if let Some(a) = &arm_h {
+                            if e.button() == compose_rust::input::pointer_button::PRIMARY {
+                                *a.borrow_mut() = Some(id_arm.clone());
+                            }
+                        }
+                    };
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), on_pointer = Some((compose_rust::PointerKinds::DOWN, arm_press)), {
                             let m_open = menu.clone();
                             Clickable(
                                 Modifier::new()
@@ -1787,6 +1801,191 @@ fn PaneTabChip(
     }) };
 }
 
+/// The pane a press on its header armed for a drag (FR-L18.2). The header writes it and the
+/// grid, which hears the same press next, takes it.
+pub type DragArm = Rc<RefCell<Option<String>>>;
+
+/// What the grid shows of a drag: the dimmed source pane and the drop indicator.
+#[derive(Debug, Clone, PartialEq)]
+struct DragView {
+    source: Option<String>,
+    indicator: Option<(DragRect, DropZone)>,
+}
+
+/// Opacity of the pane being dragged (mockup `.pane.dragsrc`).
+const DRAG_SOURCE_ALPHA: f32 = 0.4;
+
+/// The rows of panes of the multi view, and the drag that swaps and splits them (FR-L18.2,
+/// mockup `session.js` drag and drop). The grid measures itself (`observe_size_every_dp`) and
+/// hears the pointer: a press that a pane header armed starts a `PaneDrag`, each move hit tests
+/// the panes laid out by `grid_rects` (the same weights and gap drawn here), the release
+/// applies the drop to the tab's rows, and Escape or a cancelled pointer ends the drag.
+fn PaneGrid(
+    project: &str,
+    members: &[Member],
+    all: &[String],
+    rows: &[Vec<String>],
+    on_enlarge: impl Fn(String) + Clone + 'static,
+) {
+    let ui = shared_ui().clone();
+    let proj = project.to_string();
+    let size = compose_rust::runtime::remember_node_size();
+    let arm: DragArm = remember(|| Rc::new(RefCell::new(None::<String>)));
+    let drag = remember(|| Rc::new(RefCell::new(None::<PaneDrag>)));
+    let view = remember_with_key(proj.clone(), || {
+        mutable_state_of(DragView { source: None, indicator: None })
+    });
+    let fixed = rows.len() > crate::app::ui::pane_drag::MAX_ROWS;
+    let row_height = move |h: f32| if fixed { RowHeight::Fixed(PANE_H) } else { RowHeight::Fill(h) };
+    let flat: Vec<String> = rows.iter().flatten().cloned().collect();
+
+    let on_pointer = {
+        let (arm, drag, view) = (arm.clone(), drag.clone(), view.clone());
+        let (rows, all, ui, proj) = (rows.to_vec(), all.to_vec(), ui.clone(), proj.clone());
+        move |e: compose_rust::PointerEvent| {
+            use compose_rust::schema::PointerKind;
+            let measured = size.measured();
+            let rects = grid_rects(&rows, measured.width_dp, row_height(measured.height_dp), SP[2]);
+            match e.kind() {
+                PointerKind::Down => {
+                    let source = arm.borrow_mut().take();
+                    *drag.borrow_mut() = source.map(|s| PaneDrag::press(s, e.x(), e.y()));
+                }
+                PointerKind::Move => {
+                    let mut d = drag.borrow_mut();
+                    let Some(d) = d.as_mut() else { return };
+                    d.moved(e.x(), e.y(), &rects);
+                    let now = DragView {
+                        source: d.active.then(|| d.source.clone()),
+                        indicator: d.indicator(&rects),
+                    };
+                    if view.get_untracked() != now {
+                        view.set(now);
+                    }
+                }
+                PointerKind::Up => {
+                    let Some(d) = drag.borrow_mut().take() else { return };
+                    view.set(DragView { source: None, indicator: None });
+                    if d.active {
+                        // No click on whatever the drag ended over.
+                        e.consume();
+                    }
+                    let Some(drop) = d.release() else { return };
+                    match apply_drop(&rows, &drop.source, &drop.target, drop.zone) {
+                        Err(refused) => notice::post(refused.message()),
+                        Ok(_) => {
+                            let all = all.clone();
+                            let done = drop.zone.done_text();
+                            edit_panes(&ui, &proj, move |pp| {
+                                let _ = drop_pane(
+                                    pp.active_tab_mut(),
+                                    &all,
+                                    &drop.source,
+                                    &drop.target,
+                                    drop.zone,
+                                );
+                            });
+                            notice::post(done);
+                        }
+                    }
+                }
+                PointerKind::Cancel => {
+                    arm.borrow_mut().take();
+                    if drag.borrow_mut().take().is_some() {
+                        view.set(DragView { source: None, indicator: None });
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    let on_back = {
+        let (drag, view) = (drag.clone(), view.clone());
+        move |b: compose_rust::BackRequested| {
+            let dragging = drag.borrow().as_ref().is_some_and(|d| d.active);
+            if dragging {
+                drag.borrow_mut().take();
+                view.set(DragView { source: None, indicator: None });
+                b.consume();
+            }
+        }
+    };
+
+    let overlay = {
+        let view = view.clone();
+        move || DropIndicator(view.get().indicator)
+    };
+    let members = members.to_vec();
+    let all = all.to_vec();
+    let rows = rows.to_vec();
+    let grid = move || {
+        let dimmed = view.get().source;
+        for row in rows.iter() {
+            let row_mod = if fixed {
+                Modifier::new().fill_max_width().height(PANE_H)
+            } else {
+                Modifier::new().fill_max_width().weight(1.0)
+            };
+            let row_c = row.clone();
+            let (pr, ms, al, vs, enl, arm, dimmed) =
+                (proj.clone(), members.clone(), all.clone(), flat.clone(), on_enlarge.clone(), arm.clone(), dimmed.clone());
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = row_mod, content = move || {
+                    let columns = row_c.len();
+                    for id in row_c.iter() {
+                        let m_opt = ms.iter().find(|m| &m.session_id == id).cloned();
+                        let alpha = if dimmed.as_deref() == Some(id.as_str()) { DRAG_SOURCE_ALPHA } else { 1.0 };
+                        let (pr_p, al_p, vs_p, enl_p, arm_p) =
+                            (pr.clone(), al.clone(), vs.clone(), enl.clone(), arm.clone());
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
+                                    .weight(1.0)
+                                    .fill_max_height()
+                                    .alpha(alpha), content = move || {
+                                if let Some(m) = m_opt {
+                                    Pane(&pr_p, &m, &al_p, &vs_p, columns, Some(arm_p), enl_p);
+                                }
+                            }) };
+                    }
+                }) };
+        }
+    };
+    let token = size.token();
+    if fixed {
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().observe_size_every_dp(token), on_pointer = Some((PointerKinds::DOWN | PointerKinds::MOVE | PointerKinds::UP | PointerKinds::CANCEL, on_pointer)), on_back_requested = Some(on_back), content = move || {
+                        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = grid) };
+                        overlay();
+                    }) };
+            }) };
+    } else {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0).observe_size_every_dp(token), on_pointer = Some((PointerKinds::DOWN | PointerKinds::MOVE | PointerKinds::UP | PointerKinds::CANCEL, on_pointer)), on_back_requested = Some(on_back), content = move || {
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().fill_max_height(), content = grid) };
+                overlay();
+            }) };
+    }
+}
+
+/// The drop indicator over the grid (mockup `.sdz`): a dashed blue outline on a light blue
+/// fill over the half a split gives or the whole pane a swap takes, with its label in a blue
+/// pill. It takes no pointer input, so the panes under it keep theirs.
+fn DropIndicator(at: Option<(DragRect, DropZone)>) {
+    let Some((r, zone)) = at else { return };
+    let p = ember_theme().palette;
+    let fill = Color::argb(0x1f00_0000 | (p.blue.strong.to_argb() & 0x00ff_ffff));
+    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
+                .offset(r.x, r.y)
+                .size(r.w, r.h)
+                .background(paint(fill))
+                .border_dashed(2.0, paint(p.blue.strong), 6.0, 4.0)
+                .corner_radius(CORNER_LG), content = move || {
+            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
+                        .background(paint(p.blue.strong))
+                        .shape_role(ShapeRole::Full)
+                        .padding_xy(12.0, 5.0), {
+                    Label(zone.label(), Fs::Xs, Weight::Semibold, Some(paint(Color::rgb(0xffffff))), Some(1));
+                }) };
+        }) };
+}
+
 /// Panes of the project's active tab, with the tab strip (FR-L18).
 pub fn MultiView(
     project: &str,
@@ -1797,7 +1996,7 @@ pub fn MultiView(
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
-    let layout = multi_pane_layout(window.width_dp, window.class);
+    let paged = multi_view_paged(window.width_dp, window.class);
     let proj_owned = project.to_string();
     let members_vec = members.to_vec();
 
@@ -1806,7 +2005,8 @@ pub fn MultiView(
 
     let all: Vec<String> = members_vec.iter().map(|m| m.session_id.clone()).collect();
     let panes = panes_of(&ui, &proj_owned);
-    let vis = visible_panes(panes.active_tab(), &all);
+    let rows = tab_rows(panes.active_tab(), &all);
+    let vis: Vec<String> = rows.iter().flatten().cloned().collect();
     use_leases_cr(&vis, focus.as_deref());
 
     let hidden: Vec<Member> = members_vec
@@ -1856,7 +2056,7 @@ pub fn MultiView(
                                                 let pg = page.clone();
                                                 let u = ui.clone();
                                                 let pr = proj_owned.clone();
-                                                let vis_add = vis.clone();
+                                                let rows_add = rows.clone();
                                                 Clickable(
                                                     Modifier::new()
                                                         .size(30.0, 30.0)
@@ -1865,7 +2065,7 @@ pub fn MultiView(
                                                     Alignment::Center,
                                                     move || {
                                                         pg.set(0);
-                                                        let v = vis_add.clone();
+                                                        let v = rows_add.clone();
                                                         edit_panes(&u, &pr, move |pp| pp.add_tab(&v));
                                                     },
                                                     || NavIcon(ICON_PLUS_SVG, p.muted.to_argb(), 15.0),
@@ -1907,7 +2107,7 @@ pub fn MultiView(
                                         );
                                     }) };
                             }) };
-                    } else if layout.paged {
+                    } else if paged {
                         // Sideways strip, one pane per screen width (mockup `.mv` at 560 px,
                         // `scroll-snap-type:x mandatory`), instead of a previous / next pager.
                         // Each slot is a direct child of the ScrollRow and as wide as the strip,
@@ -1926,7 +2126,7 @@ pub fn MultiView(
                                         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().width(pane_w).fill_max_height(), content = move || {
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SWIPE_GAP / 2.0)) };
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = move || {
-                                                        Pane(&pr, &m, &all_s, &vis_s, enl.clone());
+                                                        Pane(&pr, &m, &all_s, &vis_s, 1, None, enl.clone());
                                                     }) };
                                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SWIPE_GAP / 2.0)) };
                                             }) };
@@ -1934,87 +2134,15 @@ pub fn MultiView(
                                 }
                             }) };
                     } else {
-                        let rows_idx = pane_rows(n, layout.per_row);
-                        let proj_grid = proj_owned.clone();
-                        let members_grid = members_vec.clone();
-                        let all_grid = all.clone();
-                        let vis_grid = vis.clone();
-                        let enl_grid = on_enlarge.clone();
-                        if rows_idx.len() <= 2 {
-                            // Full-height flex grid filling the remaining vertical space (.sgrid-multi)
-                            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-                                    for row in rows_idx.iter() {
-                                        let row_c = row.clone();
-                                        let pr = proj_grid.clone();
-                                        let ms = members_grid.clone();
-                                        let al = all_grid.clone();
-                                        let vs = vis_grid.clone();
-                                        let enl = enl_grid.clone();
-                                        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-                                                for idx in row_c.iter().copied() {
-                                                    let pr_p = pr.clone();
-                                                    let al_p = al.clone();
-                                                    let vs_p = vs.clone();
-                                                    let enl_p = enl.clone();
-                                                    let m_opt = ms
-                                                        .iter()
-                                                        .find(|m| m.session_id == vs[idx])
-                                                        .cloned();
-                                                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                                                .weight(1.0)
-                                                                .fill_max_height(), content = move || {
-                                                            if let Some(m) = m_opt {
-                                                                Pane(
-                                                                    &pr_p, &m, &al_p, &vs_p, enl_p,
-                                                                );
-                                                            }
-                                                        }) };
-                                                }
-                                                for _ in 0..(layout.per_row - row_c.len()) {
-                                                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                }
-                                            }) };
-                                    }
-                                }) };
-                        } else {
-                            { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
-                                    { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                            for row in rows_idx.iter() {
-                                                let row_c = row.clone();
-                                                let pr = proj_grid.clone();
-                                                let ms = members_grid.clone();
-                                                let al = all_grid.clone();
-                                                let vs = vis_grid.clone();
-                                                let enl = enl_grid.clone();
-                                                { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                                        for idx in row_c.iter().copied() {
-                                                            let pr_p = pr.clone();
-                                                            let al_p = al.clone();
-                                                            let vs_p = vs.clone();
-                                                            let enl_p = enl.clone();
-                                                            let m_opt = ms
-                                                                .iter()
-                                                                .find(|m| m.session_id == vs[idx])
-                                                                .cloned();
-                                                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
-                                                                        .weight(1.0)
-                                                                        .height(PANE_H), content = move || {
-                                                                    if let Some(m) = m_opt {
-                                                                        Pane(
-                                                                            &pr_p, &m, &al_p,
-                                                                            &vs_p, enl_p,
-                                                                        );
-                                                                    }
-                                                                }) };
-                                                        }
-                                                        for _ in 0..(layout.per_row - row_c.len()) {
-                                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                                        }
-                                                    }) };
-                                            }
-                                        }) };
-                                }) };
-                        }
+                        // The tab's rows (FR-L18.2): up to `MAX_ROWS` share the height, more
+                        // scroll at `PANE_H` each. A pane's header drags it onto another pane.
+                        PaneGrid(
+                            &proj_owned,
+                            &members_vec,
+                            &all,
+                            &rows,
+                            on_enlarge.clone(),
+                        );
                     }
                 }) };
 
@@ -5496,19 +5624,48 @@ mod tests {
     }
 
     #[test]
+    fn fr_l18_2_pane_headers_arm_a_drag_that_the_measured_grid_runs() {
+        let src = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let pane = src.split("pub fn Pane(").nth(1).unwrap();
+        let pane = pane.split("\npub fn ").next().unwrap();
+        // The header arms on a press and leaves the press to the grid.
+        assert!(pane.contains("on_pointer = Some((compose_rust::PointerKinds::DOWN, arm_press))"));
+        assert!(!pane.contains("e.consume()"));
+        let grid = src.split("fn PaneGrid(").nth(1).unwrap();
+        let grid = grid.split("\nfn DropIndicator(").next().unwrap();
+        // The grid measures itself and hears the whole press, and Escape cancels.
+        assert_eq!(grid.matches(".observe_size_every_dp(token)").count(), 2);
+        assert_eq!(
+            grid.matches("PointerKinds::DOWN | PointerKinds::MOVE | PointerKinds::UP | PointerKinds::CANCEL").count(),
+            2
+        );
+        assert_eq!(grid.matches("on_back_requested = Some(on_back)").count(), 2);
+        // Rows and panes are drawn with the gap the hit test uses.
+        assert!(grid.contains("grid_rects(&rows, measured.width_dp, row_height(measured.height_dp), SP[2])"));
+        assert!(grid.contains("Row!(spacing = SP[2]"));
+        assert!(grid.contains("Column!(spacing = SP[2]"));
+        // The multi view no longer says drag is missing.
+        let model = include_str!("../session.rs");
+        assert!(!model.contains("TODO: drag to swap"));
+    }
+
+    #[test]
     fn fr_l18_one_pane_layout_is_a_sideways_strip_not_a_pager() {
         let src = include_str!("session.rs").split("mod tests {").next().unwrap();
         let mv = src.split("pub fn MultiView(").nth(1).unwrap();
         let mv = mv.split("\npub fn ").next().unwrap();
-        let paged = mv.split("} else if layout.paged {").nth(1).unwrap();
-        let paged = paged.split("let rows_idx = pane_rows(").next().unwrap();
+        let paged = mv.split("} else if paged {").nth(1).unwrap();
+        let paged = paged.split("PaneGrid(").next().unwrap();
         assert!(paged.contains("ScrollRow!("));
         assert!(paged.contains(".width(pane_w)"));
         // compose-rust#547: the strip snaps to whole panes, so no peek stand-in is left.
         assert!(paged.contains("snap = Snap::ItemStart"));
         assert!(!paged.contains("TODO(compose-rust#547)"));
         assert!(!paged.contains("spacing = SWIPE_GAP"));
-        assert!(mv.contains("multi_pane_layout(window.width_dp, window.class)"));
+        assert!(mv.contains("multi_view_paged(window.width_dp, window.class)"));
+        // FR-L18.2: above 560 dp the saved rows are the layout; no width sets a per-row count.
+        assert!(mv.contains("tab_rows(panes.active_tab(), &all)"));
+        assert!(!mv.contains("per_row"));
         assert!(!paged.contains("\"이전\""));
         assert!(!paged.contains("\"다음\""));
     }
@@ -6125,7 +6282,7 @@ mod tests {
             updated_at: 0,
         };
         let all = vec!["demo-s1".to_string(), "demo-s2".to_string()];
-        Pane("demo-p1", &m, &all, &all, |_| {});
+        Pane("demo-p1", &m, &all, &all, 1, None, |_| {});
     }
 
     /// FR-L34.3 (#1070): the phone IDE button (32x32), phone menu square (32x32), and the pane

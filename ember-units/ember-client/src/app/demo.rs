@@ -482,6 +482,38 @@ pub fn ports() -> crate::core::api::Ports {
 /// The address the demo computer's ports are served on.
 pub const DEMO_HOST: &str = "192.168.0.10";
 
+/// The demo's model list, in the shape of `GET /api/agents/models` (FR-L20e). Demo data only.
+pub fn agent_models() -> Vec<crate::app::server::AgentModels> {
+    use crate::app::server::{AgentModelInfo, AgentModels};
+    let m = |id: &str, name: &str, efforts: &[&str], d: Option<&str>| AgentModelInfo {
+        id: id.into(),
+        name: name.into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        default_effort: d.map(str::to_string),
+    };
+    let three = ["High", "Medium", "Low"];
+    let agent = |name: &str, models: Vec<AgentModelInfo>| AgentModels { agent: name.into(), models, modes: Vec::new(), error: None };
+    vec![
+        agent(
+            "claude-code",
+            vec![
+                m("opus", "Opus 5.5", &three, Some("High")),
+                m("sonnet", "Sonnet 5.5", &three, Some("High")),
+                m("haiku", "Haiku 5.5", &three, Some("High")),
+            ],
+        ),
+        agent(
+            "codex",
+            vec![
+                m("gpt-5", "GPT-5", &three, Some("Medium")),
+                m("gpt-5-codex", "GPT-5 Codex", &three, Some("Medium")),
+                m("gpt-5-mini", "GPT-5 mini", &three, Some("Medium")),
+            ],
+        ),
+        agent("gemini", vec![m("gemini-2.5-pro", "Gemini Pro", &[], None), m("gemini-2.5-flash", "Gemini Flash", &[], None)]),
+    ]
+}
+
 pub fn agents() -> Vec<DetectedAgent> {
     vec![
         DetectedAgent {
@@ -1083,6 +1115,10 @@ impl DemoSource {
         }
         rec.model = body.model.clone();
         client.apply(Input::SessionLoaded(rec.clone()));
+        // As the server does for a bypass session (FR-L16a).
+        if body.mode.as_deref() == Some("bypass") {
+            client.apply(Input::ApproveAllLoaded { session_id: rec.id.clone(), enabled: true });
+        }
         rec
     }
 

@@ -923,6 +923,11 @@ pub struct ModelOption {
 }
 
 impl ModelOption {
+    /// The model `POST /sessions` gets: `None` for the agent's own default row.
+    pub fn model_id(&self) -> Option<String> {
+        Some(self.model.to_string()).filter(|m| !m.is_empty())
+    }
+
     /// "Opus 5.5 (높음)", the row title; a harness without effort shows the name alone.
     pub fn row_title(&self) -> String {
         match self.effort {
@@ -940,25 +945,131 @@ impl ModelOption {
     }
 }
 
-/// (id, display name) per harness, default model first.
-/// TODO(server): the server exposes no model list (`GET /agents` reports only kind, installed
-/// and version), so this is a local static list taken from the design mockup's demo data
-/// (`.scratch/design-mockup/data.js`). The ids are CLI aliases and must be checked against each
-/// CLI (AGENTS.md rule 4). Replace with the server's list when `FR-L17` profiles land.
-const CLAUDE_MODELS: [(&str, &str); 3] = [
-    ("opus", "Opus 5.5"),
-    ("sonnet", "Sonnet 5.5"),
-    ("haiku", "Haiku 5.5"),
-];
-const CODEX_MODELS: [(&str, &str); 3] = [
-    ("gpt-5", "GPT-5"),
-    ("gpt-5-codex", "GPT-5 Codex"),
-    ("gpt-5-mini", "GPT-5 mini"),
-];
-const GEMINI_MODELS: [(&str, &str); 2] = [
-    ("gemini-2.5-pro", "Gemini Pro"),
-    ("gemini-2.5-flash", "Gemini Flash"),
-];
+// The model list comes from the server (`GET /api/agents/models`, FR-L20e). Rows stay `Copy`
+// (`&'static str`), so the strings of a list are interned once: the set is bounded by the
+// models the server ever named.
+
+/// One model of the server's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub model: &'static str,
+    pub name: &'static str,
+    /// The Ember efforts it takes, highest first; empty when the harness has none.
+    pub efforts: &'static [&'static str],
+    pub default_effort: Option<&'static str>,
+}
+
+/// The models of every harness the pickers offer, from the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub models: Vec<(Harness, Vec<CatalogModel>)>,
+}
+
+fn intern(s: &str) -> &'static str {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(Default::default);
+    if let Some(x) = set.get(s) {
+        return *x;
+    }
+    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+    set.insert(leaked);
+    leaked
+}
+
+fn intern_efforts(list: &[String]) -> &'static [&'static str] {
+    static SEEN: std::sync::Mutex<Vec<&'static [&'static str]>> = std::sync::Mutex::new(Vec::new());
+    let wanted: Vec<&'static str> = list
+        .iter()
+        .filter_map(|e| EFFORTS.iter().copied().find(|x| *x == e.as_str()))
+        .collect();
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = g.iter().find(|x| **x == wanted.as_slice()) {
+        return *x;
+    }
+    let leaked: &'static [&'static str] = Box::leak(wanted.into_boxed_slice());
+    g.push(leaked);
+    leaked
+}
+
+/// The catalog of `GET /api/agents/models` (FR-L20e): each picker harness with the models its
+/// server agent reported, in the server's order. A harness the server does not offer has none.
+pub fn catalog_from_server(agents: &[crate::app::server::AgentModels]) -> Catalog {
+    let models = Harness::ALL
+        .into_iter()
+        .map(|h| {
+            let list = agents
+                .iter()
+                .find(|a| a.agent == h.kind())
+                .map(|a| {
+                    a.models
+                        .iter()
+                        .filter(|m| !m.id.trim().is_empty())
+                        .map(|m| {
+                            let efforts = intern_efforts(&m.efforts);
+                            CatalogModel {
+                                model: intern(&m.id),
+                                name: intern(if m.name.trim().is_empty() { &m.id } else { &m.name }),
+                                efforts,
+                                default_effort: m
+                                    .default_effort
+                                    .as_deref()
+                                    .and_then(|d| efforts.iter().copied().find(|e| *e == d))
+                                    .or(efforts.first().copied()),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (h, list)
+        })
+        .collect();
+    Catalog { models }
+}
+
+fn catalog_cell() -> &'static std::sync::RwLock<Catalog> {
+    static CELL: std::sync::OnceLock<std::sync::RwLock<Catalog>> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| std::sync::RwLock::new(initial_catalog()))
+}
+
+/// Nothing until the server answers.
+#[cfg(not(test))]
+fn initial_catalog() -> Catalog {
+    Catalog::default()
+}
+
+/// Unit tests read one fixed catalog, the demo's.
+#[cfg(test)]
+fn initial_catalog() -> Catalog {
+    test_catalog()
+}
+
+/// The demo's list (`crate::app::demo::agent_models`), so tests and the demo read the same rows.
+#[cfg(test)]
+pub fn test_catalog() -> Catalog {
+    catalog_from_server(&crate::app::demo::agent_models())
+}
+
+/// Replace the catalog with the server's answer (on refresh).
+pub fn install_catalog(c: Catalog) {
+    *catalog_cell().write().unwrap_or_else(|e| e.into_inner()) = c;
+}
+
+/// The models of `h` the server reported; empty until it answered or when it lists none.
+pub fn models_of(h: Harness) -> Vec<CatalogModel> {
+    catalog_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .models
+        .iter()
+        .find(|(x, _)| *x == h)
+        .map(|(_, m)| m.clone())
+        .unwrap_or_default()
+}
+
+/// The row of a harness whose server lists no model: the agent's own default model, sent as no
+/// model at all ([`ModelOption::model_id`]).
+pub const OWN_DEFAULT_MODEL: &str = "기본 모델";
 
 /// The efforts of a harness that has them, highest first, as the mockup lists them (높음, 보통,
 /// 낮음; review 2026-11-14 K2, #849), so the default 높음 row is the first row.
@@ -976,54 +1087,37 @@ pub fn effort_name(key: &str) -> &str {
     }
 }
 
-fn models_of(h: Harness) -> &'static [(&'static str, &'static str)] {
-    match h {
-        Harness::ClaudeCode => &CLAUDE_MODELS,
-        Harness::Codex => &CODEX_MODELS,
-        Harness::Gemini => &GEMINI_MODELS,
-    }
-}
-
-/// Every row of the picker: harness by harness, model by model, one row per effort.
+/// Every row of the picker: harness by harness, model by model, one row per effort. A harness
+/// without models has the one row of its own default model.
 pub fn model_catalog() -> Vec<ModelOption> {
     let mut out = Vec::new();
     for h in Harness::ALL {
-        for (model, name) in models_of(h) {
-            if h.has_effort() {
-                for e in EFFORTS {
-                    out.push(ModelOption {
-                        harness: h,
-                        model,
-                        name,
-                        effort: Some(e),
-                    });
-                }
-            } else {
-                out.push(ModelOption {
-                    harness: h,
-                    model,
-                    name,
-                    effort: None,
-                });
+        let models = models_of(h);
+        if models.is_empty() {
+            out.push(own_default(h));
+        }
+        for m in models {
+            if m.efforts.is_empty() {
+                out.push(ModelOption { harness: h, model: m.model, name: m.name, effort: None });
+            }
+            for e in m.efforts.iter().copied() {
+                out.push(ModelOption { harness: h, model: m.model, name: m.name, effort: Some(e) });
             }
         }
     }
     out
 }
 
-/// The harness's default row: its first model at its default effort (Medium; Claude Code High).
+fn own_default(h: Harness) -> ModelOption {
+    ModelOption { harness: h, model: "", name: OWN_DEFAULT_MODEL, effort: None }
+}
+
+/// The harness's default row: its first model (the server lists the default first) at that
+/// model's default effort; the own-default row when the server lists none.
 pub fn default_option(h: Harness) -> ModelOption {
-    let (model, name) = models_of(h)[0];
-    let effort = match h {
-        Harness::ClaudeCode => Some("High"),
-        Harness::Codex => Some("Medium"),
-        Harness::Gemini => None,
-    };
-    ModelOption {
-        harness: h,
-        model,
-        name,
-        effort,
+    match models_of(h).first() {
+        Some(m) => ModelOption { harness: h, model: m.model, name: m.name, effort: m.default_effort },
+        None => own_default(h),
     }
 }
 
@@ -1384,13 +1478,6 @@ pub fn title_from_message(text: &str) -> String {
     model::one_line(text, 40)
 }
 
-/// Whether the new session must be switched to approve-all right after it is created: only
-/// bypass (FR-L16, FR-A5). Plan and edits-only need CLI flags the create call does not carry.
-/// TODO(server): `POST /sessions` has no mode field; ask and edits start in the agent's own
-/// default, plan likewise, until the server takes a permission mode.
-pub fn needs_approve_all(mode: PermMode) -> bool {
-    mode.is_bypass()
-}
 
 // ---------------------------------------------------------------------------------------------
 // Dashboard (FR-L23)
@@ -2678,13 +2765,6 @@ mod tests {
         assert_eq!(PermMode::Plan.label(), "계획 모드");
     }
 
-    #[test]
-    fn fr_l16_only_bypass_switches_approve_all_on() {
-        assert!(needs_approve_all(PermMode::Bypass));
-        for m in [PermMode::Ask, PermMode::Edits, PermMode::Plan] {
-            assert!(!needs_approve_all(m));
-        }
-    }
 
     // ---- FR-L15: model picker ----
 
@@ -2703,6 +2783,35 @@ mod tests {
             .collect();
         assert_eq!(gemini.len(), 2);
         assert!(gemini.iter().all(|o| o.effort.is_none()));
+    }
+
+    #[test]
+    fn fr_l20e_catalog_follows_the_server_list() {
+        use crate::app::server::{AgentModelInfo, AgentModels};
+        let list = vec![AgentModels {
+            agent: "codex".into(),
+            models: vec![
+                AgentModelInfo { id: "gpt-z".into(), name: "GPT Z".into(), efforts: vec!["High".into(), "Ultra".into()], default_effort: Some("Ultra".into()) },
+                AgentModelInfo { id: " ".into(), name: "blank".into(), efforts: vec![], default_effort: None },
+            ],
+            modes: vec![],
+            error: None,
+        }];
+        let c = catalog_from_server(&list);
+        let codex = &c.models.iter().find(|(h, _)| *h == Harness::Codex).unwrap().1;
+        assert_eq!(codex.len(), 1, "a model without an id is left out");
+        assert_eq!((codex[0].model, codex[0].name), ("gpt-z", "GPT Z"));
+        assert_eq!(codex[0].efforts, ["High"], "only Ember's efforts");
+        assert_eq!(codex[0].default_effort, Some("High"), "an unknown default falls to the first effort");
+        assert!(c.models.iter().find(|(h, _)| *h == Harness::ClaudeCode).unwrap().1.is_empty(), "not listed: no models");
+    }
+
+    #[test]
+    fn fr_l20e_a_harness_without_models_offers_its_own_default() {
+        let row = own_default(Harness::ClaudeCode);
+        assert_eq!(row.name, OWN_DEFAULT_MODEL);
+        assert_eq!(row.model_id(), None, "the agent's own default: no model is sent");
+        assert_eq!(default_option(Harness::Codex).model_id().as_deref(), Some("gpt-5"));
     }
 
     #[test]

@@ -134,9 +134,10 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
                 project: r.sel.project.clone(),
                 agent: r.sel.option.harness.kind().to_string(),
                 cwd: String::new(),
-                model: Some(r.sel.option.model.to_string()),
+                model: r.sel.option.model_id(),
                 title: Some(demo_session_title(&r.name)),
                 account: None,
+                mode: Some(r.sel.mode.key().to_string()),
             };
             let svc = services();
             let sid = svc.create_session(&body).await.ok().map(|rec| rec.id);

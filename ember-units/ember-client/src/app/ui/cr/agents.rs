@@ -7,8 +7,9 @@
 //!
 //! Only data the client holds is shown as fact: the detected agents (installed, version),
 //! the accounts, the ChatGPT accounts' tokens today and the computers' reachability.
-//! The server has no settings, profile, egress or usage API yet, so every setting here
-//! lives in a local store ([`LOCAL_STORE_NOTE`]) and every missing figure says "준비 중입니다".
+//! Every setting and profile is the main server's (FR-L20c, FR-L20d): the screen shows the
+//! server's answer ([`AgentStore`]) and writes each change back. The server has no egress API
+//! yet, so those figures say "준비 중입니다".
 
 #![allow(non_snake_case)]
 
@@ -26,10 +27,10 @@ pub use crate::app::ui::agents::{
     add_account, remove_account, can_delete_profile, chatgpt_tokens_today, computer_status, cycle, default_settings,
     effective_default, fail_options, format_tokens, harness_status, mem_limit_label, move_account,
     nav_shape, new_profile, next_mem_limit, next_profile_id, pick_account, preview_text,
-    proxy_supported, resolve_profile, resolve_section, seed_profiles,
+    proxy_supported, resolve_profile, resolve_section,
     set_account_mode, step_threshold, threshold_label, AccountInfo, AccountMode, AgentHarness,
-    HarnessSettings, LocalStore, NavShape, OnFail, Pick, Profile, Routing, Section, SkipReason,
-    LOCAL_STORE_NOTE, MEM_STEPS_MB, THRESHOLD_MAX, THRESHOLD_MIN, THRESHOLD_STEP,
+    AgentStore, HarnessSettings, NavShape, OnFail, Pick, Profile, Routing, Section, SkipReason,
+    MEM_STEPS_MB, THRESHOLD_MAX, THRESHOLD_MIN, THRESHOLD_STEP,
 };
 use super::components::{
     AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRowFit, EmberCard, EmberField, FieldOptions, InsetPanel,
@@ -52,41 +53,51 @@ const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
 const ICON_SPARK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z"/></svg>"#;
 
 // ---------------------------------------------------------------------------------------------
-// The local store (FR-L20, LOCAL_STORE_NOTE)
+// The server's settings and profiles (FR-L20c, FR-L20d)
 // ---------------------------------------------------------------------------------------------
 
-static LOCAL: Mutex<Option<LocalStore>> = Mutex::new(None);
+/// What the server last answered, shared by every mounted screen.
+static MIRROR: Mutex<Option<AgentStore>> = Mutex::new(None);
 
-fn local_load() -> LocalStore {
-    LOCAL
+/// Set while the review capture (`EMBER_CR_ROUTE=agents`) shows sample data: edits then stay on
+/// the screen and nothing is written to a server.
+static SAMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn mirror_load() -> AgentStore {
+    MIRROR
         .lock()
         .ok()
         .and_then(|g| g.clone())
         .unwrap_or_default()
 }
 
-fn local_save(store: LocalStore) {
-    if let Ok(mut g) = LOCAL.lock() {
+fn mirror_save(store: AgentStore) {
+    if let Ok(mut g) = MIRROR.lock() {
         *g = Some(store);
     }
 }
 
-/// Apply the server's stored `AgentDefaults` and `AgentSettingsResponse` into the local store
-/// and wake any mounted `AgentsScreen` (FR-L20, #481, #670).
+/// Apply the server's settings, new-member defaults and profiles to the mirror and wake any
+/// mounted `AgentsScreen` (FR-L20, FR-L20c, FR-L20d, #481, #670). The per-harness settings go
+/// first: the new-member defaults then name the default harness's model.
 pub fn sync_from_server(
     defaults: Option<&crate::app::server::AgentDefaults>,
     settings: Option<&crate::app::server::AgentSettingsResponse>,
+    profiles: Option<&[crate::app::server::ServerProfile]>,
 ) {
-    let mut cur = local_load();
+    let mut cur = mirror_load();
     let before = cur.clone();
-    if let Some(d) = defaults {
-        cur.apply_server_defaults(d);
-    }
     if let Some(s) = settings {
         cur.apply_server_settings(s);
     }
+    if let Some(d) = defaults {
+        cur.apply_server_defaults(d);
+    }
+    if let Some(p) = profiles {
+        cur.apply_server_profiles(p);
+    }
     if cur != before {
-        local_save(cur);
+        mirror_save(cur);
         if let Some(s) = crate::app::services::try_services() {
             crate::app::ui::coexist::SharedLive::bump(&s.ui.live.agent_store_rev);
         }
@@ -95,7 +106,7 @@ pub fn sync_from_server(
 
 /// Persist the current default harness, model, effort and mode to `PUT /api/agents/defaults`.
 fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
-    if crate::app::services::try_services().is_none() {
+    if crate::app::services::try_services().is_none() || SAMPLE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     crate::app::services::run_shared(
@@ -123,10 +134,28 @@ fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
     );
 }
 
-/// Persist a harness's memory limit to `PUT /api/agents/{agent}/settings` (FR-L20, FR-S8).
-fn save_server_mem_limit(h: AgentHarness, mem_limit_mb: Option<u32>) {
-    let Some(agent) = h.kind().map(str::to_string) else { return };
-    if crate::app::services::try_services().is_none() {
+/// Write what changed between `before` and `after` to the server: each harness's settings
+/// (`PUT /api/agents/{agent}/settings`) and the profiles (`PUT` / `DELETE
+/// /api/agents/profiles/{id}`). The demo and the sample capture write nothing. After a failure
+/// the next refresh shows the server's values again.
+fn push_changes(before: &AgentStore, after: &AgentStore) {
+    if crate::app::services::try_services().is_none() || SAMPLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let patches: Vec<(String, serde_json::Value)> = AgentHarness::ALL
+        .iter()
+        .filter_map(|h| {
+            let patch = crate::app::ui::agents::settings_patch(*h, before.settings(*h), after.settings(*h))?;
+            Some((h.kind()?.to_string(), patch))
+        })
+        .collect();
+    let (put, delete) = crate::app::ui::agents::profile_changes(&before.profiles, &after.profiles);
+    if put.iter().any(|p| crate::app::ui::agents::profile_to_server(p).is_none()) {
+        post_notice("이 하네스의 프로필은 서버에 저장할 수 없습니다");
+    }
+    let put: Vec<crate::app::server::ServerProfile> =
+        put.iter().filter_map(crate::app::ui::agents::profile_to_server).collect();
+    if patches.is_empty() && put.is_empty() && delete.is_empty() {
         return;
     }
     crate::app::services::run_shared(
@@ -135,13 +164,29 @@ fn save_server_mem_limit(h: AgentHarness, mem_limit_mb: Option<u32>) {
             if s.demo.is_some() {
                 return None;
             }
-            let mb = mem_limit_mb.map(u64::from);
-            s.server.put_agent_mem_limit(&agent, mb).await.err().map(|e| crate::app::ui::agents::server_error_status(&e))
+            let mut failed = None;
+            for (agent, patch) in patches {
+                if let Err(e) = s.server.put_agent_settings(&agent, patch).await {
+                    failed = Some(crate::app::ui::agents::server_error_status(&e));
+                }
+            }
+            for p in &put {
+                if let Err(e) = s.server.put_agent_profile(p).await {
+                    failed = Some(crate::app::ui::agents::server_error_status(&e));
+                }
+            }
+            for id in &delete {
+                if let Err(e) = s.server.delete_agent_profile(id).await {
+                    failed = Some(crate::app::ui::agents::server_error_status(&e));
+                }
+            }
+            crate::app::bridge::refresh_agent_settings(s).await;
+            failed
         },
         |failed| {
             if let Some(status) = failed {
                 post_notice(&format!(
-                    "메모리 한도를 저장하지 못했습니다. {}",
+                    "설정을 저장하지 못했습니다. {}",
                     crate::app::ui::agents::account_error_ko(status)
                 ));
             }
@@ -149,38 +194,35 @@ fn save_server_mem_limit(h: AgentHarness, mem_limit_mb: Option<u32>) {
     );
 }
 
-/// Change the store and keep it for the next time the screen opens.
-fn edit(store: &MutableState<LocalStore>, f: impl FnOnce(&mut LocalStore)) {
-    let mut cur = store.get_untracked();
+/// Change the store, show it at once and write the change to the server.
+fn edit(store: &MutableState<AgentStore>, f: impl FnOnce(&mut AgentStore)) {
+    let before = store.get_untracked();
+    let mut cur = before.clone();
     f(&mut cur);
-    local_save(cur.clone());
-    store.set(cur);
+    if cur == before {
+        return;
+    }
+    mirror_save(cur.clone());
+    store.set(cur.clone());
+    push_changes(&before, &cur);
 }
 
-/// Change the profile list, materializing it from `seed` on the first edit.
-fn edit_profiles(
-    store: &MutableState<LocalStore>,
-    seed: Vec<Profile>,
-    f: impl FnOnce(&mut Vec<Profile>),
-) {
-    edit(store, |s| {
-        let list = s.profiles.get_or_insert(seed);
-        f(list);
-    });
+/// Change the profile list.
+fn edit_profiles(store: &MutableState<AgentStore>, f: impl FnOnce(&mut Vec<Profile>)) {
+    edit(store, |s| f(&mut s.profiles));
 }
 
-/// Edits one profile in the local store.
+/// Edits one profile.
 #[derive(Clone)]
 struct ProfileEditor {
-    store: MutableState<LocalStore>,
-    seed: Vec<Profile>,
+    store: MutableState<AgentStore>,
     id: String,
 }
 
 impl ProfileEditor {
     fn apply(&self, f: impl FnOnce(&mut Profile) + 'static) {
         let id = self.id.clone();
-        edit_profiles(&self.store, self.seed.clone(), move |l| {
+        edit_profiles(&self.store, move |l| {
             if let Some(p) = l.iter_mut().find(|p| p.id == id) {
                 f(p);
             }
@@ -234,11 +276,8 @@ fn account_label(accounts: &[AccountInfo], id: &str) -> String {
         .map_or_else(|| id.to_string(), |a| a.label.clone())
 }
 
-fn effective_profiles(store: &LocalStore, live: &AgentsLive) -> Vec<Profile> {
-    store
-        .profiles
-        .clone()
-        .unwrap_or_else(|| seed_profiles(&live.accounts, &live.default_ids))
+fn effective_profiles(store: &AgentStore) -> Vec<Profile> {
+    store.profiles.clone()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -312,13 +351,15 @@ pub fn AgentsScreenWith(
 ) {
     let p = ember_theme().palette;
     let section = remember(move || mutable_state_of(initial_section));
-    let store = remember(|| mutable_state_of(local_load()));
+    SAMPLE.store(live.sample, std::sync::atomic::Ordering::Relaxed);
+    let sample = live.sample;
+    let store = remember(move || mutable_state_of(if sample { sample_store() } else { mirror_load() }));
     if let Some(s) = crate::app::services::try_services() {
         let rev = s.ui.live.agent_store_rev.get();
         let seen = remember(move || mutable_state_of(rev));
         if seen.get_untracked() != rev {
             seen.set(rev);
-            store.set(local_load());
+            store.set(mirror_load());
         }
     }
     let window = crate::app::ui::window_size::current_window_size();
@@ -918,17 +959,6 @@ fn Pending(text: &str) {
     });
 }
 
-fn LocalNote() {
-    let p = ember_theme().palette;
-    // TODO(server): remove when the settings and profiles live on the main server (FR-L20).
-    Label(
-        LOCAL_STORE_NOTE,
-        Fs::Xs,
-        Weight::Regular,
-        Some(paint(p.muted)),
-        None,
-    );
-}
 
 // ---------------------------------------------------------------------------------------------
 // Drawing helpers for charts, rings and donuts
@@ -1026,8 +1056,8 @@ fn harness_shim_desc(h: AgentHarness) -> &'static str {
     }
 }
 
-fn HarnessSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact: bool) {
-    let profiles = effective_profiles(&store.get(), live);
+fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: bool) {
+    let profiles = effective_profiles(&store.get());
 
     // KPI strip: every value comes from the detected agents, this device's limits or the
     // detection clock; a value with no source says 아직 정보가 없습니다 (FR-L20).
@@ -1216,7 +1246,7 @@ const USAGE_BARS_W: f32 = 440.0;
 
 fn HarnessCard(
     h: AgentHarness,
-    store: &MutableState<LocalStore>,
+    store: &MutableState<AgentStore>,
     detected: &[DetectedAgent],
     profiles: &[Profile],
     _compact: bool,
@@ -1398,9 +1428,6 @@ fn HarnessCard(
                                     let gb = v.round().clamp(1.0, 16.0) as u32;
                                     let mb = gb * 1024;
                                     edit(&store_mem, |s| s.settings_mut(h).mem_limit_mb = Some(mb));
-                                    if !example {
-                                        save_server_mem_limit(h, Some(mb));
-                                    }
                                 }, range = (1.0, 16.0), steps = 15, track_color = paint(p.line), active_track_color = paint(p.ink), thumb_color = paint(p.ink), accessible_name = "세션당 메모리 한도", modifier = Modifier::new().width(120.0)) };
                             Label(&format!("{} GB", cur_gb as u32), Fs::Sm, Weight::Medium, None, Some(1));
                         }) };
@@ -1530,7 +1557,7 @@ fn model_name(h: AgentHarness, id: &str) -> String {
     specs.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.to_string())
 }
 
-fn ModelsSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact: bool) {
+fn ModelsSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: bool) {
     // The chips show what is stored: the harness and model the owner chose on this device
     // and the account the server marks default; with none, they say so (FR-L20).
     let example = live.sample || live.demo;
@@ -1863,7 +1890,7 @@ fn check_login(add: &MutableState<crate::app::ui::agents::AddAccount>, id: Strin
     );
 }
 
-fn ModelCard(h: AgentHarness, store: &MutableState<LocalStore>, _compact: bool, example: bool) {
+fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, example: bool) {
     let p = ember_theme().palette;
     let settings = store.get().settings(h).clone();
     let specs: &'static [ModelSpec] = match h {
@@ -2141,9 +2168,9 @@ fn AccountTile(x: &AccountInfo, extra: Option<&str>, sample: bool, fill_height: 
     });
 }
 
-fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact: bool) {
+fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: bool) {
     let p = ember_theme().palette;
-    let profiles = effective_profiles(&store.get(), live);
+    let profiles = effective_profiles(&store.get());
     let defaults: Vec<Option<String>> = AgentHarness::ALL
         .iter()
         .map(|h| {
@@ -2156,7 +2183,6 @@ fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact:
         .collect();
     let first = live.accounts.first().cloned();
     let add = remember(|| mutable_state_of(crate::app::ui::agents::hook_add_account(crate::app::ui::agents::sheet_hook())));
-    let seed = profiles.clone();
     let for_new = profiles.clone();
 
     // 1. Pipeline formula row (`.ag-formula{flex-wrap:wrap}`): a step that does not fit starts
@@ -2241,7 +2267,6 @@ fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact:
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         let store = store.clone();
         let first = first.clone();
-        let seed = seed.clone();
         let for_new = for_new.clone();
         AppButton(
             "새 프로필",
@@ -2253,7 +2278,7 @@ fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact:
             move || {
                 if let Some(a) = &first {
                     let p = new_profile(&for_new, a.harness, &a.id);
-                    edit_profiles(&store, seed.clone(), |l| l.push(p));
+                    edit_profiles(&store, |l| l.push(p));
                     post_notice("새 프로필을 만들었습니다.");
                 }
             },
@@ -2264,7 +2289,7 @@ fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact:
     if grid2_columns(compact_window_width(compact)) < 2 {
         for p in profiles.clone() {
             let can_delete = can_delete_profile(&p.id, &defaults);
-            ProfileCard(p, profiles.clone(), can_delete, live, store, compact);
+            ProfileCard(p, can_delete, live, store, compact);
         }
     } else {
         let chunks: Vec<_> = profiles.chunks(2).map(|c| c.to_vec()).collect();
@@ -2272,11 +2297,10 @@ fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact:
             { use ::compose_rust::ui::Row; Row!(spacing = SP[3], modifier = Modifier::new().fill_max_width(), {
                 for p in chunk {
                     let can_delete = can_delete_profile(&p.id, &defaults);
-                    let all = profiles.clone();
                     let live_c = live.clone();
                     let store_c = store.clone();
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = move || {
-                        ProfileCard(p, all, can_delete, &live_c, &store_c, compact);
+                        ProfileCard(p, can_delete, &live_c, &store_c, compact);
                     }) };
                 }
             }) };
@@ -2286,10 +2310,9 @@ fn ProfilesSection(store: &MutableState<LocalStore>, live: &AgentsLive, compact:
 
 fn ProfileCard(
     p: Profile,
-    all: Vec<Profile>,
     can_delete: bool,
     live: &AgentsLive,
-    store: &MutableState<LocalStore>,
+    store: &MutableState<AgentStore>,
     compact: bool,
 ) {
     let theme = ember_theme();
@@ -2317,14 +2340,13 @@ fn ProfileCard(
 
     let ed = ProfileEditor {
         store: store.clone(),
-        seed: all.clone(),
         id,
     };
 
     // The header owns copies of what it shows: the rows below move parts of the profile into
     // their handlers.
     let (head_name, head_harness, head_fixed, head_id) = (p.name.clone(), p.harness, p.mode == AccountMode::Fixed, p.id.clone());
-    let (head_seed, head_store) = (all.clone(), store.clone());
+    let head_store = store.clone();
     HeadedCard(
         move || {
             VendorDot(head_harness);
@@ -2332,12 +2354,11 @@ fn ProfileCard(
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             Pill(head_harness.label(), PillTone::Blue, true);
             Pill(if head_fixed { "고정" } else { "자동 전환" }, PillTone::Grey, true);
-            let seed = head_seed;
             let pid = head_id;
             let p_name = head_name.clone();
             let store = head_store;
             AppButton("지우기", Some(IconRole::Close), ButtonKind::Default, true, can_delete, false, move || {
-                edit_profiles(&store, seed.clone(), |l| l.retain(|x| x.id != pid));
+                edit_profiles(&store, |l| l.retain(|x| x.id != pid));
                 post_notice(&format!("{p_name} 프로필을 지웠습니다."));
             });
         },
@@ -2907,6 +2928,28 @@ fn HarnessCostCard(m: &usage::SectionModel, bars: &[crate::app::ui::home::Harnes
 // ---------------------------------------------------------------------------------------------
 // Sample data for review captures (`EMBER_CR_ROUTE=agents`)
 // ---------------------------------------------------------------------------------------------
+
+/// The review capture's settings (`EMBER_CR_ROUTE=agents`): two profiles over the sample
+/// accounts, so the profile cards have something to show. Never written to a server.
+pub fn sample_store() -> AgentStore {
+    let profile = |id: &str, name: &str, harness: AgentHarness, accounts: &[&str]| Profile {
+        id: id.into(),
+        name: name.into(),
+        harness,
+        mode: AccountMode::Auto,
+        accounts: accounts.iter().map(|a| a.to_string()).collect(),
+        threshold: 90,
+        policy: Routing::Order,
+        on_fail: OnFail::NextAccount,
+        proxy: None,
+    };
+    let mut store = AgentStore::new();
+    store.profiles = vec![
+        profile("sample-claude", "Claude Code 기본", AgentHarness::ClaudeCode, &["claude:ncmnd", "claude:work"]),
+        profile("sample-codex", "Codex 기본", AgentHarness::Codex, &["codex:ncmnd", "codex:work"]),
+    ];
+    store
+}
 
 pub fn sample_live() -> AgentsLive {
     let d = |k: &str, i: bool, v: Option<&str>| DetectedAgent {
@@ -3586,7 +3629,7 @@ mod tests {
     fn fr_l16_model_table_header_is_one_line_and_plans_run_from_the_smaller_plan() {
         crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let nodes = nodes_of(|| {
-            let st = remember(|| mutable_state_of(LocalStore::default()));
+            let st = remember(|| mutable_state_of(AgentStore::default()));
             ModelCard(AgentHarness::ClaudeCode, &st, false, true);
         });
         crate::app::ui::window_size::set_opened_for_test(None);
@@ -3625,7 +3668,7 @@ mod tests {
         // "..." (`GPT-5 Cod...`); the mockup's `.ag-mn` column wraps them.
         crate::app::ui::window_size::set_opened_for_test(Some((1280.0, 800.0)));
         let nodes = nodes_of(|| {
-            let st = remember(|| mutable_state_of(LocalStore::default()));
+            let st = remember(|| mutable_state_of(AgentStore::default()));
             ModelCard(AgentHarness::Codex, &st, false, true);
         });
         crate::app::ui::window_size::set_opened_for_test(None);
@@ -3881,30 +3924,6 @@ mod tests {
         assert!(can_delete_profile("c2", &defaults));
     }
 
-    #[test]
-    fn fr_l17_seed_makes_one_fixed_profile_per_harness_from_real_accounts() {
-        let mut a = info("a1", None, false);
-        let mut b = info("a2", None, false);
-        let mut c = info("c1", None, false);
-        a.harness = AgentHarness::ClaudeCode;
-        b.harness = AgentHarness::ClaudeCode;
-        c.harness = AgentHarness::Codex;
-        let ps = seed_profiles(&[a, b, c], &s(&["a2"]));
-        assert_eq!(ps.len(), 2);
-        let claude = ps
-            .iter()
-            .find(|p| p.harness == AgentHarness::ClaudeCode)
-            .unwrap();
-        assert_eq!(claude.mode, AccountMode::Fixed);
-        assert_eq!(claude.accounts, s(&["a2"]));
-        let codex = ps
-            .iter()
-            .find(|p| p.harness == AgentHarness::Codex)
-            .unwrap();
-        assert_eq!(codex.accounts, s(&["c1"]));
-        assert!(seed_profiles(&[], &[]).is_empty());
-    }
-
     // ---- account ordering ----------------------------------------------------------------
 
     #[test]
@@ -4125,7 +4144,7 @@ mod tests {
         let render_card = |h: AgentHarness| -> Vec<Node> {
             let mut host = Host::new(move || {
                 Box::new(Recomposer::new(move || {
-                    let store = remember(|| mutable_state_of(LocalStore::default()));
+                    let store = remember(|| mutable_state_of(AgentStore::default()));
                     let p = profile_of("pf-1", h);
                     let live = AgentsLive {
                         accounts: vec![AccountInfo {
@@ -4137,7 +4156,7 @@ mod tests {
                         }],
                         ..AgentsLive::default()
                     };
-                    ProfileCard(p.clone(), vec![p], true, &live, &store, false);
+                    ProfileCard(p, true, &live, &store, false);
                 }))
             });
             let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -4340,11 +4359,11 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_local_store_save_and_load() {
-        let mut store = local_load();
+    fn fr_l20_mirror_save_and_load() {
+        let mut store = mirror_load();
         store.settings_mut(AgentHarness::Codex).mem_limit_mb = Some(2048);
-        local_save(store.clone());
-        let loaded = local_load();
+        mirror_save(store.clone());
+        let loaded = mirror_load();
         assert_eq!(loaded.settings(AgentHarness::Codex).mem_limit_mb, Some(2048));
     }
 

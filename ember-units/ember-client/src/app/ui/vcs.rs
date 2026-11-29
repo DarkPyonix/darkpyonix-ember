@@ -13,7 +13,6 @@
 //! 저장소가 아닙니다". Sections beyond changes and branches still wait for their endpoints (#168).
 //!
 //! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no clickable Row or Column: a text Button is the hit target of a row or a diff line (v0.0.7: #372 fixed, container `on_click`; workaround kept until checked on a display, with the VCS screen's own migration under #673);
 //! - no SVG graph: the history is a list first (TODO(compose-rust#308): draw the graph on a `Canvas`).
 
 use std::collections::{BTreeMap, BTreeSet};

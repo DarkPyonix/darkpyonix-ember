@@ -6,7 +6,10 @@
 //! prefs files carried `pinned`, `archived` and `titles`; those keys are ignored when read and
 //! dropped on the next save. Older files also carried one global `ide_target`; since D56 the
 //! remembered IDE is per project (`ide_targets`), so the old key is ignored when read (it names no
-//! project to file it under) and dropped on the next save.
+//! project to file it under) and dropped on the next save. Files from before D31 carry an
+//! `account` in each `last_used` entry; the account comes from the harness profile now
+//! (FR-L8, FR-L17), so that key is dropped the same way. SPEC FR-L8 dates the removal of this
+//! reading rule and its test (`fr_l8_older_prefs_account_is_dropped_on_read_and_save`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,10 +22,6 @@ pub const PREFS_FORMAT: u32 = 1;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastUsed {
     pub agent: String,
-    /// Legacy field kept for backwards-compatible deserialization; accounts now come from the
-    /// harness profile (FR-L8, FR-L17).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
     /// Computer id; `None`: the session's default (the main server itself).
     #[serde(default)]
     pub computer: Option<String>,
@@ -354,7 +353,6 @@ mod tests {
             "ember".into(),
             LastUsed {
                 agent: "codex".into(),
-                account: Some("a1".into()),
                 computer: Some("c1".into()),
                 model: Some("o3".into()),
                 effort: Some("Medium".into()),
@@ -374,7 +372,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
 
-        // Older prefs files lack `effort` and `mode` and still carry `account`.
+        // Older prefs files lack `effort` and `mode`.
         std::fs::write(
             &path,
             br#"{"format":1,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
@@ -383,18 +381,16 @@ mod tests {
         let old = load(&path);
         let old_entry = old.last_used.get("ember").expect("ember entry");
         assert_eq!(old_entry.agent, "codex");
-        assert_eq!(old_entry.account.as_deref(), Some("a1"));
         assert_eq!(old_entry.model.as_deref(), Some("gpt-5"));
         assert_eq!(old_entry.effort, None);
         assert_eq!(old_entry.mode, None);
 
-        // New prefs round-trip `effort` and `mode` and omit `account` when `None`.
+        // New prefs round-trip `effort` and `mode`.
         let mut p = Prefs::default();
         p.last_used.insert(
             "ember".into(),
             LastUsed {
                 agent: "claude-code".into(),
-                account: None,
                 computer: None,
                 model: Some("opus".into()),
                 effort: Some("High".into()),
@@ -406,7 +402,36 @@ mod tests {
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"effort\": \"High\""), "effort persisted: {raw}");
         assert!(raw.contains("\"mode\": \"plan\""), "mode persisted: {raw}");
-        assert!(!raw.contains("\"account\""), "None account omitted: {raw}");
+        assert_eq!(load(&path), p);
+    }
+
+    /// SPEC FR-L8: a prefs file from before D31 carries `account` in a `last_used` entry. It
+    /// is dropped when read (the other choices of the entry stay) and gone after the next save.
+    /// This test and the reading rule it checks go on the date FR-L8 names.
+    #[test]
+    fn fr_l8_older_prefs_account_is_dropped_on_read_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(
+            &path,
+            br#"{"format":1,"last_used":{"ember":{"agent":"codex","account":"a1","computer":"c1","model":"gpt-5","cwd":"/w"}}}"#,
+        )
+        .unwrap();
+        let p = load(&path);
+        assert_eq!(
+            p.last_used.get("ember"),
+            Some(&LastUsed {
+                agent: "codex".into(),
+                computer: Some("c1".into()),
+                model: Some("gpt-5".into()),
+                cwd: "/w".into(),
+                ..Default::default()
+            }),
+            "the entry survives without its account"
+        );
+        save(&path, &p).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("\"account\""), "dropped on save: {saved}");
         assert_eq!(load(&path), p);
     }
 

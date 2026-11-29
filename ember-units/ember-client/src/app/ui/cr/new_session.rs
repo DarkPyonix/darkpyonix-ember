@@ -139,11 +139,9 @@ pub fn build_request(
         cwd: cwd.to_string(),
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
-        account: None,
     };
     let remember = LastUsed {
         agent,
-        account: None,
         computer,
         model,
         effort: option.effort.map(str::to_string),
@@ -618,7 +616,6 @@ mod tests {
         // With last_used, restores agent, model, effort, mode and computer.
         let last = LastUsed {
             agent: "claude-code".into(),
-            account: Some("legacy-acc".into()),
             computer: Some("mac-mini".into()),
             model: Some("sonnet".into()),
             effort: Some("Medium".into()),
@@ -696,7 +693,6 @@ mod tests {
 
         let remembered = LastUsed {
             agent: "claude-code".into(),
-            account: None,
             computer: Some("studio".into()),
             model: Some("haiku".into()),
             effort: Some("Low".into()),

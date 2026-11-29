@@ -622,13 +622,11 @@ impl Composer {
             cwd: cwd.clone(),
             model: Some(sel.option.model.to_string()),
             title: Some(title_from_message(&message)),
-            account: None,
         };
         let computer_id = sel.computer.clone();
         let bypass = needs_approve_all(sel.mode);
         let remember = LastUsed {
             agent: body.agent.clone(),
-            account: None,
             computer: computer_id.clone(),
             model: body.model.clone(),
             effort: sel.option.effort.map(str::to_string),

@@ -22,6 +22,9 @@ pub mod v1 {
 
 pub use v1::*;
 
+/// The server's side: sends work to a node and reads its answers.
+pub mod client;
+
 /// The schema package this crate speaks, as [`NodeDescription::versions`] lists it.
 pub const VERSION: &str = "ember.work.v1";
 

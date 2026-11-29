@@ -1,0 +1,359 @@
+//! The server's side of the work wire (SPEC `FR-X9a`, `FR-X9b`): a [`WorkClient`] sends units of
+//! work to one node over the transport and reads what the node answers.
+//!
+//! Each unit of work opens its own stream on service [`SERVICE`] of one cached connection to the
+//! node ([`Dialer`]). The first frame is the [`Work`]; it carries a fresh 16-byte work id
+//! (`FR-X9c`) and names [`Encoding::Zstd`] only when the node's [`NodeDescription`] lists it, so
+//! an older node gets plain frames (`FR-X9f`). The description is asked once per client and kept;
+//! clones share it.
+//!
+//! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
+//! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
+//! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
+//! cancels: a handle dropped without it leaves the command detached on the node, which kills it
+//! after its grace period (`FR-X9c`).
+
+use std::sync::{Arc, Mutex};
+
+use tokio::io::AsyncWriteExt;
+
+use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
+
+use super::{
+    compression, exec_event, exec_input, input, output, work, write_frame, Cancel, Compression, Describe, Empty,
+    Encoding, ExecInput, ExecStart, FrameError, FrameReader, FrameWriter, Input, NodeDescription, Output, PtySize,
+    RefusalCode, Work, WorkContext, ENCODINGS, SERVICE,
+};
+
+/// Why a unit of work did not go as asked.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkError {
+    /// The node could not be reached, or the stream failed.
+    #[error("transport: {0}")]
+    Transport(String),
+    /// A frame could not be written or read.
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    /// The node refused the work.
+    #[error("refused ({code:?}): {message}")]
+    Refused { code: RefusalCode, message: String, errno: String },
+    /// The command did not start (an exec's first event was its error).
+    #[error("the command did not start: {0}")]
+    NotStarted(String),
+    /// The node answered something the schema does not allow here.
+    #[error("protocol: {0}")]
+    Protocol(String),
+    /// The node finished the stream before the answer.
+    #[error("the node closed the stream before answering")]
+    Closed,
+}
+
+impl WorkError {
+    /// True when the node never answered (it is unreachable or the stream broke), as opposed to
+    /// having refused the work.
+    pub fn is_transport(&self) -> bool {
+        matches!(self, WorkError::Transport(_) | WorkError::Closed)
+            || matches!(self, WorkError::Frame(FrameError::Io(_) | FrameError::Truncated))
+    }
+
+    /// The refusal code, when the node refused.
+    pub fn code(&self) -> Option<RefusalCode> {
+        match self {
+            WorkError::Refused { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    fn refused(refused: super::Refused) -> Self {
+        WorkError::Refused {
+            code: RefusalCode::try_from(refused.code).unwrap_or(RefusalCode::Unspecified),
+            message: refused.message,
+            errno: refused.errno,
+        }
+    }
+}
+
+fn transport_err(error: impl std::fmt::Display) -> WorkError {
+    WorkError::Transport(error.to_string())
+}
+
+pub type Result<T, E = WorkError> = std::result::Result<T, E>;
+
+/// Sends work to one node, reached over the transport by its peer address. Cheap to clone;
+/// clones share the dialer's connection and the node's description.
+#[derive(Clone)]
+pub struct WorkClient {
+    dialer: Dialer,
+    addr: PeerAddr,
+    agent: String,
+    session: String,
+    description: Arc<Mutex<Option<NodeDescription>>>,
+}
+
+impl std::fmt::Debug for WorkClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WorkClient(peer:{})", self.addr.peer)
+    }
+}
+
+impl WorkClient {
+    /// A client for the node at `addr`, dialed through `dialer` for [`SERVICE`].
+    pub fn new(dialer: Dialer, addr: impl Into<PeerAddr>) -> Self {
+        Self {
+            dialer,
+            addr: addr.into(),
+            agent: String::new(),
+            session: String::new(),
+            description: Arc::default(),
+        }
+    }
+
+    /// The agent and the session the work serves, sent in each work's context for the node's log.
+    pub fn serving(mut self, agent: impl Into<String>, session: impl Into<String>) -> Self {
+        self.agent = agent.into();
+        self.session = session.into();
+        self
+    }
+
+    /// The node's transport address.
+    pub fn peer(&self) -> &PeerAddr {
+        &self.addr
+    }
+
+    /// The node's description (`Describe`), asked on first use and kept.
+    pub async fn describe(&self) -> Result<NodeDescription> {
+        let kept = self.description.lock().unwrap().clone();
+        if let Some(description) = kept {
+            return Ok(description);
+        }
+        let work = Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        let description = match stream.read().await? {
+            output::Kind::Description(description) => description,
+            other => return Err(WorkError::Protocol(format!("expected a description, got {other:?}"))),
+        };
+        *self.description.lock().unwrap() = Some(description.clone());
+        Ok(description)
+    }
+
+    /// The encoding for the frames after a `Work`: zstd when both sides speak it.
+    async fn encoding(&self) -> Result<Encoding> {
+        let description = self.describe().await?;
+        let zstd = description.encodings.contains(&(Encoding::Zstd as i32)) && ENCODINGS.contains(&Encoding::Zstd);
+        Ok(if zstd { Encoding::Zstd } else { Encoding::None })
+    }
+
+    /// A fresh context: a random 16-byte work id and whom the work serves.
+    fn context(&self) -> WorkContext {
+        let mut work_id = vec![0u8; 16];
+        getrandom::fill(&mut work_id).expect("the OS random source");
+        WorkContext {
+            work_id,
+            agent: self.agent.clone(),
+            session: self.session.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Opens one stream and sends `work` as its first frame.
+    async fn open(&self, work: Work, compression: Compression) -> Result<WorkStream> {
+        let mut conn = self.dialer.connection(&self.addr, SERVICE).await.map_err(transport_err)?;
+        let stream = match conn.open_bi().await {
+            Ok(stream) => stream,
+            Err(error) => {
+                // A cached connection that cannot open a stream is gone: dial once more.
+                tracing::debug!(peer = %self.addr.peer.fmt_short(), "work stream open failed ({error}); re-dialing");
+                self.dialer.forget(&self.addr.peer, SERVICE);
+                conn = self.dialer.connection(&self.addr, SERVICE).await.map_err(transport_err)?;
+                conn.open_bi().await.map_err(transport_err)?
+            }
+        };
+        WorkStream::start(conn, stream.into_split(), &work, compression).await
+    }
+
+    /// Starts a command on the node and returns its live handle once the node reports it started.
+    pub async fn exec(&self, start: ExecStart) -> Result<Exec> {
+        let encoding = self.encoding().await?;
+        let kind = work::Kind::Exec(start);
+        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let compression = compression(&work, &kind).map_err(refusal_error)?;
+        let work_id = work.context.as_ref().map(|context| context.work_id.clone()).unwrap_or_default();
+        let mut stream = self.open(work, compression).await?;
+        let pid = match stream.read().await? {
+            output::Kind::Exec(super::ExecEvent { kind: Some(exec_event::Kind::Started(pid)) }) => pid,
+            output::Kind::Exec(super::ExecEvent { kind: Some(exec_event::Kind::Error(message)) }) => {
+                return Err(WorkError::NotStarted(message))
+            }
+            other => return Err(WorkError::Protocol(format!("expected the exec to start, got {other:?}"))),
+        };
+        let WorkStream { conn, send, recv, writer, reader } = stream;
+        let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(Sending { send, writer })), _conn: conn.clone() };
+        let events = ExecEvents { recv, reader, done: false, _conn: conn };
+        Ok(Exec { pid, work_id, sender, events })
+    }
+}
+
+/// An [`Output`] that is a refusal, as an error.
+fn refusal_error(output: Output) -> WorkError {
+    match output.kind {
+        Some(output::Kind::Refused(refused)) => WorkError::refused(refused),
+        other => WorkError::Protocol(format!("expected a refusal, got {other:?}")),
+    }
+}
+
+/// One stream of one unit of work, with the codec of its encoding.
+struct WorkStream {
+    conn: Connection,
+    send: SendHalf,
+    recv: RecvHalf,
+    writer: FrameWriter,
+    reader: FrameReader,
+}
+
+impl WorkStream {
+    async fn start(conn: Connection, (mut send, recv): (SendHalf, RecvHalf), work: &Work, compression: Compression) -> Result<Self> {
+        write_frame(&mut send, work).await?;
+        send.flush().await.map_err(transport_err)?;
+        Ok(Self { conn, send, recv, writer: FrameWriter::new(compression)?, reader: FrameReader::new(compression)? })
+    }
+
+    /// The next output; a refusal is an error and the end of the stream is [`WorkError::Closed`].
+    async fn read(&mut self) -> Result<output::Kind> {
+        read_output(&mut self.reader, &mut self.recv).await?.ok_or(WorkError::Closed)
+    }
+}
+
+/// The next output of a stream, `None` when the node finished it. A refusal is an error.
+async fn read_output(reader: &mut FrameReader, recv: &mut RecvHalf) -> Result<Option<output::Kind>> {
+    match reader.read::<_, Output>(recv).await? {
+        None => Ok(None),
+        Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
+        Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
+        Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+    }
+}
+
+/// A command running on the node. Use [`Exec::into_split`] to send and receive from separate
+/// tasks.
+pub struct Exec {
+    pid: u32,
+    work_id: Vec<u8>,
+    sender: ExecSender,
+    events: ExecEvents,
+}
+
+impl Exec {
+    /// The process id on the node.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The work id the exec was sent with (`FR-X9c`).
+    pub fn work_id(&self) -> &[u8] {
+        &self.work_id
+    }
+
+    /// The next event; see [`ExecEvents::recv`].
+    pub async fn recv(&mut self) -> Result<Option<exec_event::Kind>> {
+        self.events.recv().await
+    }
+
+    /// The input half.
+    pub fn sender(&self) -> &ExecSender {
+        &self.sender
+    }
+
+    pub fn into_split(self) -> (ExecSender, ExecEvents) {
+        (self.sender, self.events)
+    }
+}
+
+struct Sending {
+    send: SendHalf,
+    writer: FrameWriter,
+}
+
+/// The input half of an exec. Cheap to clone; clones send on the same stream, one frame at a
+/// time.
+#[derive(Clone)]
+pub struct ExecSender {
+    inner: Arc<tokio::sync::Mutex<Sending>>,
+    _conn: Connection,
+}
+
+impl ExecSender {
+    async fn input(&self, kind: input::Kind) -> Result<()> {
+        let mut sending = self.inner.lock().await;
+        let Sending { send, writer } = &mut *sending;
+        writer.write(send, &Input { kind: Some(kind) }).await?;
+        send.flush().await.map_err(transport_err)?;
+        Ok(())
+    }
+
+    async fn exec_input(&self, kind: exec_input::Kind) -> Result<()> {
+        self.input(input::Kind::Exec(ExecInput { kind: Some(kind) })).await
+    }
+
+    /// Writes `data` to the command's stdin, cut into chunks of [`super::MAX_CHUNK`].
+    pub async fn stdin(&self, data: &[u8]) -> Result<()> {
+        for chunk in super::chunks(data) {
+            self.exec_input(exec_input::Kind::Stdin(chunk.to_vec())).await?;
+        }
+        Ok(())
+    }
+
+    /// Closes the command's stdin (pipes; under a PTY send 0x04 instead).
+    pub async fn close_stdin(&self) -> Result<()> {
+        self.exec_input(exec_input::Kind::CloseStdin(Empty {})).await
+    }
+
+    /// Resizes the command's PTY.
+    pub async fn resize(&self, rows: u32, cols: u32) -> Result<()> {
+        self.exec_input(exec_input::Kind::Resize(PtySize { rows, cols })).await
+    }
+
+    /// Sends `signal` to the command's process group; 0 is SIGTERM.
+    pub async fn signal(&self, signal: i32) -> Result<()> {
+        self.exec_input(exec_input::Kind::Kill(signal)).await
+    }
+
+    /// Cancels the exec: the node kills the command's process group at once and ends the stream.
+    pub async fn cancel(&self) -> Result<()> {
+        self.input(input::Kind::Cancel(Cancel {})).await
+    }
+}
+
+/// The event half of an exec.
+pub struct ExecEvents {
+    recv: RecvHalf,
+    reader: FrameReader,
+    done: bool,
+    _conn: Connection,
+}
+
+impl ExecEvents {
+    /// The next event: output in the order the node sent it, then the exit (or the error) last.
+    /// `None` after the last event, or when the node ended the stream (after a cancel). A refusal
+    /// is an error.
+    pub async fn recv(&mut self) -> Result<Option<exec_event::Kind>> {
+        if self.done {
+            return Ok(None);
+        }
+        let kind = match read_output(&mut self.reader, &mut self.recv).await {
+            Ok(Some(output::Kind::Exec(super::ExecEvent { kind: Some(kind) }))) => kind,
+            Ok(Some(other)) => return Err(WorkError::Protocol(format!("expected an exec event, got {other:?}"))),
+            Ok(None) => {
+                self.done = true;
+                return Ok(None);
+            }
+            Err(error) => {
+                self.done = true;
+                return Err(error);
+            }
+        };
+        if matches!(kind, exec_event::Kind::Exit(_) | exec_event::Kind::Error(_)) {
+            self.done = true;
+        }
+        Ok(Some(kind))
+    }
+}

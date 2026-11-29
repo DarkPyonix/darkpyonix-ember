@@ -3,11 +3,12 @@
 use std::time::{Duration, Instant};
 
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
-use ember_node::exec::SIGKILL;
-use ember_node::proto::TermListQuery;
-use ember_node::term::{Terms, pty};
+use ember_network::node_proto::TermListQuery;
+use ember_node::term::Terms;
+use ember_platform::exec::SIGKILL;
+use ember_platform::pty;
 use tokio::task::JoinHandle;
 
 pub struct TermServer {

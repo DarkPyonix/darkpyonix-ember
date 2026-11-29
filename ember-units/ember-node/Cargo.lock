@@ -779,15 +779,22 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "ember-network"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chacha20poly1305",
  "ed25519-dalek 3.0.0",
+ "ember-platform",
  "futures",
  "getrandom 0.3.4",
  "hex",
+ "hkdf",
+ "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
+ "keyring",
  "letify-link",
  "prost",
  "prost-build",
@@ -795,10 +802,14 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
+ "x25519-dalek",
+ "zeroize",
  "zstd",
 ]
 
@@ -810,26 +821,20 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
- "chacha20poly1305",
  "ember-network",
+ "ember-platform",
  "futures",
  "globset",
  "grep-regex",
  "grep-searcher",
  "hex",
- "hkdf",
- "http",
- "http-body-util",
- "hyper",
  "ignore",
- "keyring",
  "libc",
  "notify",
  "portable-pty",
  "reqwest",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2 0.10.9",
  "sysinfo",
  "tempfile",
@@ -842,8 +847,22 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "windows-sys 0.61.2",
- "x25519-dalek",
- "zeroize",
+]
+
+[[package]]
+name = "ember-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures",
+ "hex",
+ "libc",
+ "portable-pty",
+ "serde",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
 ]
 
 [[package]]

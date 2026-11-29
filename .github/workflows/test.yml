@@ -22,7 +22,8 @@
 #                        fetches the matching OSE release, #83)
 #   no-em-dash           .github/scripts/checks/check-no-em-dash.sh (AGENTS.md writing rules)
 #   rust                 cargo test for each crate (ember-units/ember-server, ember-units/ember-node,
-#                        drivers/ember-network, ember-units/ember-client), plus Clippy for server.
+#                        drivers/ember-platform, drivers/ember-network, ember-units/ember-client),
+#                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
 #   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
@@ -287,13 +288,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [server, node, network, client]
+        crate: [server, node, platform, network, client]
         # Each crate's folder under the D58 layout (#1173): a unit or driver folder is its crate
         # root. `network` is the former transport, transfer and hub crates; `client` is the
-        # former app, client, bridge, gateway, ide-webview, editor-conn and editor crates.
+        # former app, client, bridge, gateway, ide-webview, editor-conn and editor crates. `platform`
+        # is the platform driver (FR-D3, #1178).
         include:
           - { crate: server, dir: ember-units/ember-server }
           - { crate: node, dir: ember-units/ember-node }
+          - { crate: platform, dir: drivers/ember-platform }
           - { crate: network, dir: drivers/ember-network }
           - { crate: client, dir: ember-units/ember-client }
     env:

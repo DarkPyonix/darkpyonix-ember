@@ -22,7 +22,6 @@
 //!
 //! [`pump_ose_relay`] is also what the server runs for the manager of its own machine.
 
-use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -33,79 +32,20 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::api::{ApiError, Node};
-use crate::client::{ClientError, NodeClient, NodeIo};
 use crate::editor_manager::{
     connect_endpoint, ManagerError, RelayLaunch, RelayLookupError, RelayTarget, CONNECT_TIMEOUT, OSE_RUNTIME,
 };
-use crate::proto::ErrorCode;
+use ember_network::node_proto::ErrorCode;
+use ember_network::node_proto::editor::{OseLaunchRequest, OseLaunchResponse};
 
 /// Timeout for opening the connection to the manager.
 const RELAY_CONNECT_TIMEOUT: std::time::Duration = CONNECT_TIMEOUT;
 /// Maximum chunk size read from the manager per WebSocket binary frame.
 const RELAY_READ_CHUNK: usize = 32 * 1024;
-
-/// The client a launch serves (SPEC FR-W4b, D55): the Ember editor or VS Code Web in the IDE
-/// window. Both reach the same editor server; the value is kept so a request names its client.
-/// The JSON value is `"ember"` or `"vscode"`; a request without one is the Ember target.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OseTarget {
-    #[default]
-    Ember,
-    Vscode,
-}
-
-impl OseTarget {
-    /// True for the default target (`skip_serializing_if`).
-    pub fn is_ember(&self) -> bool {
-        *self == OseTarget::Ember
-    }
-}
-
-/// Body of `POST /ide/ose`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OseLaunchRequest {
-    /// The project folder, absolute, inside the node's allowed roots.
-    pub folder: PathBuf,
-    /// The client the launch serves; absent is the Ember target (D55).
-    #[serde(default, skip_serializing_if = "OseTarget::is_ember")]
-    pub target: OseTarget,
-}
-
-/// Answer of `POST /ide/ose`: `{launch_id, path, ticket, ose_commit?}`.
-///
-/// `path` and `ticket` default to empty so the answer of a node older than D55 (which had
-/// `endpoint` and `connection_token` instead) still decodes, and the caller tells it by the empty
-/// ticket.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OseLaunchResponse {
-    /// 32 hex characters: the `{launch_id}` of the relay route.
-    pub launch_id: String,
-    /// `/ide/<runtime>/`: where the manager serves the editor server, behind the relay.
-    #[serde(default)]
-    pub path: String,
-    /// The manager's launch ticket (`?dpx-ticket=` on the first page, or `Cookie: dpx-editor=`).
-    #[serde(default)]
-    pub ticket: String,
-    /// The Code-OSS commit of the manager's editor server (SPEC FR-E10, #32), when it says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ose_commit: Option<String>,
-}
-
-impl std::fmt::Debug for OseLaunchResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OseLaunchResponse")
-            .field("launch_id", &self.launch_id)
-            .field("path", &self.path)
-            .field("ticket", &"[REDACTED]")
-            .field("ose_commit", &self.ose_commit)
-            .finish()
-    }
-}
 
 impl From<RelayLaunch> for OseLaunchResponse {
     fn from(l: RelayLaunch) -> Self {
@@ -182,7 +122,7 @@ async fn install_extension(State(n): State<Node>, body: Bytes) -> Response {
                 .into_response()
         }
     };
-    if let Err(m) = crate::ose::extension_spec(&req.id, req.version.as_deref()) {
+    if let Err(m) = ember_network::node_proto::editor::extension_spec(&req.id, req.version.as_deref()) {
         return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m).into_response();
     }
     match n.editor().install_extension(OSE_RUNTIME, body.to_vec()).await {
@@ -199,7 +139,7 @@ async fn install_extension(State(n): State<Node>, body: Bytes) -> Response {
 /// manager's status and body unchanged. No manager: 503 `manager_not_installed`; no answer: 502
 /// `manager_unreachable`.
 async fn uninstall_extension(State(n): State<Node>, Path(extension): Path<String>) -> Response {
-    if let Err(m) = crate::ose::extension_spec(&extension, None) {
+    if let Err(m) = ember_network::node_proto::editor::extension_spec(&extension, None) {
         return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m).into_response();
     }
     match n.editor().uninstall_extension(OSE_RUNTIME, &extension).await {
@@ -333,32 +273,5 @@ pub async fn pump_ose_relay(socket: WebSocket, target: RelayTarget) {
     tokio::select! {
         _ = both => {}
         _ = idle_watchdog => {}
-    }
-}
-
-/// Client side of `/ide/ose/{launch_id}/relay`: the byte stream of one editor socket, as binary
-/// frames, over TCP or the transport alike ([`crate::client::NodeIo`]).
-pub type OseRelayStream = tokio_tungstenite::WebSocketStream<NodeIo>;
-
-impl NodeClient {
-    /// A launch of the editor server for `folder` on the node (`POST /ide/ose`), for the Ember
-    /// target. The node's refusal is [`ClientError::Api`] with its status: 403 outside the roots,
-    /// 404 for a missing folder, 503 `manager_not_installed` or `ose_not_installed`, 502
-    /// `manager_unreachable` or `manager_error`.
-    pub async fn ide_ose(&self, folder: impl AsRef<FsPath>) -> Result<OseLaunchResponse, ClientError> {
-        self.ide_ose_for(folder, OseTarget::Ember).await
-    }
-
-    /// Like [`NodeClient::ide_ose`] for one target. Both targets use the manager's `ose` runtime
-    /// (D55). A node older than D55 answers an `endpoint` and a `connection_token` and no
-    /// `ticket`, which the caller can tell by the empty `ticket`.
-    pub async fn ide_ose_for(&self, folder: impl AsRef<FsPath>, target: OseTarget) -> Result<OseLaunchResponse, ClientError> {
-        self.post("/ide/ose", &OseLaunchRequest { folder: folder.as_ref().into(), target }).await
-    }
-
-    /// Open the relay of a launch. Send the editor's bytes as Binary frames; the manager's bytes
-    /// arrive as Binary frames. An unknown launch is [`ClientError::Api`] 404, a full relay 429.
-    pub async fn ide_ose_relay(&self, launch_id: &str) -> Result<OseRelayStream, ClientError> {
-        self.websocket(&format!("/ide/ose/{launch_id}/relay")).await
     }
 }

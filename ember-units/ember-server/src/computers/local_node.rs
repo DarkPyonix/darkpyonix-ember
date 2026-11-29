@@ -31,7 +31,7 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::{LocalEndpoint, NodeConfig};
 
 /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,
@@ -54,7 +54,7 @@ pub fn denied_paths(
         (None, Some(h)) => out.push(h.join(".ember")),
         (None, None) => {}
     }
-    if let Ok(ose) = crate::ose::data_root_from(ose_dir, data_dir, home) {
+    if let Ok(ose) = ember_node::ose::data_root_from(ose_dir, data_dir, home) {
         if !out.iter().any(|p| ose.starts_with(p)) {
             out.push(ose);
         }

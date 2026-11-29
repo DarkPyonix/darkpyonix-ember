@@ -26,9 +26,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::api::Node;
-use crate::exec::{self, kill_group};
+use ember_platform::exec::{self, kill_group};
 use crate::policy::PolicyError;
-use crate::proto;
+
+/// The node's JSON model of exec and terminals, which the work wire is converted from and to.
+mod proto {
+    pub use ember_network::node_proto::*;
+    pub use ember_platform::types::*;
+}
 
 /// How long work outlives its stream (SPEC `FR-X9c`).
 #[derive(Clone, Copy, Debug)]

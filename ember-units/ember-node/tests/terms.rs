@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_node::client::{NodeClient, TermAttachment};
+use ember_network::node_proto::client::{NodeClient, TermAttachment};
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
+use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
 mod term_server;
@@ -348,7 +349,7 @@ async fn kill_ends_the_session_and_finished_sessions_replay_their_output() {
         // Finished sessions can be forgotten; running ones cannot.
         let running = f.client.term_create(&req(&f.root, &["sleep", "30"])).await.unwrap().term;
         let e = f.client.term_remove(&running.id).await.unwrap_err();
-        assert!(matches!(e, ember_node::client::ClientError::Api { status: 409, .. }), "{e:?}");
+        assert!(matches!(e, ember_network::node_proto::client::ClientError::Api { status: 409, .. }), "{e:?}");
         f.client.term_remove(&t.id).await.unwrap();
         assert_eq!(f.client.term(&t.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
         f.client.term_kill(&running.id, Some(9)).await.unwrap();
@@ -499,7 +500,7 @@ async fn fr_p6_panicking_fixture_reaps_its_terminal_and_keeper() {
     struct StopSession(std::sync::Arc<ember_node::term::session::Session>);
     impl Drop for StopSession {
         fn drop(&mut self) {
-            self.0.kill(Some(ember_node::exec::SIGKILL));
+            self.0.kill(Some(ember_platform::exec::SIGKILL));
         }
     }
     let cleanup = StopSession(session);
@@ -515,7 +516,7 @@ async fn fr_p6_panicking_fixture_reaps_its_terminal_and_keeper() {
 
     let wait_for_exit = || async {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while ember_node::term::pty::alive(shell) || ember_node::term::pty::alive(keeper) {
+            while ember_platform::pty::alive(shell) || ember_platform::pty::alive(keeper) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -549,7 +550,7 @@ fn keeper_pid(socket: &Path, shell: u32) -> Option<u32> {
                 && matches!(
                     process.cmd(),
                     [_, cmd, socket_flag, path, pid_flag, pid, fd_flag, _]
-                        if cmd == ember_node::term::pty::KEEPER_SUBCOMMAND
+                        if cmd == ember_platform::pty::KEEPER_SUBCOMMAND
                             && socket_flag == "--socket" && path == socket.as_os_str()
                             && pid_flag == "--pid" && pid == OsStr::new(&shell_arg)
                             && fd_flag == "--fd"

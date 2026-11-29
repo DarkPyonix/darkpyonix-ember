@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
-use ember_node::proto::TermListQuery;
+use ember_network::node_proto::TermListQuery;
 use ember_node::work as node_work;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Connection, PeerGate, RecvHalf, SendHalf, Transport};

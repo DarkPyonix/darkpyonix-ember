@@ -1774,10 +1774,13 @@ mod tests {
         let _ = host.render_frame(16_000_000).expect("render");
         let editor = crate::app::open_editors::window_of(a).expect("the editor's window is registered");
 
-        let _ = host.dispatch(HostEvent::new(shell, close_shell, EventPayload::WindowCloseRequested)).expect("close request");
-        let closed = decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode");
-        assert!(closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == shell)), "the shell's window did not close: {closed:?}");
-        assert!(!closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == editor)), "the editor closed with the shell: {closed:?}");
+        // The close request's own batch carries the recomposition; a frame after it has the rest.
+        let (batch, _) = host.dispatch(HostEvent::new(shell, close_shell, EventPayload::WindowCloseRequested)).expect("close request");
+        let mut closed: Vec<String> = decode_batch(batch).expect("decode").iter().map(|m| format!("{m:?}")).collect();
+        closed.extend(decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode").iter().map(|m| format!("{m:?}")));
+        let removed = |id: u32| closed.iter().any(|m| *m == format!("{:?}", Mutation::Remove { node_id: id }));
+        assert!(removed(shell), "the shell's window did not close: {closed:?}");
+        assert!(!removed(editor), "the editor closed with the shell: {closed:?}");
         assert_eq!(crate::app::open_editors::window_of(a), Some(editor), "the editor is still open");
         assert_eq!(ui.editors.get_untracked().len(), 1);
 

@@ -1441,7 +1441,7 @@ pub fn token_tile(load: &crate::app::ui::usage::Load<crate::core::api::UsageSumm
 pub const PR_CARD_TITLE: &str = PR_TITLE;
 pub const SUBAGENT_CARD_TITLE: &str = SUBAGENT_TITLE;
 pub const LOAD_CARD_TITLE: &str = LOAD_TITLE;
-pub const PR_EMPTY: &str = WAIT_SERVER;
+pub const PR_EMPTY: &str = "열린 풀 리퀘스트가 없습니다";
 pub const SUBAGENT_EMPTY: &str = "서브 에이전트가 없습니다";
 pub const TOKENS_CAPTION: &str = "팀원별 오늘 토큰";
 pub const COMPUTERS_CAPTION: &str = "컴퓨터";
@@ -1487,11 +1487,11 @@ impl CiState {
 /// One pull request row of the PR과 CI card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrRow {
-    pub num: u32,
+    pub num: u64,
     pub title: String,
-    pub member: Option<String>,
+    pub author: String,
     pub branch: String,
-    pub ci: CiState,
+    pub ci: Option<CiState>,
     pub review: String,
 }
 
@@ -1501,39 +1501,40 @@ impl PrRow {
         format!("#{} {}", self.num, self.title)
     }
 
-    /// `<member> · <branch>`, or the branch alone.
+    /// `<author> · <branch>`, or the branch alone when there is no author.
     pub fn sub_line(&self) -> String {
-        match &self.member {
-            Some(m) => format!("{m} \u{00b7} {}", self.branch),
-            None => self.branch.clone(),
+        if self.author.is_empty() {
+            self.branch.clone()
+        } else {
+            format!("{} \u{00b7} {}", self.author, self.branch)
         }
     }
 }
 
-/// PR rows. No PR API exists yet (TODO(server): PR list with CI state, #324), so only the demo
-/// shows sample rows.
-pub fn pr_rows(demo: bool) -> Vec<PrRow> {
-    if !demo {
-        return Vec::new();
-    }
-    vec![
-        PrRow {
-            num: 212,
-            title: "센터 시트와 스크림".into(),
-            member: Some("구현".into()),
-            branch: "feat/sheets".into(),
-            ci: CiState::Pass,
-            review: "승인".into(),
-        },
-        PrRow {
-            num: 273,
-            title: "모니터 폭 1360 dp".into(),
-            member: Some("리뷰".into()),
-            branch: "feat/monitor-width".into(),
-            ci: CiState::Run,
-            review: "리뷰 대기".into(),
-        },
-    ]
+/// Pull requests and their reported review and check states.
+pub fn pr_rows(list: crate::core::api::GitPrs) -> Vec<PrRow> {
+    list.prs
+        .into_iter()
+        .map(|pr| {
+            let ci = if pr.checks.failed > 0 {
+                Some(CiState::Fail)
+            } else if pr.checks.pending > 0 {
+                Some(CiState::Run)
+            } else if pr.checks.passed > 0 {
+                Some(CiState::Pass)
+            } else {
+                None
+            };
+            PrRow {
+                num: pr.number,
+                title: pr.title,
+                author: pr.author,
+                branch: pr.head,
+                ci,
+                review: crate::app::ui::vcs::pr_review_text(pr.review).into(),
+            }
+        })
+        .collect()
 }
 
 /// The count pill text of the PR card header.
@@ -3033,10 +3034,9 @@ mod tests {
     #[test]
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
-        assert!(pr_rows(false).is_empty());
         assert!(subagent_tree(false, &ms).is_empty());
         assert!(token_rows(false, &ms).is_empty());
-        assert_eq!(PR_EMPTY, "서버 데이터를 기다리고 있습니다");
+        assert_eq!(PR_EMPTY, "열린 풀 리퀘스트가 없습니다");
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
@@ -3048,7 +3048,6 @@ mod tests {
     #[test]
     fn fr_l18_status_demo_mode_shows_samples() {
         let ms = two_members();
-        assert!(pr_rows(true).len() >= 2);
         assert!(!subagent_tree(true, &ms).is_empty());
         assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
@@ -3071,12 +3070,37 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_status_pr_rows_empty_without_demo() {
-        assert!(pr_rows(false).is_empty());
-        let rows = pr_rows(true);
-        assert_eq!(pr_count_text(&rows), "2");
-        assert_eq!(rows[0].headline(), "#212 센터 시트와 스크림");
-        assert!(rows[0].sub_line().contains("feat/sheets"));
+    fn fr_l18_status_pr_rows_keep_check_state_and_review_from_the_git_reply() {
+        use crate::core::api::{GitPr, GitPrChecks, GitPrMerge, GitPrReview, GitPrState, GitPrs};
+
+        let entry = |number, passed, failed, pending| GitPr {
+            number,
+            title: "Release notes".into(),
+            state: GitPrState::Open,
+            draft: false,
+            author: "alice".into(),
+            head: "feat/notes".into(),
+            base: "develop".into(),
+            updated_at: String::new(),
+            review: GitPrReview::ChangesRequested,
+            checks: GitPrChecks { passed, failed, pending },
+            merge: GitPrMerge { can_merge: false, reason: String::new() },
+            url: String::new(),
+        };
+        let rows = pr_rows(GitPrs { prs: vec![
+            entry(11, 4, 2, 1),
+            entry(12, 4, 0, 1),
+            entry(13, 4, 0, 0),
+            entry(14, 0, 0, 0),
+        ] });
+        assert_eq!(pr_count_text(&rows), "4");
+        assert_eq!(rows[0].headline(), "#11 Release notes");
+        assert_eq!(rows[0].sub_line(), "alice · feat/notes");
+        assert_eq!(rows[0].review, "변경 요청");
+        assert_eq!(
+            rows.iter().map(|row| row.ci).collect::<Vec<_>>(),
+            [Some(CiState::Fail), Some(CiState::Run), Some(CiState::Pass), None],
+        );
     }
 
     #[test]

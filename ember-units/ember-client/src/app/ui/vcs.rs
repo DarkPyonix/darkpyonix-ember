@@ -1019,7 +1019,7 @@ impl Load {
             Load::Ready(_) => None,
             Load::Loading => Some("저장소 정보를 불러오는 중입니다".to_string()),
             Load::NotRepo => Some("이 프로젝트의 경로는 git 저장소가 아닙니다".to_string()),
-            Load::Unavailable(_) => Some(soon_line("저장소 정보")),
+            Load::Unavailable(_) => Some("서버에 연결하지 못해 저장소 정보를 확인할 수 없습니다".to_string()),
             Load::Failed(text) => Some(text.clone()),
         }
     }
@@ -4361,7 +4361,10 @@ rename to new.txt
         assert_eq!(load_from(Err(busy)), Load::Failed("병합 중이라 차이를 읽지 못했습니다: x".into()));
         assert!(matches!(load_from(Err(ApiError::Decode("bad".into()))), Load::Failed(_)));
         assert!(Load::Loading.snapshot().is_none());
-        assert_eq!(Load::Unavailable("x".into()).note(), Some(soon_line("저장소 정보")));
+        assert_eq!(
+            Load::Unavailable("x".into()).note().as_deref(),
+            Some("서버에 연결하지 못해 저장소 정보를 확인할 수 없습니다"),
+        );
         assert!(Load::NotRepo.note().unwrap().contains("저장소가 아닙니다"));
         assert_eq!(Load::Ready(RepoSnapshot::default()).note(), None);
         assert_eq!(SOON, "준비 중입니다");

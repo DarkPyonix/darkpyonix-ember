@@ -46,6 +46,7 @@ pub use crate::app::ui::session::{
 
 use crate::app::ide::{IdeAction, IdeKind, open_external, open_ide_relay, open_ide_window, plan};
 use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::app::ui::usage::Load as DataLoad;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
 use crate::app::ui::project::{Member, display_name, project_boxes, project_boxes_with_archived, status_pill};
@@ -3232,7 +3233,7 @@ fn tone_color(t: StatusTone, p: &Palette) -> Color {
 #[derive(Clone)]
 struct StatusCardsData {
     project: String,
-    prs: Vec<PrRow>,
+    prs: DataLoad<Vec<PrRow>>,
     tree: Vec<SubNode>,
     tokens: Vec<TokenRow>,
     computers: Vec<ComputerRow>,
@@ -3307,7 +3308,10 @@ fn PrRowView(row: PrRow, first: bool) {
                 Label(&row.sub_line(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             }) };
             { use ::compose_rust::ui::Column; Column!(spacing = SP[0], {
-                Pill(row.ci.label(), tone_pill(row.ci.tone()), false);
+                let (label, tone) = row.ci
+                    .map(|ci| (ci.label(), tone_pill(ci.tone())))
+                    .unwrap_or(("CI 기록 없음", PillTone::Grey));
+                Pill(label, tone, false);
                 Label(&row.review, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             }) };
         }) };
@@ -3382,18 +3386,27 @@ fn UsageRow(lead: impl FnOnce(), name: &str, name_w: f32, pct: f32, fill: Color,
 }
 
 fn PrCard(weighted: bool, d: StatusCardsData) {
-    let count = pr_count_text(&d.prs);
+    let count = match &d.prs {
+        DataLoad::Ready(rows) => Some(pr_count_text(rows)),
+        _ => None,
+    };
     StatusCardShell(
         weighted,
         ICON_GIT_SVG,
         PR_CARD_TITLE,
-        move || Pill(&count, PillTone::Grey, false),
         move || {
-            if d.prs.is_empty() {
-                EmptyText(PR_EMPTY);
+            if let Some(count) = &count {
+                Pill(count, PillTone::Grey, false);
             }
-            for (i, r) in d.prs.iter().enumerate() {
-                PrRowView(r.clone(), i == 0);
+        },
+        move || match &d.prs {
+            DataLoad::Loading => EmptyText("풀 리퀘스트를 불러오는 중입니다"),
+            DataLoad::Failed(message) => EmptyText(message),
+            DataLoad::Ready(rows) if rows.is_empty() => EmptyText(PR_EMPTY),
+            DataLoad::Ready(rows) => {
+                for (i, r) in rows.iter().enumerate() {
+                    PrRowView(r.clone(), i == 0);
+                }
             }
         },
     );
@@ -3533,6 +3546,24 @@ pub fn StatusView(
     let window = current_window_size();
     let p = ember_theme().palette;
     let proj_owned = project.to_string();
+    let prs = remember_with_key(proj_owned.clone(), || mutable_state_of(DataLoad::Loading));
+    let requested_project = proj_owned.clone();
+    let pr_reply = prs.clone();
+    launched_effect(proj_owned.clone(), move || async move {
+        if crate::app::services::try_services().is_none() {
+            return;
+        }
+        run_shared(
+            async move {
+                use crate::app::ui::vcs::{PrFilter, fetch_prs};
+                match fetch_prs(&requested_project, PrFilter::Open).await {
+                    Ok(reply) => DataLoad::Ready(pr_rows(reply)),
+                    Err(_) => DataLoad::Failed("풀 리퀘스트를 불러오지 못했습니다".into()),
+                }
+            },
+            move |reply| pr_reply.set(reply),
+        );
+    });
     let members_vec = members.to_vec();
     let members_for_cards = members_vec.clone();
     let columns = kanban(&members_vec);
@@ -3687,7 +3718,7 @@ pub fn StatusView(
                         window.width_dp,
                         StatusCardsData {
                             project: proj_owned.clone(),
-                            prs: pr_rows(demo_cards),
+                            prs: prs.get(),
                             tree: subagent_tree(demo_cards, &members_for_cards),
                             tokens: token_rows(demo_cards, &members_for_cards),
                             computers: computer_rows(&computers, &proj_owned, demo_cards),

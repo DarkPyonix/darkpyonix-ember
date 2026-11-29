@@ -444,23 +444,6 @@ fn VcsRadioRow<T: Copy + PartialEq + Send + 'static>(
     });
 }
 
-/// Card shown when a section's server data is not yet available.
-pub fn Unavailable(section: Section) {
-    let p = ember_theme().palette;
-    EmberCard(false, true, None, Some(SP[3]), None, || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                Label(section.label(), Fs::Lg, Weight::Semibold, None, None);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                Pill(SOON, PillTone::Grey, true);
-            }) };
-            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
-            // TODO(server, #168): this section needs the repository endpoints listed there.
-            Label(&soon_line(section.label()), Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
-        }) };
-    });
-}
-
 const ICON_GIT_SVG: &str = include_str!("../../../../assets/nav/git.svg");
 const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
 const ICON_FOLDER_SVG: &str = include_str!("../../../../assets/nav/folder.svg");
@@ -2177,7 +2160,7 @@ fn SectionContent(
         (Some(s), Section::PullRequests) => PullRequestsPane(actions, pr_count, pr_list, selected_pr, layout, Some(s.branch.clone())),
         (_, Section::Team) => TeamPane(actions, team_count, pr_list, Some(selected_pr), layout, sec_state, snap),
         (Some(_), Section::Branches) => BranchesPane(actions, branch_count, layout),
-        _ => Unavailable(sec),
+        _ => {}
     }
 }
 
@@ -5369,7 +5352,6 @@ fn VcsScreenWithLoad(
                     }
                 } else {
                     Label("저장소를 둘 수 있는 프로젝트가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
-                    Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                 }
     };
     let page = || {
@@ -6483,13 +6465,19 @@ mod tests {
         assert!(diff_header_wraps(500.0));
     }
 
+    #[compose_rust::runtime::Composable]
+    fn vcs_without_projects() {
+        VcsScreenWith(None, Vec::new(), None);
+    }
+
     #[test]
-    fn fr_l19_without_git_data_the_vcs_screen_says_it_is_not_ready() {
+    fn fr_l19_without_a_repository_project_the_screen_names_the_empty_state() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        let text = text_of(VcsScreen);
+        let text = text_of(vcs_without_projects);
         assert!(text.contains("버전 관리"));
-        assert!(text.contains(SOON));
+        assert!(text.contains("저장소를 둘 수 있는 프로젝트가 없습니다"));
+        assert!(!text.contains(SOON));
     }
 
     #[compose_rust::runtime::Composable]

@@ -30,9 +30,11 @@ cheap, so each unit of work gets one, and closing the stream ends it.
 
 ## Framing
 
-A frame is an unsigned LEB128 varint giving the length in bytes, then a protobuf message of
-that length (the protobuf "length-delimited" stream form). The largest frame is 1 MiB; a byte
-payload (output, input, file data) is cut into chunks of at most 64 KiB. A frame longer than
+A frame is an unsigned LEB128 varint giving the length in bytes, then a body of that length:
+a protobuf message (the protobuf "length-delimited" stream form), compressed or not as the
+framing policy below says. The largest frame is 1 MiB; a byte payload (output, input, file
+data) is cut into chunks of about 48 KiB, so one chunk fits one letify-link data frame (48 KiB
+of payload, sealed into one record). A frame longer than
 the limit, or one that does not decode, ends the stream with `Refused { code: BAD_FRAME }`.
 
 On each stream:
@@ -45,8 +47,40 @@ On each stream:
 3. For a streaming kind the server may send `Input` frames after the `Work` frame (stdin,
    resize, kill, control). An `Input` that does not belong to the stream's kind is refused.
 4. Either side finishing its send half means it sends nothing more. The node finishes after
-   the last frame. If the server drops the stream, a detach-safe kind (a terminal attach)
-   detaches and an exec is killed, as a closed WebSocket does today.
+   the last frame. Only an explicit `Cancel` input cancels. If the stream is lost without it,
+   a terminal attach detaches, and an exec is detached and kept for 10 minutes so a new
+   stream with the same work id can re-attach (FR-X9c).
+
+## Framing policy and stability (FR-X9c to FR-X9g)
+
+*[user, 2026-11-29, INTENT D58]* The wire is chosen by transfer efficiency and link stability
+first. The measurements behind this section are in the D58 schema analysis (probe
+`probe/schema-traffic`, CI run 46226863431).
+
+- **Fixed cost per message.** Each frame becomes one letify record (41 bytes: frame header 13,
+  record header 12, Noise tag 16) and at least one TCP/IP segment (about 52 bytes). Sending
+  fewer frames saves more than any format could: the format difference between protobuf and
+  postcard is 3 bytes a terminal message, the transport's fixed cost 93.
+- **Compression.** Negotiated through `Describe` and `Work`. Small-message kinds use one zstd
+  stream per work stream, flushed every frame. Byte chunks are compressed one by one and go
+  raw, with a flag, when that does not make them smaller, so a chunk stays independent for
+  resumption.
+- **Merging and rate limits.** Terminal output merges only while busy, for at most 20 ms;
+  progress goes at most 5 times a second.
+- **Priority.** Bulk kinds open bulk streams, interactive kinds interactive streams. letify
+  schedules retransmissions, then control, then interactive, then bulk, and caps bulk in
+  flight at about two bandwidth-delay products.
+- **What letify already guarantees.** Within a session: ordered, reliable delivery across
+  paths, retransmission, per-record authentication, flow control, and resumption on a new
+  path within the resume window (1 hour for node sessions). The work layer adds no per-chunk
+  checksum, heartbeat or per-chunk acknowledgement.
+- **What the work layer adds.** For what outlives a session (the resume window passing, a
+  restart): work ids that make a resent `Work` run once (FR-X9c), transfers resumed from a
+  committed offset and checked by a whole-file hash (FR-X9d), and terminal output offsets with
+  re-attach (FR-X9e).
+- **One stream per unit of work.** letify orders frames across the whole session, so a gap
+  delays every stream until it is filled, whatever we do. Multiplexing units on one stream
+  would add our own head-of-line blocking and lose per-unit flow control and priority.
 
 ## Schema
 

@@ -287,7 +287,7 @@ async fn put_profile(
     if !profiles::valid_id(&id) {
         return Err(bad("profile id must be 1 to 64 of A-Z, a-z, 0-9, - and _"));
     }
-    profiles::validate(s.store(), &body).map_err(bad)?;
+    profiles::validate(s.store(), &body).map_err(|m| bad(m))?;
     if let Some(old) = profiles::get(s.store(), &id)? {
         let defaults = profiles::default_of_harnesses(s.store(), &id)?;
         if old.body.harness != body.harness && !defaults.is_empty() {

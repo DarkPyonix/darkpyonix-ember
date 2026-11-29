@@ -13,6 +13,11 @@
 //! - [`enrol_seal`]: the sealed credential and the server proof of the enrol flow (SPEC
 //!   `FR-C2d`, `FR-C2j`).
 //! - [`NODE_SERVICE`]: the transport service name of the node API.
+//!
+//! The value types of the platform driver (`CommandSpec`, `ExecEvent`, `PtySize`, `EnvInfo`,
+//! `ListeningPort` and the rest of `ember_platform::types`) stay in ember-platform, because its exec,
+//! PTY, environment and ports code takes and returns them. They are part of the wire, so [`wire`]
+//! re-exports them and a unit reads the whole message set from here.
 
 pub mod editor;
 pub mod enrol_seal;

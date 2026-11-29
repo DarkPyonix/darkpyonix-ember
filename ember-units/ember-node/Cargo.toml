@@ -17,6 +17,8 @@ base64 = "0.22"
 # registering this computer to the user's account (SPEC FR-N2). `node-proto`: the messages the
 # server and the node exchange, the key store and the enrolment seal (SPEC FR-D1, #1182).
 ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto"] }
+# The platform driver (SPEC FR-D3, #1178): PTY and keeper, exec, fs helpers, fs kind, env, ports.
+ember-platform = { path = "../../drivers/ember-platform" }
 futures = "0.3"
 globset = "0.4"
 grep-regex = "0.1"

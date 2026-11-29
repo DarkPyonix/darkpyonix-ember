@@ -1625,6 +1625,7 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "ed25519-dalek 3.0.0",
+ "ember-platform",
  "futures",
  "getrandom 0.3.4",
  "hex",
@@ -1653,6 +1654,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ember-network",
+ "ember-platform",
  "futures",
  "globset",
  "grep-regex",
@@ -1683,6 +1685,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ember-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures",
+ "hex",
+ "libc",
+ "portable-pty",
+ "serde",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
+]
+
+[[package]]
 name = "ember-server"
 version = "0.1.0"
 dependencies = [
@@ -1696,6 +1714,7 @@ dependencies = [
  "croner",
  "ember-network",
  "ember-node",
+ "ember-platform",
  "futures",
  "getrandom 0.3.4",
  "http",

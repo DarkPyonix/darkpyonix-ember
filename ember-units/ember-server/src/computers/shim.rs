@@ -345,7 +345,7 @@ pub async fn run_remote(env: &ShimEnv, request: ExecRequest, cwd_file: Option<Pa
         #[cfg(not(unix))]
         let task = tokio::spawn(async move {
             while tokio::signal::ctrl_c().await.is_ok() {
-                let _ = tx.lock().await.send(ExecInput::Kill { signal: Some(ember_node::exec::SIGINT) }).await;
+                let _ = tx.lock().await.send(ExecInput::Kill { signal: Some(ember_platform::exec::SIGINT) }).await;
             }
         });
         task

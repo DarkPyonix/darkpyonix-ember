@@ -24,6 +24,10 @@
 //! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as `/egress` (one
 //!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
+/// OS-level modules in the platform driver (SPEC FR-D3, #1178), re-exported under their old
+/// paths for now.
+pub use ember_platform::{envinfo, exec, fs_kind, ports};
+
 /// The wire types, the key store and the enrolment seal in the network driver (SPEC FR-D1,
 /// #1182), re-exported under their old paths for now.
 pub use ember_network::node_proto as proto;
@@ -35,11 +39,8 @@ pub mod config;
 pub mod egress;
 pub mod enrol;
 pub mod enrol_cli;
-pub mod envinfo;
-pub mod exec;
 pub mod exec_server;
 pub mod fs;
-pub mod fs_kind;
 pub mod fs_watch;
 pub mod git;
 pub mod git_conflict;
@@ -51,7 +52,6 @@ pub mod editor_settings;
 pub mod ose;
 pub mod ose_api;
 pub mod policy;
-pub mod ports;
 pub mod term;
 pub mod transfers;
 pub mod transport;

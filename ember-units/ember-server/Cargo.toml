@@ -10,6 +10,8 @@ anyhow = "1"
 # The node run in this process for the local computer, its editor manager and OSE code. The unit cut
 # removes this dependency in its next step (SPEC FR-D1, B3).
 ember-node = { path = "../ember-node" }
+# The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
+ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport

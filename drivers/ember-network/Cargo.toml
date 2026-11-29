@@ -35,8 +35,8 @@ transfer = ["dep:sha2", "dep:serde_json"]
 # that never talks to a node (the client) does not build the keystore and the cipher.
 node-proto = [
     "dep:anyhow",
-    "dep:base64",
     "dep:chacha20poly1305",
+    "dep:ember-platform",
     "dep:hkdf",
     "dep:keyring",
     "dep:serde_json",
@@ -82,6 +82,9 @@ sha2 = { version = "0.10", optional = true }
 anyhow = { version = "1", optional = true }
 # The enrol seal's cipher (SPEC FR-C2d, #540).
 chacha20poly1305 = { version = "0.10", optional = true }
+# The value types the platform driver takes and returns (`ember_platform::types`: commands, exec
+# events, PTY size, environment, listening ports) are part of the node wire (SPEC FR-D3, #1178).
+ember-platform = { path = "../ember-platform", optional = true }
 # The enrol seal's key derivation, HKDF-SHA256 (SPEC FR-C2d, #540).
 hkdf = { version = "0.12", optional = true }
 # Secret keys in the OS keystore (SPEC FR-S13, #784): Keychain, Windows Credential Manager, Linux

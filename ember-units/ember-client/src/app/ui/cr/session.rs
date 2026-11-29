@@ -1969,7 +1969,7 @@ fn DropIndicator(at: Option<(DragRect, DropZone)>) {
                 .size(r.w, r.h)
                 .background(paint(fill))
                 .border_dashed(2.0, paint(p.blue.strong), 6.0, 4.0)
-                .corner_radius(CORNER_LG), content = move || {
+                .squircle(CORNER_LG), content = move || {
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
                         .background(paint(p.blue.strong))
                         .shape_role(ShapeRole::Full)

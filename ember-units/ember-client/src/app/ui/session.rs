@@ -169,7 +169,6 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::question::SAMPLE_NOTE,
     crate::app::ui::question::SENT_WAITING,
     crate::app::ui::question::ABANDONED_LINE,
-    crate::app::ui::home::INTEGRATIONS_TITLE,
     crate::app::ui::usage::LEGEND_COST,
     crate::app::ui::usage::LEGEND_TOKENS,
     crate::app::ui::enrol_flow::NAME_HELP,
@@ -211,18 +210,16 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::enrol_flow::FINGERPRINT_PENDING_HINT,
     crate::app::ui::enrol_flow::UNKNOWN_STATE,
     crate::app::ui::add_computer::ENROL_NOTE,
-    crate::app::ui::home::GITHUB_NO_INFO,
-    crate::app::ui::home::GITHUB_UNKNOWN,
-    crate::app::ui::home::GITHUB_SAMPLE_MARK,
-    crate::app::ui::home::GITHUB_NO_ACTIVITY,
-    crate::app::ui::home::GITHUB_LOGIN_HINT,
-    crate::app::ui::home::GITHUB_UNAVAILABLE_HINT,
-    crate::app::ui::home::GITHUB_INSTALL_HINT,
-    crate::app::ui::home::GITHUB_SAMPLE_WARN_REASON,
-    crate::app::ui::home::GITHUB_SAMPLE_OFF_REASON,
-    crate::app::ui::home::GITHUB_HOW,
-    crate::app::ui::home::LATER_PILL,
-    crate::app::ui::home::LATER_LINE,
+    crate::app::ui::github_card::GITHUB_NO_INFO,
+    crate::app::ui::github_card::GITHUB_UNKNOWN,
+    crate::app::ui::github_card::GITHUB_SAMPLE_MARK,
+    crate::app::ui::github_card::GITHUB_NO_ACTIVITY,
+    crate::app::ui::github_card::GITHUB_LOGIN_HINT,
+    crate::app::ui::github_card::GITHUB_UNAVAILABLE_HINT,
+    crate::app::ui::github_card::GITHUB_INSTALL_HINT,
+    crate::app::ui::github_card::GITHUB_SAMPLE_WARN_REASON,
+    crate::app::ui::github_card::GITHUB_SAMPLE_OFF_REASON,
+    crate::app::ui::github_card::GITHUB_HOW,
     crate::app::ui::home::ATTACH_EMPTY,
     crate::app::ui::home::ATTACH_INVALID,
     crate::app::ui::home::ATTACH_HINT,
@@ -1367,14 +1364,18 @@ impl PaneToggle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfoCard {
     Environment,
+    /// The session's 도구 접근 (FR-L38, owner 2026-11-29): its effective tool access and the sheet
+    /// that sets its own level.
+    Tools,
     Context,
     Outputs,
     Changes,
 }
 
 impl InfoCard {
-    pub const ALL: [InfoCard; 4] = [
+    pub const ALL: [InfoCard; 5] = [
         InfoCard::Environment,
+        InfoCard::Tools,
         InfoCard::Context,
         InfoCard::Outputs,
         InfoCard::Changes,
@@ -1383,6 +1384,7 @@ impl InfoCard {
     pub fn label(self) -> &'static str {
         match self {
             InfoCard::Environment => "환경",
+            InfoCard::Tools => "도구 접근",
             InfoCard::Context => "컨텍스트",
             InfoCard::Outputs => "결과물",
             InfoCard::Changes => "변경 사항",
@@ -1392,7 +1394,7 @@ impl InfoCard {
     /// Whether the client has data for the card. Context (tokens per item), outputs (PRs,
     /// artifacts, web pages) and changes (files, +/-) have no server API yet.
     pub fn ready(self) -> bool {
-        matches!(self, InfoCard::Environment)
+        matches!(self, InfoCard::Environment | InfoCard::Tools)
     }
 }
 
@@ -2510,10 +2512,12 @@ mod tests {
     }
 
     #[test]
-    fn fr_l5_right_panel_has_four_cards_and_only_environment_has_data() {
+    fn fr_l5_right_panel_has_five_cards_and_only_environment_and_tools_have_data() {
+        // FR-L38: 도구 접근 sits after 환경, as the mockup's right panel (`rpSec("tools")`).
         let l: Vec<_> = InfoCard::ALL.iter().map(|c| c.label()).collect();
-        assert_eq!(l, ["환경", "컨텍스트", "결과물", "변경 사항"]);
+        assert_eq!(l, ["환경", "도구 접근", "컨텍스트", "결과물", "변경 사항"]);
         assert!(InfoCard::Environment.ready());
+        assert!(InfoCard::Tools.ready());
         assert!(
             !InfoCard::Context.ready() && !InfoCard::Outputs.ready() && !InfoCard::Changes.ready()
         );

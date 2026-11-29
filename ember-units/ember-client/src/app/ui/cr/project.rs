@@ -165,7 +165,7 @@ pub fn chip_sub(c: &ComputerChip) -> String {
 
 /// What the screen has open and typed. `EMBER_CR_ROUTE=project-detail` opens the first
 /// project's full view (`EMBER_CR_PROJECT=<id>` another), `EMBER_CR_PROJECT_SHEET=settings|
-/// computer|new|add-computer` a sheet, `EMBER_CR_PROJECT_EXPAND=1` expands every box's deck.
+/// tools|computer|new|add-computer` a sheet (`tools`: the settings at 도구 접근), `EMBER_CR_PROJECT_EXPAND=1` expands every box's deck.
 #[derive(Clone)]
 pub(super) struct Ui {
     pub(super) full: MutableState<Option<String>>,
@@ -205,7 +205,7 @@ impl Ui {
             std::env::var("EMBER_CR_PROJECT_SEARCH").ok().as_deref(),
         );
         Ui {
-            settings: mutable_state_of((sheet.as_deref() == Some("settings")).then(|| full.clone().or(first.clone())).flatten()),
+            settings: mutable_state_of(opens_settings(sheet.as_deref()).then(|| full.clone().or(first.clone())).flatten()),
             computer: mutable_state_of((sheet.as_deref() == Some("computer")).then(|| chips.first().map(|c| c.id.clone())).flatten()),
             new_project: mutable_state_of(sheet.as_deref() == Some("new")),
             full: mutable_state_of(full),
@@ -1437,6 +1437,7 @@ const EST_SEC_DEFAULTS: f32 = 330.0;
 const EST_SEC_STYLE: f32 = 500.0;
 const EST_SEC_LEADER: f32 = 110.0;
 const EST_SEC_PROFILE: f32 = 120.0;
+const EST_SEC_TOOLS: f32 = 900.0;
 const EST_SEC_LINKS: f32 = 100.0;
 const EST_SEC_DANGER: f32 = 150.0;
 
@@ -1449,9 +1450,25 @@ const EST_SEC_DANGER: f32 = 150.0;
 pub fn sheet_scroll_dp(value: Option<&str>) -> f32 {
     match value {
         Some("end") => EST_SEC_BASIC + EST_SEC_COMPUTERS + EST_SEC_DEFAULTS + EST_SEC_PROFILE + EST_SEC_STYLE,
+        // 도구 접근 at the top (`EMBER_CR_PROJECT_SHEET=tools`, FR-L38).
+        Some("tools") => {
+            EST_SEC_BASIC + EST_SEC_COMPUTERS + EST_SEC_DEFAULTS + EST_SEC_PROFILE + EST_SEC_STYLE + EST_SEC_LEADER
+        }
         Some(n) => n.parse::<f32>().unwrap_or(0.0).max(0.0),
         None => 0.0,
     }
+}
+
+/// Whether `EMBER_CR_PROJECT_SHEET` opens the settings sheet: `settings`, or `tools` for the
+/// settings at 도구 접근 (the mockup's `project.html#<id>/tools`, FR-L38).
+pub fn opens_settings(sheet: Option<&str>) -> bool {
+    matches!(sheet, Some("settings") | Some("tools"))
+}
+
+/// The settings sheet's skip: `EMBER_CR_SHEET_SCROLL` when set, else `tools` when
+/// `EMBER_CR_PROJECT_SHEET=tools` asked for 도구 접근.
+pub fn sheet_scroll_value(scroll: Option<&str>, sheet: Option<&str>) -> Option<String> {
+    scroll.map(str::to_string).or_else(|| (sheet == Some("tools")).then(|| "tools".to_string()))
 }
 
 /// Whether `EMBER_CR_SHEET_SCROLL` asks for a sheet's end state (`end`), FR-L32.1.
@@ -1497,7 +1514,14 @@ struct SheetSkip(std::cell::Cell<f32>);
 impl SheetSkip {
     /// Review captures only: release builds ignore `EMBER_CR_SHEET_SCROLL`.
     fn from_env() -> SheetSkip {
-        let value = if cfg!(debug_assertions) { std::env::var("EMBER_CR_SHEET_SCROLL").ok() } else { None };
+        let value = if cfg!(debug_assertions) {
+            sheet_scroll_value(
+                std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
+                std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
+            )
+        } else {
+            None
+        };
         SheetSkip(std::cell::Cell::new(sheet_scroll_dp(value.as_deref())))
     }
 
@@ -1714,6 +1738,8 @@ pub(super) fn SettingsSheet(
     let saving = remember_with_key(b.id.clone(), || mutable_state_of(false));
     let failure = remember_with_key(b.id.clone(), || mutable_state_of(None::<String>));
     let sheet_skip = SheetSkip::from_env();
+    // 도구 접근 (FR-L38, owner 2026-11-29): only the owner changes tool access.
+    let tools_editable = super::tools::may_edit();
     let confirm = remember_with_key(b.id.clone(), || mutable_state_of(false));
     let links = remember_with_key(b.id.clone(), || {
         mutable_state_of(if services().demo.is_some() {
@@ -2013,6 +2039,12 @@ pub(super) fn SettingsSheet(
                         Label("리더가 필요하면 프로젝트를 새로 만들어 옮기세요.", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                     });
                 }
+                // 도구 접근 (FR-L38, FR-S14): this project's level for every tool, applied at once
+                // (it is not part of 저장); the agent and session levels are on the Tools screen.
+                let tools_scope = crate::app::ui::tools::Scope::Project(b.id.clone());
+                SkipSection(&sheet_skip, EST_SEC_TOOLS, crate::app::ui::tools::SCOPE_TITLE, crate::app::ui::tools::PROJECT_SCOPE_HINT, false, None, || {
+                    super::tools::ScopeAccessList(&tools_scope, tools_editable);
+                });
                 SkipSection(&sheet_skip, EST_SEC_LINKS, "연결", "이 프로젝트에 묶인 루틴, 채널, 버전 관리로 바로 이동합니다", false, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         let nav_enabled = patch.is_empty() && !saving.get();
@@ -2759,6 +2791,18 @@ mod tests {
         assert_eq!(sheet_scroll_dp(Some("120")), 120.0);
         assert_eq!(sheet_scroll_dp(Some("junk")), 0.0);
         assert_eq!(sheet_scroll_dp(Some("end")), 1450.0);
+    }
+
+    #[test]
+    fn fr_l38_project_sheet_hook_opens_settings_at_tool_access() {
+        // `EMBER_CR_PROJECT_SHEET=tools` mirrors the mockup's `project.html#<id>/tools`: the
+        // settings sheet, scrolled past the sections above 도구 접근.
+        assert!(opens_settings(Some("settings")) && opens_settings(Some("tools")));
+        assert!(!opens_settings(Some("computer")) && !opens_settings(None));
+        assert_eq!(sheet_scroll_value(None, Some("tools")).as_deref(), Some("tools"));
+        assert_eq!(sheet_scroll_value(Some("end"), Some("tools")).as_deref(), Some("end"));
+        assert_eq!(sheet_scroll_value(None, Some("settings")), None);
+        assert_eq!(sheet_scroll_dp(Some("tools")), 1560.0);
     }
 
     /// The new-project sheet's body, from its `EmberSheet` call to the unsaved-changes question.

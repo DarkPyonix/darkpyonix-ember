@@ -1,4 +1,4 @@
-//! The app shell (FR-L10, FR-L28, `docs/DESIGN.md` section 4.7): the eight menus, a sidebar
+//! The app shell (FR-L10, FR-L28, `docs/DESIGN.md` section 4.7): the nine menus, a sidebar
 //! that collapses to a rail, and bottom tabs on a phone.
 //!
 //! The decisions (menu order and labels, which screen a menu shows, which bottom tab a menu
@@ -12,7 +12,8 @@ use crate::app::ui::Route;
 // Menus
 // ---------------------------------------------------------------------------------------------
 
-/// The eight menus, in the order of `INTENT.md` D26. No group label.
+/// The nine menus, in the order of `INTENT.md` D26, with 도구 after 에이전트 as the D58 mockup
+/// places it (FR-L38, #1181; the place is open until the owner decides). No group label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavMenu {
     Home,
@@ -22,11 +23,12 @@ pub enum NavMenu {
     Routines,
     VersionControl,
     Agents,
+    Tools,
     Files,
 }
 
 impl NavMenu {
-    pub const ALL: [NavMenu; 8] = [
+    pub const ALL: [NavMenu; 9] = [
         NavMenu::Home,
         NavMenu::Projects,
         NavMenu::Sessions,
@@ -34,6 +36,7 @@ impl NavMenu {
         NavMenu::Routines,
         NavMenu::VersionControl,
         NavMenu::Agents,
+        NavMenu::Tools,
         NavMenu::Files,
     ];
 
@@ -46,6 +49,7 @@ impl NavMenu {
             NavMenu::Routines => "루틴",
             NavMenu::VersionControl => "버전 관리",
             NavMenu::Agents => "에이전트",
+            NavMenu::Tools => "도구",
             NavMenu::Files => "파일",
         }
     }
@@ -62,6 +66,7 @@ impl NavMenu {
             NavMenu::Routines => include_str!("../../../assets/nav/repeat.svg"),
             NavMenu::VersionControl => include_str!("../../../assets/nav/git.svg"),
             NavMenu::Agents => include_str!("../../../assets/nav/cpu.svg"),
+            NavMenu::Tools => include_str!("../../../assets/nav/wrench.svg"),
             NavMenu::Files => include_str!("../../../assets/nav/arrows-right-left.svg"),
         }
     }
@@ -106,6 +111,8 @@ pub enum Screen {
     Conversation(String),
     /// 에이전트: harnesses, models, profiles, network, usage (FR-L20).
     Agents,
+    /// 도구: the server's integrations, MCP servers and CLIs with their access (FR-L38).
+    Tools,
     /// 루틴 (FR-L25).
     Routines,
     /// 버전 관리 (FR-L19).
@@ -125,6 +132,7 @@ pub fn screen_for(route: &Route, active: NavMenu) -> Screen {
         (NavMenu::Projects, Route::Search) => Screen::Search,
         (NavMenu::Projects, _) => Screen::Launcher,
         (NavMenu::Agents, _) => Screen::Agents,
+        (NavMenu::Tools, _) => Screen::Tools,
         (NavMenu::VersionControl, _) => Screen::VersionControl,
         (NavMenu::Channels, _) => Screen::Channels,
     }
@@ -149,11 +157,13 @@ pub const BOTTOM_TABS: [BottomTab; 5] = [
     BottomTab::More,
 ];
 
-/// What 더보기 opens: the four menus the bar has no room for.
-pub const MORE_MENUS: [NavMenu; 4] = [
+/// What 더보기 opens: the five menus the bar has no room for (도구 after 에이전트, as the mockup's
+/// `moretabs` sheet lists it).
+pub const MORE_MENUS: [NavMenu; 5] = [
     NavMenu::Routines,
     NavMenu::VersionControl,
     NavMenu::Agents,
+    NavMenu::Tools,
     NavMenu::Files,
 ];
 
@@ -173,7 +183,7 @@ impl BottomTab {
     }
 }
 
-/// The tab that is marked for a menu: the menu's own tab, or 더보기 for the other four.
+/// The tab that is marked for a menu: the menu's own tab, or 더보기 for the other five.
 pub fn tab_for_menu(menu: NavMenu) -> BottomTab {
     if MORE_MENUS.contains(&menu) {
         BottomTab::More
@@ -346,6 +356,7 @@ mod tests {
                 "루틴",
                 "버전 관리",
                 "에이전트",
+                "도구",
                 "파일"
             ]
         );
@@ -385,6 +396,7 @@ mod tests {
             (NavMenu::Routines, Screen::Routines),
             (NavMenu::VersionControl, Screen::VersionControl),
             (NavMenu::Agents, Screen::Agents),
+            (NavMenu::Tools, Screen::Tools),
             (NavMenu::Files, Screen::Files),
         ];
         assert_eq!(expected.len(), NavMenu::ALL.len());
@@ -410,10 +422,10 @@ mod tests {
     }
 
     #[test]
-    fn fr_l28_more_holds_the_other_four_in_menu_order() {
+    fn fr_l28_more_holds_the_other_five_in_menu_order() {
         assert_eq!(
             labels(&MORE_MENUS),
-            ["루틴", "버전 관리", "에이전트", "파일"]
+            ["루틴", "버전 관리", "에이전트", "도구", "파일"]
         );
         // Together with the four tabs that are menus, every menu is reachable exactly once.
         let mut all: Vec<NavMenu> = BOTTOM_TABS

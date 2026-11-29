@@ -3987,6 +3987,7 @@ mod tests {
             ("shell.rs", include_str!("shell.rs")),
             ("theme.rs", include_str!("theme.rs")),
             ("this_device.rs", include_str!("this_device.rs")),
+            ("tools.rs", include_str!("tools.rs")),
             ("vcs.rs", include_str!("vcs.rs")),
         ];
         for (name, src) in files {

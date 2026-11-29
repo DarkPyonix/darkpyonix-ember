@@ -100,9 +100,15 @@ pub fn default_argv() -> Vec<String> {
 
 impl Terms {
     /// Load the records of a previous run from `state_dir` (if any): running sessions whose
-    /// keeper still holds their PTY are re-adopted, the others are reported `lost`.
-    pub fn new(state_dir: Option<&Path>, keeper_exe: Option<PathBuf>, events: Arc<Jobs>) -> Arc<Self> {
-        let store = state_dir.and_then(|d| match Store::open(d) {
+    /// keeper still holds their PTY are re-adopted, the others are reported `lost`. Keeper
+    /// sockets go in `socket_dir`, else in the per-user socket directory (SPEC FR-D3a).
+    pub fn new(
+        state_dir: Option<&Path>,
+        keeper_exe: Option<PathBuf>,
+        socket_dir: Option<PathBuf>,
+        events: Arc<Jobs>,
+    ) -> Arc<Self> {
+        let store = state_dir.and_then(|d| match Store::open(d, socket_dir) {
             Ok(s) => Some(s),
             Err(e) => {
                 tracing::warn!(dir = %d.display(), "terminal state dir unusable, sessions will not be persisted: {e}");

@@ -10,6 +10,7 @@ use std::time::Duration;
 use ember_node::client::{NodeClient, TermAttachment};
 use ember_node::config::NodeConfig;
 use ember_node::proto::*;
+use ember_platform::test_support::ScratchSocketDir;
 use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
@@ -24,11 +25,14 @@ struct Fixture {
     root: PathBuf,
     state: PathBuf,
     _dir: tempfile::TempDir,
+    /// The keepers' sockets, inside the repository (FR-D3a); dropped after the node.
+    sockets: ScratchSocketDir,
 }
 
-fn config(root: &Path, state: &Path) -> NodeConfig {
+fn config(root: &Path, state: &Path, sockets: &Path) -> NodeConfig {
     NodeConfig {
         state_dir: Some(state.to_path_buf()),
+        socket_dir: Some(sockets.to_path_buf()),
         pty_keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-node"))),
         ..NodeConfig::new(TOKEN, vec![root.to_path_buf()])
     }
@@ -40,8 +44,9 @@ async fn start() -> Fixture {
     let root = base.join("root");
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
-    let (client, node) = TermServer::start(config(&root, &state), TOKEN).await;
-    Fixture { client, node, root, state, _dir: dir }
+    let sockets = ScratchSocketDir::new();
+    let (client, node) = TermServer::start(config(&root, &state, sockets.path()), TOKEN).await;
+    Fixture { client, node, root, state, _dir: dir, sockets }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -424,7 +429,7 @@ async fn a_new_node_readopts_running_sessions_and_reports_lost_ones() {
 
         // "Restart": a second node on the same state dir. (The first one still runs in this
         // process; only the second is used from here on.)
-        let (c2, _node2) = TermServer::start(config(&f.root, &f.state), TOKEN).await;
+        let (c2, _node2) = TermServer::start(config(&f.root, &f.state, f.sockets.path()), TOKEN).await;
         let t2 = c2.term(&t.id).await.unwrap();
         assert_eq!(t2.state, TermState::Running);
         assert!(t2.adopted);
@@ -495,16 +500,17 @@ async fn fr_d3a_keeper_binds_under_a_deep_state_dir() {
         let root = base.join("root");
         let state = base.join("d".repeat(60)).join("e".repeat(60));
         std::fs::create_dir_all(&root).unwrap();
-        let (client, node) = TermServer::start(config(&root, &state), TOKEN).await;
+        let sockets = ScratchSocketDir::new();
+        let (client, node) = TermServer::start(config(&root, &state, sockets.path()), TOKEN).await;
         let term = client.term_create(&req(&root, &["/bin/sh"])).await.unwrap().term;
         let socket = node.terms().get(&term.id).unwrap().record().keeper_socket.expect("a keeper started");
-        assert_eq!(socket.parent(), Some(ember_platform::socket::dir().as_path()));
+        assert_eq!(socket.parent(), Some(sockets.path()));
         assert!(socket.file_name().unwrap().to_str().unwrap().starts_with("pty-"), "{}", socket.display());
         assert!(socket.as_os_str().len() <= ember_platform::socket::max_path_len());
         assert!(socket.exists());
         assert!(state.join("terms").join(format!("{}.json", term.id)).as_os_str().len() > 108);
         client.term_kill(&term.id, None).await.unwrap();
-        drop((client, node, dir));
+        drop((client, node, dir, sockets));
     })
     .await;
 }

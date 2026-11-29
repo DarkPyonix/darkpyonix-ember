@@ -10,10 +10,13 @@ use super::session::TermRecord;
 
 pub struct Store {
     dir: PathBuf,
+    /// The keepers' socket directory; `None`: the per-user socket directory (SPEC FR-D3a).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    sockets: Option<PathBuf>,
 }
 
 impl Store {
-    pub fn open(state_dir: &Path) -> io::Result<Self> {
+    pub fn open(state_dir: &Path, sockets: Option<PathBuf>) -> io::Result<Self> {
         let dir = state_dir.join("terms");
         std::fs::create_dir_all(&dir)?;
         #[cfg(unix)]
@@ -22,7 +25,7 @@ impl Store {
             let _ = std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o700));
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Self { dir })
+        Ok(Self { dir, sockets })
     }
 
     fn record_path(&self, id: &str) -> PathBuf {
@@ -33,14 +36,14 @@ impl Store {
         self.dir.join(format!("{id}.snap"))
     }
 
-    /// The keeper socket of session `id`: `pty-<first 12 characters of id>.sock` in the per-user
-    /// socket directory (SPEC FR-D3a). Session ids are random, so the prefix does not collide
+    /// The keeper socket of session `id`: `pty-<first 12 characters of id>.sock` in the given
+    /// socket directory, else the per-user one (SPEC FR-D3a). Session ids are random, so the prefix does not collide
     /// between nodes that share the directory. Fails with an error naming the path and the limit
     /// when it would not fit `sun_path`.
     #[cfg(unix)]
     pub fn socket_path(&self, id: &str) -> io::Result<PathBuf> {
         let name = format!("pty-{}.sock", &id[..12.min(id.len())]);
-        Ok(ember_platform::socket::socket_path(&name)?)
+        Ok(ember_platform::socket::socket_path_or_default(self.sockets.as_deref(), &name)?)
     }
 
     /// Keepers are unix-only.

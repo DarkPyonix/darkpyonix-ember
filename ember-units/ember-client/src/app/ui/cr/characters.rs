@@ -26,7 +26,6 @@ pub use crate::app::ui::characters::{
 
 use super::components::{Label, Txt};
 use super::theme::*;
-use crate::app::ui::coexist::shared_ui;
 
 thread_local! {
     /// Drawn documents by their text. The toolkit takes `'static` bytes, so each distinct
@@ -84,7 +83,7 @@ fn char_anim_modifier(size: f32, anim: CharAnim, active_phase: bool) -> Modifier
     Modifier::new().size(size, size).graphics_layer(layer)
 }
 
-/// A drawn character. `project` picks the project's style from prefs and decides the crown
+/// A drawn character. `project` picks the project's style from the server (FR-L26.3) and decides the crown
 /// (never in 기본 프로젝트); an empty project means the default style.
 pub fn Character(
     agent: &str,
@@ -96,7 +95,7 @@ pub fn Character(
     role: Option<&str>,
 ) {
     let theme = ember_theme();
-    // The server's value first, this device's choice only as a fallback (FR-L26).
+    // The style and the per-member overrides from the server only (FR-L26.3).
     let (server, server_overrides) = crate::app::services::try_services()
         .map(|s| {
             s.client.read(|st| {
@@ -106,12 +105,8 @@ pub fn Character(
             })
         })
         .unwrap_or((None, None));
-    let prefs = shared_ui().prefs.get();
-    let style = crate::app::ui::project::effective_style(server.as_deref(), prefs.saved_character_style(project));
-    let overrides = crate::app::ui::characters::effective_character_overrides(
-        server_overrides.as_ref(),
-        prefs.saved_character_overrides(project),
-    );
+    let style = crate::app::ui::project::effective_style(server.as_deref());
+    let overrides = crate::app::ui::characters::effective_character_overrides(server_overrides.as_ref());
     let base = CharSpec {
         style,
         name: name.to_string(),
@@ -235,7 +230,7 @@ fn StyleCard(seed_name: &str, style: CharStyle, chosen: bool, columns: usize, on
         .height(style_card_height(columns))
         .background(paint(fill))
         .border(1.0, paint(line))
-        .corner_radius(CORNER_MD)
+        .squircle(CORNER_MD)
         .role(Role::RadioButton)
         .checked(chosen)
         .label(style.label());

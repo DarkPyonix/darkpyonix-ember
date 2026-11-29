@@ -13,13 +13,14 @@
 //! - `ide_webview` (feature `ide-webview`, off by default): the standalone IDE window host and
 //!   its `ember-ide-webview` binary. It is the only part that links a webview (SPEC NFR-L2).
 //!
-//! The CLI endpoint (`src/bin/ember.rs`, INTENT D58) is not built yet.
+//! - [`cli`]: the CLI endpoint (SPEC `FR-D5`); `src/bin/ember.rs` is one call into it.
 //!
 //! This file declares modules only. The module named `core` hides the standard `core` crate
 //! here, so code at this level would have to write `::core::`.
 
 pub mod app;
 pub mod bridge;
+pub mod cli;
 pub mod core;
 pub mod editor;
 pub mod editor_conn;

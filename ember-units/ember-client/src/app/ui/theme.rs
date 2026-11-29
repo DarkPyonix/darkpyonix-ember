@@ -4,10 +4,11 @@
 //! Every colour, size, space and radius the shell and the shared components draw comes from
 //! here, so a screen never copies a literal. The values are the mockup's `style.css` tokens.
 //!
-//! dioxus-compose at the pinned rev has no way to register an app palette as a theme
-//! (GAPS-WORKLIST "앱 정의 디자인 토큰"), so the tokens are plain constants passed as
-//! `Paint::Literal`, and the light/dark pair is picked here.
-//! TODO(GAPS: 앱 정의 디자인 토큰): register the table as a theme once the toolkit can.
+//! The toolkit takes an app palette per colour role and every other value per node; it has no
+//! app token table by design (compose-rust#297, closed 2026-11-13: SPEC 13.7 and 14.10 keep a
+//! Host-sent token table out). The Ember tokens with no role (surface-2, hover, sel, the soft
+//! accents) are therefore plain constants passed as `Paint::Literal`, and the light/dark pair is
+//! picked here.
 
 use dioxus_compose::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -320,25 +321,6 @@ pub const CORNER_TAIL: f32 = 6.0;
 /// Pills are `ShapeRole::Full` in the toolkit; this is the token's value for tests.
 pub const PILL: f32 = 999.0;
 
-/// Squircle smoothing (Figma's corner smoothing). Unused until the toolkit can draw it.
-/// TODO(GAPS: 스퀘어클): `Modifier::CornerCurve { smoothing }`; until then corners are plain
-/// arcs of the same fixed radius, so only the curve differs and layout is the same.
-pub const SQUIRCLE_SMOOTHING: f32 = 0.6;
-
-/// Press: scale 0.975 in 180 ms, held at least 120 ms, back in 200 ms with no overshoot.
-/// TODO(GAPS: 누름 피드백): the scale needs `PointerKinds::DOWN/UP`, which the pinned rev lacks
-/// on Box, Row and Column. Buttons get the toolkit's own press feedback until then.
-pub const PRESS_SCALE: f32 = 0.975;
-pub const PRESS_IN_MS: u32 = 180;
-pub const PRESS_HOLD_MS: u32 = 120;
-pub const PRESS_OUT_MS: u32 = 200;
-
-/// Elevation (dp) standing in for the card shadow, "0 1px 2px / 3 %" plus "0 1px 4px / 3 %".
-/// TODO(GAPS: 그림자 2겹): the toolkit has a single `elevation`; the nearest value is used.
-pub const ELEVATION_CARD: f32 = 1.0;
-/// Popover and sheet shadow, "0 10px 32px / 10 %". TODO(GAPS: 그림자 2겹).
-pub const ELEVATION_LARGE: f32 = 8.0;
-
 // ---------------------------------------------------------------------------------------------
 // Theme context
 // ---------------------------------------------------------------------------------------------
@@ -496,15 +478,10 @@ mod tests {
             ],
             [5.0, 6.0, 8.0, 12.0, 14.0, 24.0, 18.0, 6.0]
         );
-        assert_eq!(SQUIRCLE_SMOOTHING, 0.6);
     }
 
     #[test]
-    fn press_values_and_tint() {
-        assert_eq!(
-            (PRESS_SCALE, PRESS_IN_MS, PRESS_HOLD_MS, PRESS_OUT_MS),
-            (0.975, 180, 120, 200)
-        );
+    fn press_tint() {
         // 7 % and 10 % of 255, rounded.
         assert_eq!(
             EmberTheme::new(Scheme::Light).press_tint().to_argb(),

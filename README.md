@@ -99,12 +99,12 @@ cd darkpyonix-ember
 git checkout develop
 
 # main server
-cd ember-units/ember-server/server
+cd ember-units/ember-server
 cargo build --release --locked
 ./target/release/ember-server
 
 # client, in another terminal
-cd ember-units/ember-client/app
+cd ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked
 ```
 
@@ -151,23 +151,26 @@ settings and what each program stores.
 
 ```
 darkpyonix-ember/
-├─ ember-units/          the units (INTENT D58); a unit never references another unit
-│  ├─ ember-client/      the interface
-│  │  ├─ app/            ember-app: the agent console on compose-rust, and the editor host
-│  │  ├─ core/           ember-client: connection, sync and state below the UI
-│  │  ├─ editor/         the Ember editor's core session layer (dioxus-compose)
-│  │  ├─ editor-conn/    Rust client for a Code-OSS server
-│  │  ├─ gateway/        loopback gateway to the server's OSE relay
-│  │  ├─ ide-webview/    the standalone IDE window host
-│  │  └─ bridge/         IDE window bridge: versioned webview and native messages
-│  ├─ ember-server/
-│  │  ├─ server/         ember-server: runs every agent CLI, stores sessions, pushes updates
-│  │  └─ vectors/        recorded transcript and bridge test vectors
-│  └─ ember-node/
-│     └─ node/           ember-node: carries out work on each computer
-├─ drivers/              drivers each unit takes (INTENT D58)
-│  └─ ember-network/     transport/ (letify-link and an in-memory fake), hub/ (darkpyonix.dev
-│                        hub client), transfer/ (device-to-device files)
+├─ ember-units/          the units (INTENT D58); a unit never references another unit.
+│  │                     A unit folder is its crate root
+│  ├─ ember-client/      the interface, one crate (ember-client). Modules under src/:
+│  │                     core (connection, sync and state below the UI), app (the agent
+│  │                     console on compose-rust, and the editor host), editor (the Ember
+│  │                     editor's core session layer), editor_conn (Rust client for a
+│  │                     Code-OSS server), gateway (loopback gateway to the server's OSE
+│  │                     relay), bridge (IDE window messages), ide_webview (the standalone
+│  │                     IDE window host, feature ide-webview). Binaries: ember-app (the
+│  │                     GUI endpoint) and ember-ide-webview
+│  ├─ ember-server/      ember-server: runs every agent CLI, stores sessions, pushes
+│  │                     updates. vectors/ holds recorded transcript and bridge test vectors
+│  └─ ember-node/        ember-node: carries out work on each computer
+├─ drivers/              drivers each unit takes (INTENT D58). A driver folder is its crate root
+│  ├─ ember-network/     one crate (ember-network). Modules under src/: transport
+│  │                     (letify-link and an in-memory fake), hub (darkpyonix.dev hub
+│  │                     client, feature hub), transfer (device-to-device files, feature
+│  │                     transfer)
+│  └─ ember-platform/    one crate (ember-platform): the OS abstraction. PTY and its
+│                        keeper, exec, env description, fs kind, file hashes, ports
 ├─ ember/proxy/          the VS Code Web wrapping layer (Python, FastAPI); its place is open
 ├─ .github/scripts/ose/  the OSE build pipeline: DarkPyonix's build of Code-OSS, the default IDE-window runtime
 ├─ docs/

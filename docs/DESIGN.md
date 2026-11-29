@@ -526,7 +526,7 @@ Sections on the left (pills at 900 and below):
 #### Harness detect API (hand-off to the app session, `FR-A6.1`)
 
 Server side is written (not compiled yet). The app still has to change two things in
-`ember-units/ember-client/app/src/ui/cr/agents.rs`:
+`ember-units/ember-client/src/app/ui/cr/agents.rs`:
 
 - Route: `POST /api/computers/{id}/harnesses/detect` (no body; `local` for this server) answers
   `[{"harness": "claude-code", "installed": true, "version": "2.1.288", "path": "/usr/local/bin/claude",
@@ -546,7 +546,7 @@ Server side is written (not compiled yet). The app still has to change two thing
 #### Gemini harness card (hand-off to the app session, `FR-A10`)
 
 Server side is written (CI compiled and ran its fake-agent tests green at 68ad53c; the real CLI never ran: `FR-A10g` UNVERIFIED), so the card stays
-"preparing" in the app until the owner or a runner has run `ember-units/ember-server/server/tests/acp_gemini.rs`.
+"preparing" in the app until the owner or a runner has run `ember-units/ember-server/tests/acp_gemini.rs`.
 `gemini` is opt-in (`EMBER_ACP_AGENTS=["gemini"]`) and then appears in `GET /api/agents` and in the
 detect route like the other harnesses. The app has to render:
 

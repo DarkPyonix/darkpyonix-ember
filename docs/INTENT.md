@@ -1220,4 +1220,15 @@ Agent CLIs never run on a phone; they run on ember-server. *[user, 2026-11-27, c
 
 **Client screens** *[user, 2026-11-27]*: the integration parts of the main page's dashboard move to the Tools section. The dashboard opens by pulling the main page down (overscroll at the top; pulled all the way it pours out) and by pressing the DarkPyonix logo, not by scrolling down. The app bar logo is a simplified mark; the full DarkPyonix logo is used only at the Ember editor's top left and as the app's taskbar/dock icon.
 
+**Update 2026-11-29** *[user, relayed by the leader: "1번 2단으로 해, 2번 지워"]*:
+- **Two-level layout:** a unit or driver folder is its crate root: `ember-units/ember-client/`, `ember-units/ember-server/`, `ember-units/ember-node/`, `drivers/ember-network/`, `drivers/ember-platform/`.
+- **ember-client is one crate.** Today's crates (core, app, editor, editor-conn, gateway, bridge) are its modules, with a GUI binary (`ember-app`) and later a CLI binary.
+- **ember-network is one crate** with layer modules (transport, hub, transfer, and the work protocol). Heavy parts sit behind cargo features.
+- **The IDE window host is a cargo feature.** `ember-ide-webview` is an `ide-webview` feature with its own binary, so the launcher's default build links no webview (NFR-L2). It goes away when the extended webview widget lands.
+- **`ember/proxy` is deleted** (#1184). Its persistent-terminals companion folds into `vscode-darkpyonix`, because the owner names exactly three extensions.
+
+Rejected:
+- a crate per unit part at depth 3;
+- a crate per endpoint at depth 2.
+
 **Webviews** *[user, 2026-11-27: "아니 뭔 소리야 extended에 있어야지. 그리고 그걸 compose-rust랑 dioxus-compose에 넣어야지. 왜 자꾸 웹뷰를 안쓴다는 말을 과대 해석하는거지? 개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아"]*: "no webview" means a toolkit's own UI is never drawn with a webview; it does not mean the toolkits offer no webview. The OS webview host (WKWebView, WebView2, WebKitGTK, Android WebView) belongs in compose-multiplatform-core-extended and is exposed as a widget by compose-rust and dioxus-compose. Ember's `ember/ide-webview` moves onto that widget.

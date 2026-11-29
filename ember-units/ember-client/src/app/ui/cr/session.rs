@@ -2138,6 +2138,11 @@ pub fn InfoPanel(session: &str) {
     );
     let mode_str = mode_chip_label(approve_all);
     let comp_str = comp_now.unwrap_or_else(|| "mac-mini".to_string());
+    // 도구 접근 (FR-L38, owner 2026-11-29): the card's counts and the sheet that sets this
+    // session's own level. `EMBER_CR_SESSION_TOOLS=1` opens the sheet for captures.
+    let tools_member = super::tools::session_member(&sid);
+    let tools_open = remember_with_key(sid.clone(), || mutable_state_of(crate::app::ui::tools::session_sheet_from_env()));
+    let (sheet_member, sheet_open) = (tools_member.clone(), tools_open.clone());
 
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new()
                 .fill_max_width()
@@ -2147,6 +2152,7 @@ pub fn InfoPanel(session: &str) {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
                     for (idx, card) in InfoCard::ALL.into_iter().enumerate() {
                         let rows_c = rows.clone();
+                        let (tm_c, to_c) = (tools_member.clone(), tools_open.clone());
                         let is_off = collapsed.get().contains(&idx);
                         let col_toggle = collapsed.clone();
                         let ag_c = agent_str.clone();
@@ -2261,6 +2267,13 @@ pub fn InfoPanel(session: &str) {
                                                         }) };
                                                 }
                                             }
+                                            InfoCard::Tools => {
+                                                if let Some(m) = &tm_c {
+                                                    super::tools::SessionToolsCard(m, to_c.clone());
+                                                } else {
+                                                    Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                                                }
+                                            }
                                             InfoCard::Context if is_demo => {
                                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                                                         Label("31.2% 사용됨", Fs::Sm, Weight::Semibold, Some(paint(p.text)), Some(1));
@@ -2346,6 +2359,9 @@ pub fn InfoPanel(session: &str) {
                     }
                 }) };
         }) };
+    if let Some(m) = &sheet_member {
+        super::tools::SessionToolsSheet(m, sheet_open);
+    }
 }
 
 /// One member's conversation with the right panel (inline on expanded, a sheet elsewhere).

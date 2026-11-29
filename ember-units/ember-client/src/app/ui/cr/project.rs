@@ -1461,6 +1461,7 @@ const EST_SEC_DEFAULTS: f32 = 330.0;
 const EST_SEC_STYLE: f32 = 500.0;
 const EST_SEC_LEADER: f32 = 110.0;
 const EST_SEC_PROFILE: f32 = 120.0;
+const EST_SEC_TOOLS: f32 = 900.0;
 const EST_SEC_LINKS: f32 = 100.0;
 const EST_SEC_DANGER: f32 = 150.0;
 
@@ -1738,6 +1739,8 @@ pub(super) fn SettingsSheet(
     let saving = remember_with_key(b.id.clone(), || mutable_state_of(false));
     let failure = remember_with_key(b.id.clone(), || mutable_state_of(None::<String>));
     let sheet_skip = SheetSkip::from_env();
+    // 도구 접근 (FR-L38, owner 2026-11-29): only the owner changes tool access.
+    let tools_editable = super::tools::may_edit();
     let confirm = remember_with_key(b.id.clone(), || mutable_state_of(false));
     let links = remember_with_key(b.id.clone(), || {
         mutable_state_of(if services().demo.is_some() {
@@ -2037,6 +2040,12 @@ pub(super) fn SettingsSheet(
                         Label("리더가 필요하면 프로젝트를 새로 만들어 옮기세요.", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                     });
                 }
+                // 도구 접근 (FR-L38, FR-S14): this project's level for every tool, applied at once
+                // (it is not part of 저장); the agent and session levels are on the Tools screen.
+                let tools_scope = crate::app::ui::tools::Scope::Project(b.id.clone());
+                SkipSection(&sheet_skip, EST_SEC_TOOLS, crate::app::ui::tools::SCOPE_TITLE, crate::app::ui::tools::PROJECT_SCOPE_HINT, false, None, || {
+                    super::tools::ScopeAccessList(&tools_scope, tools_editable);
+                });
                 SkipSection(&sheet_skip, EST_SEC_LINKS, "연결", "이 프로젝트에 묶인 루틴, 채널, 버전 관리로 바로 이동합니다", false, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         let nav_enabled = patch.is_empty() && !saving.get();

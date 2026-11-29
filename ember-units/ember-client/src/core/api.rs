@@ -489,6 +489,63 @@ pub enum ToolMode {
     Deny,
 }
 
+impl ToolMode {
+    /// How restrictive the mode is: allow 0, ask 1, deny 2 (FR-S14).
+    pub fn rank(self) -> u8 {
+        match self {
+            ToolMode::Allow => 0,
+            ToolMode::Ask => 1,
+            ToolMode::Deny => 2,
+        }
+    }
+
+    pub fn is_stricter_than(self, other: ToolMode) -> bool {
+        self.rank() > other.rank()
+    }
+}
+
+/// The level an effective mode came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessLevel {
+    /// No level was set; the tool's default applies.
+    Default,
+    Project,
+    /// The agent kind (`claude-code`, `codex`, ...).
+    Agent,
+    /// One conversation session.
+    Session,
+}
+
+/// The mode that applies to a session and the level it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveMode {
+    pub mode: ToolMode,
+    pub level: AccessLevel,
+}
+
+/// The FR-S14 rule in one place: the most restrictive of the levels that are set (any deny
+/// wins, ask beats allow). An unset level takes no part; the default applies only when all three
+/// are unset. A tie names the earlier level (project, then agent, then session).
+pub fn effective_mode(default: ToolMode, project: Option<ToolMode>, agent: Option<ToolMode>, session: Option<ToolMode>) -> EffectiveMode {
+    let mut best: Option<EffectiveMode> = None;
+    for (level, mode) in [(AccessLevel::Project, project), (AccessLevel::Agent, agent), (AccessLevel::Session, session)] {
+        let Some(mode) = mode else { continue };
+        if best.is_none_or(|b| mode.is_stricter_than(b.mode)) {
+            best = Some(EffectiveMode { mode, level });
+        }
+    }
+    best.unwrap_or(EffectiveMode { mode: default, level: AccessLevel::Default })
+}
+
+/// What a session setting cannot loosen: the stricter of the project's and the agent's setting,
+/// or `None` when neither is set.
+pub fn access_cap(project: Option<ToolMode>, agent: Option<ToolMode>) -> Option<EffectiveMode> {
+    if project.is_none() && agent.is_none() {
+        return None;
+    }
+    Some(effective_mode(ToolMode::Ask, project, agent, None))
+}
+
 /// The three sections of `GET /api/tools`, in the screen's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ToolKind {
@@ -512,8 +569,9 @@ impl ToolKind {
     }
 }
 
-/// A tool's access: the default for a project with no setting, and the explicit modes per
-/// project id and per agent id. A missing entry follows the level above it.
+/// A tool's access (FR-S14): the default, used only when no level is set, and the explicit
+/// modes per project id, per agent kind and per session id. A missing entry is unset and takes no
+/// part ([`effective_mode`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ToolAccess {
     #[serde(default)]
@@ -522,6 +580,36 @@ pub struct ToolAccess {
     pub projects: std::collections::BTreeMap<String, ToolMode>,
     #[serde(default)]
     pub agents: std::collections::BTreeMap<String, ToolMode>,
+    // contract: #1169 (the session level is being added on the server)
+    #[serde(default)]
+    pub sessions: std::collections::BTreeMap<String, ToolMode>,
+}
+
+impl ToolAccess {
+    /// The explicit mode of one level, `None` when unset. The default scope reads the default.
+    pub fn level(&self, scope: AccessScope, id: &str) -> Option<ToolMode> {
+        match scope {
+            AccessScope::Default => Some(self.default),
+            AccessScope::Project => self.projects.get(id).copied(),
+            AccessScope::Agent => self.agents.get(id).copied(),
+            AccessScope::Session => self.sessions.get(id).copied(),
+        }
+    }
+
+    /// The mode that applies to a session in `project`, run by agent kind `agent`.
+    pub fn effective(&self, project: &str, agent: &str, session: &str) -> EffectiveMode {
+        effective_mode(
+            self.default,
+            self.projects.get(project).copied(),
+            self.agents.get(agent).copied(),
+            self.sessions.get(session).copied(),
+        )
+    }
+
+    /// What a session in `project` with agent kind `agent` cannot loosen.
+    pub fn cap(&self, project: &str, agent: &str) -> Option<EffectiveMode> {
+        access_cap(self.projects.get(project).copied(), self.agents.get(agent).copied())
+    }
 }
 
 /// One row of `GET /api/tools`. `id`, `name` and `access` are the contract; the other fields are
@@ -582,12 +670,13 @@ pub enum AccessScope {
     Default,
     Project,
     Agent,
+    Session,
 }
 
 /// The body of `PUT /api/tools/{kind}/{id}/access` (owner only): one scoped mode. `id` names the
-/// project or agent and is absent for the default; `mode` null resets a project or agent entry
-/// so it follows the level above again.
-// contract: #1169 ({ scope, id?, mode | null })
+/// project, the agent kind or the session and is absent for the default; `mode` null resets that
+/// entry to unset.
+// contract: #1169 ({ scope: default|project|agent|session, id?, mode | null })
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolAccessEdit {
     pub scope: AccessScope,

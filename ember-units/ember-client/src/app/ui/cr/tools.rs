@@ -1,8 +1,15 @@
 //! compose-rust Tools screen (FR-L38, #1181, INTENT D58; mockup `tools.html`, `tools.js`,
-//! `tools.css`): the server's Tools section (`FR-S14`, `GET /api/tools`) in three sections
-//! (연동, MCP 서버, 서버 CLI), each tool with its default and its project and agent exceptions,
-//! and an access sheet that edits one scoped mode (`PUT /api/tools/{kind}/{id}/access`). Only the
-//! owner edits; another member sees the sheet read-only.
+//! `toolacc.js`, `tools.css`, `toolacc.css`): the server's Tools section (`FR-S14`,
+//! `GET /api/tools`) in three sections (연동, MCP 서버, 서버 CLI), each tool with its default and
+//! its project, agent and session settings, and an access sheet that edits one scoped mode
+//! (`PUT /api/tools/{kind}/{id}/access`). Only the owner edits; another member sees the sheet
+//! read-only. A server CLI is marked as run on the server and relayed to the node terminal
+//! (FR-X8).
+//!
+//! The same access is set from two more places (owner 2026-11-29): [`ScopeAccessList`] draws one
+//! project's level in the project settings (도구 접근) and one session's level in the
+//! conversation's 도구 접근 sheet ([`SessionToolsSheet`]); [`SessionToolsCard`] is the right
+//! panel's summary that opens it.
 //!
 //! The GitHub card of `FR-L35` (states, numbers, CI strip, the CI rule row) moved here from the
 //! Home dashboard's 연동 area: its code is the same, drawn on the GitHub row.
@@ -13,11 +20,12 @@
 //! Capture hooks (debug and release alike, read once at mount): `EMBER_CR_ROUTE=tools` opens the
 //! screen; `EMBER_CR_TOOLS_FILTER=int|mcp|cli` picks a kind; `EMBER_CR_TOOLS_SHEET=int:github`
 //! (or `mcp:playwright`, `cli:gh`) opens that tool's access sheet; `EMBER_CR_TOOLS_READONLY=1`
-//! shows what another member sees; `EMBER_CR_GITHUB=ok|warn|off` picks the GitHub card's sample.
+//! shows what another member sees; `EMBER_CR_GITHUB=ok|warn|off` picks the GitHub card's sample;
+//! `EMBER_CR_SESSION_TOOLS=1` opens the conversation's 도구 접근 sheet.
 
 #![allow(non_snake_case)]
 
-use compose_rust::runtime::{launched_effect, mutable_state_of, remember, MutableState};
+use compose_rust::runtime::{launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
 use compose_rust::ui::Modifier;
 use compose_rust::Alignment;
 
@@ -106,11 +114,11 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
     );
 }
 
-/// The projects and members the sheet lists, from the client's state (archived members left
-/// out). Without a client (a probe), the demo's two projects.
-fn directory() -> Directory {
+/// The projects, agent kinds and sessions the sheets list, from the client's state (archived
+/// sessions left out). Without a client (a probe), the demo's two projects.
+pub fn directory() -> Directory {
     let Some(s) = try_services() else {
-        return Directory { projects: vec!["demo-project".into(), "second-project".into()], members: Vec::new() };
+        return Directory { projects: vec!["demo-project".into(), "second-project".into()], ..Default::default() };
     };
     let _ = s.ui.live.launcher.get();
     s.client.read(|st| {
@@ -122,25 +130,53 @@ fn directory() -> Directory {
                     if v.record.archived {
                         continue;
                     }
-                    let name = if v.record.title.is_empty() { v.record.agent.clone() } else { v.record.title.clone() };
-                    d.members.push(Member { id: v.record.id.clone(), name, project: v.record.project.clone() });
+                    d.sessions.push(member_of(v.record));
                 }
             }
         }
+        d.agents = agents_of(&d.sessions);
         d
     })
+}
+
+/// A session as the access model sees it: its id, a name to show, its project and agent kind.
+pub fn member_of(r: &crate::core::wire::SessionRecord) -> Member {
+    let name = if r.title.is_empty() { agent_name(&r.agent) } else { r.title.clone() };
+    Member { id: r.id.clone(), name, project: r.project.clone(), agent: r.agent.clone() }
+}
+
+/// The catalog for a list outside the Tools screen (the project settings, the session sheet and
+/// card): read once per mount, the demo's sample in demo mode.
+pub fn remember_catalog(key: &str) -> MutableState<Load> {
+    let sample = is_demo() || try_services().is_none();
+    // The sample is there at once, so a demo list and a probe never show 불러오는 중.
+    let catalog = remember_with_key(key.to_string(), || {
+        mutable_state_of(if sample { Load::Ready(crate::app::demo::tools_catalog()) } else { Load::Loading })
+    });
+    let c = catalog.clone();
+    launched_effect(("tools-catalog", key.to_string()), move || async move {
+        if !sample {
+            load(c, false)
+        }
+    });
+    catalog
+}
+
+/// Whether this app may edit tool access: the owner, as the editor settings decide.
+pub fn may_edit() -> bool {
+    let sample = is_demo();
+    let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
+    let w = who.clone();
+    launched_effect(("tools-who",), move || async move { load_who(w) });
+    let ui = shared_ui().clone();
+    super::editor_settings::can_edit(sample, &ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
 }
 
 /// 도구 (FR-L38): reads the catalog and who may edit, then draws [`ToolsScreenWith`].
 pub fn ToolsScreen() {
     let ui = shared_ui().clone();
     let sample = is_demo();
-    let catalog = remember(|| mutable_state_of(Load::Loading));
-    let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
-    let c = catalog.clone();
-    launched_effect(("tools-catalog",), move || async move { load(c, sample) });
-    let w = who.clone();
-    launched_effect(("tools-who",), move || async move { load_who(w) });
+    let catalog = remember_catalog("tools-screen");
     // The GitHub card is read at once when Tools mounts (`shell::choose` also asks when the menu
     // comes back to Tools, `SharedUi::set_menu`), FR-L35, #621.
     let _requested = remember(|| {
@@ -149,8 +185,7 @@ pub fn ToolsScreen() {
         }
         0u8
     });
-    let owner = super::editor_settings::can_edit(sample, &ui.owner_claim.get().state, who.get().as_ref());
-    let editable = owner && !read_only_from_env();
+    let editable = may_edit();
     ToolsScreenWith(&ui, catalog, directory(), editable, sample);
 }
 
@@ -161,7 +196,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
     let compact = window.is_compact() || window.width_dp <= 900.0;
     let pad = if compact { SP[3] } else { SP[6] };
     let filter = remember(|| mutable_state_of(filter_from_env()));
-    let sheet = remember(|| mutable_state_of(sheet_from_env()));
+    let sheet = remember(|| mutable_state_of(initial_sheet()));
     let error = remember(|| mutable_state_of(None::<String>));
     let held = catalog.get();
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -182,6 +217,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                 Load::Loading => Label(LOADING, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1)),
                 Load::Failed(t) => Label(t, Fs::Md, Weight::Regular, Some(paint(p.red.strong)), Some(3)),
                 Load::Ready(c) => {
+                    ServerCard(c);
                     FilterBar(c, filter.clone());
                     for section in sections(c, &dir, filter.get()) {
                         Section(ui, &section, &dir, window.width_dp, sheet.clone());
@@ -199,6 +235,34 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
             AccessSheet(entry, &target, &dir, editable, sample, catalog.clone(), error.clone(), sheet.clone());
         }
     }
+}
+
+/// `.tl-server`: ember-server, where every agent CLI and every server CLI runs (FR-X8), with the
+/// counts of connected integrations, usable MCP servers and server CLIs.
+fn ServerCard(c: &ToolsCatalog) {
+    let p = ember_theme().palette;
+    let on = |v: &[ToolEntry]| v.iter().filter(|t| t.state.as_deref() == Some("on")).count();
+    EmberCard(false, true, None, None, None, || {
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+            Label("ember-server", Fs::Md, Weight::Semibold, None, Some(1));
+            Label("모든 에이전트 CLI가 여기서 실행됩니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+            Label(SERVER_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
+            Label(
+                &format!(
+                    "연동 연결 {}/{} · MCP 사용 가능 {}/{} · 서버 CLI {}",
+                    on(c.integrations.as_slice()),
+                    c.integrations.len(),
+                    on(c.mcp_servers.as_slice()),
+                    c.mcp_servers.len(),
+                    c.clis.len()
+                ),
+                Fs::Xs,
+                Weight::Medium,
+                None,
+                Some(1),
+            );
+        }) };
+    });
 }
 
 /// `.tl-filter`: 전체, 연동 N, MCP 서버 N, 서버 CLI N.
@@ -283,26 +347,36 @@ fn ToolBody(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget
             Pill(text, state_tone(tone), true);
         }
     }) };
+    if r.relayed {
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            NavIcon(super::shell::ICON_INFO_SVG, p.blue.strong.to_argb(), 14.0);
+            Label(RELAY_NOTE, Fs::Xs, Weight::Medium, Some(paint(p.blue.strong)), Some(1));
+        }) };
+    }
     AccessLine(r, dir, sheet);
 }
 
-/// The row's access (mockup `.tl-accrow`, `tlSum`): the default, each project exception and each
-/// agent exception as a pill, the project counts, and the 접근 권한 button.
+/// The row's access (mockup `.tl-accrow`, `tlSum`): the default, each project, agent and session
+/// setting as a pill, what applies to the known sessions, and the 접근 권한 button.
 fn AccessLine(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget>>) {
     let p = ember_theme().palette;
     let d = dir.with_access(&r.access);
-    let sum = project_summary(&r.access, &d.projects);
+    let sum = session_summary(&r.access, &d.sessions);
     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = 6.0, vertical_spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = || {
         Pill(&r.default_line, mode_tone(r.access.default), true);
         for (name, m) in &r.project_exceptions {
             Pill(&format!("{name} {}", mode_short(*m)), mode_tone(*m), true);
         }
         for (name, m) in &r.agent_exceptions {
-            Pill(&format!("팀원 {name} {}", mode_short(*m)), mode_tone(*m), true);
+            Pill(&format!("{AGENTS_HEAD} {name} {}", mode_short(*m)), mode_tone(*m), true);
+        }
+        for (name, m) in &r.session_exceptions {
+            Pill(&format!("{SESSIONS_HEAD} {name} {}", mode_short(*m)), mode_tone(*m), true);
         }
     }) };
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        Label(&format!("프로젝트 {}", sum.line()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        let extra = if sum.exceptions > 0 { format!(" · 개별 {}", sum.exceptions) } else { String::new() };
+        Label(&format!("세션 {}개 실제 적용 {}{extra}", d.sessions.len(), sum.line()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         let target = SheetTarget { kind: r.kind, id: r.id.clone() };
         let sh = sheet.clone();
@@ -455,7 +529,7 @@ fn AccessSheet(
     let project_filter = remember(|| mutable_state_of(None::<String>));
     let a = entry.access.clone();
     let d = dir.with_access(&a);
-    let name = if entry.name.is_empty() { entry.id.clone() } else { entry.name.clone() };
+    let name = tool_name(entry);
     let close = {
         let sh = sheet.clone();
         move || sh.set(None)
@@ -463,15 +537,7 @@ fn AccessSheet(
     let w = crate::app::ui::window_size::current_window_size();
     let chrome = super::components::SHEET_HEADER_CHROME_H;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, chrome);
-    // One press: what it sends, applied at once and sent (nothing in the read-only view).
-    let on_press = {
-        let (catalog, error, target) = (catalog.clone(), error.clone(), target.clone());
-        move |t: &Tri, m: ToolMode| {
-            if let Some(edit) = press(editable, t, m) {
-                send_edit(catalog.clone(), error.clone(), target.clone(), edit, sample);
-            }
-        }
-    };
+    let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
     let title = SheetTitle { text: &name, subtitle: Some(kind_label(target.kind)) };
     EmberSheetSized(title, true, SHEET_WIDTH_DEFAULT, false, close, None, || {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
@@ -483,25 +549,34 @@ fn AccessSheet(
                 if let Some(t) = error.get() {
                     Label(&t, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), Some(3));
                 }
-                // `.tl-meta`: the projects' modes and the modes that apply to every member.
+                // `.tl-meta`: each level's settings, and what applies to every session.
                 InsetPanel(true, || {
-                    Label(&format!("프로젝트 {}", project_summary(&a, &d.projects).line()), Fs::Sm, Weight::Medium, None, Some(1));
-                    Label(&format!("팀원 (실제 적용) {}", member_summary(&a, &d.members).line()), Fs::Sm, Weight::Medium, None, Some(1));
+                    let projects = level_line(d.projects.iter().map(|id| a.projects.get(id).copied()));
+                    let agents = level_line(d.agents.iter().map(|g| a.agents.get(g).copied()));
+                    let applied = session_summary(&a, &d.sessions).line();
+                    Label(&format!("{PROJECTS_HEAD} {} · {projects}", d.projects.len()), Fs::Sm, Weight::Medium, None, Some(1));
+                    Label(&format!("{AGENTS_HEAD} {} · {agents}", d.agents.len()), Fs::Sm, Weight::Medium, None, Some(1));
+                    Label(&format!("{SESSIONS_HEAD} {} (실제 적용) · {applied}", d.sessions.len()), Fs::Sm, Weight::Medium, None, Some(1));
                 });
-                TriRow(DEFAULT_ROW, DEFAULT_HINT, &default_tri(&a), editable, on_press.clone());
+                TriRow(DEFAULT_ROW, &default_tri(&a), None, editable, on_press.clone());
+                Label(SHEET_RULE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 Label(PROJECTS_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
                 for pid in &d.projects {
-                    let t = project_tri(&a, pid);
-                    TriRow(pid, &tri_caption(&t), &t, editable, on_press.clone());
+                    TriRow(pid, &project_tri(&a, pid, &d), None, editable, on_press.clone());
                 }
                 Label(AGENTS_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
                 Label(AGENTS_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-                // `.tl-pf`: every member, or one project's.
+                for g in &d.agents {
+                    TriRow(&agent_name(g), &agent_tri(&a, g, &d), None, editable, on_press.clone());
+                }
+                Label(SESSIONS_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
+                Label(SESSIONS_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                // `.tl-pf`: every session, or one project's.
                 { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
                     let pf = project_filter.clone();
-                    FilterChip(&format!("전체 {}", d.members.len()), project_filter.get().is_none(), move || pf.set(None));
+                    FilterChip(&format!("전체 {}", d.sessions.len()), project_filter.get().is_none(), move || pf.set(None));
                     for pid in &d.projects {
-                        let n = d.members.iter().filter(|m| &m.project == pid).count();
+                        let n = d.sessions.iter().filter(|m| &m.project == pid).count();
                         if n == 0 {
                             continue;
                         }
@@ -511,35 +586,198 @@ fn AccessSheet(
                     }
                 }) };
                 let chosen = project_filter.get();
-                let shown = members_shown(&d, chosen.as_deref());
+                let shown = sessions_shown(&d, chosen.as_deref());
                 if shown.is_empty() {
-                    Label(NO_MEMBERS, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    Label(NO_SESSIONS, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }
-                for member in shown {
-                    let t = agent_tri(&a, member);
-                    TriRow(&member.name, &tri_caption(&t), &t, editable, on_press.clone());
+                for s in shown {
+                    let label = if s.agent.is_empty() { s.name.clone() } else { format!("{} · {}", s.name, agent_name(&s.agent)) };
+                    TriRow(&label, &session_tri(&a, s), Some(session_effective(&a, s)), editable, on_press.clone());
                 }
             }) };
         }) };
     });
 }
 
-/// One row of the sheet: a name, its caption, and the three-way control (mockup `tlTri`). The
-/// chosen button is the explicit mode; a row that follows the level above has none chosen and
-/// its caption names the mode that applies. Pressing the chosen one again resets it.
-fn TriRow(name: &str, caption: &str, t: &Tri, editable: bool, on_press: impl Fn(&Tri, ToolMode) + Clone + 'static) {
+/// One press on a control of `target`: what it sends, applied at once and sent (nothing in the
+/// read-only view, on a locked row or for a mode looser than a session's cap).
+fn press_handler(
+    catalog: MutableState<Load>,
+    error: MutableState<Option<String>>,
+    target: SheetTarget,
+    editable: bool,
+    sample: bool,
+) -> impl Fn(&Tri, ToolMode) + Clone + 'static {
+    move |t: &Tri, m: ToolMode| {
+        if let Some(edit) = press(editable, t, m) {
+            send_edit(catalog.clone(), error.clone(), target.clone(), edit, sample);
+        }
+    }
+}
+
+/// The effective mode and its reason (mockup `tlEffChip`): `확인 · 에이전트에서 확인`.
+fn EffChip(e: EffectiveMode) {
+    Pill(&format!("{} · {}", mode_short(e.mode), why(e)), mode_tone(e.mode), true);
+}
+
+/// One row of a sheet or a list: a name, its caption, the three-way control (mockup `tlTri`) and,
+/// for a session, the effective chip. The chosen button is the explicit mode; an unset row has
+/// none chosen and its caption names what it follows. Pressing the chosen one again resets it. A
+/// mode a session cannot use (looser than its project or agent) is disabled, and a session whose
+/// project or agent denies the tool is disabled as a whole.
+fn TriRow(name: &str, t: &Tri, effective: Option<EffectiveMode>, editable: bool, on_press: impl Fn(&Tri, ToolMode) + Clone + 'static) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-            Label(name, Fs::Md, Weight::Medium, None, Some(1));
-            Label(caption, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+    { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().fill_max_width(), {
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                Label(name, Fs::Md, Weight::Medium, None, Some(1));
+                Label(&t.caption, Fs::Xs, Weight::Regular, Some(paint(if t.locked { p.red.strong } else { p.muted })), Some(1));
+            }) };
+            for m in MODES {
+                let tri = t.clone();
+                let op = on_press.clone();
+                let chosen = t.explicit == Some(m) || (t.locked && m == ToolMode::Deny);
+                ChoiceButton(mode_short(m), Choice::Radio, chosen, true, editable && t.offers(m), move || op(&tri, m));
+            }
         }) };
-        for m in MODES {
-            let tri = t.clone();
-            let op = on_press.clone();
-            ChoiceButton(mode_short(m), Choice::Radio, t.explicit == Some(m), true, editable && !t.locked, move || op(&tri, m));
+        if let Some(e) = effective {
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterEnd, modifier = Modifier::new().fill_max_width(), {
+                EffChip(e);
+            }) };
         }
     }) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// One project's or one session's list: the project settings' 도구 접근 and the session sheet
+// (mockup `tlScopeList`, owner 2026-11-29)
+// ---------------------------------------------------------------------------------------------
+
+/// Every tool by kind with `scope`'s own control: the project's setting, or the session's setting
+/// beside its effective mode and reason. A press applies at once (no 저장), as on the Tools
+/// screen; 도구 화면에서 보기 opens the Tools screen at that tool's sheet.
+pub fn ScopeAccessList(scope: &Scope, editable: bool) {
+    let p = ember_theme().palette;
+    let sample = is_demo();
+    let key = match scope {
+        Scope::Project(id) => format!("project:{id}"),
+        Scope::Session(s) => format!("session:{}", s.id),
+    };
+    let catalog = remember_catalog(&key);
+    let error = remember_with_key(key.clone(), || mutable_state_of(None::<String>));
+    let dir = directory();
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+        Label(
+            match scope {
+                Scope::Project(_) => PROJECT_SCOPE_INTRO,
+                Scope::Session(_) => SESSION_SCOPE_INTRO,
+            },
+            Fs::Xs,
+            Weight::Regular,
+            Some(paint(p.muted)),
+            None,
+        );
+        if !editable {
+            Label(READ_ONLY_NOTE, Fs::Sm, Weight::Medium, Some(paint(p.orange.strong)), Some(2));
+        }
+        if let Some(t) = error.get() {
+            Label(&t, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), Some(3));
+        }
+        match catalog.get() {
+            Load::Loading => Label(LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
+            Load::Failed(t) => Label(&t, Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), Some(3)),
+            Load::Ready(c) => {
+                for (kind, rows) in scope_groups(&c, &dir, scope) {
+                    Label(&format!("{} {}", kind_label(kind), rows.len()), Fs::Sm, Weight::Semibold, None, Some(1));
+                    if rows.is_empty() {
+                        Label(EMPTY_SECTION, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                    for r in rows {
+                        let target = SheetTarget { kind, id: r.id.clone() };
+                        let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
+                        let shown = Tri { caption: r.caption.clone(), ..r.tri.clone() };
+                        TriRow(&r.name, &shown, r.effective, editable, on_press);
+                        let ui = shared_ui().clone();
+                        AppButton(OPEN_IN_TOOLS, None, ButtonKind::Default, true, true, false, move || open_in_tools(&ui, &target));
+                    }
+                }
+            }
+        }
+    }) };
+}
+
+/// The Tools screen's sheet for `target`, opened from a project or a session list.
+fn open_in_tools(ui: &SharedUi, target: &SheetTarget) {
+    let key = match target.kind {
+        ToolKind::Integration => "int",
+        ToolKind::McpServer => "mcp",
+        ToolKind::Cli => "cli",
+    };
+    PENDING_SHEET.with(|p| *p.borrow_mut() = Some(format!("{key}:{}", target.id)));
+    shell::choose(ui, NavMenu::Tools);
+}
+
+thread_local! {
+    /// The sheet the Tools screen opens on its next mount (`도구 화면에서 보기`).
+    static PENDING_SHEET: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The sheet to open when the Tools screen mounts: one asked by a project or session list, else
+/// the capture hook.
+fn initial_sheet() -> Option<SheetTarget> {
+    let pending = PENDING_SHEET.with(|p| p.borrow_mut().take());
+    parse_sheet(pending.as_deref()).or_else(sheet_from_env)
+}
+
+/// The session a conversation shows, as the access model sees it.
+pub fn session_member(session: &str) -> Option<Member> {
+    let s = try_services()?;
+    let _ = s.ui.live.launcher.get();
+    s.client.read(|st| st.session(session).map(|v| member_of(v.record)))
+}
+
+/// The right panel's 도구 접근 card body (mockup `rpSec("tools")`): the session's effective
+/// counts and whether it sets any tool itself, with 설정 opening [`SessionToolsSheet`].
+pub fn SessionToolsCard(member: &Member, open: MutableState<bool>) {
+    let p = ember_theme().palette;
+    let catalog = remember_catalog(&format!("card:{}", member.id));
+    let Load::Ready(c) = catalog.get() else {
+        Label(LOADING, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        return;
+    };
+    let counts = session_counts(&c, member);
+    { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = 6.0, vertical_spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = || {
+        for m in MODES {
+            Pill(&format!("{} {}", mode_short(m), counts.count(m)), mode_tone(m), true);
+        }
+    }) };
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || {
+            Label(&session_card_line(&counts), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }) };
+        AppButton(SESSION_OPEN, None, ButtonKind::Default, true, true, false, move || open.set(true));
+    }) };
+}
+
+/// The conversation's 도구 접근 sheet (mockup `taOpen`): this session's own level for every
+/// tool, beside the effective mode and its reason.
+pub fn SessionToolsSheet(member: &Member, open: MutableState<bool>) {
+    let editable = may_edit();
+    if !open.get() {
+        return;
+    }
+    let title = format!("{} {SCOPE_TITLE}", member.name);
+    let subtitle = format!("{} · {}", member.project, agent_name(&member.agent));
+    let w = crate::app::ui::window_size::current_window_size();
+    let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H);
+    let close = move || open.set(false);
+    EmberSheetSized(SheetTitle { text: title.as_str(), subtitle: Some(subtitle.as_str()) }, true, SHEET_WIDTH_DEFAULT, false, close, None, || {
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[4]), {
+                ScopeAccessList(&Scope::Session(member.clone()), editable);
+            }) };
+        }) };
+    });
 }
 
 #[cfg(test)]
@@ -556,13 +794,15 @@ mod tests {
     }
 
     fn sample_dir() -> Directory {
-        Directory {
-            projects: vec!["demo-project".into(), "second-project".into()],
-            members: vec![
-                Member { id: "demo-s1".into(), name: "포트 설정 추가".into(), project: "demo-project".into() },
-                Member { id: "demo-s4".into(), name: "릴리스 노트 초안".into(), project: "second-project".into() },
-            ],
-        }
+        let sessions = vec![
+            Member { id: "demo-s1".into(), name: "포트 설정 추가".into(), project: "demo-project".into(), agent: "claude-code".into() },
+            Member { id: "demo-s4".into(), name: "릴리스 노트 초안".into(), project: "second-project".into(), agent: "claude-code".into() },
+        ];
+        Directory { projects: vec!["demo-project".into(), "second-project".into()], agents: agents_of(&sessions), sessions }
+    }
+
+    fn demo_s2() -> Member {
+        Member { id: "demo-s2".into(), name: "README 정리".into(), project: "demo-project".into(), agent: "codex".into() }
     }
 
     #[Composable]
@@ -580,6 +820,11 @@ mod tests {
         for want in ["도구", "연동", "MCP 서버", "서버 CLI", "Playwright", "kubectl", "Slack", "기본값 요청 시 확인", "접근 권한", "demo-project 허용", RULE_NOTE] {
             assert!(text.contains(want), "{want}");
         }
+        // Agent and session settings show on the rows (FR-S14's three levels).
+        assert!(text.contains("에이전트 Codex 확인"), "slack's codex setting");
+        assert!(text.contains("세션 릴리스 노트 초안 확인"), "github's demo-s4 setting, by name");
+        // FR-X8: server CLIs run on the server, relayed to the node terminal.
+        assert!(text.contains(SERVER_NOTE) && text.contains(RELAY_NOTE));
         // The GitHub row carries the FR-L35 card, marked as a sample in the demo.
         assert!(text.contains(GITHUB_NAME));
         assert!(text.contains("(예시)"));
@@ -644,9 +889,62 @@ mod tests {
         compose_rust::window::reset_window_size();
         let text = text_of(sheet_probe_read_only);
         assert!(text.contains(READ_ONLY_NOTE), "{text}");
-        for want in [DEFAULT_ROW, PROJECTS_HEAD, AGENTS_HEAD, "demo-project", "포트 설정 추가"] {
+        for want in [DEFAULT_ROW, DEFAULT_HINT, SHEET_RULE, PROJECTS_HEAD, AGENTS_HEAD, SESSIONS_HEAD, "demo-project", "Claude Code", "포트 설정 추가"] {
             assert!(text.contains(want), "{want}");
         }
+    }
+
+    #[Composable]
+    fn project_list_probe() {
+        ScopeAccessList(&Scope::Project("demo-project".into()), true);
+    }
+
+    #[test]
+    fn fr_l38_project_settings_list_every_tool_with_the_projects_setting() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let text = text_of(project_list_probe);
+        for want in [PROJECT_SCOPE_INTRO, "연동 6", "MCP 서버 4", "서버 CLI 5", "GitHub", "kubectl", "허용 설정", "설정 안 함 · 기본값 차단", OPEN_IN_TOOLS] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+    }
+
+    #[Composable]
+    fn session_list_probe() {
+        ScopeAccessList(&Scope::Session(demo_s2()), true);
+    }
+
+    #[test]
+    fn fr_l38_session_sheet_shows_its_setting_the_effective_mode_and_the_reason() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let text = text_of(session_list_probe);
+        for want in [SESSION_SCOPE_INTRO, "Playwright", "프로젝트 허용 · Codex 미설정", "차단 · 세션 차단", "확인 · 에이전트에서 확인", "허용 · 프로젝트 허용"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+    }
+
+    #[Composable]
+    fn session_card_probe() {
+        let open = remember(|| mutable_state_of(false));
+        SessionToolsCard(&demo_s2(), open);
+    }
+
+    #[test]
+    fn fr_l38_session_card_counts_what_applies_and_opens_the_sheet() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let text = text_of(session_card_probe);
+        assert!(text.contains("이 세션에서 정한 도구 2개"), "{text}");
+        assert!(text.contains(SESSION_OPEN));
+    }
+
+    #[test]
+    fn fr_l38_open_in_tools_opens_that_tools_sheet() {
+        PENDING_SHEET.with(|p| *p.borrow_mut() = Some("mcp:playwright".into()));
+        assert_eq!(initial_sheet(), Some(SheetTarget { kind: ToolKind::McpServer, id: "playwright".into() }));
+        // Taken once: the next mount follows the capture hook again.
+        assert_eq!(PENDING_SHEET.with(|p| p.borrow().clone()), None);
     }
 
     #[test]

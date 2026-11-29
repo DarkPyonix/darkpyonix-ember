@@ -1,31 +1,54 @@
-//! The Tools screen (FR-L38, #1181, INTENT D58, mockup `tools.html`, `tools.js`): the server's
-//! Tools section (`FR-S14`, `GET /api/tools`) by kind, each tool with its access per project and
-//! per agent, and the access sheet that edits one scoped mode (`PUT /api/tools/{kind}/{id}/access`,
-//! owner only). The GitHub card of `FR-L35` sits on the GitHub row (`ui::github_card`).
+//! The Tools screen (FR-L38, #1181, INTENT D58, mockup `tools.html`, `tools.js`, `toolacc.js`):
+//! the server's Tools section (`FR-S14`, `GET /api/tools`) by kind, each tool with its access per
+//! project, per agent kind and per session, and the access sheet that edits one scoped mode
+//! (`PUT /api/tools/{kind}/{id}/access`, owner only). The GitHub card of `FR-L35` sits on the
+//! GitHub row (`ui::github_card`). The same access is also set from the project settings
+//! (도구 접근, one project's level) and from a conversation session (its own level), owner
+//! 2026-11-29.
 //!
-//! The decisions (sections, labels, the effective mode of a project or an agent, the summary
-//! counts, what a press in the sheet sends, the read-only view) are plain functions here, tested
-//! without a renderer. `ui::cr::tools` draws them.
+//! The rule (the strictest set level wins, unset levels skipped, the default only when all three
+//! are unset) is [`crate::core::api::effective_mode`]. The decisions built on it (sections,
+//! labels, captions, the reason of an effective mode, the summary counts, what a press sends, the
+//! read-only view, the project and session lists) are plain functions here, tested without a
+//! renderer. `ui::cr::tools` draws them.
 
-pub use crate::core::api::{AccessScope, ToolAccess, ToolAccessEdit, ToolEntry, ToolKind, ToolMode, ToolsCatalog};
+pub use crate::core::api::{
+    access_cap, effective_mode, AccessLevel, AccessScope, EffectiveMode, ToolAccess, ToolAccessEdit, ToolEntry, ToolKind,
+    ToolMode, ToolsCatalog,
+};
 
 pub const TITLE: &str = "도구";
-pub const SUBTITLE: &str = "ember-server에 등록한 연동, MCP 서버, CLI · 프로젝트와 팀원마다 쓸 수 있는지 정합니다";
-pub const RULE_NOTE: &str =
-    "팀원 설정이 프로젝트 설정보다 앞섭니다. 프로젝트가 차단이면 그 프로젝트의 팀원은 쓸 수 없습니다. 요청 시 확인은 쓸 때마다 승인 대기로 묻습니다.";
+pub const SUBTITLE: &str = "ember-server에 등록한 연동, MCP 서버, CLI · 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다";
+pub const RULE_NOTE: &str = "세션에는 프로젝트, 에이전트, 세션 설정 가운데 가장 엄격한 값이 적용됩니다. 하나라도 차단이면 쓸 수 없고, 확인은 허용보다 앞섭니다. 요청 시 확인은 쓸 때마다 승인 대기로 묻습니다.";
+pub const SHEET_RULE: &str = "세션에는 세 단계 가운데 가장 엄격한 값이 적용됩니다. 하나라도 차단이면 차단, 확인은 허용보다 앞섭니다. 설정하지 않은 단계는 빠집니다.";
+/// The server card's note (mockup `.tl-srv-note`, FR-X8).
+pub const SERVER_NOTE: &str = "서버에 등록한 CLI는 서버에서 실행됩니다. 노드 터미널에서 그 이름을 부르면 서버의 설치와 로그인으로 실행하고, 입력과 출력을 노드 터미널로 중계합니다.";
+/// A CLI row's mark (mockup `.tl-relay`, FR-X8).
+pub const RELAY_NOTE: &str = "서버에서 실행 · 노드 터미널로 중계";
 pub const ACCESS: &str = "접근 권한";
 pub const DEFAULT_ROW: &str = "기본값";
-pub const DEFAULT_HINT: &str = "따로 정하지 않은 프로젝트에 적용";
+pub const DEFAULT_HINT: &str = "프로젝트, 에이전트, 세션 어디에도 설정이 없을 때 적용";
 pub const PROJECTS_HEAD: &str = "프로젝트";
-pub const AGENTS_HEAD: &str = "팀원 (에이전트)";
-pub const AGENTS_HINT: &str = "팀원 설정이 프로젝트 설정보다 앞섭니다. 비워 두면 프로젝트를 따릅니다.";
+pub const AGENTS_HEAD: &str = "에이전트";
+pub const AGENTS_HINT: &str = "에이전트 종류마다 정합니다. 모든 프로젝트의 그 에이전트 세션에 적용됩니다.";
+pub const SESSIONS_HEAD: &str = "세션";
+pub const SESSIONS_HINT: &str = "대화 하나에만 적용합니다. 프로젝트나 에이전트보다 느슨하게 풀 수는 없습니다.";
 pub const READ_ONLY_NOTE: &str = "소유자만 접근 권한을 바꿀 수 있습니다. 지금은 보기만 합니다.";
 pub const EMPTY_SECTION: &str = "등록된 도구가 없습니다";
-pub const NO_MEMBERS: &str = "이 프로젝트에는 팀원이 없습니다";
+pub const NO_SESSIONS: &str = "이 프로젝트에는 세션이 없습니다";
 pub const LOADING: &str = "도구를 불러오는 중입니다";
 pub const LOAD_FAILED: &str = "도구 목록을 불러오지 못했습니다";
 pub const SAVE_FAILED: &str = "접근 권한을 바꾸지 못했습니다";
 pub const SAMPLE_MARK: &str = "(예시)";
+/// The project settings section and the session card and sheet (mockup `psSection("도구 접근")`,
+/// `rpSec("tools")`, `taOpen`).
+pub const SCOPE_TITLE: &str = "도구 접근";
+pub const PROJECT_SCOPE_HINT: &str = "이 프로젝트의 세션이 쓰는 연동, MCP 서버, 서버 CLI. 에이전트와 세션 설정 가운데 가장 엄격한 값이 함께 적용됩니다";
+pub const PROJECT_SCOPE_INTRO: &str = "누르면 바로 적용됩니다. 같은 값을 다시 누르면 설정을 지우고 기본값을 따릅니다. 에이전트와 세션별 설정은 도구 화면에서 봅니다.";
+pub const SESSION_SCOPE_INTRO: &str = "이 대화에만 적용합니다. 실제 적용 값은 프로젝트, 에이전트, 이 세션 설정 가운데 가장 엄격한 값입니다. 프로젝트나 에이전트가 차단하거나 확인으로 정한 도구는 여기서 더 느슨하게 풀 수 없습니다. 같은 값을 다시 누르면 설정을 지웁니다.";
+pub const SESSION_FOLLOWS: &str = "이 세션은 프로젝트와 에이전트 설정을 따릅니다";
+pub const SESSION_OPEN: &str = "설정";
+pub const OPEN_IN_TOOLS: &str = "도구 화면에서 보기";
 
 /// The section title of a kind (mockup `TL_KIND`).
 pub fn kind_label(kind: ToolKind) -> &'static str {
@@ -40,17 +63,18 @@ pub fn kind_label(kind: ToolKind) -> &'static str {
 pub fn kind_hint(kind: ToolKind) -> &'static str {
     match kind {
         ToolKind::Integration => "외부 신호가 팀원의 일이 됩니다",
-        ToolKind::McpServer => "ember-server가 띄우고 팀원의 에이전트 CLI에 붙입니다",
-        ToolKind::Cli => "ember-server에 설치하고 등록한 명령 · 노드는 터미널 환경에서 찾습니다",
+        ToolKind::McpServer => "ember-server가 띄우고 허용된 세션의 에이전트 CLI에 붙입니다",
+        ToolKind::Cli => "ember-server에 설치하고 로그인한 명령 · 노드 터미널에서 부르면 서버에서 실행합니다",
     }
 }
 
-/// The sheet's first line for a kind (mockup `tlAccessBody`).
+/// The sheet's first line for a kind (mockup `tlAccessBody`). A server CLI runs on the server
+/// with its I/O relayed to the node terminal (FR-X8).
 pub fn kind_intro(kind: ToolKind) -> &'static str {
     match kind {
-        ToolKind::Integration => "ember-server가 이 연동의 토큰을 갖고 있고, 허용된 프로젝트와 팀원만 씁니다.",
-        ToolKind::McpServer => "ember-server가 이 MCP 서버를 띄우고, 허용된 팀원의 에이전트 CLI에만 붙입니다.",
-        ToolKind::Cli => "ember-server에 등록한 명령입니다. 노드에서 작업할 때는 노드의 터미널 환경에서 찾습니다(환경 변수 먼저, 그다음 PATH).",
+        ToolKind::Integration => "ember-server가 이 연동의 토큰을 갖고 있고, 허용된 세션만 씁니다.",
+        ToolKind::McpServer => "ember-server가 이 MCP 서버를 띄우고, 허용된 세션의 에이전트 CLI에만 붙입니다.",
+        ToolKind::Cli => "ember-server에 설치하고 로그인한 명령입니다. 노드 터미널에서 이 이름을 부르면 서버에서 실행하고, 입력과 출력을 노드 터미널로 중계합니다. 노드마다 설치하거나 로그인하지 않습니다.",
     }
 }
 
@@ -74,6 +98,33 @@ pub fn mode_short(m: ToolMode) -> &'static str {
 
 pub const MODES: [ToolMode; 3] = [ToolMode::Allow, ToolMode::Ask, ToolMode::Deny];
 
+/// The name of a level (mockup `TL_LVL`).
+pub fn level_label(l: AccessLevel) -> &'static str {
+    match l {
+        AccessLevel::Default => "기본값",
+        AccessLevel::Project => "프로젝트",
+        AccessLevel::Agent => "에이전트",
+        AccessLevel::Session => "세션",
+    }
+}
+
+/// The reason beside an effective mode (mockup `tlWhy`): `프로젝트 차단`, `에이전트에서 확인`,
+/// `세션 허용`, or `기본값 따름`.
+pub fn why(e: EffectiveMode) -> String {
+    let n = level_label(e.level);
+    match (e.level, e.mode) {
+        (AccessLevel::Default, _) => "기본값 따름".to_string(),
+        (_, ToolMode::Deny) => format!("{n} 차단"),
+        (_, ToolMode::Ask) => format!("{n}에서 확인"),
+        (_, ToolMode::Allow) => format!("{n} 허용"),
+    }
+}
+
+/// The harness name of an agent kind.
+pub fn agent_name(kind: &str) -> String {
+    crate::app::ui::usage::agent_label(kind)
+}
+
 /// The pill of a tool's `state` (mockup `TL_STATE`, and `INT_ST` for an integration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateTone {
@@ -95,25 +146,83 @@ pub fn state_pill(kind: ToolKind, state: Option<&str>) -> Option<(&'static str, 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Access rules
+// Who the access is about
 // ---------------------------------------------------------------------------------------------
 
-/// A project's mode: its own entry, else the tool's default.
-pub fn project_mode(a: &ToolAccess, project: &str) -> ToolMode {
-    a.projects.get(project).copied().unwrap_or(a.default)
+/// A conversation session with its project and agent kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+    /// The agent kind (`claude-code`, `codex`, ...), the agent level's key.
+    pub agent: String,
 }
 
-/// An agent's mode as it applies (mockup `tlMember`): a project set to 차단 blocks every member
-/// in it; otherwise the member's own entry comes before its project's.
-pub fn agent_mode(a: &ToolAccess, project: &str, agent: &str) -> ToolMode {
-    let p = project_mode(a, project);
-    if p == ToolMode::Deny {
-        return ToolMode::Deny;
+/// The projects, agent kinds and sessions a sheet lists: the ones the client knows, and any the
+/// server names in the access map that the client does not know (shown by id), so no setting is
+/// hidden.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Directory {
+    /// Project ids, in the client's order.
+    pub projects: Vec<String>,
+    /// Agent kinds, in the order the sessions first name them.
+    pub agents: Vec<String>,
+    pub sessions: Vec<Member>,
+}
+
+/// The agent kinds of `sessions`, in the order they first appear (mockup `tlAgents`).
+pub fn agents_of(sessions: &[Member]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for s in sessions {
+        if !s.agent.is_empty() && !v.contains(&s.agent) {
+            v.push(s.agent.clone());
+        }
     }
-    a.agents.get(agent).copied().unwrap_or(p)
+    v
 }
 
-/// Counts per mode, and the number of agent exceptions (mockup `tlSum`).
+impl Directory {
+    pub fn with_access(&self, a: &ToolAccess) -> Directory {
+        let mut d = self.clone();
+        for p in a.projects.keys() {
+            if !d.projects.contains(p) {
+                d.projects.push(p.clone());
+            }
+        }
+        for g in a.agents.keys() {
+            if !d.agents.contains(g) {
+                d.agents.push(g.clone());
+            }
+        }
+        for id in a.sessions.keys() {
+            if !d.sessions.iter().any(|m| &m.id == id) {
+                d.sessions.push(Member { id: id.clone(), name: id.clone(), project: String::new(), agent: String::new() });
+            }
+        }
+        d
+    }
+
+    pub fn session_name(&self, id: &str) -> String {
+        self.sessions.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Access rules on top of `effective_mode`
+// ---------------------------------------------------------------------------------------------
+
+/// The mode that applies to one session.
+pub fn session_effective(a: &ToolAccess, s: &Member) -> EffectiveMode {
+    a.effective(&s.project, &s.agent, &s.id)
+}
+
+/// What one session's own setting cannot loosen (its project's and agent's setting).
+pub fn session_cap(a: &ToolAccess, s: &Member) -> Option<EffectiveMode> {
+    a.cap(&s.project, &s.agent)
+}
+
+/// Counts per mode, and the number of individual settings (mockup `tlSum`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AccessSummary {
     pub allow: usize,
@@ -149,47 +258,21 @@ fn tally(modes: impl Iterator<Item = ToolMode>) -> AccessSummary {
     s
 }
 
-/// The row's summary: every known project's mode, and the agent exceptions.
-pub fn project_summary(a: &ToolAccess, projects: &[String]) -> AccessSummary {
-    AccessSummary { exceptions: a.agents.len(), ..tally(projects.iter().map(|p| project_mode(a, p))) }
+/// A tool's row summary: what applies to each known session, and how many agent and session
+/// settings it holds (`개별 N`).
+pub fn session_summary(a: &ToolAccess, sessions: &[Member]) -> AccessSummary {
+    AccessSummary { exceptions: a.agents.len() + a.sessions.len(), ..tally(sessions.iter().map(|s| session_effective(a, s).mode)) }
 }
 
-/// The modes that apply to every known member (`팀원 (실제 적용)`).
-pub fn member_summary(a: &ToolAccess, members: &[Member]) -> AccessSummary {
-    tally(members.iter().map(|m| agent_mode(a, &m.project, &m.id)))
-}
-
-/// The projects and agents a sheet lists: the ones the client knows, and any the server names in
-/// the access map that the client does not know (shown by id), so no setting is hidden.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Directory {
-    /// Project ids, in the client's order.
-    pub projects: Vec<String>,
-    pub members: Vec<Member>,
-}
-
-/// An agent (a team member, a session) with the project it works in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Member {
-    pub id: String,
-    pub name: String,
-    pub project: String,
-}
-
-impl Directory {
-    pub fn with_access(&self, a: &ToolAccess) -> Directory {
-        let mut d = self.clone();
-        for p in a.projects.keys() {
-            if !d.projects.contains(p) {
-                d.projects.push(p.clone());
-            }
-        }
-        for id in a.agents.keys() {
-            if !d.members.iter().any(|m| &m.id == id) {
-                d.members.push(Member { id: id.clone(), name: id.clone(), project: String::new() });
-            }
-        }
-        d
+/// The sheet's `.tl-meta` line for the explicit settings of one level, with the unset count.
+pub fn level_line(set: impl Iterator<Item = Option<ToolMode>>) -> String {
+    let all: Vec<Option<ToolMode>> = set.collect();
+    let unset = all.iter().filter(|m| m.is_none()).count();
+    let line = tally(all.into_iter().flatten()).line();
+    if unset > 0 {
+        format!("{line} · 설정 안 함 {unset}")
+    } else {
+        line
     }
 }
 
@@ -208,12 +291,16 @@ pub struct ToolRow {
     pub access: ToolAccess,
     /// The default mode, as the row's first chip.
     pub default_line: String,
-    /// `프로젝트 이름 · 허용` per project exception, in the access map's order.
+    /// `프로젝트 · 허용` per project setting, in the access map's order.
     pub project_exceptions: Vec<(String, ToolMode)>,
-    /// `팀원 이름 · 차단` per agent exception.
+    /// Per agent kind setting, by the harness name.
     pub agent_exceptions: Vec<(String, ToolMode)>,
+    /// Per session setting, by the session's name.
+    pub session_exceptions: Vec<(String, ToolMode)>,
     /// The GitHub integration carries the `FR-L35` card.
     pub github_card: bool,
+    /// A server CLI runs on the server, its I/O relayed to the node terminal (FR-X8).
+    pub relayed: bool,
 }
 
 /// Whether a row is the GitHub integration (its id, or the status path the server gives it).
@@ -221,20 +308,24 @@ pub fn is_github(kind: ToolKind, e: &ToolEntry) -> bool {
     kind == ToolKind::Integration && (e.id.eq_ignore_ascii_case("github") || e.status_path.is_some())
 }
 
+pub fn tool_name(e: &ToolEntry) -> String {
+    if e.name.is_empty() { e.id.clone() } else { e.name.clone() }
+}
+
 pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
-    let project_name = |id: &str| id.to_string();
-    let member_name = |id: &str| dir.members.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.clone());
     ToolRow {
         kind,
         id: e.id.clone(),
-        name: if e.name.is_empty() { e.id.clone() } else { e.name.clone() },
+        name: tool_name(e),
         detail: e.detail.clone(),
         pill: state_pill(kind, e.state.as_deref()),
         access: e.access.clone(),
         default_line: format!("{DEFAULT_ROW} {}", mode_label(e.access.default)),
-        project_exceptions: e.access.projects.iter().map(|(p, m)| (project_name(p), *m)).collect(),
-        agent_exceptions: e.access.agents.iter().map(|(a, m)| (member_name(a), *m)).collect(),
+        project_exceptions: e.access.projects.iter().map(|(p, m)| (p.clone(), *m)).collect(),
+        agent_exceptions: e.access.agents.iter().map(|(g, m)| (agent_name(g), *m)).collect(),
+        session_exceptions: e.access.sessions.iter().map(|(s, m)| (dir.session_name(s), *m)).collect(),
         github_card: is_github(kind, e),
+        relayed: kind == ToolKind::Cli,
     }
 }
 
@@ -290,7 +381,7 @@ pub fn sections(c: &ToolsCatalog, dir: &Directory, filter: Filter) -> Vec<ToolSe
 }
 
 // ---------------------------------------------------------------------------------------------
-// The access sheet
+// The three-way control (mockup `tlTri`)
 // ---------------------------------------------------------------------------------------------
 
 /// The tool an open sheet edits.
@@ -300,59 +391,118 @@ pub struct SheetTarget {
     pub id: String,
 }
 
-/// One three-way control of the sheet: which scope, which mode is set explicitly (`None`: it
-/// follows the level above), and which mode applies.
+/// One three-way control: which scope, which mode is set explicitly (`None`: unset), which
+/// mode it follows while unset (drawn outlined), the cap a session cannot loosen, and whether
+/// the whole control is locked (a session whose project or agent denies the tool).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tri {
     pub scope: AccessScope,
     pub id: Option<String>,
     pub explicit: Option<ToolMode>,
-    pub effective: ToolMode,
-    /// A member of a project set to 차단 cannot be changed (mockup `tl-arow.blocked`).
+    pub follow: Option<ToolMode>,
+    pub cap: Option<EffectiveMode>,
     pub locked: bool,
+    /// The caption under the row's name.
+    pub caption: String,
+}
+
+impl Tri {
+    /// Whether `m` can be pressed: not on a locked row, and never looser than the cap.
+    pub fn offers(&self, m: ToolMode) -> bool {
+        !self.locked && self.cap.is_none_or(|c| !c.mode.is_stricter_than(m))
+    }
 }
 
 pub fn default_tri(a: &ToolAccess) -> Tri {
-    Tri { scope: AccessScope::Default, id: None, explicit: Some(a.default), effective: a.default, locked: false }
+    Tri {
+        scope: AccessScope::Default,
+        id: None,
+        explicit: Some(a.default),
+        follow: Some(a.default),
+        cap: None,
+        locked: false,
+        caption: DEFAULT_HINT.to_string(),
+    }
 }
 
-pub fn project_tri(a: &ToolAccess, project: &str) -> Tri {
+/// `세션 N개에 차단`, `최소 확인` or `허용` (mockup `tlAccessBody` project and agent rows).
+fn reach(n: usize, m: ToolMode) -> String {
+    let what = match m {
+        ToolMode::Deny => "차단",
+        ToolMode::Ask => "최소 확인",
+        ToolMode::Allow => "허용",
+    };
+    format!("세션 {n}개에 {what}")
+}
+
+pub fn project_tri(a: &ToolAccess, project: &str, dir: &Directory) -> Tri {
+    let own = a.projects.get(project).copied();
+    let n = dir.sessions.iter().filter(|s| s.project == project).count();
     Tri {
         scope: AccessScope::Project,
         id: Some(project.to_string()),
-        explicit: a.projects.get(project).copied(),
-        effective: project_mode(a, project),
+        explicit: own,
+        follow: None,
+        cap: None,
         locked: false,
+        caption: match own {
+            Some(m) => reach(n, m),
+            None => format!("설정 안 함 · 기본값 {}", mode_label(a.default)),
+        },
     }
 }
 
-pub fn agent_tri(a: &ToolAccess, m: &Member) -> Tri {
-    let locked = !m.project.is_empty() && project_mode(a, &m.project) == ToolMode::Deny;
+pub fn agent_tri(a: &ToolAccess, agent: &str, dir: &Directory) -> Tri {
+    let own = a.agents.get(agent).copied();
+    let n = dir.sessions.iter().filter(|s| s.agent == agent).count();
     Tri {
         scope: AccessScope::Agent,
-        id: Some(m.id.clone()),
-        explicit: if locked { None } else { a.agents.get(&m.id).copied() },
-        effective: if m.project.is_empty() { a.agents.get(&m.id).copied().unwrap_or(a.default) } else { agent_mode(a, &m.project, &m.id) },
-        locked,
+        id: Some(agent.to_string()),
+        explicit: own,
+        follow: None,
+        cap: None,
+        locked: false,
+        caption: match own {
+            Some(m) => format!("이 에이전트의 {}", reach(n, m)),
+            None => format!("설정 안 함 · 세션 {n}개"),
+        },
     }
 }
 
-/// The caption under a project or member row (mockup `tlAccessBody`).
-pub fn tri_caption(t: &Tri) -> String {
-    match (t.scope, t.explicit) {
-        (_, _) if t.locked => "프로젝트에서 차단".to_string(),
-        (AccessScope::Project, None) => format!("기본값 따름: {}", mode_label(t.effective)),
-        (AccessScope::Agent, None) => format!("프로젝트 따름: {}", mode_label(t.effective)),
-        (_, Some(m)) => format!("직접 정함: {}", mode_label(m)),
-        (AccessScope::Default, None) => DEFAULT_HINT.to_string(),
+/// A session's control: a project or agent deny locks it at 차단; otherwise the modes looser than
+/// its cap are not offered, and while unset it follows the cap or the default.
+pub fn session_tri(a: &ToolAccess, s: &Member) -> Tri {
+    let cap = session_cap(a, s);
+    let locked = cap.is_some_and(|c| c.mode == ToolMode::Deny);
+    let own = a.sessions.get(&s.id).copied();
+    let follow = if locked { ToolMode::Deny } else { cap.map_or(a.default, |c| c.mode) };
+    Tri {
+        scope: AccessScope::Session,
+        id: Some(s.id.clone()),
+        explicit: if locked { None } else { own },
+        follow: Some(follow),
+        cap,
+        locked,
+        caption: match (cap, own) {
+            (Some(c), _) if locked => why(c),
+            (_, Some(m)) => format!("세션 {}", mode_label(m)),
+            (Some(c), None) => format!("{} 따름: {}", level_label(c.level), mode_label(c.mode)),
+            (None, None) => format!("기본값 따름: {}", mode_label(a.default)),
+        },
     }
+}
+
+/// The caption under a row (kept for the callers that only hold the control).
+pub fn tri_caption(t: &Tri) -> String {
+    t.caption.clone()
 }
 
 /// What pressing `pressed` on a control sends, or `None` when nothing changes. The default takes
-/// a new mode only; a project or member pressed on its own mode resets to the level above
-/// (mockup `tlSetState`: "다시 누르면 기본값으로"). A read-only view and a locked row send nothing.
+/// a new mode only; a project, agent or session pressed on its own mode resets it to unset
+/// (mockup `tlSetLevel`: the same value again clears it). A read-only view, a locked row and a
+/// mode looser than the session's cap send nothing.
 pub fn press(editable: bool, t: &Tri, pressed: ToolMode) -> Option<ToolAccessEdit> {
-    if !editable || t.locked {
+    if !editable || !t.offers(pressed) {
         return None;
     }
     let mode = match t.scope {
@@ -376,6 +526,7 @@ pub fn apply(a: &mut ToolAccess, e: &ToolAccessEdit) {
         }
         AccessScope::Project => &mut a.projects,
         AccessScope::Agent => &mut a.agents,
+        AccessScope::Session => &mut a.sessions,
     };
     let Some(id) = e.id.clone() else { return };
     match e.mode {
@@ -395,12 +546,92 @@ pub fn apply_to(c: &mut ToolsCatalog, target: &SheetTarget, e: &ToolAccessEdit) 
     }
 }
 
-/// The member filter of the sheet: everyone, or one project's members, sorted by project then
+/// The session filter of the sheet: every session, or one project's, sorted by project then
 /// name (mockup `tl-pf`, and its sort by project).
-pub fn members_shown<'a>(d: &'a Directory, project: Option<&str>) -> Vec<&'a Member> {
-    let mut v: Vec<&Member> = d.members.iter().filter(|m| project.is_none_or(|p| m.project == p)).collect();
+pub fn sessions_shown<'a>(d: &'a Directory, project: Option<&str>) -> Vec<&'a Member> {
+    let mut v: Vec<&Member> = d.sessions.iter().filter(|m| project.is_none_or(|p| m.project == p)).collect();
     v.sort_by(|a, b| a.project.cmp(&b.project).then_with(|| a.name.cmp(&b.name)));
     v
+}
+
+// ---------------------------------------------------------------------------------------------
+// One project's or one session's list (mockup `tlScopeList`)
+// ---------------------------------------------------------------------------------------------
+
+/// Whose level a list edits: a project (the project settings' 도구 접근) or a session (the
+/// conversation's 도구 접근 sheet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    Project(String),
+    Session(Member),
+}
+
+/// One tool in a project's or a session's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeRow {
+    pub kind: ToolKind,
+    pub id: String,
+    pub name: String,
+    /// Under the name: the project's setting and its sessions, or a session's project and agent.
+    pub caption: String,
+    pub tri: Tri,
+    /// The session list shows the effective mode and its reason beside the control.
+    pub effective: Option<EffectiveMode>,
+}
+
+fn short_or_unset(m: Option<ToolMode>) -> &'static str {
+    m.map_or("미설정", mode_short)
+}
+
+pub fn scope_row(kind: ToolKind, e: &ToolEntry, dir: &Directory, scope: &Scope) -> ScopeRow {
+    let a = &e.access;
+    let (caption, tri, effective) = match scope {
+        Scope::Project(pid) => {
+            let own = a.projects.get(pid).copied();
+            let mine: Vec<&Member> = dir.sessions.iter().filter(|s| &s.project == pid).collect();
+            let allowed = mine.iter().filter(|s| session_effective(a, s).mode == ToolMode::Allow).count();
+            let head = match own {
+                Some(m) => format!("{} 설정", mode_label(m)),
+                None => format!("설정 안 함 · 기본값 {}", mode_label(a.default)),
+            };
+            let caption = if mine.is_empty() { head } else { format!("{head} · 세션 {}개 중 허용 {allowed}", mine.len()) };
+            (caption, project_tri(a, pid, dir), None)
+        }
+        Scope::Session(s) => {
+            let caption = format!(
+                "프로젝트 {} · {} {}",
+                short_or_unset(a.projects.get(&s.project).copied()),
+                agent_name(&s.agent),
+                short_or_unset(a.agents.get(&s.agent).copied())
+            );
+            (caption, session_tri(a, s), Some(session_effective(a, s)))
+        }
+    };
+    ScopeRow { kind, id: e.id.clone(), name: tool_name(e), caption, tri, effective }
+}
+
+/// Every tool of the catalog by kind, in the screen's order, for one project or one session.
+pub fn scope_groups(c: &ToolsCatalog, dir: &Directory, scope: &Scope) -> Vec<(ToolKind, Vec<ScopeRow>)> {
+    ToolKind::ALL.into_iter().map(|k| (k, c.of(k).iter().map(|e| scope_row(k, e, dir, scope)).collect())).collect()
+}
+
+/// A session's effective modes over every tool, and how many tools it sets itself (the right
+/// panel's 도구 접근 card, mockup `tlSessCounts`).
+pub fn session_counts(c: &ToolsCatalog, s: &Member) -> AccessSummary {
+    let all: Vec<&ToolEntry> = ToolKind::ALL.iter().flat_map(|k| c.of(*k)).collect();
+    AccessSummary {
+        exceptions: all.iter().filter(|e| e.access.sessions.contains_key(&s.id)).count(),
+        ..tally(all.iter().map(|e| session_effective(&e.access, s).mode))
+    }
+}
+
+/// The card's line: how many tools this session sets, or that it follows its project and agent.
+pub fn session_card_line(counts: &AccessSummary) -> String {
+    if counts.exceptions > 0 {
+        format!("이 세션에서 정한 도구 {}개", counts.exceptions)
+    } else {
+        SESSION_FOLLOWS.to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -441,6 +672,12 @@ pub fn sheet_from_env() -> Option<SheetTarget> {
 /// `EMBER_CR_TOOLS_READONLY=1` shows the view another member sees.
 pub fn read_only_from_env() -> bool {
     std::env::var("EMBER_CR_TOOLS_READONLY").as_deref() == Ok("1")
+}
+
+/// `EMBER_CR_SESSION_TOOLS=1` opens the conversation's 도구 접근 sheet (mockup
+/// `conversation.html#s1/tools`).
+pub fn session_sheet_from_env() -> bool {
+    std::env::var("EMBER_CR_SESSION_TOOLS").as_deref() == Ok("1")
 }
 
 #[cfg(test)]

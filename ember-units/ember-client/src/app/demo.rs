@@ -223,50 +223,50 @@ pub fn github_state() -> crate::app::ui::home::GithubState {
 }
 
 /// The Tools screen's catalog in the demo (FR-L38): the mockup's tools (`data.js`
-/// `EMBER_DEMO.integrations` and `EMBER_DEMO.tools`), with its defaults and its exceptions moved
-/// onto the demo's two projects and its members (`demo-s1` to `demo-s9`). The screen marks it
-/// (예시).
+/// `EMBER_DEMO.integrations` and `EMBER_DEMO.tools`), with its defaults and its settings moved
+/// onto the demo's two projects, its two agent kinds (`claude-code`, `codex`) and its sessions
+/// (`demo-s1` to `demo-s9`). The screen marks it (예시).
 pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
-    use crate::core::api::{ToolAccess, ToolEntry, ToolMode, ToolsCatalog};
     use crate::core::api::ToolMode::{Allow, Ask, Deny};
-    let tool = |id: &str, name: &str, state: &str, detail: &str, def: ToolMode, projects: &[(&str, ToolMode)], agents: &[(&str, ToolMode)]| ToolEntry {
+    use crate::core::api::{ToolAccess, ToolEntry, ToolMode, ToolsCatalog};
+    type Lv<'a> = &'a [(&'a str, ToolMode)];
+    let map = |v: Lv| -> std::collections::BTreeMap<String, ToolMode> { v.iter().map(|(k, m)| (k.to_string(), *m)).collect() };
+    let tool = |id: &str, name: &str, state: &str, detail: &str, def: ToolMode, projects: Lv, agents: Lv, sessions: Lv| ToolEntry {
         id: id.into(),
         name: name.into(),
-        access: ToolAccess {
-            default: def,
-            projects: projects.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
-            agents: agents.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
-        },
+        access: ToolAccess { default: def, projects: map(projects), agents: map(agents), sessions: map(sessions) },
         status_path: None,
         state: Some(state.into()),
         detail: Some(detail.into()),
     };
     const P1: &str = "demo-project";
     const P2: &str = "second-project";
+    const CC: &str = "claude-code";
+    const CX: &str = "codex";
     ToolsCatalog {
         integrations: vec![
             ToolEntry {
                 status_path: Some("/api/integrations/github".into()),
-                ..tool("github", "GitHub", "on", "DarkPyonix · 1분 전 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[("demo-s4", Ask), ("demo-s9", Deny)])
+                ..tool("github", "GitHub", "on", "DarkPyonix · 1분 전 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[], &[("demo-s4", Ask), ("demo-s9", Deny)])
             },
-            tool("calendar", "Google 캘린더", "on", "ncmnd13 · 5분 전 동기화", Deny, &[(P1, Allow)], &[("demo-s5", Allow)]),
-            tool("slack", "Slack", "on", "darkpyonix · 방금 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[]),
-            tool("discord", "Discord", "off", "연결 안 됨", Deny, &[], &[]),
-            tool("mail", "Gmail", "warn", "me@example.com · 2일 전 동기화", Deny, &[(P2, Ask)], &[("demo-s5", Allow)]),
-            tool("linear", "Linear", "off", "연결 안 됨", Deny, &[], &[]),
+            tool("calendar", "Google 캘린더", "on", "ncmnd13 · 5분 전 동기화", Deny, &[(P1, Ask)], &[], &[("demo-s5", Allow)]),
+            tool("slack", "Slack", "on", "darkpyonix · 방금 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[]),
+            tool("discord", "Discord", "off", "연결 안 됨", Deny, &[], &[], &[]),
+            tool("mail", "Gmail", "warn", "me@example.com · 2일 전 동기화", Deny, &[(P2, Ask)], &[(CC, Ask)], &[("demo-s5", Allow)]),
+            tool("linear", "Linear", "off", "연결 안 됨", Deny, &[], &[], &[]),
         ],
         mcp_servers: vec![
-            tool("playwright", "Playwright", "on", "stdio · npx @playwright/mcp · 도구 21개", Ask, &[(P1, Allow)], &[("demo-s2", Deny)]),
-            tool("github-mcp", "GitHub MCP", "on", "http · https://api.githubcopilot.com/mcp · 도구 38개", Ask, &[(P1, Allow), (P2, Allow)], &[]),
-            tool("postgres", "Postgres (읽기 전용)", "warn", "stdio · uv run mcp-server-postgres · 도구 4개", Deny, &[(P2, Ask)], &[("demo-s3", Allow)]),
-            tool("figma", "Figma", "off", "http · http://127.0.0.1:3845/mcp · 도구 7개", Deny, &[(P1, Ask)], &[("demo-s1", Allow)]),
+            tool("playwright", "Playwright", "on", "stdio · npx @playwright/mcp · 도구 21개", Ask, &[(P1, Allow)], &[], &[("demo-s2", Deny), ("demo-s1", Allow)]),
+            tool("github-mcp", "GitHub MCP", "on", "http · https://api.githubcopilot.com/mcp · 도구 38개", Ask, &[(P1, Allow), (P2, Allow)], &[], &[]),
+            tool("postgres", "Postgres (읽기 전용)", "warn", "stdio · uv run mcp-server-postgres · 도구 4개", Deny, &[(P2, Ask)], &[(CX, Deny)], &[("demo-s3", Allow)]),
+            tool("figma", "Figma", "off", "http · http://127.0.0.1:3845/mcp · 도구 7개", Deny, &[(P1, Ask)], &[], &[("demo-s2", Allow)]),
         ],
         clis: vec![
-            tool("gh", "gh", "on", "2.62.0 · /opt/homebrew/bin/gh", Allow, &[], &[("demo-s4", Ask)]),
-            tool("gcloud", "gcloud", "on", "497.0.0 · ~/google-cloud-sdk/bin/gcloud", Deny, &[(P2, Ask)], &[("demo-s6", Allow)]),
-            tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker", Ask, &[(P1, Allow), (P2, Allow)], &[]),
-            tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl", Deny, &[(P2, Ask)], &[]),
-            tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv", Allow, &[], &[]),
+            tool("gh", "gh", "on", "2.62.0 · /opt/homebrew/bin/gh · 서버 로그인 DarkPyonix", Allow, &[], &[], &[("demo-s4", Ask)]),
+            tool("gcloud", "gcloud", "on", "497.0.0 · ~/google-cloud-sdk/bin/gcloud · 서버 로그인 ncmnd13", Deny, &[(P2, Ask)], &[], &[("demo-s6", Allow)]),
+            tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
+            tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
+            tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
         ],
     }
 }

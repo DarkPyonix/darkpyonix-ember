@@ -64,13 +64,13 @@ pub struct Prefs {
     /// The team character style per project that clients before FR-L26.3 kept on the device.
     /// The style lives on the project record now; this field is read only by the one on-read
     /// migration ([`Prefs::style_migration`]) that moves each entry to the server, and is written
-    /// only while an entry is still waiting to move. Removal date 2027-03-01 (`FR-L26.3`).
+    /// only while an entry is still waiting to move. Removal date 2026-12-31 (`FR-L26.3`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub character_styles: BTreeMap<String, crate::app::ui::characters::CharStyle>,
     /// The per-member character overrides per project that clients before FR-L26.3 kept on the
     /// device. They live on the project record now (`character_overrides`); this field is read
     /// only by the one on-read migration ([`Prefs::overrides_migration`]) and written only while
-    /// an entry is still waiting to move. Removal date 2027-03-01 (`FR-L26.3`).
+    /// an entry is still waiting to move. Removal date 2026-12-31 (`FR-L26.3`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub character_overrides: BTreeMap<String, BTreeMap<String, crate::core::wire::CharacterOverride>>,
     /// The editor's shortcut set (FR-L30). Older files have none, which reads as VS Code.

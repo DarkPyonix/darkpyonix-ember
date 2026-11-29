@@ -488,7 +488,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     }
 }
 
-/// The one on-read migration of FR-L26.3 (removal date 2027-03-01): the team character styles and
+/// The one on-read migration of FR-L26.3 (removal date 2026-12-31): the team character styles and
 /// per-member character overrides an older client kept in this device's prefs move to the
 /// projects on the server. The plans read a freshly loaded project list, so an entry is never
 /// dropped because the list was not loaded yet. The server wins. An upload the server refuses as

@@ -36,15 +36,12 @@ fn apply_style(project: String, style: CharStyle, saving: MutableState<bool>, me
     message.set(None);
     let patch = crate::core::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
     let sent = patch.clone();
-    let ui = shared_ui().clone();
-    let for_prefs = project.clone();
     run_shared(
         async move { services().patch_project(&project, &patch).await.map(|_| ()) },
         move |r| {
             saving.set(false);
             match r {
                 Ok(()) => {
-                    ui.update_prefs(|pr| pr.set_character_style(&for_prefs, style));
                     message.set(Some("프로젝트의 캐릭터 스타일을 저장했습니다".to_string()));
                 }
                 Err(e) => message.set(Some(patch_error_message(e.status(), e.code(), &sent).to_string())),
@@ -260,7 +257,7 @@ pub fn CharactersScreen() {
         })
         .unwrap_or((None, None));
     let prefs = ui.prefs.get();
-    let current = effective_style(server.as_deref(), prefs.saved_character_style(&project_name));
+    let current = effective_style(server.as_deref());
     let current_overrides = effective_character_overrides(
         server_overrides.as_ref(),
         prefs.saved_character_overrides(&project_name),

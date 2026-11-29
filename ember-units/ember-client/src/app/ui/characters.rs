@@ -9,7 +9,7 @@
 //! #166 workarounds: the toolkit has no animation, so a state shows as a static pose (eyes, mouth
 //! and a small mark), not as motion. TODO(animation): breathe, blink and wave when it lands.
 //!
-//! TODO(server): the project's style is kept per device in prefs until the server stores it.
+//! The project's style is the project record's `character_style` on the server (FR-L26.3).
 
 use std::fmt::Write as _;
 

@@ -436,6 +436,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     if defaults.is_some() || settings.is_some() {
         crate::app::ui::cr::agents::sync_from_server(defaults.as_ref(), settings.as_ref());
     }
+    move_device_styles(s).await;
     // Probing asks every node and can take a while; last.
     match s.server.computers(true).await {
         Ok(list) => {
@@ -444,6 +445,37 @@ async fn refresh_slow(s: &'static Services, first: bool) {
             s.client.apply(Input::ComputersLoaded(merged));
         }
         Err(e) => tracing::debug!("computers refresh failed: {e}"),
+    }
+}
+
+/// The one on-read migration of FR-L26.3 (removal date 2027-03-01): the team character styles an
+/// older client kept in this device's prefs move to the projects on the server. The plan reads a
+/// freshly loaded project list, so an entry is never dropped because the list was not loaded yet.
+/// The server wins; an upload the server refuses stays for the next refresh.
+async fn move_device_styles(s: &'static Services) {
+    if s.ui.prefs.get_untracked().character_styles.is_empty() {
+        return;
+    }
+    let projects = match s.client.load_projects().await {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::debug!("projects for the style migration failed: {e}");
+            return;
+        }
+    };
+    let plan = s.ui.prefs.get_untracked().style_migration(|name| {
+        projects.iter().find(|p| p.name == name).map(|p| p.character_style.clone())
+    });
+    let mut done = plan.drop;
+    for (project, style) in plan.upload {
+        let patch = crate::core::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
+        match s.client.patch_project(&project, &patch).await {
+            Ok(_) => done.push(project),
+            Err(e) => tracing::info!("moving the character style of a project to the server failed: {e}"),
+        }
+    }
+    if !done.is_empty() {
+        s.ui.update_prefs(|p| p.drop_device_styles(&done));
     }
 }
 

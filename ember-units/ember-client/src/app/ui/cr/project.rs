@@ -28,7 +28,6 @@ pub use crate::app::ui::project::{
     create_error_message, NewProjectDraft, NewProjectOutcome, ProjectBox, SettingsDraft, SettingsPart, MAX_TILES, NOT_YET, SETTINGS_SAVE_AVAILABLE, SOON,
 };
 use super::characters::{CharState, Character, StylePicker};
-use crate::app::ui::characters::CharStyle;
 use super::components::{
     AppButton, ButtonKind, Clickable, NamedClickable, EmberField, EmberSheet, FieldOptions, FilterChip,
     IconButton, InkIconButton, Label, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu, SearchField, SearchFieldFocus, Select, SheetFooter,
@@ -1401,7 +1400,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                     });
                     Section(NEW_SEC_STYLE.0, NEW_SEC_STYLE.1, false, None, || {
                         let dr = st.new_draft.clone();
-                        let shown = effective_style(if d.style.is_empty() { None } else { Some(&d.style) }, None);
+                        let shown = effective_style(Some(&d.style));
                         StylePicker(&d.name, shown, move |c| dr.update(|s| s.style = c.id().to_string()));
                     });
                     // Errors only once something was typed, so an empty sheet is not red.
@@ -1591,9 +1590,6 @@ fn create_project(
     failure.set(None);
     let patch = draft.followup_patch();
     let name = draft.trimmed_name();
-    let style = CharStyle::from_id(&draft.style);
-    let ui = shared_ui().clone();
-    let name_for_prefs = name.clone();
     run_shared(
         async move {
             let s = services();
@@ -1623,11 +1619,6 @@ fn create_project(
             match r {
                 Ok(followup_failed) => {
                     let outcome = NewProjectOutcome::after_followup(followup_failed);
-                    if !followup_failed {
-                        if let Some(st) = style {
-                            ui.update_prefs(|pr| pr.set_character_style(&name_for_prefs, st));
-                        }
-                    }
                     if let Some(m) = outcome.notice {
                         notice::post(m.to_string());
                     }
@@ -1641,13 +1632,12 @@ fn create_project(
 
 /// Sends the patch and shows the honest result: close on success, a fixed Korean sentence on
 /// failure (FR-L26). After a rename the selected project and the open project view follow the new
-/// name, and this device's remembered style moves with it. The character style is also kept in
-/// this device's prefs, but only as the fallback the tiles read when the server has none.
+/// name, and this device's per-project prefs move with it. The character style is saved on the
+/// server only (FR-L26.3).
 /// The 보관 and 보관 해제 buttons send their one-field patch through here too (#327).
 fn save_settings(
     project: String,
     patch: crate::core::wire::ProjectPatch,
-    style: Option<CharStyle>,
     closed: MutableState<Option<String>>,
     full: MutableState<Option<String>>,
     saving: MutableState<bool>,
@@ -1656,7 +1646,6 @@ fn save_settings(
     saving.set(true);
     failure.set(None);
     let ui = shared_ui().clone();
-    let style_changed = patch.character_style.is_some();
     let renamed = patch.name.clone();
     let sent = patch.clone();
     let saved_as = renamed.clone().unwrap_or_else(|| project.clone());
@@ -1672,9 +1661,6 @@ fn save_settings(
                         let open = follow_rename(full.get_untracked().as_deref(), &old, new);
                         full.set(open);
                         ui.update_prefs(|pr| pr.rename_project_keys(&old, new));
-                    }
-                    if let (true, Some(st)) = (style_changed, style) {
-                        ui.update_prefs(|pr| pr.set_character_style(&saved_as, st));
                     }
                     // An archived project leaves the list, so its open view closes with it (#327).
                     if sent.archived == Some(true) && !ui.show_archived.get_untracked() {
@@ -1780,14 +1766,13 @@ pub(super) fn SettingsSheet(
         let close = request_close.clone();
         let (patch, project, closed, saving, failure) = (patch.clone(), b.id.clone(), closed.clone(), saving.clone(), failure.clone());
         let (full, saving_now) = (full.clone(), saving.get());
-        let style = CharStyle::from_id(d.style.as_str());
         move || {
             AppButton("취소", None, ButtonKind::Default, true, true, false, close.clone());
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
             let (patch, project, closed, saving, failure) = (patch.clone(), project.clone(), closed.clone(), saving.clone(), failure.clone());
             let full = full.clone();
             AppButton(if saving_now { "저장 중" } else { "저장" }, None, ButtonKind::Primary, true, can_save, false, move || {
-                save_settings(project.clone(), patch.clone(), style, closed.clone(), full.clone(), saving.clone(), failure.clone())
+                save_settings(project.clone(), patch.clone(), closed.clone(), full.clone(), saving.clone(), failure.clone())
             });
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }
@@ -1984,8 +1969,7 @@ pub(super) fn SettingsSheet(
                 });
                 SkipSection(&sheet_skip, EST_SEC_STYLE, "팀 캐릭터", "팀원이 모두 고른 모양으로 보입니다. 저장하면 서버에 기록됩니다", false, None, || {
                     let dr = draft.clone();
-                    let device = shared_ui().prefs.get().saved_character_style(&b.id);
-                    let shown = if d.style.is_empty() { effective_style(None, device) } else { effective_style(Some(&d.style), device) };
+                    let shown = effective_style(Some(&d.style));
                     StylePicker(&b.name, shown, move |st| dr.update(|s| s.style = st.id().to_string()));
                     // The team character screen is no sidebar entry (D26, #503): this link is the way in.
                     // It leaves the sheet, so it waits for a clean draft instead of dropping edits.
@@ -2078,7 +2062,7 @@ pub(super) fn SettingsSheet(
                             let part = row.part;
                             DangerRowView(&row, row.enabled && !saving.get(), move || {
                                 if part == SettingsPart::Archive {
-                                    save_settings(project.clone(), archive_patch(archived), None, closed.clone(), full.clone(), saving.clone(), failure.clone());
+                                    save_settings(project.clone(), archive_patch(archived), closed.clone(), full.clone(), saving.clone(), failure.clone());
                                     return;
                                 }
                                 let now = crate::app::demo::now_ms();

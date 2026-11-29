@@ -2,12 +2,15 @@
 //!
 //! One transport stream on service [`SERVICE`] carries one unit of work: one [`Work`] frame
 //! from the server, then [`Input`] frames from the server and [`Output`] frames from the node.
-//! A frame is a varint length followed by the protobuf message ([`write_frame`],
-//! [`read_frame`]). The schema is `proto/work.proto`; `docs/design/NODE-WORK.md` has the
-//! rules.
+//! A frame is a varint length followed by a body. The [`Work`] frame's body is always the plain
+//! protobuf message ([`write_frame`], [`read_frame`]); the frames after it are encoded as the
+//! `Work` names ([`compression`], [`FrameWriter`], [`FrameReader`], SPEC `FR-X9f`). The schema
+//! is `proto/work.proto`; `docs/design/NODE-WORK.md` has the rules.
 //!
 //! This crate belongs to neither unit. It sits in `ember/work/` until the network driver
 //! exists (`FR-D2`), and then moves there.
+
+use std::io::Write;
 
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -29,8 +32,17 @@ pub const SERVICE: &str = "ember-work";
 pub const MAX_FRAME: usize = 1 << 20;
 
 /// The largest byte payload (output, input, file data) one frame carries; longer payloads are
-/// cut into chunks of this size ([`chunks`]).
-pub const MAX_CHUNK: usize = 64 * 1024;
+/// cut into chunks of this size ([`chunks`]). A frame of one chunk and its fields fits one
+/// letify-link data frame, which carries at most 48 KiB.
+pub const MAX_CHUNK: usize = 48 * 1024 - 64;
+
+/// The encodings this crate reads and writes besides [`Encoding::None`], as
+/// [`NodeDescription::encodings`] lists them.
+pub const ENCODINGS: &[Encoding] = &[Encoding::Zstd];
+
+const ZSTD_LEVEL: i32 = 3;
+/// A 256 KiB window keeps a zstd stream's memory small on a phone.
+const ZSTD_WINDOW_LOG: u32 = 18;
 
 /// Why a frame could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +55,8 @@ pub enum FrameError {
     Truncated,
     #[error("the frame does not decode: {0}")]
     Decode(#[from] prost::DecodeError),
+    #[error("the frame does not decompress: {0}")]
+    Compression(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -82,6 +96,14 @@ where
     R: AsyncRead + Unpin,
     M: Message + Default,
 {
+    match read_body(reader).await? {
+        Some(body) => Ok(Some(M::decode(body.as_slice())?)),
+        None => Ok(None),
+    }
+}
+
+/// Reads one frame's body. `None` when the stream ended cleanly between frames.
+async fn read_body<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameError> {
     let mut length: u64 = 0;
     let mut shift = 0;
     loop {
@@ -106,7 +128,180 @@ where
         std::io::ErrorKind::UnexpectedEof => FrameError::Truncated,
         _ => FrameError::Io(error),
     })?;
-    Ok(Some(M::decode(body.as_slice())?))
+    Ok(Some(body))
+}
+
+/// How the frames after the [`Work`] frame are encoded on a stream (SPEC `FR-X9f`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+    /// Plain protobuf messages.
+    None,
+    /// One zstd stream per direction, flushed at every frame: kinds of small messages, whose
+    /// frames repeat one another.
+    ZstdStream,
+    /// Each frame compressed on its own after a flag byte, and sent raw when that does not make
+    /// it smaller: kinds that carry byte chunks, which stay independent for resumption.
+    ZstdChunks,
+}
+
+/// The encoding of the frames after `work` on its stream, or the refusal for an encoding this
+/// node does not support. `kind` is `work`'s kind ([`work_kind`]).
+pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output> {
+    match Encoding::try_from(work.encoding) {
+        Ok(Encoding::None) => Ok(Compression::None),
+        Ok(Encoding::Zstd) if carries_chunks(kind) => Ok(Compression::ZstdChunks),
+        Ok(Encoding::Zstd) => Ok(Compression::ZstdStream),
+        Err(_) => Err(refused(
+            RefusalCode::UnsupportedEncoding,
+            format!("this node does not support encoding {}", work.encoding),
+        )),
+    }
+}
+
+/// Whether a kind's frames are mostly byte chunks (files, relayed bytes) rather than small
+/// messages. A new kind has to answer here.
+fn carries_chunks(kind: &work::Kind) -> bool {
+    match kind {
+        work::Kind::Describe(_)
+        | work::Kind::Exec(_)
+        | work::Kind::TermCreate(_)
+        | work::Kind::TermList(_)
+        | work::Kind::TermGet(_)
+        | work::Kind::TermSnapshot(_)
+        | work::Kind::TermAttach(_)
+        | work::Kind::TermControl(_)
+        | work::Kind::TermKill(_) => false,
+    }
+}
+
+fn zstd_error(error: impl std::fmt::Display) -> FrameError {
+    FrameError::Compression(error.to_string())
+}
+
+/// Writes the frames after the [`Work`] frame on one stream, in its [`Compression`].
+pub struct FrameWriter {
+    compression: Compression,
+    stream: Option<zstd::stream::write::Encoder<'static, Vec<u8>>>,
+}
+
+impl FrameWriter {
+    pub fn new(compression: Compression) -> Result<Self, FrameError> {
+        let stream = match compression {
+            Compression::ZstdStream => {
+                let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+                encoder.window_log(ZSTD_WINDOW_LOG)?;
+                Some(encoder)
+            }
+            Compression::None | Compression::ZstdChunks => None,
+        };
+        Ok(Self { compression, stream })
+    }
+
+    /// `message` as one frame: the varint length, then the encoded body.
+    pub fn frame<M: Message>(&mut self, message: &M) -> Result<Vec<u8>, FrameError> {
+        let length = message.encoded_len();
+        if length > MAX_FRAME {
+            return Err(FrameError::TooLarge(length as u64));
+        }
+        let plain = message.encode_to_vec();
+        let body = match self.compression {
+            Compression::None => plain,
+            Compression::ZstdStream => {
+                let encoder = self.stream.as_mut().expect("a zstd stream for ZstdStream");
+                encoder.write_all(&plain)?;
+                encoder.flush()?;
+                std::mem::take(encoder.get_mut())
+            }
+            Compression::ZstdChunks => {
+                let packed = zstd::bulk::compress(&plain, ZSTD_LEVEL)?;
+                let (flag, bytes) = if packed.len() < plain.len() { (1, packed) } else { (0, plain) };
+                let mut body = Vec::with_capacity(bytes.len() + 1);
+                body.push(flag);
+                body.extend_from_slice(&bytes);
+                body
+            }
+        };
+        if body.len() > MAX_FRAME {
+            return Err(FrameError::TooLarge(body.len() as u64));
+        }
+        let mut frame = Vec::with_capacity(body.len() + 10);
+        prost::encoding::encode_varint(body.len() as u64, &mut frame);
+        frame.extend_from_slice(&body);
+        Ok(frame)
+    }
+
+    /// Writes `message` as one frame.
+    pub async fn write<W, M>(&mut self, writer: &mut W, message: &M) -> Result<(), FrameError>
+    where
+        W: AsyncWrite + Unpin,
+        M: Message,
+    {
+        let frame = self.frame(message)?;
+        writer.write_all(&frame).await?;
+        Ok(())
+    }
+}
+
+/// Collects a zstd stream's output, refusing more than one frame's worth, so a small frame
+/// cannot decompress into a large allocation.
+struct Bounded(Vec<u8>);
+
+impl Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.len() + bytes.len() > MAX_FRAME {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "decompresses past the frame limit"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads the frames after the [`Work`] frame on one stream, in its [`Compression`].
+pub struct FrameReader {
+    compression: Compression,
+    stream: Option<zstd::stream::write::Decoder<'static, Bounded>>,
+}
+
+impl FrameReader {
+    pub fn new(compression: Compression) -> Result<Self, FrameError> {
+        let stream = match compression {
+            Compression::ZstdStream => Some(zstd::stream::write::Decoder::new(Bounded(Vec::new()))?),
+            Compression::None | Compression::ZstdChunks => None,
+        };
+        Ok(Self { compression, stream })
+    }
+
+    /// Reads one frame. `None` when the stream ended cleanly between frames.
+    pub async fn read<R, M>(&mut self, reader: &mut R) -> Result<Option<M>, FrameError>
+    where
+        R: AsyncRead + Unpin,
+        M: Message + Default,
+    {
+        let Some(body) = read_body(reader).await? else { return Ok(None) };
+        Ok(Some(M::decode(self.decode(body)?.as_slice())?))
+    }
+
+    /// A frame's body as the plain protobuf message.
+    pub fn decode(&mut self, body: Vec<u8>) -> Result<Vec<u8>, FrameError> {
+        match self.compression {
+            Compression::None => Ok(body),
+            Compression::ZstdStream => {
+                let decoder = self.stream.as_mut().expect("a zstd stream for ZstdStream");
+                decoder.write_all(&body).map_err(zstd_error)?;
+                decoder.flush().map_err(zstd_error)?;
+                Ok(std::mem::take(&mut decoder.get_mut().0))
+            }
+            Compression::ZstdChunks => match body.split_first() {
+                Some((0, raw)) => Ok(raw.to_vec()),
+                Some((1, packed)) => zstd::bulk::decompress(packed, MAX_FRAME).map_err(zstd_error),
+                _ => Err(FrameError::Compression("the flag byte is neither 0 nor 1".into())),
+            },
+        }
+    }
 }
 
 /// An [`Output`] refusing the work.
@@ -133,6 +328,7 @@ pub fn work_kind(work: &Work) -> Result<&work::Kind, Output> {
 pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Output> {
     let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
+        (work::Kind::Exec(_) | work::Kind::TermAttach(_), kind @ input::Kind::Cancel(_)) => Ok(kind),
         (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         _ => Err(wrong()),

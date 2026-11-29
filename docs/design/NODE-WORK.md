@@ -113,6 +113,8 @@ message Work {
     TermControl term_control = 25;
     TermKill term_kill = 26;
   }
+  WorkContext context = 2;   // work id, agent, session, deadline (FR-X9c)
+  Encoding encoding = 3;     // encoding of the frames after this one (FR-X9f)
 }
 
 message Input {

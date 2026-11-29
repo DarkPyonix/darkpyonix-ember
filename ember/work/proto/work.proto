@@ -24,11 +24,39 @@ message Work {
     TermControl term_control = 25;
     TermKill term_kill = 26;
   }
+  // Who asked for the work and how to recognise it when it is sent again.
+  WorkContext context = 2;
+  // The encoding of every frame after this one on the stream, both ways. The Work frame itself
+  // is never compressed. The server names only an encoding the node's description lists.
+  Encoding encoding = 3;
+}
+
+message WorkContext {
+  // 16 bytes chosen by the server. A Work whose id the node already holds is not run again:
+  // a running streaming kind re-attaches the new stream, a finished kind returns its result.
+  bytes work_id = 1;
+  // The agent and the session the work serves, for the node's log.
+  string agent = 2;
+  string session = 3;
+  // Unix milliseconds after which the work is no longer wanted.
+  optional uint64 deadline_ms = 4;
+}
+
+enum Encoding {
+  // Frames are plain protobuf messages.
+  ENCODING_NONE = 0;
+  // Compressed with zstd: one zstd stream per direction of the stream, flushed at every frame,
+  // for kinds of small messages; each frame on its own, with a leading flag byte (0 raw,
+  // 1 compressed), for kinds that carry byte chunks.
+  ZSTD = 1;
 }
 
 // What the server sends after the Work frame, for a kind that streams.
 message Input {
   oneof kind {
+    // End the work: an exec is killed, an attach detaches. A stream lost without Cancel
+    // leaves a running exec detached for re-attach by its work id.
+    Cancel cancel = 1;
     ExecInput exec = 10;
     TermInput term = 24;
   }
@@ -52,6 +80,8 @@ message Output {
 
 message Done {}
 
+message Cancel {}
+
 message Empty {}
 
 // The work was not carried out. Always the last frame of its stream.
@@ -72,6 +102,8 @@ enum RefusalCode {
   WRONG_INPUT = 3;
   // The node does not speak the schema version the server asked for.
   UNSUPPORTED_VERSION = 4;
+  // The Work names an encoding this node does not support.
+  UNSUPPORTED_ENCODING = 5;
   // The path resolves outside every allowed root, or a policy refuses it.
   FORBIDDEN_PATH = 10;
   NOT_FOUND = 11;
@@ -96,6 +128,8 @@ message NodeDescription {
   // std::env::consts::OS and ARCH of the node.
   string os = 4;
   string arch = 5;
+  // Encodings the node reads and writes besides ENCODING_NONE.
+  repeated Encoding encodings = 6;
 }
 
 enum NodeKind {
@@ -288,6 +322,15 @@ message TermAttach {
   bool read_only = 7;
   // Send a snapshot first; unset means yes.
   optional bool snapshot = 8;
+  // Resume from this output offset: the output from it follows when the node still holds it,
+  // otherwise a snapshot and then live output.
+  optional uint64 from_offset = 9;
+}
+
+// Terminal output and the offset of its first byte in the session's output, which only grows.
+message TermOutput {
+  uint64 offset = 1;
+  bytes data = 2;
 }
 
 message TermInput {
@@ -332,7 +375,7 @@ message TermEvent {
     TermAttached attached = 1;
     // Reset the terminal, then write data. Sent once, right after attached.
     TermSnapshot snapshot = 2;
-    bytes output = 3;
+    TermOutput output = 3;
     PtySize resized = 4;
     TermControlChanged control = 5;
     TermInputRefused refused = 6;

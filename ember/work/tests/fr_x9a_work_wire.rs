@@ -85,6 +85,7 @@ fn works() -> Vec<work::Kind> {
             active: true,
             read_only: false,
             snapshot: Some(false),
+            from_offset: Some(4096),
         }),
         work::Kind::TermControl(TermControl { id: "t1".into(), client: 7, take: true }),
         work::Kind::TermKill(TermKill { id: "t1".into(), signal: 9 }),
@@ -95,6 +96,7 @@ fn inputs() -> Vec<input::Kind> {
     let exec = |kind| input::Kind::Exec(ExecInput { kind: Some(kind) });
     let term = |kind| input::Kind::Term(TermInput { kind: Some(kind) });
     vec![
+        input::Kind::Cancel(Cancel {}),
         exec(exec_input::Kind::Stdin(b"y\n".to_vec())),
         exec(exec_input::Kind::CloseStdin(Empty {})),
         exec(exec_input::Kind::Resize(PtySize { rows: 50, cols: 120 })),
@@ -119,6 +121,7 @@ fn outputs() -> Vec<output::Kind> {
             node_version: "0.1.0".into(),
             os: "macos".into(),
             arch: "aarch64".into(),
+            encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
         }),
         exec(exec_event::Kind::Started(321)),
         exec(exec_event::Kind::Stdout(b"ok\n".to_vec())),
@@ -131,7 +134,7 @@ fn outputs() -> Vec<output::Kind> {
         output::Kind::TermSnapshot(snapshot()),
         term(term_event::Kind::Attached(TermAttached { client: 7, term: Some(info()) })),
         term(term_event::Kind::Snapshot(snapshot())),
-        term(term_event::Kind::Output(b"\x1b[32mok\x1b[0m".to_vec())),
+        term(term_event::Kind::Output(TermOutput { offset: 1 << 33, data: b"\x1b[32mok\x1b[0m".to_vec() })),
         term(term_event::Kind::Resized(PtySize { rows: 30, cols: 90 })),
         term(term_event::Kind::Control(TermControlChanged { controller: None })),
         term(term_event::Kind::Refused(TermInputRefused { reason: TermRefusal::Controlled as i32, controller: Some(client()) })),
@@ -158,7 +161,17 @@ async fn fr_x9a_every_message_kind_round_trips() {
     let names: BTreeSet<_> = works.iter().map(work_name).collect();
     assert_eq!(names.len(), works.len(), "one sample per kind of work");
     for kind in works {
-        round_trip(Work { kind: Some(kind) }).await;
+        round_trip(Work {
+            kind: Some(kind),
+            context: Some(WorkContext {
+                work_id: vec![7; 16],
+                agent: "claude".into(),
+                session: "s1".into(),
+                deadline_ms: Some(1_800_000_000_000),
+            }),
+            encoding: Encoding::Zstd as i32,
+        })
+        .await;
     }
     for kind in inputs() {
         round_trip(Input { kind: Some(kind) }).await;
@@ -172,7 +185,7 @@ async fn fr_x9a_every_message_kind_round_trips() {
 async fn fr_x9a_frames_follow_one_another_on_a_stream() {
     let mut wire = Vec::new();
     for kind in works() {
-        write_frame(&mut wire, &Work { kind: Some(kind) }).await.unwrap();
+        write_frame(&mut wire, &Work { kind: Some(kind), ..Work::default() }).await.unwrap();
     }
     let mut reader = wire.as_slice();
     let mut count = 0;
@@ -234,8 +247,9 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
     let attach = works.iter().find(|w| matches!(w, work::Kind::TermAttach(_))).unwrap();
     for input in inputs() {
         let input = Input { kind: Some(input) };
+        let cancel = matches!(input.kind, Some(input::Kind::Cancel(_)));
         let for_exec = matches!(input.kind, Some(input::Kind::Exec(_)));
-        assert_eq!(input_for(exec, &input).is_ok(), for_exec);
+        assert_eq!(input_for(exec, &input).is_ok(), for_exec || cancel);
         assert_eq!(input_for(attach, &input).is_ok(), !for_exec);
         for unary in works.iter().filter(|w| !matches!(w, work::Kind::Exec(_) | work::Kind::TermAttach(_))) {
             let refusal = input_for(unary, &input).expect_err("a unary kind takes no input");

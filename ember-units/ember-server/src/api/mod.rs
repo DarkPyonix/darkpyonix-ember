@@ -34,8 +34,6 @@
 //! | Method | Path | Response |
 //! | ------ | ---- | -------- |
 //! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
-//! | GET    | `/api/usage/members?days=7&project=` | `{from, to, members:[{session_id, project, agent, title, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, completed, failed}], cost_note}` (FR-U7a) |
-//! | GET    | `/api/approvals/waits?days=7&project=&tz_offset_min=` | `{days, answered, median_ms, prev_answered, prev_median_ms, buckets:[{max_ms, count}], hours:[24], pending}` (FR-S15) |
 //! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
 //!
@@ -94,8 +92,6 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
         .route("/api/usage/summary", get(usage_summary))
-        .route("/api/usage/members", get(usage_members))
-        .route("/api/approvals/waits", get(approval_waits))
         .route("/api/sessions/{id}/subagents", get(subagents))
         .route("/api/sessions/{id}/usage", get(session_usage))
         .route("/api/projects", get(list_projects).post(create_project))
@@ -402,42 +398,6 @@ async fn usage_summary(
         None => (now_ms(), q.days.unwrap_or(7)),
     };
     Ok(Json(s.store().usage_summary(now, days, q.project.as_deref())?))
-}
-
-#[derive(Deserialize)]
-struct MembersQuery {
-    /// The last N UTC days including today (default 7, 1..=366).
-    days: Option<i64>,
-    project: Option<String>,
-}
-
-/// FR-U7a: tokens and finished turns per member (session) over the last N UTC days.
-async fn usage_members(
-    State(s): State<Arc<Sessions>>,
-    Query(q): Query<MembersQuery>,
-) -> ApiResult<impl IntoResponse> {
-    Ok(Json(s.store().usage_members(now_ms(), q.days.unwrap_or(7), q.project.as_deref())?))
-}
-
-#[derive(Deserialize)]
-struct WaitsQuery {
-    /// The window in days ending now (default 7, 1..=90).
-    days: Option<i64>,
-    project: Option<String>,
-    /// The client's offset from UTC in minutes east, for the hour of each request (default 0).
-    tz_offset_min: Option<i64>,
-}
-
-/// FR-S15: how long approvals waited for an answer.
-async fn approval_waits(
-    State(s): State<Arc<Sessions>>,
-    Query(q): Query<WaitsQuery>,
-) -> ApiResult<impl IntoResponse> {
-    let tz = q.tz_offset_min.unwrap_or(0);
-    if !(-14 * 60..=14 * 60).contains(&tz) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, format!("tz_offset_min must be within -840..=840, got {tz}")));
-    }
-    Ok(Json(s.store().approval_waits(now_ms(), q.days.unwrap_or(7), q.project.as_deref(), tz)?))
 }
 
 /// FR-S16: a session's sub-agent threads.

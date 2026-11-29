@@ -6,7 +6,6 @@ pub mod a2a;
 pub mod accounts;
 pub mod agents;
 pub mod api;
-pub mod approval_waits;
 pub mod auth;
 pub mod browser;
 pub mod channels;

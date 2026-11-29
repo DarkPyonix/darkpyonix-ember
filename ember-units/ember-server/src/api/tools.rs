@@ -1,4 +1,5 @@
-//! Read the server's Tools catalogue and register command names for node work.
+//! Read the server's Tools catalogue and register command names for node work. A registered CLI
+//! runs on the server when a node terminal calls it ([`server_cli`], SPEC `FR-X8`).
 
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
 pub(crate) mod access;
+pub mod server_cli;
 
 use access::{AccessChange, AccessPolicy, ToolKind};
 

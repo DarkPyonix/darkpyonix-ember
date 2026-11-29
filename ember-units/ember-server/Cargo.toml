@@ -12,8 +12,9 @@ ember-node = { path = "../ember-node" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
-# streams (SPEC FR-F1..FR-F10, #487).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer"] }
+# streams (SPEC FR-F1..FR-F10, #487). `work`: the node work wire, for the server CLI calls nodes
+# make (SPEC FR-X8).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "work"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

@@ -38,7 +38,10 @@ jobs:
           unzip -o flatc.zip && chmod +x flatc && ./flatc --version
           echo "FLATC=$RUNNER_TEMP/flatc/flatc" >> "$GITHUB_ENV"
       - name: Run the benchmark
-        run: probe/schema-bench/run.sh ${{ matrix.mobile }} | tee "$RUNNER_TEMP/bench.txt"
+        shell: bash
+        run: |
+          set -o pipefail
+          probe/schema-bench/run.sh ${{ matrix.mobile }} | tee "$RUNNER_TEMP/bench.txt"
       - name: Summary
         if: always()
         run: grep -v '^BENCHROW' "$RUNNER_TEMP/bench.txt" >> "$GITHUB_STEP_SUMMARY" || true

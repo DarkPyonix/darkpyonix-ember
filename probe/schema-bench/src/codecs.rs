@@ -81,10 +81,12 @@ mod bytes_serde {
 
     impl<'de> serde::Deserialize<'de> for Bytes {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Bytes, D::Error> {
+            // `byte_buf`, not `bytes`: ciborium answers `deserialize_bytes` only for byte strings
+            // that fit its 4 KiB scratch buffer and fails on longer ones.
             if d.is_human_readable() {
                 d.deserialize_str(V)
             } else {
-                d.deserialize_bytes(V)
+                d.deserialize_byte_buf(V)
             }
         }
     }

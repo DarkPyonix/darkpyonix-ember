@@ -103,7 +103,7 @@ async fn on_node(cwd: &str) -> (Fixture, Seen) {
 }
 
 #[tokio::test]
-async fn fr_g4_every_op_is_forwarded_with_repo_and_the_nodes_token() {
+async fn fr_g4_every_op_is_forwarded_with_repo_and_no_bearer_token() {
     let (f, seen) = on_node("/work/alpha").await;
     for op in computers_ops() {
         let (st, out) = call(&f.app, &format!("/api/projects/alpha/git/{op}"), Some(json!({ "x": 1 }))).await;
@@ -112,7 +112,8 @@ async fn fr_g4_every_op_is_forwarded_with_repo_and_the_nodes_token() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), computers_ops().len());
     for (op, auth, body) in seen.iter() {
-        assert_eq!(auth.as_deref(), Some("Bearer tok"), "{op}");
+        // Over the transport the allow-listed peer id is the identity (FR-X9h): no bearer token.
+        assert_eq!(auth.as_deref(), None, "{op}");
         assert_eq!(body["repo"], "/work/alpha", "{op}");
         assert_eq!(body["x"], 1, "{op}: the body is forwarded");
     }

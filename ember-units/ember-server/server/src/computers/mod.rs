@@ -710,12 +710,12 @@ impl NodeApi for LocalNode {
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
-        Ok(ember_node::envinfo::describe(self.roots.clone()).await)
+        Ok(ember_platform::envinfo::describe(self.roots.clone()).await)
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
         let p = PathBuf::from(path);
-        match tokio::task::spawn_blocking(move || ember_node::fs::sha256_file(&p)).await? {
+        match tokio::task::spawn_blocking(move || ember_platform::fs::sha256_file(&p)).await? {
             Ok(h) => Ok(observations::FileState::Hash(h)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(observations::FileState::Missing),
             Err(e) => Err(e.into()),

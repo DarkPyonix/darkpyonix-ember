@@ -9,7 +9,8 @@
 //! - [`screen`]: the terminal model (alacritty_terminal): snapshot on attach, 10,000 lines of
 //!   scrollback.
 //! - [`session`]: one session: PTY threads, clients, input order, control, size policy.
-//! - [`pty`]: PTY spawn and the keeper process that lets a session outlive a node restart.
+//! - [`pty`]: PTY spawn and the keeper process that lets a session outlive a node restart (in
+//!   the platform driver, `ember_platform::pty`, since #1178).
 //! - [`store`]: metadata on disk, so a restarted node re-adopts or reports what died.
 //!
 //! Lifetimes: a session survives client disconnects and ember server restarts (ember server is
@@ -19,7 +20,8 @@
 //! the exit status of a re-adopted process is unknown. Sessions whose PTY cannot be recovered
 //! are listed as `lost`.
 
-pub mod pty;
+/// The PTY layer and its keeper live in the platform driver (SPEC FR-D3, #1178).
+pub use ember_platform::pty;
 pub mod screen;
 pub mod session;
 pub mod store;

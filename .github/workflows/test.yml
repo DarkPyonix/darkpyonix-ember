@@ -280,11 +280,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [server, node, transport, transfer, hub, client, bridge, gateway, ide-webview, editor-conn, editor, app]
+        crate: [server, node, platform, transport, transfer, hub, client, bridge, gateway, ide-webview, editor-conn, editor, app]
         # Each crate's folder under the D58 layout (#1173); the job names keep the crate names.
         include:
           - { crate: server, dir: ember-units/ember-server/server }
           - { crate: node, dir: ember-units/ember-node/node }
+          - { crate: platform, dir: drivers/ember-platform/platform }
           - { crate: transport, dir: drivers/ember-network/transport }
           - { crate: transfer, dir: drivers/ember-network/transfer }
           - { crate: hub, dir: drivers/ember-network/hub }

@@ -103,8 +103,8 @@ use ember_server::store::Store;
 /// runtime or logging starts, as in `ember-node`, so a keeper holds one fd and little memory.
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some(ember_node::term::pty::KEEPER_SUBCOMMAND) {
-        std::process::exit(ember_node::term::pty::keeper_main(&args[2..]));
+    if args.get(1).map(String::as_str) == Some(ember_platform::pty::KEEPER_SUBCOMMAND) {
+        std::process::exit(ember_platform::pty::keeper_main(&args[2..]));
     }
     serve_main()
 }

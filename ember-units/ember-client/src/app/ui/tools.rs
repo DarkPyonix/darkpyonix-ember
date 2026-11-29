@@ -447,27 +447,33 @@ pub fn read_only_from_env() -> bool {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use ToolMode::{Allow, Ask, Deny};
 
-    fn entry(id: &str, name: &str, def: ToolMode, projects: &[(&str, ToolMode)], agents: &[(&str, ToolMode)]) -> ToolEntry {
+    fn map(v: &[(&str, ToolMode)]) -> BTreeMap<String, ToolMode> {
+        v.iter().map(|(k, m)| (k.to_string(), *m)).collect()
+    }
+
+    fn entry(id: &str, name: &str, def: ToolMode, projects: &[(&str, ToolMode)], agents: &[(&str, ToolMode)], sessions: &[(&str, ToolMode)]) -> ToolEntry {
         ToolEntry {
             id: id.into(),
             name: name.into(),
-            access: ToolAccess {
-                default: def,
-                projects: projects.iter().map(|(k, v)| (k.to_string(), *v)).collect::<BTreeMap<_, _>>(),
-                agents: agents.iter().map(|(k, v)| (k.to_string(), *v)).collect::<BTreeMap<_, _>>(),
-            },
+            access: ToolAccess { default: def, projects: map(projects), agents: map(agents), sessions: map(sessions) },
             ..Default::default()
         }
+    }
+
+    fn sess(id: &str, name: &str, project: &str, agent: &str) -> Member {
+        Member { id: id.into(), name: name.into(), project: project.into(), agent: agent.into() }
     }
 
     fn dir() -> Directory {
         Directory {
             projects: vec!["ember".into(), "core".into(), "site".into()],
-            members: vec![
-                Member { id: "s1".into(), name: "ember-리더".into(), project: "ember".into() },
-                Member { id: "s2".into(), name: "core-구현".into(), project: "core".into() },
-                Member { id: "s3".into(), name: "site-배포".into(), project: "site".into() },
+            agents: vec!["claude-code".into(), "codex".into()],
+            sessions: vec![
+                sess("s1", "ember-리더", "ember", "claude-code"),
+                sess("s2", "core-구현", "core", "codex"),
+                sess("s3", "site-배포", "site", "claude-code"),
             ],
         }
     }
@@ -475,12 +481,19 @@ mod tests {
     fn catalog() -> ToolsCatalog {
         ToolsCatalog {
             integrations: vec![
-                ToolEntry { status_path: Some("/api/integrations/github".into()), ..entry("github", "GitHub", ToolMode::Ask, &[("ember", ToolMode::Allow), ("site", ToolMode::Deny)], &[("s2", ToolMode::Deny)]) },
-                entry("slack", "Slack", ToolMode::Deny, &[], &[]),
+                ToolEntry {
+                    status_path: Some("/api/integrations/github".into()),
+                    ..entry("github", "GitHub", Ask, &[("ember", Allow), ("site", Deny)], &[("codex", Ask)], &[("s1", Deny)])
+                },
+                entry("slack", "Slack", Deny, &[], &[], &[]),
             ],
-            mcp_servers: vec![entry("playwright", "Playwright", ToolMode::Ask, &[("ember", ToolMode::Allow)], &[])],
-            clis: vec![entry("gh", "gh", ToolMode::Allow, &[], &[("s3", ToolMode::Ask)])],
+            mcp_servers: vec![entry("playwright", "Playwright", Ask, &[("ember", Allow)], &[], &[])],
+            clis: vec![entry("gh", "gh", Allow, &[], &[("claude-code", Ask)], &[("s2", Deny)])],
         }
+    }
+
+    fn github() -> ToolAccess {
+        catalog().integrations[0].access.clone()
     }
 
     #[test]
@@ -490,34 +503,45 @@ mod tests {
         assert_eq!(kinds, [ToolKind::Integration, ToolKind::McpServer, ToolKind::Cli]);
         let titles: Vec<_> = s.iter().map(|x| x.title).collect();
         assert_eq!(titles, ["연동", "MCP 서버", "서버 CLI"]);
-        // The server's order within a kind.
         let ids: Vec<_> = s[0].rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["github", "slack"]);
         assert!(s.iter().all(|sec| sec.rows.iter().all(|r| r.kind == sec.kind)));
-        // The filter shows one kind.
         let only = sections(&catalog(), &dir(), Filter::Only(ToolKind::Cli));
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].rows[0].id, "gh");
-        // An empty kind keeps its section under 전체.
         let empty = sections(&ToolsCatalog::default(), &dir(), Filter::All);
         assert_eq!(empty.len(), 3);
         assert!(empty.iter().all(|s| s.rows.is_empty()));
     }
 
     #[test]
-    fn fr_l38_a_row_shows_its_default_and_its_project_and_agent_exceptions() {
+    fn fr_l38_a_row_shows_its_default_and_its_project_agent_and_session_settings() {
         let s = sections(&catalog(), &dir(), Filter::All);
         let gh = &s[0].rows[0];
         assert_eq!(gh.default_line, "기본값 요청 시 확인");
-        assert_eq!(gh.project_exceptions, vec![("ember".to_string(), ToolMode::Allow), ("site".to_string(), ToolMode::Deny)]);
-        assert_eq!(gh.agent_exceptions, vec![("core-구현".to_string(), ToolMode::Deny)], "an agent shows by name");
-        assert!(gh.github_card, "the GitHub row carries the FR-L35 card");
+        assert_eq!(gh.project_exceptions, vec![("ember".to_string(), Allow), ("site".to_string(), Deny)]);
+        assert_eq!(gh.agent_exceptions, vec![("Codex".to_string(), Ask)], "an agent kind shows by its label");
+        assert_eq!(gh.session_exceptions, vec![("ember-리더".to_string(), Deny)], "a session shows by name");
+        assert!(gh.github_card);
         assert!(!s[0].rows[1].github_card);
         assert!(!s[2].rows[0].github_card, "the gh CLI is not the integration");
-        // Summary: ember allow, core follows ask, site deny; one agent exception.
-        let sum = project_summary(&gh.access, &dir().projects);
-        assert_eq!(sum, AccessSummary { allow: 1, ask: 1, deny: 1, exceptions: 1 });
-        assert_eq!(sum.line(), "허용 1 · 확인 1 · 차단 1");
+        // What applies to each session: s1 deny (its own), s2 ask (default, codex ask), s3 deny (site).
+        let sum = session_summary(&gh.access, &dir().sessions);
+        assert_eq!(sum, AccessSummary { allow: 0, ask: 1, deny: 2, exceptions: 2 });
+        assert_eq!(sum.line(), "허용 0 · 확인 1 · 차단 2");
+    }
+
+    #[test]
+    fn fr_l38_cli_rows_say_they_run_on_the_server_and_relay_to_the_node_terminal() {
+        // FR-X8: a registered CLI is never installed or logged in per node.
+        let s = sections(&catalog(), &dir(), Filter::Only(ToolKind::Cli));
+        assert!(s[0].rows[0].relayed);
+        assert!(!sections(&catalog(), &dir(), Filter::All)[0].rows[0].relayed);
+        assert!(kind_hint(ToolKind::Cli).contains("서버에서 실행"));
+        assert!(kind_intro(ToolKind::Cli).contains("중계"));
+        assert!(kind_intro(ToolKind::Cli).contains("노드마다 설치하거나 로그인하지 않습니다"));
+        assert!(!kind_intro(ToolKind::Cli).contains("PATH"), "the node's PATH no longer finds a server CLI");
+        assert!(SERVER_NOTE.contains("중계"));
     }
 
     #[test]
@@ -527,92 +551,185 @@ mod tests {
     }
 
     #[test]
-    fn fr_l38_member_rule_project_deny_blocks_and_own_setting_comes_first() {
-        let a = catalog().integrations[0].access.clone();
+    fn fr_s14_session_effective_mode_and_reason_follow_the_strictest_set_level() {
+        let a = github();
         let d = dir();
-        assert_eq!(agent_mode(&a, "ember", "s1"), ToolMode::Allow, "follows its project");
-        assert_eq!(agent_mode(&a, "core", "s2"), ToolMode::Deny, "its own setting");
-        assert_eq!(agent_mode(&a, "site", "s3"), ToolMode::Deny, "the project blocks");
-        let t = agent_tri(&a, &d.members[2]);
-        assert!(t.locked && t.explicit.is_none());
-        assert_eq!(tri_caption(&t), "프로젝트에서 차단");
-        assert_eq!(tri_caption(&project_tri(&a, "core")), "기본값 따름: 요청 시 확인");
-        assert_eq!(tri_caption(&agent_tri(&a, &d.members[0])), "프로젝트 따름: 허용");
-        assert_eq!(member_summary(&a, &d.members), AccessSummary { allow: 1, ask: 0, deny: 2, exceptions: 0 });
+        // s1: project allow, own deny -> deny from the session.
+        let e1 = session_effective(&a, &d.sessions[0]);
+        assert_eq!((e1.mode, e1.level), (Deny, AccessLevel::Session));
+        assert_eq!(why(e1), "세션 차단");
+        // s2: core unset, codex ask, own unset -> ask from the agent (the default takes no part).
+        let e2 = session_effective(&a, &d.sessions[1]);
+        assert_eq!((e2.mode, e2.level), (Ask, AccessLevel::Agent));
+        assert_eq!(why(e2), "에이전트에서 확인");
+        // s3: site deny.
+        assert_eq!(why(session_effective(&a, &d.sessions[2])), "프로젝트 차단");
+        // Nothing set: the default.
+        let slack = &catalog().integrations[1].access;
+        assert_eq!(why(session_effective(slack, &d.sessions[0])), "기본값 따름");
+        assert_eq!(why(EffectiveMode { mode: Allow, level: AccessLevel::Project }), "프로젝트 허용");
+    }
+
+    #[test]
+    fn fr_l38_sheet_rows_show_explicit_or_unset_per_level() {
+        let a = github();
+        let d = dir();
+        let core = project_tri(&a, "core", &d);
+        assert_eq!(core.explicit, None);
+        assert_eq!(tri_caption(&core), "설정 안 함 · 기본값 요청 시 확인");
+        let ember = project_tri(&a, "ember", &d);
+        assert_eq!(ember.explicit, Some(Allow));
+        assert_eq!(tri_caption(&ember), "세션 1개에 허용");
+        assert_eq!(tri_caption(&project_tri(&a, "site", &d)), "세션 1개에 차단");
+        let codex = agent_tri(&a, "codex", &d);
+        assert_eq!(codex.explicit, Some(Ask));
+        assert_eq!(tri_caption(&codex), "이 에이전트의 세션 1개에 최소 확인");
+        assert_eq!(tri_caption(&agent_tri(&a, "claude-code", &d)), "설정 안 함 · 세션 2개");
+        assert_eq!(tri_caption(&default_tri(&a)), DEFAULT_HINT);
+    }
+
+    #[test]
+    fn fr_l38_a_session_cannot_loosen_its_project_or_agent() {
+        let a = github();
+        let d = dir();
+        // s3 is in site (deny): the row is locked and shows deny.
+        let t3 = session_tri(&a, &d.sessions[2]);
+        assert!(t3.locked);
+        assert_eq!(t3.explicit, None);
+        assert_eq!(t3.follow, Some(Deny));
+        assert_eq!(press(true, &t3, Deny), None);
+        assert_eq!(tri_caption(&t3), "프로젝트 차단");
+        // s2 has an agent ask: allow is not offered, ask and deny are.
+        let t2 = session_tri(&a, &d.sessions[1]);
+        assert!(!t2.locked);
+        assert!(!t2.offers(Allow) && t2.offers(Ask) && t2.offers(Deny));
+        assert_eq!(press(true, &t2, Allow), None);
+        assert_eq!(
+            press(true, &t2, Deny),
+            Some(ToolAccessEdit { scope: AccessScope::Session, id: Some("s2".into()), mode: Some(Deny) })
+        );
+        // s1 holds its own deny: pressing deny again resets it.
+        let t1 = session_tri(&a, &d.sessions[0]);
+        assert_eq!(t1.explicit, Some(Deny));
+        assert_eq!(press(true, &t1, Deny), Some(ToolAccessEdit { scope: AccessScope::Session, id: Some("s1".into()), mode: None }));
+        // With no project or agent setting every mode is offered, and it follows the default.
+        let slack = &catalog().integrations[1].access;
+        let free = session_tri(slack, &d.sessions[0]);
+        assert!(MODES.iter().all(|m| free.offers(*m)));
+        assert_eq!(free.follow, Some(Deny));
     }
 
     #[test]
     fn fr_l38_access_sheet_press_produces_the_scoped_request() {
-        let a = catalog().integrations[0].access.clone();
+        let a = github();
         let d = dir();
-        // The default takes a new mode; pressing its own mode sends nothing.
+        assert_eq!(press(true, &default_tri(&a), Deny), Some(ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(Deny) }));
+        assert_eq!(press(true, &default_tri(&a), Ask), None);
         assert_eq!(
-            press(true, &default_tri(&a), ToolMode::Deny),
-            Some(ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(ToolMode::Deny) })
+            press(true, &project_tri(&a, "core", &d), Allow),
+            Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("core".into()), mode: Some(Allow) })
         );
-        assert_eq!(press(true, &default_tri(&a), ToolMode::Ask), None);
-        // A project that follows the default gets its own mode.
+        assert_eq!(press(true, &project_tri(&a, "ember", &d), Allow), Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("ember".into()), mode: None }));
         assert_eq!(
-            press(true, &project_tri(&a, "core"), ToolMode::Allow),
-            Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("core".into()), mode: Some(ToolMode::Allow) })
+            press(true, &agent_tri(&a, "claude-code", &d), Deny),
+            Some(ToolAccessEdit { scope: AccessScope::Agent, id: Some("claude-code".into()), mode: Some(Deny) })
         );
-        // Pressed on its own mode it resets (null).
-        assert_eq!(
-            press(true, &project_tri(&a, "ember"), ToolMode::Allow),
-            Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("ember".into()), mode: None })
-        );
-        // An agent.
-        assert_eq!(
-            press(true, &agent_tri(&a, &d.members[0]), ToolMode::Deny),
-            Some(ToolAccessEdit { scope: AccessScope::Agent, id: Some("s1".into()), mode: Some(ToolMode::Deny) })
-        );
-        assert_eq!(
-            press(true, &agent_tri(&a, &d.members[1]), ToolMode::Deny),
-            Some(ToolAccessEdit { scope: AccessScope::Agent, id: Some("s2".into()), mode: None })
-        );
-        // A member of a blocked project sends nothing.
-        assert_eq!(press(true, &agent_tri(&a, &d.members[2]), ToolMode::Allow), None);
-        // The edit applied to the held catalog matches what the server keeps.
+        assert_eq!(press(true, &agent_tri(&a, "codex", &d), Ask), Some(ToolAccessEdit { scope: AccessScope::Agent, id: Some("codex".into()), mode: None }));
+        // Applied to the held catalog as the server keeps it.
         let mut c = catalog();
         let target = SheetTarget { kind: ToolKind::Integration, id: "github".into() };
-        apply_to(&mut c, &target, &press(true, &project_tri(&a, "ember"), ToolMode::Allow).unwrap());
+        apply_to(&mut c, &target, &press(true, &project_tri(&a, "ember", &d), Allow).unwrap());
         assert!(!c.integrations[0].access.projects.contains_key("ember"));
-        apply_to(&mut c, &target, &press(true, &default_tri(&a), ToolMode::Deny).unwrap());
-        assert_eq!(c.integrations[0].access.default, ToolMode::Deny);
-        apply_to(&mut c, &target, &ToolAccessEdit { scope: AccessScope::Agent, id: Some("s9".into()), mode: Some(ToolMode::Allow) });
-        assert_eq!(c.integrations[0].access.agents.get("s9"), Some(&ToolMode::Allow));
+        apply_to(&mut c, &target, &press(true, &default_tri(&a), Deny).unwrap());
+        assert_eq!(c.integrations[0].access.default, Deny);
+        apply_to(&mut c, &target, &ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(Ask) });
+        assert_eq!(c.integrations[0].access.sessions.get("s9"), Some(&Ask));
+        apply_to(&mut c, &target, &ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: None });
+        assert!(!c.integrations[0].access.sessions.contains_key("s9"));
     }
 
     #[test]
     fn fr_l38_read_only_view_sends_nothing_for_non_owners() {
-        let a = catalog().integrations[0].access.clone();
+        let a = github();
         let d = dir();
         for m in MODES {
             assert_eq!(press(false, &default_tri(&a), m), None);
             for p in &d.projects {
-                assert_eq!(press(false, &project_tri(&a, p), m), None);
+                assert_eq!(press(false, &project_tri(&a, p, &d), m), None);
             }
-            for mem in &d.members {
-                assert_eq!(press(false, &agent_tri(&a, mem), m), None);
+            for g in &d.agents {
+                assert_eq!(press(false, &agent_tri(&a, g, &d), m), None);
+            }
+            for s in &d.sessions {
+                assert_eq!(press(false, &session_tri(&a, s), m), None);
             }
         }
         assert!(READ_ONLY_NOTE.contains("소유자"));
     }
 
     #[test]
+    fn fr_l38_project_screen_lists_every_tool_with_the_projects_own_setting() {
+        let c = catalog();
+        let d = dir();
+        let groups = scope_groups(&c, &d, &Scope::Project("ember".into()));
+        let kinds: Vec<_> = groups.iter().map(|g| g.0).collect();
+        assert_eq!(kinds, ToolKind::ALL);
+        let gh = &groups[0].1[0];
+        assert_eq!((gh.id.as_str(), gh.tri.scope, gh.tri.explicit), ("github", AccessScope::Project, Some(Allow)));
+        // ember's one session (s1) holds its own deny, so none of its sessions is allowed.
+        assert_eq!(gh.caption, "허용 설정 · 세션 1개 중 허용 0");
+        assert!(gh.effective.is_none(), "the project list shows no per-session result chip");
+        let slack = &groups[0].1[1];
+        assert_eq!(slack.tri.explicit, None);
+        assert_eq!(slack.caption, "설정 안 함 · 기본값 차단 · 세션 1개 중 허용 0");
+        // A press sends the project scope.
+        assert_eq!(
+            press(true, &slack.tri, Allow),
+            Some(ToolAccessEdit { scope: AccessScope::Project, id: Some("ember".into()), mode: Some(Allow) })
+        );
+        // A project with no session leaves the count out.
+        let none = scope_groups(&c, &Directory { sessions: Vec::new(), ..dir() }, &Scope::Project("core".into()));
+        assert_eq!(none[2].1[0].caption, "설정 안 함 · 기본값 허용");
+    }
+
+    #[test]
+    fn fr_l38_session_sheet_shows_its_setting_beside_the_effective_mode_and_reason() {
+        let c = catalog();
+        let d = dir();
+        let groups = scope_groups(&c, &d, &Scope::Session(d.sessions[1].clone()));
+        let gh = &groups[0].1[0];
+        assert_eq!(gh.tri.scope, AccessScope::Session);
+        assert_eq!(gh.caption, "프로젝트 미설정 · Codex 확인");
+        let e = gh.effective.expect("the session list shows the effective chip");
+        assert_eq!((e.mode, why(e).as_str()), (Ask, "에이전트에서 확인"));
+        let cli = &groups[2].1[0];
+        assert_eq!(cli.tri.explicit, Some(Deny));
+        assert_eq!(why(cli.effective.unwrap()), "세션 차단");
+        // The right panel's counts and line.
+        let counts = session_counts(&c, &d.sessions[1]);
+        assert_eq!(counts, AccessSummary { allow: 0, ask: 2, deny: 2, exceptions: 1 });
+        assert_eq!(session_card_line(&counts), "이 세션에서 정한 도구 1개");
+        assert_eq!(session_card_line(&session_counts(&c, &d.sessions[2])), SESSION_FOLLOWS);
+    }
+
+    #[test]
     fn fr_l38_directory_keeps_ids_the_client_does_not_know() {
-        let a = catalog().clis[0].access.clone();
-        let d = Directory { projects: vec!["ember".into()], members: Vec::new() }.with_access(&ToolAccess {
-            projects: [("zeta".to_string(), ToolMode::Deny)].into_iter().collect(),
-            ..a
+        let d = Directory { projects: vec!["ember".into()], ..Default::default() }.with_access(&ToolAccess {
+            projects: map(&[("zeta", Deny)]),
+            agents: map(&[("gemini", Ask)]),
+            sessions: map(&[("s7", Allow)]),
+            ..Default::default()
         });
         assert_eq!(d.projects, ["ember", "zeta"]);
-        assert_eq!(d.members.len(), 1);
-        assert_eq!(d.members[0].id, "s3");
-        let shown = members_shown(&dir(), Some("core"));
+        assert_eq!(d.agents, ["gemini"]);
+        assert_eq!(d.sessions.len(), 1);
+        assert_eq!(d.sessions[0].id, "s7");
+        let shown = sessions_shown(&dir(), Some("core"));
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].id, "s2");
-        assert_eq!(members_shown(&dir(), None).len(), 3);
+        assert_eq!(sessions_shown(&dir(), None).len(), 3);
+        // Agent kinds come from the sessions, in the order they first appear.
+        assert_eq!(agents_of(&dir().sessions), ["claude-code", "codex"]);
     }
 
     #[test]
@@ -644,15 +761,23 @@ mod tests {
         let gh = &c.integrations[0];
         assert_eq!(gh.id, "github");
         assert!(gh.status_path.is_some());
-        assert_eq!(gh.access.default, ToolMode::Ask);
-        assert_eq!(c.clis.iter().find(|t| t.id == "uv").unwrap().access.default, ToolMode::Allow);
+        assert_eq!(gh.access.default, Ask);
+        assert_eq!(c.clis.iter().find(|t| t.id == "uv").unwrap().access.default, Allow);
+        // Agents are keyed by agent kind and sessions by the demo's session ids.
+        for t in ToolKind::ALL.iter().flat_map(|k| c.of(*k)) {
+            assert!(t.access.agents.keys().all(|k| k == "claude-code" || k == "codex"), "{}", t.id);
+            assert!(t.access.sessions.keys().all(|k| k.starts_with("demo-s")), "{}", t.id);
+        }
+        assert!(ToolKind::ALL.iter().flat_map(|k| c.of(*k)).any(|t| !t.access.sessions.is_empty()));
     }
 
     #[test]
     fn nfr_l4_tools_text_has_no_em_dash_and_no_plain_da_endings() {
         let mut all: Vec<&str> = vec![
-            TITLE, SUBTITLE, RULE_NOTE, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD, AGENTS_HEAD, AGENTS_HINT,
-            READ_ONLY_NOTE, EMPTY_SECTION, NO_MEMBERS, LOADING, LOAD_FAILED, SAVE_FAILED,
+            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
+            AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
+            LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
+            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN,
         ];
         for k in ToolKind::ALL {
             all.extend([kind_label(k), kind_hint(k), kind_intro(k)]);

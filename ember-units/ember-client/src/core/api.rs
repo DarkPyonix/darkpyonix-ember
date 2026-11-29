@@ -3650,6 +3650,7 @@ mod tools_tests {
         assert!(c.mcp_servers[0].access.projects.is_empty());
         // A row with no access reads as the default with no exceptions.
         assert_eq!(c.clis[0].access, ToolAccess::default());
+        assert!(g.access.sessions.is_empty());
         assert_eq!(c.of(ToolKind::Cli).len(), 1);
         // An empty body is an empty catalog.
         assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
@@ -3666,5 +3667,83 @@ mod tools_tests {
         assert_eq!(tool_access_path(ToolKind::Integration, "github"), "/tools/integrations/github/access");
         assert_eq!(tool_access_path(ToolKind::McpServer, "a b"), "/tools/mcp_servers/a%20b/access");
         assert_eq!(tool_access_path(ToolKind::Cli, "gh"), "/tools/clis/gh/access");
+        let session = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(ToolMode::Ask) };
+        assert_eq!(serde_json::to_value(&session).unwrap(), json!({"scope": "session", "id": "s9", "mode": "ask"}));
+        let session_reset = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: None };
+        assert_eq!(serde_json::to_value(&session_reset).unwrap(), json!({"scope": "session", "id": "s9", "mode": null}));
+    }
+
+    #[test]
+    fn fr_s14_access_decodes_the_session_level() {
+        let a: ToolAccess = serde_json::from_value(json!({
+            "default": "deny",
+            "projects": {"ember": "allow"},
+            "agents": {"codex": "ask"},
+            "sessions": {"s1": "deny", "s2": "allow"}
+        }))
+        .unwrap();
+        assert_eq!(a.sessions.get("s1"), Some(&ToolMode::Deny));
+        assert_eq!(a.sessions.get("s2"), Some(&ToolMode::Allow));
+        assert_eq!(a.level(AccessScope::Session, "s1"), Some(ToolMode::Deny));
+        assert_eq!(a.level(AccessScope::Agent, "codex"), Some(ToolMode::Ask));
+        assert_eq!(a.level(AccessScope::Project, "core"), None);
+        // A body from before the session level reads with no session entries.
+        let old: ToolAccess = serde_json::from_value(json!({"default": "ask", "agents": {"codex": "deny"}})).unwrap();
+        assert!(old.sessions.is_empty());
+    }
+
+    use ToolMode::{Allow, Ask, Deny};
+
+    #[test]
+    fn fr_s14_effective_mode_all_unset_takes_the_default() {
+        for d in [Allow, Ask, Deny] {
+            assert_eq!(effective_mode(d, None, None, None), EffectiveMode { mode: d, level: AccessLevel::Default });
+        }
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_deny_at_any_level_wins() {
+        // The default does not take part once a level is set, so a default deny does not block.
+        assert_eq!(effective_mode(Deny, Some(Allow), None, None).mode, Allow);
+        assert_eq!(effective_mode(Allow, Some(Deny), Some(Allow), Some(Allow)), EffectiveMode { mode: Deny, level: AccessLevel::Project });
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Deny), Some(Allow)), EffectiveMode { mode: Deny, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Ask), Some(Deny)), EffectiveMode { mode: Deny, level: AccessLevel::Session });
+        assert_eq!(effective_mode(Allow, None, None, Some(Deny)).mode, Deny);
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_ask_beats_allow() {
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Ask), None), EffectiveMode { mode: Ask, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Deny, Some(Ask), None, Some(Allow)), EffectiveMode { mode: Ask, level: AccessLevel::Project });
+        // A session allow never loosens its project's ask.
+        assert_eq!(effective_mode(Allow, Some(Ask), None, Some(Allow)).mode, Ask);
+        // A tie names the earlier level: project, then agent, then session.
+        assert_eq!(effective_mode(Allow, Some(Ask), Some(Ask), Some(Ask)).level, AccessLevel::Project);
+        assert_eq!(effective_mode(Allow, None, Some(Allow), Some(Allow)).level, AccessLevel::Agent);
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_skips_unset_levels() {
+        // An unset level does not bring in the default: a project allow is enough with a default deny.
+        assert_eq!(effective_mode(Deny, Some(Allow), None, None), EffectiveMode { mode: Allow, level: AccessLevel::Project });
+        assert_eq!(effective_mode(Deny, None, Some(Allow), None), EffectiveMode { mode: Allow, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Ask, None, None, Some(Allow)), EffectiveMode { mode: Allow, level: AccessLevel::Session });
+        // The cap a session cannot loosen comes from the project and the agent only.
+        assert_eq!(access_cap(None, None), None);
+        assert_eq!(access_cap(Some(Allow), Some(Ask)), Some(EffectiveMode { mode: Ask, level: AccessLevel::Agent }));
+        assert_eq!(access_cap(None, Some(Deny)), Some(EffectiveMode { mode: Deny, level: AccessLevel::Agent }));
+        // Through a held access: the session's project, agent kind and id.
+        let a = ToolAccess {
+            default: Deny,
+            projects: [("ember".to_string(), Allow)].into_iter().collect(),
+            agents: [("codex".to_string(), Ask)].into_iter().collect(),
+            sessions: [("s2".to_string(), Deny)].into_iter().collect(),
+        };
+        assert_eq!(a.effective("ember", "claude-code", "s1").mode, Allow);
+        assert_eq!(a.effective("ember", "codex", "s1").mode, Ask);
+        assert_eq!(a.effective("ember", "claude-code", "s2").mode, Deny);
+        assert_eq!(a.effective("site", "claude-code", "s3"), EffectiveMode { mode: Deny, level: AccessLevel::Default });
+        assert_eq!(a.cap("ember", "codex"), Some(EffectiveMode { mode: Ask, level: AccessLevel::Agent }));
+        assert!(Deny.is_stricter_than(Ask) && Ask.is_stricter_than(Allow) && !Allow.is_stricter_than(Allow));
     }
 }

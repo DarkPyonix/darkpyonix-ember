@@ -175,6 +175,17 @@ pub fn socket_path(name: &str) -> Result<PathBuf, SocketPathError> {
     socket_path_in(&dir(), name)
 }
 
+/// `<dir>/<sub>/<name>`, length-checked, with both [`dir`] and its subdirectory `sub` made private.
+/// A caller that hides [`dir`] from some processes can let them reach one subdirectory again (the
+/// agent sandbox does so for the sockets agents use, SPEC FR-A11).
+pub fn socket_path_under(sub: &str, name: &str) -> Result<PathBuf, SocketPathError> {
+    let base = dir();
+    let path = base.join(sub).join(name);
+    check_len(&path)?;
+    ensure_private_dir(&base)?;
+    socket_path_in(&base.join(sub), name)
+}
+
 /// A short, stable socket name for `key`: `<prefix>-<first 12 hex of SHA-256(key)>.sock`. For
 /// sockets whose natural key (a directory and an id) is too long to be the name.
 pub fn short_name(prefix: &str, key: &[u8]) -> String {
@@ -349,6 +360,12 @@ mod tests {
         let chosen = choose_dir(None, Some(OsStr::new(&long)), 1000);
         assert!(!chosen.starts_with(&long), "a runtime dir with no room for a name is skipped");
         assert_eq!(choose_dir(Some(OsStr::new("")), None, 7), choose_dir(None, None, 7));
+    }
+
+    #[test]
+    fn fr_d3a_subdirectory_name_fits_the_budget() {
+        // `agent/mount-<12 hex>.sock`, the longest name the server uses.
+        assert!("agent/mount-0123456789ab.sock".len() <= NAME_BUDGET);
     }
 
     #[test]

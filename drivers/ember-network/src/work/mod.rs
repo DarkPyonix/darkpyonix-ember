@@ -334,6 +334,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
             kind @ input::Kind::Cancel(_),
         ) => Ok(kind),
         (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
+        (work::Kind::ServerCli(_), kind @ input::Kind::ServerCliAnswer(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         _ => Err(wrong()),
     }

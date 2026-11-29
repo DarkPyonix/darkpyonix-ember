@@ -68,6 +68,8 @@ message Input {
     // Also the input of a server_cli call.
     ExecInput exec = 10;
     TermInput term = 24;
+    // The answer of the person at the terminal to a ServerCliAsk (FR-X8).
+    ServerCliAnswer server_cli_answer = 30;
   }
 }
 
@@ -86,6 +88,9 @@ message Output {
     TermEvent term_event = 24;
     // A unary kind that has nothing to return (control, kill) succeeded.
     Done done = 25;
+    // A server CLI call whose access is ask and that belongs to no session: ask the person at
+    // the calling terminal (FR-X8).
+    ServerCliAsk server_cli_ask = 30;
   }
 }
 
@@ -132,6 +137,9 @@ enum RefusalCode {
   ACCESS_DENIED = 17;
   // The call names an origin the server did not send to this node (FR-X8).
   UNKNOWN_ORIGIN = 18;
+  // The server cannot see the files of the call's project: it has no project mount for its OS,
+  // or the mount failed (FR-X8).
+  NO_PROJECT_FILES = 19;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -193,9 +201,9 @@ message ExecStart {
   bool env_clear = 5;
   // Run under a pseudo-terminal of this size; unset runs with pipes.
   PtySize pty = 6;
-  // The command names registered on the server (SPEC FR-X8). The node puts a shim for each in
-  // front of the command's PATH; calling one runs it on the server (ServerCliCall).
-  repeated string server_clis = 7;
+  // The CLIs registered on the server (SPEC FR-X8). The node puts a shim for each in front of the
+  // command's PATH; calling one runs it on the server (ServerCliCall).
+  ServerClis server_clis = 7;
 }
 
 message ExecInput {
@@ -272,8 +280,8 @@ message TermCreate {
   map<string, string> tags = 11;
   // The Ember session the terminal serves, so a session's pane lists its own terminals.
   optional string session = 12;
-  // The command names registered on the server, as in ExecStart.server_clis (SPEC FR-X8).
-  repeated string server_clis = 13;
+  // The CLIs registered on the server, as in ExecStart.server_clis (SPEC FR-X8).
+  ServerClis server_clis = 13;
 }
 
 message TermCreated {
@@ -465,4 +473,28 @@ message ServerCliCall {
   bytes origin = 4;
   // The caller's working directory on the node, for the server's log.
   string node_cwd = 5;
+  // The caller's working directory relative to the project root of the work (ServerClis), with
+  // `/` between names; empty at the root. The node sets it; the server runs the CLI there, in
+  // the project folder as its project mount shows it.
+  string project_cwd = 6;
+}
+
+// What a process the node starts may call on the server (FR-X8).
+message ServerClis {
+  // The registered command names.
+  repeated string commands = 1;
+  // The project folder on the node that the server-side call works in: a call from outside it
+  // is refused on the node with FORBIDDEN_PATH.
+  string project_root = 2;
+}
+
+// Asks the person at the calling terminal whether this use may run (FR-X8: access ask, no
+// session). The shim writes the prompt to its terminal and reads the answer from it; a shim
+// without a terminal answers no.
+message ServerCliAsk {
+  string prompt = 1;
+}
+
+message ServerCliAnswer {
+  bool allow = 1;
 }

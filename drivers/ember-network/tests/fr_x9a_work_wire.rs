@@ -61,7 +61,7 @@ fn works() -> Vec<work::Kind> {
             env: HashMap::from([("RUST_LOG".into(), "debug".into())]),
             env_clear: false,
             pty: size(),
-            server_clis: vec!["gh".into()],
+            server_clis: Some(ServerClis { commands: vec!["gh".into()], project_root: "/work/app".into() }),
         }),
         work::Kind::TermCreate(TermCreate {
             program: Some(term_create::Program::Shell("make watch".into())),
@@ -75,7 +75,7 @@ fn works() -> Vec<work::Kind> {
             key: Some("k".into()),
             tags: HashMap::from([("a".into(), "b".into())]),
             session: Some("s1".into()),
-            server_clis: vec!["gh".into(), "gcloud".into()],
+            server_clis: Some(ServerClis { commands: vec!["gh".into(), "gcloud".into()], project_root: "/work/app".into() }),
         }),
         work::Kind::TermList(TermList { project: Some("/work/app".into()), origin: Some(TermOrigin::User as i32), running: Some(true), session: Some("s1".into()) }),
         work::Kind::TermGet(TermGet { id: "t1".into() }),
@@ -100,6 +100,7 @@ fn works() -> Vec<work::Kind> {
             pty: size(),
             origin: vec![9; 16],
             node_cwd: "/work/app".into(),
+            project_cwd: "src".into(),
         }),
     ]
 }
@@ -119,6 +120,7 @@ fn inputs() -> Vec<input::Kind> {
         term(term_input::Kind::ReleaseControl(Empty {})),
         term(term_input::Kind::Kill(15)),
         term(term_input::Kind::Detach(Empty {})),
+        input::Kind::ServerCliAnswer(ServerCliAnswer { allow: true }),
     ]
 }
 
@@ -155,6 +157,7 @@ fn outputs() -> Vec<output::Kind> {
         term(term_event::Kind::Exit(ExitStatus { code: None, signal: Some(1) })),
         term(term_event::Kind::Error("too slow".into())),
         output::Kind::Done(Done {}),
+        output::Kind::ServerCliAsk(ServerCliAsk { prompt: "Run gh on the server?".into() }),
     ]
 }
 
@@ -263,10 +266,12 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
         let input = Input { kind: Some(input) };
         let cancel = matches!(input.kind, Some(input::Kind::Cancel(_)));
         let for_exec = matches!(input.kind, Some(input::Kind::Exec(_)));
+        let answer = matches!(input.kind, Some(input::Kind::ServerCliAnswer(_)));
         assert_eq!(input_for(exec, &input).is_ok(), for_exec || cancel);
-        assert_eq!(input_for(attach, &input).is_ok(), !for_exec);
-        // A server CLI call takes an exec's input, sent by the node (FR-X8).
-        assert_eq!(input_for(server_cli, &input).is_ok(), for_exec || cancel);
+        assert_eq!(input_for(attach, &input).is_ok(), !for_exec && !answer);
+        // A server CLI call takes an exec's input and the terminal's answer, sent by the node
+        // (FR-X8).
+        assert_eq!(input_for(server_cli, &input).is_ok(), for_exec || cancel || answer);
         for unary in works
             .iter()
             .filter(|w| !matches!(w, work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::ServerCli(_)))

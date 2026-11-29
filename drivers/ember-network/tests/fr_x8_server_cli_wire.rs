@@ -10,7 +10,8 @@ fn call() -> Work {
             args: vec!["auth".into(), "status".into()],
             pty: Some(PtySize { rows: 24, cols: 80 }),
             origin: vec![3; 16],
-            node_cwd: "/work/app".into(),
+            node_cwd: "/work/app/src".into(),
+            project_cwd: "src".into(),
         })),
         context: Some(WorkContext { work_id: vec![4; 16], ..WorkContext::default() }),
         encoding: Encoding::Zstd as i32,
@@ -79,9 +80,19 @@ fn fr_x8_wire_a_terminal_input_does_not_belong_to_a_call() {
 
 #[test]
 fn fr_x8_wire_the_call_refusals_are_typed() {
-    for code in [RefusalCode::WrongDirection, RefusalCode::AccessDenied, RefusalCode::UnknownOrigin] {
+    for code in [RefusalCode::WrongDirection, RefusalCode::AccessDenied, RefusalCode::UnknownOrigin, RefusalCode::NoProjectFiles] {
         let Some(output::Kind::Refused(refused)) = refused(code, "no").kind else { panic!() };
         assert_eq!(refused.code(), code);
         assert_eq!(RefusalCode::try_from(code as i32), Ok(code));
     }
+}
+
+#[test]
+fn fr_x8_wire_a_call_takes_the_terminals_answer() {
+    let work = call();
+    let kind = work_kind(&work).unwrap();
+    let answer = Input { kind: Some(input::Kind::ServerCliAnswer(ServerCliAnswer { allow: false })) };
+    assert!(input_for(kind, &answer).is_ok());
+    let exec = work::Kind::Exec(ExecStart::default());
+    assert!(input_for(&exec, &answer).is_err(), "only a call is asked");
 }

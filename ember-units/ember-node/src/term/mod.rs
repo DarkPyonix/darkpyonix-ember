@@ -92,7 +92,7 @@ pub fn default_argv() -> Vec<String> {
         return vec![shell];
     }
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    if cfg!(target_os = "macos") {
+    if ember_platform::os::current().is_macos() {
         vec![shell, "-l".into()]
     } else {
         vec![shell]

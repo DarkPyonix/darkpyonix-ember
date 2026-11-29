@@ -236,8 +236,9 @@ pub fn window_title_for_page(page_url: &str, fallback: &str) -> String {
 /// Resolves the persistent webview cache/data directory in priority order:
 /// 1. `--data-dir` CLI flag,
 /// 2. `EMBER_IDE_WEBVIEW_DATA_DIR` environment override,
-/// 3. platform user cache directory.
+/// 3. the user cache directory of `os` (the caller passes [`ember_platform::os::current`]).
 pub fn resolve_data_dir(
+    os: ember_platform::os::Os,
     cli_dir: Option<&str>,
     env_dir: Option<&str>,
     home_dir: Option<&str>,
@@ -250,7 +251,7 @@ pub fn resolve_data_dir(
     if let Some(p) = env_dir.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    if cfg!(target_os = "macos") {
+    if os.is_macos() {
         let home = home_dir.map(str::trim).filter(|s| !s.is_empty())?;
         return Some(
             PathBuf::from(home)
@@ -260,7 +261,7 @@ pub fn resolve_data_dir(
                 .join("ide-webview"),
         );
     }
-    if cfg!(target_os = "windows") {
+    if os.is_windows() {
         let base = local_app_data
             .or(home_dir)
             .map(str::trim)
@@ -412,6 +413,7 @@ where
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "win-1".to_owned());
     let resolved_data_dir = resolve_data_dir(
+        ember_platform::os::current(),
         data_dir.as_deref(),
         env_data_dir,
         home_dir,
@@ -647,8 +649,11 @@ mod tests {
 
     #[test]
     fn fr_w1_persistent_data_dir_resolves_for_asset_caching() {
+        use ember_platform::os::Os;
+        let here = ember_platform::os::current();
         assert_eq!(
             resolve_data_dir(
+                here,
                 Some("/cli/dir"),
                 Some("/env/dir"),
                 Some("/home/u"),
@@ -658,15 +663,32 @@ mod tests {
             Some(PathBuf::from("/cli/dir"))
         );
         assert_eq!(
-            resolve_data_dir(None, Some("/env/dir"), Some("/home/u"), None, None),
+            resolve_data_dir(here, None, Some("/env/dir"), Some("/home/u"), None, None),
             Some(PathBuf::from("/env/dir"))
         );
-        let default_dir = resolve_data_dir(None, None, Some("/Users/dev"), None, None)
+        let default_dir = resolve_data_dir(here, None, None, Some("/Users/dev"), None, None)
             .expect("default cache dir should resolve when HOME is set");
         assert!(
             default_dir.ends_with("ide-webview"),
             "default data dir should end with ide-webview, got {}",
             default_dir.display()
+        );
+        // Each OS's own cache layout.
+        assert_eq!(
+            resolve_data_dir(Os::MacOs, None, None, Some("/Users/dev"), None, None),
+            Some(PathBuf::from("/Users/dev/Library/Caches/com.darkpyonix.ember/ide-webview"))
+        );
+        assert_eq!(
+            resolve_data_dir(Os::Windows, None, None, Some("/h"), None, Some("/lad")),
+            Some(PathBuf::from("/lad").join("Ember").join("ide-webview"))
+        );
+        assert_eq!(
+            resolve_data_dir(Os::Linux, None, None, Some("/home/u"), Some("/xdg"), None),
+            Some(PathBuf::from("/xdg/ember/ide-webview"))
+        );
+        assert_eq!(
+            resolve_data_dir(Os::Linux, None, None, Some("/home/u"), None, None),
+            Some(PathBuf::from("/home/u/.cache/ember/ide-webview"))
         );
     }
 

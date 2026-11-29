@@ -28,15 +28,19 @@ pub enum Platform {
     Other,
 }
 
+/// The window platform of the OS the platform driver reports.
 pub fn current_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::MacOs
-    } else if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else if cfg!(all(target_os = "linux", not(target_os = "android"))) {
-        Platform::Linux
-    } else {
-        Platform::Other
+    platform_of(ember_platform::os::current())
+}
+
+/// The window platform of `os`: desktop Linux is `Linux`; Android, iOS and the rest are `Other`.
+pub fn platform_of(os: ember_platform::os::Os) -> Platform {
+    use ember_platform::os::Os;
+    match os {
+        Os::MacOs => Platform::MacOs,
+        Os::Windows => Platform::Windows,
+        Os::Linux => Platform::Linux,
+        Os::Ios | Os::Android | Os::Other => Platform::Other,
     }
 }
 
@@ -128,6 +132,18 @@ mod tests {
     const LINUX_KN: SafeArea = SafeArea { top: 0.0, leading: 0.0, trailing: 0.0 };
     const LINUX_X11: SafeArea = SafeArea { top: 32.0, leading: 0.0, trailing: 96.0 };
     const MODES: [ShellMode; 3] = [ShellMode::Sidebar, ShellMode::Rail, ShellMode::BottomTabs];
+
+    #[test]
+    fn fr_d3_the_window_platform_follows_the_driver_os() {
+        use ember_platform::os::Os;
+        assert_eq!(platform_of(Os::MacOs), Platform::MacOs);
+        assert_eq!(platform_of(Os::Windows), Platform::Windows);
+        assert_eq!(platform_of(Os::Linux), Platform::Linux);
+        for mobile_or_other in [Os::Android, Os::Ios, Os::Other] {
+            assert_eq!(platform_of(mobile_or_other), Platform::Other);
+        }
+        assert_eq!(current_platform(), platform_of(ember_platform::os::current()));
+    }
 
     #[test]
     fn fr_l33_each_system_gets_its_chrome_from_one_helper() {

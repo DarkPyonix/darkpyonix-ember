@@ -1,20 +1,53 @@
 //! ember-platform: the OS abstraction each Ember unit takes as a driver (SPEC `FR-D3`).
 //!
 //! OS differences (`cfg(unix)`, `cfg(windows)`, `cfg(target_os)`) live here, so a unit's logic
-//! is the same on every OS (`NFR-L3`). Units name these modules by their `ember_platform` path.
+//! is the same on every OS (`NFR-L3`). Units name these modules by their `ember_platform` path,
+//! and unit code has no `cfg(target_os)` (`.github/scripts/checks/check-no-target-os-in-units.sh`).
 //!
+//! Always built:
+//! - [`os`]: the OS this build runs on, as a value a unit can branch on.
+//! - [`open`]: handing a URL to the OS's handler (default browser, Gateway, ...).
+//! - [`file`]: opening a file for reading without blocking on a FIFO.
+//!
+//! Feature `host` (default; ember-server and ember-node):
 //! - [`pty`]: the PTY of a persistent terminal session and its keeper process ([`pty::keeper_main`]).
 //! - [`exec`]: starting commands with pipes or under a PTY, and signalling their process group.
 //! - [`envinfo`]: the description of the computer (OS, host, toolchains on `PATH`).
 //! - [`fs`]: file hashes and portable errno names.
 //! - [`fs_kind`]: local disk or network share (SPEC FR-L31.24).
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
+//! - [`machine`]: OS name and version, per-process energy and GPU counters (SPEC FR-X7).
 //! - [`types`]: the value types these take and return.
+//!
+//! Other features: [`fuse`] (`fuse`), [`keychain`] (`keychain`), [`self_update`]
+//! (`self-update`), [`webview`] (`webview`).
 
+pub mod file;
+pub mod open;
+pub mod os;
+
+#[cfg(feature = "host")]
 pub mod envinfo;
+#[cfg(feature = "host")]
 pub mod exec;
+#[cfg(feature = "host")]
 pub mod fs;
+#[cfg(feature = "host")]
 pub mod fs_kind;
+#[cfg(feature = "host")]
+pub mod machine;
+#[cfg(feature = "host")]
 pub mod ports;
+#[cfg(feature = "host")]
 pub mod pty;
+#[cfg(feature = "host")]
 pub mod types;
+
+#[cfg(feature = "fuse")]
+pub mod fuse;
+#[cfg(feature = "keychain")]
+pub mod keychain;
+#[cfg(feature = "self-update")]
+pub mod self_update;
+#[cfg(feature = "webview")]
+pub mod webview;

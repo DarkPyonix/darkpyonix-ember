@@ -17,8 +17,7 @@
  *      `send()`: the native shell's message handler when one exists, else the browser
  *      fallback (a new window on the same workspace with the file at the cursor).
  *
- * Where the state comes from (measured against VS Code 1.138 workbench source; see
- * docs in ember/proxy/README.md "Tab detach"):
+ * Where the state comes from (measured against VS Code 1.138 workbench source):
  *   - dataTransfer 'ResourceURLs'  JSON array of URI strings. Set on every tab drag for
  *                                  editors backed by a file system provider. RELIABLE.
  *   - dataTransfer 'CodeEditors'   JSON array of untyped editor inputs; each carries
@@ -37,7 +36,7 @@
  * example; Monaco's 1-based values are converted here.
  *
  * The pure parts (tracker, extraction, message and URL building, transport choice) are
- * exported for ember/proxy/tests/js/detach.test.js, which runs with plain `node`.
+ * exported through `module.exports` when loaded by plain `node`, so a script can test them.
  */
 (function (root, factory) {
   'use strict';

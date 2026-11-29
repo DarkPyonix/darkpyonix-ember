@@ -6,7 +6,7 @@
 //! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture
 //! ```
 //!
-//! Flow: start the server on a free port (flags as `ember/proxy/dpx`), `EditorSession::connect_tcp` on
+//! Flow: start the server on a free port (flags as `.github/scripts/ose/smoke.sh`), `EditorSession::connect_tcp` on
 //! a temp workspace, open a valid JSON file, send the widget event that makes it invalid
 //! (`CodeChanged` inserting `,,`), and wait for an Error **underline decoration** produced by the
 //! built-in JSON language server through `$changeMany` → the diagnostics bridge. Then save

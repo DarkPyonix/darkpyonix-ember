@@ -4,8 +4,9 @@
 //!
 //! The decisions (harnesses, models, modes, the selection rules, KPIs, counts, ring and bar
 //! arithmetic) are `ui::home`'s plain functions, used as they are. Only numbers the client
-//! holds are shown; what the server cannot report yet (approval wait, per-member efficiency,
-//! computer load) is a tile that says "준비 중입니다", never an estimate.
+//! holds are shown; computer load comes from `GET /api/computers/load` (FR-X7a); what the server
+//! cannot report yet (approval wait, per-member efficiency) is a tile that says "준비 중입니다",
+//! never an estimate.
 
 #![allow(non_snake_case)]
 
@@ -1733,14 +1734,14 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip) {
             Weighted(false, GAP_CARD, vec![
                 (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
                 (1.0, Box::new(|| UnavailableH(ICON_CLOCK, "승인 대기 시간", Some(ROW_TILE_H)))),
-                (1.0, Box::new(|| UnavailableH(shell::ICON_CPU_SVG, "컴퓨터 부하", Some(ROW_TILE_H)))),
+                (1.0, Box::new(|| LoadTile(ui, Some(ROW_TILE_H)))),
             ]);
         } else {
             Weighted(!l.pair_mid, GAP_CARD, vec![
                 (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
                 (1.0, Box::new(|| UnavailableH(ICON_CLOCK, "승인 대기 시간", if l.pair_mid { Some(ROW_TILE_H) } else { None }))),
             ]);
-            Unavailable(shell::ICON_CPU_SVG, "컴퓨터 부하");
+            LoadTile(ui, None);
         }
         ProjectsTile(&d.projects, ui, l);
         IntegrationsArea();
@@ -1937,9 +1938,49 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
 }
 
 /// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7, FR-X7): approval wait, per-member efficiency and computer load.
+/// TODO(server, FR-U7): approval wait and per-member efficiency.
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableH(icon, title, None);
+}
+
+/// `.hm-load` (FR-X7a): per computer its name with a status dot, the CPU and memory meters and
+/// the running members whose session runs on it; the arrow opens the Project screen's computers.
+/// The load is read while the tile is shown.
+fn LoadTile(ui: &SharedUi, height: Option<f32>) {
+    use crate::app::ui::computer_load::{empty_text, load_cards, meter_hot, meter_text, running_line};
+    let p = ember_theme().palette;
+    crate::app::bridge::request_computer_load();
+    let load = ui.live.computer_load.get();
+    let _ = ui.live.launcher.get();
+    let cards = services().client.read(|s| load_cards(s, &load));
+    TileH(height, || {
+        CardHead(shell::ICON_CPU_SVG, "컴퓨터 부하", || {
+            let u = ui.clone();
+            GoButton(move || shell::choose(&u, NavMenu::Projects));
+        });
+        if cards.is_empty() {
+            Label(empty_text(&load), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }
+        for c in &cards {
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    Dot(if c.online { p.green.strong } else { p.grey.strong });
+                    Label(&c.name, Fs::Sm, Weight::Semibold, None, Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    Label(&running_line(c.running), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+                for (label, v) in [("CPU", c.cpu), ("메모리", c.memory)] {
+                    let fill = if meter_hot(v) { p.red.strong } else { p.blue.strong };
+                    let pct = v.map(f32::from).unwrap_or(0.0);
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(44.0), content = || Label(label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1))) };
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || super::components::TrackBar(pct, 6.0, fill)) };
+                        Label(&meter_text(v), Fs::Xs, Weight::Semibold, None, Some(1));
+                    }) };
+                }
+            }) };
+        }
+    });
 }
 
 fn UnavailableH(icon: &'static str, title: &str, height: Option<f32>) {
@@ -2184,7 +2225,8 @@ pub fn now_ms() -> i64 {
 }
 
 /// The last seven UTC days ending at `now_ms`, oldest first, with the sessions last updated on
-/// each day per harness. A session count, not tokens (TODO(server, FR-U7): token usage).
+/// each day per harness: the session counts under the 하네스별 사용량 tile. The tile's bars are the
+/// tokens of `GET /api/usage/summary` (FR-U7, #360); this is the count beside them.
 pub fn weekday_usage(state: &crate::core::State, now_ms: i64) -> Vec<WeekDay> {
     const DAY: i64 = 86_400_000;
     let today = now_ms.div_euclid(DAY);

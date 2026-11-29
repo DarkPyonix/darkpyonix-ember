@@ -901,14 +901,9 @@ fn DeviceTile(d: &Device, info: Option<&DeviceInfo>, on_send: impl FnMut(String)
     });
 }
 
-/// The computer an agent works on: the first computer assigned to its project (the client does
-/// not know which computer a session runs on, TODO(FR-X7)), else [`UNAVAILABLE`].
-pub fn agent_host(project: &str) -> String {
-    services().client.read(|s| {
-        let id = s.project_computers(project).first().cloned()?;
-        s.computers().iter().find(|c| c.id == id).map(|c| crate::app::ui::files::computer_display_name(&c.id, &c.name))
-    })
-    .unwrap_or_else(|| format!("컴퓨터 정보는 {UNAVAILABLE}"))
+/// The computer an agent's session runs on (FR-X7b).
+pub fn agent_host(session_id: &str) -> String {
+    services().client.read(|s| crate::app::ui::project::session_computer_name(s, session_id))
 }
 
 /// An agent's tile: its character (48 px, as the mockup's `.fl-dev-ic.bot`), name, computer and
@@ -921,7 +916,7 @@ fn AgentTile(m: &CrewMember, ui: &SharedUi, text_w: f32) {
     let ui_open = ui.clone();
     let name = clean_member_name(&m.project, &m.agent, &m.title);
     let state = if m.waiting { CharState::Wait } else { CharState::Run };
-    let host = agent_host(&m.project);
+    let host = agent_host(&m.id);
     Clickable(
         Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[3]),
         Alignment::TopStart,
@@ -1683,7 +1678,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                                 for m in agents.iter() {
                                     let name = clean_member_name(&m.project, &m.agent, &m.title);
                                     let (t, id) = (tap.clone(), m.id.clone());
-                                    let host = agent_host(&m.project);
+                                    let host = agent_host(&m.id);
                                     ShareTile(&name, &host, false, false, None, move || t(SendTarget::Agent(id.clone())), || {
                                         Character(&m.agent, false, 30.0, &name, &m.project, if m.waiting { CharState::Wait } else { CharState::Run }, None);
                                     });

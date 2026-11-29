@@ -148,15 +148,12 @@ pub fn stat_width(n: usize, label: &str) -> f32 {
     8.0 + 4.0 + text_px(&n.to_string(), Fs::Md.size()) + 4.0 + text_px(label, Fs::Md.size())
 }
 
-/// The computer chip's second line: the status and the running members (`온라인 · 실행 2`). The
-/// project count is left out because the 180 px line cut it (#490); the monitor sheet lists the
-/// projects. TODO(FR-X7): the OS joins when ember node reports it.
+/// The computer chip's second line: the status, the OS its node announced and the running
+/// members (`온라인 · macOS 15.2 · 실행 2`, FR-X10a, FR-X7b), the same line as the pure model's
+/// [`crate::app::ui::project::chip_line`]. The project count is left out because the 180 px
+/// line cut it (#490); the monitor sheet lists the projects.
 pub fn chip_sub(c: &ComputerChip) -> String {
-    let mut s = reach_pill(c.reachability).0.to_string();
-    if c.running > 0 {
-        s.push_str(&format!(" \u{b7} 실행 {}", c.running));
-    }
-    s
+    crate::app::ui::project::chip_line(c)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1232,8 +1229,10 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
     if rule {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
     }
-    // TODO(FR-X7): the computer the member runs on and the pending approval's request line need
-    // the server (the client knows neither).
+    // The task line names the computer the member's session runs on (FR-X7b), as the mockup's
+    // `title · agent · computer`. The mockup's activity line (the last message or the pending
+    // approval's request) is not drawn: the client holds no per-session last activity.
+    let computer = services().client.read(|s| crate::app::ui::project::session_computer_name(s, &m.session_id));
     Clickable(Modifier::new().fill_max_width().padding(SP[0]), Alignment::CenterStart, move || u.open_conversation(&id), || {
         { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             Character(&m.agent, m.leader, 36.0, &m.name, project_id, CharState::from_status(m.status), None);
@@ -1242,7 +1241,7 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
                     Label(&fit_label(&m.accessible_name(), 220.0, Fs::Md.size()), Fs::Md, Weight::Medium, None, Some(1));
                     Pill(label, tone.into(), true);
                 }) };
-                let line = format!("{} \u{b7} {}", m.task, m.agent);
+                let line = format!("{} \u{b7} {} \u{b7} {computer}", m.task, m.agent);
                 Label(&fit_label(&line, 520.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             }) };
         }) };
@@ -1847,8 +1846,8 @@ pub(super) fn SettingsSheet(
                         Label("등록된 컴퓨터가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
                     }
                     // `.ps-chips` of `.ps-check`: a check box, the computer's icon, its name and
-                    // the status dot, wrapping. Ticking assigns at once (FR-L4), as before.
-                    // TODO(FR-X7): one icon for every kind, because node does not report the kind.
+                    // the status dot, wrapping. Ticking assigns at once (FR-L4), as before. The
+                    // icon is the server, a PC or a globe by what the node announced (FR-X10a).
                     // The toolkit's `FlowRow` breaks the lines at each chip's real width, 8 apart
                     // along a line and between lines (compose-rust#521); they were cut by an
                     // estimated width.
@@ -2121,6 +2120,11 @@ pub(super) fn SettingsSheet(
 
 /// `.ps-check`: a check box, the computer icon, the name and the status dot, ticked when the
 /// computer is assigned. Ticking assigns or unassigns at once (FR-L4).
+/// The `.ps-ic` icons of the settings' computer list (FR-X10a).
+const ICON_SERVER_SVG: &str = include_str!("../../../../assets/nav/server.svg");
+const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
+const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
+
 fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     let p = ember_theme().palette;
     let (_, tone) = reach_pill(c.reachability);
@@ -2130,7 +2134,12 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
             { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0)) };
-            NavIcon(shell::ICON_CPU_SVG, p.text_2.to_argb(), 16.0);
+            let icon = match crate::app::ui::project::computer_icon(c) {
+                crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
+                crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,
+                crate::app::ui::project::ComputerIcon::Globe => ICON_GLOBE_SVG,
+            };
+            NavIcon(icon, p.text_2.to_argb(), 16.0);
             Label(&c.name, Fs::Sm, Weight::Regular, None, Some(1));
             super::home::Dot(dot);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
@@ -2282,6 +2291,7 @@ mod tests {
             reachability: crate::core::state::Reachability::Online,
             running: 2,
             projects: vec!["p".into(); 3],
+            ..Default::default()
         };
         assert_eq!(chip_sub(&c), "온라인 \u{b7} 실행 2");
         assert!(text_px(&chip_sub(&c), Fs::Xs.size()) <= 180.0);

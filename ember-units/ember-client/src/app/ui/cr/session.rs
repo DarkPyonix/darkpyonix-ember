@@ -33,8 +33,8 @@ use crate::core::LauncherStatus;
 pub use crate::app::ui::session::{
     INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrRow, StatusTone, SubNode, TokenRow,
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
-    SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
-    cpu_fill_tone, pr_count_text, pr_rows, session_count_rows, subagent_tree, token_rows,
+    TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
+    cpu_fill_tone, pr_count_text, pr_rows, running_by_computer, session_count_rows, subagent_empty_text, subagent_tree, token_rows,
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneLayout, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
     add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban,
@@ -3234,6 +3234,8 @@ struct StatusCardsData {
     project: String,
     prs: Vec<PrRow>,
     tree: Vec<SubNode>,
+    /// What the sub-agent card says with no tree (FR-S16).
+    tree_empty: &'static str,
     tokens: Vec<TokenRow>,
     computers: Vec<ComputerRow>,
     counts: Vec<String>,
@@ -3402,7 +3404,7 @@ fn PrCard(weighted: bool, d: StatusCardsData) {
 fn SubagentCard(weighted: bool, d: StatusCardsData) {
     StatusCardShell(weighted, ICON_USERS_SVG, SUBAGENT_CARD_TITLE, || {}, move || {
         if d.tree.is_empty() {
-            EmptyText(SUBAGENT_EMPTY);
+            EmptyText(d.tree_empty);
         }
         for n in d.tree.iter() {
             TreeNodeView(n.clone(), d.project.clone());
@@ -3682,15 +3684,26 @@ pub fn StatusView(
                     // 4. Bottom 3-column grid (.sgrid): PR과 CI, 서브 에이전트 스레드, 부하
                     // Rows come from the pure view-model; no data shows an honest empty state (#324).
                     let demo_cards = services().demo.is_some();
-                    let computers = services().client.read(|st| st.computers().to_vec());
+                    let (computers, running) = services()
+                        .client
+                        .read(|st| (st.computers().to_vec(), running_by_computer(st, &members_for_cards)));
+                    // FR-S16 and FR-X7a: the server's sub-agent threads and computer load, read
+                    // while this page is shown.
+                    for m in members_for_cards.iter() {
+                        crate::app::bridge::request_subagents(&m.session_id);
+                    }
+                    crate::app::bridge::request_computer_load();
+                    let subagents = services().ui.live.subagents.get();
+                    let load = services().ui.live.computer_load.get();
                     StatusCardsGrid(
                         window.width_dp,
                         StatusCardsData {
                             project: proj_owned.clone(),
                             prs: pr_rows(demo_cards),
-                            tree: subagent_tree(demo_cards, &members_for_cards),
+                            tree: subagent_tree(&members_for_cards, &subagents),
+                            tree_empty: subagent_empty_text(&members_for_cards, &subagents),
                             tokens: token_rows(demo_cards, &members_for_cards),
-                            computers: computer_rows(&computers, &proj_owned, demo_cards),
+                            computers: computer_rows(&computers, &proj_owned, &load, &running),
                             counts: session_count_rows(&members_for_cards),
                             compact: window.width_dp <= 560.0,
                         },

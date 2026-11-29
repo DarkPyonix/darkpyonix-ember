@@ -1615,46 +1615,69 @@ impl SubNode {
     }
 }
 
-fn thread(name: &str, task: &str, status: NodeStatus, children: Vec<SubNode>) -> SubNode {
-    SubNode { name: name.into(), task: task.into(), status, member: None, children }
+/// A thread's status from the harness's word (FR-S16): running or pending runs, completed is
+/// done, failed fails; anything else (stopped, killed) is shown without a colour.
+pub fn thread_status(status: &str) -> NodeStatus {
+    match status {
+        "running" | "pending" => NodeStatus::Run,
+        "completed" => NodeStatus::Done,
+        "failed" => NodeStatus::Fail,
+        _ => NodeStatus::Unknown,
+    }
 }
 
-/// The sub-agent tree. The server reports no sub-agent threads yet (TODO(server): FR-U7, #324);
-/// members are not threads, so outside the demo the tree is empty and nothing is derived.
-pub fn subagent_tree(demo: bool, members: &[Member]) -> Vec<SubNode> {
-    if !demo || members.is_empty() {
-        return Vec::new();
+/// The sub-agent tree (FR-S16): each member whose session reported threads, with its threads
+/// under it (the server gives no nesting below a member). A member without threads is not listed.
+pub fn subagent_tree(
+    members: &[Member],
+    loads: &std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>,
+) -> Vec<SubNode> {
+    use crate::app::ui::usage::Load;
+    members
+        .iter()
+        .filter_map(|m| {
+            let Some(Load::Ready(s)) = loads.get(&m.session_id) else { return None };
+            if s.threads.is_empty() {
+                return None;
+            }
+            let children = s
+                .threads
+                .iter()
+                .map(|t| SubNode {
+                    name: t.agent_type.clone().unwrap_or_else(|| "sub-agent".into()),
+                    task: t.description.clone().unwrap_or_default(),
+                    status: thread_status(&t.status),
+                    member: None,
+                    children: Vec::new(),
+                })
+                .collect();
+            Some(SubNode { name: m.name.clone(), task: m.task.clone(), status: NodeStatus::Run, member: Some(m.clone()), children })
+        })
+        .collect()
+}
+
+/// Shown when the tree is empty and no member's harness reports sub-agents (FR-S16).
+pub const SUBAGENT_UNSUPPORTED: &str = "이 팀원들의 하네스는 서브 에이전트를 알려주지 않습니다";
+
+/// What the sub-agent card says when [`subagent_tree`] is empty: still loading, failed, no
+/// harness that reports them, or none.
+pub fn subagent_empty_text(
+    members: &[Member],
+    loads: &std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>,
+) -> &'static str {
+    use crate::app::ui::usage::Load;
+    let got: Vec<Option<&Load<crate::core::api::SubAgents>>> = members.iter().map(|m| loads.get(&m.session_id)).collect();
+    if got.iter().any(|l| matches!(l, Some(Load::Ready(s)) if s.supported)) {
+        SUBAGENT_EMPTY
+    } else if got.iter().any(|l| matches!(l, None | Some(Load::Loading))) {
+        "불러오는 중입니다"
+    } else if got.iter().any(|l| matches!(l, Some(Load::Failed(_)))) {
+        "불러오지 못했습니다"
+    } else if members.is_empty() {
+        SUBAGENT_EMPTY
+    } else {
+        SUBAGENT_UNSUPPORTED
     }
-    let root = |m: &Member, children: Vec<SubNode>| SubNode {
-        name: m.name.clone(),
-        task: m.task.clone(),
-        status: NodeStatus::Run,
-        member: Some(m.clone()),
-        children,
-    };
-    let lead = members.iter().find(|m| m.leader).unwrap_or(&members[0]);
-    let mut out = vec![root(
-        lead,
-        vec![
-            thread("Explore", "proxy router", NodeStatus::Done, Vec::new()),
-            thread("Test runner", "단위 테스트", NodeStatus::Wait, Vec::new()),
-        ],
-    )];
-    if let Some(m) = members.iter().find(|m| m.session_id != lead.session_id) {
-        out.push(root(
-            m,
-            vec![thread(
-                "CSS scanner",
-                "스타일 검색",
-                NodeStatus::Run,
-                vec![
-                    thread(":has() rewrite", "셀렉터 변환", NodeStatus::Run, Vec::new()),
-                    thread("Snapshot diff", "캡처 비교", NodeStatus::Done, Vec::new()),
-                ],
-            )],
-        ));
-    }
-    out
 }
 
 /// The vendor of a harness, as the mockup's `vendorOf`.
@@ -1725,33 +1748,55 @@ pub struct ComputerRow {
     pub name: String,
     pub ip: Option<String>,
     pub online: bool,
-    /// CPU load in percent; `None` without a metric (TODO(server): FR-X7 monitor metrics).
+    /// CPU load in percent from the server's load read (FR-X7a); `None` before it answers or
+    /// when the node does not report it.
     pub cpu: Option<u8>,
-    /// Running sessions on it; `None` when the session record does not say.
+    /// Running members of the project whose session runs on it (FR-X7b).
     pub running: Option<u32>,
 }
 
-/// The computers assigned to `project`. CPU and run counts exist only in the demo.
+/// The computers assigned to `project`, with each one's CPU load (FR-X7a) and the project's
+/// running members placed on it (`running`, by computer id, FR-X7b).
 pub fn computer_rows(
     computers: &[crate::core::state::Computer],
     project: &str,
-    demo: bool,
+    load: &crate::app::ui::usage::Load<Vec<crate::core::api::ComputerLoad>>,
+    running: &std::collections::HashMap<String, u32>,
 ) -> Vec<ComputerRow> {
+    use crate::app::ui::usage::Load;
     use crate::core::state::Reachability;
     computers
         .iter()
         .filter(|c| c.projects.iter().any(|p| p == project))
         .map(|c| {
             let online = c.reachability == Reachability::Online;
+            let cpu = match load {
+                Load::Ready(rows) => rows
+                    .iter()
+                    .find(|l| l.computer_id == c.id && l.reachable)
+                    .and_then(|l| l.cpu_percent)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round().clamp(0.0, 100.0) as u8),
+                _ => None,
+            };
             ComputerRow {
                 name: c.name.clone(),
                 ip: None,
                 online,
-                cpu: if demo && online { Some(62) } else { None },
-                running: if demo && online { Some(2) } else { None },
+                cpu: if online { cpu } else { None },
+                running: online.then(|| running.get(&c.id).copied().unwrap_or(0)),
             }
         })
         .collect()
+}
+
+/// The project's running members per computer id (FR-X7b), for [`computer_rows`].
+pub fn running_by_computer(state: &crate::core::State, members: &[Member]) -> std::collections::HashMap<String, u32> {
+    let mut out = std::collections::HashMap::new();
+    for m in members.iter().filter(|m| m.status == LauncherStatus::Running) {
+        *out.entry(state.session_computer(&m.session_id).to_string()).or_insert(0) += 1;
+    }
+    out
 }
 
 /// The fill colour of a computer's bar: orange above 75 percent, else green.
@@ -1773,8 +1818,9 @@ pub fn computer_value_text(c: &ComputerRow) -> String {
         return "오프라인".to_string();
     }
     match (c.cpu, c.running) {
-        (Some(p), Some(n)) => format!("{p}% \u{00b7} {n}실행"),
-        (Some(p), None) => format!("{p}%"),
+        (Some(p), Some(n)) if n > 0 => format!("{p}% \u{00b7} {n}실행"),
+        (Some(p), _) => format!("{p}%"),
+        (None, Some(n)) if n > 0 => format!("온라인 \u{00b7} {n}실행"),
         _ => "온라인".to_string(),
     }
 }
@@ -3035,7 +3081,7 @@ mod tests {
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
         assert!(pr_rows(false).is_empty());
-        assert!(subagent_tree(false, &ms).is_empty());
+        assert!(subagent_tree(&ms, &Default::default()).is_empty());
         assert!(token_rows(false, &ms).is_empty());
         assert_eq!(PR_EMPTY, "서버 데이터를 기다리고 있습니다");
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
@@ -3050,7 +3096,6 @@ mod tests {
     fn fr_l18_status_demo_mode_shows_samples() {
         let ms = two_members();
         assert!(pr_rows(true).len() >= 2);
-        assert!(!subagent_tree(true, &ms).is_empty());
         assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
         let mut sample = crate::app::demo::usage_summary(now);
@@ -3080,44 +3125,57 @@ mod tests {
         assert!(rows[0].sub_line().contains("feat/sheets"));
     }
 
-    #[test]
-    fn fr_l18_status_subagent_tree_empty_without_demo() {
-        assert!(subagent_tree(false, &two_members()).is_empty());
-        assert!(subagent_tree(true, &[]).is_empty());
+    fn loads(entries: &[(&str, crate::app::ui::usage::Load<crate::core::api::SubAgents>)]) -> std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>> {
+        entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    fn reported(id: &str, supported: bool, threads: &[(&str, &str, &str)]) -> crate::app::ui::usage::Load<crate::core::api::SubAgents> {
+        crate::app::ui::usage::Load::Ready(crate::core::api::SubAgents {
+            session_id: id.into(),
+            supported,
+            threads: threads
+                .iter()
+                .map(|(kind, what, status)| crate::core::api::SubAgentThread {
+                    task_id: format!("{kind}-{what}"),
+                    agent_type: Some(kind.to_string()),
+                    description: Some(what.to_string()),
+                    status: status.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+        })
     }
 
     #[test]
-    fn fr_l18_status_subagent_tree_nests_children() {
-        let tree = subagent_tree(true, &two_members());
-        assert_eq!(tree.len(), 2);
-        assert_eq!(tree[0].children.len(), 2);
-        assert_eq!(tree[1].depth(), 3);
+    fn fr_s16_tree_lists_members_with_threads_and_never_members_as_threads() {
+        let ms = two_members();
+        let (a, b) = (ms[0].session_id.clone(), ms[1].session_id.clone());
+        let l = loads(&[
+            (&a, reported(&a, true, &[("Explore", "proxy router", "completed"), ("general-purpose", "tests", "running"), ("x", "y", "killed")])),
+            (&b, reported(&b, true, &[])),
+        ]);
+        let tree = subagent_tree(&ms, &l);
+        assert_eq!(tree.len(), 1, "a member without threads is not listed");
+        assert_eq!(tree[0].member.as_ref().unwrap().session_id, a);
+        let kids: Vec<(&str, &str, NodeStatus)> = tree[0].children.iter().map(|c| (c.name.as_str(), c.task.as_str(), c.status)).collect();
+        assert_eq!(kids, [("Explore", "proxy router", NodeStatus::Done), ("general-purpose", "tests", NodeStatus::Run), ("x", "y", NodeStatus::Unknown)]);
+        assert!(tree[0].children.iter().all(|c| c.member.is_none() && c.children.is_empty()));
+        assert_eq!(tree[0].depth(), 2);
         assert_eq!(NodeStatus::Run.dot_tone(), Some(StatusTone::Blue));
-        assert_eq!(NodeStatus::Wait.dot_tone(), Some(StatusTone::Orange));
         assert_eq!(NodeStatus::Done.dot_tone(), Some(StatusTone::Green));
         assert_eq!(NodeStatus::Fail.dot_tone(), Some(StatusTone::Red));
-        assert_eq!(NodeStatus::Unknown.dot_tone(), None);
+        assert_eq!(thread_status("failed"), NodeStatus::Fail);
     }
 
     #[test]
-    fn fr_l18_status_never_lists_members_as_threads() {
+    fn fr_s16_empty_tree_says_why() {
+        use crate::app::ui::usage::Load;
         let ms = two_members();
-        let tree = subagent_tree(true, &ms);
-        fn walk(n: &SubNode, out: &mut Vec<(String, bool)>) {
-            out.push((n.name.clone(), n.member.is_some()));
-            for c in &n.children {
-                walk(c, out);
-            }
-        }
-        let mut all = Vec::new();
-        for n in &tree {
-            walk(n, &mut all);
-            assert!(n.member.is_some(), "roots are members that have threads");
-            assert!(!n.children.is_empty(), "a member without threads is not listed");
-            for c in &n.children {
-                assert!(c.member.is_none(), "threads are not members");
-            }
-        }
+        let (a, b) = (ms[0].session_id.clone(), ms[1].session_id.clone());
+        assert_eq!(subagent_empty_text(&ms, &loads(&[])), "불러오는 중입니다");
+        assert_eq!(subagent_empty_text(&ms, &loads(&[(&a, Load::Failed("x".into())), (&b, reported(&b, false, &[]))])), "불러오지 못했습니다");
+        assert_eq!(subagent_empty_text(&ms, &loads(&[(&a, reported(&a, false, &[])), (&b, reported(&b, false, &[]))])), SUBAGENT_UNSUPPORTED);
+        assert_eq!(subagent_empty_text(&ms, &loads(&[(&a, reported(&a, true, &[])), (&b, reported(&b, false, &[]))])), SUBAGENT_EMPTY);
     }
 
     #[test]
@@ -3163,7 +3221,7 @@ mod tests {
             comp("a", &["p1"], Reachability::Online),
             comp("b", &["p2"], Reachability::Online),
         ];
-        let rows = computer_rows(&cs, "p1", false);
+        let rows = computer_rows(&cs, "p1", &Default::default(), &Default::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "a");
     }
@@ -3177,18 +3235,32 @@ mod tests {
     #[test]
     fn fr_l18_status_computer_without_metrics_shows_no_percent() {
         let cs = vec![comp("a", &["p1"], Reachability::Online)];
-        let r = &computer_rows(&cs, "p1", false)[0];
+        let r = &computer_rows(&cs, "p1", &Default::default(), &Default::default())[0];
         assert_eq!(r.cpu, None);
         assert_eq!(computer_value_text(r), "온라인");
         assert_eq!(computer_fill_pct(r), 0.0);
-        let d = &computer_rows(&cs, "p1", true)[0];
-        assert_eq!(computer_value_text(d), "62% \u{00b7} 2실행");
+    }
+
+    #[test]
+    fn fr_x7a_computer_rows_take_the_load_and_the_placed_members() {
+        use crate::app::ui::usage::Load;
+        use crate::core::api::ComputerLoad;
+        let cs = vec![comp("a", &["p1"], Reachability::Online)];
+        let load = Load::Ready(vec![ComputerLoad { computer_id: "a".into(), reachable: true, cpu_percent: Some(61.6), memory_percent: Some(40.0), error: None }]);
+        let running = std::collections::HashMap::from([("a".to_string(), 2u32)]);
+        let r = &computer_rows(&cs, "p1", &load, &running)[0];
+        assert_eq!((r.cpu, r.running), (Some(62), Some(2)));
+        assert_eq!(computer_value_text(r), "62% \u{00b7} 2실행");
+        assert_eq!(computer_fill_pct(r), 62.0);
+        let unreachable = Load::Ready(vec![ComputerLoad { computer_id: "a".into(), reachable: false, ..Default::default() }]);
+        let r = &computer_rows(&cs, "p1", &unreachable, &running)[0];
+        assert_eq!(computer_value_text(r), "온라인 \u{00b7} 2실행");
     }
 
     #[test]
     fn fr_l18_status_offline_computer_has_empty_bar() {
         let cs = vec![comp("a", &["p1"], Reachability::Offline)];
-        let r = &computer_rows(&cs, "p1", true)[0];
+        let r = &computer_rows(&cs, "p1", &Default::default(), &Default::default())[0];
         assert_eq!(computer_value_text(r), "오프라인");
         assert_eq!(computer_fill_pct(r), 0.0);
     }

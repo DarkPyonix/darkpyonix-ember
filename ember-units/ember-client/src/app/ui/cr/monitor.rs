@@ -765,6 +765,7 @@ mod tests {
             reachability: Reachability::Offline,
             running: 2,
             projects: vec!["ember".into()],
+            ..Default::default()
         }
     }
 

@@ -2031,7 +2031,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip, ph
             ]);
         }
         if skip.show(EST_EFF) {
-            Unavailable(ICON_ZAP, "팀원별 효율");
+            EfficiencyTile(ui);
         }
         // Three small tiles: in a row when wide, success beside wait up to 900, else stacked.
         if !skip.show(EST_SMALL) {
@@ -2119,8 +2119,7 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
     }) };
 }
 
-/// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7, FR-X7): approval wait, per-member efficiency and computer load.
+/// A tile for a figure the server does not report: the title and "준비 중입니다".
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableH(icon, title, None);
 }
@@ -2550,6 +2549,43 @@ fn CrewTile(crew: &[CrewMember], online: usize, computers: usize, ui: &SharedUi,
             NavIcon(shell::ICON_CPU_SVG, p.muted.to_argb(), 14.0);
             Label(&computers_line(online, computers), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
         }) };
+    });
+}
+
+/// 팀원별 효율 (FR-U7): per member, the tokens per reported turn today, from the one-day
+/// `by_session` of `GET /api/usage/summary`. Cost is not priced, so tokens stand in for it and
+/// the tile says so.
+fn EfficiencyTile(ui: &SharedUi) {
+    use crate::app::ui::usage::Load;
+    let p = ember_theme().palette;
+    let _requested = remember(|| {
+        crate::app::bridge::request_usage_summary();
+        0u8
+    });
+    let load = ui.live.members_day.get();
+    let members = services().client.read(crate::app::ui::home::members);
+    let rows = crate::app::ui::home::efficiency_rows(&load, &crate::app::ui::home::today_utc(), &members, 6);
+    Tile(|| {
+        CardHead(ICON_ZAP, "팀원별 효율", || {});
+        let note = match &load {
+            Load::Loading => Some(crate::app::ui::home::EFFICIENCY_LOADING),
+            Load::Failed(_) => Some(crate::app::ui::home::EFFICIENCY_FAILED),
+            Load::Ready(_) if rows.is_empty() => Some(crate::app::ui::home::EFFICIENCY_EMPTY),
+            Load::Ready(_) => None,
+        };
+        if let Some(text) = note {
+            Label(text, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+        }
+        for r in &rows {
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                super::characters::Character(&r.member.agent, false, 32.0, &r.member.title, &r.member.project, super::characters::CharState::Run, None);
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                    Label(&model::one_line(&r.member.title, 32), Fs::Sm, Weight::Semibold, None, Some(1));
+                    Label(&r.member.project, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+                Label(&crate::app::ui::home::efficiency_text(r), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1));
+            }) };
+        }
     });
 }
 

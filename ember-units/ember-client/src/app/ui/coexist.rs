@@ -58,6 +58,8 @@ pub struct SharedLive {
     pub usage: MutableState<Vec<DailyUsage>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
+    /// Today's tokens and turns per session over every project (Home 팀원별 효율, FR-U7).
+    pub members_day: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
     /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
     pub github: MutableState<crate::app::ui::github_card::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
@@ -88,6 +90,7 @@ impl SharedLive {
             agent_store_rev: mutable_state_of(0),
             usage: mutable_state_of(Vec::new()),
             usage_summary: mutable_state_of(Default::default()),
+            members_day: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),
         }

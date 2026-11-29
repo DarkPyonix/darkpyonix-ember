@@ -14,7 +14,7 @@ use ember_server::events::{ApprovalDecision, SessionStatus};
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn sessions() -> Arc<Sessions> {
@@ -128,6 +128,45 @@ async fn fr_u7_day_summary_totals_sessions_and_agents() {
     let (st, v) = get(&app, "/api/usage/summary?day=2020-01-01").await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["total_tokens"], 0);
+}
+
+#[tokio::test]
+async fn fr_u7_project_day_summary_reports_only_sessions_with_usage_on_that_day() {
+    use ember_server::events::AgentEvent::Usage;
+
+    let s = sessions();
+    let app = ember_server::api::router(s.clone());
+    let active = s.create(new_session("acme")).unwrap();
+    let zero = s.create(new_session("acme")).unwrap();
+    let silent = s.create(new_session("acme")).unwrap();
+    let other = s.create(new_session("other")).unwrap();
+    for (id, input, output) in [
+        (&active.id, 13, 7),
+        (&active.id, 2, 3),
+        (&zero.id, 0, 0),
+        (&other.id, 99, 9),
+    ] {
+        s.store().append(id, &Usage { input_tokens: input, output_tokens: output }).unwrap();
+    }
+    let (status, result) = get(&app, "/api/usage/summary?days=1&project=acme").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = result["by_session"].as_object().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[&active.id], json!({"total_tokens": 25, "turns": 2}));
+    assert_eq!(rows[&zero.id], json!({"total_tokens": 0, "turns": 1}));
+    assert!(!rows.contains_key(&silent.id) && !rows.contains_key(&other.id));
+
+    let (_, old) = get(&app, "/api/usage/summary?day=2020-01-01&project=acme").await;
+    assert!(old["by_session"].as_object().unwrap().is_empty());
+    // Without a project the one-day map covers every project (the Home 팀원별 효율 tile).
+    let (_, all) = get(&app, "/api/usage/summary?days=1").await;
+    let rows = all["by_session"].as_object().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[&other.id], json!({"total_tokens": 108, "turns": 1}));
+
+    // A window of several days has no per-session map.
+    let (_, week) = get(&app, "/api/usage/summary?days=7").await;
+    assert!(week.get("by_session").is_none());
 }
 
 #[tokio::test]

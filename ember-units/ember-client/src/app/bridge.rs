@@ -344,6 +344,29 @@ async fn fetch_usage_summary(s: &'static Services) {
     if new != old {
         s.ui.live.usage_summary.set(new);
     }
+    fetch_members_day(s).await;
+}
+
+/// Today's tokens and turns per session over every project (Home 팀원별 효율, FR-U7). Demo
+/// mode reports usage for its own sessions.
+async fn fetch_members_day(s: &'static Services) {
+    let today = crate::app::ui::home::today_utc();
+    let got = match &s.demo {
+        Some(d) => {
+            let now = crate::app::demo::now_ms();
+            let mut u = crate::app::demo::usage_summary(now);
+            u.days.retain(|row| row.day == today);
+            u.to = today;
+            u.by_session = Some(d.usage_by_session(now));
+            Ok(u)
+        }
+        None => s.client.api().usage_summary(&UsagePeriod::Day(today), None).await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.members_day.get_untracked();
+    let new = settle(&old, got);
+    if new != old {
+        s.ui.live.members_day.set(new);
+    }
 }
 
 async fn fetch_project_day(s: &'static Services, project: &str) {

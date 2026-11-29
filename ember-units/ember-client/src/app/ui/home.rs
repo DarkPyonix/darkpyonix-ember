@@ -1339,6 +1339,74 @@ pub fn crew(state: &State, max: usize) -> Vec<CrewMember> {
     rows.into_iter().take(max).map(|r| r.2).collect()
 }
 
+/// Empty and failure texts of the 팀원별 효율 tile (FR-U7).
+pub const EFFICIENCY_EMPTY: &str = "오늘 보고된 사용량이 아직 없습니다";
+pub const EFFICIENCY_LOADING: &str = "불러오는 중입니다";
+pub const EFFICIENCY_FAILED: &str = "서버에서 사용량을 읽지 못했습니다";
+
+/// One row of the 팀원별 효율 tile: what a member's session reported today.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EfficiencyRow {
+    pub member: CrewMember,
+    /// Reported turns today.
+    pub turns: u64,
+    /// Input plus output tokens today divided by the turns, rounded down.
+    pub tokens_per_turn: u64,
+}
+
+/// Every session of a project that is not archived, whatever its status.
+pub fn members(state: &State) -> Vec<CrewMember> {
+    let mut rows = Vec::new();
+    for p in state.projects() {
+        if state.project(&p.name).is_some_and(|pr| pr.archived) {
+            continue;
+        }
+        for id in &p.sessions {
+            let Some(v) = state.session(id).filter(|v| !v.record.archived) else { continue };
+            rows.push(CrewMember {
+                id: v.record.id.clone(),
+                title: v.record.title.clone(),
+                project: v.record.project.clone(),
+                agent: v.record.agent.clone(),
+                waiting: v.status == LauncherStatus::WaitingForApproval,
+            });
+        }
+    }
+    rows
+}
+
+/// Per-member efficiency (FR-U7): the tokens per reported turn today, fewest first, for the
+/// `members` whose session reported usage on `today` (the day the summary covers). A session
+/// with no report is absent, so is one with no turn; a day other than `today` shows nothing.
+pub fn efficiency_rows(
+    load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>,
+    today: &str,
+    members: &[CrewMember],
+    max: usize,
+) -> Vec<EfficiencyRow> {
+    let crate::app::ui::usage::Load::Ready(summary) = load else { return Vec::new() };
+    let Some(by_session) = summary.by_session.as_ref().filter(|_| summary.to == today) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<EfficiencyRow> = members
+        .iter()
+        .filter_map(|m| {
+            let day = by_session.get(&m.id).filter(|d| d.turns > 0)?;
+            Some(EfficiencyRow { member: m.clone(), turns: day.turns, tokens_per_turn: day.total_tokens / day.turns })
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        a.tokens_per_turn.cmp(&b.tokens_per_turn).then_with(|| b.turns.cmp(&a.turns)).then_with(|| a.member.id.cmp(&b.member.id))
+    });
+    rows.truncate(max);
+    rows
+}
+
+/// "3턴 · 평균 4.2K 토큰", the text at the right of an efficiency row.
+pub fn efficiency_text(r: &EfficiencyRow) -> String {
+    format!("{}턴 · 평균 {} 토큰", r.turns, crate::app::ui::usage::format_compact(r.tokens_per_turn))
+}
+
 /// The text under the crew row: "컴퓨터 2/3 온라인".
 pub fn computers_line(online: usize, total: usize) -> String {
     format!("컴퓨터 {}/{} 온라인", online, total)
@@ -2290,6 +2358,40 @@ mod tests {
         assert_eq!(k[3].value, UNAVAILABLE);
         assert!(!k[3].available);
         assert_eq!(k[3].note.as_deref(), Some("지금 1건 대기"));
+    }
+
+    fn eff_member(id: &str) -> CrewMember {
+        CrewMember { id: id.into(), title: format!("t-{id}"), project: "p".into(), agent: "claude-code".into(), waiting: false }
+    }
+
+    #[test]
+    fn fr_u7_efficiency_is_tokens_per_reported_turn_for_current_members_today() {
+        use crate::app::ui::usage::Load;
+        use crate::core::api::{SessionDay, UsageSummary};
+        let day = "2026-11-06";
+        let sd = |total_tokens, turns| SessionDay { total_tokens, turns };
+        let load = Load::Ready(UsageSummary {
+            to: day.into(),
+            by_session: Some(
+                [
+                    ("a".to_string(), sd(9_000, 3)),
+                    ("b".to_string(), sd(500, 1)),
+                    ("c".to_string(), sd(0, 0)),
+                    ("gone".to_string(), sd(1, 1)),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            ..Default::default()
+        });
+        let members = [eff_member("a"), eff_member("b"), eff_member("c"), eff_member("silent")];
+        let rows = efficiency_rows(&load, day, &members, 8);
+        assert_eq!(rows.iter().map(|r| (r.member.id.as_str(), r.tokens_per_turn, r.turns)).collect::<Vec<_>>(), [("b", 500, 1), ("a", 3_000, 3)]);
+        assert_eq!(efficiency_text(&rows[1]), "3턴 · 평균 3.0K 토큰");
+        assert_eq!(efficiency_rows(&load, day, &members, 1).len(), 1);
+        assert!(efficiency_rows(&load, "2026-11-07", &members, 8).is_empty());
+        assert!(efficiency_rows(&Load::Loading, day, &members, 8).is_empty());
+        assert!(efficiency_rows(&Load::Failed("x".into()), day, &members, 8).is_empty());
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub enum Push {
     /// A message was appended to a channel's log (FR-T10, FR-L12).
     ChannelMessage { channel_id: String, message: crate::channels::Message },
     ComputerStatus { computer_id: String, reachable: Option<bool>, error: Option<String> },
+    /// A session's current computer changed (FR-X7b): a switch, or the fallback and return of
+    /// FR-X3. A session never switched runs on `local`.
+    SessionComputer { session_id: String, computer_id: String },
     TransferUpdated { transfer: crate::transfers::TransferUpdate },
 }
 

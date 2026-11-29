@@ -3,6 +3,7 @@
 //! | Method | Path | Node route |
 //! | ------ | ---- | ---------- |
 //! | GET    | `/api/computers/{id}/metrics?top=` | `GET /metrics` |
+//! | GET    | `/api/computers/load` | `GET /metrics?top=0` on every computer (FR-X7a) |
 //!
 //! The body is the node's `MetricsSample` (`ember_node::proto`), unchanged. A node error keeps
 //! its status and body; an unreachable node is 502; an unknown computer is 404. The local
@@ -11,6 +12,11 @@
 //! started (`sessions`, [`crate::agents::proc::agent_pids`], #389): every agent process runs on
 //! this machine, so a registered computer's sample has none. The server keeps no samples: the
 //! monitor sheet polls about once a second while it is open. **[provisional]**
+//!
+//! `GET /api/computers/load` (SPEC FR-X7a) asks every computer, the local one first, for one
+//! sample without processes, in parallel and each within [`super::PROBE_TIMEOUT`], and answers
+//! one [`ComputerLoad`] per computer. Home's 컴퓨터 부하 tile and the Session screen's 컴퓨터
+//! block ask while they are shown.
 
 use std::sync::Arc;
 
@@ -21,12 +27,79 @@ use axum::routing::get;
 use axum::{Json, Router};
 use ember_node::client::ClientError;
 use ember_node::proto::{MetricsQuery, MetricsSample, SessionProcess};
+use serde::Serialize;
 use serde_json::json;
 
 use super::{ComputerError, Computers};
 
 pub fn router(computers: Arc<Computers>) -> Router {
-    Router::new().route("/api/computers/{id}/metrics", get(metrics)).with_state(computers)
+    Router::new()
+        .route("/api/computers/{id}/metrics", get(metrics))
+        .route("/api/computers/load", get(load))
+        .with_state(computers)
+}
+
+/// One computer's load (FR-X7a). A value the node does not report is `None`; a computer that
+/// does not answer is `reachable: false` with the error.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ComputerLoad {
+    pub computer_id: String,
+    pub reachable: bool,
+    pub cpu_percent: Option<f32>,
+    /// Used over total memory, 0 to 100.
+    pub memory_percent: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ComputerLoad {
+    /// The load in one sample.
+    pub fn of(computer_id: &str, s: &MetricsSample) -> ComputerLoad {
+        let memory_percent = s
+            .memory
+            .as_ref()
+            .filter(|m| m.total_bytes > 0)
+            .map(|m| (m.used_bytes as f64 / m.total_bytes as f64 * 100.0).clamp(0.0, 100.0) as f32);
+        ComputerLoad {
+            computer_id: computer_id.to_string(),
+            reachable: true,
+            cpu_percent: s.cpu.total_percent,
+            memory_percent,
+            error: None,
+        }
+    }
+
+    fn unreachable(computer_id: &str, error: String) -> ComputerLoad {
+        ComputerLoad {
+            computer_id: computer_id.to_string(),
+            reachable: false,
+            cpu_percent: None,
+            memory_percent: None,
+            error: Some(super::strip_urls_in_text(&error)),
+        }
+    }
+}
+
+/// One computer's load, within the probe timeout.
+async fn load_one(c: &Computers, id: &str) -> ComputerLoad {
+    let node = match c.relay_client(id) {
+        Ok(n) => n,
+        Err(e) => return ComputerLoad::unreachable(id, format!("{e:#}")),
+    };
+    match tokio::time::timeout(super::PROBE_TIMEOUT, node.metrics(Some(0))).await {
+        Ok(Ok(s)) => ComputerLoad::of(id, &s),
+        Ok(Err(e)) => ComputerLoad::unreachable(id, format!("{e}")),
+        Err(_) => ComputerLoad::unreachable(id, "metrics timed out".into()),
+    }
+}
+
+#[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
+async fn load(State(c): State<Arc<Computers>>) -> Result<Json<Vec<ComputerLoad>>, Response> {
+    let registered = c.registry().list().map_err(|e| plain(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let mut ids = vec![super::LOCAL.to_string()];
+    ids.extend(registered.into_iter().map(|r| r.id));
+    let loads = futures::future::join_all(ids.iter().map(|id| load_one(&c, id))).await;
+    Ok(Json(loads))
 }
 
 fn plain(code: StatusCode, msg: String) -> Response {

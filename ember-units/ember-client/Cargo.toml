@@ -151,6 +151,8 @@ ember-server = { path = "../ember-server" }
 # The manager's launch registry the in-process server relays through (`tests/fr_n9_device_editor.rs`,
 # FR-W4c, INTENT D55).
 ember-node = { path = "../ember-node" }
+# Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
+ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # Serves the in-process server on a loopback listener for the editor relay over HTTP
 # (`tests/fr_n9_device_editor.rs`) and the core's socket tests (`ws`); the version ember-server
 # uses.

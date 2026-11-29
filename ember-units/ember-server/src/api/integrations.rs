@@ -58,7 +58,6 @@ const NO_REPO: &str = "저장소가 있는 프로젝트가 없습니다";
 struct State_ {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
-    local: Arc<std::sync::Mutex<Option<Router>>>,
     ttl: Duration,
     fail_ttl: Duration,
     deadline: Duration,

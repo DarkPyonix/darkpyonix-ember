@@ -148,7 +148,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // Ember's own file handlers and Claude Code's deny rules otherwise.
     {
         let mut denied = vec![std::path::absolute(&data_dir).unwrap_or_else(|_| data_dir.clone())];
-        if let Ok(ose) = ember_node::ose::data_root_from(
+        if let Ok(ose) = ember_server::runtime_dir::ose_data_root_from(
             std::env::var_os("EMBER_OSE_DATA_DIR").map(PathBuf::from),
             Some(denied[0].clone()),
             None,
@@ -308,15 +308,26 @@ async fn serve_main() -> anyhow::Result<()> {
         dialer.clone(),
     );
     // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
-    computers.set_runtime_dir(ember_node::ose::runtime_dir(&data_dir));
+    computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
     // The local computer's terminals outlive this process (FR-P6): records and PTY keepers in
     // `<data dir>/local-node`; a restart re-adopts them. EMBER_NODE_KEEP_PTY=0 turns it off.
-    let local_node_options = computers::local_node::LocalNodeOptions::from_env(&data_dir);
-    computers.set_local_node_options(local_node_options.clone());
-    match computers.resume_local_node() {
-        Ok(true) => tracing::info!("local node resumed the terminals of the previous run"),
-        Ok(false) => {}
-        Err(e) => tracing::warn!("local node could not resume terminals: {e}"),
+    // The local computer is this binary's own node, handed to the server (SPEC FR-D1 process
+    // structure, the one exception).
+    #[cfg(feature = "local-node")]
+    let local_node_options = local_node::LocalNodeOptions::from_env(&data_dir);
+    #[cfg(feature = "local-node")]
+    {
+        let opts = local_node_options.clone();
+        computers.set_local_start(std::sync::Arc::new(move || {
+            let node: std::sync::Arc<dyn computers::LocalComputer> = std::sync::Arc::new(local_node::LocalNode::start_with(&opts)?);
+            Ok(node)
+        }));
+        if local_node_options.has_records() {
+            match computers.start_local() {
+                Ok(_) => tracing::info!("local node resumed the terminals of the previous run"),
+                Err(e) => tracing::warn!("local node could not resume terminals: {e}"),
+            }
+        }
     }
     // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|auto).
     // Opened like every other node client, so computers registered by peer mount too.
@@ -586,33 +597,20 @@ async fn serve_main() -> anyhow::Result<()> {
     // "Open IDE" takes its computers from the registry and the session's current computer
     // (FR-L7, FR-W4); EMBER_IDE_COMPUTERS stays as an override merged onto them.
     let ide = Arc::new(ember_server::api::ide::IdeConfig::from_env()?);
-    // FR-P5 (#26): OSE terminals run tasks through `ember-term`; put it on the OSE child's PATH
-    // and point it at the built-in node's `local.json`. The node starts now so the file names
-    // the running node before a task asks for it. [provisional]
-    let ember_term_dir = ember_node::ose::find_ember_term_dir(
-        std::env::var_os("EMBER_TERM_BIN"),
-        std::env::current_exe().ok(),
-    );
-    if ember_term_dir.is_none() {
-        tracing::warn!("ember-term not found (EMBER_TERM_BIN or next to ember-server); VS Code tasks use it only if it is on PATH");
-    }
-    if ember_term_dir.is_some() && local_node_options.state_dir.is_some() {
-        if let Err(e) = computers.local_node_client() {
+    // FR-P5 (#26): VS Code tasks run through `ember-term`, which finds the local node by its
+    // `local.json`; the node starts now so the file names the running node. [provisional]
+    #[cfg(feature = "local-node")]
+    if local_node::find_ember_term_dir(std::env::var_os("EMBER_TERM_BIN"), std::env::current_exe().ok()).is_some()
+        && local_node_options.state_dir.is_some()
+    {
+        if let Err(e) = computers.start_local() {
             tracing::warn!("local node did not start for ember-term: {e}");
         }
     }
-    // The local computer's extension commands still run the OSE binary of this machine (FR-L31.14).
-    let ose = Arc::new(ember_node::ose::OseManager::default());
-    // FR-W4c (D55, #1064): the local computer's editor launches and relays go to the DarkPyonix
-    // manager of this machine, named by the local node's `manager.json`, else the environment.
-    let editor = Arc::new(ember_node::editor_manager::EditorRelays::new(
-        ember_node::editor_manager::ManagerSource::discover(local_node_options.state_dir.clone()),
-    ));
     // FR-W7, FR-W7a (D56): the editor settings, applied to each computer through its manager; the
     // local computer through the manager above, in this process.
     let editor_settings = Arc::new(
-        ember_server::editor_settings::EditorSettingsService::new(store_for_editor, computers.clone(), editor.clone())
-            .with_local_state_dir(local_node_options.state_dir.clone()),
+        ember_server::editor_settings::EditorSettingsService::new(store_for_editor, computers.clone()),
     );
     // FR-W7a: a computer registered or enrolled from now on gets its effective settings at once.
     editor_settings.apply_on_registration();
@@ -652,8 +650,8 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::api::harnesses::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()))
         .merge(ember_server::api::integrations::router(sessions.clone(), computers.clone()))
-        .merge(ember_server::api::ide::router_with_computers_and_editor(sessions.clone(), ide, computers.clone(), editor.clone()))
-        .merge(ember_server::api::ide_extensions::router(computers.clone(), ose.clone()))
+        .merge(ember_server::api::ide::router_with_computers(sessions.clone(), ide, computers.clone()))
+        .merge(ember_server::api::ide_extensions::router(computers.clone()))
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
@@ -803,15 +801,8 @@ async fn serve_main() -> anyhow::Result<()> {
         let sessions = sessions.clone();
         async move { computers::status_push::run(&computers, &sessions).await }
     });
-    let shutdown_ose = ose.clone();
-    let served = axum::serve(listener, local_app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            shutdown_ose.shutdown();
-        })
-        .await;
+    let served = axum::serve(listener, local_app).with_graceful_shutdown(shutdown_signal()).await;
     computer_status.abort();
-    ose.shutdown();
     let _ = stop_tx.send(true);
     if let Some(mut task) = guest_task {
         if tokio::time::timeout(std::time::Duration::from_secs(5), &mut task).await.is_err() {
@@ -852,4 +843,234 @@ async fn shutdown_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// This machine's node, composed into the server binary: the one exception to FR-D1 (owner,
+/// 2026-11-30, "이거만 예외로 허용"). Only this file names `ember_node`.
+#[cfg(feature = "local-node")]
+mod local_node {
+    //! The in-process node of this machine, behind a loopback listener (FR-W4, #455).
+    //!
+    //! Terminal attach is a WebSocket through [`NodeClient`], which needs a real URL, so the
+    //! in-process `oneshot` of `api/git.rs` cannot carry it. This starts ONE node for the server's own
+    //! machine on `127.0.0.1:0`, the first time the local computer's terminals are used (a server that
+    //! never opens one binds nothing). Dropping the value aborts the accept task and closes the port.
+    //!
+    //! Security: the listener is loopback only. Its Bearer token is 32 bytes from the OS random source
+    //! (`getrandom`, 256 bits, 64 hex characters), held in memory and never logged. With a state dir
+    //! it is also written to `<state dir>/local.json` (mode 0600, the node's own endpoint file format),
+    //! so `ember-term` in an OSE terminal finds this node (#26, [provisional]); that folder is inside the
+    //! server data dir, which the node itself refuses ([`denied_paths`]). The client
+    //! ignores proxy variables ([`NodeClient::new_local`]), so the token never goes to a proxy named
+    //! in the server's environment. Another OS user on the machine can
+    //! connect to the port but cannot authenticate. The node serves file and terminal operations as
+    //! the server user within its roots (`$HOME`), so the token equals the server token in power. It
+    //! is reachable only through the relay routes, which stay behind `auth::protect`.
+    //!
+    //! Server restarts (FR-P6, #26): with [`LocalNodeOptions`] carrying a state dir and a keeper
+    //! executable (what `main.rs` sets: `<data dir>/local-node` and the server binary itself, which
+    //! answers `__keep-pty`), every terminal gets a PTY keeper and a record, as on a standalone node.
+    //! A restarted server's local node reads the records, re-adopts the live keepers and lists the
+    //! sessions again; a graceful stop ([`LocalNode::shutdown`]) saves each screen first. Without
+    //! options (tests, `EMBER_NODE_KEEP_PTY=0`) the node has no state dir, starts no keepers and its
+    //! terminals are children of the server and end with it (#474). Dropping [`LocalNode`] aborts the
+    //! accept task, which closes the listener; connections already accepted (an attach WebSocket in
+    //! flight) are separate tasks and keep running until they end. At most [`MAX_LOCAL_TERMS`]
+    //! terminals run at once.
+
+    use std::net::SocketAddr;
+
+    use anyhow::Context;
+    use ember_node::api::{self, Node};
+    use ember_network::node_proto::client::NodeClient;
+    use ember_network::work::client::WorkClient;
+    use ember_node::config::{LocalEndpoint, NodeConfig};
+    use ember_server::computers::LocalComputer;
+
+    /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,
+    /// where `ember.db`, `secret.key`, the server token and `accounts/` live) and the OSE data root
+    /// (`EMBER_OSE_DATA_DIR`, else `<data dir>-runtime/ose-data`, holding connection token files), when
+    /// it is not inside the data dir. Kept pure so tests need no environment.
+    ///
+    /// This narrows the `/fs` API only. It is not a sandbox: terminals and agents run as the server
+    /// user and can read these folders by shell (D37 full authority is unchanged).
+    pub fn denied_paths(
+        data_dir: Option<std::path::PathBuf>,
+        ose_dir: Option<std::path::PathBuf>,
+        home: Option<std::path::PathBuf>,
+    ) -> Vec<std::path::PathBuf> {
+        let non_empty = |p: Option<std::path::PathBuf>| p.filter(|p| !p.as_os_str().is_empty());
+        let (data_dir, home) = (non_empty(data_dir), non_empty(home));
+        let mut out = Vec::new();
+        match (&data_dir, &home) {
+            (Some(d), _) => out.push(d.clone()),
+            (None, Some(h)) => out.push(h.join(".ember")),
+            (None, None) => {}
+        }
+        if let Ok(ose) = ember_server::runtime_dir::ose_data_root_from(ose_dir, data_dir, home) {
+            if !out.iter().any(|p| ose.starts_with(p)) {
+                out.push(ose);
+            }
+        }
+        out
+    }
+
+    /// Where `ember-term` is: `EMBER_TERM_BIN` (a file), else next to the server binary (`exe`).
+    pub fn find_ember_term_dir(env_bin: Option<std::ffi::OsString>, exe: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+        if let Some(p) = env_bin.filter(|v| !v.is_empty()).map(std::path::PathBuf::from) {
+            return p.is_file().then(|| p.parent().map(std::path::Path::to_path_buf)).flatten();
+        }
+        let dir = exe?.parent()?.to_path_buf();
+        dir.join("ember-term").is_file().then_some(dir)
+    }
+
+    /// The most terminals the local node runs at once (#474); creating one more answers 409.
+    pub const MAX_LOCAL_TERMS: usize = 64;
+
+    /// `p` made absolute against the working directory, with a warning, because the server itself
+    /// uses a relative `EMBER_DATA_DIR` (or `HOME`) relative to its working directory (#534). Dropping
+    /// it would fail open; the policy refuses relative entries.
+    fn absolute(var: &str, p: std::path::PathBuf) -> std::path::PathBuf {
+        if p.is_absolute() || p.as_os_str().is_empty() {
+            return p;
+        }
+        let abs = std::env::current_dir().map(|d| d.join(&p)).unwrap_or_else(|_| p.clone());
+        tracing::warn!(var, given = %p.display(), used = %abs.display(), "relative path made absolute for the local node");
+        abs
+    }
+
+    fn denied_from_env() -> Vec<std::path::PathBuf> {
+        let var = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).map(|p| absolute(k, p));
+        denied_paths(var("EMBER_DATA_DIR"), var("EMBER_OSE_DATA_DIR"), var("HOME"))
+    }
+
+    /// 32 bytes from the OS random source as 64 lowercase hex characters (#474).
+    pub fn new_token() -> anyhow::Result<String> {
+        let mut b = [0u8; 32];
+        getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no OS randomness for the local node token: {e}"))?;
+        Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    }
+
+    /// Where the local node keeps terminal records and which executable runs its PTY keepers.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct LocalNodeOptions {
+        pub state_dir: Option<std::path::PathBuf>,
+        pub keeper: Option<std::path::PathBuf>,
+    }
+
+    impl LocalNodeOptions {
+        /// Pure choice from the inputs: state dir `EMBER_LOCAL_NODE_STATE_DIR` (`state_override`), else
+        /// `<data_dir>/local-node`. Its own folder, not `~/.ember/node`, because a standalone ember node
+        /// on the same machine locks and owns that one. `keep_pty` is `EMBER_NODE_KEEP_PTY`: `0`,
+        /// `false` or `no` turns keepers (and with them survival) off; `exe` is the server binary.
+        pub fn choose(
+            data_dir: &std::path::Path,
+            state_override: Option<std::path::PathBuf>,
+            keep_pty: Option<&str>,
+            exe: Option<std::path::PathBuf>,
+        ) -> LocalNodeOptions {
+            if matches!(keep_pty, Some("0") | Some("false") | Some("no")) {
+                return LocalNodeOptions::default();
+            }
+            let state_dir = state_override.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| data_dir.join("local-node"));
+            LocalNodeOptions { state_dir: Some(state_dir), keeper: exe }
+        }
+
+        /// [`LocalNodeOptions::choose`] from the environment and `std::env::current_exe`.
+        pub fn from_env(data_dir: &std::path::Path) -> LocalNodeOptions {
+            let keep = std::env::var("EMBER_NODE_KEEP_PTY").ok();
+            Self::choose(
+                data_dir,
+                std::env::var_os("EMBER_LOCAL_NODE_STATE_DIR").map(std::path::PathBuf::from),
+                keep.as_deref(),
+                std::env::current_exe().ok(),
+            )
+        }
+
+        /// True when the state dir holds terminal records of a previous run, so the server starts
+        /// the local node at once and the keepers' programs are read again (a PTY nobody reads
+        /// blocks its program once the kernel buffer is full).
+        pub fn has_records(&self) -> bool {
+            let Some(dir) = &self.state_dir else { return false };
+            std::fs::read_dir(dir.join("terms"))
+                .map(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "json")))
+                .unwrap_or(false)
+        }
+    }
+
+    pub struct LocalNode {
+        addr: SocketAddr,
+        token: String,
+        terms: std::sync::Arc<ember_node::term::Terms>,
+        /// The node's work, handed over in memory (SPEC FR-D1 process structure).
+        work: WorkClient,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for LocalNode {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl LocalNode {
+        /// Bind `127.0.0.1:0` and serve a node rooted at `$HOME`, refusing the server data dir and the
+        /// OSE data root ([`denied_paths`]). Needs a Tokio runtime.
+        pub fn start() -> anyhow::Result<LocalNode> {
+            Self::start_with(&LocalNodeOptions::default())
+        }
+
+        /// [`LocalNode::start`] with a state dir and keeper ([`LocalNodeOptions`], FR-P6).
+        pub fn start_with(opts: &LocalNodeOptions) -> anyhow::Result<LocalNode> {
+            let handle = tokio::runtime::Handle::try_current().context("the local node needs a Tokio runtime")?;
+            let token = new_token()?;
+            let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p| absolute("HOME", p)).into_iter().collect();
+            let mut config = NodeConfig::new(token.clone(), roots).with_denied(denied_from_env());
+            config.state_dir = opts.state_dir.clone();
+            config.pty_keeper = opts.keeper.clone();
+            let node = Node::new(config)?;
+            node.terms().set_max_running(MAX_LOCAL_TERMS);
+            let terms = node.terms().clone();
+            let work = WorkClient::in_process(ember_node::work::handler(node.clone()));
+            let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            std_listener.set_nonblocking(true)?;
+            let addr = std_listener.local_addr()?;
+            let listener = {
+                let _guard = handle.enter();
+                tokio::net::TcpListener::from_std(std_listener)?
+            };
+            if let Some(dir) = &opts.state_dir {
+                // ember-term (VS Code tasks in an OSE window) finds the node through this file, the
+                // way it finds a standalone daemon (EMBER_NODE_STATE_DIR is set on the OSE child).
+                if let Err(e) = LocalEndpoint::for_addr(addr, &token).write(dir) {
+                    tracing::warn!("local node: cannot write {}: {e}", dir.join(ember_node::config::LOCAL_ENDPOINT_FILE).display());
+                }
+            }
+            let task = handle.spawn(async move {
+                if let Err(e) = api::serve(listener, node).await {
+                    tracing::warn!("local node stopped: {e}");
+                }
+            });
+            Ok(LocalNode { addr, token, terms, work, task })
+        }
+
+        pub fn addr(&self) -> SocketAddr {
+            self.addr
+        }
+
+    }
+
+    impl LocalComputer for LocalNode {
+        fn node_client(&self) -> anyhow::Result<NodeClient> {
+            Ok(NodeClient::new_local(format!("http://{}", self.addr), self.token.clone())?)
+        }
+
+        fn work(&self) -> WorkClient {
+            self.work.clone()
+        }
+
+        fn shutdown(&self) {
+            self.terms.shutdown();
+        }
+    }
 }

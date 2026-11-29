@@ -64,6 +64,7 @@ fn req(root: &Path, argv: &[&str]) -> TermCreateRequest {
         title: None,
         key: None,
         tags: Default::default(),
+        session: None,
     }
 }
 

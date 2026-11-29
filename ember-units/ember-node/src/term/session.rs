@@ -69,6 +69,9 @@ pub struct TermRecord {
     pub keeper_socket: Option<PathBuf>,
     #[serde(default)]
     pub adopted: bool,
+    /// The Ember session the terminal serves; absent in records of older nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// Who reaps the session's process.
@@ -634,6 +637,7 @@ impl Inner {
             survives_node_restart: r.state == TermState::Running && r.keeper_socket.is_some(),
             adopted: r.adopted,
             has_screen: self.screen.is_some(),
+            session: r.session.clone(),
         }
     }
 

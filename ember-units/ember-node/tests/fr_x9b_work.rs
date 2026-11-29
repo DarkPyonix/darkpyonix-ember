@@ -720,3 +720,31 @@ async fn fr_x9c_unary_work_sent_twice_at_once_runs_once() {
     let output::Kind::TermList(list) = next(&mut stream).await else { panic!("not a list") };
     assert_eq!(list.terms.len(), 1, "the create ran twice");
 }
+
+#[tokio::test]
+async fn fr_x9b_term_list_filters_by_session_and_each_term_reports_its_session() {
+    let f = start().await;
+    let mut ids = Vec::new();
+    for session in ["session-a", "session-b"] {
+        let create = work::Kind::TermCreate(TermCreate {
+            program: Some(term_create::Program::Argv(Argv { args: vec!["sh".into()] })),
+            cwd: f.root.display().to_string(),
+            session: Some(session.into()),
+            ..Default::default()
+        });
+        let mut stream = open(&f.server_t, &f.node_t, create).await;
+        let output::Kind::TermCreated(created) = next(&mut stream).await else { panic!("not created") };
+        let term = created.term.unwrap();
+        assert_eq!(term.session.as_deref(), Some(session));
+        ids.push(term.id);
+    }
+    let list = work::Kind::TermList(TermList { session: Some("session-a".into()), ..Default::default() });
+    let mut stream = open(&f.server_t, &f.node_t, list).await;
+    let output::Kind::TermList(list) = next(&mut stream).await else { panic!("not a list") };
+    assert_eq!(list.terms.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [ids[0].as_str()]);
+    assert_eq!(list.terms[0].session.as_deref(), Some("session-a"));
+
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermGet(TermGet { id: ids[1].clone() })).await;
+    let output::Kind::Term(info) = next(&mut stream).await else { panic!("not a term") };
+    assert_eq!(info.session.as_deref(), Some("session-b"));
+}

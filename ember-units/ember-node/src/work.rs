@@ -260,6 +260,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 project: list.project,
                 origin: list.origin.and_then(term_origin),
                 running: list.running,
+                session: list.session,
             };
             out(output::Kind::TermList(wire::TermInfoList {
                 terms: node.terms().list(&query).iter().map(term_info).collect(),
@@ -1036,6 +1037,7 @@ fn term_create_request(create: wire::TermCreate) -> proto::TermCreateRequest {
         title: create.title,
         key: create.key,
         tags: env(create.tags),
+        session: create.session,
     }
 }
 
@@ -1093,6 +1095,7 @@ fn term_info(info: &proto::TermInfo) -> wire::TermInfo {
         survives_node_restart: info.survives_node_restart,
         adopted: info.adopted,
         has_screen: info.has_screen,
+        session: info.session.clone(),
     }
 }
 

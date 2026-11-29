@@ -794,6 +794,9 @@ pub struct TermCreateRequest {
     /// Free-form labels for clients (e.g. `vscode.pid`, `vscode.mode`).
     #[serde(default)]
     pub tags: BTreeMap<String, String>,
+    /// The Ember session the terminal serves, so a session's pane lists its own terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -873,6 +876,9 @@ pub struct TermInfo {
     /// Attaching yields a screen snapshot (false for lost sessions and for finished sessions
     /// loaded from disk).
     pub has_screen: bool,
+    /// The Ember session the terminal serves, if its creator named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `GET /terms` query.
@@ -885,6 +891,9 @@ pub struct TermListQuery {
     /// Only running (`true`) or only finished (`false`) sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// Only the terminals of this Ember session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `GET /terms/{id}/snapshot`.

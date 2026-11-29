@@ -38,6 +38,7 @@ fn create_req() -> TermCreateRequest {
         title: None,
         key: None,
         tags: Default::default(),
+        session: None,
     }
 }
 

@@ -262,6 +262,7 @@ impl Terms {
             last_activity_ms: now,
             keeper_socket: keeper,
             adopted: false,
+            session: req.session.clone(),
         };
         let session = Session::start(self.shared.clone(), rec, pty, Child::Ours, None)?;
         let info = session.info();
@@ -285,6 +286,7 @@ impl Terms {
             .filter(|i| q.project.as_ref().is_none_or(|p| i.project.as_ref() == Some(p)))
             .filter(|i| q.origin.is_none_or(|o| i.origin == o))
             .filter(|i| q.running.is_none_or(|r| (i.state == TermState::Running) == r))
+            .filter(|i| q.session.as_ref().is_none_or(|s| i.session.as_ref() == Some(s)))
             .collect();
         v.sort_by_key(|i| i.created_ms);
         v

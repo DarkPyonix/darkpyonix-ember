@@ -129,11 +129,13 @@ CREATE TABLE IF NOT EXISTS harness_settings (
 ";
 
 /// The permission mode each session was created in (FR-L16a): `ask`, `edits`, `plan` or
-/// `bypass`. A session from before the table has no row and reads as `ask`.
+/// `bypass`, and its effort (`Low`, `Medium`, `High`, `NULL` for the agent's own). A session
+/// from before the table has no row and reads as `ask` with the agent's own effort.
 pub(crate) const SESSION_MODES_MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS session_modes (
     session_id TEXT PRIMARY KEY,
-    mode       TEXT NOT NULL
+    mode       TEXT NOT NULL,
+    effort     TEXT
 );
 ";
 
@@ -208,6 +210,7 @@ const MIGRATIONS: &[&str] = &[
     crate::editor_settings::MIGRATION,
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
+    crate::accounts::schema::USAGE_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -372,14 +375,23 @@ impl Store {
         Ok(())
     }
 
-    /// Store the permission mode a session was created in (FR-L16a).
-    pub fn set_session_mode(&self, session_id: &str, mode: &str) -> anyhow::Result<()> {
+    /// Store the permission mode and effort a session was created with (FR-L16a).
+    pub fn set_session_mode(&self, session_id: &str, mode: &str, effort: Option<&str>) -> anyhow::Result<()> {
         self.conn().execute(
-            "INSERT INTO session_modes (session_id, mode) VALUES (?1, ?2)
-             ON CONFLICT (session_id) DO UPDATE SET mode = excluded.mode",
-            params![session_id, mode],
+            "INSERT INTO session_modes (session_id, mode, effort) VALUES (?1, ?2, ?3)
+             ON CONFLICT (session_id) DO UPDATE SET mode = excluded.mode, effort = excluded.effort",
+            params![session_id, mode, effort],
         )?;
         Ok(())
+    }
+
+    /// The effort a session was created with; `None` for the agent's own.
+    pub fn session_effort(&self, session_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT effort FROM session_modes WHERE session_id = ?1", params![session_id], |r| r.get(0))
+            .optional()?
+            .flatten())
     }
 
     /// The permission mode a session was created in; `None` for a session without one (`ask`).

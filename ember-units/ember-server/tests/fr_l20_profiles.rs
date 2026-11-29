@@ -15,7 +15,7 @@ use ember_server::accounts::Accounts;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::auth::{self, ServerAuth};
-use ember_server::events::{ApprovalDecision, SessionStatus};
+use ember_server::events::{AgentEvent, ApprovalDecision, SessionStatus};
 use ember_server::session::{NewSession, Sessions, DEFAULT_PROFILE_KEY};
 use ember_server::store::{now_ms, Store};
 use http_body_util::BodyExt;
@@ -306,6 +306,55 @@ async fn fr_l20d_fixed_limited_wait_and_stop_refuse() {
         .await;
         assert_eq!(st, StatusCode::CONFLICT, "{got}");
     }
+}
+
+/// Record a reported usage the way a running session's agent does (FR-L20d).
+async fn report_usage(f: &Fixture, account: &str, used_percent: u8, resets_at: Option<i64>) {
+    let s = f
+        .sessions
+        .create_with_account(
+            NewSession { project: "p".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "u".into() },
+            Some(account),
+        )
+        .unwrap();
+    f.sessions.record_event(&s.id, &AgentEvent::AccountUsage { used_percent, resets_at }).unwrap();
+}
+
+#[tokio::test]
+async fn fr_l20d_account_usage_is_recorded_and_expires() {
+    let f = fixture();
+    let a = f.accounts.create(AgentKind::Scripted, "a").unwrap();
+    assert_eq!(f.accounts.get(&a.id).unwrap().unwrap().used_at(now_ms()), None, "no report yet");
+    report_usage(&f, &a.id, 72, Some(now_ms() + 3_600_000)).await;
+    let got = f.accounts.get(&a.id).unwrap().unwrap();
+    assert_eq!(got.used_percent, Some(72));
+    assert_eq!(got.used_at(now_ms()), Some(72));
+    report_usage(&f, &a.id, 95, Some(now_ms() - 1)).await;
+    assert_eq!(f.accounts.get(&a.id).unwrap().unwrap().used_at(now_ms()), None, "the window has reset");
+    report_usage(&f, &a.id, 40, None).await;
+    assert_eq!(f.accounts.get(&a.id).unwrap().unwrap().used_at(now_ms()), Some(40), "no reset given: it counts");
+}
+
+#[tokio::test]
+async fn fr_l20d_threshold_skips_a_used_account() {
+    let f = fixture();
+    let a = f.accounts.create(AgentKind::Scripted, "a").unwrap();
+    let b = f.accounts.create(AgentKind::Scripted, "b").unwrap();
+    scripted_profile(&f, "p", &[&a.id, &b.id], Policy::Order, OnFail::Wait, AccountMode::Auto);
+    // Threshold 90 (scripted_profile): 89% stays, 90% moves on, and `wait` does not apply.
+    report_usage(&f, &a.id, 89, None).await;
+    assert_eq!(route(&f).unwrap(), Some(a.id.clone()));
+    report_usage(&f, &a.id, 90, None).await;
+    let (id, reason) = f.accounts.route(AgentKind::Scripted, None).unwrap().unwrap();
+    assert_eq!(id, b.id);
+    assert!(reason.contains("used 90%, threshold 90%"), "{reason}");
+    report_usage(&f, &b.id, 99, None).await;
+    let err = route(&f).unwrap_err();
+    assert!(err.contains("no scripted account is available"), "{err}");
+    // A fixed profile has one account: the threshold does not apply.
+    profiles::delete(&f.store, "p").unwrap();
+    scripted_profile(&f, "f", &[&a.id], Policy::Order, OnFail::Wait, AccountMode::Fixed);
+    assert_eq!(route(&f).unwrap(), Some(a.id.clone()));
 }
 
 #[tokio::test]

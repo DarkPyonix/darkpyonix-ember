@@ -130,11 +130,20 @@ pub struct Account {
     pub limited_until: Option<i64>,
     pub limit_reason: Option<String>,
     pub created_at: i64,
+    /// The latest usage the agent reported, in percent of the fullest window (FR-L20d).
+    pub used_percent: Option<u8>,
+    /// When that window resets (Unix ms); the figure no longer counts after it.
+    pub usage_resets_at: Option<i64>,
 }
 
 impl Account {
     pub fn limited_at(&self, now: i64) -> bool {
         self.limited_until.is_some_and(|t| t > now)
+    }
+
+    /// The reported usage that still counts at `now`: none once its window has reset.
+    pub fn used_at(&self, now: i64) -> Option<u8> {
+        self.used_percent.filter(|_| self.usage_resets_at.is_none_or(|r| r > now))
     }
 }
 
@@ -177,8 +186,8 @@ pub struct Accounts {
     bins: HashMap<AgentKind, PathBuf>,
 }
 
-const ACCOUNT_COLUMNS: &str =
-    "id, agent, label, config_dir, status, is_default, limited_until, limit_reason, created_at";
+const ACCOUNT_COLUMNS: &str = "id, agent, label, config_dir, status, is_default, limited_until, limit_reason, \
+     created_at, used_percent, usage_resets_at";
 
 fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let agent: String = r.get(1)?;
@@ -192,6 +201,8 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         limited_until: r.get(6)?,
         limit_reason: r.get(7)?,
         created_at: r.get(8)?,
+        used_percent: r.get::<_, Option<i64>>(9)?.map(|p| p.clamp(0, 100) as u8),
+        usage_resets_at: r.get(10)?,
     })
 }
 
@@ -690,6 +701,16 @@ impl Accounts {
             } else {
                 None
             };
+            // The threshold (FR-L20d): an automatic profile moves past an account whose reported
+            // usage reached it. Not a failure, so `on_fail` does not apply.
+            let threshold = profile.body.threshold.min(100) as u8;
+            if why.is_none() && profile.body.mode == profiles::AccountMode::Auto {
+                if let Some(used) = acc.used_at(now).filter(|u| *u >= threshold) {
+                    skipped.push(format!("{} (used {used}%, threshold {threshold}%)", acc.label));
+                    first = false;
+                    continue;
+                }
+            }
             match why {
                 None => {
                     let how = if most_left {
@@ -722,6 +743,7 @@ impl Accounts {
         let relevant = matches!(
             ev.event,
             AgentEvent::RateLimited { .. }
+                | AgentEvent::AccountUsage { .. }
                 | AgentEvent::Error { .. }
                 | AgentEvent::TurnEnded {
                     outcome: TurnOutcome::Completed
@@ -748,6 +770,12 @@ impl Accounts {
             AgentEvent::RateLimited { resets_at, message } => {
                 let until = resets_at.unwrap_or(now + DEFAULT_COOLDOWN_MS);
                 self.set_limit(&id, until, message)?;
+            }
+            AgentEvent::AccountUsage { used_percent, resets_at } => {
+                self.store.conn().execute(
+                    "UPDATE accounts SET used_percent = ?2, usage_resets_at = ?3 WHERE id = ?1",
+                    params![id, i64::from(*used_percent), resets_at],
+                )?;
             }
             AgentEvent::Error { message } => {
                 if let Some(reset) = limit_in_message(message) {

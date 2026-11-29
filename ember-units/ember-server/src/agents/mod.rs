@@ -204,6 +204,9 @@ pub struct StartRequest {
     /// Start in plan mode (FR-L16a): Claude Code gets `--permission-mode plan`. Set from the
     /// session's mode on every start; other adapters have no plan mode and are never asked.
     pub plan: bool,
+    /// The session's effort (FR-L16a), Ember's key (`Low`, `Medium`, `High`): Claude Code gets
+    /// `--effort`, Codex the `effort` of every `turn/start`. Never set for an agent without one.
+    pub effort: Option<String>,
 }
 
 /// The native session a fork starts from (FR-S5).

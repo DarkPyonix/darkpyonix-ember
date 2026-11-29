@@ -312,7 +312,8 @@ impl AgentAdapter for CodexAdapter {
         conn.mapper.lock().unwrap().thread_id = Some(thread_id.clone());
         events.send(AgentEvent::NativeSession { native_id: thread_id.clone() }).await?;
 
-        Ok(Box::new(CodexRun { conn, child: Some(child), events, thread_id, environments }))
+        let effort = req.effort.clone();
+        Ok(Box::new(CodexRun { conn, child: Some(child), events, thread_id, environments, effort }))
     }
 }
 
@@ -608,6 +609,21 @@ struct CodexRun {
     thread_id: String,
     /// `environments` for every `turn/start` when the tools run on another computer.
     environments: Option<Value>,
+    /// The session's effort for every `turn/start` (FR-L16a).
+    effort: Option<String>,
+}
+
+/// `turn/start` params (`TurnStartParams`, codex-cli 0.167.0): the input, the remote
+/// `environments` when set, and `effort` (`low`, `medium`, `high`) when the session has one.
+fn turn_start_params(thread_id: &str, text: &str, environments: Option<&Value>, effort: Option<&str>) -> Value {
+    let mut params = json!({ "threadId": thread_id, "input": text_input(text) });
+    if let Some(envs) = environments {
+        params["environments"] = envs.clone();
+    }
+    if let Some(e) = effort {
+        params["effort"] = json!(e.to_ascii_lowercase());
+    }
+    params
 }
 
 #[async_trait]
@@ -630,10 +646,8 @@ impl AgentRun for CodexRun {
                 }
             }
         }
-        let mut params = json!({ "threadId": self.thread_id, "input": text_input(text) });
-        if let Some(envs) = &self.environments {
-            params["environments"] = envs.clone();
-        }
+        let params =
+            turn_start_params(&self.thread_id, text, self.environments.as_ref(), self.effort.as_deref());
         let resp = self.conn.request("turn/start", params).await;
         match resp {
             Ok(resp) => {
@@ -827,6 +841,19 @@ impl Mapper {
         if windows.is_empty() && rl["rateLimitReachedType"].is_null() {
             return Vec::new();
         }
+        let mut out = Vec::new();
+        // FR-L20d: the fullest window, for the profile threshold.
+        if let Some(top) = windows
+            .iter()
+            .filter(|w| w["usedPercent"].is_number())
+            .max_by_key(|w| w["usedPercent"].as_f64().map_or(0, |p| p.round() as i64))
+        {
+            let pct = top["usedPercent"].as_f64().unwrap_or(0.0).round().clamp(0.0, 100.0) as u8;
+            out.push(AgentEvent::AccountUsage {
+                used_percent: pct,
+                resets_at: top["resetsAt"].as_i64().map(|s| s * 1000),
+            });
+        }
         let exhausted: Vec<i64> = windows
             .iter()
             .filter(|w| w["usedPercent"].as_i64().unwrap_or(0) >= 100)
@@ -839,16 +866,17 @@ impl Mapper {
         }
         if !reached {
             self.limit_reported = false;
-            return Vec::new();
+            return out;
         }
         if std::mem::replace(&mut self.limit_reported, true) {
-            return Vec::new();
+            return out;
         }
         let kind = rl["rateLimitReachedType"].as_str().unwrap_or("rate_limit_reached");
-        vec![AgentEvent::RateLimited {
+        out.push(AgentEvent::RateLimited {
             resets_at: exhausted.into_iter().max(),
             message: format!("Codex {kind}"),
-        }]
+        });
+        out
     }
 
     fn turn_completed(&mut self, p: &Value) -> Vec<AgentEvent> {
@@ -1434,18 +1462,43 @@ mod tests {
     }
 
     #[test]
+    fn fr_l16a_turn_start_carries_the_effort() {
+        let p = turn_start_params("t", "hi", None, Some("Medium"));
+        assert_eq!(p["effort"], "medium");
+        assert_eq!(p["threadId"], "t");
+        let none = turn_start_params("t", "hi", None, None);
+        assert!(none.get("effort").is_none(), "no effort: Codex keeps its own");
+    }
+
+    #[test]
+    fn fr_l20d_codex_rate_limits_report_usage() {
+        let mut m = Mapper::default();
+        // The fullest window wins; a window without `usedPercent` is not a figure.
+        let two = json!({"rateLimits": {
+            "primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1_000},
+            "secondary": {"usedPercent": 72.6, "windowDurationMins": 10080, "resetsAt": 2_000}}});
+        assert_eq!(
+            m.on_notification("account/rateLimits/updated", &two),
+            [AgentEvent::AccountUsage { used_percent: 73, resets_at: Some(2_000_000) }]
+        );
+        let none = json!({"rateLimits": {"primary": {"windowDurationMins": 300}}});
+        assert!(m.on_notification("account/rateLimits/updated", &none).is_empty());
+    }
+
+    #[test]
     fn rate_limits_and_usage_limit_errors_become_rate_limited() {
         let mut m = Mapper::default();
         let below = json!({"rateLimits": {"primary": {"usedPercent": 80, "windowDurationMins": 300, "resetsAt": 1_790_990_000}}});
-        assert!(m.on_notification("account/rateLimits/updated", &below).is_empty());
+        let usage = |p: u8| AgentEvent::AccountUsage { used_percent: p, resets_at: Some(1_790_990_000_000) };
+        assert_eq!(m.on_notification("account/rateLimits/updated", &below), [usage(80)]);
         let full = json!({"rateLimits": {"primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_790_990_000}, "rateLimitReachedType": "rate_limit_reached"}});
         let limited = AgentEvent::RateLimited {
             resets_at: Some(1_790_990_000_000),
             message: "Codex rate_limit_reached".into(),
         };
-        assert_eq!(m.on_notification("account/rateLimits/updated", &full), [limited]);
-        // Reported once per exhaustion.
-        assert!(m.on_notification("account/rateLimits/updated", &full).is_empty());
+        assert_eq!(m.on_notification("account/rateLimits/updated", &full), [usage(100), limited]);
+        // The limit is reported once per exhaustion; the usage every time.
+        assert_eq!(m.on_notification("account/rateLimits/updated", &full), [usage(100)]);
         let err = json!({"threadId": "t", "turnId": "u", "willRetry": false,
             "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}});
         assert_eq!(

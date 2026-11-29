@@ -482,7 +482,8 @@ impl Sessions {
             sandbox: flag(get(SANDBOX_KEY)?).filter(|_| agent == AgentKind::Antigravity),
             default_profile: get(DEFAULT_PROFILE_KEY)?,
             model: get(DEFAULT_MODEL_KEY)?,
-            effort: get(DEFAULT_EFFORT_KEY)?.filter(|e| EFFORT_LEVELS.contains(&e.as_str())),
+            effort: get(DEFAULT_EFFORT_KEY)?
+                .filter(|e| EFFORT_LEVELS.contains(&e.as_str()) && catalog::takes_effort(agent)),
             mode: get(DEFAULT_MODE_KEY)?.filter(|m| catalog::supports_mode(agent, m)),
         })
     }
@@ -679,25 +680,31 @@ impl Sessions {
         self.create_with_account(new, None)
     }
 
-    /// Create a session in a permission mode (FR-L16a): `mode`, else the agent's stored `mode`
-    /// (FR-L20c), else `ask`; a missing model takes the agent's stored `model`. The caller checked
-    /// that the agent supports `mode`. Returns the record and the mode it was stored with.
+    /// Create a session in a permission mode and effort (FR-L16a): `mode`, else the agent's
+    /// stored `mode` (FR-L20c), else `ask`; `effort`, else the agent's stored `effort`, else the
+    /// agent's own; a missing model takes the agent's stored `model`. The caller checked that the
+    /// agent supports `mode` and takes an effort. Returns the record, its mode and its effort.
     pub async fn create_with_mode(
         self: &Arc<Self>,
         mut new: NewSession,
         account: Option<&str>,
         mode: Option<&str>,
-    ) -> Result<(SessionRecord, String), SessionError> {
+        effort: Option<&str>,
+    ) -> Result<(SessionRecord, String, Option<String>), SessionError> {
         let settings = self.harness_settings(new.agent)?;
         let mode = mode.map(str::to_string).or(settings.mode).unwrap_or_else(|| "ask".to_string());
         if !catalog::supports_mode(new.agent, &mode) {
             return Err(SessionError::Other(anyhow::anyhow!("{} has no {mode} mode", new.agent.as_str())));
         }
+        let effort = effort.map(str::to_string).or(settings.effort);
+        if effort.is_some() && !catalog::takes_effort(new.agent) {
+            return Err(SessionError::Other(anyhow::anyhow!("{} takes no effort", new.agent.as_str())));
+        }
         if new.model.is_none() {
             new.model = settings.model;
         }
         let rec = self.create_with_account(new, account)?;
-        self.store.set_session_mode(&rec.id, &mode)?;
+        self.store.set_session_mode(&rec.id, &mode, effort.as_deref())?;
         match mode.as_str() {
             "bypass" => self.set_approve_all(&rec.id, true).await?,
             "edits" => {
@@ -705,7 +712,7 @@ impl Sessions {
             }
             _ => {}
         }
-        Ok((rec, mode))
+        Ok((rec, mode, effort))
     }
 
     /// Create a session under `account`, or under the router's choice when `None` (FR-U2). The
@@ -802,6 +809,7 @@ impl Sessions {
             env.push((crate::agents::proc::SESSION_ENV.to_string(), id.to_string()));
         }
         let plan = self.store.session_mode(id)?.as_deref() == Some("plan");
+        let effort = self.store.session_effort(id)?.filter(|_| catalog::takes_effort(rec.agent));
         let mut req = StartRequest {
             cwd: PathBuf::from(&rec.cwd),
             resume_native_id: rec.native_id.clone(),
@@ -816,6 +824,7 @@ impl Sessions {
             allowed_tools: Vec::new(),
             sandbox: settings.sandbox,
             plan,
+            effort,
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {

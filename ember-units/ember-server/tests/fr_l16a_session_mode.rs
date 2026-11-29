@@ -155,3 +155,61 @@ async fn fr_l16a_plan_reaches_the_start_request() {
     }
     assert_eq!(*plans.lock().unwrap(), [true, false]);
 }
+
+/// An Antigravity adapter over the scripted agent (Antigravity takes no effort).
+struct FakeAgy;
+
+#[async_trait]
+impl AgentAdapter for FakeAgy {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Antigravity
+    }
+    async fn detect(&self) -> Detected {
+        Detected { kind: AgentKind::Antigravity, installed: true, version: Some("test".into()) }
+    }
+    async fn start(&self, req: StartRequest, events: mpsc::Sender<AgentEvent>) -> anyhow::Result<Box<dyn AgentRun>> {
+        ScriptedAdapter.start(req, events).await
+    }
+}
+
+#[tokio::test]
+async fn fr_l16a_effort_is_stored_and_reaches_the_start_request() {
+    let s = sessions();
+    let efforts: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let log = efforts.clone();
+    s.add_start_config_hook(Arc::new(move |_rec, req| {
+        log.lock().unwrap().push(req.effort.clone());
+        Ok(())
+    }));
+    let app = ember_server::api::router(s.clone());
+    let mut body = json!({ "project": "p", "agent": "codex", "cwd": std::env::temp_dir(), "effort": "Low" });
+    let (st, got) = call(&app, Method::POST, "/api/sessions", Some(body.clone())).await;
+    assert_eq!(st, StatusCode::CREATED, "{got}");
+    assert_eq!(got["effort"], "Low");
+    let id = got["id"].as_str().unwrap().to_string();
+    let (_, read) = call(&app, Method::GET, &format!("/api/sessions/{id}"), None).await;
+    assert_eq!(read["effort"], "Low");
+    s.send(&id, "hi").await.unwrap();
+    // The stored effort applies when the body has none.
+    call(&app, Method::PUT, "/api/agents/codex/settings", Some(json!({ "effort": "High" }))).await;
+    body.as_object_mut().unwrap().remove("effort");
+    let (_, got) = call(&app, Method::POST, "/api/sessions", Some(body)).await;
+    assert_eq!(got["effort"], "High");
+    s.send(got["id"].as_str().unwrap(), "hi").await.unwrap();
+    assert_eq!(*efforts.lock().unwrap(), [Some("Low".to_string()), Some("High".to_string())]);
+}
+
+#[tokio::test]
+async fn fr_l16a_effort_for_an_agent_without_one_is_400() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let s = Sessions::new(store, vec![Arc::new(FakeAgy) as Arc<dyn AgentAdapter>]);
+    let app = ember_server::api::router(s.clone());
+    let body = json!({ "project": "p", "agent": "antigravity", "cwd": std::env::temp_dir(), "effort": "High" });
+    let (st, got) = call(&app, Method::POST, "/api/sessions", Some(body)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{got}");
+    let (st, got) = call(&app, Method::PUT, "/api/agents/antigravity/settings", Some(json!({ "effort": "High" }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{got}");
+    let bad = json!({ "project": "p", "agent": "antigravity", "cwd": std::env::temp_dir(), "effort": "Max" });
+    assert_eq!(call(&app, Method::POST, "/api/sessions", Some(bad)).await.0, StatusCode::BAD_REQUEST);
+    assert!(s.store().sessions(None).unwrap().is_empty());
+}

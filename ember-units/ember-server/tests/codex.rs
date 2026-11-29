@@ -90,6 +90,7 @@ async fn codex_read_edit_run_with_approval_then_resume() {
         allowed_tools: Vec::new(),
         sandbox: None,
         plan: false,
+        effort: None,
     };
     let mut run = adapter.start(req, tx).await.unwrap();
     let thread_id = match rx.recv().await.unwrap() {
@@ -137,6 +138,7 @@ async fn codex_read_edit_run_with_approval_then_resume() {
         allowed_tools: Vec::new(),
         sandbox: None,
         plan: false,
+        effort: None,
     };
     let mut run = adapter.start(req, tx).await.unwrap();
     assert_eq!(rx.recv().await.unwrap(), AgentEvent::NativeSession { native_id: thread_id });

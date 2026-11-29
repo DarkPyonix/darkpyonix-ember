@@ -167,6 +167,8 @@ struct CreateBody {
     account: Option<String>,
     /// Permission mode (FR-L16a); omitted = the agent's stored mode, else `ask`.
     mode: Option<String>,
+    /// Effort, `Low`, `Medium` or `High` (FR-L16a); omitted = the agent's stored effort.
+    effort: Option<String>,
 }
 
 async fn create_session(
@@ -180,7 +182,15 @@ async fn create_session(
             return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} has no {m} mode", agent.as_str())));
         }
     }
-    let (rec, mode) = s
+    if let Some(e) = b.effort.as_deref() {
+        if !crate::session::EFFORT_LEVELS.contains(&e) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("invalid effort {e}")));
+        }
+        if !crate::agents::catalog::takes_effort(agent) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} takes no effort", agent.as_str())));
+        }
+    }
+    let (rec, mode, effort) = s
         .create_with_mode(
             NewSession {
                 project: b.project,
@@ -191,10 +201,12 @@ async fn create_session(
             },
             b.account.as_deref(),
             b.mode.as_deref(),
+            b.effort.as_deref(),
         )
         .await?;
     let mut body = serde_json::to_value(&rec).map_err(anyhow::Error::from)?;
     body["mode"] = json!(mode);
+    body["effort"] = json!(effort);
     Ok((StatusCode::CREATED, Json(body)))
 }
 
@@ -214,6 +226,7 @@ async fn get_session(
         "fork_of": s.store().fork_origin(&id)?,
         "approve_all": s.approve_all(&id),
         "mode": s.store().session_mode(&id)?.unwrap_or_else(|| "ask".to_string()),
+        "effort": s.store().session_effort(&id)?,
         "usage": s.store().session_usage(&id)?,
     })))
 }

@@ -159,6 +159,9 @@ async fn put_agent_settings(
                     if !EFFORT_LEVELS.contains(&e.as_str()) {
                         return Err(bad(format!("invalid effort {e}")));
                     }
+                    if !catalog::takes_effort(kind) {
+                        return Err(bad(format!("{} takes no effort", kind.as_str())));
+                    }
                 }
                 Change::Key(DEFAULT_EFFORT_KEY, e)
             }

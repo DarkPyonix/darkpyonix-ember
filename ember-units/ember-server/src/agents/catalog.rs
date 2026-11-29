@@ -58,6 +58,13 @@ pub fn modes(kind: AgentKind) -> &'static [&'static str] {
     }
 }
 
+/// Whether the agent takes an effort (FR-L16a): Claude Code `--effort` (claude 2.1.332
+/// `--help`), Codex `turn/start` `effort` (`TurnStartParams`, codex-cli 0.167.0). Antigravity and
+/// ACP agents have none. The test agent takes one.
+pub fn takes_effort(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::ClaudeCode | AgentKind::Codex | AgentKind::Scripted)
+}
+
 /// Whether `mode` is one `kind` supports.
 pub fn supports_mode(kind: AgentKind, mode: &str) -> bool {
     modes(kind).contains(&mode)

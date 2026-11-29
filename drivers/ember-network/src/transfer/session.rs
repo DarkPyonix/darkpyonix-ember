@@ -466,7 +466,7 @@ impl Outgoing {
         }
         let id = random_id()?;
         let stream = conn
-            .open_bi()
+            .open_bi_bulk()
             .await
             .map_err(|e| Error::Protocol(format!("cannot open a stream: {e}")))?;
         let (mut send, recv) = stream.into_split();

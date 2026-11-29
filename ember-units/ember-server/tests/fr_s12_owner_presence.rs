@@ -78,11 +78,12 @@ struct Fx {
     app: Router,
     token: String,
     owner: Arc<Owner>,
-    dir: tempfile::TempDir,
+    /// The data dir, which holds the owner door socket: inside the repository (FR-D3a).
+    dir: ember_platform::test_support::ScratchSocketDir,
 }
 
 fn fx_with(presence: Presence) -> Fx {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ember_platform::test_support::ScratchSocketDir::new();
     let a = ServerAuth::with_token_file(dir.path(), LISTEN.parse().unwrap(), []).unwrap();
     let token = std::fs::read_to_string(auth::token_path(dir.path())).unwrap().trim().to_string();
     let owner = Owner::new(presence);

@@ -295,7 +295,11 @@ async fn fr_w4_ose_shutdown_cancels_an_active_install_and_its_descendant() {
     let dir = tempfile::tempdir().unwrap();
     let install = RunningFixture(dir.path().join("install-pids"));
     let binary = fake(dir.path(), r#"sleep 60 & printf '%s %s\n' "$$" "$!" > "$(dirname "$0")/install-pids"; wait"#);
-    let data = dir.path().join("server-data");
+    // The data dir holds the owner door socket: it and the socket directory stay inside the
+    // repository (FR-D3a).
+    let door = ember_platform::test_support::ScratchSocketDir::new();
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
+    let data = door.path().join("data");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let base = format!("http://{port}");
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
@@ -303,6 +307,7 @@ async fn fr_w4_ose_shutdown_cancels_an_active_install_and_its_descendant() {
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", dir.path())
         .env("EMBER_DATA_DIR", &data)
+        .env(ember_platform::socket::DIR_ENV, sockets.path())
         .env("EMBER_LISTEN", port.to_string())
         .env("EMBER_TRANSPORT", "0")
         .env("EMBER_OWNER_PRESENCE", "warn")

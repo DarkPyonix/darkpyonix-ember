@@ -20,7 +20,7 @@ fn git_try(dir: &Path, args: &[&str]) -> bool {
 }
 
 async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-merge-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-merge-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     std::env::set_var("GIT_CEILING_DIRECTORIES", scratch.canonicalize().unwrap());
     let dir = tempfile::Builder::new().prefix("m").tempdir_in(scratch).unwrap();

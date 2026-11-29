@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Regenerate the PROXY_IDS table body in ember/editor-conn/src/rpc_ids.rs for a Code-OSS checkout.
+# Regenerate the PROXY_IDS table body in ember-units/ember-client/editor-conn/src/rpc_ids.rs for a Code-OSS checkout.
 #
-# Usage: ember/editor-conn/scripts/gen_rpc_ids.sh <path-to-vscode-checkout>
+# Usage: ember-units/ember-client/editor-conn/scripts/gen_rpc_ids.sh <path-to-vscode-checkout>
 #
 # The checkout must be the tag in .github/scripts/ose/VERSION (the Code-OSS release OSE is built from).
 #

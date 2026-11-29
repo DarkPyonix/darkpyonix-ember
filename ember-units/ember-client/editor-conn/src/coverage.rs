@@ -1,4 +1,4 @@
-//! The protocol coverage ledger (`ember/editor-conn/coverage.toml`, SPEC FR-E9).
+//! The protocol coverage ledger (`ember-units/ember-client/editor-conn/coverage.toml`, SPEC FR-E9).
 //!
 //! The ledger says, for every `MainThread*` method of the pinned protocol, whether Ember bridges
 //! it, acknowledges it with an empty answer on purpose, leaves it out of scope, or has not built it

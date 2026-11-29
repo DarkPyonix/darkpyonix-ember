@@ -12,7 +12,7 @@ use ember_client::transcript::{Transcript, TranscriptItem};
 use ember_client::wire::{Question, QuestionAnswer};
 
 /// The limits the server enforces (`ANSWER_VALUES_MAX`, `ANSWER_VALUE_CHARS_MAX` in
-/// `ember/server/src/events.rs`).
+/// `ember-units/ember-server/server/src/events.rs`).
 pub const VALUES_MAX: usize = 8;
 pub const VALUE_CHARS_MAX: usize = 1000;
 

@@ -12,7 +12,7 @@
 //!   1-based values.
 //!
 //! Keep in sync with `ember/proxy/static/detach.js` (`buildDetachMessage`,
-//! `buildWorkspaceQuery`). `ember/vectors/bridge/detach_vectors.json` is checked by both.
+//! `buildWorkspaceQuery`). `ember-units/ember-server/vectors/bridge/detach_vectors.json` is checked by both.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn browser_url_matches_shared_vectors() {
         let vectors: Vectors =
-            serde_json::from_str(include_str!("../../vectors/bridge/detach_vectors.json")).unwrap();
+            serde_json::from_str(include_str!("../../../ember-server/vectors/bridge/detach_vectors.json")).unwrap();
         assert!(!vectors.cases.is_empty());
         for case in vectors.cases {
             let inbound = decode(&case.detach.to_string()).unwrap();

@@ -1,5 +1,5 @@
 //! Wire types of the channels API (SPEC FR-T10, FR-T16), copied by shape from the server's
-//! `channels` module (`ember/server/src/channels/`). The client does not depend on the server crate.
+//! `channels` module (`ember-units/ember-server/server/src/channels/`). The client does not depend on the server crate.
 
 use serde::{Deserialize, Serialize};
 

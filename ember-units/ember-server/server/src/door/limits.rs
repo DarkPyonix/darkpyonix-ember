@@ -1,6 +1,6 @@
 //! The door-agnostic parts of the limits: the address key, the global token bucket, the client
 //! address behind trusted proxies and the 429 and 503 answers. Moved without change from
-//! `guest_door.rs`; the tests in `ember/server/tests/fr_t14_guest_limits.rs` pin them.
+//! `guest_door.rs`; the tests in `ember-units/ember-server/server/tests/fr_t14_guest_limits.rs` pin them.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};

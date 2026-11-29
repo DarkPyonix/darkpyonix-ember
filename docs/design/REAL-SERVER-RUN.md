@@ -2,7 +2,7 @@
 
 Status: **written, not yet run.** The script and this note were written without starting any
 process (no build was available and the session does not start servers); the first run by the
-leader is the first verification. Script: `ember/server/scripts/real-server-smoke.sh`.
+leader is the first verification. Script: `ember-units/ember-server/server/scripts/real-server-smoke.sh`.
 
 The demo mode (`EMBER_DEMO_DATA=1`) shows the app with canned data and no server. This harness runs
 the actual app against an actual ember server and ember node on this Mac, with real agent
@@ -26,7 +26,7 @@ Isolation, and why each setting is there:
 
 - The server would otherwise use `~/.ember` and the app `~/Library/Application Support/ember`.
   Both are replaced by `EMBER_DATA_DIR` per process. The app's token lookup uses the same
-  variable (`ember/client/src/token.rs`), so it never falls back to `~/.ember/server-token`.
+  variable (`ember-units/ember-client/core/src/token.rs`), so it never falls back to `~/.ember/server-token`.
 - `TMPDIR` is the run's own folder: the server deletes stale private MCP config files from the
   temporary directory at start (`cleanup_stale_mcp_files`), and another server's files must not
   be among them.
@@ -55,9 +55,9 @@ When a build is missing it exits with code 3 and prints, for one builder at a ti
 (`AGENTS.md`, "Sub-agents and builds"):
 
 ```sh
-(cd ember/server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
-(cd ember/node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
-(cd ember/app    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
+(cd ember-units/ember-server/server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
+(cd ember-units/ember-node/node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
+(cd ember-units/ember-client/app    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
 ```
 
 On 2026-11-07 no release `ember-server` or `ember-node` existed in any worktree, so these builds
@@ -66,15 +66,15 @@ come first.
 ## 3. Commands
 
 ```sh
-ember/server/scripts/real-server-smoke.sh check            # non-interactive, no model call, exit 0 or 1
-ember/server/scripts/real-server-smoke.sh up               # server, node, app, seeded project; prints the steps
-ember/server/scripts/real-server-smoke.sh steps            # print the manual steps again
-ember/server/scripts/real-server-smoke.sh status           # processes, computers, sessions, channels
-ember/server/scripts/real-server-smoke.sh app              # restart the app only
-ember/server/scripts/real-server-smoke.sh server-restart   # restart the server only, keeping its data
-ember/server/scripts/real-server-smoke.sh server-update    # replace the server while shims run (FR-S8, #128)
-ember/server/scripts/real-server-smoke.sh down             # stop app, server, node and the session agents
-ember/server/scripts/real-server-smoke.sh reset            # down, then delete the live run directory
+ember-units/ember-server/server/scripts/real-server-smoke.sh check            # non-interactive, no model call, exit 0 or 1
+ember-units/ember-server/server/scripts/real-server-smoke.sh up               # server, node, app, seeded project; prints the steps
+ember-units/ember-server/server/scripts/real-server-smoke.sh steps            # print the manual steps again
+ember-units/ember-server/server/scripts/real-server-smoke.sh status           # processes, computers, sessions, channels
+ember-units/ember-server/server/scripts/real-server-smoke.sh app              # restart the app only
+ember-units/ember-server/server/scripts/real-server-smoke.sh server-restart   # restart the server only, keeping its data
+ember-units/ember-server/server/scripts/real-server-smoke.sh server-update    # replace the server while shims run (FR-S8, #128)
+ember-units/ember-server/server/scripts/real-server-smoke.sh down             # stop app, server, node and the session agents
+ember-units/ember-server/server/scripts/real-server-smoke.sh reset            # down, then delete the live run directory
 ```
 
 Exit codes: 0 ok, 1 a check failed, 2 usage, 3 a binary is missing, 4 a port is taken.
@@ -94,7 +94,7 @@ option); that token is random per run and opens only that loopback node.
 
 `check` starts its own server and node on `18750`/`18751` (`SMOKE_CHECK_PORT`,
 `SMOKE_CHECK_NODE_PORT`) in a fresh `<repo>/.scratch/real-server-smoke/check`, drives the HTTP API
-with curl and the scripted test agent (`ember/server/src/agents/scripted.rs`: one Bash tool call
+with curl and the scripted test agent (`ember-units/ember-server/server/src/agents/scripted.rs`: one Bash tool call
 that needs approval, then `echo: <text>`), stops everything and exits non-zero if any check
 failed. The app is not started.
 

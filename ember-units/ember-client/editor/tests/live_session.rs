@@ -1,9 +1,9 @@
 //! `EditorSession` against a real OSE server. Ignored by default and gated on `EMBER_OSE_SERVER`
-//! (the same server binary `ember/editor-conn/tests/live_ose.rs` uses):
+//! (the same server binary `ember-units/ember-client/editor-conn/tests/live_ose.rs` uses):
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember/editor/Cargo.toml --test live_session -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --manifest-path ember-units/ember-client/editor/Cargo.toml --test live_session -- --ignored --nocapture
 //! ```
 //!
 //! Flow: start the server on a free port (flags as `ember/proxy/dpx`), `EditorSession::connect_tcp` on
@@ -475,7 +475,7 @@ async fn live_session_probe_hover_codelens_inline() {
 
     // Pack and install the probe the way the regression harness installs extensions.
     let vsix = root.join("ember-probe.vsix");
-    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/ose/regression/probe/pack.py");
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/scripts/ose/regression/probe/pack.py");
     let st = Command::new("python3").arg("-I").arg(&pack).arg(&vsix).status().expect("python3");
     assert!(st.success(), "pack.py failed");
     let ext = root.join("ext");

@@ -103,8 +103,8 @@ fn nfr_l2_no_webview_api_in_sources() {
     rust_files(&root.join("src"), &mut files);
     files.push(root.join("Cargo.toml"));
     // The client core is linked into the launcher process too.
-    rust_files(&root.join("../client/src"), &mut files);
-    files.push(root.join("../client/Cargo.toml"));
+    rust_files(&root.join("../core/src"), &mut files);
+    files.push(root.join("../core/Cargo.toml"));
     assert!(files.len() > 10, "expected to scan the app and client sources, found {files:?}");
     let mut hits = Vec::new();
     for f in &files {

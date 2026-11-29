@@ -45,7 +45,7 @@
 //! - `glob` and `grep` `limit` is clamped to [`MAX_SEARCH_LIMIT`] (1000, the node's own default)
 //!   before the request is sent, so a caller cannot ask the node for an unbounded result list.
 //!   The node still collects every glob match before sorting and truncating; bounding that walk
-//!   is node work (`ember/node/src/fs.rs`, owned by another change) and is recorded in SPEC.
+//!   is node work (`ember-units/ember-node/node/src/fs.rs`, owned by another change) and is recorded in SPEC.
 //! - At most [`FsLimits::concurrent`] relayed operations run at once across all computers (a
 //!   global semaphore, default 8, so at most about 8 x 21 MB of read responses are buffered).
 //!   A request that cannot get a permit within half the timeout answers 503.

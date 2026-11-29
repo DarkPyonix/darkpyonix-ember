@@ -331,7 +331,7 @@ mod tests {
     }
 
     fn scratch() -> tempfile::TempDir {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
     }

@@ -4,7 +4,7 @@
 //! reads the snapshot again when the change counter goes up, without the loading line (the
 //! old snapshot stays on screen until the new one is there). The repository is the folder the
 //! server's git relay uses: the first non-archived session of the project, most recently
-//! updated first, else the first session (`ember/server/src/api/git.rs` `relay`), on that
+//! updated first, else the first session (`ember-units/ember-server/server/src/api/git.rs` `relay`), on that
 //! session's computer. No data, demo mode or a refused watch: no subscription, and the manual
 //! refresh stays as it was.
 

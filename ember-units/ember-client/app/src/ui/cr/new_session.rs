@@ -33,7 +33,7 @@ use crate::ui::home::{
 /// Width of the option popups, a little under the 560 px sheet's field.
 const POPUP_WIDTH: f32 = 440.0;
 
-/// The local computer's id in the server's registry (`ember/server/src/computers`).
+/// The local computer's id in the server's registry (`ember-units/ember-server/server/src/computers`).
 const LOCAL_COMPUTER: &str = "local";
 
 #[derive(Debug, Clone, PartialEq)]

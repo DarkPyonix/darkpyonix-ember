@@ -1,7 +1,7 @@
 # Repository checks. Rust builds and tests run here, not on developer machines.
 #
 #   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5), when present
-#   editor-conn-pin      ember/editor-conn/src/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
+#   editor-conn-pin      ember-units/ember-client/editor-conn/src/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
 #                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
 #                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT
 #                        (scripts/gen-actors/gen.sh --check), and every SUPPORTED_BUILDS commit
@@ -156,8 +156,8 @@ jobs:
       - name: Regenerate rpc_ids.rs at the .github/scripts/ose/VERSION tag and compare
         run: |
           set -euo pipefail
-          if [ ! -f ember/editor-conn/scripts/gen_rpc_ids.sh ] || [ ! -f .github/scripts/ose/VERSION ]; then
-            echo "ember/editor-conn/scripts/gen_rpc_ids.sh or .github/scripts/ose/VERSION not present on this ref; skipping"
+          if [ ! -f ember-units/ember-client/editor-conn/scripts/gen_rpc_ids.sh ] || [ ! -f .github/scripts/ose/VERSION ]; then
+            echo "ember-units/ember-client/editor-conn/scripts/gen_rpc_ids.sh or .github/scripts/ose/VERSION not present on this ref; skipping"
             exit 0
           fi
           tag="$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
@@ -170,50 +170,50 @@ jobs:
           commit="$(git -C "$src" rev-parse HEAD)"
           echo "Code-OSS $tag = $commit"
 
-          bash ember/editor-conn/scripts/gen_rpc_ids.sh "$src" > "$RUNNER_TEMP/generated.txt"
-          sed -n '/^pub const PROXY_IDS: &\[&str\] = &\[$/,/^\];$/p' ember/editor-conn/src/rpc_ids.rs \
+          bash ember-units/ember-client/editor-conn/scripts/gen_rpc_ids.sh "$src" > "$RUNNER_TEMP/generated.txt"
+          sed -n '/^pub const PROXY_IDS: &\[&str\] = &\[$/,/^\];$/p' ember-units/ember-client/editor-conn/src/rpc_ids.rs \
             | sed '1d;$d' > "$RUNNER_TEMP/current.txt"
           if [ ! -s "$RUNNER_TEMP/current.txt" ]; then
-            echo "::error file=ember/editor-conn/src/rpc_ids.rs::PROXY_IDS table not found"
+            echo "::error file=ember-units/ember-client/editor-conn/src/rpc_ids.rs::PROXY_IDS table not found"
             exit 1
           fi
 
           fail=0
           if ! diff -u "$RUNNER_TEMP/current.txt" "$RUNNER_TEMP/generated.txt"; then
-            echo "::error file=ember/editor-conn/src/rpc_ids.rs::PROXY_IDS differs from gen_rpc_ids.sh at Code-OSS $tag; regenerate it"
+            echo "::error file=ember-units/ember-client/editor-conn/src/rpc_ids.rs::PROXY_IDS differs from gen_rpc_ids.sh at Code-OSS $tag; regenerate it"
             fail=1
           fi
-          if ! grep -qx "pub const PINNED_VERSION: &str = \"$tag\";" ember/editor-conn/src/lib.rs; then
-            echo "::error file=ember/editor-conn/src/lib.rs::PINNED_VERSION is not \"$tag\" (.github/scripts/ose/VERSION)"
+          if ! grep -qx "pub const PINNED_VERSION: &str = \"$tag\";" ember-units/ember-client/editor-conn/src/lib.rs; then
+            echo "::error file=ember-units/ember-client/editor-conn/src/lib.rs::PINNED_VERSION is not \"$tag\" (.github/scripts/ose/VERSION)"
             fail=1
           fi
-          if ! grep -qx "pub const PINNED_COMMIT: &str = \"$commit\";" ember/editor-conn/src/lib.rs; then
-            echo "::error file=ember/editor-conn/src/lib.rs::PINNED_COMMIT is not \"$commit\" (Code-OSS $tag)"
+          if ! grep -qx "pub const PINNED_COMMIT: &str = \"$commit\";" ember-units/ember-client/editor-conn/src/lib.rs; then
+            echo "::error file=ember-units/ember-client/editor-conn/src/lib.rs::PINNED_COMMIT is not \"$commit\" (Code-OSS $tag)"
             fail=1
           fi
           exit "$fail"
       - name: Regenerate the MainThread actors at PINNED_COMMIT and compare
         run: |
           set -euo pipefail
-          if [ ! -f ember/editor-conn/scripts/gen-actors/gen.sh ]; then
-            echo "ember/editor-conn/scripts/gen-actors/gen.sh not present on this ref; skipping"
+          if [ ! -f ember-units/ember-client/editor-conn/scripts/gen-actors/gen.sh ]; then
+            echo "ember-units/ember-client/editor-conn/scripts/gen-actors/gen.sh not present on this ref; skipping"
             exit 0
           fi
-          bash ember/editor-conn/scripts/gen-actors/gen.sh --check
+          bash ember-units/ember-client/editor-conn/scripts/gen-actors/gen.sh --check
       - name: Admit every supported Code-OSS build (FR-E10)
         run: |
           set -euo pipefail
-          if [ ! -f ember/editor-conn/scripts/gen-actors/compare.sh ]; then
-            echo "ember/editor-conn/scripts/gen-actors/compare.sh not present on this ref; skipping"
+          if [ ! -f ember-units/ember-client/editor-conn/scripts/gen-actors/compare.sh ]; then
+            echo "ember-units/ember-client/editor-conn/scripts/gen-actors/compare.sh not present on this ref; skipping"
             exit 0
           fi
-          node --test ember/editor-conn/scripts/gen-actors/compare.test.mjs
+          node --test ember-units/ember-client/editor-conn/scripts/gen-actors/compare.test.mjs
           # SUPPORTED_BUILDS: the pin (PINNED_COMMIT) plus every literal commit listed.
-          pinned="$(sed -n 's/^pub const PINNED_COMMIT: &str = "\([0-9a-f]\{40\}\)";$/\1/p' ember/editor-conn/src/lib.rs)"
-          others="$(sed -n '/^pub const SUPPORTED_BUILDS/,/];$/p' ember/editor-conn/src/lib.rs | grep -o 'commit: "[0-9a-f]\{40\}"' | grep -o '[0-9a-f]\{40\}' || true)"
+          pinned="$(sed -n 's/^pub const PINNED_COMMIT: &str = "\([0-9a-f]\{40\}\)";$/\1/p' ember-units/ember-client/editor-conn/src/lib.rs)"
+          others="$(sed -n '/^pub const SUPPORTED_BUILDS/,/];$/p' ember-units/ember-client/editor-conn/src/lib.rs | grep -o 'commit: "[0-9a-f]\{40\}"' | grep -o '[0-9a-f]\{40\}' || true)"
           for commit in $pinned $others; do
             echo "== $commit"
-            bash ember/editor-conn/scripts/gen-actors/compare.sh "$commit"
+            bash ember-units/ember-client/editor-conn/scripts/gen-actors/compare.sh "$commit"
           done
 
   oniguruma:
@@ -235,9 +235,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember/editor
+          workspaces: ember-units/ember-client/editor
       - name: cargo test (Oniguruma link test)
-        working-directory: ember/editor
+        working-directory: ember-units/ember-client/editor
         run: cargo test --locked --test onig_link
 
   windows-node-server:
@@ -256,22 +256,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            ember/node
-            ember/server
-            ember/client
+            ember-units/ember-node/node
+            ember-units/ember-server/server
+            ember-units/ember-client/core
       - name: cargo build (ember-node bins)
-        run: cargo build --locked --manifest-path ember/node/Cargo.toml --bins
+        run: cargo build --locked --manifest-path ember-units/ember-node/node/Cargo.toml --bins
       - name: cargo build (ember-server bins)
-        run: cargo build --locked --manifest-path ember/server/Cargo.toml --bins
+        run: cargo build --locked --manifest-path ember-units/ember-server/server/Cargo.toml --bins
       - name: cargo test (OSE process tree, node)
-        run: cargo test --locked --manifest-path ember/node/Cargo.toml --lib fr_w4_windows_ose_kills_the_tree
+        run: cargo test --locked --manifest-path ember-units/ember-node/node/Cargo.toml --lib fr_w4_windows_ose_kills_the_tree
       # FR-S12 on Windows (#815): the claim door is a named pipe there. The door tests are the
       # unix ones run against the pipe, plus the Windows twins (access list, a taken name, the
       # process snapshot); the client test claims a key over the real pipe.
       - name: cargo test (owner presence, server)
-        run: cargo test --locked --manifest-path ember/server/Cargo.toml --test fr_s12_owner_presence
+        run: cargo test --locked --manifest-path ember-units/ember-server/server/Cargo.toml --test fr_s12_owner_presence
       - name: cargo test (owner presence, client)
-        run: cargo test --locked --manifest-path ember/client/Cargo.toml --test fr_s12_owner_client
+        run: cargo test --locked --manifest-path ember-units/ember-client/core/Cargo.toml --test fr_s12_owner_client
 
   rust:
     name: Cargo test (${{ matrix.crate }})
@@ -281,6 +281,20 @@ jobs:
       fail-fast: false
       matrix:
         crate: [server, node, transport, transfer, hub, client, bridge, gateway, ide-webview, editor-conn, editor, app]
+        # Each crate's folder under the D58 layout (#1173); the job names keep the crate names.
+        include:
+          - { crate: server, dir: ember-units/ember-server/server }
+          - { crate: node, dir: ember-units/ember-node/node }
+          - { crate: transport, dir: drivers/ember-network/transport }
+          - { crate: transfer, dir: drivers/ember-network/transfer }
+          - { crate: hub, dir: drivers/ember-network/hub }
+          - { crate: client, dir: ember-units/ember-client/core }
+          - { crate: bridge, dir: ember-units/ember-client/bridge }
+          - { crate: gateway, dir: ember-units/ember-client/gateway }
+          - { crate: ide-webview, dir: ember-units/ember-client/ide-webview }
+          - { crate: editor-conn, dir: ember-units/ember-client/editor-conn }
+          - { crate: editor, dir: ember-units/ember-client/editor }
+          - { crate: app, dir: ember-units/ember-client/app }
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
@@ -290,8 +304,8 @@ jobs:
       - id: present
         name: Crate present?
         run: |
-          if [ -f "ember/${{ matrix.crate }}/Cargo.toml" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
-          else echo "ember/${{ matrix.crate }}/Cargo.toml not present on this ref; skipping"; echo "yes=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -f "${{ matrix.dir }}/Cargo.toml" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
+          else echo "${{ matrix.dir }}/Cargo.toml not present on this ref; skipping"; echo "yes=false" >> "$GITHUB_OUTPUT"; fi
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:
@@ -299,10 +313,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: steps.present.outputs.yes == 'true'
         with:
-          workspaces: ember/${{ matrix.crate }}
+          workspaces: ${{ matrix.dir }}
       - name: cargo clippy (server)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
-        working-directory: ember/server
+        working-directory: ember-units/ember-server/server
         run: cargo clippy --locked -- -D warnings
       - name: Renderer system libraries
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'app'
@@ -316,11 +330,11 @@ jobs:
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'app'
         # tests/no_webview.rs reads the whole dependency graph with `cargo metadata
         # --offline`, which needs the crates of every platform on disk, not only Linux's.
-        working-directory: ember/app
+        working-directory: ember-units/ember-client/app
         run: cargo fetch --locked
       - name: cargo test
         if: steps.present.outputs.yes == 'true'
-        working-directory: ember/${{ matrix.crate }}
+        working-directory: ${{ matrix.dir }}
         run: |
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
 
@@ -343,7 +357,7 @@ jobs:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember/app
+          workspaces: ember-units/ember-client/app
           key: android-dev
       - uses: actions/setup-java@v4
         with:
@@ -362,7 +376,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-ember-${{ hashFiles('ember/app/Cargo.lock') }}
+          key: gradle-android-ember-${{ hashFiles('ember-units/ember-client/app/Cargo.lock') }}
           restore-keys: gradle-android-ember-
       - name: Install the Dioxus CLI
         run: |
@@ -377,7 +391,7 @@ jobs:
       - name: Build the APK
         run: |
           set -o pipefail
-          cd ember/app
+          cd ember-units/ember-client/app
           log="$RUNNER_TEMP/build-android.log"
           for attempt in 1 2 3; do
             if ./scripts/build-android.sh --release --cargo-args=--locked 2>&1 | tee "$log"; then
@@ -394,7 +408,7 @@ jobs:
         # The release Rust profile produces a debug-signed APK when no keystore is configured.
         run: |
           set -euo pipefail
-          apk=ember/app/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
+          apk=ember-units/ember-client/app/target/dx/ember-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
           unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libmain.so'
           ls -lh "$apk"

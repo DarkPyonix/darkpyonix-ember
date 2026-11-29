@@ -42,7 +42,7 @@ fn serve(server_t: &Transport) -> Arc<Devices> {
 }
 
 fn scratch() -> tempfile::TempDir {
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
     std::fs::create_dir_all(&base).unwrap();
     tempfile::tempdir_in(base).unwrap()
 }

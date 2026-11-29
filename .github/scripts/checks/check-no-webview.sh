@@ -3,19 +3,19 @@
 # Per INTENT D44 Option A and SPEC FR-E8: only the editor window's webview host module
 # may interface with platform webviews for extension content.
 #
-# 1. Sources: no webview API is named in launcher-process code (ember/app/ and ember/client/).
+# 1. Sources: no webview API is named in launcher-process code (ember-units/ember-client/app/ and ember-units/ember-client/core/).
 # 2. Manifests: no webview crate is declared there.
 # 3. Dependency graph: if cargo is available, no webview crate is reachable from ember-app on
 #    any target (`cargo tree --target all`; resolves the graph without compiling).
 #
-# ember/app/tests/no_webview.rs runs the same checks under `cargo test`.
+# ember-units/ember-client/app/tests/no_webview.rs runs the same checks under `cargo test`.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
 dirs=()
-for d in ember/app ember/client; do
+for d in ember-units/ember-client/app ember-units/ember-client/core; do
   [ -d "$d" ] && dirs+=("$d")
 done
 if [ "${#dirs[@]}" -eq 0 ]; then
@@ -48,8 +48,8 @@ for d in "${dirs[@]}"; do
   fi
 done
 
-if [ -f ember/app/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
-  tree="$(cargo tree --manifest-path ember/app/Cargo.toml --target all --edges normal,build --prefix none --format '{p}' 2>&1)" || {
+if [ -f ember-units/ember-client/app/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
+  tree="$(cargo tree --manifest-path ember-units/ember-client/app/Cargo.toml --target all --edges normal,build --prefix none --format '{p}' 2>&1)" || {
     echo "cargo tree failed:" >&2
     echo "$tree" >&2
     exit 1

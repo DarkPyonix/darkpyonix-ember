@@ -3,7 +3,7 @@
 // need re-generating when a grammar or a sample changes.
 //
 //   OSE=<unpacked Code-OSS server dir>   (it holds node, node_modules/vscode-textmate and vscode-oniguruma)
-//   "$OSE/node" ember/editor/tests/fixtures/textmate/generate-golden.cjs "$OSE"
+//   "$OSE/node" ember-units/ember-client/editor/tests/fixtures/textmate/generate-golden.cjs "$OSE"
 //
 // The files record vscode-textmate and vscode-oniguruma versions so a change of engine shows in review.
 const fs = require("fs");

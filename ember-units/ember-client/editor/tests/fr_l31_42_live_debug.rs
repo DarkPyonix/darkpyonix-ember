@@ -5,8 +5,8 @@
 //! `python3` on the PATH (in CI, where `CI` is set, a missing `python3` fails the test):
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --locked --manifest-path ember/editor/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --locked --manifest-path ember-units/ember-client/editor/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
 //! ```
 //!
 //! `EMBER_DEBUGPY_EXTENSION` and `EMBER_PYTHON_EXTENSION` override the extension ids to install

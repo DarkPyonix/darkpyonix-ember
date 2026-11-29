@@ -5,7 +5,7 @@
 //! auto-save (Code-OSS `files.autoSave`: off, afterDelay with `files.autoSaveDelay` 1000 ms, and
 //! onFocusChange).
 //!
-//! The pure parts are here and tested in `ember/app/tests/fr_l31_save_states.rs`; [`view`] draws them and is
+//! The pure parts are here and tested in `ember-units/ember-client/app/tests/fr_l31_save_states.rs`; [`view`] draws them and is
 //! called from the window (`editor_workbench.rs`) at a few points only, so the window's own code
 //! changes little.
 

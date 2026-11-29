@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 #[tokio::test]
 async fn fr_g8_gh_missing_answers_409_in_korean() {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-prs-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-prs-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::Builder::new().prefix("m").tempdir_in(&scratch).unwrap();
     let repo: PathBuf = dir.path().canonicalize().unwrap();
@@ -26,7 +26,7 @@ async fn fr_g8_gh_missing_answers_409_in_korean() {
 
 #[tokio::test]
 async fn fr_g10_gh_missing_answers_409_for_the_detail() {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-prs-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-prs-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::Builder::new().prefix("d").tempdir_in(&scratch).unwrap();
     let repo: PathBuf = dir.path().canonicalize().unwrap();

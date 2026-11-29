@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
             AndroidNotifications.permissionAnswered()
         }
 
-    // One back step in the app (ember/app/src/ui/back.rs). False: the app did not handle it.
+    // One back step in the app (ember-units/ember-client/app/src/ui/back.rs). False: the app did not handle it.
     private external fun emberBack(): Boolean
 
     override fun onCreate(savedInstanceState: Bundle?) {

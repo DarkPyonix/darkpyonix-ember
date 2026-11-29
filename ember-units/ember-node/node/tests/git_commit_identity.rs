@@ -13,7 +13,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-commit-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-commit-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     // The scratch directory sits inside this repository's work tree; stop git's upward search
     // there, so a plain directory below it is "not a repository".

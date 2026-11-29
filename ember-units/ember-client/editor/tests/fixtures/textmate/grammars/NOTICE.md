@@ -3,7 +3,7 @@
 The `.tmLanguage.json` files in this folder are copies of the grammars that Code-OSS 1.139.1 ships in its
 built-in extensions, taken unchanged. The tests tokenize with them. No grammar is part of the product: the
 editor reads the grammars of the extensions an OSE server has installed. This folder is test data only and is
-kept out of every package and release (see `ember/editor/Cargo.toml`, `exclude`).
+kept out of every package and release (see `ember-units/ember-client/editor/Cargo.toml`, `exclude`).
 
 Each file names its upstream in its own `information_for_contributors` and `version` fields; the table
 repeats them. The licence of every upstream is MIT (read from the upstream repository's LICENSE file); the

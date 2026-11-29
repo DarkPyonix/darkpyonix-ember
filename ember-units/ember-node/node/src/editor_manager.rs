@@ -756,7 +756,7 @@ mod tests {
     /// FR-W7a (D56): the pinned OSE release follows `.github/scripts/ose/VERSION`.
     #[test]
     fn fr_w7a_ose_release_follows_ember_ose_version() {
-        let version = include_str!("../../../.github/scripts/ose/VERSION").trim();
+        let version = include_str!("../../../../.github/scripts/ose/VERSION").trim();
         assert_eq!(OSE_RELEASE, format!("ose-v{version}"));
     }
 

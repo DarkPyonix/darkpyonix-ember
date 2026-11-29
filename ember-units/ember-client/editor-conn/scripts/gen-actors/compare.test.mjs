@@ -1,4 +1,4 @@
-// node --test ember/editor-conn/scripts/gen-actors/compare.test.mjs
+// node --test ember-units/ember-client/editor-conn/scripts/gen-actors/compare.test.mjs
 // FR-E10: compare.mjs admits a commit only with the same proxy ids and the same signature of every
 // bridged method; line numbers and non-bridged methods may differ.
 

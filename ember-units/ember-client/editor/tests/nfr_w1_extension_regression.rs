@@ -14,7 +14,7 @@
 //!   `expected.json`. Ignored by default and gated on `OSE_REGRESS_ADDR`:
 //!
 //! ```sh
-//! export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+//! export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
 //! .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 //! ```
 //!
@@ -46,7 +46,7 @@ use ember_editor::{EditorSession, SessionConfig, SessionUpdate};
 use serde_json::{json, Value};
 
 fn regression_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/ose/regression")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/scripts/ose/regression")
 }
 
 fn read_json(name: &str) -> Value {

@@ -1,6 +1,6 @@
 //! State classes for the workbench chrome (FR-L14, INTENT D23, #143).
 //!
-//! The renderer's stylo does not parse `:has()`, so `ember/app/assets/code-oss/workbench-has.patch`
+//! The renderer's stylo does not parse `:has()`, so `ember-units/ember-client/app/assets/code-oss/workbench-has.patch`
 //! turns each `:has()` rule into a class on the element that owned the rule. These functions
 //! decide which classes an element carries. They are plain, so each class has a unit test without
 //! rendering. [`chrome`] is the HTML page that calls them (dioxus-compose FR-34), and

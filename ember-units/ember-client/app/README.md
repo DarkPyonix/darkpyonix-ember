@@ -3,12 +3,12 @@
 The launcher and conversation UI, written in Rust on
 [dioxus-compose](https://github.com/DarkPyonix/dioxus-compose): `rsx!` components drawn by a
 Compose renderer, with **no webview** (E1, NFR-L2). All data comes from `ember-client`
-(`../client`): sync engine, state reducer, transcripts, cache.
+(`../core`): sync engine, state reducer, transcripts, cache.
 
 ## Run
 
 ```sh
-cd ember/app
+cd ember-units/ember-client/app
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # the main server (default shown)
 ```
 
@@ -47,7 +47,7 @@ target (`rustup target add aarch64-linux-android`) and a JDK no newer than 21 in
 (the Android Gradle plugin's `jlink` step fails above 21).
 
 ```sh
-cd ember/app
+cd ember-units/ember-client/app
 JAVA_HOME=$(/usr/libexec/java_home -v 21) ./scripts/build-android.sh     # debug APK, arm64-v8a
 adb install -r target/dx/ember-app/debug/android/app/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
@@ -87,7 +87,7 @@ copies the device's peer id to the server by hand:
    and the line for the device:
 
    ```sh
-   cd ember/server
+   cd ember-units/ember-server/server
    EMBER_TRANSPORT=1 EMBER_TRANSPORT_LISTEN=0.0.0.0:7444 cargo run
    # ember server peer id: 6f1c...
    # ember server peer addr: {"peer":"6f1c...","relays":[...],"direct":["192.168.0.10:7444"]}
@@ -120,7 +120,7 @@ copies the device's peer id to the server by hand:
 3. On the server's computer, allow the device:
 
    ```sh
-   cd ember/server
+   cd ember-units/ember-server/server
    cargo run -- owner devices add <peer id> phone
    ```
 
@@ -156,7 +156,7 @@ crate version as `versionName`.
 `cargo test` runs the view-model, prefs, config, IDE, export and server-shape unit tests, and
 `tests/no_webview.rs` (NFR-L2): no webview crate in the resolved dependency graph on any
 target, no webview API named in the app's or `ember-client`'s sources.
-`../../.github/scripts/checks/check-no-webview.sh` does the same without compiling (CI job `no-webview`).
+`../../../.github/scripts/checks/check-no-webview.sh` does the same without compiling (CI job `no-webview`).
 
 ## Structure
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # May a Code-OSS commit join the supported set? (SPEC FR-E10, INTENT D50)
 #
-# Usage: ember/editor-conn/scripts/gen-actors/compare.sh <commit>
+# Usage: ember-units/ember-client/editor-conn/scripts/gen-actors/compare.sh <commit>
 #
 # Downloads extHost.protocol.ts at <commit> into .scratch/gen-actors/, generates its actor table
 # with gen.mjs, and runs compare.mjs against the pinned src/actors/generated.rs, src/rpc_ids.rs and

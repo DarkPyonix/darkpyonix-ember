@@ -313,7 +313,7 @@ pub fn test_services() -> &'static Services {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/test-data");
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/test-data");
         let config = crate::config::AppConfig::from_values(
             Some("http://127.0.0.1:9".to_string()),
             Some(data.clone()),

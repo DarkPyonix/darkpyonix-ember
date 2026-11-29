@@ -74,13 +74,13 @@ accounts or computer switching.
 
 | Path | What |
 | ---- | ---- |
-| `ember/server/` | ember server (Rust) |
-| `ember/node/` | ember node, the execution daemon (Rust) |
-| `ember/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
-| `ember/transfer/` | device-side file transfer over `ember-transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
-| `ember/client/` | the client core below the dioxus-compose UI |
+| `ember-units/ember-server/server/` | ember server (Rust) |
+| `ember-units/ember-node/node/` | ember node, the execution daemon (Rust) |
+| `drivers/ember-network/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
+| `drivers/ember-network/transfer/` | device-side file transfer over `ember-transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
+| `ember-units/ember-client/core/` | the client core below the dioxus-compose UI |
 | `ember/proxy/` | the IDE window wrapping layer (Python) |
-| `ember/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember-bridge`, FR-B1–B4) |
+| `ember-units/ember-client/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember-bridge`, FR-B1–B4) |
 | `extensions/` | editor extensions: `vscode-darkpyonix`, `vscode-darkpyonix-theme`, `intellij-darkpyonix` |
 
 ### 1.4 Relationship to `ember/proxy/` today
@@ -101,7 +101,7 @@ topology as follows (`INTENT.md` D13, *[provisional]*):
 
 Every arrow marked P2P in the diagram is HTTP carried over `ember-transport` (`FR-N1`, `FR-N5`):
 **one transport stream = one HTTP/1.1 connection**, so the server and node routers, their
-WebSockets and the client's push channel run unchanged. Nothing outside `ember/transport/` names the
+WebSockets and the client's push channel run unchanged. Nothing outside `drivers/ember-network/transport/` names the
 backend; tests use the in-memory `MemNetwork`.
 
 ```
@@ -119,10 +119,10 @@ backend; tests use the in-memory `MemNetwork`.
 | `PeerGate` | `ember-transport` | Allow-list checked at accept (before any request); revoking closes the peer's open connections |
 | `Dialer` | `ember-transport` | One cached connection per (peer, service), a fresh stream per request/WebSocket, re-dial after close |
 | `HttpListener::with_gate` | `ember-transport` | `axum::serve` over a gated transport listener |
-| `NodeClient` | `ember/node/src/client.rs` | Same API over HTTP (`new`) or the transport (`over_transport`) |
-| Devices | `ember/server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
-| Computers by peer | `ember/server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
-| `Api` | `ember/client/src/api.rs` | Same API and push socket over HTTP (`new`) or the transport (`over_transport`) |
+| `NodeClient` | `ember-units/ember-node/node/src/client.rs` | Same API over HTTP (`new`) or the transport (`over_transport`) |
+| Devices | `ember-units/ember-server/server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
+| Computers by peer | `ember-units/ember-server/server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
+| `Api` | `ember-units/ember-client/core/src/api.rs` | Same API and push socket over HTTP (`new`) or the transport (`over_transport`) |
 
 On the default letify backend, the main server runs the TCP relay and UDP QAD address
 observer by default on port 7443 (FR-N2). Devices discover signed addresses and exchange relay
@@ -209,7 +209,7 @@ API, not a generic transport:
 }
 ```
 
-Implemented as `ember/proxy/static/detach.js` (webview) and the `ember/bridge/` crate (native; message
+Implemented as `ember/proxy/static/detach.js` (webview) and the `ember-units/ember-client/bridge/` crate (native; message
 types, `WebviewBridge`). Concretely: positions are **0-based**; the payload
 crosses as a JSON string; there is no `version` (D15); `tab_detach` also carries the additive fields `workspace.folder`,
 `screen`, `label`, `editor` and `sentAtMs`; the WKWebView handler is named `emberBridge`, and

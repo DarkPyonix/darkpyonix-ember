@@ -1,4 +1,4 @@
-//! HTTP client for the main server's `/api` (see `ember/server/src/api/mod.rs`).
+//! HTTP client for the main server's `/api` (see `ember-units/ember-server/server/src/api/mod.rs`).
 //!
 //! An [`Api`] reaches the server one of two ways, behind the same methods:
 //!
@@ -1045,7 +1045,7 @@ impl Api {
 
     /// One request below `/api` (`path` may carry a query string), answered with the status and
     /// the body as they came, whatever the status. For the app's calls this crate does not wrap
-    /// yet (`ember/app/src/server.rs`), so they take the same reach, over plain HTTP with the
+    /// yet (`ember-units/ember-client/app/src/server.rs`), so they take the same reach, over plain HTTP with the
     /// token and owner key rules of every other call, or over the transport (SPEC `FR-N9`).
     pub async fn raw_request(
         &self,

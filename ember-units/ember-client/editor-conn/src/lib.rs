@@ -193,13 +193,13 @@ mod tests {
     /// crate must be pinned to the same tag.
     #[test]
     fn pin_matches_ose_version() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/ose/VERSION");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/scripts/ose/VERSION");
         let version = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         assert_eq!(
             version.trim(),
             PINNED_VERSION,
             ".github/scripts/ose/VERSION and ember_editor_conn::PINNED_VERSION differ: regenerate src/rpc_ids.rs with \
-             ember/editor-conn/scripts/gen_rpc_ids.sh at the new tag and update PINNED_VERSION / PINNED_COMMIT"
+             ember-units/ember-client/editor-conn/scripts/gen_rpc_ids.sh at the new tag and update PINNED_VERSION / PINNED_COMMIT"
         );
     }
 

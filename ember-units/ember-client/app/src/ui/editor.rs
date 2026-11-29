@@ -2837,7 +2837,7 @@ mod tests {
     fn fr_l31_tooltip_and_base_name() {
         assert_eq!(tooltip_text("저장", ""), "저장");
         assert_eq!(tooltip_text("저장", "Ctrl+S"), "저장  Ctrl+S");
-        assert_eq!(base_name("ember/app/src/lib.rs"), "lib.rs");
+        assert_eq!(base_name("ember-units/ember-client/app/src/lib.rs"), "lib.rs");
         assert_eq!(base_name("lib.rs"), "lib.rs");
     }
 

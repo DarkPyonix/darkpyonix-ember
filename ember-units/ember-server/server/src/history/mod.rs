@@ -4,7 +4,7 @@
 //! Codex under `~/.codex/sessions`). The importers here read one such file into a neutral
 //! [`Transcript`], which [`to_events`] turns into the server's [`AgentEvent`]s so the history can
 //! be stored like any live session. The format and its edge cases are pinned by the shared
-//! vectors in `ember/vectors/transcripts/` (see its `SCHEMA.md`), which the Python adapters in
+//! vectors in `ember-units/ember-server/vectors/transcripts/` (see its `SCHEMA.md`), which the Python adapters in
 //! `ember/proxy/dpx/agents/` are tested against too.
 
 use std::path::Path;
@@ -227,7 +227,7 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vectors/transcripts")
     }
 
-    /// Runs `agent`'s importer over every vector under `ember/vectors/transcripts/<dir>/`.
+    /// Runs `agent`'s importer over every vector under `ember-units/ember-server/vectors/transcripts/<dir>/`.
     fn run_vectors(agent: AgentKind, dir: &str) {
         let mut cases: Vec<PathBuf> = std::fs::read_dir(vectors_dir().join(dir))
             .expect("vector dir")

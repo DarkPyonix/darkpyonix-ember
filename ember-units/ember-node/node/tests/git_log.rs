@@ -13,7 +13,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-log-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-log-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::Builder::new().prefix("g").tempdir_in(scratch).unwrap();
     let repo = dir.path().canonicalize().unwrap();

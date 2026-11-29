@@ -4,8 +4,8 @@
 //! `EMBER_OSE_SERVER`, like `live_session.rs`:
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember/editor/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --manifest-path ember-units/ember-client/editor/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
 //! ```
 //!
 //! Not covered here: an install or an uninstall through the server CLI while this OSE runs

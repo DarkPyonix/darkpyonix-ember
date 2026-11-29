@@ -2,8 +2,8 @@
 //! `.github/scripts/ose/VERSION`). Ignored by default and gated on `EMBER_OSE_SERVER`:
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember/editor-conn/Cargo.toml --test live_ose -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --manifest-path ember-units/ember-client/editor-conn/Cargo.toml --test live_ose -- --ignored --nocapture
 //! ```
 //!
 //! Optional: `EMBER_OSE_VERBOSE=1` prints every extension-host → Ember call (and extension
@@ -435,7 +435,7 @@ impl Drop for Census {
 #[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn live_ose_end_to_end() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
-        eprintln!("[live-ose] EMBER_OSE_SERVER not set; skipping (ember/editor-conn/scripts/fetch-ose-artifact.sh prints it)");
+        eprintln!("[live-ose] EMBER_OSE_SERVER not set; skipping (ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh prints it)");
         return;
     };
     assert!(bin.is_file(), "EMBER_OSE_SERVER={} is not a file", bin.display());

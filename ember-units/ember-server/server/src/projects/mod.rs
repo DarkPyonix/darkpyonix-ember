@@ -19,8 +19,8 @@ use crate::computers::LOCAL;
 use crate::store::{now_ms, Store};
 
 /// The project everyone starts in (FR-L13, D28). It cannot be deleted, renamed or given a
-/// leader. The client defines the same string in `ember/app/src/ui/project.rs`
-/// (`DEFAULT_PROJECT_NAME`) and `ember/app/src/ui/home.rs` (`DEFAULT_PROJECT`).
+/// leader. The client defines the same string in `ember-units/ember-client/app/src/ui/project.rs`
+/// (`DEFAULT_PROJECT_NAME`) and `ember-units/ember-client/app/src/ui/home.rs` (`DEFAULT_PROJECT`).
 pub const DEFAULT_PROJECT_NAME: &str = "기본 프로젝트";
 
 /// Longest project name in characters (the client's `NAME_MAX_CHARS`).

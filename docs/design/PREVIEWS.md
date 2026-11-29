@@ -42,7 +42,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | Variable | Meaning | Default |
 |---|---|---|
 | `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is captured (no pairs, no `uv` needed). | none |
-| `EMBER_APP_BIN` | The client binary. A debug build, because the review hooks exist in debug builds only. | `ember/app/target/debug/ember-app` |
+| `EMBER_APP_BIN` | The client binary. A debug build, because the review hooks exist in debug builds only. | `ember-units/ember-client/app/target/debug/ember-app` |
 | `OUT_DIR` | Output folder. | `.scratch/preview/` |
 | `CHROME_BIN` | The browser that renders the mockup. | Playwright's cached Chromium, then Google Chrome |
 
@@ -122,7 +122,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 | 변수 | 뜻 | 기본값 |
 |---|---|---|
 | `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 캡처한다(짝 이미지 없음, `uv` 불필요). | 없음 |
-| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅이 디버그 빌드에만 있으므로 디버그 빌드를 쓴다. | `ember/app/target/debug/ember-app` |
+| `EMBER_APP_BIN` | 클라이언트 바이너리. 리뷰 훅이 디버그 빌드에만 있으므로 디버그 빌드를 쓴다. | `ember-units/ember-client/app/target/debug/ember-app` |
 | `OUT_DIR` | 출력 폴더. | `.scratch/preview/` |
 | `CHROME_BIN` | 목업을 그리는 브라우저. | Playwright가 받아 둔 Chromium, 없으면 Google Chrome |
 

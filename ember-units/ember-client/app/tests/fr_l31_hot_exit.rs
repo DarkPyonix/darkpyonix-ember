@@ -17,7 +17,7 @@ const NOW: u64 = 1_800_000_000_000;
 
 /// A folder under the repository's `.scratch/` (nothing a test makes goes outside the repository).
 fn scratch() -> tempfile::TempDir {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
     std::fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(root).unwrap()
 }

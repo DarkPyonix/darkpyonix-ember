@@ -5,7 +5,7 @@
 //! The decisions are plain functions and types in the first half of this file, unit-tested
 //! without a renderer. The components in the second half only hand them to dioxus-compose.
 //!
-//! The routines live on the server's schedule API (FR-A8, `ember/server/src/schedules/`),
+//! The routines live on the server's schedule API (FR-A8, `ember-units/ember-server/server/src/schedules/`),
 //! wrapped by `ember-client`: list, create, edit, pause and resume, run now and run history.
 //! The server has no name, model or permission mode per schedule and no event trigger, so the
 //! name is the first line of the prompt (also the session title), model and mode show the

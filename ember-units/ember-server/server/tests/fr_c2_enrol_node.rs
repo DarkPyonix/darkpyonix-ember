@@ -4,8 +4,8 @@
 //!
 //! CI compiled and ran the tests of PR #614. The write-failure tests and everything from the N2b
 //! follow-up (the preflight tests and the scripted STUB door at the end) have not been compiled. Every expected value was read from
-//! `ember/server/src/enrol_door.rs`, `ember/server/src/computers/enrol.rs` and
-//! `ember/node/src/enrol_cli.rs`.
+//! `ember-units/ember-server/server/src/enrol_door.rs`, `ember-units/ember-server/server/src/computers/enrol.rs` and
+//! `ember-units/ember-node/node/src/enrol_cli.rs`.
 //!
 //! The door allows one poll per enrolment per 2 s, so the node polls every 2100 ms here and a test
 //! confirms long before the first poll (a happy-path test takes about 2.1 s). HTTPS is NOT tested:

@@ -156,7 +156,7 @@ marketplaces never mix; settings there are separate from a desktop VS Code's.
 | `--announce-file PATH` | (none) | none |
 
 The URL it announces is what ember server's "Open IDE" returns as the `vscode` target
-(`EMBER_IDE_COMPUTERS` → `ide_url`, see `ember/server/src/api/ide.rs`).
+(`EMBER_IDE_COMPUTERS` → `ide_url`, see `ember-units/ember-server/server/src/api/ide.rs`).
 
 Tests (stdlib only; the middleware test is skipped without FastAPI):
 `python3 -m unittest discover -s tests -t .`
@@ -327,7 +327,7 @@ this machine's folder paths verbatim.
 Drag an editor tab out of its tab strip and drop it where VS Code does not take it (past
 48 px from the strip, or outside the window) and the tab moves to a new IDE window on the
 same workspace, opened at the cursor. `static/detach.js` does the webview side; the native
-side is the Rust crate `ember/bridge/` (`ember-bridge`) in this repository.
+side is the Rust crate `ember-units/ember-client/bridge/` (`ember-bridge`) in this repository.
 
 **Never both.** detach.js never cancels or synthesises drag events. It decides at `dragend`,
 and only when `dataTransfer.dropEffect === 'none'`: every VS Code drop target (the tab strip
@@ -383,7 +383,7 @@ Positions on the bridge are 0-based (`line`, `column`).
    If the popup is blocked (`dragend` is not an activation-triggering event), a toast offers
    an "Open" button.
 
-The URL form is checked against `ember/vectors/bridge/detach_vectors.json` by both the JS tests
+The URL form is checked against `ember-units/ember-server/vectors/bridge/detach_vectors.json` by both the JS tests
 and `ember-bridge`.
 
 Tests (no npm install, no browser):

@@ -121,7 +121,7 @@ see. Built-ins are never blocked (D5), so leakage is measured and then fixed in 
 ## Keeping the runtime token out of the shell
 
 Today the token is exported to the agent process as `EMBER_RUNTIME_TOKEN`
-(`ember/server/src/a2a/mod.rs`), so `env` or a prompt injection can read it. Options:
+(`ember-units/ember-server/server/src/a2a/mod.rs`), so `env` or a prompt injection can read it. Options:
 
 | Option | Gain | Cost |
 |---|---|---|

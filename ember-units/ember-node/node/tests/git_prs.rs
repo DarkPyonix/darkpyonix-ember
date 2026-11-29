@@ -13,7 +13,7 @@ use ember_node::{api::{self, Node}, config::NodeConfig};
 use serde_json::{json, Value};
 
 fn scratch() -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-prs-tests");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-prs-tests");
     std::fs::create_dir_all(&dir).unwrap();
     dir.canonicalize().unwrap()
 }

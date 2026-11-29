@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the FR-T7 team runner against real agents (#82, docs/design/POST-1-0-REAL-TEAMS.md 4.2).
 #
-#   EMBER_E2E_TEAM_LEAD_ACCOUNT=<id> EMBER_E2E_TEAM_MATE_ACCOUNT=<id> ember/server/scripts/team-run.sh
+#   EMBER_E2E_TEAM_LEAD_ACCOUNT=<id> EMBER_E2E_TEAM_MATE_ACCOUNT=<id> ember-units/ember-server/server/scripts/team-run.sh
 #
 # The two accounts must already be logged in (Ember does not log in for you, FR-U1); a missing
 # one ends the run as skipped. EMBER_E2E_TEAM_COMPUTER=<computer id> makes it a two-computer run

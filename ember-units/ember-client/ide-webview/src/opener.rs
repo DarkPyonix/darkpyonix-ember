@@ -401,7 +401,7 @@ mod tests {
         for overlay in ["__overlay", "overlay.css", "data-xmo", "xmo-", "insertRule", "createElement('style')", "<link", "<style"] {
             assert!(!script.contains(overlay), "the --vscode init script must not carry {overlay:?}");
         }
-        let proxy_css = include_str!("../../proxy/static/overlay.css");
+        let proxy_css = include_str!("../../../../ember/proxy/static/overlay.css");
         let first_rule = proxy_css.lines().find(|l| l.contains('{')).expect("overlay.css has a rule");
         assert!(!script.contains(first_rule.trim()));
         // The `--url` mode (behind the proxy) does not inject them a second time.
@@ -413,7 +413,7 @@ mod tests {
     /// The window's copy of detach.js is the proxy's, byte for byte.
     #[test]
     fn fr_b1_detach_js_copy_matches_the_proxy() {
-        assert_eq!(DETACH_JS, include_str!("../../proxy/static/detach.js"));
+        assert_eq!(DETACH_JS, include_str!("../../../../ember/proxy/static/detach.js"));
     }
 
     #[test]

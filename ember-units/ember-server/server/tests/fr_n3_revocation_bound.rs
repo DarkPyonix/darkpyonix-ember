@@ -3,7 +3,7 @@
 //! `DELETE /api/devices/{peer}` and a device removed on the hub (`FakeHub`), which the server's
 //! devices sync turns into `Devices::sync_from_hub`, which calls `PeerGate::revoke`.
 //!
-//! The heartbeat is 5 s (the bound `ember/transport/tests/gate.rs` uses for its first backend).
+//! The heartbeat is 5 s (the bound `drivers/ember-network/transport/tests/gate.rs` uses for its first backend).
 //! SPEC also says a device on the default transport sees close code 401 within a second, so the local path
 //! asserts one second. Waits carry larger timeouts, so a slow CI machine fails on the product
 //! bound and not on a hung wait.

@@ -716,7 +716,7 @@ mod tests {
             assert!(m.contains(word), "{word} missing from {m}");
         }
         assert!(!m.contains("  "), "line continuation left a double space: {m}");
-        let script = include_str!("../../server/scripts/install-ose.sh");
+        let script = include_str!("../../../ember-server/server/scripts/install-ose.sh");
         assert!(script.contains("/.local/share"), "install-ose.sh no longer unpacks into ~/.local/share");
     }
 

@@ -2,7 +2,7 @@
 //! `EMBER_OSE_EXTENSIONS`, the `extensions` folder of an unpacked OSE server:
 //!
 //! ```sh
-//! export EMBER_OSE_EXTENSIONS="$(dirname "$(ember/editor-conn/scripts/fetch-ose-artifact.sh)")/../extensions"
+//! export EMBER_OSE_EXTENSIONS="$(dirname "$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)")/../extensions"
 //! cargo test -p ember-editor --test textmate_real_grammars -- --ignored --nocapture
 //! ```
 

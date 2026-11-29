@@ -1,7 +1,7 @@
 //! The accept loop of a door: the connection cap, the header-read timeout, the peer address in
 //! every request and the graceful shutdown. Moved without change from `guest_door.rs`
 //! (`GuestDoor::serve_capped`, which now calls this); the tests in
-//! `ember/server/tests/fr_t14_guest_limits.rs` and `fr_t14_guest_door_characterization.rs` pin it.
+//! `ember-units/ember-server/server/tests/fr_t14_guest_limits.rs` and `fr_t14_guest_door_characterization.rs` pin it.
 
 use std::sync::Arc;
 use std::time::Duration;

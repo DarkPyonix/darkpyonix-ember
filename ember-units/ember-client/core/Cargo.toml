@@ -11,7 +11,7 @@ license = "Apache-2.0"
 # crate binds the transport and hands an `Api::over_transport` to `Client::with_api`.
 [dependencies]
 # Only the HTTP-over-streams layer; the backend feature is enabled by whoever binds a transport.
-ember-transport = { path = "../transport", default-features = false, features = ["http"] }
+ember-transport = { path = "../../../drivers/ember-network/transport", default-features = false, features = ["http"] }
 # File transfer (FR-F5): chunks travel as base64 in JSON, files and chunks carry a SHA-256.
 base64 = "0.22"
 sha2 = "0.11"
@@ -38,9 +38,9 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots", "reqwest/rustls-tls"]
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
-ember-node = { path = "../node" }
-ember-server = { path = "../server" }
-ember-transport = { path = "../transport", default-features = false, features = ["http", "letify"] }
+ember-node = { path = "../../ember-node/node" }
+ember-server = { path = "../../ember-server/server" }
+ember-transport = { path = "../../../drivers/ember-network/transport", default-features = false, features = ["http", "letify"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 

@@ -1344,7 +1344,7 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
     use ember_client::api::{GitCommitted, GitStatus};
     use serde_json::json;
 
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
     let d = DemoSource::new(0, dir.path().to_path_buf());
@@ -1352,8 +1352,8 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
 
     let g = groups(&status(&d));
     // A file with staged and unstaged hunks is listed in both groups.
-    assert!(g.staged.iter().any(|e| e.path == "ember/app/src/ui/vcs.rs" && e.letter == 'M'));
-    assert!(g.changes.iter().any(|e| e.path == "ember/app/src/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.staged.iter().any(|e| e.path == "ember-units/ember-client/app/src/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.changes.iter().any(|e| e.path == "ember-units/ember-client/app/src/ui/vcs.rs" && e.letter == 'M'));
     let docs = g.changes.iter().find(|e| e.path == "docs/GIT.md").unwrap().clone();
     assert_eq!(docs.letter, 'U');
 

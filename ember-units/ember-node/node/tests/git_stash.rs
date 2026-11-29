@@ -10,7 +10,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 }
 
 async fn fixture() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-stash-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-stash-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::Builder::new().prefix("stash").tempdir_in(scratch).unwrap();
     let repo = dir.path().canonicalize().unwrap();

@@ -441,7 +441,7 @@ mod shutdown_tests {
 
     #[test]
     fn fr_l31_1_closing_the_editor_runs_shutdown_and_exits() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -458,7 +458,7 @@ mod shutdown_tests {
 
     #[test]
     fn fr_l31_1_editor_close_flushes_prefs_and_cache_before_exit() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let path = dir.path().join("prefs.json");

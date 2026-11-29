@@ -21,7 +21,7 @@ fn sample(template: &str) -> String {
 fn fr_s12_client_owner_routes_match_the_server() {
     let server: Vec<(&str, &str)> =
         ROUTES.iter().filter(|(_, _, c)| *c == RouteClass::Owner).map(|(m, t, _)| (*m, *t)).collect();
-    assert_eq!(owner::OWNER_ROUTES, server.as_slice(), "ember/client/src/owner.rs OWNER_ROUTES is out of date");
+    assert_eq!(owner::OWNER_ROUTES, server.as_slice(), "ember-units/ember-client/core/src/owner.rs OWNER_ROUTES is out of date");
     for (m, template, class) in ROUTES {
         let method = Method::from_bytes(m.as_bytes()).unwrap();
         let path = sample(template);

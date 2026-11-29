@@ -571,7 +571,7 @@ impl DraftError {
     }
 }
 
-/// The server's `MAX_NAME_CHARS` (`ember/server/src/channels/invites.rs`): at most 64 Unicode
+/// The server's `MAX_NAME_CHARS` (`ember-units/ember-server/server/src/channels/invites.rs`): at most 64 Unicode
 /// scalar values after trimming (FR-T10).
 pub const MAX_CHANNEL_NAME_CHARS: usize = 64;
 
@@ -594,7 +594,7 @@ pub fn new_channel_review_hook(env: Option<&str>, route: Option<&str>, debug: bo
     debug && env == Some("1") && route == Some("channels")
 }
 
-/// The server's `is_forbidden_name_char` (`ember/server/src/channels/invites.rs`): a channel name
+/// The server's `is_forbidden_name_char` (`ember-units/ember-server/server/src/channels/invites.rs`): a channel name
 /// is placed in headers an agent reads, so no control, format or line-separator character.
 pub fn is_forbidden_name_char(c: char) -> bool {
     let u = c as u32;

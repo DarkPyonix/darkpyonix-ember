@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Regenerate ember/editor-conn/src/actors/generated.rs from extHost.protocol.ts at PINNED_COMMIT.
+# Regenerate ember-units/ember-client/editor-conn/src/actors/generated.rs from extHost.protocol.ts at PINNED_COMMIT.
 #
-# Usage: ember/editor-conn/scripts/gen-actors/gen.sh [--check] [extHost.protocol.ts]
+# Usage: ember-units/ember-client/editor-conn/scripts/gen-actors/gen.sh [--check] [extHost.protocol.ts]
 #
 # Without a file it downloads src/vs/workbench/api/common/extHost.protocol.ts at the commit in
-# PINNED_COMMIT (ember/editor-conn/src/lib.rs) into .scratch/gen-actors/. With --check it writes
+# PINNED_COMMIT (ember-units/ember-client/editor-conn/src/lib.rs) into .scratch/gen-actors/. With --check it writes
 # nothing and fails when the checked-in generated.rs differs from the generator's output, which is
 # what CI runs (job editor-conn-pin). Needs node and npm; the TypeScript parser version is pinned
 # in package-lock.json.

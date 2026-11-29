@@ -248,8 +248,8 @@ mod tests {
     // loads and in docs/design/mockup, character for character.
     #[test]
     fn fr_l31_16_the_scrim_and_muted_tone_are_the_mockups_values() {
-        let mock_style = include_str!("../../../../docs/design/mockup/style.css");
-        let mock_editor = include_str!("../../../../docs/design/mockup/editor.css");
+        let mock_style = include_str!("../../../../../docs/design/mockup/style.css");
+        let mock_editor = include_str!("../../../../../docs/design/mockup/editor.css");
         let style = include_str!("../../assets/editor/style.css");
         let editor = include_str!("../../assets/editor/editor.css");
         for rule in [

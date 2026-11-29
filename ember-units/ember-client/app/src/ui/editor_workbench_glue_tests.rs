@@ -837,8 +837,8 @@ fn fr_l31_32_commit_rows_fill_the_window_and_their_columns_line_up() {
         "",
         vec![
             // Modified: open, discard, stage. Deleted: no open. Untracked: no discard.
-            file_change("ember/server/src/api/vcs.rs", '.', 'M'),
-            file_change("ember/server/src/legacy.rs", '.', 'D'),
+            file_change("ember-units/ember-server/server/src/api/vcs.rs", '.', 'M'),
+            file_change("ember-units/ember-server/server/src/legacy.rs", '.', 'D'),
             file_change("docs/GIT.md", '?', '?'),
         ],
     );

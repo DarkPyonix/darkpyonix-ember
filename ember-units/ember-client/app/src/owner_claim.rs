@@ -774,8 +774,8 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         // A relative path keeps the socket inside the repository and under the length limit
-        // of a unix socket path (the tests run in `ember/app`).
-        let dir = std::path::Path::new("../../.scratch/owner-claim-test");
+        // of a unix socket path (the tests run in `ember-units/ember-client/app`).
+        let dir = std::path::Path::new("../../../.scratch/owner-claim-test");
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(format!("{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -887,7 +887,7 @@ mod tests {
             }
         }
 
-        let dir = std::path::Path::new("../../.scratch/owner-claim-test");
+        let dir = std::path::Path::new("../../../.scratch/owner-claim-test");
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(format!("{}-handoff.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -950,7 +950,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = ClaimHandle { tx };
         let backoff = Backoff { first_ms: 20, max_ms: 40 };
-        let missing = std::path::PathBuf::from("../../.scratch/owner-claim-test/missing.sock");
+        let missing = std::path::PathBuf::from("../../../.scratch/owner-claim-test/missing.sock");
         let driver = tokio::spawn(drive(OwnerEndpoint::Socket(missing), CLAIMANT_NAME.into(), hooks, backoff, rx));
         let lost = || seen.views.lock().unwrap().iter().filter(|x| matches!(x.state, ClaimState::Lost { .. })).count();
         for _ in 0..500 {

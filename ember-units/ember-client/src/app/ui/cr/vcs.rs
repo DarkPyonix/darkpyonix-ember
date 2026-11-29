@@ -9109,7 +9109,11 @@ mod tests {
     fn issue_878_conflict_body_loads_sample_in_demo_mode() {
         let src = include_str!("vcs.rs");
         let start = src.find("fn ConflictsBody(").expect("ConflictsBody");
-        let body = &src[start..start + 1800];
+        let mut end = (start + 1800).min(src.len());
+        while !src.is_char_boundary(end) {
+            end += 1;
+        }
+        let body = &src[start..end];
         assert!(body.contains("actions.is_none() || crate::app::demo::active_from_env()"), "{body}");
         assert!(body.contains("ConflictLoad::Ready(sample_conflict())"), "{body}");
     }

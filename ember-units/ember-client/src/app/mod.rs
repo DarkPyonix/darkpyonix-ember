@@ -444,8 +444,12 @@ mod shutdown_tests {
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
+        // The libtest name is the module path without the crate name (`app::shutdown_tests::...`
+        // since the client crates merged), so derive it rather than hard-code it.
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+        let child = format!("{module}::fr_l31_1_child_closes_the_editor");
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "shutdown_tests::fr_l31_1_child_closes_the_editor", "--include-ignored", "--nocapture"])
+            .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
             .env(CHILD_DIR, dir.path())
             .output()
             .unwrap();

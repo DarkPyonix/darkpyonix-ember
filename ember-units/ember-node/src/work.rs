@@ -688,7 +688,7 @@ async fn stream_exec<W>(
                     }
                 };
                 let kind = match wire::input_for(&stream_kind, &input) {
-                    Ok(input::Kind::Exec(input)) => input.kind,
+                    Ok(input::Kind::Exec(input)) => input.kind.clone(),
                     Ok(input::Kind::Cancel(_)) => break 'stream Ending::Cancelled,
                     Ok(_) => None,
                     Err(refusal) => {
@@ -917,7 +917,7 @@ where
                     }
                 };
                 let kind = match wire::input_for(&stream_kind, &input) {
-                    Ok(input::Kind::Term(input)) => input.kind,
+                    Ok(input::Kind::Term(input)) => input.kind.clone(),
                     // Cancelling an attach detaches; the session keeps running.
                     Ok(input::Kind::Cancel(_)) => break,
                     Ok(_) => None,

@@ -1137,6 +1137,17 @@ pub async fn git_call<T: DeserializeOwned>(project: &str, op: &str, body: Value)
     serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
 }
 
+/// [`git_call`] in the folder of one session of the project (FR-L18.2). The demo answers as for
+/// the project, since its sessions share one sample repository.
+pub async fn git_call_in<T: DeserializeOwned>(project: &str, session: &str, op: &str, body: Value) -> Result<T, ApiError> {
+    let svc = services();
+    let v = match &svc.demo {
+        Some(demo) => return git_result(demo.git(project, op, &body)),
+        None => svc.client.api().git_raw_in(project, session, op, body).await?,
+    };
+    serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
+}
+
 /// The `git/diff` body of the whole work tree or the index. `include_untracked` makes the node
 /// add the untracked files to the one patch (only meaningful with `staged: false`).
 pub fn diff_body(staged: bool, include_untracked: bool) -> Value {

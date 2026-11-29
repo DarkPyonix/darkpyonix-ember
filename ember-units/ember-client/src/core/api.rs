@@ -1250,6 +1250,17 @@ impl Api {
         serde_json::from_slice(&raw.body).map_err(|e| ApiError::Decode(e.to_string()))
     }
 
+    /// [`Api::git_raw`] in the folder of one session of the project (`?session=<id>`, FR-G4): the
+    /// server runs the operation in that session's `cwd`, so a member in its own worktree reads
+    /// its own branch (FR-L18.2). A session of another project answers 404.
+    pub async fn git_raw_in(&self, project: &str, session: &str, op: &str, body: serde_json::Value) -> ApiResult<serde_json::Value> {
+        let raw = self.post(&format!("/projects/{}/git/{op}?session={}", seg(project), seg(session)), body).await?;
+        if raw.body.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_slice(&raw.body).map_err(|e| ApiError::Decode(e.to_string()))
+    }
+
     /// Branch, remote state and changed files of the project's repository. A project whose
     /// path is not a repository answers 404.
     pub async fn git_status(&self, project: &str) -> ApiResult<GitStatus> {

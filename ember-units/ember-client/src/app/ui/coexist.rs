@@ -62,6 +62,8 @@ pub struct SharedLive {
     pub github: MutableState<crate::app::ui::home::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
     pub project_day: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<UsageSummary>>>,
+    /// The open pull requests per project, keyed by project name (the PR과 CI card, FR-L18.3).
+    pub project_prs: MutableState<std::collections::HashMap<String, crate::app::ui::session::PrList>>,
 }
 
 impl Default for SharedLive {
@@ -90,6 +92,7 @@ impl SharedLive {
             usage_summary: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),
+            project_prs: mutable_state_of(Default::default()),
         }
     }
 

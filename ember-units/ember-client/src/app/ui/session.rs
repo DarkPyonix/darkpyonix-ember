@@ -68,7 +68,11 @@ const PR_TITLE: &str = "PR과 CI";
 const SUBAGENT_TITLE: &str = "서브 에이전트 스레드";
 const LOAD_TITLE: &str = "부하";
 const NONE_YET: &str = "아직 없습니다";
-const WAIT_SERVER: &str = "서버 데이터를 기다리고 있습니다";
+const REPO_UNSET: &str = "프로젝트 설정에 저장소가 없습니다";
+const BRANCH_NOT_REPO: &str = "git 저장소가 아닙니다";
+const BRANCH_FAILED: &str = "확인하지 못했습니다";
+const PR_LOADING: &str = "불러오는 중입니다";
+const PR_NONE_OPEN: &str = "열린 풀 리퀘스트가 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 소통 타임라인";
 
 /// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
@@ -259,7 +263,11 @@ pub const UI_STRINGS: &[&str] = &[
     COMPUTER_LOADING,
     NO_SESSION,
     NONE_YET,
-    WAIT_SERVER,
+    REPO_UNSET,
+    BRANCH_NOT_REPO,
+    BRANCH_FAILED,
+    PR_LOADING,
+    PR_NONE_OPEN,
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -1397,10 +1405,54 @@ impl InfoCard {
 }
 
 /// Label and value rows of the environment card, from what the client knows.
+/// The branch checked out in a session's own folder, as the 환경 card shows it (FR-L18.2). It is
+/// read with `git/status?session=<id>`, so a member in its own worktree shows its own branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionBranch {
+    Loading,
+    Ready(String),
+    /// The session's folder is not a git repository (the relay answered 404).
+    NotRepo,
+    /// Any other failure; the screen shows a fixed sentence, never the error.
+    Failed,
+}
+
+impl SessionBranch {
+    pub fn from_result(r: Result<String, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(b) => SessionBranch::Ready(b),
+            Err(e) if e.status() == Some(404) => SessionBranch::NotRepo,
+            Err(e) => {
+                tracing::debug!("session branch: {e}");
+                SessionBranch::Failed
+            }
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            SessionBranch::Loading => COMPUTER_LOADING.to_string(),
+            SessionBranch::Ready(b) => b.clone(),
+            SessionBranch::NotRepo => BRANCH_NOT_REPO.to_string(),
+            SessionBranch::Failed => BRANCH_FAILED.to_string(),
+        }
+    }
+}
+
+/// The 저장소 row: the project record's `repository` (FR-L26), or a line saying it is not set.
+pub fn repository_text(repository: Option<&str>) -> String {
+    match repository.map(str::trim) {
+        Some(r) if !r.is_empty() => r.to_string(),
+        _ => REPO_UNSET.to_string(),
+    }
+}
+
 pub fn environment_rows(
     rec: &SessionRecord,
     computer: Option<&str>,
     approve_all: bool,
+    repository: Option<&str>,
+    branch: &SessionBranch,
 ) -> Vec<(&'static str, String)> {
     vec![
         (
@@ -1420,8 +1472,8 @@ pub fn environment_rows(
         ("권한 모드", mode_chip_label(approve_all).to_string()),
         ("프로젝트", display_name(&rec.project)),
         ("작업 폴더", rec.cwd.clone()),
-        // TODO(server): the repository and branch of a session's project (FR-L26).
-        ("저장소", SOON.to_string()),
+        ("저장소", repository_text(repository)),
+        ("브랜치", branch.text()),
     ]
 }
 
@@ -1441,7 +1493,6 @@ pub fn token_tile(load: &crate::app::ui::usage::Load<crate::core::api::UsageSumm
 pub const PR_CARD_TITLE: &str = PR_TITLE;
 pub const SUBAGENT_CARD_TITLE: &str = SUBAGENT_TITLE;
 pub const LOAD_CARD_TITLE: &str = LOAD_TITLE;
-pub const PR_EMPTY: &str = WAIT_SERVER;
 pub const SUBAGENT_EMPTY: &str = "서브 에이전트가 없습니다";
 pub const TOKENS_CAPTION: &str = "팀원별 오늘 토큰";
 pub const COMPUTERS_CAPTION: &str = "컴퓨터";
@@ -1454,6 +1505,8 @@ pub enum CiState {
     Pass,
     Fail,
     Run,
+    /// The pull request has no checks.
+    None,
 }
 
 /// The colour family of a pill, without the toolkit type so the model stays pure.
@@ -1464,14 +1517,29 @@ pub enum StatusTone {
     Blue,
     Orange,
     Sky,
+    Grey,
 }
 
 impl CiState {
+    /// From the FR-G8 checks summary: any failed, else any pending, else any passed.
+    pub fn from_checks(passed: u32, failed: u32, pending: u32) -> Self {
+        if failed > 0 {
+            CiState::Fail
+        } else if pending > 0 {
+            CiState::Run
+        } else if passed > 0 {
+            CiState::Pass
+        } else {
+            CiState::None
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             CiState::Pass => "CI 통과",
             CiState::Fail => "CI 실패",
             CiState::Run => "CI 실행 중",
+            CiState::None => "CI 없음",
         }
     }
 
@@ -1480,6 +1548,7 @@ impl CiState {
             CiState::Pass => StatusTone::Green,
             CiState::Fail => StatusTone::Red,
             CiState::Run => StatusTone::Blue,
+            CiState::None => StatusTone::Grey,
         }
     }
 }
@@ -1487,9 +1556,10 @@ impl CiState {
 /// One pull request row of the PR과 CI card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrRow {
-    pub num: u32,
+    pub num: u64,
     pub title: String,
-    pub member: Option<String>,
+    /// The author's GitHub login; `None` when `gh` gave none.
+    pub author: Option<String>,
     pub branch: String,
     pub ci: CiState,
     pub review: String,
@@ -1501,39 +1571,72 @@ impl PrRow {
         format!("#{} {}", self.num, self.title)
     }
 
-    /// `<member> · <branch>`, or the branch alone.
+    /// `<author> · <branch>`, or the branch alone.
     pub fn sub_line(&self) -> String {
-        match &self.member {
+        match &self.author {
             Some(m) => format!("{m} \u{00b7} {}", self.branch),
             None => self.branch.clone(),
         }
     }
 }
 
-/// PR rows. No PR API exists yet (TODO(server): PR list with CI state, #324), so only the demo
-/// shows sample rows.
-pub fn pr_rows(demo: bool) -> Vec<PrRow> {
-    if !demo {
-        return Vec::new();
+/// A row of the PR과 CI card from one pull request of `git/prs` (FR-L18.3, FR-G8).
+pub fn pr_row(pr: &crate::core::api::GitPr) -> PrRow {
+    PrRow {
+        num: pr.number,
+        title: pr.title.clone(),
+        author: Some(pr.author.trim().to_string()).filter(|a| !a.is_empty()),
+        branch: pr.head.clone(),
+        ci: CiState::from_checks(pr.checks.passed, pr.checks.failed, pr.checks.pending),
+        review: crate::app::ui::vcs::pr_review_text(pr.review).to_string(),
     }
-    vec![
-        PrRow {
-            num: 212,
-            title: "센터 시트와 스크림".into(),
-            member: Some("구현".into()),
-            branch: "feat/sheets".into(),
-            ci: CiState::Pass,
-            review: "승인".into(),
-        },
-        PrRow {
-            num: 273,
-            title: "모니터 폭 1360 dp".into(),
-            member: Some("리뷰".into()),
-            branch: "feat/monitor-width".into(),
-            ci: CiState::Run,
-            review: "리뷰 대기".into(),
-        },
-    ]
+}
+
+/// What the PR과 CI card shows (FR-L18.3): the project's open pull requests as the server read
+/// them with the computer's own `gh`, while loading, or the failure line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PrList {
+    #[default]
+    Loading,
+    Ready(Vec<PrRow>),
+    Failed(String),
+}
+
+impl PrList {
+    pub fn from_result(r: Result<crate::core::api::GitPrs, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(list) => PrList::Ready(list.prs.iter().map(pr_row).collect()),
+            Err(e) => PrList::Failed(crate::app::ui::vcs::failure_text("풀 리퀘스트 목록을 확인", &e)),
+        }
+    }
+
+    /// After a refresh: the new answer, except that a failed refresh keeps rows already read.
+    pub fn settle(&self, new: PrList) -> PrList {
+        match (self, new) {
+            (PrList::Ready(_), PrList::Failed(e)) => {
+                tracing::debug!("pull request refresh failed: {e}");
+                self.clone()
+            }
+            (_, n) => n,
+        }
+    }
+
+    pub fn rows(&self) -> &[PrRow] {
+        match self {
+            PrList::Ready(rows) => rows,
+            _ => &[],
+        }
+    }
+
+    /// The line the card shows instead of rows; `None` when there are rows.
+    pub fn empty_text(&self) -> Option<String> {
+        match self {
+            PrList::Loading => Some(PR_LOADING.to_string()),
+            PrList::Ready(rows) if rows.is_empty() => Some(PR_NONE_OPEN.to_string()),
+            PrList::Ready(_) => None,
+            PrList::Failed(t) => Some(t.clone()),
+        }
+    }
 }
 
 /// The count pill text of the PR card header.
@@ -2527,19 +2630,40 @@ mod tests {
             "created_at": 1, "updated_at": 2, "last_seq": 3
         }))
         .unwrap();
-        let rows = environment_rows(&rec, Some("mac-mini"), true);
+        let rows = environment_rows(&rec, Some("mac-mini"), true, Some("github.com/o/ember"), &SessionBranch::Ready("feat/x".into()));
         let get = |k: &str| rows.iter().find(|(a, _)| *a == k).map(|(_, v)| v.clone());
         assert_eq!(get("컴퓨터").as_deref(), Some("mac-mini"));
         assert_eq!(get("하네스").as_deref(), Some("codex"));
         assert_eq!(get("모델").as_deref(), Some("o3"));
         assert_eq!(get("권한 모드").as_deref(), Some(PermMode::Bypass.label()));
         assert_eq!(get("작업 폴더").as_deref(), Some("/w/ember"));
-        assert_eq!(get("저장소").as_deref(), Some("준비 중입니다"));
-        let none = environment_rows(&rec, None, false);
+        assert_eq!(get("저장소").as_deref(), Some("github.com/o/ember"));
+        assert_eq!(get("브랜치").as_deref(), Some("feat/x"));
+        let none = environment_rows(&rec, None, false, None, &SessionBranch::Loading);
         assert_eq!(
             none.iter().find(|(a, _)| *a == "컴퓨터").unwrap().1,
             "확인하는 중입니다"
         );
+    }
+
+    #[test]
+    fn fr_l18_2_repository_row_comes_from_the_project() {
+        assert_eq!(repository_text(Some("github.com/o/r")), "github.com/o/r");
+        assert_eq!(repository_text(Some("  ")), "프로젝트 설정에 저장소가 없습니다");
+        assert_eq!(repository_text(None), "프로젝트 설정에 저장소가 없습니다");
+    }
+
+    #[test]
+    fn fr_l18_2_branch_row_states() {
+        use crate::core::api::ApiError;
+        assert_eq!(SessionBranch::Loading.text(), "확인하는 중입니다");
+        assert_eq!(SessionBranch::from_result(Ok("main".into())).text(), "main");
+        let not_repo = ApiError::Status { status: 404, message: "not_a_repo".into(), code: None };
+        assert_eq!(SessionBranch::from_result(Err(not_repo)), SessionBranch::NotRepo);
+        assert_eq!(SessionBranch::NotRepo.text(), "git 저장소가 아닙니다");
+        let down = SessionBranch::from_result(Err(ApiError::Peer("refused at 10.0.0.2".into())));
+        assert_eq!(down, SessionBranch::Failed);
+        assert_eq!(down.text(), "확인하지 못했습니다", "never the raw error");
     }
 
     // ---- FR-L18 web pages (#326) -------------------------------------------------------------
@@ -3033,10 +3157,8 @@ mod tests {
     #[test]
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
-        assert!(pr_rows(false).is_empty());
         assert!(subagent_tree(false, &ms).is_empty());
         assert!(token_rows(false, &ms).is_empty());
-        assert_eq!(PR_EMPTY, "서버 데이터를 기다리고 있습니다");
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
@@ -3048,7 +3170,6 @@ mod tests {
     #[test]
     fn fr_l18_status_demo_mode_shows_samples() {
         let ms = two_members();
-        assert!(pr_rows(true).len() >= 2);
         assert!(!subagent_tree(true, &ms).is_empty());
         assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
@@ -3068,15 +3189,66 @@ mod tests {
         assert_eq!(CiState::Pass.tone(), StatusTone::Green);
         assert_eq!(CiState::Fail.tone(), StatusTone::Red);
         assert_eq!(CiState::Run.tone(), StatusTone::Blue);
+        assert_eq!(CiState::None.label(), "CI 없음");
+        assert_eq!(CiState::None.tone(), StatusTone::Grey);
+    }
+
+    fn git_pr(v: serde_json::Value) -> crate::core::api::GitPr {
+        let mut base = serde_json::json!({
+            "number": 7, "title": "Add the pull request list", "state": "open", "draft": false, "author": "octo",
+            "head": "feat/prs", "base": "develop", "updated_at": "2026-11-05T10:00:00Z", "review": "approved",
+            "checks": {"passed": 3, "failed": 0, "pending": 0},
+            "merge": {"can_merge": true, "reason": ""}, "url": "https://github.com/o/r/pull/7"
+        });
+        for (k, val) in v.as_object().unwrap() {
+            base[k] = val.clone();
+        }
+        serde_json::from_value(base).unwrap()
     }
 
     #[test]
-    fn fr_l18_status_pr_rows_empty_without_demo() {
-        assert!(pr_rows(false).is_empty());
-        let rows = pr_rows(true);
-        assert_eq!(pr_count_text(&rows), "2");
-        assert_eq!(rows[0].headline(), "#212 센터 시트와 스크림");
-        assert!(rows[0].sub_line().contains("feat/sheets"));
+    fn fr_l18_3_pr_row_from_the_list() {
+        let row = pr_row(&git_pr(serde_json::json!({})));
+        assert_eq!(row.headline(), "#7 Add the pull request list");
+        assert_eq!(row.sub_line(), "octo \u{00b7} feat/prs");
+        assert_eq!(row.ci, CiState::Pass);
+        assert_eq!(row.review, crate::app::ui::vcs::pr_review_text(crate::core::api::GitPrReview::Approved));
+        let anon = pr_row(&git_pr(serde_json::json!({ "author": " " })));
+        assert_eq!(anon.sub_line(), "feat/prs");
+    }
+
+    #[test]
+    fn fr_l18_3_ci_state_from_checks() {
+        assert_eq!(CiState::from_checks(3, 1, 1), CiState::Fail);
+        assert_eq!(CiState::from_checks(3, 0, 1), CiState::Run);
+        assert_eq!(CiState::from_checks(3, 0, 0), CiState::Pass);
+        assert_eq!(CiState::from_checks(0, 0, 0), CiState::None);
+        let failing = pr_row(&git_pr(serde_json::json!({ "checks": {"passed": 1, "failed": 2, "pending": 0} })));
+        assert_eq!(failing.ci, CiState::Fail);
+    }
+
+    #[test]
+    fn fr_l18_3_card_states() {
+        use crate::core::api::{ApiError, GitPrs};
+        assert_eq!(PrList::default().empty_text().as_deref(), Some("불러오는 중입니다"));
+        assert!(PrList::default().rows().is_empty());
+        let none = PrList::from_result(Ok(GitPrs { prs: vec![] }));
+        assert_eq!(none.empty_text().as_deref(), Some("열린 풀 리퀘스트가 없습니다"));
+        let two = PrList::from_result(Ok(GitPrs { prs: vec![git_pr(serde_json::json!({})), git_pr(serde_json::json!({ "number": 8 }))] }));
+        assert_eq!(two.empty_text(), None);
+        assert_eq!(pr_count_text(two.rows()), "2");
+        let gh = ApiError::Status { status: 409, message: "GitHub에 로그인되어 있지 않습니다.".into(), code: None };
+        let failed = PrList::from_result(Err(gh));
+        assert!(failed.rows().is_empty());
+        assert!(failed.empty_text().unwrap().contains("GitHub에 로그인되어 있지 않습니다"), "{failed:?}");
+        // A failed refresh keeps rows already read; a first failure shows the line.
+        assert_eq!(two.settle(failed.clone()), two);
+        assert_eq!(PrList::Loading.settle(failed.clone()), failed);
+        assert_eq!(failed.settle(none.clone()), none);
+        // No row is written in the client: the demo answers through its git source (FR-L18.3).
+        let src = include_str!("session.rs");
+        let production = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(!production.contains("센터 시트와 스크림"));
     }
 
     #[test]
@@ -3194,7 +3366,7 @@ mod tests {
 
     #[test]
     fn fr_l18_status_texts_have_no_plain_da_endings() {
-        for t in [PR_EMPTY, SUBAGENT_EMPTY, TOKENS_EMPTY, COMPUTERS_EMPTY, TOKENS_CAPTION] {
+        for t in [PR_LOADING, PR_NONE_OPEN, SUBAGENT_EMPTY, TOKENS_EMPTY, COMPUTERS_EMPTY, TOKENS_CAPTION] {
             assert!(
                 !t.ends_with('다')
                     || t.ends_with("입니다")

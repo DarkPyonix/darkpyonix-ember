@@ -333,3 +333,31 @@ async fn fr_g16_merge_state_decodes_and_fr_g17_calls_send_confirm() {
     assert_eq!((last(&seen).1, last(&seen).2), ("merge/commit".into(), json!({"confirm":true})));
     assert!(err.to_string().contains("충돌이 남아"), "{err}");
 }
+
+/// FR-L18.2: `git_raw_in` sends the session as `?session=<id>` so the server picks that session's
+/// folder; the body is the operation's own.
+#[tokio::test]
+async fn fr_l18_2_git_raw_passes_the_session() {
+    type Queries = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
+    async fn h(
+        State(seen): State<Queries>,
+        Path((_project, op)): Path<(String, String)>,
+        axum::extract::RawQuery(q): axum::extract::RawQuery,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        seen.lock().unwrap().push((op, q, body));
+        (StatusCode::OK, Json(json!({ "branch": "feat/wt", "files": [] })))
+    }
+    let seen: Queries = Arc::default();
+    let app = Router::new().route("/api/projects/{id}/git/{*op}", post(h)).with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = Api::new(&format!("http://{addr}")).unwrap();
+    let v = api.git_raw_in("ember", "s-42", "status", json!({})).await.unwrap();
+    assert_eq!(v["branch"], "feat/wt");
+    let (op, q, body) = seen.lock().unwrap()[0].clone();
+    assert_eq!(op, "status");
+    assert_eq!(q.as_deref(), Some("session=s-42"));
+    assert_eq!(body, json!({}));
+}

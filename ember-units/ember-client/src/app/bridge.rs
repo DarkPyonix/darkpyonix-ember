@@ -374,6 +374,44 @@ async fn fetch_project_days(s: &'static Services) {
     }
 }
 
+/// Projects whose PR과 CI card was shown; the slow timer refreshes them (FR-L18.3).
+static WATCHED_PR_PROJECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Ask for a project's open pull requests now (the status view opened). Cheap to call on every
+/// composition; the slow timer keeps it current after that.
+pub fn request_project_prs(project: &str) {
+    {
+        let mut w = WATCHED_PR_PROJECTS.lock().unwrap_or_else(|e| e.into_inner());
+        if w.iter().any(|p| p == project) {
+            return;
+        }
+        w.push(project.to_string());
+    }
+    let project = project.to_string();
+    services().spawn(async move { fetch_project_prs(services(), &project).await });
+}
+
+/// Read `git/prs` (open, FR-G8) for one project; the demo's git source answers in the demo.
+async fn fetch_project_prs(s: &'static Services, project: &str) {
+    use crate::app::ui::session::PrList;
+    use crate::app::ui::vcs::{fetch_prs, PrFilter};
+    let got = PrList::from_result(fetch_prs(project, PrFilter::Open).await);
+    let old = s.ui.live.project_prs.get_untracked().get(project).cloned().unwrap_or_default();
+    let new = old.settle(got);
+    if new != old {
+        s.ui.live.project_prs.update(|m| {
+            m.insert(project.to_string(), new);
+        });
+    }
+}
+
+async fn fetch_projects_prs(s: &'static Services) {
+    let projects = WATCHED_PR_PROJECTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for p in projects {
+        fetch_project_prs(s, &p).await;
+    }
+}
+
 async fn refresh_slow(s: &'static Services, first: bool) {
     // Demo only (#199): the same signals, filled from the demo source; no request is made.
     if s.demo.is_some() {
@@ -388,6 +426,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         s.ui.live.agents.set(agt);
         fetch_usage_summary(s).await;
         fetch_project_days(s).await;
+        fetch_projects_prs(s).await;
         return;
     }
     // Computers: list at once without probing so the list renders before reachability is
@@ -418,6 +457,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         fetch_github(s, false).await;
     }
     fetch_project_days(s).await;
+    fetch_projects_prs(s).await;
     match s.client.agents().await {
         Ok(a) => {
             s.ui.live.agents_checked_ms

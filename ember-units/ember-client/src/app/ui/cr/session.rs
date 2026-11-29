@@ -31,13 +31,13 @@ use compose_rust::{Alignment, AssetKind, Color, IconRole, ShapeRole, Snap, Space
 use crate::core::LauncherStatus;
 
 pub use crate::app::ui::session::{
-    INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrRow, StatusTone, SubNode, TokenRow,
-    COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
+    INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrList, PrRow, StatusTone, SubNode, TokenRow,
+    COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, SUBAGENT_CARD_TITLE,
     SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
-    cpu_fill_tone, pr_count_text, pr_rows, session_count_rows, subagent_tree, token_rows,
+    cpu_fill_tone, pr_count_text, session_count_rows, subagent_tree, token_rows,
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneLayout, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
-    add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban,
+    add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban, SessionBranch,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
     move_pane, multi_pane_layout, pane_rows, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
     side_sections, single_target, toolbar_fold_level, toolbar_width, view_chips_below,
@@ -2073,7 +2073,8 @@ fn env_row_icon(key: &str) -> &'static str {
     match key {
         "컴퓨터" => ICON_PC_SVG,
         "작업 경로" => ICON_FOLDER_SVG,
-        "에이전트" | "모델" | "계정" => ICON_GIT_SVG,
+        "저장소" => ICON_FOLDER_SVG,
+        "브랜치" | "에이전트" | "모델" | "계정" => ICON_GIT_SVG,
         _ => ICON_SHIELD_SVG,
     }
 }
@@ -2084,6 +2085,7 @@ pub fn InfoPanel(session: &str) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
+    let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
     let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
 
@@ -2123,10 +2125,34 @@ pub fn InfoPanel(session: &str) {
             )
         })
     };
+    // The branch of the session's own folder (FR-L18.2), through the FR-G4 relay's `?session=`.
+    // Keyed on the project too, so a record that arrives after the panel still starts the read.
+    {
+        let project = rec.as_ref().map(|r| r.project.clone());
+        let (sid_load, br_load) = (sid.clone(), branch.clone());
+        launched_effect((sid.clone(), project.clone()), move || async move {
+            let Some(project) = project else {
+                return;
+            };
+            let st = br_load.clone();
+            run_shared(
+                async move {
+                    crate::app::ui::vcs::git_call_in::<crate::core::api::GitStatus>(&project, &sid_load, "status", serde_json::json!({}))
+                        .await
+                        .map(|g| g.branch)
+                },
+                move |r| st.set(SessionBranch::from_result(r)),
+            );
+        });
+    }
     let comp_now = computer.get();
+    let repository = rec
+        .as_ref()
+        .and_then(|r| services().client.read(|s| s.project(&r.project).and_then(|p| p.repository.clone())));
+    let branch_now = branch.get();
     let rows = rec
         .as_ref()
-        .map(|r| environment_rows(r, comp_now.as_deref(), approve_all))
+        .map(|r| environment_rows(r, comp_now.as_deref(), approve_all, repository.as_deref(), &branch_now))
         .unwrap_or_default();
     let agent_str = rec
         .as_ref()
@@ -3215,6 +3241,7 @@ fn tone_pill(t: StatusTone) -> PillTone {
         StatusTone::Blue => PillTone::Blue,
         StatusTone::Orange => PillTone::Orange,
         StatusTone::Sky => PillTone::Sky,
+        StatusTone::Grey => PillTone::Grey,
     }
 }
 
@@ -3225,6 +3252,7 @@ fn tone_color(t: StatusTone, p: &Palette) -> Color {
         StatusTone::Blue => p.blue.strong,
         StatusTone::Orange => p.orange.strong,
         StatusTone::Sky => p.sky.strong,
+        StatusTone::Grey => p.muted,
     }
 }
 
@@ -3232,7 +3260,7 @@ fn tone_color(t: StatusTone, p: &Palette) -> Color {
 #[derive(Clone)]
 struct StatusCardsData {
     project: String,
-    prs: Vec<PrRow>,
+    prs: PrList,
     tree: Vec<SubNode>,
     tokens: Vec<TokenRow>,
     computers: Vec<ComputerRow>,
@@ -3382,17 +3410,18 @@ fn UsageRow(lead: impl FnOnce(), name: &str, name_w: f32, pct: f32, fill: Color,
 }
 
 fn PrCard(weighted: bool, d: StatusCardsData) {
-    let count = pr_count_text(&d.prs);
+    let count = pr_count_text(d.prs.rows());
     StatusCardShell(
         weighted,
         ICON_GIT_SVG,
         PR_CARD_TITLE,
         move || Pill(&count, PillTone::Grey, false),
         move || {
-            if d.prs.is_empty() {
-                EmptyText(PR_EMPTY);
+            if let Some(t) = d.prs.empty_text() {
+                // A failure line (a missing `gh`, say) can take two lines with its hint.
+                Label(&t, Fs::Sm, Weight::Regular, Some(paint(ember_theme().palette.muted)), Some(3));
             }
-            for (i, r) in d.prs.iter().enumerate() {
+            for (i, r) in d.prs.rows().iter().enumerate() {
                 PrRowView(r.clone(), i == 0);
             }
         },
@@ -3687,7 +3716,10 @@ pub fn StatusView(
                         window.width_dp,
                         StatusCardsData {
                             project: proj_owned.clone(),
-                            prs: pr_rows(demo_cards),
+                            prs: {
+                                crate::app::bridge::request_project_prs(&proj_owned);
+                                services().ui.live.project_prs.get().get(&proj_owned).cloned().unwrap_or_default()
+                            },
                             tree: subagent_tree(demo_cards, &members_for_cards),
                             tokens: token_rows(demo_cards, &members_for_cards),
                             computers: computer_rows(&computers, &proj_owned, demo_cards),

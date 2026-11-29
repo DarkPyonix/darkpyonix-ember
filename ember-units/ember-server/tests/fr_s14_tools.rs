@@ -209,7 +209,7 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
 }
 
 #[tokio::test]
-async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
+async fn fr_s14_only_the_allowed_or_asked_project_agent_and_session_get_mcp_at_start() {
     use async_trait::async_trait;
     use ember_server::agents::{
         scripted::ScriptedAdapter, AgentAdapter, AgentKind, AgentRun, Detected, StartRequest,
@@ -256,6 +256,14 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
             Arc::new(Recording(AgentKind::Codex, seen)),
         ],
     );
+    // What the A2A start hook gives every agent, and the gateway needs (FR-S14).
+    sessions.add_start_hook(Arc::new(|_| {
+        vec![
+            ("EMBER_A2A_BIN".to_string(), "/opt/ember/ember-a2a".to_string()),
+            ("EMBER_URL".to_string(), "http://127.0.0.1:8740".to_string()),
+            ("EMBER_RUNTIME_TOKEN".to_string(), "runtime-token".to_string()),
+        ]
+    }));
     mcp.install(&sessions);
     let app = tools::router(store, mcp);
     let uri = format!("/api/tools/mcp_servers/{}/access", entry.id);
@@ -272,10 +280,15 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
             .id
     };
 
-    // No level set and no stored policy: the MCP default (allow) applies.
+    // No level set and no stored policy: the MCP default (allow) applies. The agent gets the
+    // server under its own name, behind the Ember MCP gateway.
     let id = start("alpha", AgentKind::Scripted);
     sessions.send(&id, "hi").await.unwrap();
-    assert_eq!(starts.try_recv().unwrap().mcp_servers.len(), 1);
+    let req = starts.try_recv().unwrap();
+    assert_eq!(req.mcp_servers.len(), 1);
+    assert_eq!(req.mcp_servers[0].name, "tool");
+    assert_eq!(req.mcp_servers[0].command, "/opt/ember/ember-a2a");
+    assert_eq!(req.mcp_servers[0].args, ["mcp", "gateway", entry.id.as_str(), "--", "mcp-tool"]);
 
     for policy in [
         json!({"scope": "default", "mode": "ask"}),
@@ -293,9 +306,11 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
     for (project, agent, mode, allowed) in [
         ("alpha", AgentKind::Scripted, "allow", true),
         ("beta", AgentKind::Scripted, "allow", false),
-        ("alpha", AgentKind::Codex, "allow", false),
+        // The agent level's ask beats the other levels' allow: attached behind the gateway.
+        ("alpha", AgentKind::Codex, "allow", true),
         ("alpha", AgentKind::Scripted, "deny", false),
-        ("alpha", AgentKind::Scripted, "ask", false),
+        // Ask attaches the gateway, which holds each call for approval.
+        ("alpha", AgentKind::Scripted, "ask", true),
     ] {
         let id = start(project, agent);
         let (status, policy) = request(

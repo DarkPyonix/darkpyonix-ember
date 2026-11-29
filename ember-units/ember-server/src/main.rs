@@ -645,6 +645,8 @@ async fn serve_main() -> anyhow::Result<()> {
         .filter(|d| d.auto_close)
         .map(|d| ember_server::enrol_door::DoorGate::new(d.clone(), enrol.clone()));
     let enrol_app = enrol_door.as_ref().filter(|d| !d.auto_close).map(|d| d.app(enrol.clone()));
+    // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
+    let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -691,6 +693,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let local_app = app
         .merge(devices::api::router(devices.clone()))
         .merge(antigravity::router(agy_hooks))
+        .merge(mcp_calls)
         .merge(ember_server::hub::api::admin_router(hub.clone(), computers.clone()))
         // FR-C1: minting an enrol code is an admin act, local and token-protected only. There is
         // no redeem route (docs/design/COMPUTERS.md, "Adding a computer with an enrol code").

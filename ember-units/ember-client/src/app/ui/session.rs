@@ -1975,7 +1975,7 @@ mod tests {
         let mut p = Prefs::default();
         p.session_view = Some(SessionView::Single.key().to_string());
         let mut panes = ProjectPanes::default();
-        panes.add_tab(&strings(&["a", "b"]));
+        panes.add_tab(&[strings(&["a", "b"])]);
         panes.select(1);
         p.panes.insert("ember".into(), panes.clone());
         save(&path, &p).unwrap();

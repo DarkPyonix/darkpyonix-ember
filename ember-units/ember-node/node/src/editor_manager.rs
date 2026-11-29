@@ -38,6 +38,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+/// One extension of [`EditorPresets`], in the network driver since #1182 (SPEC FR-D1).
+pub use ember_node_proto::editor::EditorExtension;
+
 /// The file in the node's state dir that names the manager (`{url, token}`, mode 0600).
 pub const MANAGER_FILE: &str = "manager.json";
 /// The manager's url when there is no [`MANAGER_FILE`].
@@ -278,15 +281,6 @@ pub(crate) fn tail(text: &str, max: usize) -> String {
     let mut out = String::from("...");
     out.extend(text.chars().skip(n - max));
     out
-}
-
-/// One extension of [`EditorPresets`] (`EditorExtension`): `publisher.name` and an optional
-/// version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EditorExtension {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
 }
 
 /// The body and answer of `PUT /api/editor/{runtime}/presets` (`EditorPresets`). An absent field

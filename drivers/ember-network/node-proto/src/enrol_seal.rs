@@ -15,8 +15,8 @@
 //! recorded from another run does not verify, and a machine in the middle that swaps the key
 //! cannot produce a valid proof for the swapped key without the server's private key.
 //!
-//! Both sides use this one module (the server depends on `ember-node`), so the two ends cannot
-//! disagree about the construction.
+//! Both sides use this one module (ember-server and ember-node both depend on this driver crate,
+//! #1182), so the two ends cannot disagree about the construction.
 //!
 //! | Piece | Value |
 //! | ----- | ----- |

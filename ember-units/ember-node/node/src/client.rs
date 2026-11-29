@@ -1,4 +1,8 @@
-//! Typed client for the ember node API, used by ember server.
+//! The node's own typed client of its API, for the `ember-term` binary and the node's API tests.
+//!
+//! ember server no longer uses this module: its client is `computers::node_client` in
+//! ember-server (SPEC FR-D1, #1182). The message types come from the network driver
+//! (`ember-node-proto`). This copy goes away with the HTTP routes (SPEC FR-X9).
 //!
 //! A [`NodeClient`] reaches the node one of two ways, behind the same API:
 //!
@@ -41,8 +45,8 @@ use tokio_tungstenite::WebSocketStream;
 
 use crate::proto::*;
 
-/// Transport service name of the node API (`FR-N5`). Versioned with the API's major version.
-pub const NODE_SERVICE: &str = "ember-node";
+/// Transport service name of the node API (`FR-N5`), in the network driver since #1182.
+pub use ember_node_proto::NODE_SERVICE;
 
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";

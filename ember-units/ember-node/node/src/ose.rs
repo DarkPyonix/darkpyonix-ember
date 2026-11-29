@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 mod process;
 use process::ManagedChild;
 
+/// The check of an extension id and version, in the network driver since #1182 (SPEC FR-D1).
+pub use ember_node_proto::editor::extension_spec;
+
 /// The message of an extension command refused because there is no OSE binary on the server's
 /// machine. It names the install step (SPEC FR-W4 acceptance step 6, #83).
 pub const NOT_INSTALLED: &str = "OSE server binary is not installed: run install-ose.sh from the \
@@ -170,40 +173,6 @@ pub fn valid_computer_id(id: &str) -> bool {
         && id != "."
         && !id.contains("..")
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn slug_ok(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b[0].is_ascii_alphanumeric()
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
-}
-
-/// Checks `publisher.name` (`^[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*$`, at most 128 bytes) and an
-/// optional `major.minor.patch[-+suffix]` version, and returns the argument for
-/// `--install-extension` (`publisher.name` or `publisher.name@version`). Paths, URLs and
-/// anything starting with `-` fail the pattern.
-pub fn extension_spec(id: &str, version: Option<&str>) -> Result<String, String> {
-    let ok_id = id.len() <= 128
-        && matches!(id.split_once('.'), Some((p, n)) if slug_ok(p) && slug_ok(n));
-    if !ok_id {
-        return Err("extension id must look like publisher.name (letters, digits, '-')".into());
-    }
-    let Some(v) = version else { return Ok(id.to_string()) };
-    let (core, rest) = match v.find(['-', '+']) {
-        Some(i) => (&v[..i], Some(&v[i + 1..])),
-        None => (v, None),
-    };
-    let nums: Vec<&str> = core.split('.').collect();
-    let nums_ok = nums.len() == 3
-        && nums.iter().all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()));
-    let rest_ok = rest.is_none_or(|r| {
-        !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    });
-    if v.len() > 64 || !nums_ok || !rest_ok {
-        return Err("version must look like 1.2.3 or 1.2.3-pre.1".into());
-    }
-    Ok(format!("{id}@{v}"))
 }
 
 /// The OSE data root from the environment values (kept pure so tests need no env). With no

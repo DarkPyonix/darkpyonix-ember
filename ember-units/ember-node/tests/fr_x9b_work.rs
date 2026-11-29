@@ -135,6 +135,9 @@ fn with_id(kind: work::Kind, id: u8) -> Work {
     Work { kind: Some(kind), context: Some(context), ..Default::default() }
 }
 
+/// A command that writes a line every 100 ms: a stream that is gone shows when a write fails.
+const TICKING: &[&str] = &["sh", "-c", "while :; do echo tick; sleep 0.1; done"];
+
 fn stdin(data: &[u8]) -> input::Kind {
     input::Kind::Exec(ExecInput { kind: Some(exec_input::Kind::Stdin(data.to_vec())) })
 }
@@ -205,7 +208,7 @@ async fn fr_x9b_exec_takes_stdin_until_it_is_closed() {
 #[tokio::test]
 async fn fr_x9b_an_exec_the_server_drops_is_killed() {
     let f = start().await;
-    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["sleep", "30"])).await;
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, TICKING)).await;
     let pid = started(&mut stream).await;
     drop(stream);
     assert!(gone(pid).await, "pid {pid} outlived its stream");
@@ -387,7 +390,7 @@ async fn fr_x9c_an_exec_whose_stream_is_dropped_keeps_running_and_re_attaches() 
 async fn fr_x9c_a_detached_exec_is_killed_after_the_grace_period() {
     let times = node_work::WorkTimes { detach_grace: Duration::from_millis(500), ..Default::default() };
     let f = start_with(times).await;
-    let mut stream = open_work(&f.server_t, &f.node_t, with_id(exec(&f.root, &["sleep", "30"]), 3)).await;
+    let mut stream = open_work(&f.server_t, &f.node_t, with_id(exec(&f.root, TICKING), 3)).await;
     let pid = started(&mut stream).await;
     drop(stream);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -684,4 +687,16 @@ async fn fr_x9c_an_exec_re_attached_with_its_resume_offset_gets_exactly_the_foll
         }
     }
     assert_eq!(bytes, b"two\nthree\n");
+}
+
+#[tokio::test]
+async fn fr_x9b_an_exec_whose_server_finishes_its_send_half_keeps_its_stream() {
+    let f = start().await;
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["sh", "-c", "sleep 0.3; echo late"])).await;
+    tokio::io::AsyncWriteExt::shutdown(&mut stream.send).await.unwrap();
+    let (pid, stdout, _, status) = run_to_exit(&mut stream).await;
+    assert!(pid > 0);
+    assert_eq!(stdout, "late\n");
+    assert_eq!(status.code, Some(0), "the exec was killed: {status:?}");
+    assert!(stream.frame().await.is_none(), "exit is the last frame");
 }

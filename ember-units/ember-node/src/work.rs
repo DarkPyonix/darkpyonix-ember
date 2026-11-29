@@ -556,7 +556,9 @@ impl ExecJob {
 
 /// Streams an exec to one stream, as `GET /exec` does: the buffered events, then the live ones,
 /// then the exit. With `resume`, output up to that offset is not sent again; the start and the
-/// exit always are. Only `Cancel` kills the command. A stream lost without it detaches the command,
+/// exit always are. Only `Cancel` kills the command. A server that finishes its send half is not
+/// gone: the stream keeps the output. A stream lost without `Cancel` (reading an input fails, or
+/// writing an output does) detaches the command,
 /// which a stream with the same work id can re-attach to within [`WorkTimes::detach_grace`];
 /// a command without a work id cannot be re-attached and is killed at once.
 async fn stream_exec<W>(
@@ -575,6 +577,7 @@ async fn stream_exec<W>(
     let stream_kind = work::Kind::Exec(wire::ExecStart::default());
     let mut cursor = 0;
     let mut merge = Merge::new();
+    let mut inputs_open = true;
     let ending = 'stream: loop {
         let _ = changes.borrow_and_update();
         let Some(events) = job.since(cursor, number) else { break 'stream Ending::Replaced };
@@ -620,11 +623,14 @@ async fn stream_exec<W>(
                     break 'stream Ending::Lost;
                 }
             }
-            frame = inputs.recv() => {
+            frame = inputs.recv(), if inputs_open => {
                 let input = match frame {
                     Some(Ok(input)) => input,
-                    // The server finished or dropped its half without cancelling.
-                    None => break 'stream Ending::Lost,
+                    // The server finished its send half: it sends nothing more, but still reads.
+                    None => {
+                        inputs_open = false;
+                        continue 'stream;
+                    }
                     Some(Err(error)) => {
                         let _ = writer.send(&error.refusal()).await;
                         break 'stream Ending::Lost;

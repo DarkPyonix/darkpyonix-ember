@@ -1306,7 +1306,7 @@ mod tests {
     fn fr_l21_fan_card_shows_load_chip_when_feed_has_sample() {
         let _guard = crate::app::services::test_guard();
         fn ui() {
-            FanCard(&live_feed(), false);
+            FanCard(&live_feed(), true, false);
         }
         let text = composed_text(ui);
         assert!(text.contains("\"부하 25%\""), "fan card must display CPU load chip: {text}");

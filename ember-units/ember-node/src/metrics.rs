@@ -9,13 +9,14 @@
 //! The sampler keeps one `sysinfo` state between calls, because CPU percent is the change
 //! since the previous refresh. The first call primes it and waits the minimum interval.
 //!
-//! The chip (the CPU brand `sysinfo` reads) and the OS name and version (`/usr/bin/sw_vers` on
-//! macOS, `/etc/os-release` on Linux, nothing elsewhere) are read once, when the sampler starts
-//! (#389). Process power is read on macOS only, from `proc_pid_rusage` with the `rusage_info_v6`
-//! flavor (`ri_energy_nj`, nanojoules, in the SDK header `sys/resource.h`). Power is a rate, so
-//! the sampler keeps each pid's last reading and reports watts from the change between two
-//! samples; a pid's first sample, a counter that went down, and a process the call is refused
-//! for (another user's) stay `None`. Other OSes keep `None` and say why ([`POWER_UNAVAILABLE`]).
+//! The chip (the CPU brand `sysinfo` reads) and the OS name and version are read once, when
+//! the sampler starts (#389). The OS name and version, process energy and GPU counters come
+//! from the platform driver ([`ember_platform::machine`]: `sw_vers` or `os-release`,
+//! `proc_pid_rusage` on macOS, AMDGPU sysfs on Linux). Power is a rate, so the sampler keeps
+//! each pid's last energy reading and reports watts from the change between two samples; a
+//! pid's first sample, a counter that went down, and a process the call is refused for
+//! (another user's) stay `None`. Without an energy reader every process keeps `None` and the
+//! sample says why ([`POWER_UNAVAILABLE`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -53,35 +54,6 @@ pub fn watts_between(prev_nj: Option<u64>, now_nj: u64, elapsed_ns: u128) -> Opt
     w.is_finite().then_some(w as f32)
 }
 
-/// The energy counter of a process in nanojoules (`proc_pid_rusage`, `RUSAGE_INFO_V6`).
-#[cfg(target_os = "macos")]
-pub fn energy_nj(pid: u32) -> std::io::Result<u64> {
-    // Field for field `struct rusage_info_v6` of the macOS SDK `sys/resource.h` (40 u64
-    // before the energy counter at line 410, then 5 more and `ri_reserved[9]`). The `libc` crate stops at `rusage_info_v4`,
-    // which has no energy counter.
-    #[repr(C)]
-    struct RusageInfoV6 {
-        ri_uuid: [u8; 16],
-        counters: [u64; 40],
-        ri_energy_nj: u64,
-        ri_penergy_nj: u64,
-        tail: [u64; 5],
-        ri_reserved: [u64; 9],
-    }
-    extern "C" {
-        fn proc_pid_rusage(pid: libc::c_int, flavor: libc::c_int, buffer: *mut libc::c_void) -> libc::c_int;
-    }
-    const RUSAGE_INFO_V6: libc::c_int = 6;
-    // SAFETY: an all-zero bit pattern is valid for this plain integer struct, and the call
-    // writes at most one `rusage_info_v6` into the buffer we own.
-    let mut info: RusageInfoV6 = unsafe { std::mem::zeroed() };
-    let rc = unsafe { proc_pid_rusage(pid as libc::c_int, RUSAGE_INFO_V6, &mut info as *mut _ as *mut libc::c_void) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(info.ri_energy_nj)
-}
-
 struct Sampler {
     /// The last energy reading per pid (macOS), with when it was taken.
     energy: HashMap<u32, (u64, Instant)>,
@@ -96,43 +68,6 @@ struct Sampler {
 pub fn chip_name(brand: &str) -> Option<String> {
     let name = brand.split_whitespace().collect::<Vec<_>>().join(" ");
     (!name.is_empty()).then_some(name)
-}
-
-/// `NAME` and `VERSION_ID` (else `VERSION`) of an `os-release` file, unquoted; an empty value
-/// is `None`.
-pub fn os_release(text: &str) -> (Option<String>, Option<String>) {
-    let field = |key: &str| {
-        text.lines()
-            .find_map(|l| l.trim().strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
-            .map(|v| v.trim().trim_matches('"').trim_matches('\'').trim().to_string())
-            .filter(|v| !v.is_empty())
-    };
-    (field("NAME"), field("VERSION_ID").or_else(|| field("VERSION")))
-}
-
-/// First line of `/usr/bin/sw_vers <arg>` (a fixed path, as `envinfo` runs it).
-fn sw_vers(arg: &str) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/sw_vers").arg(arg).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().next().unwrap_or("").trim().to_string();
-    (!line.is_empty()).then_some(line)
-}
-
-/// The OS name and version of this computer, where the node knows how to read them.
-fn os_about() -> (Option<String>, Option<String>) {
-    if cfg!(target_os = "macos") {
-        return (sw_vers("-productName"), sw_vers("-productVersion"));
-    }
-    if cfg!(target_os = "linux") {
-        return std::fs::read_to_string("/etc/os-release")
-            .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
-            .map(|t| os_release(&t))
-            .unwrap_or((None, None));
-    }
-    (None, None)
 }
 
 static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
@@ -159,60 +94,35 @@ pub fn rank_processes(mut all: Vec<ProcessMetrics>, top: usize) -> Vec<ProcessMe
     all
 }
 
-/// The GPU part of a sample.
+/// The GPU part of a sample, from the platform driver's reader.
 pub fn gpu_report() -> GpuReport {
-    #[cfg(target_os = "linux")]
-    {
-        gpu_report_at(std::path::Path::new("/sys/class/drm"))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        GpuReport { devices: Vec::new(), reason: Some(GPU_UNAVAILABLE.into()) }
-    }
+    gpu_report_from(ember_platform::machine::amd_gpus())
 }
 
-#[cfg(any(test, target_os = "linux"))]
-fn gpu_report_at(drm: &std::path::Path) -> GpuReport {
-    let mut devices: Vec<_> = std::fs::read_dir(drm)
+/// The GPU report for what the driver found: `None` (no reader on this OS) is
+/// [`GPU_UNAVAILABLE`]; an empty list says no AMDGPU counters were readable.
+pub fn gpu_report_from(found: Option<Vec<ember_platform::machine::AmdGpu>>) -> GpuReport {
+    let Some(gpus) = found else {
+        return GpuReport { devices: Vec::new(), reason: Some(GPU_UNAVAILABLE.into()) };
+    };
+    let reason = gpus.is_empty().then(|| "no readable AMDGPU counters on this Linux node".into());
+    let devices = gpus
         .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            // A connector such as card0-HDMI-A-1 belongs to a card, but is not a GPU.
-            let index = name.strip_prefix("card")?.parse::<u32>().ok()?;
-            let device = entry.path().join("device");
-            let read = |name| std::fs::read_to_string(device.join(name)).ok();
-            if read("vendor")?.trim() != "0x1002" {
-                return None;
-            }
-            let counter = |name| read(name)?.trim().parse::<u64>().ok();
-            // The driver documents this as a percent, and the two VRAM counters as bytes.
-            let utilization_percent = counter("gpu_busy_percent").filter(|n| *n <= 100).map(|n| n as f32);
-            let memory_total_bytes = counter("mem_info_vram_total");
-            let memory_used_bytes = counter("mem_info_vram_used");
-            if utilization_percent.is_none() && memory_total_bytes.is_none() && memory_used_bytes.is_none() {
-                return None;
-            }
-            Some((index, GpuMetrics {
-                name: format!("AMD GPU ({name})"),
-                utilization_percent,
-                memory_total_bytes,
-                memory_used_bytes,
-            }))
+        .map(|g| GpuMetrics {
+            name: format!("AMD GPU ({})", g.card),
+            utilization_percent: g.utilization_percent,
+            memory_total_bytes: g.memory_total_bytes,
+            memory_used_bytes: g.memory_used_bytes,
         })
         .collect();
-    devices.sort_by_key(|(index, _)| *index);
-    let reason = devices.is_empty().then(|| "no readable AMDGPU counters on this Linux node".into());
-    GpuReport { devices: devices.into_iter().map(|(_, device)| device).collect(), reason }
+    GpuReport { devices, reason }
 }
 
 /// Why power is empty, `None` when some process has a value.
 fn power_reason(any_power: bool) -> Option<String> {
     if any_power {
         None
-    } else if cfg!(target_os = "macos") {
+    } else if ember_platform::machine::PROCESS_ENERGY {
         Some(POWER_WARMING_UP.into())
     } else {
         Some(POWER_UNAVAILABLE.into())
@@ -220,18 +130,16 @@ fn power_reason(any_power: bool) -> Option<String> {
 }
 
 /// Read one pid's energy, store it in `next` and return the watts since its reading in `prev`.
-#[cfg(target_os = "macos")]
+/// `None` without a reading (no energy API on this OS, or the call was refused).
 fn process_power(pid: u32, prev: &HashMap<u32, (u64, Instant)>, next: &mut HashMap<u32, (u64, Instant)>) -> Option<f32> {
-    let nj = energy_nj(pid).ok()?;
+    if !ember_platform::machine::PROCESS_ENERGY {
+        return None;
+    }
+    let nj = ember_platform::machine::process_energy_nj(pid).ok()?;
     let now = Instant::now();
     next.insert(pid, (nj, now));
     let (p_nj, p_at) = prev.get(&pid).copied()?;
     watts_between(Some(p_nj), nj, now.duration_since(p_at).as_nanos())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn process_power(_pid: u32, _prev: &HashMap<u32, (u64, Instant)>, _next: &mut HashMap<u32, (u64, Instant)>) -> Option<f32> {
-    None
 }
 
 /// Take one sample. Blocks (the first call sleeps ~200 ms); call it from the blocking pool.
@@ -244,7 +152,7 @@ pub fn sample(top: usize) -> MetricsSample {
         sys.refresh_processes(ProcessesToUpdate::All, true);
         std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
         let chip = sys.cpus().first().and_then(|c| chip_name(c.brand()));
-        let (os_name, os_version) = os_about();
+        let (os_name, os_version) = ember_platform::machine::os_name_version();
         Sampler { energy: HashMap::new(), sys, chip, os_name, os_version }
     });
     let sys = &mut sampler.sys;
@@ -324,43 +232,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr_x7_a_metrics_sample_reads_current_amdgpu_counters() {
-        let drm = tempfile::tempdir().unwrap();
-        let device = drm.path().join("card1/device");
-        std::fs::create_dir_all(&device).unwrap();
-        std::fs::write(device.join("vendor"), "0x1002\n").unwrap();
-        std::fs::write(device.join("gpu_busy_percent"), "41\n").unwrap();
-        std::fs::write(device.join("mem_info_vram_total"), "8388608\n").unwrap();
-        std::fs::write(device.join("mem_info_vram_used"), "2097152\n").unwrap();
-
-        let report = gpu_report_at(drm.path());
+    fn fr_x7_the_gpu_report_names_each_amd_card_and_says_why_it_is_empty() {
+        use ember_platform::machine::AmdGpu;
+        let gpu = AmdGpu { card: "card1".into(), utilization_percent: Some(41.0), memory_total_bytes: Some(8), memory_used_bytes: None };
+        let report = gpu_report_from(Some(vec![gpu]));
         assert!(report.reason.is_none());
         assert_eq!(report.devices.len(), 1);
-        let gpu = &report.devices[0];
-        assert_eq!(gpu.utilization_percent, Some(41.0));
-        assert_eq!(gpu.memory_total_bytes, Some(8 * 1024 * 1024));
-        assert_eq!(gpu.memory_used_bytes, Some(2 * 1024 * 1024));
-
-        std::fs::write(device.join("gpu_busy_percent"), "55\n").unwrap();
-        assert_eq!(gpu_report_at(drm.path()).devices[0].utilization_percent, Some(55.0));
-    }
-
-    #[test]
-    fn fr_x7_unavailable_gpu_counters_remain_unknown() {
-        let drm = tempfile::tempdir().unwrap();
-        let device = drm.path().join("card0/device");
-        std::fs::create_dir_all(&device).unwrap();
-        std::fs::write(device.join("vendor"), "0x1002").unwrap();
-        std::fs::write(device.join("gpu_busy_percent"), "101").unwrap();
-        assert!(gpu_report_at(drm.path()).devices.is_empty());
-        assert!(gpu_report_at(drm.path()).reason.is_some());
-
-        std::fs::write(device.join("mem_info_vram_total"), "4096").unwrap();
-        let report = gpu_report_at(drm.path());
-        assert_eq!(report.devices.len(), 1);
-        assert_eq!(report.devices[0].utilization_percent, None);
-        assert_eq!(report.devices[0].memory_total_bytes, Some(4096));
+        assert_eq!(report.devices[0].name, "AMD GPU (card1)");
+        assert_eq!(report.devices[0].utilization_percent, Some(41.0));
+        assert_eq!(report.devices[0].memory_total_bytes, Some(8));
         assert_eq!(report.devices[0].memory_used_bytes, None);
+        // Read but nothing found, and no reader at all: empty, each with its reason.
+        let none_read = gpu_report_from(Some(Vec::new()));
+        assert!(none_read.devices.is_empty() && none_read.reason.as_deref().is_some_and(|r| r.contains("AMDGPU")));
+        assert_eq!(gpu_report_from(None).reason.as_deref(), Some(GPU_UNAVAILABLE));
     }
 
     fn p(pid: u32, cpu: f32, mem: u64) -> ProcessMetrics {
@@ -389,10 +274,10 @@ mod tests {
 
     #[test]
     fn fr_x7_gpu_is_empty_with_a_reason_never_invented() {
-        let empty_drm = tempfile::tempdir().unwrap();
-        let g = gpu_report_at(empty_drm.path());
-        assert!(g.devices.is_empty());
-        assert!(g.reason.as_deref().is_some_and(|r| !r.is_empty()));
+        let g = gpu_report();
+        if g.devices.is_empty() {
+            assert!(g.reason.as_deref().is_some_and(|r| !r.is_empty()));
+        }
     }
 
     #[test]
@@ -411,18 +296,6 @@ mod tests {
     // ---- #389: chip, OS and power ----
 
     #[test]
-    fn fr_x7_os_release_gives_name_and_version() {
-        let text = "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.1 LTS (Noble Numbat)\"\nID=ubuntu\n";
-        assert_eq!(os_release(text), (Some("Ubuntu".into()), Some("24.04".into())));
-        // No VERSION_ID (a rolling release): VERSION, else nothing.
-        assert_eq!(os_release("NAME=Arch Linux\nVERSION=rolling\n"), (Some("Arch Linux".into()), Some("rolling".into())));
-        assert_eq!(os_release("NAME='Alpine Linux'\n"), (Some("Alpine Linux".into()), None));
-        // PRETTY_NAME and VERSION_CODENAME are not NAME or VERSION.
-        assert_eq!(os_release("PRETTY_NAME=x\nVERSION_CODENAME=noble\n"), (None, None));
-        assert_eq!(os_release("NAME=\"\"\n"), (None, None));
-    }
-
-    #[test]
     fn fr_x7_chip_name_is_trimmed_and_empty_is_none() {
         assert_eq!(chip_name("  Apple M2 Pro "), Some("Apple M2 Pro".into()));
         assert_eq!(chip_name("Intel(R) Core(TM) i7-9750H CPU   @ 2.60GHz"), Some("Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz".into()));
@@ -436,13 +309,14 @@ mod tests {
         if let Some(chip) = &s.chip {
             assert!(!chip.trim().is_empty() && chip.trim() == chip, "{chip:?}");
         }
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
+        if ember_platform::machine::os_name_version().0.is_some() {
             assert!(s.os_name.as_deref().is_some_and(|n| !n.is_empty()), "{:?}", s.os_name);
         }
-        // Power is never invented. Off macOS no process has a value and the reason is the
-        // fixed one. On macOS a value is a finite, non-negative rate, and the reason is set
-        // exactly when no process has one (the first sample of a pid has none).
-        if cfg!(target_os = "macos") {
+        // Power is never invented. Without an energy reader (every OS but macOS) no process has
+        // a value and the reason is the fixed one. With one, a value is a finite, non-negative
+        // rate, and the reason is set exactly when no process has one (the first sample of a pid
+        // has none).
+        if ember_platform::machine::PROCESS_ENERGY {
             assert!(s.processes.iter().all(|p| p.power_watts.is_none_or(|w| w.is_finite() && w >= 0.0)));
             let any = s.processes.iter().any(|p| p.power_watts.is_some());
             if s.power_reason.is_none() {
@@ -475,21 +349,21 @@ mod tests {
         assert!(why == POWER_WARMING_UP || why == POWER_UNAVAILABLE);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn fr_x7_macos_reads_this_process_energy_and_a_busy_loop_has_a_rate() {
+    fn fr_x7_a_busy_loop_has_a_power_rate_where_energy_is_read() {
+        if !ember_platform::machine::PROCESS_ENERGY {
+            return;
+        }
         let pid = std::process::id();
-        let first = energy_nj(pid).expect("proc_pid_rusage on the current process");
+        let first = ember_platform::machine::process_energy_nj(pid).expect("a first reading");
         let at = Instant::now();
         let mut x = 0u64;
         while at.elapsed() < std::time::Duration::from_millis(300) {
             x = std::hint::black_box(x.wrapping_add(1));
         }
-        let second = energy_nj(pid).expect("a second reading");
+        let second = ember_platform::machine::process_energy_nj(pid).expect("a second reading");
         let w = watts_between(Some(first), second, at.elapsed().as_nanos()).expect("two readings give a rate");
         assert!(w >= 0.0 && w.is_finite(), "{w}");
-        // A pid that does not exist is an error, not a value.
-        assert!(energy_nj(u32::MAX >> 1).is_err());
     }
 
     #[test]

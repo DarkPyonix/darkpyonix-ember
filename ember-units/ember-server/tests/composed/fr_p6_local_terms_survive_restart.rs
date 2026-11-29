@@ -4,12 +4,15 @@
 //! the live session, lists it again with its origin, restores its screen from the graceful stop,
 //! accepts input, and kills it. Written test first; not compiled by the author.
 
+#[path = "compose/mod.rs"]
+mod compose;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ember_network::node_proto::wire::*;
-use ember_server::computers::local_node::LocalNodeOptions;
+use compose::LocalNodeOptions;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 use futures::{SinkExt, StreamExt};
@@ -19,12 +22,14 @@ use tokio_tungstenite::tungstenite::Message;
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn computers(state: &std::path::Path) -> Arc<Computers> {
-    let c = Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector());
-    c.set_local_node_options(LocalNodeOptions {
-        state_dir: Some(state.to_path_buf()),
-        keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-server"))),
-    });
-    c
+    compose::composed(
+        Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
+        options(state),
+    )
+}
+
+fn options(state: &std::path::Path) -> LocalNodeOptions {
+    LocalNodeOptions { state_dir: Some(state.to_path_buf()), keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-server"))) }
 }
 
 async fn serve(c: Arc<Computers>) -> (String, tokio::task::JoinHandle<()>) {
@@ -110,7 +115,7 @@ async fn fr_p6_local_terminal_is_listed_and_attachable_after_a_server_restart() 
 
         // Second server on the same state dir: it resumes at start and lists the session again.
         let second = computers(state.path());
-        assert!(second.resume_local_node().unwrap(), "records of the previous run start the local node");
+        assert!(compose::resume(&second, &options(state.path())), "records of the previous run start the local node");
         let (base2, task2) = serve(second.clone()).await;
         let list: Vec<TermInfo> = c.get(http(&base2, "?running=true")).send().await.unwrap().json().await.unwrap();
         let t = list.iter().find(|t| t.id == tid).expect("the terminal is listed after the restart");

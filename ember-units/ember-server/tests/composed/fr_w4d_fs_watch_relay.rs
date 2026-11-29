@@ -23,6 +23,7 @@ use futures::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 use mem_node::MemNet;
 

@@ -12,6 +12,7 @@
 
 #![cfg(unix)]
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::path::PathBuf;
@@ -140,12 +141,8 @@ fn server() -> ServerFx {
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let mem = MemNet::new();
     let computers = mem.computers(Registry::new(store.clone()));
-    // The local computer has no manager here, so nothing comes from this machine.
-    let service = Arc::new(EditorSettingsService::new(
-        store.clone(),
-        computers.clone(),
-        Arc::new(EditorRelays::new(ManagerSource::none())),
-    ));
+    // No local node is composed here, so nothing comes from this machine.
+    let service = Arc::new(EditorSettingsService::new(store.clone(), computers.clone()));
     // As in main: `Computers::register` applies at once (`ServerFx::register` inserts into the
     // registry directly, so the other tests start from a computer that was never applied).
     service.apply_on_registration();

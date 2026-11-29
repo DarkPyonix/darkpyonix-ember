@@ -2,6 +2,9 @@
 //! in-process node on a loopback listener, started on first use, with a random in-memory token.
 //! Written test first; not compiled by the author (sub-agents do not build).
 
+#[path = "compose/mod.rs"]
+mod compose;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn computers() -> Arc<Computers> {
-    Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector())
+    compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default())
 }
 
 async fn serve(c: Arc<Computers>) -> (String, tokio::task::JoinHandle<()>) {
@@ -144,13 +147,13 @@ async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
 async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_token() {
     within(async {
         let c = computers();
-        assert!(c.local_node_addr().is_none(), "nothing is bound before the first terminal use");
+        assert!(compose::local_addr(&c).is_none(), "nothing is bound before the first terminal use");
         // Other computers' routes and a listing of computers do not start it.
         let _ = c.client("nope");
-        assert!(c.local_node_addr().is_none());
+        assert!(compose::local_addr(&c).is_none());
 
         let client = c.local_node_client().unwrap();
-        let addr = c.local_node_addr().expect("started on first use");
+        let addr = compose::local_addr(&c).expect("started on first use");
         assert!(addr.ip().is_loopback(), "{addr}");
         // The client carries the token and works.
         assert!(client.terms(&TermListQuery::default()).await.unwrap().is_empty());
@@ -169,9 +172,9 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
     within(async {
         let c = computers();
         c.local_node_client().unwrap();
-        let first = c.local_node_addr().unwrap();
+        let first = compose::local_addr(&c).unwrap();
         c.local_node_client().unwrap();
-        assert_eq!(c.local_node_addr().unwrap(), first);
+        assert_eq!(compose::local_addr(&c).unwrap(), first);
 
         let a = c.local_node_client().unwrap();
         let b = c.local_node_client().unwrap();
@@ -187,7 +190,7 @@ async fn fr_w4_local_terms_dropping_computers_closes_the_port() {
     within(async {
         let c = computers();
         c.local_node_client().unwrap();
-        let addr = c.local_node_addr().unwrap();
+        let addr = compose::local_addr(&c).unwrap();
         assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
         drop(c);
         let mut closed = false;

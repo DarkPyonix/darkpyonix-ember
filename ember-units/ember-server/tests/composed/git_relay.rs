@@ -2,6 +2,10 @@
 //! added, and returns the node's status and body unchanged. The node is a stub, reached over the
 //! in-memory transport by its peer id (FR-X9h).
 
+#[path = "compose/mod.rs"]
+mod compose;
+
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::sync::{Arc, Mutex};
@@ -60,7 +64,7 @@ fn fixture() -> Fixture {
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
     let mem = MemNet::new();
-    let computers = mem.computers(Registry::new(store));
+    let computers = compose::composed(mem.computers(Registry::new(store)), Default::default());
     let app = ember_server::api::router(sessions.clone())
         .merge(ember_server::api::git::router(sessions.clone(), computers.clone()));
     Fixture { sessions, computers, app, mem }

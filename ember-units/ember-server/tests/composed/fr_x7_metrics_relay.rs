@@ -2,6 +2,7 @@
 //! real `ember_node` and a real server listener.
 //! The node is on the in-memory transport, registered by its peer id (FR-X9h).
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::sync::Arc;

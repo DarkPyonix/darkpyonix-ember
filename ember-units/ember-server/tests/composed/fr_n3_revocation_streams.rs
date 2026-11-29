@@ -19,6 +19,7 @@
 //!
 //! The node is on an in-memory transport of its own, registered by its peer id (FR-X9h).
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::sync::Arc;

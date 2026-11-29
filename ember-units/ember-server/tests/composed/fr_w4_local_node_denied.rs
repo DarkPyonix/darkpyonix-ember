@@ -7,11 +7,14 @@
 //! `Computers::local_node_client()`, the same client the terminals use.
 #![cfg(unix)]
 
+#[path = "compose/mod.rs"]
+mod compose;
+
 use std::path::PathBuf;
 
 use ember_network::node_proto::client::ClientError;
 use ember_network::node_proto::ErrorCode;
-use ember_server::computers::local_node::denied_paths;
+use compose::local_node::denied_paths;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 
@@ -54,7 +57,7 @@ async fn fr_w4_local_node_denied_refuses_fs_inside_the_server_data_dir() {
     std::env::set_var("EMBER_OSE_DATA_DIR", &ose);
 
     let store = std::sync::Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
+    let computers = compose::composed(Computers::new(Registry::new(store), computers::default_connector()), Default::default());
     let c = computers.local_node_client().unwrap();
 
     assert!(c.read_file(home.join("project/readme.txt")).await.is_ok());

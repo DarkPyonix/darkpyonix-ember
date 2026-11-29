@@ -6,8 +6,10 @@
 #
 # The one exception (owner, 2026-11-30, "이거만 예외로 허용", #1183): ember-server's binary
 # entry composes this machine's node. ember-units/ember-server/Cargo.toml may name ember-node
-# only as `ember-node = { path = "../ember-node", optional = true }`, and only
-# ember-units/ember-server/src/main.rs may use `ember_node`. Anything else fails.
+# only as `ember-node = { path = "../ember-node", optional = true }` in [dependencies] and in the
+# feature `local-node = ["dep:ember-node"]`, and only the binary's composition may use
+# `ember_node`: ember-units/ember-server/src/main.rs, src/main/ (its modules) and tests/composed/
+# (the tests of that composition, each built only with `local-node`). Anything else fails.
 #
 # `--self-test` runs the check on planted trees. `CHECK_ROOT` overrides the repository root.
 set -euo pipefail
@@ -28,6 +30,9 @@ if [ "${1:-}" = "--self-test" ]; then
     done
     printf 'ember-node = { path = "../ember-node", optional = true }\n\n[features]\nlocal-node = ["dep:ember-node"]\n' >> "$tmp/$1/ember-units/ember-server/Cargo.toml"
     echo 'use ember_node::api::Node;' > "$tmp/$1/ember-units/ember-server/src/main.rs"
+    mkdir -p "$tmp/$1/ember-units/ember-server/src/main" "$tmp/$1/ember-units/ember-server/tests/composed"
+    echo 'use ember_node::work;' > "$tmp/$1/ember-units/ember-server/src/main/local_node.rs"
+    echo 'use ember_node::api;' > "$tmp/$1/ember-units/ember-server/tests/composed/t.rs"
   }
   plant ok
   CHECK_ROOT="$tmp/ok" bash "${BASH_SOURCE[0]}" >/dev/null \
@@ -48,6 +53,8 @@ if [ "${1:-}" = "--self-test" ]; then
   bad server-dev 'printf "\n[dev-dependencies]\nember-node = { path = \"../ember-node\" }\n" >> ember-units/ember-server/Cargo.toml'
   bad server-lib 'echo "use ember_node::work;" > ember-units/ember-server/src/lib.rs'
   bad server-test 'mkdir -p ember-units/ember-server/tests && echo "use ember_node::api;" > ember-units/ember-server/tests/t.rs'
+  bad server-other-bin 'mkdir -p ember-units/ember-server/src/bin && echo "use ember_node::api;" > ember-units/ember-server/src/bin/x.rs'
+  bad server-composed-elsewhere 'mkdir -p ember-units/ember-server/tests/other && echo "use ember_node::api;" > ember-units/ember-server/tests/other/t.rs'
   bad client-src 'echo "fn f() { ember_server::run(); }" > ember-units/ember-client/src/lib.rs'
   echo "self-test OK: the one exception passes, every other use fails"
   exit 0
@@ -76,8 +83,10 @@ for u in $units; do
     done < <(grep -E "^[[:space:]]*\"?$other\"?[[:space:]]*=|\"$other\"|dep:$other|$other/" "$toml" | grep -vE '^[[:space:]]*#' || true)
     while IFS= read -r hit; do
       file="${hit%%:*}"
-      if [ "$u" = ember-server ] && [ "$other" = ember-node ] && [ "$file" = "$root/ember-units/ember-server/src/main.rs" ]; then
-        continue
+      if [ "$u" = ember-server ] && [ "$other" = ember-node ]; then
+        case "$file" in
+          "$root/ember-units/ember-server/src/main.rs" | "$root/ember-units/ember-server/src/main/"* | "$root/ember-units/ember-server/tests/composed/"*) continue ;;
+        esac
       fi
       echo "FR-D1: ${hit#"$root/"} uses $crate" >&2
       fail=1
@@ -86,7 +95,7 @@ for u in $units; do
   done
 done
 if [ "$fail" -ne 0 ]; then
-  echo "FR-D1: a unit names another unit (only ember-server's main.rs may compose ember-node)" >&2
+  echo "FR-D1: a unit names another unit (only ember-server's binary composition may name ember-node)" >&2
   exit 1
 fi
 echo "FR-D1: no unit names another unit, apart from the one exception"

@@ -16,6 +16,7 @@
 
 #![cfg(unix)]
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::net::SocketAddr;
@@ -39,7 +40,6 @@ use mem_node::{nobody, MemNet};
 use ember_server::channels::guest::guest_router;
 use ember_server::devices::{Devices, Scope};
 use ember_server::guest_door::GuestDoor;
-use ember_node::ose::OseManager;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
@@ -221,9 +221,8 @@ fn reg(node: &NodeFx, addr: SocketAddr) -> String {
     node.editor.register_launch_for_test(ManagerEndpoint { url: format!("http://{addr}"), token: MANAGER_TOKEN.into() })
 }
 
-/// The server side: the IDE routes and the extension routes over one registry, with no manager
-/// for the local computer and a server OSE manager with no binary (so nothing here can come from
-/// the server's own machine).
+/// The server side: the IDE routes and the extension routes over one registry, with no local node
+/// composed (so nothing here can come from the server's own machine).
 struct ServerFx {
     store: Arc<Store>,
     computers: Arc<Computers>,
@@ -238,14 +237,8 @@ fn server() -> ServerFx {
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let mem = MemNet::new();
     let computers = mem.computers(Registry::new(store.clone()));
-    let server_ose = Arc::new(OseManager::with_data_root(None, dir.path().join("server-ose-data")));
-    let app = ide::router_with_computers_and_editor(
-        sessions,
-        Arc::new(IdeConfig::default()),
-        computers.clone(),
-        Arc::new(EditorRelays::new(ManagerSource::none())),
-    )
-    .merge(ide_extensions::router(computers.clone(), server_ose));
+    let app = ide::router_with_computers(sessions, Arc::new(IdeConfig::default()), computers.clone())
+        .merge(ide_extensions::router(computers.clone()));
     ServerFx { store, computers, mem, app, _dir: dir }
 }
 

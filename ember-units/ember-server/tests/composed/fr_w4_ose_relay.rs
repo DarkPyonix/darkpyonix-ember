@@ -1,10 +1,14 @@
 //! SPEC FR-W4, FR-W4c, FR-N3, FR-T14 (#458, #461, D55, #1064): the authenticated WebSocket relay
 //! of the local computer (`GET /api/computers/local/ide/relay/{launch_id}`) to the DarkPyonix
-//! manager of this machine. Nothing is replaced: each client message is one write (`FR-N9.1`).
+//! manager of this machine, through the local node the server binary composes (SPEC FR-D1).
+//! Nothing is replaced: each client message is one write (`FR-N9.1`).
 //!
 //! The manager is a fake: a loopback TCP listener registered as a launch
 //! (`EditorRelays::register_launch_for_test`), or an axum server with the manager's launch route
 //! and a page under `/ide/ose/` that needs the ticket cookie.
+
+#[path = "compose/mod.rs"]
+mod compose;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,13 +59,7 @@ async fn start_harness(editor: Arc<EditorRelays>) -> RelayHarness {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let sessions = Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
-    let computers = Computers::new(Registry::new(store.clone()), computers::default_connector());
-    let raw_app = ide::router_with_computers_and_editor(
-        sessions,
-        Arc::new(IdeConfig::default()),
-        computers,
-        editor.clone(),
-    );
+    let raw_app = ide::router_with_computers(sessions, Arc::new(IdeConfig::default()), local_with(&store, &editor));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let token = auth::load_or_create_token(dir.path()).unwrap();
@@ -96,6 +94,16 @@ async fn try_ws_status(addr: SocketAddr, path: &str, token: Option<&str>, origin
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => r.status().as_u16(),
         Err(e) => panic!("unexpected ws connect error: {e}"),
     }
+}
+
+/// A registry whose local computer is a composed node asking `editor`'s manager.
+fn local_with(store: &Arc<Store>, editor: &Arc<EditorRelays>) -> Arc<Computers> {
+    let editor = editor.clone();
+    compose::composed_with(
+        Computers::new(Registry::new(store.clone()), computers::default_connector()),
+        Default::default(),
+        move |config| ember_node::api::Node::with_editor(config, editor.clone()),
+    )
 }
 
 /// Registers a launch whose manager endpoint is `addr` and answers its relay path.
@@ -625,10 +633,10 @@ async fn fr_n3_ide_relay_ends_on_revoke() {
     let conn = register(&ose, ose_addr);
     let relay_path = conn;
 
-    let app = ember_server::api::router(sessions).merge(ide::router_with_editor(
+    let app = ember_server::api::router(sessions).merge(ide::router_with_computers(
         Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]),
         Arc::new(IdeConfig::default()),
-        ose,
+        local_with(&store, &ose),
     ));
     let devices = Devices::open(store).unwrap();
     let server_t: Transport = net.transport();

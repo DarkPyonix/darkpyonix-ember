@@ -22,7 +22,7 @@
 //! merged per path ([`merge`]).
 //!
 //! One native watcher per socket (and one polling watcher when a watched folder is on a network
-//! share, [`crate::fs_kind`]); a path watched twice is registered once.
+//! share, `ember_platform::fs_kind`); a path watched twice is registered once.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -33,13 +33,13 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
+use ember_platform::fs_kind::{fs_kind, FsKind};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::api::Node;
-use crate::fs_kind::{fs_kind, FsKind};
 use crate::policy::{PathPolicy, PolicyError};
 
 /// Bounds of the watch sockets. The defaults are the SPEC's.

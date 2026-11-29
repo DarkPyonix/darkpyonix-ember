@@ -794,6 +794,7 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "ember-network",
+ "ember-platform",
  "futures",
  "globset",
  "grep-regex",
@@ -826,6 +827,22 @@ dependencies = [
  "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "ember-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures",
+ "hex",
+ "libc",
+ "portable-pty",
+ "serde",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
 ]
 
 [[package]]

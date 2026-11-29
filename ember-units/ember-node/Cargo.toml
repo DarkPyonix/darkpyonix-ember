@@ -18,6 +18,8 @@ chacha20poly1305 = "0.10"
 # receive store for files sent to this computer (SPEC FR-F13). `hub`: the darkpyonix.dev hub,
 # registering this computer to the user's account (SPEC FR-N2).
 ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer"] }
+# The platform driver (SPEC FR-D3, #1178): PTY and keeper, exec, fs helpers, fs kind, env, ports.
+ember-platform = { path = "../../drivers/ember-platform" }
 futures = "0.3"
 globset = "0.4"
 grep-regex = "0.1"

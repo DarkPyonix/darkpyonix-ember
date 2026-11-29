@@ -78,6 +78,7 @@ accounts or computer switching.
 | `ember-units/ember-node/` | ember node, the execution daemon (Rust) |
 | `drivers/ember-network/src/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
 | `drivers/ember-network/src/transfer/` | device-side file transfer over `ember_network::transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
+| `drivers/ember-platform/` | the platform driver (FR-D3, #1178): PTY and keeper, exec, environment description, fs kind, file hashes, listening ports |
 | `ember-units/ember-client/src/core/` | the client core below the dioxus-compose UI |
 | `ember/proxy/` | the IDE window wrapping layer (Python) |
 | `ember-units/ember-client/src/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember_client::bridge`, FR-B1–B4) |

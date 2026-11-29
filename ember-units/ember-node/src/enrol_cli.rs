@@ -895,7 +895,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     preflight(&lock, replace)?;
 
     // 4. What this node tells the server about itself.
-    let mut hostname = strip_display(crate::envinfo::hostname().trim(), MAX_HOSTNAME_CHARS).trim().to_string();
+    let mut hostname = strip_display(ember_platform::envinfo::hostname().trim(), MAX_HOSTNAME_CHARS).trim().to_string();
     if hostname.is_empty() {
         hostname = "node".into();
     }

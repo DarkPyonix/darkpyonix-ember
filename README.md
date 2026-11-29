@@ -165,10 +165,12 @@ darkpyonix-ember/
 │  │                     updates. vectors/ holds recorded transcript and bridge test vectors
 │  └─ ember-node/        ember-node: carries out work on each computer
 ├─ drivers/              drivers each unit takes (INTENT D58). A driver folder is its crate root
-│  └─ ember-network/     one crate (ember-network). Modules under src/: transport
-│                        (letify-link and an in-memory fake), hub (darkpyonix.dev hub
-│                        client, feature hub), transfer (device-to-device files, feature
-│                        transfer)
+│  ├─ ember-network/     one crate (ember-network). Modules under src/: transport
+│  │                     (letify-link and an in-memory fake), hub (darkpyonix.dev hub
+│  │                     client, feature hub), transfer (device-to-device files, feature
+│  │                     transfer)
+│  └─ ember-platform/    one crate (ember-platform): the OS abstraction. PTY and its
+│                        keeper, exec, env description, fs kind, file hashes, ports
 ├─ ember/proxy/          the VS Code Web wrapping layer (Python, FastAPI); its place is open
 ├─ .github/scripts/ose/  the OSE build pipeline: DarkPyonix's build of Code-OSS, the default IDE-window runtime
 ├─ docs/

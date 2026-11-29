@@ -2125,8 +2125,8 @@ impl Host {
             Some(node) => {
                 let mut argv = vec![command];
                 argv.extend(args);
-                let spec = ember_node::proto::CommandSpec {
-                    program: ember_node::proto::Program::Argv(argv),
+                let spec = ember_platform::types::CommandSpec {
+                    program: ember_platform::types::Program::Argv(argv),
                     cwd,
                     env: env.into_iter().collect(),
                     env_clear: false,
@@ -2213,7 +2213,8 @@ async fn drive_local_terminal(
 }
 
 async fn drive_node_terminal(term: Arc<Term>, session: ember_node::client::ExecSession) {
-    use ember_node::proto::{ExecEvent, ExecInput};
+    use ember_node::proto::ExecInput;
+    use ember_platform::types::ExecEvent;
     let (mut tx, mut rx) = session.into_split();
     let _ = tx.send(ExecInput::CloseStdin).await;
     let exit = loop {

@@ -14,9 +14,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ember_platform::exec::{self, kill_group};
+use ember_platform::types::ExecEvent;
 use tokio::sync::broadcast;
 
-use crate::exec::{self, kill_group};
 use crate::proto::*;
 
 /// Bytes of output kept per job.
@@ -181,7 +182,7 @@ impl Jobs {
         match jobs.get(id) {
             Some(j) => {
                 if let Some(pid) = j.info.pid {
-                    kill_group(pid, signal.unwrap_or(crate::exec::SIGTERM));
+                    kill_group(pid, signal.unwrap_or(ember_platform::exec::SIGTERM));
                 }
                 true
             }

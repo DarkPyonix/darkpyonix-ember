@@ -42,7 +42,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ember_node::client::NodeClient;
-use ember_node::proto::{EnvInfo, Health};
+use ember_node::proto::Health;
+use ember_platform::types::EnvInfo;
 use ember_network::transport::{Dialer, PeerAddr};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -710,12 +711,12 @@ impl NodeApi for LocalNode {
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
-        Ok(ember_node::envinfo::describe(self.roots.clone()).await)
+        Ok(ember_platform::envinfo::describe(self.roots.clone()).await)
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
         let p = PathBuf::from(path);
-        match tokio::task::spawn_blocking(move || ember_node::fs::sha256_file(&p)).await? {
+        match tokio::task::spawn_blocking(move || ember_platform::fs::sha256_file(&p)).await? {
             Ok(h) => Ok(observations::FileState::Hash(h)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(observations::FileState::Missing),
             Err(e) => Err(e.into()),
@@ -1741,7 +1742,7 @@ mod tests {
         let mut toolchains = BTreeMap::new();
         toolchains.insert(
             "cargo".to_string(),
-            ember_node::proto::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
+            ember_platform::types::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
         );
         EnvInfo {
             os: "linux".into(),

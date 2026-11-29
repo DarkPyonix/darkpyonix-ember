@@ -4192,8 +4192,8 @@ rename to new.txt
     #[test]
     fn single_child_folders_merge_and_folders_fold() {
         let paths = s(&[
-            "ember/app/src/a.rs",
-            "ember/app/src/b.rs",
+            "ember-units/ember-client/src/app/a.rs",
+            "ember-units/ember-client/src/app/b.rs",
             "README.md",
             "docs/x.md",
         ]);
@@ -4213,8 +4213,8 @@ rename to new.txt
                     depth: 1
                 },
                 TreeRow::Dir {
-                    label: "ember/app/src".into(),
-                    path: "ember/app/src/".into(),
+                    label: "ember-units/ember-client/src/app".into(),
+                    path: "ember-units/ember-client/src/app/".into(),
                     depth: 0,
                     open: true
                 },
@@ -4235,7 +4235,7 @@ rename to new.txt
                 },
             ]
         );
-        let folded: BTreeSet<String> = ["ember/app/src/".to_string()].into();
+        let folded: BTreeSet<String> = ["ember-units/ember-client/src/app/".to_string()].into();
         let rows = build_tree(&paths, &folded);
         assert_eq!(rows.len(), 4);
         assert!(matches!(&rows[2], TreeRow::Dir { open: false, .. }));
@@ -5389,7 +5389,7 @@ rename to new.txt
     #[test]
     fn fr_g9_team_longest_prefix_wins_for_a_nested_worktree() {
         let b = branches_of(&[("main", true, Some("/r")), ("feat/ui", false, Some("/r/.claude/worktrees/ui"))]);
-        let m = [a_member("ui-agent", false, "/r/.claude/worktrees/ui/ember/app"), a_member("lead", true, "/r/docs")];
+        let m = [a_member("ui-agent", false, "/r/.claude/worktrees/ui/ember-units/ember-client"), a_member("lead", true, "/r/docs")];
         let rows = team_rows(&b, &m, None);
         assert_eq!(rows[0].branch, "main");
         assert_eq!(rows[0].member.as_ref().unwrap().name, "lead");
@@ -5466,7 +5466,7 @@ rename to new.txt
         assert!(cwd_in_worktree("/Users/Alice/Project/src", "/users/alice/project"));
 
         let b = branches_of(&[("feat/wt", false, Some("/var/folders/wt"))]);
-        let m = [a_member("dev", false, "/private/var/folders/wt/ember/app")];
+        let m = [a_member("dev", false, "/private/var/folders/wt/ember-units/ember-client")];
         let rows = team_rows(&b, &m, None);
         assert_eq!(rows[0].member.as_ref().unwrap().name, "dev", "macOS symlink cwd must match worktree");
 

@@ -38,7 +38,7 @@ use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
-use crate::app::ide::{open_external, open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
+use crate::app::ide::{open_external, plan, IdeAction, IdeKind};
 use crate::app::server::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
@@ -165,7 +165,7 @@ pub fn chip_sub(c: &ComputerChip) -> String {
 
 /// What the screen has open and typed. `EMBER_CR_ROUTE=project-detail` opens the first
 /// project's full view (`EMBER_CR_PROJECT=<id>` another), `EMBER_CR_PROJECT_SHEET=settings|
-/// computer|new|add-computer` a sheet, `EMBER_CR_PROJECT_EXPAND=1` expands every box's deck.
+/// tools|computer|new|add-computer` a sheet (`tools`: the settings at 도구 접근), `EMBER_CR_PROJECT_EXPAND=1` expands every box's deck.
 #[derive(Clone)]
 pub(super) struct Ui {
     pub(super) full: MutableState<Option<String>>,
@@ -205,7 +205,7 @@ impl Ui {
             std::env::var("EMBER_CR_PROJECT_SEARCH").ok().as_deref(),
         );
         Ui {
-            settings: mutable_state_of((sheet.as_deref() == Some("settings")).then(|| full.clone().or(first.clone())).flatten()),
+            settings: mutable_state_of(opens_settings(sheet.as_deref()).then(|| full.clone().or(first.clone())).flatten()),
             computer: mutable_state_of((sheet.as_deref() == Some("computer")).then(|| chips.first().map(|c| c.id.clone())).flatten()),
             new_project: mutable_state_of(sheet.as_deref() == Some("new")),
             full: mutable_state_of(full),
@@ -975,30 +975,6 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
     };
     let label = ide_name(kind);
     match plan(kind, target.as_ref()) {
-        IdeAction::OpenIdeWindow(url) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || open_ide_window(&url))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
-        IdeAction::OpenIdeRelay(relay) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || open_ide_relay(&relay))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r)
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
         // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
         // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).
         IdeAction::StartVsCode => {
@@ -1457,9 +1433,14 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
 
 // --- review captures: the settings sheet body ------------------------------------------------
 
+/// About how far down the settings body 도구 접근 starts (the sections above it: 기본 330,
+/// 컴퓨터 170, 기본값 330, 프로필 120, 팀 캐릭터 500, 리더 110), for the `tools` review start.
+pub const TOOLS_SECTION_OFFSET: f32 = 1560.0;
+
 /// Where `EMBER_CR_SHEET_SCROLL=<dp|end>` starts the settings sheet body for review captures:
 /// a number scrolls the body that many dp down with the toolkit's scroll state
-/// (`ScrollState::scroll_to`, compose-rust#385), `end` keeps it at its end ([`ScrollToEnd`]).
+/// (`ScrollState::scroll_to`, compose-rust#385), `end` keeps it at its end ([`ScrollToEnd`]), and
+/// `tools` puts 도구 접근 at the top (`EMBER_CR_PROJECT_SHEET=tools`, FR-L38).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SheetScroll {
     To(f32),
@@ -1470,9 +1451,22 @@ pub enum SheetScroll {
 pub fn sheet_scroll(value: Option<&str>) -> Option<SheetScroll> {
     match value.map(str::trim) {
         Some("end") => Some(SheetScroll::End),
+        Some("tools") => Some(SheetScroll::To(TOOLS_SECTION_OFFSET)),
         Some(n) => n.parse::<f32>().ok().filter(|dp| *dp > 0.0).map(SheetScroll::To),
         None => None,
     }
+}
+
+/// Whether `EMBER_CR_PROJECT_SHEET` opens the settings sheet: `settings`, or `tools` for the
+/// settings at 도구 접근 (the mockup's `project.html#<id>/tools`, FR-L38).
+pub fn opens_settings(sheet: Option<&str>) -> bool {
+    matches!(sheet, Some("settings") | Some("tools"))
+}
+
+/// The settings sheet's skip: `EMBER_CR_SHEET_SCROLL` when set, else `tools` when
+/// `EMBER_CR_PROJECT_SHEET=tools` asked for 도구 접근.
+pub fn sheet_scroll_value(scroll: Option<&str>, sheet: Option<&str>) -> Option<String> {
+    scroll.map(str::to_string).or_else(|| (sheet == Some("tools")).then(|| "tools".to_string()))
 }
 
 /// Whether `EMBER_CR_SHEET_SCROLL` asks for a sheet's end state (`end`), FR-L32.1.
@@ -1523,7 +1517,14 @@ pub(super) fn ScrollToOnce(scroll: cu::ScrollState, dp: f32) {
 
 /// The settings sheet's review start, read in debug builds only.
 fn settings_sheet_review_scroll() -> Option<SheetScroll> {
-    let value = if cfg!(debug_assertions) { std::env::var("EMBER_CR_SHEET_SCROLL").ok() } else { None };
+    let value = if cfg!(debug_assertions) {
+        sheet_scroll_value(
+            std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
+            std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
+        )
+    } else {
+        None
+    };
     sheet_scroll(value.as_deref())
 }
 
@@ -1713,6 +1714,8 @@ pub(super) fn SettingsSheet(
     let failure = remember_with_key(b.id.clone(), || mutable_state_of(None::<String>));
     let sheet_start = settings_sheet_review_scroll();
     let sheet_scroll_state = cu::remember_scroll_state();
+    // 도구 접근 (FR-L38, owner 2026-11-29): only the owner changes tool access.
+    let tools_editable = super::tools::may_edit();
     let confirm = remember_with_key(b.id.clone(), || mutable_state_of(false));
     let links = remember_with_key(b.id.clone(), || {
         mutable_state_of(if services().demo.is_some() {
@@ -2017,6 +2020,12 @@ pub(super) fn SettingsSheet(
                         Label("리더가 필요하면 프로젝트를 새로 만들어 옮기세요.", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                     });
                 }
+                // 도구 접근 (FR-L38, FR-S14): this project's level for every tool, applied at once
+                // (it is not part of 저장); the agent and session levels are on the Tools screen.
+                let tools_scope = crate::app::ui::tools::Scope::Project(b.id.clone());
+                Section(crate::app::ui::tools::SCOPE_TITLE, crate::app::ui::tools::PROJECT_SCOPE_HINT, false, None, || {
+                    super::tools::ScopeAccessList(&tools_scope, tools_editable);
+                });
                 Section("연결", "이 프로젝트에 묶인 루틴, 채널, 버전 관리로 바로 이동합니다", false, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         let nav_enabled = patch.is_empty() && !saving.get();
@@ -2777,6 +2786,18 @@ mod tests {
         assert!(production.contains("ScrollColumn!(scroll_state = &sheet_scroll_state, modifier = Modifier::new().fill_max_width().height(body_height),"));
         assert!(production.contains("Some(SheetScroll::End) => ScrollToEnd(sheet_scroll_state.clone()),"));
         assert!(production.contains("Some(SheetScroll::To(dp)) => ScrollToOnce(sheet_scroll_state.clone(), dp),"));
+    }
+
+    #[test]
+    fn fr_l38_project_sheet_hook_opens_settings_at_tool_access() {
+        // `EMBER_CR_PROJECT_SHEET=tools` mirrors the mockup's `project.html#<id>/tools`: the
+        // settings sheet, scrolled past the sections above 도구 접근.
+        assert!(opens_settings(Some("settings")) && opens_settings(Some("tools")));
+        assert!(!opens_settings(Some("computer")) && !opens_settings(None));
+        assert_eq!(sheet_scroll_value(None, Some("tools")).as_deref(), Some("tools"));
+        assert_eq!(sheet_scroll_value(Some("end"), Some("tools")).as_deref(), Some("end"));
+        assert_eq!(sheet_scroll_value(None, Some("settings")), None);
+        assert_eq!(sheet_scroll(Some("tools")), Some(SheetScroll::To(TOOLS_SECTION_OFFSET)));
     }
 
     /// The new-project sheet's body, from its `EmberSheet` call to the unsaved-changes question.

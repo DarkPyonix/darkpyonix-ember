@@ -84,15 +84,15 @@ impl SkipStep {
 }
 
 /// `text` cleaned of control and bidi characters, whitespace collapsed, and capped to
-/// `SHOWN_CHARS_MAX` characters with an ellipsis (reusing `crate::app::ui::home::clean_text`).
+/// `SHOWN_CHARS_MAX` characters with an ellipsis (reusing `crate::app::ui::github_card::clean_text`).
 pub fn shown(text: &str) -> String {
-    crate::app::ui::home::clean_text(text, SHOWN_CHARS_MAX + 1)
+    crate::app::ui::github_card::clean_text(text, SHOWN_CHARS_MAX + 1)
 }
 
 /// `header` cleaned of control and bidi characters, whitespace collapsed, and capped to
 /// `SHOWN_HEADER_MAX` characters with an ellipsis.
 pub fn shown_header(header: &str) -> String {
-    crate::app::ui::home::clean_text(header, SHOWN_HEADER_MAX + 1)
+    crate::app::ui::github_card::clean_text(header, SHOWN_HEADER_MAX + 1)
 }
 
 /// What the person has picked or typed so far, per question id.

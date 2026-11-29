@@ -4,8 +4,7 @@
 //! Codex under `~/.codex/sessions`). The importers here read one such file into a neutral
 //! [`Transcript`], which [`to_events`] turns into the server's [`AgentEvent`]s so the history can
 //! be stored like any live session. The format and its edge cases are pinned by the shared
-//! vectors in `ember-units/ember-server/vectors/transcripts/` (see its `SCHEMA.md`), which the Python adapters in
-//! `ember/proxy/dpx/agents/` are tested against too.
+//! vectors in `ember-units/ember-server/vectors/transcripts/` (see its `SCHEMA.md`).
 
 use std::path::Path;
 

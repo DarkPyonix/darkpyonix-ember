@@ -152,10 +152,10 @@ fn commit_request(snap: &RepoSnapshot, staging: &Staging, summary: &str, descrip
 // ---------------------------------------------------------------------------------------------
 
 const SAMPLE_DIFF: &str = "\
-diff --git a/ember/proxy/src/shim.rs b/ember/proxy/src/shim.rs
+diff --git a/ember-units/ember-server/src/session_shim.rs b/ember-units/ember-server/src/session_shim.rs
 index 111..222 100644
---- a/ember/proxy/src/shim.rs
-+++ b/ember/proxy/src/shim.rs
+--- a/ember-units/ember-server/src/session_shim.rs
++++ b/ember-units/ember-server/src/session_shim.rs
 @@ -41,5 +41,8 @@ impl SessionShim {
      pub fn attach(&mut self, session: &Session) -> Result<()> {
          let id = session.id().clone();
@@ -176,22 +176,22 @@ index 111..222 100644
          self.egress.stop(id);
          tracing::debug!(%id, \"shim detached\");
      }
-diff --git a/ember/proxy/src/router.rs b/ember/proxy/src/router.rs
+diff --git a/ember-units/ember-server/src/session.rs b/ember-units/ember-server/src/session.rs
 index 333..444 100644
---- a/ember/proxy/src/router.rs
-+++ b/ember/proxy/src/router.rs
+--- a/ember-units/ember-server/src/session.rs
++++ b/ember-units/ember-server/src/session.rs
 @@ -12,3 +12,4 @@ use crate::shim::SessionShim;
  pub struct IdeRouter {
 -    routes: HashMap<SessionId, Handle>,
 +    routes: HashMap<SessionId, Handle>,
 +    attached: HashSet<SessionId>,
  }
-diff --git a/ember/proxy/tests/shim_attach.rs b/ember/proxy/tests/shim_attach.rs
+diff --git a/ember-units/ember-server/tests/session_flow.rs b/ember-units/ember-server/tests/session_flow.rs
 new file mode 100644
 --- /dev/null
-+++ b/ember/proxy/tests/shim_attach.rs
++++ b/ember-units/ember-server/tests/session_flow.rs
 @@ -0,0 +1,9 @@
-+use ember_proxy::shim::SessionShim;
++use ember_server::session_shim::SessionShim;
 +
 +#[tokio::test]
 +async fn attach_clones_handle_before_router() {
@@ -209,9 +209,9 @@ index 555..666 100644
 -- PX-13 Sessions attach through the shim.
 +- PX-13 Sessions attach through the shim.
 +- PX-14 Detach stops egress for that session.
-diff --git a/ember/proxy/src/legacy_bridge.rs b/ember/proxy/src/legacy_bridge.rs
+diff --git a/ember-units/ember-server/src/auth.rs b/ember-units/ember-server/src/auth.rs
 deleted file mode 100644
---- a/ember/proxy/src/legacy_bridge.rs
+--- a/ember-units/ember-server/src/auth.rs
 +++ /dev/null
 @@ -1,4 +0,0 @@
 -//! Bridge kept for the pre-shim proxy. Removed with PX-13.
@@ -241,7 +241,7 @@ pub fn sample_snapshot() -> RepoSnapshot {
         ],
         changes: parse_unified(SAMPLE_DIFF),
         staged: Default::default(),
-        conflicts: vec!["ember/app/src/ui/cr/shell.rs".to_string(), "docs/SPEC.md".to_string()],
+        conflicts: vec!["ember-units/ember-client/src/app/ui/cr/shell.rs".to_string(), "docs/SPEC.md".to_string()],
         notes: Vec::new(),
     }
 }
@@ -2199,7 +2199,7 @@ fn sample_conflict() -> ConflictFile {
             GitConflictBlock::Common { text: "}\n".into() },
         ],
     };
-    ConflictFile::from_node("ember/app/src/ui/cr/shell.rs", &c)
+    ConflictFile::from_node("ember-units/ember-client/src/app/ui/cr/shell.rs", &c)
 }
 
 /// How many conflict files the sample screen lists (the tab count and the banner agree).
@@ -2794,11 +2794,11 @@ fn sample_commit_detail(sha: &str) -> CommitDetailLoad {
     let f = |path: &str, status, add, del, binary| GitCommitFile { path: path.to_string(), old_path: None, status, additions: add, deletions: del, binary };
     let files = match e.short.as_str() {
         "a1b2c3d" => vec![
-            f("ember/proxy/src/shim.rs", S::Modified, 14, 3, false),
-            f("ember/proxy/tests/shim_attach.rs", S::Added, 22, 0, false),
+            f("ember-units/ember-server/src/session_shim.rs", S::Modified, 14, 3, false),
+            f("ember-units/ember-server/tests/session_flow.rs", S::Added, 22, 0, false),
             f("docs/assets/shim.png", S::Added, 0, 0, true),
         ],
-        "8f90123" => vec![f("ember/node/src/egress.rs", S::Modified, 9, 4, false), f("ember/node/src/legacy_egress.rs", S::Deleted, 0, 31, false)],
+        "8f90123" => vec![f("ember-units/ember-node/src/egress.rs", S::Modified, 9, 4, false), f("ember-units/ember-node/src/legacy_egress.rs", S::Deleted, 0, 31, false)],
         _ => vec![f("docs/SPEC.md", S::Modified, 2, 1, false)],
     };
     let d = GitCommitDetail {
@@ -4496,7 +4496,7 @@ fn sample_members() -> Vec<MemberCwd> {
         title: title.to_string(),
     };
     vec![
-        m("ember-리더", "claude-code", true, "/Users/demo/darkpyonix-ember/ember/app", S::Running, "s1", "UI wire & state"),
+        m("ember-리더", "claude-code", true, "/Users/demo/darkpyonix-ember/ember-units/ember-client", S::Running, "s1", "UI wire & state"),
         m("ember-codex", "codex", false, "/Users/demo/worktrees/ui-phase-6", S::WaitingForApproval, "s2", "Compose Phase 6"),
     ]
 }
@@ -6229,18 +6229,18 @@ mod tests {
         assert_eq!(files.len(), 5);
 
         let a = &files[0];
-        assert_eq!(a.path, "ember/proxy/src/shim.rs");
+        assert_eq!(a.path, "ember-units/ember-server/src/session_shim.rs");
         assert_eq!(a.status, FileStatus::Modified);
         assert_eq!(a.hunks.len(), 2);
         assert_eq!((a.added(), a.removed()), (6, 3));
 
         let attach = &files[2];
-        assert_eq!(attach.path, "ember/proxy/tests/shim_attach.rs");
+        assert_eq!(attach.path, "ember-units/ember-server/tests/session_flow.rs");
         assert_eq!(attach.status, FileStatus::Added);
         assert_eq!((attach.added(), attach.removed()), (9, 0));
 
         let bridge = &files[4];
-        assert_eq!(bridge.path, "ember/proxy/src/legacy_bridge.rs");
+        assert_eq!(bridge.path, "ember-units/ember-server/src/auth.rs");
         assert_eq!(bridge.status, FileStatus::Deleted);
         assert_eq!((bridge.added(), bridge.removed()), (0, 4));
     }
@@ -6292,8 +6292,8 @@ mod tests {
     #[test]
     fn fr_l19_file_tree_merges_single_child_folders() {
         let paths = s(&[
-            "ember/proxy/src/shim.rs",
-            "ember/proxy/src/router.rs",
+            "ember-units/ember-server/src/session_shim.rs",
+            "ember-units/ember-server/src/session.rs",
             "docs/SPEC.md",
         ]);
         let rows = build_tree(&paths, &BTreeSet::new());
@@ -6312,19 +6312,19 @@ mod tests {
                     depth: 1
                 },
                 TreeRow::Dir {
-                    label: "ember/proxy/src".into(),
-                    path: "ember/proxy/src/".into(),
+                    label: "ember-units/ember-server/src".into(),
+                    path: "ember-units/ember-server/src/".into(),
                     depth: 0,
                     open: true
                 },
                 TreeRow::File {
                     index: 0,
-                    name: "shim.rs".into(),
+                    name: "session_shim.rs".into(),
                     depth: 1
                 },
                 TreeRow::File {
                     index: 1,
-                    name: "router.rs".into(),
+                    name: "session.rs".into(),
                     depth: 1
                 },
             ]
@@ -6527,7 +6527,7 @@ mod tests {
         compose_rust::window::reset_window_size();
         for content in [history_sample_wide as fn(), history_detail_body_sample as fn()] {
             let text = text_of(content);
-            assert!(text.contains("ember/proxy/src/shim.rs"));
+            assert!(text.contains("ember-units/ember-server/src/session_shim.rs"));
             assert!(text.contains("+14"));
             assert!(text.contains("바이너리"));
             assert!(text.contains("여기서 브랜치"));
@@ -6889,21 +6889,21 @@ mod tests {
         // 1. Author of PR 412 is "BREW". When signed in as "BREW", self-approval is blocked.
         let mut gh = crate::app::demo::github_state();
         gh.account = Some("BREW".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh));
         let text = text_of(prs_sample_wide);
         assert!(text.contains(PR_SELF_APPROVAL_DISALLOWED), "{text}");
 
         // 2. Leading @ and case-insensitive: "@brew" is also blocked.
         let mut gh2 = crate::app::demo::github_state();
         gh2.account = Some("@brew".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh2));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh2));
         let text2 = text_of(prs_sample_wide);
         assert!(text2.contains(PR_SELF_APPROVAL_DISALLOWED), "{text2}");
 
         // 3. Different user: approval is allowed, no error message displayed.
         let mut gh3 = crate::app::demo::github_state();
         gh3.account = Some("other_user".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh3));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh3));
         let text3 = text_of(prs_sample_wide);
         assert!(!text3.contains(PR_SELF_APPROVAL_DISALLOWED), "{text3}");
 
@@ -8247,7 +8247,7 @@ mod tests {
         assert!(text.contains("feat/session-shim"));
         assert!(text.contains("Pull 1"));
         assert!(text.contains("변경 파일 5"));
-        assert!(text.contains("shim.rs"));
+        assert!(text.contains("session_shim.rs"));
     }
 
     #[test]
@@ -8514,10 +8514,10 @@ mod tests {
         );
 
         // Tree row exposes its own label
-        let has_tree_file_label = button_texts.values().any(|t| t == "shim.rs");
+        let has_tree_file_label = button_texts.values().any(|t| t == "session_shim.rs");
         assert!(
             has_tree_file_label,
-            "expected a Button node with tree row label 'shim.rs'"
+            "expected a Button node with tree row label 'session_shim.rs'"
         );
 
         // Remote action circle buttons at 1440
@@ -8724,8 +8724,8 @@ mod tests {
             "section row '히스토리' must expose its own label on Button"
         );
         assert!(
-            button_texts.values().any(|t| t == "shim.rs"),
-            "tree row 'shim.rs' must expose its own label on Button"
+            button_texts.values().any(|t| t == "session_shim.rs"),
+            "tree row 'session_shim.rs' must expose its own label on Button"
         );
         assert!(
             button_texts.values().any(|t| t == "docs"),

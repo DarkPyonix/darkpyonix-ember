@@ -176,7 +176,7 @@ yet. The guard test `no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_t
 
 | Place | Workaround | Toolkit issue | State | Action when it is fixed |
 |---|---|---|---|---|
-| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | The Android Activity calls Ember's `back` itself. | compose-rust#302 | Open | Take the toolkit's BackRequested event and delete the JNI entry. |
+| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | The Android Activity calls Ember's `back` itself. | compose-rust#302 | Removed (#1202) | The shell root takes `BackRequested`; the JNI entry and the Activity's callback are gone. |
 | `src/ui/vcs.rs:18`, `src/ui/cr/vcs.rs:2586` | The history is a list with a dot, with no lane graph. | compose-rust#308 | Open | Draw the graph on a `Canvas` with Path commands. |
 | `src/ui/cr/vcs.rs:344` `StageCheck` | A painted square lies over an invisible toolkit checkbox; a partial check reports unchecked. | compose-rust#767 | Open | Use the toolkit `Checkbox` with its shape and partial state. |
 | `src/ui/cr/components.rs` (`PopoverMenu`), `home.rs` (`mode_menu`) | A popover menu's arrow keys and focus on the selected row work on macOS (checked 2026-11-21, #888), but the row the keys move to shows no mark, and a bottom sheet at 560 and below has no menu keyboard. | compose-rust#810, #940, #941 | Closed, in the pin 519ffede (the renderer marks the row the keys moved to and runs the menu keyboard in a `Sheet`); the Host sends nothing new (2026-11-25, #888) | Check on a display that the mark shows and that the arrows wrap in a phone sheet. Tests `fr_l10_4_the_focused_row_of_a_popover_menu_is_the_current_one_and_can_take_the_mark`, `fr_l10_4_arrow_keys_move_within_a_phone_bottom_sheet_menu`. |
@@ -388,7 +388,7 @@ dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#
 
 | 위치 | 우회 코드 | 툴킷 이슈 | 상태 | 고쳐지면 할 일 |
 |---|---|---|---|---|
-| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | Android Activity가 Ember의 `back`을 직접 부른다. | compose-rust#302 | 열림 | 툴킷의 BackRequested 이벤트를 받고 JNI 진입점을 지운다. |
+| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | Android Activity가 Ember의 `back`을 직접 부른다. | compose-rust#302 | 제거됨(#1202) | 셸 루트가 `BackRequested`를 받는다. JNI 진입점과 Activity 콜백은 지웠다. |
 | `src/ui/vcs.rs:18`, `src/ui/cr/vcs.rs:2586` | 히스토리는 점이 붙은 목록이고 레인 그래프가 없다. | compose-rust#308 | 열림 | `Canvas`의 Path 명령으로 그래프를 그린다. |
 | `src/ui/cr/vcs.rs:344` `StageCheck` | 그린 네모 위에 보이지 않는 툴킷 체크박스를 얹는다. 부분 선택은 선택 안 됨으로 읽힌다. | compose-rust#767 | 열림 | 모양과 부분 상태가 있는 툴킷 `Checkbox`를 쓴다. |
 | `src/ui/cr/components.rs` (`PopoverMenu`), `home.rs` (`mode_menu`) | 팝오버 메뉴의 방향키와 선택된 행 초기 포커스는 macOS에서 동작한다(2026-11-21 확인, #888). 그러나 키로 옮긴 행에 아무 표시가 없고, 560 이하의 바텀 시트에는 메뉴 키보드가 없다. | compose-rust#810, #940, #941 | 닫힘, 핀 519ffede에 있음(렌더러가 키로 옮긴 행을 표시하고 `Sheet`에서도 메뉴 키보드를 돌린다). Host가 새로 보내는 것은 없다(2026-11-25, #888) | 화면에서 표시가 보이는지, 폰 시트에서 방향키가 끝에서 돌아가는지 확인한다. 테스트 `fr_l10_4_the_focused_row_of_a_popover_menu_is_the_current_one_and_can_take_the_mark`, `fr_l10_4_arrow_keys_move_within_a_phone_bottom_sheet_menu`. |

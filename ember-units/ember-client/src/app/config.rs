@@ -18,6 +18,17 @@ use crate::app::device_link::PeerSetting;
 
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8740";
 
+/// The kind of app the entry point started: the desktop binary, the Android activity, or the
+/// iOS app. The entry point says it, so no screen asks the OS (FR-L28: the floating bar is
+/// Liquid Glass on iOS only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppPlatform {
+    #[default]
+    Desktop,
+    Android,
+    Ios,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppConfig {
     /// The HTTP base URL, or `peer:<id>` when [`AppConfig::server_peer`] is set.
@@ -26,6 +37,8 @@ pub struct AppConfig {
     pub server_peer: Option<PeerSetting>,
     /// `None` when the OS reports no data directory; the app then runs without cache or prefs.
     pub data_dir: Option<PathBuf>,
+    /// Which entry point started the app; [`AppPlatform::Desktop`] unless it says otherwise.
+    pub platform: AppPlatform,
 }
 
 impl AppConfig {
@@ -50,7 +63,13 @@ impl AppConfig {
         let data_dir = data_dir_override
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(|| os_data_dir.map(|d| d.join("ember")));
-        AppConfig { server_url, server_peer: None, data_dir }
+        AppConfig { server_url, server_peer: None, data_dir, platform: AppPlatform::Desktop }
+    }
+
+    /// The same configuration for the app the entry point started.
+    pub fn with_platform(mut self, platform: AppPlatform) -> AppConfig {
+        self.platform = platform;
+        self
     }
 
     /// The same configuration reaching the server over the transport when `peer` is set

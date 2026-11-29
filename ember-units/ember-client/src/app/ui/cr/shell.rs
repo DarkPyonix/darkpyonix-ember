@@ -451,7 +451,8 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
             let bar = with_shadows(Modifier::new(), theme.shadow_md()).weight(1.0).height(TABBAR_H);
-            let bar = if tabbar_is_glass(compose_rust::storage::Platform::current()) {
+            let platform = crate::app::services::try_services().map(|s| s.config.platform).unwrap_or_default();
+            let bar = if tabbar_is_glass(platform) {
                 bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))
             } else {
                 bar.background(paint(p.surface))
@@ -507,9 +508,10 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
 pub const TABBAR_GLASS_BLUR: f32 = 24.0;
 pub const TABBAR_GLASS_SATURATION: f32 = 1.9;
 
-/// Whether the floating bar is Liquid Glass: on iOS only (D25, FR-L28).
-pub fn tabbar_is_glass(platform: compose_rust::storage::Platform) -> bool {
-    platform == compose_rust::storage::Platform::Ios
+/// Whether the floating bar is Liquid Glass: on iOS only (D25, FR-L28). The platform is the one
+/// the entry point put in the app config (`AppConfig::platform`).
+pub fn tabbar_is_glass(platform: crate::app::config::AppPlatform) -> bool {
+    platform == crate::app::config::AppPlatform::Ios
 }
 
 /// `color-mix(in srgb, var(--surface) 52%, transparent)`: the colour at 52 % opacity.
@@ -893,13 +895,13 @@ mod tests {
 
     #[test]
     fn fr_l28_the_floating_bar_sits_above_the_safe_area_and_is_glass_on_ios_only() {
-        use compose_rust::storage::Platform;
+        use crate::app::config::AppPlatform as Platform;
         // `.side{bottom:calc(var(--tabbar-gap) + env(safe-area-inset-bottom))}`.
         assert_eq!(tabbar_bottom_room(0.0), TABBAR_BOTTOM_GAP);
         assert_eq!(tabbar_bottom_room(34.0), TABBAR_BOTTOM_GAP + 34.0);
         assert_eq!(tabbar_bottom_room(-1.0), TABBAR_BOTTOM_GAP);
         assert!(tabbar_is_glass(Platform::Ios));
-        for other in [Platform::MacOs, Platform::Windows, Platform::Linux, Platform::Android, Platform::Web] {
+        for other in [Platform::Desktop, Platform::Android] {
             assert!(!tabbar_is_glass(other), "{other:?}");
         }
         // 52 % of `surface`, the colour itself unchanged.
@@ -908,6 +910,7 @@ mod tests {
         let production = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
         assert!(production.contains("bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))"));
         assert!(!production.contains(concat!("TODO(compose-rust#", "300)")));
+        assert!(!production.contains("storage::Platform"), "no hidden toolkit API");
     }
 
     #[test]

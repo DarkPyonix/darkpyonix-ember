@@ -1345,18 +1345,6 @@ pub fn suggestion_lines<'a>(all: &[&'a str], width_dp: f32) -> Vec<Vec<&'a str>>
     }
 }
 
-/// The text to send: what was typed, else the chosen suggestion. The toolkit's `TextField` has
-/// no initial value (GAPS: uncontrolled field), so a suggestion cannot be written into the
-/// field; it is shown as a pending line and used when the field is empty.
-pub fn effective_message(typed: &str, suggestion: Option<&str>) -> String {
-    let t = typed.trim();
-    if t.is_empty() {
-        suggestion.unwrap_or("").trim().to_string()
-    } else {
-        t.to_string()
-    }
-}
-
 /// Whether send does anything: some text, and no create already running.
 pub fn can_send(message: &str, busy: bool) -> bool {
     !busy && !message.trim().is_empty()
@@ -2959,13 +2947,6 @@ mod tests {
     fn fr_l11_a_suggestion_replaces_the_draft() {
         assert_eq!(apply_suggestion("abc", SUGGESTIONS[1]), SUGGESTIONS[1]);
         assert_eq!(SUGGESTIONS.len(), 3);
-    }
-
-    #[test]
-    fn fr_l11_typed_text_wins_over_a_pending_suggestion() {
-        assert_eq!(effective_message(" hi ", Some("s")), "hi");
-        assert_eq!(effective_message("", Some(" s ")), "s");
-        assert_eq!(effective_message("  ", None), "");
     }
 
     #[test]

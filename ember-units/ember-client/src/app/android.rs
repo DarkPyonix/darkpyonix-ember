@@ -37,7 +37,7 @@ mod entry {
     /// Services first, then the shell's own builder: the theme, fonts and root are the ones
     /// the desktop binary opens with.
     pub fn builder() -> compose_rust::LaunchBuilder {
-        crate::app::prepare();
+        crate::app::prepare(crate::app::config::AppPlatform::Android);
         crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         let (builder, content) = shell::launch_parts(pref);

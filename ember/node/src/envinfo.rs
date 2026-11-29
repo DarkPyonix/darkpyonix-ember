@@ -40,31 +40,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    for d in std::env::split_paths(&path) {
-        let candidate = d.join(name);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        for ext in [".exe", ".cmd", ".bat"] {
-            let with_ext = d.join(format!("{name}{ext}"));
-            if is_executable(&with_ext) {
-                return Some(with_ext);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(unix)]
-fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+    crate::term::cli::find_on_path(Path::new(name), &path)
 }
 
 async fn first_line(program: &Path, args: &[&str]) -> Option<String> {

@@ -4,7 +4,7 @@
 //
 // Covers the FR-B1 drag state machine, state extraction from VS Code's drag data, the
 // FR-B2 message, incoming version checks (FR-B4) and the transport choice. The browser-
-// fallback URL is checked against ember/vectors/bridge/detach_vectors.json, which the Rust
+// fallback URL is checked against ember-units/ember-server/vectors/bridge/detach_vectors.json, which the Rust
 // bridge crate checks too.
 'use strict';
 const test = require('node:test');

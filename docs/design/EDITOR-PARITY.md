@@ -131,7 +131,7 @@ C plus B: draw markdown preview, image files and text/image notebook outputs nat
 
 ## Notes
 
-- The fallback `Open in VS Code` (`ember-units/ember-client/src/editor/fallback.rs`, the web workbench opened in `ember-ide-webview --vscode` through the server relay, INTENT D55) is the only path today where every row works, at the price of a webview; it stays the fallback, not the design (`INTENT.md` D9a).
+- The fallback `Open in VS Code` (`ember-units/ember-client/src/editor/fallback.rs`, the web workbench opened in `ember-ide-webview` through the server relay, INTENT D55) is the only path today where every row works, at the price of a webview; it stays the fallback, not the design (`INTENT.md` D9a).
 - Version risk: proxy ids and signatures change per Code-OSS release; each typed call is checked at the pinned commit (CI job `editor-conn-pin`).
 - Unknown (not inspected): the contents of a built OSE archive; whether settings sync, remote tunnel or the webview host work in a built OSE.
 - The umbrella issue is #32. Rows are not closed by this file: each issue states its own done condition.

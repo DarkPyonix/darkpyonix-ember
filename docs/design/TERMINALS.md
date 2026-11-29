@@ -30,13 +30,11 @@ here is verified on two machines or on a real systemd or launchd.
 
 What the VS Code Web part still needs, and what #26 decided for it [provisional, 2026-11-13]:
 
-1. **`/__terms` endpoint: open (TODO, question with the owner, #1184).** The VS Code Web proxy
+1. **`/__terms` endpoint: open question for the owner (#1184).** The VS Code Web proxy
    served `/__terms`: it used an ember node daemon when one ran, else it relayed to ember server's
    `/api/computers/local/terms*` with the server token, so the token never reached the browser.
    The owner deleted the proxy on 2026-11-29 ("2번 지워", #1184), and nothing serves `/__terms`
-   now. What serves it for VS Code's terminals (and with which authentication) is the owner's
-   question; no relay is built in its place until it is answered. Until then the persistent
-   terminals of `vscode-darkpyonix` have no endpoint unless `ember.terminals.proxyUrl` names one.
+   now. The question: what serves it for VS Code's terminals, and with which authentication?
 2. **`ember-term` on the OSE's PATH.** The server finds `ember-term` (`EMBER_TERM_BIN`, else next
    to `ember-server`; the release tarball of the server now carries it) and puts its folder first
    on the OSE child's `PATH` (`ose::TerminalEnv`, `find_ember_term_dir`). For the local computer

@@ -88,7 +88,7 @@ A Python service in front of `code serve-web` (#1) carried the IDE window's wrap
 (`FR-W2`), the 09-22 transcript parsers, a login and a transitional web home. The owner deleted it
 on 2026-11-29 ("2번 지워", #1184), and `FR-W2` is retired. The desktop VS Code target already had no
 proxy in its path (`INTENT.md` D55): the server relays the IDE window to the DarkPyonix manager's
-OSE, and `ember-ide-webview --vscode` injects tab detach itself. Existing transcripts are read by
+OSE, and `ember-ide-webview` injects tab detach itself. Existing transcripts are read by
 the Rust importers on the server. What serves `/__terms` for VS Code's persistent terminals is an
 open question with the owner (`docs/design/TERMINALS.md` section 0, #1184).
 
@@ -204,7 +204,7 @@ API, not a generic transport:
 }
 ```
 
-Implemented as `ember-units/ember-client/assets/ide-webview/detach.js` (webview, injected by `ember-ide-webview --vscode`) and the `ember-units/ember-client/src/bridge/` crate (native; message
+Implemented as `ember-units/ember-client/assets/ide-webview/detach.js` (webview, injected by `ember-ide-webview`) and the `ember-units/ember-client/src/bridge/` crate (native; message
 types, `WebviewBridge`). Concretely: positions are **0-based**; the payload
 crosses as a JSON string; there is no `version` (D15); `tab_detach` also carries the additive fields `workspace.folder`,
 `screen`, `label`, `editor` and `sentAtMs`; the WKWebView handler is named `emberBridge`, and

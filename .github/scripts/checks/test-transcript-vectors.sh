@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the shared transcript vectors (ember-units/ember-server/vectors/transcripts/) against the Rust
-# importers in ember-units/ember-server/src/history. (The Python half went with ember/proxy, #1184.)
+# importers in ember-units/ember-server/src/history.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 

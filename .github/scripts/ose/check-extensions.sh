@@ -25,7 +25,7 @@ done
 [ -f "$tmp/src/extensions/darkpyonix-notebook/dist/extension.js" ] || fail "notebook dist missing"
 ls "$tmp/src/extensions/darkpyonix-theme/themes"/*.json >/dev/null || fail "theme files missing"
 # The staged theme makes itself the default (FR-W6, #15), with labels the theme really has. The
-# workbench defaults the `ember-ide-webview --vscode` window adds (`WORKBENCH_DEFAULTS_JSON` in
+# workbench defaults the `ember-ide-webview` window adds (`WORKBENCH_DEFAULTS_JSON` in
 # ember-units/ember-client/src/ide_webview/opener.rs) must not disagree: a key both set has the
 # same value (today the window sets no theme key, so the theme extension alone decides).
 theme_pkg="$tmp/src/extensions/darkpyonix-theme/package.json"
@@ -40,7 +40,7 @@ for key in workbench.colorTheme workbench.preferredDarkColorTheme workbench.pref
   jq -e --arg v "$value" '[.contributes.themes[].label] | index($v) != null' "$theme_pkg" >/dev/null \
     || fail "$key default \"$value\" is not a theme label"
   echo "$webview_defaults" | jq -e --arg k "$key" --arg v "$value" '(has($k) | not) or (.[$k] == $v)' \
-    >/dev/null || fail "$key default \"$value\" differs from the --vscode window's WORKBENCH_DEFAULTS_JSON"
+    >/dev/null || fail "$key default \"$value\" differs from the ember-ide-webview window's WORKBENCH_DEFAULTS_JSON"
 done
 [ "$(jq -r '.contributes.configurationDefaults["workbench.colorTheme"]' "$theme_pkg")" = "DarkPyonix Dark" ] \
   || fail "OSE's default colour theme is not DarkPyonix Dark"

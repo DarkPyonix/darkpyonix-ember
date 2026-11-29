@@ -279,7 +279,7 @@ fn place(st: &St, computer: &str) -> Place {
 /// Longest wait for a forwarded install: the node's own 120 s run limit plus the round trip.
 const NODE_INSTALL_TIMEOUT: Duration = Duration::from_secs(150);
 
-fn node_response(computer: &str, res: Result<(u16, Vec<u8>), ember_node::client::ClientError>) -> Response {
+fn node_response(computer: &str, res: Result<(u16, Vec<u8>), crate::computers::node_client::ClientError>) -> Response {
     match res {
         // The node refused this server (a stale node token), not the caller: never its 401.
         Ok((status, _)) if super::ide::node_refused_server(status) => super::ide::node_auth_failed(computer),

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use ember_server::computers::node_client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_node::fs_watch::WatchLimits;
 use ember_server::computers::{self, Computers, Registry};

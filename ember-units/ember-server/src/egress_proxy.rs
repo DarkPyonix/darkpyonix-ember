@@ -12,7 +12,7 @@
 //! local process lacks it). The route is asked **on every CONNECT**, so after a computer switch
 //! new connections follow the new computer; a tunnel already open stays on the computer it was
 //! opened through until it closes or the session ends. The node side is the existing `/egress` route
-//! ([`ember_node::egress`]), so no new node API is needed. Plain `http://` proxying (absolute-URI
+//! (ember-node's `egress` module), so no new node API is needed. Plain `http://` proxying (absolute-URI
 //! requests) is not supported: model providers speak HTTPS.
 
 use std::collections::HashMap;
@@ -22,8 +22,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use base64::Engine;
-use ember_node::client::NodeClient;
-use ember_node::egress::{self, reply, Target};
+use crate::computers::node_client::NodeClient;
+use crate::computers::node_client::bridge;
+use ember_network::node_proto::socks5::{self, reply, Target};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -235,7 +236,7 @@ async fn open(session_id: &str, target: &Target, route: &Route) -> Result<Box<dy
                     Target::Domain(h, p) => TcpStream::connect((h.as_str(), *p)).await,
                 }
             };
-            match tokio::time::timeout(egress::CONNECT_TIMEOUT, connect).await {
+            match tokio::time::timeout(socks5::CONNECT_TIMEOUT, connect).await {
                 Ok(Ok(s)) => {
                     let _ = s.set_nodelay(true);
                     Ok(Box::new(s))
@@ -250,9 +251,9 @@ async fn open(session_id: &str, target: &Target, route: &Route) -> Result<Box<dy
             // on the near end, then the same stream carries the tunnel.
             let (mut near, far) = tokio::io::duplex(64 * 1024);
             tokio::spawn(async move {
-                let _ = egress::bridge(far, ws).await;
+                let _ = bridge(far, ws).await;
             });
-            let code = tokio::time::timeout(egress::HANDSHAKE_TIMEOUT, egress::client_connect(&mut near, target, None))
+            let code = tokio::time::timeout(socks5::HANDSHAKE_TIMEOUT, socks5::client_connect(&mut near, target, None))
                 .await
                 .map_err(|_| ("504 Gateway Timeout", "node handshake timed out".to_string()))?
                 .map_err(|e| ("502 Bad Gateway", format!("node handshake: {e:#}")))?;

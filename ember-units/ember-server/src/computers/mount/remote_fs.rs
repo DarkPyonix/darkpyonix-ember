@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
-use ember_node::client::{ClientError, NodeClient};
-use ember_node::proto::{
+use crate::computers::node_client::{ClientError, NodeClient};
+use ember_network::node_proto::{
     ErrorCode, Expect, FileKind, MkdirRequest, ReadRequest, RenameRequest, SetAttrRequest, SetTime, Stat,
     WriteRequest,
 };
@@ -83,7 +83,7 @@ pub enum FsErr {
 }
 
 impl FsErr {
-    /// From the node's portable errno name ([`ember_node::proto::ErrorBody::errno`]).
+    /// From the node's portable errno name ([`ember_network::node_proto::ErrorBody::errno`]).
     pub fn from_errno_name(name: &str) -> Option<FsErr> {
         Some(match name {
             "ENOENT" => FsErr::NoEnt,
@@ -169,7 +169,7 @@ pub type FsResult<T> = Result<T, FsErr>;
 pub trait NodeFs: Send + Sync {
     /// Describe `path` without following a final symbolic link.
     async fn lstat(&self, path: &Path) -> FsResult<Stat>;
-    async fn list(&self, path: &Path) -> FsResult<Vec<ember_node::proto::DirEntry>>;
+    async fn list(&self, path: &Path) -> FsResult<Vec<ember_network::node_proto::DirEntry>>;
     /// Up to `len` bytes from `offset` (`None` = as much as one call returns), and the file's
     /// size and mtime at the time of the read.
     async fn read(&self, path: &Path, offset: u64, len: Option<u64>) -> FsResult<ReadChunk>;
@@ -198,7 +198,7 @@ impl NodeFs for NodeClient {
         Ok(NodeClient::lstat(self, path).await?)
     }
 
-    async fn list(&self, path: &Path) -> FsResult<Vec<ember_node::proto::DirEntry>> {
+    async fn list(&self, path: &Path) -> FsResult<Vec<ember_network::node_proto::DirEntry>> {
         Ok(NodeClient::list(self, path).await?.entries)
     }
 
@@ -271,7 +271,7 @@ impl Attr {
         }
     }
 
-    fn of_entry(id: u64, e: &ember_node::proto::DirEntry) -> Attr {
+    fn of_entry(id: u64, e: &ember_network::node_proto::DirEntry) -> Attr {
         let mtime = e.mtime_ms.unwrap_or(0);
         let default_perm = if e.kind == FileKind::Dir { 0o755 } else { 0o644 };
         Attr {
@@ -928,7 +928,7 @@ pub(crate) mod tests {
             t.get(path).map(|n| FakeNode::stat(path, n)).ok_or(FsErr::NoEnt)
         }
 
-        async fn list(&self, path: &Path) -> FsResult<Vec<ember_node::proto::DirEntry>> {
+        async fn list(&self, path: &Path) -> FsResult<Vec<ember_network::node_proto::DirEntry>> {
             self.enter().await?;
             let t = self.tree.lock().unwrap();
             match t.get(path) {
@@ -940,7 +940,7 @@ pub(crate) mod tests {
                 .filter(|(p, _)| p.parent() == Some(path))
                 .map(|(p, n)| {
                     let s = FakeNode::stat(p, n);
-                    ember_node::proto::DirEntry {
+                    ember_network::node_proto::DirEntry {
                         name: p.file_name().unwrap().to_string_lossy().into_owned(),
                         kind: s.kind,
                         size: s.size,
@@ -1297,7 +1297,7 @@ pub(crate) mod tests {
 
     #[test]
     fn node_errors_map_to_errnos() {
-        use ember_node::proto::ErrorBody;
+        use ember_network::node_proto::ErrorBody;
         let api = |status, code, errno: Option<&str>| ClientError::Api {
             status,
             body: ErrorBody { code, error: "x".into(), actual_sha256: None, errno: errno.map(str::to_string) },

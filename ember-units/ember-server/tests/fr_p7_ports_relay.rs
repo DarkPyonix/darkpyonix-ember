@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_node::client::{shell, NodeClient};
+use ember_server::computers::node_client::{shell, NodeClient};
 use ember_node::config::NodeConfig;
-use ember_node::proto::{JobRequest, PortOwnerKind, PortScope, PortsResponse};
+use ember_network::node_proto::{JobRequest, PortOwnerKind, PortScope, PortsResponse};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};

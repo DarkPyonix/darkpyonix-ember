@@ -41,8 +41,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ember_node::client::NodeClient;
-use ember_node::proto::{EnvInfo, Health};
+use crate::computers::node_client::NodeClient;
+use ember_network::node_proto::{EnvInfo, Health};
 use ember_network::transport::{Dialer, PeerAddr};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -61,6 +61,7 @@ pub mod fs_watch;
 pub mod local_node;
 pub mod metrics;
 pub mod mount;
+pub mod node_client;
 pub mod observations;
 pub mod ports;
 pub mod relay;
@@ -682,8 +683,8 @@ impl NodeApi for NodeClient {
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
-        use ember_node::client::ClientError;
-        use ember_node::proto::{ErrorCode, ReadRequest};
+        use crate::computers::node_client::ClientError;
+        use ember_network::node_proto::{ErrorCode, ReadRequest};
         let req = ReadRequest { path: path.into(), offset: 0, len: Some(0), hash: true };
         match NodeClient::read(self, &req).await {
             Ok(r) => r
@@ -1741,7 +1742,7 @@ mod tests {
         let mut toolchains = BTreeMap::new();
         toolchains.insert(
             "cargo".to_string(),
-            ember_node::proto::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
+            ember_network::node_proto::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
         );
         EnvInfo {
             os: "linux".into(),

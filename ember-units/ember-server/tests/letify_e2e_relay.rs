@@ -4,7 +4,8 @@ use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_node::client::{NodeClient, NODE_SERVICE};
+use ember_server::computers::node_client::NodeClient;
+use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
 use ember_server::transport::{with_main_server_roles, ServerTransport};
 use ember_network::transport::{

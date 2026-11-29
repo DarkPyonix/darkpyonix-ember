@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use ember_node::api::{self, Node};
 use ember_node::config::{self, LocalEndpoint, NodeConfig};
-use ember_node::term::pty;
 use ember_node::hub;
 use ember_node::transport;
+use ember_platform::pty;
 use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
@@ -36,7 +36,7 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no
 ///   authentication; others use the token as RFC 1929 password)
 ///
-/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_node::term::pty`).
+/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 /// `ember-node exec-server` instead becomes `codex exec-server --listen stdio` on this process's

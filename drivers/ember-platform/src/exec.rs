@@ -17,7 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::proto::{CommandSpec, ExecEvent, Program, PtySize};
+use crate::types::{CommandSpec, ExecEvent, Program, PtySize};
 
 pub const DRAIN_GRACE: Duration = Duration::from_secs(2);
 

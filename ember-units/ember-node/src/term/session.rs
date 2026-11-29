@@ -19,13 +19,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ember_platform::exec::{kill_group, DRAIN_GRACE};
+use ember_platform::pty::{self, Pty};
+use ember_platform::types::PtySize;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use super::pty::{self, Pty};
 use super::screen::Screen;
 use super::Shared;
-use crate::exec::{kill_group, DRAIN_GRACE};
 use crate::jobs::now_ms;
 use crate::proto::*;
 
@@ -497,13 +498,13 @@ impl Session {
             (g.rec.pid, g.pty.clone())
         };
         let Some(pid) = pid else { return };
-        signal_session(pid, pty.as_deref(), signal.unwrap_or(crate::exec::SIGHUP));
+        signal_session(pid, pty.as_deref(), signal.unwrap_or(ember_platform::exec::SIGHUP));
         if signal.is_none() {
             let s = self.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(KILL_GRACE);
                 if s.is_running() {
-                    signal_session(pid, pty.as_deref(), crate::exec::SIGKILL);
+                    signal_session(pid, pty.as_deref(), ember_platform::exec::SIGKILL);
                 }
             });
         }

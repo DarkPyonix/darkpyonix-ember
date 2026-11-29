@@ -46,7 +46,8 @@ use globset::{Glob, GlobMatcher};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
-use sha2::{Digest, Sha256};
+
+use ember_platform::fs::{io_errno, mtime_ms, sha256_bytes, sha256_file, sha256_reader};
 
 use crate::policy::PathPolicy;
 use crate::proto::*;
@@ -63,10 +64,6 @@ pub enum FsError {
     BadRequest(String),
 }
 
-pub fn mtime_ms(m: &Metadata) -> Option<u64> {
-    m.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
-}
-
 fn kind_of(ft: fs::FileType) -> FileKind {
     if ft.is_symlink() {
         FileKind::Symlink
@@ -77,28 +74,6 @@ fn kind_of(ft: fs::FileType) -> FileKind {
     } else {
         FileKind::Other
     }
-}
-
-pub fn sha256_file(path: &Path) -> io::Result<String> {
-    sha256_reader(&mut File::open(path)?)
-}
-
-/// SHA-256 of everything `f` yields from its current position.
-pub fn sha256_reader(f: &mut impl Read) -> io::Result<String> {
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex::encode(h.finalize()))
-}
-
-pub fn sha256_bytes(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
 }
 
 #[cfg(unix)]
@@ -146,51 +121,6 @@ fn stat_of(path: PathBuf, m: &Metadata) -> Stat {
         ctime_ms,
         path,
     }
-}
-
-/// The portable name of an OS error number, for [`ErrorBody::errno`].
-pub fn errno_name(raw: i32) -> Option<&'static str> {
-    Some(match raw {
-        libc::EPERM => "EPERM",
-        libc::ENOENT => "ENOENT",
-        libc::EIO => "EIO",
-        libc::EACCES => "EACCES",
-        libc::EBUSY => "EBUSY",
-        libc::EEXIST => "EEXIST",
-        libc::EXDEV => "EXDEV",
-        libc::ENOTDIR => "ENOTDIR",
-        libc::EISDIR => "EISDIR",
-        libc::EINVAL => "EINVAL",
-        #[cfg(unix)]
-        libc::ETXTBSY => "ETXTBSY",
-        libc::EFBIG => "EFBIG",
-        libc::ENOSPC => "ENOSPC",
-        libc::EROFS => "EROFS",
-        libc::EMLINK => "EMLINK",
-        libc::ENAMETOOLONG => "ENAMETOOLONG",
-        libc::ENOTEMPTY => "ENOTEMPTY",
-        #[cfg(unix)]
-        libc::ELOOP => "ELOOP",
-        #[cfg(unix)]
-        libc::EDQUOT => "EDQUOT",
-        #[cfg(unix)]
-        libc::ENOTSUP => "ENOTSUP",
-        _ => return None,
-    })
-}
-
-/// [`errno_name`] for an I/O error, falling back to its kind when it carries no OS error.
-pub fn io_errno(e: &io::Error) -> Option<&'static str> {
-    if let Some(n) = e.raw_os_error().and_then(errno_name) {
-        return Some(n);
-    }
-    Some(match e.kind() {
-        io::ErrorKind::NotFound => "ENOENT",
-        io::ErrorKind::PermissionDenied => "EACCES",
-        io::ErrorKind::AlreadyExists => "EEXIST",
-        io::ErrorKind::InvalidInput => "EINVAL",
-        _ => return None,
-    })
 }
 
 impl FsError {

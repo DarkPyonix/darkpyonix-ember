@@ -9,6 +9,7 @@ use ember_node::api::{self, Node};
 use ember_node::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::proto::*;
+use ember_platform::types::{PortOwner, PortOwnerKind, PortScope};
 
 const TOKEN: &str = "test-token";
 

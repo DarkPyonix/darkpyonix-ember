@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use ember_node::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_node::proto::*;
+use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
 mod term_server;

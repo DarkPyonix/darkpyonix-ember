@@ -19,8 +19,8 @@ use ember_network::work::{
     self as wire, exec_event, exec_input, input, output, ExecEvent as WireEvent, ExecOutput, ExitStatus,
     FrameReader, FrameWriter, Input, Output, RefusalCode, ServerCliCall, Work,
 };
-use ember_node::exec::{self, Running};
-use ember_node::proto::{CommandSpec, ExecEvent, Program, PtySize};
+use ember_platform::exec::{self, Running};
+use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::access::{self, AccessMode, ToolKind};
@@ -248,7 +248,8 @@ fn pty_size(size: wire::PtySize) -> PtySize {
     PtySize { rows: size.rows.clamp(1, u16::MAX as u32) as u16, cols: size.cols.clamp(1, u16::MAX as u32) as u16 }
 }
 
-/// Start the registered CLI's server binary with the caller's arguments.
+/// Start the registered CLI's server binary with the caller's arguments, under a PTY on every OS
+/// the server runs on (`portable-pty`: ConPTY on Windows) when the caller has a terminal.
 fn launch(cli: &RegisteredCli, args: Vec<String>, cwd: &Path, pty: Option<PtySize>) -> Result<Running, (RefusalCode, String)> {
     let bin = Path::new(cli.server_path.as_deref().unwrap_or(&cli.command));
     let bin = crate::agents::resolve_executable(bin)

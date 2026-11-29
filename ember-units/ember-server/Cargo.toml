@@ -9,6 +9,8 @@ license = "Apache-2.0"
 anyhow = "1"
 # The ember node API types and typed client (computers, FR-X1–FR-X3).
 ember-node = { path = "../ember-node" }
+# The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
+ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport

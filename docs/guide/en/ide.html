@@ -248,8 +248,8 @@ uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --
       connects. The first features are diagnostics, CodeLens and hover, then inline completions.
     </p>
     <p>
-      The connection layer (<code>ember-editor-conn</code>) and the session layer
-      (<code>ember-editor</code>) exist as first code. They build and pass their tests in CI; the end-to-end
+      The connection layer (<code>ember_client::editor_conn</code>) and the session layer
+      (<code>ember_client::editor</code>) exist as first code. They build and pass their tests in CI; the end-to-end
       test against a real OSE server is opt-in and not part of CI. Until the
       editor works end to end, choosing Ember IDE shows a placeholder. Track it in
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/32">#32</a>.
@@ -273,7 +273,7 @@ uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --
       In a plain browser the new window is a browser window opened at the file and cursor; the
       selection and scroll position do not carry over. If the browser blocks the popup, a toast
       offers an Open button. A native IDE window that receives the full state (cursor, selection,
-      scroll) through the <code>ember-bridge</code> message is designed, but no native webview
+      scroll) through the <code>ember_client::bridge</code> message is designed, but no native webview
       window exists yet. Touch screens are not supported, because VS Code's tab drag uses HTML5
       drag and drop, which phones do not produce. Set <code>DPX_TAB_DETACH=0</code> on the proxy to
       turn the feature off. Track it in

@@ -1419,9 +1419,13 @@ impl Computers {
         self.registry.set_session_computer(session_id, &target_view.id, Some(&env), notice.as_deref())?;
         // The next message starts the agent with the new computer (and natively resumes it).
         sessions.release(session_id).await.map_err(|e| ComputerError::Other(anyhow::anyhow!("{e:#}")))?;
-        // Its agent is stopped, so its old project mount can go (the next start mounts anew).
+        // Its agent is stopped, so its old project mount can go (the next start mounts anew), and
+        // so can the shim secret of that launch (FR-X9i).
         if let Some(m) = self.mounts() {
             m.release(session_id).await;
+        }
+        if let Some(b) = self.bridge.lock().unwrap().as_ref() {
+            b.revoke_session(session_id);
         }
         tracing::info!(session = %session_id, from = %previous_view.id, to = %target_view.id, "switched computer");
         Ok(SwitchOutcome {
@@ -1529,7 +1533,7 @@ impl Computers {
     }
 
     /// Environment for a Claude Code process whose Bash tool runs on `c` through `ember-exec`.
-    fn claude_env(&self, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<Vec<(String, String)>> {
+    fn claude_env(&self, session: &str, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<Vec<(String, String)>> {
         let shim = self.shim.as_ref().ok_or_else(|| {
             anyhow::anyhow!("the ember-exec shim was not found; set EMBER_EXEC_BIN to run Claude Code on {}", c.name)
         })?;
@@ -1537,7 +1541,7 @@ impl Computers {
         // The shim has no transport identity: it reaches the node through the server's bridge,
         // with a secret of its own (FR-X9i). No node URL or token goes into its environment.
         let peer = peer_addr(c)?;
-        let (address, secret) = self.bridge_grant(c, peer)?;
+        let (address, secret) = self.bridge_grant(session, c, peer)?;
         let mut vars = vec![
             ("CLAUDE_CODE_SHELL_PREFIX".to_string(), shim.to_string_lossy().into_owned()),
             (shim::ENV_BRIDGE.to_string(), address),
@@ -1561,9 +1565,9 @@ impl Computers {
         Ok(url)
     }
 
-    /// The bridge's address and a fresh secret that reaches `peer`, starting the bridge on first
-    /// use (FR-X9i).
-    fn bridge_grant(&self, c: &Computer, peer: PeerAddr) -> anyhow::Result<(String, String)> {
+    /// The bridge's address and a fresh secret for `session`'s launch that reaches `peer`,
+    /// starting the bridge on first use (FR-X9i). The session's earlier secret is void.
+    fn bridge_grant(&self, session: &str, c: &Computer, peer: PeerAddr) -> anyhow::Result<(String, String)> {
         let mut bridge = self.bridge.lock().unwrap();
         if bridge.is_none() {
             let dialer = self.dialer.clone().ok_or_else(|| {
@@ -1575,7 +1579,7 @@ impl Computers {
             *bridge = Some(bridge::ExecBridge::start(dialer, &dir)?);
         }
         let b = bridge.as_ref().expect("started above");
-        Ok((b.address().to_string(), b.grant(peer)))
+        Ok((b.address().to_string(), b.grant(session, peer)))
     }
 
     /// The environment block for a session's current computer (FR-X3), or `None` when the
@@ -1606,7 +1610,7 @@ impl Computers {
         };
         match rec.agent {
             AgentKind::ClaudeCode => {
-                req.env.extend(self.claude_env(&c, sc.env.as_ref())?);
+                req.env.extend(self.claude_env(&rec.id, &c, sc.env.as_ref())?);
                 if let Some((_, ctl)) = self.mounts.get() {
                     req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
                 }

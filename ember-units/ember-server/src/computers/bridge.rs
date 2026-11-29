@@ -8,7 +8,14 @@
 //! secret; the bridge reads exactly that many bytes, compares them with the secrets it handed out
 //! ([`ExecBridge::grant`], one per agent launch, passed in the shim's environment after the agent
 //! environment is scrubbed, `FR-A11`), and closes the connection on a mismatch before reading
-//! anything more. A matching connection becomes one stream to the granted node's `ember-work`
+//! anything more.
+//!
+//! A secret lives as long as the agent launch it was made for: each session holds at most one,
+//! the next launch of that session voids the previous one, and so does a switch of the session's
+//! computer ([`ExecBridge::revoke_session`]) or the removal of the computer
+//! ([`ExecBridge::revoke_peer`]). The server does not see each shim call end (the shim is a child
+//! of the agent), so a launch, not a call, is the unit; the number of live secrets is bounded by
+//! the number of sessions. A matching connection becomes one stream to the granted node's `ember-work`
 //! service over the server's transport, and the bridge relays the frames both ways unchanged.
 //!
 //! ```text
@@ -32,8 +39,27 @@ pub const SECRET_LEN: usize = 64;
 /// How long a connection has to send its secret.
 pub const SECRET_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Secrets handed out, each with the node its connections reach.
-type Grants = Arc<Mutex<HashMap<String, PeerAddr>>>;
+/// A secret handed out: the node its connections reach, and the session whose launch holds it.
+#[derive(Clone, Debug)]
+struct Grant {
+    peer: PeerAddr,
+    session: String,
+}
+
+/// Secrets handed out, by secret.
+type Grants = Arc<Mutex<HashMap<String, Grant>>>;
+
+/// Records `secret` for `session`'s launch on `peer`, voiding any earlier secret of that session.
+fn put_grant(grants: &Grants, session: &str, peer: PeerAddr, secret: String) {
+    let mut g = grants.lock().unwrap();
+    g.retain(|_, grant| grant.session != session);
+    g.insert(secret, Grant { peer, session: session.to_string() });
+}
+
+/// Voids `session`'s secret.
+fn drop_session(grants: &Grants, session: &str) {
+    grants.lock().unwrap().retain(|_, grant| grant.session != session);
+}
 
 /// The running bridge. Dropping it stops accepting connections (and removes the socket file).
 pub struct ExecBridge {
@@ -110,6 +136,11 @@ impl ExecBridge {
         Ok(ExecBridge { address: socket.to_string_lossy().into_owned(), grants, task, socket })
     }
 
+    #[cfg(not(any(unix, windows)))]
+    fn bind(_handle: tokio::runtime::Handle, _dialer: Dialer, _runtime_dir: &Path, _grants: Grants) -> anyhow::Result<ExecBridge> {
+        anyhow::bail!("the exec bridge needs a Unix domain socket or a Windows named pipe, and this platform has neither")
+    }
+
     #[cfg(windows)]
     fn bind(handle: tokio::runtime::Handle, dialer: Dialer, _runtime_dir: &Path, grants: Grants) -> anyhow::Result<ExecBridge> {
         use crate::owner::door::pipe::PipeSecurity;
@@ -154,16 +185,22 @@ impl ExecBridge {
         &self.address
     }
 
-    /// A fresh secret whose connections reach `peer`, for one agent launch.
-    pub fn grant(&self, peer: PeerAddr) -> String {
+    /// A fresh secret whose connections reach `peer`, for one agent launch of `session`. The
+    /// session's earlier secret, if any, is void from now on (its launch has ended).
+    pub fn grant(&self, session: &str, peer: PeerAddr) -> String {
         let secret = random_hex(SECRET_LEN / 2);
-        self.grants.lock().unwrap().insert(secret.clone(), peer);
+        put_grant(&self.grants, session, peer, secret.clone());
         secret
+    }
+
+    /// Voids the secret of `session`'s launch (its agent was released, for example by a switch).
+    pub fn revoke_session(&self, session: &str) {
+        drop_session(&self.grants, session);
     }
 
     /// Voids every secret that reaches `peer` (the computer was removed).
     pub fn revoke_peer(&self, peer: &PeerId) {
-        self.grants.lock().unwrap().retain(|_, addr| addr.peer != *peer);
+        self.grants.lock().unwrap().retain(|_, grant| grant.peer.peer != *peer);
     }
 }
 
@@ -171,9 +208,9 @@ impl ExecBridge {
 fn granted(grants: &Grants, presented: &[u8]) -> Option<PeerAddr> {
     let grants = grants.lock().unwrap();
     let mut found = None;
-    for (secret, addr) in grants.iter() {
+    for (secret, grant) in grants.iter() {
         if same_secret(secret.as_bytes(), presented) {
-            found = Some(addr.clone());
+            found = Some(grant.peer.clone());
         }
     }
     found
@@ -216,5 +253,25 @@ mod tests {
         assert!(!same_secret(b"abcd", b"abce"));
         assert!(!same_secret(b"abcd", b"abc"));
         assert_eq!(random_hex(SECRET_LEN / 2).len(), SECRET_LEN);
+    }
+
+    #[test]
+    fn fr_x9i_a_new_launch_voids_the_sessions_earlier_secret() {
+        let grants: Grants = Arc::default();
+        let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
+        let (first, second, other) = (random_hex(32), random_hex(32), random_hex(32));
+        put_grant(&grants, "s1", node.clone(), first.clone());
+        put_grant(&grants, "s2", node.clone(), other.clone());
+        assert_eq!(granted(&grants, first.as_bytes()).map(|p| p.peer), Some(node.peer));
+        // The next launch of s1: its first secret no longer opens anything; s2 keeps its own.
+        put_grant(&grants, "s1", node.clone(), second.clone());
+        assert!(granted(&grants, first.as_bytes()).is_none());
+        assert!(granted(&grants, second.as_bytes()).is_some());
+        assert!(granted(&grants, other.as_bytes()).is_some());
+        assert_eq!(grants.lock().unwrap().len(), 2, "one live secret per session");
+        // A switch releases s1's agent: its secret goes, s2's stays.
+        drop_session(&grants, "s1");
+        assert!(granted(&grants, second.as_bytes()).is_none());
+        assert!(granted(&grants, other.as_bytes()).is_some());
     }
 }

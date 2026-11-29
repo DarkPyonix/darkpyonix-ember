@@ -324,6 +324,16 @@ impl OpenStream for BridgeStreams {
                 let (send, recv): (SendHalf, RecvHalf) = (Box::pin(send), Box::pin(recv));
                 Ok((send, recv))
             }
+            #[cfg(not(any(unix, windows)))]
+            {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!(
+                        "the ember-exec bridge at {} needs a Unix domain socket or a Windows named pipe, and this platform has neither",
+                        self.address
+                    ),
+                ))
+            }
         })
     }
 }

@@ -288,7 +288,10 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
 pub fn Brand(compact: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let size = 32.0;
-    let mark = crate::ui::shell::mark_svg_for(size).as_bytes();
+    // FR-L40 (#1177): the app bar draws the simplified mark, 28 px in the 32 px slot (the
+    // mockup's `BRAND.mark`), in `--brand-mark`. The full logo stays in the editor's top left.
+    let mark_size = 28.0;
+    let mark = leak_doc(crate::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
     let m = Modifier::new().fill_max_width_if(!compact);
     if compact {
         let tip = super::a11y::SIDEBAR_TOGGLE.to_string();
@@ -296,7 +299,7 @@ pub fn Brand(compact: bool, on_click: impl FnMut() + 'static) {
             { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, {
                     { use ::compose_rust::ui::Row; Row!({
-                        { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
+                        BrandMark(mark, size, mark_size);
                     }) };
                 }) };
             }) };
@@ -316,10 +319,17 @@ pub fn Brand(compact: bool, on_click: impl FnMut() + 'static) {
             }) };
             { use ::compose_rust::ui::Row; Row!({
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-                { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
+                BrandMark(mark, size, mark_size);
             }) };
         }) };
     });
+}
+
+/// The simplified mark centred in its `slot` (FR-L40).
+fn BrandMark(mark: &'static [u8], slot: f32, size: f32) {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(slot, slot), alignment = Alignment::Center, {
+        { use ::compose_rust::ui::Image; Image!(compose_rust::asset(AssetKind::Svg, mark), modifier = Modifier::new().size(size, size)) };
+    }) };
 }
 
 /// The user row at the foot of the sidebar: blue round avatar, name, handle. In the rail only

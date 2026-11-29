@@ -40,6 +40,9 @@ message WorkContext {
   string session = 3;
   // Unix milliseconds after which the work is no longer wanted.
   optional uint64 deadline_ms = 4;
+  // When re-attaching a running or finished streaming kind by its work id: the output offset
+  // already received, so the node sends only what follows.
+  optional uint64 resume_offset = 5;
 }
 
 enum Encoding {
@@ -192,13 +195,20 @@ message ExecEvent {
   oneof kind {
     // The process id.
     uint32 started = 1;
-    bytes stdout = 2;
-    bytes stderr = 3;
+    ExecOutput stdout = 2;
+    ExecOutput stderr = 3;
     // Last event.
     ExitStatus exit = 4;
     // The command could not be started or the session failed; last event.
     string error = 5;
   }
+}
+
+// Command output and the offset of its first byte in the command's output, stdout and stderr
+// counted together in the order sent.
+message ExecOutput {
+  uint64 offset = 1;
+  bytes data = 2;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -325,6 +335,9 @@ message TermAttach {
   // Resume from this output offset: the output from it follows when the node still holds it,
   // otherwise a snapshot and then live output.
   optional uint64 from_offset = 9;
+  // The epoch from_offset belongs to (TermAttached.epoch). An offset of another epoch, such as
+  // one from before the node restarted, is ignored.
+  optional uint64 from_epoch = 10;
 }
 
 // Terminal output and the offset of its first byte in the session's output, which only grows.
@@ -367,6 +380,9 @@ message TermTitle {
 message TermAttached {
   uint64 client = 1;
   TermInfo term = 2;
+  // Output offsets of this attach count within this epoch, which changes whenever the node
+  // starts counting again (a new session, or a session adopted after a node restart).
+  uint64 epoch = 3;
 }
 
 message TermEvent {

@@ -284,7 +284,7 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
             .create(NewSession {
                 project: project.into(),
                 agent,
-                cwd: dir.path().to_string_lossy().into(),
+                cwd: dir.path().to_path_buf(),
                 model: None,
                 title: "Tools".into(),
             })
@@ -317,7 +317,7 @@ async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
         .create(NewSession {
             project: "alpha".into(),
             agent: AgentKind::Scripted,
-            cwd: dir.path().to_string_lossy().into(),
+            cwd: dir.path().to_path_buf(),
             model: None,
             title: "Tools".into(),
         })

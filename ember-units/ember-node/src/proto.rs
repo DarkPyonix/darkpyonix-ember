@@ -9,13 +9,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// Serde helper: `Vec<u8>` as a standard base64 string (in the platform driver since #1178).
-pub use ember_platform::types::b64;
-
-/// Types the platform driver takes and returns (SPEC FR-D3, #1178), part of the wire unchanged.
-pub use ember_platform::types::{
-    CommandSpec, EnvInfo, ExecEvent, ListeningPort, PortOwner, PortOwnerKind, PortScope, Program, PtySize, Toolchain,
-};
+// The value types the platform driver takes and returns (`ember_platform::types`, SPEC FR-D3)
+// are part of this wire; callers name them by their driver path.
+use ember_platform::types::{b64, CommandSpec, ListeningPort, Program, PtySize};
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -82,9 +78,6 @@ pub struct Health {
     pub ok: bool,
     pub version: String,
 }
-
-// `EnvInfo` and `Toolchain` (the description of the computer, FR-X3) are re-exported from the
-// platform driver above.
 
 // ---------------------------------------------------------------------------------------------
 // Computer metrics (FR-X7)
@@ -209,9 +202,6 @@ pub struct MetricsQuery {
 // ---------------------------------------------------------------------------------------------
 // Listening ports of node-owned sessions (FR-P7)
 // ---------------------------------------------------------------------------------------------
-
-// `PortScope`, `PortOwnerKind`, `PortOwner` and `ListeningPort` are re-exported from the platform
-// driver above.
 
 /// `GET /ports`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -496,8 +486,6 @@ pub struct GrepResponse {
 // ---------------------------------------------------------------------------------------------
 // Commands
 
-// `Program`, `CommandSpec` and `PtySize` are re-exported from the platform driver above.
-
 /// First message a client sends on `/exec`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecRequest {
@@ -526,8 +514,6 @@ pub enum ExecInput {
         signal: Option<i32>,
     },
 }
-
-// `ExecEvent` (daemon to client messages on `/exec`) is re-exported from the platform driver above.
 
 // ---------------------------------------------------------------------------------------------
 // Background jobs (FR-X4)

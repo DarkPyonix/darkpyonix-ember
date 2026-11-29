@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ember_network::transport::{Dialer, PeerAddr};
+use ember_platform::types::{CommandSpec, EnvInfo, ExecEvent, Program};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use http::{header, Method, StatusCode};

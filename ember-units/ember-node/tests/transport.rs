@@ -9,6 +9,7 @@ use ember_node::api::Node;
 use ember_node::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::proto::*;
+use ember_platform::types::{Program, PtySize};
 use ember_node::transport;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};

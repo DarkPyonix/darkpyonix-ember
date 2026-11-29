@@ -1,8 +1,7 @@
 //! The value types the platform functions take and return.
 //!
-//! They are also ember-node's wire types (JSON, byte payloads as base64 strings): ember-node's
-//! `proto` module re-exports them unchanged, so their serialized form is the same as before they
-//! moved here (#1178).
+//! They are part of ember-node's wire (JSON, byte payloads as base64 strings): ember-node's
+//! `proto` types embed them and every caller names them by their `ember_platform::types` path.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

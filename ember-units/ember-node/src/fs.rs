@@ -47,6 +47,8 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 
+use ember_platform::fs::{io_errno, mtime_ms, sha256_bytes, sha256_file, sha256_reader};
+
 use crate::policy::PathPolicy;
 use crate::proto::*;
 
@@ -73,9 +75,6 @@ fn kind_of(ft: fs::FileType) -> FileKind {
         FileKind::Other
     }
 }
-
-/// Hashes, modification time and portable errno names live in the platform driver (#1178).
-pub use ember_platform::fs::{errno_name, io_errno, mtime_ms, sha256_bytes, sha256_file, sha256_reader};
 
 #[cfg(unix)]
 fn ms_of(secs: i64, nsecs: i64) -> Option<u64> {

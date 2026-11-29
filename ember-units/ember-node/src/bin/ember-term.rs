@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use ember_node::client::NodeClient;
 use ember_node::config::LocalEndpoint;
 use ember_node::proto::*;
+use ember_platform::types::{Program, PtySize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};

@@ -34,7 +34,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ember_node::client::NodeClient;
-use ember_node::proto::{CommandSpec, ExecEvent, ExecInput, ExecRequest, Program};
+use ember_node::proto::{ExecInput, ExecRequest};
+use ember_platform::types::{CommandSpec, ExecEvent, Program};
 
 /// Node API base URL (`http://host:port`).
 pub const ENV_NODE_URL: &str = "EMBER_EXEC_NODE_URL";

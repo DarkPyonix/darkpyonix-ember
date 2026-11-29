@@ -944,12 +944,116 @@ fn AgentTile(m: &CrewMember, ui: &SharedUi, text_w: f32) {
     );
 }
 
-/// Where received files land. TODO(FR-F8): the real inbox comes from the transfer settings.
-pub const DEFAULT_INBOX: &str = "~/Downloads/Ember";
+/// The receiving computer's folder for received files, from its transfer settings (`FR-F8`);
+/// `None` until the service has read them, and then no folder is shown.
+fn inbox() -> Option<String> {
+    transfer_service().inbox()
+}
 
-/// The receiver's real folder when the service knows it (`FR-F8`), else the mockup's.
-fn inbox_label() -> String {
-    transfer_service().inbox().unwrap_or_else(|| DEFAULT_INBOX.to_string())
+/// The notice when a received file is not in its folder any more (`FR-F8`).
+pub const RECEIVED_FILE_MISSING: &str = "받은 파일을 찾을 수 없습니다";
+/// The notice when the OS could not open a received file.
+pub const RECEIVED_FILE_OPEN_FAILED: &str = "파일을 열 수 없습니다";
+/// The notice when the OS could not show a received file in its folder.
+pub const RECEIVED_FILE_REVEAL_FAILED: &str = "폴더를 열 수 없습니다";
+
+/// The file `name` (the path below the received-files folder, with `/`, as the server lists it)
+/// inside `inbox` (`FR-F8`). `None` for a folder that is not absolute or a name that is empty,
+/// absolute or climbs out of the folder, so nothing outside the received-files folder is opened.
+pub fn received_path(inbox: &str, name: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path};
+    let dir = Path::new(inbox.trim());
+    if !dir.is_absolute() || name.contains('\\') || name.contains('\0') {
+        return None;
+    }
+    let mut out = dir.to_path_buf();
+    let mut parts = 0;
+    for part in name.split('/') {
+        let mut comps = Path::new(part).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(c)), None) => out.push(c),
+            _ => return None,
+        }
+        parts += 1;
+    }
+    (parts > 0).then_some(out)
+}
+
+/// Whether the receiving computer is this device: the app reaches its main server over plain
+/// HTTP on a loopback address (`localhost`, `127.0.0.0/8`, `::1`). Only then is a received file
+/// a file on this device that the OS can open or show (`FR-F8`).
+pub fn receiver_is_this_device(server_url: &str, over_transport: bool) -> bool {
+    if over_transport {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(server_url) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    }
+}
+
+/// The OS command that shows `path` selected in its folder (`FR-F8`): Finder's `open -R`,
+/// Explorer's `/select,`, or the folder itself with `xdg-open`. Never a shell.
+pub fn reveal_file_command(path: &std::path::Path) -> (&'static str, Vec<std::ffi::OsString>) {
+    use std::ffi::OsString;
+    if cfg!(target_os = "macos") {
+        ("open", vec![OsString::from("-R"), path.as_os_str().to_os_string()])
+    } else if cfg!(target_os = "windows") {
+        let mut arg = OsString::from("/select,");
+        arg.push(path.as_os_str());
+        ("explorer", vec![arg])
+    } else {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(path);
+        ("xdg-open", vec![dir.as_os_str().to_os_string()])
+    }
+}
+
+/// Opens a received file with the OS handler; a missing file is said, not passed to the OS.
+pub fn open_received_file(path: &std::path::Path) -> Result<(), &'static str> {
+    if !path.is_file() {
+        return Err(RECEIVED_FILE_MISSING);
+    }
+    let target = path.to_str().ok_or(RECEIVED_FILE_OPEN_FAILED)?;
+    crate::app::ide::open_external(target).map_err(|e| {
+        tracing::warn!("opening a received file failed: {e}");
+        RECEIVED_FILE_OPEN_FAILED
+    })
+}
+
+/// Shows a received file in the OS file manager; a missing file is said, not passed to the OS.
+pub fn reveal_received_file(path: &std::path::Path) -> Result<(), &'static str> {
+    if !path.is_file() {
+        return Err(RECEIVED_FILE_MISSING);
+    }
+    let (program, args) = reveal_file_command(path);
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        // Explorer parses `/select,` itself and refuses the whole argument quoted, which std
+        // would do for a path with a space.
+        use std::os::windows::process::CommandExt;
+        let _ = args;
+        cmd.raw_arg(format!("/select,\"{}\"", path.display()));
+    }
+    #[cfg(not(windows))]
+    cmd.args(&args);
+    cmd.spawn().map(|_| ()).map_err(|e| {
+        tracing::warn!("revealing a received file failed: {e}");
+        RECEIVED_FILE_REVEAL_FAILED
+    })
+}
+
+/// The received file as a path on this device, when the receiving computer is this device
+/// and its folder is known (`FR-F8`).
+fn local_received(name: &str) -> Option<std::path::PathBuf> {
+    let s = crate::app::services::try_services()?;
+    if !receiver_is_this_device(&s.config.server_url, s.client.api().peer().is_some()) {
+        return None;
+    }
+    received_path(&inbox()?, name)
 }
 
 /// The incoming offer (FR-F3) as the mockup's floating card (`.fl-offer`): the sender's icon and
@@ -976,7 +1080,9 @@ fn OfferCard(offer: &Offer, pending: &[Offer], devices: &[Device], st: &State, w
                         }
                         Label(&fit_label(&offer.files.join(", "), card_w - 150.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                     }) };
-                    Label(&format!("저장 위치 {}", inbox_label()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    if let Some(dir) = inbox() {
+                        Label(&format!("저장 위치 {dir}"), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
                     if transfer_service().encrypted() { { use ::compose_rust::ui::Row; Row!(spacing = 4.0, alignment = Alignment::CenterStart, {
                         NavIcon(ICON_LOCK, p.muted.to_argb(), 12.0);
                         let text = match route {
@@ -1145,7 +1251,9 @@ fn ReceivedCard(model: &FilesModel, extras: &Extras, ready: bool, w: f32) {
     EmberCard(false, true, None, None, None, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
             super::home::CardHead(ICON_DOWN, "받은 파일", || {
-                Label(&inbox_label(), Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                if let Some(dir) = inbox() {
+                    Label(&dir, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }
             });
             if model.received.is_empty() {
                 Label(empty_text(crate::app::ui::files::Section::Received, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
@@ -1183,12 +1291,26 @@ fn ReceivedTile(f: &ReceivedFile, at: Option<&str>) {
         if let Some(at) = at {
             Label(at, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
         }
-        Label(&inbox_label(), Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
-        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
-            // TODO(FR-F8): opening and revealing a received file need the transfer client.
-            AppButton("열기", None, ButtonKind::Default, true, true, false, || notice::post(UNAVAILABLE));
-            RoundGlyph(ICON_FOLDER, "폴더에서 보기", || notice::post(UNAVAILABLE));
-        }) };
+        if let Some(dir) = inbox() {
+            Label(&dir, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }
+        // Open and show in folder act on the file itself, so they are offered only where the
+        // receiving computer is this device (FR-F8).
+        if let Some(path) = local_received(&f.name) {
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
+                let open = path.clone();
+                AppButton("열기", None, ButtonKind::Default, true, true, false, move || {
+                    if let Err(e) = open_received_file(&open) {
+                        notice::post(e);
+                    }
+                });
+                RoundGlyph(ICON_FOLDER, "폴더에서 보기", move || {
+                    if let Err(e) = reveal_received_file(&path) {
+                        notice::post(e);
+                    }
+                });
+            }) };
+        }
     }) };
 }
 
@@ -1746,6 +1868,59 @@ pub const SHARE_SHEET_WIDTH: f32 = 400.0;
 
 #[cfg(test)]
 mod tests {
+    /// FR-F8: a received file is `<received_dir>/<name>`, with the name's `/` parts below the
+    /// folder; nothing that leaves the folder or is not under an absolute folder resolves.
+    #[test]
+    fn fr_f8_received_path_stays_inside_the_received_folder() {
+        let inbox = if cfg!(windows) { r"C:\ember\received" } else { "/data/received" };
+        let base = std::path::PathBuf::from(inbox);
+        assert_eq!(received_path(inbox, "notes.pdf"), Some(base.join("notes.pdf")));
+        assert_eq!(received_path(inbox, "스크린샷 (1).png"), Some(base.join("스크린샷 (1).png")));
+        assert_eq!(received_path(inbox, "photos/a.png"), Some(base.join("photos").join("a.png")));
+        for bad in ["", ".", "..", "../x", "a/../x", "a//b", "/etc/passwd", "a\\b", "a\0b", "./a"] {
+            assert_eq!(received_path(inbox, bad), None, "{bad:?}");
+        }
+        assert_eq!(received_path("received", "a"), None, "a relative folder is not this device's");
+        assert_eq!(received_path("", "a"), None);
+    }
+
+    /// FR-F8: only a main server on this device (plain HTTP, loopback) has its received files here.
+    #[test]
+    fn fr_f8_the_receiver_is_this_device_only_on_a_loopback_server() {
+        for url in ["http://127.0.0.1:8740", "http://localhost:8740/", "http://[::1]:8740", "https://LOCALHOST"] {
+            assert!(receiver_is_this_device(url, false), "{url}");
+        }
+        for url in ["http://192.168.0.2:8740", "http://mini.local:8740", "not a url", "peer:abc"] {
+            assert!(!receiver_is_this_device(url, false), "{url}");
+        }
+        assert!(!receiver_is_this_device("http://127.0.0.1:8740", true), "over the transport the server is another device");
+    }
+
+    /// FR-F8: open and reveal run the OS's own opener and file manager, never a shell.
+    #[test]
+    fn fr_f8_reveal_uses_the_file_manager_without_a_shell() {
+        use std::ffi::OsString;
+        let target = std::path::Path::new("/data/received/notes.pdf");
+        let (bin, args) = reveal_file_command(target);
+        assert!(!matches!(bin, "sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell"));
+        #[cfg(target_os = "macos")]
+        assert_eq!((bin, args), ("open", vec![OsString::from("-R"), OsString::from(target)]));
+        #[cfg(target_os = "windows")]
+        assert_eq!((bin, args), ("explorer", vec![OsString::from(format!("/select,{}", target.display()))]));
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!((bin, args), ("xdg-open", vec![OsString::from("/data/received")]));
+    }
+
+    /// FR-F8: a received file that is gone is said, and the OS is not asked to open it.
+    #[test]
+    fn fr_f8_a_missing_received_file_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.pdf");
+        assert_eq!(open_received_file(&missing), Err(RECEIVED_FILE_MISSING));
+        assert_eq!(reveal_received_file(&missing), Err(RECEIVED_FILE_MISSING));
+        assert_eq!(open_received_file(dir.path()), Err(RECEIVED_FILE_MISSING), "a folder is not a received file");
+    }
+
     #[test]
     fn fr_l27_10_the_phone_title_has_no_extra_row_above_it() {
         let src = include_str!("files.rs");

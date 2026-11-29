@@ -46,4 +46,19 @@ done
   || fail "OSE's default colour theme is not DarkPyonix Dark"
 jq -e '.contributes.configurationDefaults == null' "$repo/extensions/vscode-darkpyonix-theme/package.json" >/dev/null \
   || fail "the published theme in extensions/ must not force itself as the default"
+# The ids Ember's code names agree with the manifests (FR-W6): the node does not ask the manager
+# to install into `ose` what OSE has built in (OSE_BUILTIN_EXTENSIONS in
+# ember-units/ember-node/src/editor_settings.rs), and the server's extension set always holds the
+# theme (THEME_EXTENSION in ember-units/ember-server/src/editor_settings.rs).
+node_rs="$repo/ember-units/ember-node/src/editor_settings.rs"
+server_rs="$repo/ember-units/ember-server/src/editor_settings.rs"
+builtin_line="$(grep '^pub const OSE_BUILTIN_EXTENSIONS' "$node_rs")" || fail "OSE_BUILTIN_EXTENSIONS not found in $node_rs"
+for d in darkpyonix-notebook darkpyonix-theme; do
+  id="$(jq -r '.publisher + "." + .name' "$tmp/src/extensions/$d/package.json")"
+  printf '%s\n' "$builtin_line" | grep -qF "\"$id\"" \
+    || fail "$id is staged into OSE but not in OSE_BUILTIN_EXTENSIONS ($node_rs)"
+done
+theme_id="$(jq -r '.publisher + "." + .name' "$repo/extensions/vscode-darkpyonix-theme/package.json")"
+grep -qF "pub const THEME_EXTENSION: &str = \"$theme_id\";" "$server_rs" \
+  || fail "THEME_EXTENSION in $server_rs is not the theme's id $theme_id"
 echo "check-extensions: PASS"

@@ -27,7 +27,7 @@ use super::theme::*;
 use crate::app::owner_claim::ClaimState;
 use crate::app::server::{
     editor_error_text, ApplyReport, ComputerEditorSettings, EditorDefaultIde, EditorExtension, EditorOverrides,
-    EditorServerKind, EditorSettings, ServerError, APPLY_FIELDS, DEFAULT_EDITOR_THEME,
+    EditorServerKind, EditorSettings, ServerError, APPLY_FIELDS, DEFAULT_EDITOR_THEME, THEME_EXTENSION,
 };
 use crate::app::services::{run_shared, try_services};
 use crate::app::ui::coexist::shared_ui;
@@ -49,7 +49,7 @@ pub const EXTENSIONS_EMPTY: &str = "미리 설치할 확장이 없습니다.";
 pub const EXTENSION_PLACEHOLDER: &str = "publisher.name";
 pub const EXTENSION_ADD: &str = "추가";
 pub const EXTENSION_REMOVE: &str = "빼기";
-pub const VSCODE_EXTENSIONS_NOTE: &str = "VS Code의 확장은 사용자가 직접 설치합니다.";
+pub const THEME_EXTENSION_NOTE: &str = "DarkPyonix 테마는 모든 에디터 서버에 항상 설치됩니다.";
 pub const THEME_LABEL: &str = "테마";
 pub const DEFAULT_IDE_LABEL: &str = "IDE 기본값";
 pub const DEFAULT_IDE_HINT: &str = "IDE를 고른 적 없는 프로젝트에서 IDE 열기가 이 IDE를 엽니다.";
@@ -125,6 +125,11 @@ pub fn with_extension(list: &[EditorExtension], id: &str) -> Vec<EditorExtension
     out
 }
 
+/// Whether `id` is the DarkPyonix theme, which the list shows without 빼기 (SPEC FR-W6).
+pub fn is_theme_extension(id: &str) -> bool {
+    id.eq_ignore_ascii_case(THEME_EXTENSION)
+}
+
 /// How an extension reads in the list: `id` or `id@version`.
 pub fn extension_text(e: &EditorExtension) -> String {
     match e.version.as_deref().filter(|v| !v.is_empty()) {
@@ -136,7 +141,8 @@ pub fn extension_text(e: &EditorExtension) -> String {
 // ---- inherit and override (FR-W7a) ----------------------------------------------------------
 
 /// The node's settings with `o`'s present fields over the server's record `server`, the
-/// effective record the computer applies.
+/// effective record the computer applies (with the DarkPyonix theme in the extensions, as the
+/// server keeps it).
 pub fn merged(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings {
     let mut e = server.clone();
     if let Some(v) = o.editor_server {
@@ -150,6 +156,10 @@ pub fn merged(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings {
     }
     if let Some(v) = &o.extensions {
         e.extensions = v.clone();
+    }
+    // As the server's effective record: the DarkPyonix theme stays in the set (FR-W6).
+    if !e.extensions.iter().any(|x| is_theme_extension(&x.id)) {
+        e.extensions.insert(0, EditorExtension { id: THEME_EXTENSION.to_string(), version: None });
     }
     if let Some(v) = &o.theme {
         e.theme = v.clone();
@@ -528,13 +538,11 @@ fn KindFields(d: &EditorSettings, sink: Draft, enabled: bool) {
     }
 }
 
-/// The extension list: each id with 빼기, and a field with 추가.
+/// The extension list: each id with 빼기 (the DarkPyonix theme has none), and a field with 추가.
 fn ExtensionFields(d: &EditorSettings, sink: Draft, new_ext: MutableState<String>, enabled: bool) {
     let p = ember_theme().palette;
     FieldTitle(EXTENSIONS_LABEL);
-    if d.editor_server == EditorServerKind::Vscode && !d.extensions.is_empty() {
-        Label(VSCODE_EXTENSIONS_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.orange.strong)), Some(2));
-    }
+    Hint(THEME_EXTENSION_NOTE);
     if d.extensions.is_empty() {
         Hint(EXTENSIONS_EMPTY);
     }
@@ -544,9 +552,12 @@ fn ExtensionFields(d: &EditorSettings, sink: Draft, new_ext: MutableState<String
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                 Txt(&extension_text(e), TypeRole::Mono, Some(paint(p.text)), Some(1), None, None, None);
             }) };
-            AppButton(EXTENSION_REMOVE, None, ButtonKind::Default, true, enabled, false, move || {
-                sink.set(FieldChange::Extensions(rest.clone()))
-            });
+            // The DarkPyonix theme cannot leave the set (FR-W6): no 빼기 on its row.
+            if !is_theme_extension(&e.id) {
+                AppButton(EXTENSION_REMOVE, None, ButtonKind::Default, true, enabled, false, move || {
+                    sink.set(FieldChange::Extensions(rest.clone()))
+                });
+            }
         }) };
     }
     if enabled {
@@ -847,6 +858,11 @@ mod tests {
         assert_eq!(with_extension(&one, "A.B"), one, "once");
         assert_eq!(with_extension(&one, "bad"), one);
         assert_eq!(extension_text(&EditorExtension { id: "a.b".into(), version: Some("1.2.3".into()) }), "a.b@1.2.3");
+        // FR-W6: the DarkPyonix theme is recognised without regard to case (its row has no 빼기).
+        assert!(is_theme_extension(THEME_EXTENSION) && is_theme_extension("darkpyonix.VSCODE-darkpyonix-theme"));
+        assert!(!is_theme_extension("darkpyonix.vscode-darkpyonix"));
+        let o = EditorOverrides { extensions: Some(vec![]), ..Default::default() };
+        assert_eq!(extension_text(&merged(&EditorSettings::default(), &o).extensions[0]), THEME_EXTENSION);
 
         let sent = record_to_send(&EditorSettings { script: Some(" ".into()), theme: " ".into(), ..Default::default() });
         assert_eq!(sent.script, None);
@@ -948,7 +964,7 @@ mod tests {
     fn fr_w7_the_demo_section_shows_the_defaults() {
         let _guard = crate::app::services::test_guard();
         let all = compose_section(true, None);
-        for want in [SAVE, "Code OSE", DEFAULT_EDITOR_THEME, "Ember 에디터", EXTENSIONS_EMPTY] {
+        for want in [SAVE, "Code OSE", DEFAULT_EDITOR_THEME, "Ember 에디터", THEME_EXTENSION, THEME_EXTENSION_NOTE] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == LOADING), "{all:?}");
@@ -990,7 +1006,8 @@ mod tests {
         FieldChange::Theme("T".into()).apply_server(&mut d);
         FieldChange::Extensions(vec![EditorExtension { id: "a.b".into(), version: None }]).apply_server(&mut d);
         assert_eq!((d.theme.as_str(), d.extensions.len()), ("T", 1));
-        assert_eq!(OverrideField::Extensions.value_text(&EditorSettings::default()), EXTENSIONS_EMPTY);
+        assert_eq!(OverrideField::Extensions.value_text(&EditorSettings::default()), THEME_EXTENSION);
+        assert_eq!(OverrideField::Extensions.value_text(&EditorSettings { extensions: vec![], ..Default::default() }), EXTENSIONS_EMPTY);
         assert_eq!(OverrideField::Extensions.value_text(&d), "a.b");
     }
 
@@ -1026,14 +1043,14 @@ mod tests {
         c.reachable = false;
         c.applied.as_mut().unwrap().fields.insert(
             "extensions".into(),
-            FieldApply { applied: false, reason: Some("VS Code의 확장은 사용자가 직접 설치합니다".into()) },
+            FieldApply { applied: false, reason: Some("확장을 설치하지 못했습니다: fail.ext was not installed".into()) },
         );
         let mut host = Host::new(move || {
             let c = c.clone();
             Box::new(Recomposer::new(move || ReportPanel(&c)))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
-        for want in [UNREACHABLE_NOTE, "VS Code의 확장은 사용자가 직접 설치합니다", APPLIED, TITLE, THEME_LABEL] {
+        for want in [UNREACHABLE_NOTE, "확장을 설치하지 못했습니다: fail.ext was not installed", APPLIED, TITLE, THEME_LABEL] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
 

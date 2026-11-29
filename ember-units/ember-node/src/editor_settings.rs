@@ -19,9 +19,14 @@
 //!    written to `<state dir>/editor-script.sh` (0700; a changed script is installed again). Then
 //!    `darkpyonix editor use <runtime>` when the runtime is new or not the manager's default.
 //!    The CLI runs for at most [`CLI_TIMEOUT`]; the tail of its output is the reason on failure.
-//! 2. sends `PUT /api/editor/<runtime>/presets {extensions, theme, settings}` (no `extensions`
-//!    for `vsc`: VS Code's extensions are the user's). An extension that fails (422) marks the
-//!    extensions field and the theme and settings are sent again without the extensions.
+//! 2. sends `PUT /api/editor/<runtime>/presets {extensions, theme, settings}` ([`presets_for`]):
+//!    the server's extension set to every runtime, `vsc` included (SPEC FR-W6, owner
+//!    2026-11-30), except what the runtime has built in ([`OSE_BUILTIN_EXTENSIONS`] for `ose`);
+//!    with a DarkPyonix colour theme, its light and dark pair as the preferred themes. The
+//!    manager puts the theme and settings in the runtime's defaults, so a user's own setting
+//!    wins. When the manager refuses the extensions (422 `extension_failed`, or 409 while it
+//!    takes none for that runtime) the extensions field fails with its reason and the theme and
+//!    settings are sent again without the extensions.
 //! 3. answers an [`ApplyReport`]: per field whether it was applied and why not.
 //!
 //! The last settings and report are kept in `<state dir>/editor-settings.json` (0600) and applied
@@ -73,10 +78,21 @@ pub const THEME_MAX: usize = 256;
 /// The most CLI output kept in a reason.
 const OUTPUT_TAIL: usize = 600;
 
+/// Extensions every OSE release has built in (`.github/scripts/ose/stage-extensions.sh`, SPEC
+/// FR-W6): the node does not ask the manager to install them into `ose`. Ids compare without
+/// case; `.github/scripts/ose/check-extensions.sh` checks this list against the staged manifests.
+pub const OSE_BUILTIN_EXTENSIONS: &[&str] = &["darkpyonix.vscode-darkpyonix", "DarkPyonix.vscode-darkpyonix-theme"];
+/// The DarkPyonix theme's dark label (SPEC FR-W6).
+pub const DARK_THEME: &str = "DarkPyonix Dark";
+/// The DarkPyonix theme's light label (SPEC FR-W6).
+pub const LIGHT_THEME: &str = "DarkPyonix Light";
+/// The setting for the theme used with a dark system colour scheme.
+pub const PREFERRED_DARK: &str = "workbench.preferredDarkColorTheme";
+/// The setting for the theme used with a light system colour scheme.
+pub const PREFERRED_LIGHT: &str = "workbench.preferredLightColorTheme";
+
 /// The reason of every field when this computer has no manager.
 pub const NO_MANAGER: &str = "DarkPyonix 매니저가 설치되어 있지 않습니다";
-/// The reason of the extensions field for VS Code.
-pub const VSC_EXTENSIONS: &str = "VS Code의 확장은 사용자가 직접 설치합니다";
 /// The reason of the editor server field for VS Code without the licence.
 pub const VSC_LICENCE: &str = "VS Code Server 라이선스에 동의해야 설치합니다";
 /// The reason of the preset fields when the editor server is not ready.
@@ -379,20 +395,38 @@ async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSett
     Ok(())
 }
 
+/// What the node sends `PUT /api/editor/<runtime>/presets` for `s` (step 2, SPEC FR-W6,
+/// FR-W7a). Pure, for tests.
+///
+/// - `extensions`: the set the server sent, for every runtime, without the ones `ose` has built
+///   in ([`OSE_BUILTIN_EXTENSIONS`]), so the manager never fetches the DarkPyonix theme from a
+///   gallery for OSE.
+/// - `theme`: as sent (the manager makes it the `workbench.colorTheme` default).
+/// - `settings`: as sent; with a DarkPyonix theme, [`PREFERRED_DARK`] and [`PREFERRED_LIGHT`]
+///   default to its dark and light labels unless the settings name them, as OSE's built-in copy
+///   of the theme sets them.
+pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
+    let builtin = |id: &str| {
+        s.editor_server == EditorServer::CodeOse && OSE_BUILTIN_EXTENSIONS.iter().any(|b| b.eq_ignore_ascii_case(id))
+    };
+    let extensions = s.extensions.iter().filter(|e| !builtin(e.id.as_str())).cloned().collect();
+    let mut settings = s.settings.clone();
+    if matches!(s.theme.as_deref(), Some(DARK_THEME | LIGHT_THEME)) {
+        settings.entry(PREFERRED_DARK).or_insert_with(|| Value::from(DARK_THEME));
+        settings.entry(PREFERRED_LIGHT).or_insert_with(|| Value::from(LIGHT_THEME));
+    }
+    EditorPresets { extensions: Some(extensions), theme: s.theme.clone(), settings: Some(settings) }
+}
+
 /// Sends the presets of `s` (step 2) and answers the extensions, theme and settings fields.
 async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (FieldReport, FieldReport, FieldReport) {
     let runtime = s.editor_server.runtime();
-    let vsc = s.editor_server == EditorServer::Vscode;
-    let mut extensions = if vsc && !s.extensions.is_empty() { FieldReport::failed(VSC_EXTENSIONS) } else { FieldReport::ok() };
-    let presets = EditorPresets {
-        extensions: (!vsc).then(|| s.extensions.clone()),
-        theme: s.theme.clone(),
-        settings: Some(s.settings.clone()),
-    };
+    let mut extensions = FieldReport::ok();
+    let presets = presets_for(s);
     let first = client.put_presets(runtime, &presets).await;
     match first {
         Ok(_) => (extensions, FieldReport::ok(), FieldReport::ok()),
-        Err(ManagerError::Refused { status: 422, error }) if presets.extensions.as_ref().is_some_and(|e| !e.is_empty()) => {
+        Err(ManagerError::Refused { status: 409 | 422, error }) if presets.extensions.as_ref().is_some_and(|e| !e.is_empty()) => {
             extensions = FieldReport::failed(format!("확장을 설치하지 못했습니다: {error}"));
             // The theme and settings do not depend on the extensions: send them again alone.
             let rest = EditorPresets { extensions: None, ..presets };
@@ -625,6 +659,36 @@ mod tests {
         assert!(validate_parts(EditorServer::ManualScript, Some("exec code serve-web"), &[], None).is_ok());
         assert!(validate_parts(EditorServer::CodeOse, None, &[], Some("")).is_err());
         assert!(validate_parts(EditorServer::CodeOse, None, &[], Some("a\nb")).is_err());
+    }
+
+    /// SPEC FR-W6: every runtime gets the set, `vsc` (code serve-web) included; `ose` leaves out
+    /// what it has built in; a DarkPyonix theme brings its light and dark pair unless the owner's
+    /// settings name them.
+    #[test]
+    fn fr_w6_presets_carry_the_set_to_every_runtime() {
+        let ext = |id: &str| EditorExtension { id: id.into(), version: None };
+        let set = vec![ext("DarkPyonix.vscode-darkpyonix-theme"), ext("redhat.vscode-yaml")];
+        let s = |server: EditorServer| NodeEditorSettings {
+            editor_server: server,
+            extensions: set.clone(),
+            theme: Some(DARK_THEME.into()),
+            ..Default::default()
+        };
+        assert_eq!(presets_for(&s(EditorServer::Vscode)).extensions, Some(set.clone()));
+        assert_eq!(presets_for(&s(EditorServer::ManualScript)).extensions, Some(set.clone()));
+        assert_eq!(presets_for(&s(EditorServer::CodeOse)).extensions, Some(vec![ext("redhat.vscode-yaml")]));
+
+        let p = presets_for(&s(EditorServer::Vscode));
+        assert_eq!(p.theme.as_deref(), Some(DARK_THEME));
+        let settings = p.settings.unwrap();
+        assert_eq!(settings[PREFERRED_DARK], DARK_THEME);
+        assert_eq!(settings[PREFERRED_LIGHT], LIGHT_THEME);
+
+        let mut own = s(EditorServer::Vscode);
+        own.settings.insert(PREFERRED_LIGHT.into(), Value::from("Quiet Light"));
+        assert_eq!(presets_for(&own).settings.unwrap()[PREFERRED_LIGHT], "Quiet Light");
+        let other = NodeEditorSettings { theme: Some("Solarized Light".into()), ..s(EditorServer::Vscode) };
+        assert!(presets_for(&other).settings.unwrap().is_empty());
     }
 
     #[cfg(unix)]

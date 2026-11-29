@@ -195,7 +195,8 @@ fn defaults() -> Value {
     json!({
         "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
         "vscode_license_accepted_by": null, "vscode_license_accepted_at": null,
-        "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {}
+        "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark",
+        "default_ide": "ember", "settings": {}
     })
 }
 
@@ -223,7 +224,11 @@ async fn fr_w7_record_round_trips() {
         "vscode_license_accepted": false,
         "vscode_license_accepted_by": null,
         "vscode_license_accepted_at": null,
-        "extensions": [{ "id": "redhat.vscode-yaml", "version": "1.2.3" }, { "id": "ms-python.python" }],
+        "extensions": [
+            { "id": "DarkPyonix.vscode-darkpyonix-theme" },
+            { "id": "redhat.vscode-yaml", "version": "1.2.3" },
+            { "id": "ms-python.python" }
+        ],
         "theme": "Solarized Light",
         "default_ide": "gateway",
         "settings": { "editor.fontSize": 15, "files.autoSave": "afterDelay" }
@@ -237,6 +242,33 @@ async fn fr_w7_record_round_trips() {
     // The local computer follows it.
     let (_, v) = s.get("/api/computers/local/editor/settings").await;
     assert_eq!(v["effective"], record);
+}
+
+/// FR-W6 (owner, 2026-11-30): the DarkPyonix theme cannot leave the set. A save without it gets
+/// it back at the front, a record kept before it was added reads with it, and a computer whose
+/// override leaves it out still has it in its effective record.
+#[tokio::test]
+async fn fr_w6_the_theme_extension_stays_in_the_set() {
+    let s = server();
+    let theme = json!({ "id": es::THEME_EXTENSION });
+    let mut r = defaults();
+    r["extensions"] = json!([{ "id": "redhat.vscode-yaml" }]);
+    let (status, saved) = s.put("/api/editor/settings", &r).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["extensions"], json!([theme, { "id": "redhat.vscode-yaml" }]));
+    assert_eq!(s.get("/api/editor/settings").await.1["extensions"], saved["extensions"]);
+
+    // A record written without it (a server from before FR-W6's set) reads with it.
+    let mut old = es::EditorSettings::default();
+    old.extensions.clear();
+    es::save(&s.store, &old).unwrap();
+    assert_eq!(s.get("/api/editor/settings").await.1["extensions"], json!([theme]));
+
+    let id = s.register("b", "http://127.0.0.1:9");
+    es::save_overrides(&s.store, &id, &es::EditorOverrides { extensions: Some(vec![]), ..Default::default() }).unwrap();
+    let e = es::effective_for(&s.store, &id).unwrap();
+    assert_eq!(serde_json::to_value(&e.extensions).unwrap(), json!([theme]));
+    assert_eq!(serde_json::to_value(&es::node_settings(&e).extensions).unwrap(), json!([theme]));
 }
 
 /// FR-W7 (FR-S12): without owner presence the record cannot be changed (403 `owner_required`)

@@ -2,8 +2,9 @@
 //! through its DarkPyonix manager, reports per field, keeps them, and applies them again at start.
 //!
 //! The manager is a fake: an axum server with `GET /api/editor` (the installed runtimes the test
-//! sets) and `PUT /api/editor/{runtime}/presets` (which records the body, and answers 422
-//! `extension_failed` for the extension `fail.ext`). The DarkPyonix CLI is a fake too: a shell
+//! sets) and `PUT /api/editor/{runtime}/presets` (which records the body, answers 422
+//! `extension_failed` for the extension `fail.ext`, and 409 for any extension sent to `vsc`,
+//! as darkpyonix-core FR-M10 answers today). The DarkPyonix CLI is a fake too: a shell
 //! script given with `Node::with_darkpyonix_bin` (the same thing `DARKPYONIX_BIN` names) that
 //! appends its arguments to a log and fails when an argument is `--fail-me` or the runtime is
 //! `script` with a script containing `FAIL`. Not covered: a real manager and CLI, and an install
@@ -25,7 +26,7 @@ use ember_node::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource, OSE_RELEASE};
 use ember_node::editor_settings::{
-    self, EditorServer, NodeEditorSettings, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_EXTENSIONS, VSC_LICENCE,
+    self, EditorServer, NodeEditorSettings, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_LICENCE,
 };
 use serde_json::{json, Value};
 
@@ -183,7 +184,11 @@ async fn fr_w7a_node_installs_a_missing_ose_and_applies_the_presets() {
         json!({
             "extensions": [{ "id": "redhat.vscode-yaml", "version": "1.2.3" }, { "id": "ms-python.python" }],
             "theme": "DarkPyonix Dark",
-            "settings": { "editor.fontSize": 14 }
+            "settings": {
+                "editor.fontSize": 14,
+                "workbench.preferredDarkColorTheme": "DarkPyonix Dark",
+                "workbench.preferredLightColorTheme": "DarkPyonix Light"
+            }
         })
     );
 
@@ -228,11 +233,13 @@ async fn fr_w7a_node_does_not_reinstall_an_installed_runtime() {
     assert_eq!(cli_calls(&f.log), ["editor use vsc"]);
 }
 
-/// FR-W7a: VS Code is installed only with the licence accepted (else the editor server field
-/// fails with that reason and the presets are not sent), and its presets carry no extensions: a
-/// listed extension fails its field with the reason while the theme still applies.
+/// FR-W7a, FR-W6: VS Code is installed only with the licence accepted (else the editor server
+/// field fails with that reason and the presets are not sent). Its presets carry the server's
+/// extension set, the DarkPyonix theme included (owner, 2026-11-30); a manager that refuses
+/// extensions for `vsc` (409) fails the extensions field with its reason, and the theme and
+/// settings are sent again without them and apply.
 #[tokio::test]
-async fn fr_w7a_node_vscode_needs_the_licence_and_takes_no_extensions() {
+async fn fr_w7a_node_vscode_needs_the_licence_and_gets_the_extension_set() {
     let (url, m) = start_manager(&[], "").await;
     let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
 
@@ -245,17 +252,68 @@ async fn fr_w7a_node_vscode_needs_the_licence_and_takes_no_extensions() {
 
     let s = settings(json!({
         "editor_server": "vscode", "vscode_license_accepted": true,
-        "extensions": [{ "id": "redhat.vscode-yaml" }], "theme": "T"
+        "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }, { "id": "redhat.vscode-yaml" }], "theme": "T"
     }));
     let report = f.client.put_editor_settings(&s).await.unwrap();
     assert!(report.fields.editor_server.applied, "{report:?}");
     assert_eq!(cli_calls(&f.log), ["editor install --runtime vsc --accept-server-license-terms", "editor use vsc"]);
     assert!(!report.fields.extensions.applied);
-    assert_eq!(report.fields.extensions.reason.as_deref(), Some(VSC_EXTENSIONS));
+    let reason = report.fields.extensions.reason.clone().unwrap_or_default();
+    assert!(reason.contains("vsc takes no extensions"), "{reason}");
     assert!(report.fields.theme.applied && report.fields.settings.applied, "{report:?}");
     let presets = m.presets.lock().unwrap().clone();
-    assert_eq!(presets.last().unwrap().0, "vsc");
-    assert!(presets.last().unwrap().1.get("extensions").is_none(), "{presets:?}");
+    assert_eq!(presets.len(), 2, "{presets:?}");
+    assert_eq!(presets[0].0, "vsc");
+    assert_eq!(
+        presets[0].1["extensions"],
+        json!([{ "id": "DarkPyonix.vscode-darkpyonix-theme" }, { "id": "redhat.vscode-yaml" }])
+    );
+    assert!(presets[1].1.get("extensions").is_none(), "{presets:?}");
+    assert_eq!(presets[1].1["theme"], "T");
+}
+
+/// FR-W6: the runtime starts with the DarkPyonix theme as its default. The node sends
+/// `DarkPyonix Dark` as the theme and its light and dark pair as the preferred themes in the
+/// presets' settings (the manager's defaults, which a user's own setting overrides), next to the
+/// owner's other settings; OSE is not asked to install the theme it has built in, `code
+/// serve-web` is.
+#[tokio::test]
+async fn fr_w6_node_sends_the_theme_defaults_and_the_set_per_runtime() {
+    let (url, m) = start_manager(&["ose", "vsc"], "ose").await;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    let set = json!([{ "id": "DarkPyonix.vscode-darkpyonix-theme" }, { "id": "redhat.vscode-yaml" }]);
+    let report = f
+        .client
+        .put_editor_settings(&settings(json!({
+            "editor_server": "code_ose", "extensions": set, "theme": "DarkPyonix Dark",
+            "settings": { "editor.fontSize": 14 }
+        })))
+        .await
+        .unwrap();
+    assert!(report.all_applied(), "{report:?}");
+    let want_settings = json!({
+        "editor.fontSize": 14,
+        "workbench.preferredDarkColorTheme": "DarkPyonix Dark",
+        "workbench.preferredLightColorTheme": "DarkPyonix Light"
+    });
+    let sent = m.presets.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent.0, "ose");
+    assert_eq!(
+        sent.1,
+        json!({ "extensions": [{ "id": "redhat.vscode-yaml" }], "theme": "DarkPyonix Dark", "settings": want_settings })
+    );
+
+    m.presets.lock().unwrap().clear();
+    f.client
+        .put_editor_settings(&settings(json!({
+            "editor_server": "vscode", "vscode_license_accepted": true, "extensions": set,
+            "theme": "DarkPyonix Dark", "settings": { "editor.fontSize": 14 }
+        })))
+        .await
+        .unwrap();
+    let sent = m.presets.lock().unwrap().clone();
+    assert_eq!(sent[0].0, "vsc");
+    assert_eq!(sent[0].1, json!({ "extensions": set, "theme": "DarkPyonix Dark", "settings": want_settings }));
 }
 
 /// FR-W7a: the owner's script is written to `<state dir>/editor-script.sh` (0700) and installed

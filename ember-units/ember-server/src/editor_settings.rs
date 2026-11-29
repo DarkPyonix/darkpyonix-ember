@@ -15,6 +15,12 @@
 //! `default_ide` (`ember`, `vscode`, `gateway`) and `settings` (later editor defaults). A fresh
 //! server has [`EditorSettings::default`].
 //!
+//! **The DarkPyonix theme is always in the set** (SPEC FR-W6, owner 2026-11-30). `extensions`
+//! holds [`THEME_EXTENSION`] on a fresh server, and every record the server reads, saves or sends
+//! has it ([`with_theme_extension`]): a save or an override without it gets it back at the
+//! front, so no computer's editor server can lack it. The owner picks another colour theme with
+//! `theme`, and a user with the workbench's own setting.
+//!
 //! **Per computer.** A registered computer has [`EditorOverrides`]: the same fields, each absent
 //! or `null` to inherit. Its effective record is the server record with its present fields on top
 //! ([`effective`]). The local computer (`local`, this server's own machine) has no overrides.
@@ -66,6 +72,10 @@ CREATE TABLE IF NOT EXISTS computer_editor_settings (
 
 /// The default colour theme (SPEC FR-W6).
 pub const DEFAULT_THEME: &str = "DarkPyonix Dark";
+/// The DarkPyonix theme extension (`extensions/vscode-darkpyonix-theme`, `publisher.name`), in
+/// every computer's extension set (SPEC FR-W6). `.github/scripts/ose/check-extensions.sh` checks
+/// it against the extension's manifest.
+pub const THEME_EXTENSION: &str = "DarkPyonix.vscode-darkpyonix-theme";
 /// Longest wait for a node's apply: an install downloads the editor server (the node's CLI
 /// limit is 10 minutes).
 pub const NODE_APPLY_TIMEOUT: Duration = Duration::from_secs(11 * 60);
@@ -112,7 +122,7 @@ impl Default for EditorSettings {
             vscode_license_accepted: false,
             vscode_license_accepted_by: None,
             vscode_license_accepted_at: None,
-            extensions: Vec::new(),
+            extensions: with_theme_extension(Vec::new()),
             theme: DEFAULT_THEME.to_string(),
             default_ide: DefaultIde::Ember,
             settings: Map::new(),
@@ -145,8 +155,18 @@ pub struct EditorOverrides {
     pub settings: Option<Map<String, Value>>,
 }
 
+/// `list` with [`THEME_EXTENSION`] at the front when it is missing (ids compare without case, as
+/// the gallery does); an entry already there, with its version, stays where it is (SPEC FR-W6).
+pub fn with_theme_extension(mut list: Vec<EditorExtension>) -> Vec<EditorExtension> {
+    if !list.iter().any(|e| e.id.eq_ignore_ascii_case(THEME_EXTENSION)) {
+        list.insert(0, EditorExtension { id: THEME_EXTENSION.to_string(), version: None });
+    }
+    list
+}
+
 /// The server record with the present fields of `o` on top. The licence's `by` and `at` come
-/// from wherever the licence value comes from.
+/// from wherever the licence value comes from. The extensions keep the DarkPyonix theme
+/// ([`with_theme_extension`]).
 pub fn effective(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings {
     let mut e = server.clone();
     if let Some(v) = o.editor_server {
@@ -163,6 +183,7 @@ pub fn effective(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings
     if let Some(v) = &o.extensions {
         e.extensions = v.clone();
     }
+    e.extensions = with_theme_extension(std::mem::take(&mut e.extensions));
     if let Some(v) = &o.theme {
         e.theme = v.clone();
     }
@@ -217,15 +238,18 @@ fn stamp(
 // ---------------------------------------------------------------------------------------------
 // Store
 
-/// The server record; the defaults when none was saved.
+/// The server record; the defaults when none was saved. It always has the DarkPyonix theme in
+/// its extensions ([`with_theme_extension`]).
 pub fn load(store: &Store) -> anyhow::Result<EditorSettings> {
     let conn = store.conn();
     let text: Option<String> =
         conn.query_row("SELECT json FROM editor_settings WHERE id = 1", [], |r| r.get(0)).optional()?;
-    Ok(match text {
+    let mut e: EditorSettings = match text {
         Some(t) => serde_json::from_str(&t)?,
         None => EditorSettings::default(),
-    })
+    };
+    e.extensions = with_theme_extension(std::mem::take(&mut e.extensions));
+    Ok(e)
 }
 
 pub fn save(store: &Store, e: &EditorSettings) -> anyhow::Result<()> {
@@ -505,6 +529,7 @@ async fn put_server(State(s): State<Arc<EditorSettingsService>>, req: Request) -
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad editor settings: {e}")),
     };
+    new.extensions = with_theme_extension(std::mem::take(&mut new.extensions));
     if let Err(m) = validate(&new) {
         return error(StatusCode::BAD_REQUEST, m);
     }
@@ -632,7 +657,8 @@ mod tests {
             json!({
                 "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
                 "vscode_license_accepted_by": null, "vscode_license_accepted_at": null,
-                "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {}
+                "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark",
+                "default_ide": "ember", "settings": {}
             })
         );
         let o: EditorOverrides = serde_json::from_value(json!({ "theme": null, "default_ide": "gateway" })).unwrap();
@@ -640,6 +666,28 @@ mod tests {
         assert_eq!(e.theme, DEFAULT_THEME);
         assert_eq!(e.default_ide, DefaultIde::Gateway);
         assert_eq!(serde_json::to_value(EditorOverrides::default()).unwrap(), json!({}));
+    }
+
+    /// SPEC FR-W6: the DarkPyonix theme is in every set: added at the front when missing, kept
+    /// where it is (with its version, in any case) when present, and in the effective record of
+    /// a computer whose override leaves it out, so every node is sent it.
+    #[test]
+    fn fr_w6_the_theme_extension_is_always_in_the_set() {
+        let ext = |id: &str, v: Option<&str>| EditorExtension { id: id.into(), version: v.map(String::from) };
+        assert_eq!(EditorSettings::default().extensions, [ext(THEME_EXTENSION, None)]);
+        assert_eq!(
+            with_theme_extension(vec![ext("redhat.vscode-yaml", None)]),
+            [ext(THEME_EXTENSION, None), ext("redhat.vscode-yaml", None)]
+        );
+        let kept = vec![ext("redhat.vscode-yaml", None), ext("darkpyonix.VSCODE-darkpyonix-theme", Some("0.0.2"))];
+        assert_eq!(with_theme_extension(kept.clone()), kept);
+
+        let o = EditorOverrides { extensions: Some(vec![]), ..Default::default() };
+        let e = effective(&EditorSettings::default(), &o);
+        assert_eq!(e.extensions, [ext(THEME_EXTENSION, None)]);
+        assert_eq!(node_settings(&e).extensions, [ext(THEME_EXTENSION, None)]);
+        let server = EditorSettings { extensions: vec![], ..EditorSettings::default() };
+        assert_eq!(node_settings(&effective(&server, &EditorOverrides::default())).extensions, [ext(THEME_EXTENSION, None)]);
     }
 
     #[test]

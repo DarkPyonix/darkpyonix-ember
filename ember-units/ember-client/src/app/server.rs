@@ -1130,6 +1130,10 @@ fn default_editor_theme() -> String {
     DEFAULT_EDITOR_THEME.to_string()
 }
 
+/// The DarkPyonix theme extension, in every extension set from a fresh server on (FR-W6; the
+/// server's `editor_settings::THEME_EXTENSION`, which puts it back when a save leaves it out).
+pub const THEME_EXTENSION: &str = "DarkPyonix.vscode-darkpyonix-theme";
+
 /// The server's editor settings record (`GET`/`PUT /api/editor/settings`, FR-W7). Every field
 /// defaults, so an older or newer server's answer still parses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1162,7 +1166,7 @@ impl Default for EditorSettings {
             vscode_license_accepted: false,
             vscode_license_accepted_by: None,
             vscode_license_accepted_at: None,
-            extensions: Vec::new(),
+            extensions: vec![EditorExtension { id: THEME_EXTENSION.to_string(), version: None }],
             theme: default_editor_theme(),
             default_ide: EditorDefaultIde::default(),
             settings: serde_json::Map::new(),
@@ -1418,7 +1422,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&fresh).unwrap(),
             json!({ "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
-                "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {} })
+                "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark",
+                "default_ide": "ember", "settings": {} })
         );
         assert_eq!(serde_json::from_value::<EditorSettings>(json!({})).unwrap(), fresh, "an older server's empty answer");
 
@@ -1481,7 +1486,7 @@ mod tests {
             "effective": { "editor_server": "vscode", "default_ide": "ember" },
             "applied": { "applied_at": 1795559536184_i64, "fields": {
                 "editor_server": { "applied": true },
-                "extensions": { "applied": false, "reason": "VS Code의 확장은 사용자가 직접 설치합니다" } } },
+                "extensions": { "applied": false, "reason": "확장을 설치하지 못했습니다: fail.ext was not installed" } } },
             "reachable": false
         }))
         .unwrap();
@@ -1491,7 +1496,7 @@ mod tests {
         let r = c.applied.as_ref().unwrap();
         assert_eq!(r.applied_at, Some(1795559536184));
         assert!(r.fields["editor_server"].applied);
-        assert_eq!(r.fields["extensions"].reason.as_deref(), Some("VS Code의 확장은 사용자가 직접 설치합니다"));
+        assert_eq!(r.fields["extensions"].reason.as_deref(), Some("확장을 설치하지 못했습니다: fail.ext was not installed"));
         assert!(!c.reachable);
         let older: ComputerEditorSettings = serde_json::from_value(json!({ "overrides": {}, "effective": {}, "applied": null })).unwrap();
         assert!(older.reachable && older.applied.is_none());

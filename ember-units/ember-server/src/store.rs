@@ -197,6 +197,8 @@ const MIGRATIONS: &[&str] = &[
     PROMPT_EVENTS_INDEX_MIGRATION,
     crate::projects::schema::LEADER_SESSION_MIGRATION,
     crate::editor_settings::MIGRATION,
+    crate::api::tools::MIGRATION,
+    crate::api::tools::access::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

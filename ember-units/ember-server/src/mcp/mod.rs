@@ -398,13 +398,21 @@ impl McpRegistry {
     /// The enabled servers that apply to `project`, with their environment, as the adapters
     /// take them. A server whose environment cannot be decrypted is left out (logged by name).
     pub fn servers_for(&self, project: &str) -> anyhow::Result<Vec<McpServer>> {
+        self.servers_for_matching(project, |_| Ok(true))
+    }
+
+    fn servers_for_matching(
+        &self,
+        project: &str,
+        mut allowed: impl FnMut(&McpEntry) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<Vec<McpServer>> {
         let mut out = Vec::new();
         for e in self.list()? {
             if !e.enabled {
                 continue;
             }
             let applies = McpScope::parse(&e.scope).map(|s| s.applies_to(project)).unwrap_or(false);
-            if !applies {
+            if !applies || !allowed(&e)? {
                 continue;
             }
             let env = match self.env_of(&e.id) {
@@ -429,7 +437,13 @@ impl McpRegistry {
     /// Add the registry's servers for the session's project to `req`, after whatever earlier
     /// hooks added (the project browser). A name already present is not added twice.
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
-        for server in self.servers_for(&rec.project)? {
+        use crate::api::tools::access::{self, AccessMode, ToolKind};
+
+        let servers = self.servers_for_matching(&rec.project, |entry| {
+            let policy = access::read(&self.store.conn(), ToolKind::Mcp, &entry.id)?;
+            Ok(policy.effective(&rec.project, rec.agent.as_str(), &rec.id) == AccessMode::Allow)
+        })?;
+        for server in servers {
             if req.mcp_servers.iter().any(|s| s.name == server.name) {
                 tracing::warn!(mcp = %server.name, session = %rec.id, "MCP server name already in use for this session; registry entry skipped");
                 continue;

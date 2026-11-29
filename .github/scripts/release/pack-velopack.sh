@@ -17,7 +17,7 @@ PACK_TITLE="${PACK_TITLE:-Ember}"
 # One channel per OS and architecture: Velopack's defaults (osx, win, linux) collide when two
 # architectures of one OS share a release. The installed app checks the channel it was packed with.
 CHANNEL="${CHANNEL:?CHANNEL: osx-arm64, win-x64, linux-x64 or linux-arm64}"
-ICON="${ICON:-}"                                              # optional; vpk uses its default icon without one
+ICON="${ICON:-}"                                              # optional; without it, Dioxus.toml's [bundle] icon
 OUT_DIR="${OUT_DIR:-dist}"                                    # what the release uploads
 WORK_DIR="${WORK_DIR:-velopack}"                              # previous release and vpk output
 REPO="${REPO:-${GITHUB_REPOSITORY:-DarkPyonix/darkpyonix-ember}}"

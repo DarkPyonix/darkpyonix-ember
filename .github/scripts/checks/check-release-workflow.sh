@@ -63,6 +63,15 @@ client_if="$(sed -n '/^  client:/,/^  [a-z-]*:$/p' "$f" | grep -m1 '^    if:' ||
     || { echo "error: $f: the Android job must run under the client job's condition" >&2; fail=1; }
 grep -q 'proguard-keep\.pro' ember-units/ember-client/Dioxus.toml 2>/dev/null \
     || { echo 'error: ember-units/ember-client/Dioxus.toml must name android/proguard-keep.pro (R8 in a signed build)' >&2; fail=1; }
+# The app icon (#1206): Dioxus.toml names the brand icon as a 1024 px PNG (macOS .app and .dmg,
+# Linux) and an .ico (Windows Setup.exe), and both files exist, so every packager reads the same
+# icon from the manifest and no step rasterises the SVG on its own.
+for icon in assets/brand/app-icon.png assets/brand/app-icon.ico; do
+    grep -Eq "^icon = \[.*\"$icon\"" ember-units/ember-client/Dioxus.toml 2>/dev/null \
+        || { echo "error: ember-units/ember-client/Dioxus.toml [bundle] icon must list $icon" >&2; fail=1; }
+    [ -f "ember-units/ember-client/$icon" ] || { echo "error: ember-units/ember-client/$icon missing" >&2; fail=1; }
+done
+if grep -q 'rsvg-convert' "$f"; then echo "error: $f: the icon comes from Dioxus.toml, not a rasterising step" >&2; fail=1; fi
 if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
     echo 'error: a keystore is committed; it belongs in the EMBER_ANDROID_* secrets' >&2; fail=1
 fi

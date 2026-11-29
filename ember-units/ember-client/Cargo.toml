@@ -66,7 +66,9 @@ getrandom = "0.3"
 # three levels deeper than the main checkout). To build against a local checkout, see README.md
 # ("Local dioxus-compose"). The crate's build script fetches the renderer for its version; set
 # DIOXUS_COMPOSE_RENDERER_DIR to use a renderer you built yourself.
-# TODO: 배포되면 버전 의존성으로 바꾼다 (dioxus-compose is not yet published, and it takes compose-rust by git, so this does too: one copy).
+# Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
+# published, but neither release contains the revs below (schema turn 3 came after them), and
+# dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
 # dioxus-compose develop a40d3a70 (2026-11-27, after dioxus-compose#310); the compose-rust rev is
 # the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
 # backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),

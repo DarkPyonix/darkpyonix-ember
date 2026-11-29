@@ -50,6 +50,7 @@
 //! account clears the mark.
 
 pub mod api;
+pub mod profiles;
 pub mod schema;
 pub mod secrets;
 
@@ -129,11 +130,20 @@ pub struct Account {
     pub limited_until: Option<i64>,
     pub limit_reason: Option<String>,
     pub created_at: i64,
+    /// The latest usage the agent reported, in percent of the fullest window (FR-L20d).
+    pub used_percent: Option<u8>,
+    /// When that window resets (Unix ms); the figure no longer counts after it.
+    pub usage_resets_at: Option<i64>,
 }
 
 impl Account {
     pub fn limited_at(&self, now: i64) -> bool {
         self.limited_until.is_some_and(|t| t > now)
+    }
+
+    /// The reported usage that still counts at `now`: none once its window has reset.
+    pub fn used_at(&self, now: i64) -> Option<u8> {
+        self.used_percent.filter(|_| self.usage_resets_at.is_none_or(|r| r > now))
     }
 }
 
@@ -176,8 +186,8 @@ pub struct Accounts {
     bins: HashMap<AgentKind, PathBuf>,
 }
 
-const ACCOUNT_COLUMNS: &str =
-    "id, agent, label, config_dir, status, is_default, limited_until, limit_reason, created_at";
+const ACCOUNT_COLUMNS: &str = "id, agent, label, config_dir, status, is_default, limited_until, limit_reason, \
+     created_at, used_percent, usage_resets_at";
 
 fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let agent: String = r.get(1)?;
@@ -191,6 +201,8 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         limited_until: r.get(6)?,
         limit_reason: r.get(7)?,
         created_at: r.get(8)?,
+        used_percent: r.get::<_, Option<i64>>(9)?.map(|p| p.clamp(0, 100) as u8),
+        usage_resets_at: r.get(10)?,
     })
 }
 
@@ -610,6 +622,10 @@ impl Accounts {
             }
             return Ok(Some((acc.id, reason)));
         }
+        // The harness's profile decides when it has one (FR-L17, FR-L20d).
+        if let Some(profile) = profiles::effective(&self.store, agent).map_err(|e| format!("{e:#}"))? {
+            return self.route_profile(agent, &profile, now).map(Some);
+        }
         let accounts = self.list(Some(agent)).map_err(|e| format!("{e:#}"))?;
         if accounts.is_empty() {
             return Ok(None);
@@ -649,11 +665,85 @@ impl Accounts {
         Ok(Some((best.id.clone(), reason)))
     }
 
+    /// The account a profile gives a new session (FR-L20d): its accounts in its order (`most_left`:
+    /// fewest tokens today first), skipping deleted, logged-out and limited ones. When the account
+    /// it would take first cannot be used, `wait` and `stop` refuse instead of going on.
+    fn route_profile(
+        &self,
+        agent: AgentKind,
+        profile: &profiles::Profile,
+        now: i64,
+    ) -> Result<AccountChoice, String> {
+        let used = self.tokens_today().map_err(|e| format!("{e:#}"))?;
+        let mut order: Vec<(String, Option<Account>)> = profile
+            .body
+            .accounts
+            .iter()
+            .map(|id| (id.clone(), self.get(id).ok().flatten().filter(|a| a.agent == agent)))
+            .collect();
+        let most_left = profile.body.policy == profiles::Policy::MostLeft;
+        if most_left {
+            // Stable: ties keep the profile's order; a deleted account goes last.
+            order.sort_by_key(|(_, a)| a.as_ref().map_or(u64::MAX, |a| used.get(&a.id).copied().unwrap_or(0)));
+        }
+        let name = &profile.body.name;
+        let mut skipped: Vec<String> = Vec::new();
+        let mut first = true;
+        for (id, acc) in order {
+            let Some(acc) = acc else {
+                skipped.push(format!("{id} (deleted)"));
+                continue;
+            };
+            let why = if acc.limited_at(now) {
+                Some(limited_text(&acc))
+            } else if acc.status == "logged_out" {
+                Some("not logged in".to_string())
+            } else {
+                None
+            };
+            // The threshold (FR-L20d): an automatic profile moves past an account whose reported
+            // usage reached it. Not a failure, so `on_fail` does not apply.
+            let threshold = profile.body.threshold.min(100) as u8;
+            if why.is_none() && profile.body.mode == profiles::AccountMode::Auto {
+                if let Some(used) = acc.used_at(now).filter(|u| *u >= threshold) {
+                    skipped.push(format!("{} (used {used}%, threshold {threshold}%)", acc.label));
+                    first = false;
+                    continue;
+                }
+            }
+            match why {
+                None => {
+                    let how = if most_left {
+                        format!("fewest tokens today ({})", used.get(&acc.id).copied().unwrap_or(0))
+                    } else {
+                        "first available in its order".to_string()
+                    };
+                    let mut reason = format!("profile {name}: {how}: {}", acc.label);
+                    if !skipped.is_empty() {
+                        reason += &format!("; skipped {}", skipped.join("; "));
+                    }
+                    return Ok((acc.id, reason));
+                }
+                Some(why) if first && profile.body.on_fail != profiles::OnFail::NextAccount => {
+                    let what = match profile.body.on_fail {
+                        profiles::OnFail::Wait => "waits for it",
+                        _ => "stops",
+                    };
+                    return Err(format!("profile {name}: {} is {why}; the profile {what}", acc.label));
+                }
+                Some(why) => skipped.push(format!("{} ({why})", acc.label)),
+            }
+            first = false;
+        }
+        Err(format!("profile {name}: no {} account is available: {}", agent.as_str(), skipped.join("; ")))
+    }
+
     /// Track limits from a stored event of an account's session.
     pub fn on_event(&self, ev: &StoredEvent) -> anyhow::Result<()> {
         let relevant = matches!(
             ev.event,
             AgentEvent::RateLimited { .. }
+                | AgentEvent::AccountUsage { .. }
                 | AgentEvent::Error { .. }
                 | AgentEvent::TurnEnded {
                     outcome: TurnOutcome::Completed
@@ -680,6 +770,12 @@ impl Accounts {
             AgentEvent::RateLimited { resets_at, message } => {
                 let until = resets_at.unwrap_or(now + DEFAULT_COOLDOWN_MS);
                 self.set_limit(&id, until, message)?;
+            }
+            AgentEvent::AccountUsage { used_percent, resets_at } => {
+                self.store.conn().execute(
+                    "UPDATE accounts SET used_percent = ?2, usage_resets_at = ?3 WHERE id = ?1",
+                    params![id, i64::from(*used_percent), resets_at],
+                )?;
             }
             AgentEvent::Error { message } => {
                 if let Some(reset) = limit_in_message(message) {

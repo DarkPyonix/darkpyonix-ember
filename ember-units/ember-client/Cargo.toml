@@ -20,6 +20,7 @@ exclude = ["tests/fixtures/**"]
 #   src/editor_conn/  the Code-OSS client (formerly ember-editor-conn)
 #   src/gateway/      the loopback gateway to the OSE relay (formerly ember-gateway)
 #   src/bridge/       the IDE window's versioned messages (formerly ember-bridge)
+#   src/cli/          the CLI endpoint (FR-D5)
 #   src/ide_webview/  feature `ide-webview`: the standalone IDE window host (formerly
 #                     ember-ide-webview)
 #
@@ -32,11 +33,15 @@ path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 # The GUI endpoint. The name stays `ember-app`: the release packages, the Dioxus and Android
-# builds and the tests start it by that name. The CLI endpoint (`src/bin/ember.rs`, INTENT D58)
-# is not built yet.
+# builds and the tests start it by that name.
 [[bin]]
 name = "ember-app"
 path = "src/bin/ember-app.rs"
+
+# The CLI endpoint (INTENT D58, SPEC FR-D5); its logic is `src/cli/`.
+[[bin]]
+name = "ember"
+path = "src/bin/ember.rs"
 
 # The standalone IDE window host, the only binary that links a webview.
 [[bin]]

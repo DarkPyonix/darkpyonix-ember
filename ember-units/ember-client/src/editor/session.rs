@@ -79,9 +79,6 @@ pub struct SessionConfig {
     /// that only needs documents does not pay for two more reads.
     pub server_settings: bool,
     pub core: CoreOptions,
-    /// Optional VS Code Web target URL (or base URL) used when the server version is unsupported
-    /// or unknown and the session falls back to the VS Code target.
-    pub vscode_url: Option<String>,
     /// Whether the folder is trusted (FR-L31.18). `false` starts the extension host in restricted
     /// mode: extensions that do not support untrusted workspaces are not run until
     /// [`EditorSession::decide_workspace_trust`] grants trust. Defaults to `true`; the editor
@@ -120,18 +117,12 @@ impl SessionConfig {
             user_files: Vec::new(),
             server_settings: false,
             core: CoreOptions::default(),
-            vscode_url: None,
             workspace_trusted: true,
             disabled_extensions: Vec::new(),
             secret_store: None,
             storage_dir: None,
             storage_hub: None,
         }
-    }
-
-    pub fn with_vscode_url(mut self, url: impl Into<String>) -> Self {
-        self.vscode_url = Some(url.into());
-        self
     }
 
     pub fn with_secret_store(mut self, store: Arc<dyn crate::editor::secret_state::SecretStore>) -> Self {
@@ -300,12 +291,10 @@ impl EditorSession {
         F: Future<Output = std::io::Result<S>>,
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let vscode_url = config.vscode_url.clone();
-        let workspace_path = config.workspace_path.clone();
         match Self::connect(config, dial).await {
             Ok((session, updates)) => Ok(ConnectOutcome::Connected { session, updates }),
             Err(err) => {
-                if let Some(target) = FallbackTarget::from_error(&err, vscode_url.as_deref(), &workspace_path) {
+                if let Some(target) = FallbackTarget::from_error(&err) {
                     Ok(ConnectOutcome::Fallback(target))
                 } else {
                     Err(err)

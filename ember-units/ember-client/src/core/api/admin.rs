@@ -39,6 +39,10 @@ pub struct Account {
     pub is_default: bool,
     #[serde(default)]
     pub limited: bool,
+    /// The usage the agent last reported for the account, while its window has not reset
+    /// (FR-L20d); `None` without a report.
+    #[serde(default)]
+    pub used_percent_now: Option<u8>,
 }
 
 /// The login commands the server returns with an account (`login_instructions`). The command
@@ -308,11 +312,78 @@ pub struct AgentSettingsResponse {
     pub settings: std::collections::HashMap<String, AgentHarnessSettings>,
 }
 
-/// Per-harness settings in `GET /api/agents/settings` (FR-L20, FR-S8).
+/// Per-harness settings in `GET /api/agents/settings` and the `PUT` answer (FR-L20, FR-L20c,
+/// FR-S8); `None` is unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct AgentHarnessSettings {
     #[serde(default)]
     pub mem_limit_mb: Option<u64>,
+    #[serde(default)]
+    pub shim: Option<bool>,
+    #[serde(default)]
+    pub sandbox: Option<bool>,
+    #[serde(default)]
+    pub default_profile: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+/// One model of `GET /api/agents/models` (FR-L20e).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct AgentModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+}
+
+/// One agent of `GET /api/agents/models` (FR-L20e).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct AgentModels {
+    pub agent: String,
+    #[serde(default)]
+    pub models: Vec<AgentModelInfo>,
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// Why the list is empty when the server could not read it.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct AgentModelsResponse {
+    #[serde(default)]
+    agents: Vec<AgentModels>,
+}
+
+/// A profile of `GET /api/agents/profiles` (FR-L17, FR-L20d). The `PUT` body is the same without
+/// `id`. `mode` is `fixed` or `auto`, `policy` `order` or `most_left`, `on_fail`
+/// `next_account`, `wait` or `stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerProfile {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub name: String,
+    pub harness: String,
+    pub mode: String,
+    pub accounts: Vec<String>,
+    pub threshold: u32,
+    pub policy: String,
+    pub on_fail: String,
+    pub proxy: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct ProfilesResponse {
+    #[serde(default)]
+    profiles: Vec<ServerProfile>,
 }
 
 // --- extensions (FR-L31.14) -----------------------------------------------------------------------
@@ -601,10 +672,34 @@ impl Api {
         self.call_json(Method::GET, "/agents/settings", None).await
     }
 
-    /// `PUT /api/agents/{agent}/settings`: set or clear (`None` or `Some(0)`) the memory limit in MiB (FR-L20, FR-S8).
-    pub async fn put_agent_mem_limit(&self, agent: &str, mem_limit_mb: Option<u64>) -> ApiResult<()> {
-        let body = json!({ "mem_limit_mb": mem_limit_mb });
-        Self::check(self.send(Method::PUT, &agent_settings_path(agent), Some(body)).await?)?;
+    /// `PUT /api/agents/{agent}/settings` with some of `mem_limit_mb`, `shim`, `sandbox`,
+    /// `default_profile`, `model`, `effort` and `mode` (`null` clears; FR-L20, FR-L20c, FR-S8).
+    /// An owner route. Answers every setting of the agent.
+    pub async fn put_agent_settings(&self, agent: &str, patch: serde_json::Value) -> ApiResult<AgentHarnessSettings> {
+        self.call_json(Method::PUT, &agent_settings_path(agent), Some(patch)).await
+    }
+
+    /// `GET /api/agents/models`: each agent's models, efforts and modes (FR-L20e).
+    pub async fn agent_models(&self) -> ApiResult<Vec<AgentModels>> {
+        let r: AgentModelsResponse = self.call_json(Method::GET, "/agents/models", None).await?;
+        Ok(r.agents)
+    }
+
+    /// `GET /api/agents/profiles` (FR-L17, FR-L20d).
+    pub async fn agent_profiles(&self) -> ApiResult<Vec<ServerProfile>> {
+        let r: ProfilesResponse = self.call_json(Method::GET, "/agents/profiles", None).await?;
+        Ok(r.profiles)
+    }
+
+    /// `PUT /api/agents/profiles/{id}`: create or replace (FR-L20d). An owner route.
+    pub async fn put_agent_profile(&self, profile: &ServerProfile) -> ApiResult<ServerProfile> {
+        let path = format!("/agents/profiles/{}", seg(&profile.id));
+        self.call_json(Method::PUT, &path, Some(Self::to_body(profile)?)).await
+    }
+
+    /// `DELETE /api/agents/profiles/{id}` (FR-L20d). An owner route; a harness default is 409.
+    pub async fn delete_agent_profile(&self, id: &str) -> ApiResult<()> {
+        Self::check(self.send(Method::DELETE, &format!("/agents/profiles/{}", seg(id)), None).await?)?;
         Ok(())
     }
 
@@ -1152,5 +1247,37 @@ mod tests {
         .unwrap();
         assert_eq!(s.settings.get("codex").and_then(|c| c.mem_limit_mb), Some(4096));
         assert_eq!(agent_settings_path("claude-code"), "/agents/claude-code/settings");
+    }
+
+    #[test]
+    fn fr_l20c_settings_profiles_and_models_wire_shapes() {
+        let s: AgentHarnessSettings = serde_json::from_value(json!({
+            "agent": "antigravity", "mem_limit_mb": null, "shim": false, "sandbox": true,
+            "default_profile": "pf-1", "model": null, "effort": "High", "mode": "bypass",
+            "applies": "next_session"
+        }))
+        .unwrap();
+        assert_eq!(s.shim, Some(false));
+        assert_eq!(s.sandbox, Some(true));
+        assert_eq!(s.default_profile.as_deref(), Some("pf-1"));
+        assert_eq!(s.mode.as_deref(), Some("bypass"));
+
+        let p: ServerProfile = serde_json::from_value(json!({
+            "id": "pf-1", "name": "업무용", "harness": "codex", "mode": "auto", "accounts": ["a", "b"],
+            "threshold": 90, "policy": "most_left", "on_fail": "next_account", "proxy": null
+        }))
+        .unwrap();
+        assert_eq!(p.id, "pf-1");
+        let body = serde_json::to_value(&p).unwrap();
+        assert!(body.get("id").is_none(), "the id is the path, never the body: {body}");
+        assert_eq!(body["policy"], "most_left");
+
+        let m: AgentModelsResponse = serde_json::from_value(json!({ "agents": [
+            { "agent": "codex", "models": [], "modes": ["ask", "edits", "bypass"], "error": "codex model/list timed out" },
+            { "agent": "claude-code", "models": [{ "id": "opus", "name": "Opus", "efforts": ["High"], "default_effort": "High" }], "modes": ["ask"] }
+        ]}))
+        .unwrap();
+        assert_eq!(m.agents[0].error.as_deref(), Some("codex model/list timed out"));
+        assert_eq!(m.agents[1].models[0].id, "opus");
     }
 }

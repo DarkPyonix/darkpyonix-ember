@@ -1,4 +1,4 @@
-//! The app shell (FR-L10, FR-L28, `docs/DESIGN.md` section 4.7): the eight menus, a sidebar
+//! The app shell (FR-L10, FR-L28, `docs/DESIGN.md` section 4.7): the nine menus, a sidebar
 //! that collapses to a rail, and bottom tabs on a phone.
 //!
 //! The decisions (menu order and labels, which screen a menu shows, which bottom tab a menu
@@ -12,7 +12,8 @@ use crate::app::ui::Route;
 // Menus
 // ---------------------------------------------------------------------------------------------
 
-/// The eight menus, in the order of `INTENT.md` D26. No group label.
+/// The nine menus, in the order of `INTENT.md` D26, with 도구 after 에이전트 as the D58 mockup
+/// places it (FR-L38, #1181; the place is open until the owner decides). No group label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavMenu {
     Home,
@@ -22,11 +23,12 @@ pub enum NavMenu {
     Routines,
     VersionControl,
     Agents,
+    Tools,
     Files,
 }
 
 impl NavMenu {
-    pub const ALL: [NavMenu; 8] = [
+    pub const ALL: [NavMenu; 9] = [
         NavMenu::Home,
         NavMenu::Projects,
         NavMenu::Sessions,
@@ -34,6 +36,7 @@ impl NavMenu {
         NavMenu::Routines,
         NavMenu::VersionControl,
         NavMenu::Agents,
+        NavMenu::Tools,
         NavMenu::Files,
     ];
 
@@ -46,6 +49,7 @@ impl NavMenu {
             NavMenu::Routines => "루틴",
             NavMenu::VersionControl => "버전 관리",
             NavMenu::Agents => "에이전트",
+            NavMenu::Tools => "도구",
             NavMenu::Files => "파일",
         }
     }
@@ -62,6 +66,7 @@ impl NavMenu {
             NavMenu::Routines => include_str!("../../../assets/nav/repeat.svg"),
             NavMenu::VersionControl => include_str!("../../../assets/nav/git.svg"),
             NavMenu::Agents => include_str!("../../../assets/nav/cpu.svg"),
+            NavMenu::Tools => include_str!("../../../assets/nav/wrench.svg"),
             NavMenu::Files => include_str!("../../../assets/nav/arrows-right-left.svg"),
         }
     }
@@ -106,6 +111,8 @@ pub enum Screen {
     Conversation(String),
     /// 에이전트: harnesses, models, profiles, network, usage (FR-L20).
     Agents,
+    /// 도구: the server's integrations, MCP servers and CLIs with their access (FR-L38).
+    Tools,
     /// 루틴 (FR-L25).
     Routines,
     /// 버전 관리 (FR-L19).
@@ -125,6 +132,7 @@ pub fn screen_for(route: &Route, active: NavMenu) -> Screen {
         (NavMenu::Projects, Route::Search) => Screen::Search,
         (NavMenu::Projects, _) => Screen::Launcher,
         (NavMenu::Agents, _) => Screen::Agents,
+        (NavMenu::Tools, _) => Screen::Tools,
         (NavMenu::VersionControl, _) => Screen::VersionControl,
         (NavMenu::Channels, _) => Screen::Channels,
     }
@@ -149,11 +157,13 @@ pub const BOTTOM_TABS: [BottomTab; 5] = [
     BottomTab::More,
 ];
 
-/// What 더보기 opens: the four menus the bar has no room for.
-pub const MORE_MENUS: [NavMenu; 4] = [
+/// What 더보기 opens: the five menus the bar has no room for (도구 after 에이전트, as the mockup's
+/// `moretabs` sheet lists it).
+pub const MORE_MENUS: [NavMenu; 5] = [
     NavMenu::Routines,
     NavMenu::VersionControl,
     NavMenu::Agents,
+    NavMenu::Tools,
     NavMenu::Files,
 ];
 
@@ -173,7 +183,7 @@ impl BottomTab {
     }
 }
 
-/// The tab that is marked for a menu: the menu's own tab, or 더보기 for the other four.
+/// The tab that is marked for a menu: the menu's own tab, or 더보기 for the other five.
 pub fn tab_for_menu(menu: NavMenu) -> BottomTab {
     if MORE_MENUS.contains(&menu) {
         BottomTab::More
@@ -305,22 +315,25 @@ pub fn caption_reserved_width(windows: bool) -> f32 {
     if windows { WINDOWS_CAPTION_BUTTONS_DP } else { 0.0 }
 }
 
-/// The temporary Ember logo (logo B, phoenix fold; D35, rework pending).
-pub const MARK_SVG: &str = include_str!("../../../assets/brand/mark.svg");
-pub const MARK_SM_SVG: &str = include_str!("../../../assets/brand/mark-sm.svg");
-pub const APP_ICON_SVG: &str = include_str!("../../../assets/brand/app-icon.svg");
-pub const FAVICON_SVG: &str = include_str!("../../../assets/brand/favicon.svg");
+/// The simplified DarkPyonix mark for the app bar (FR-L40, #1177): one flat `currentColor`
+/// silhouette, tinted to `BRAND_MARK_LIGHT` or `BRAND_MARK_DARK` (the mockup's `--brand-mark`).
+/// The full logo is drawn only at the Ember editor's top left (`editor_icons.rs`) and as the app
+/// icon the release workflow packs; `tests/fr_l40_logo_use.rs` keeps it that way.
+pub const MARK_SIMPLE_SVG: &str = include_str!("../../../assets/brand/mark-simple.svg");
 
-/// Up to this size (dp) the small mark is used, above it the full one.
-pub const MARK_SM_MAX: f32 = 32.0;
+/// The mockup's `--brand-mark` in the light theme (`#e8642f`).
+pub const BRAND_MARK_LIGHT: u32 = 0xffe8_642f;
+/// The mockup's `--brand-mark` in the dark theme (`#ff8a4c`).
+pub const BRAND_MARK_DARK: u32 = 0xffff_8a4c;
 
-/// Which SVG a mark of `size` dp uses.
-pub fn mark_svg_for(size: f32) -> &'static str {
-    if size <= MARK_SM_MAX {
-        MARK_SM_SVG
-    } else {
-        MARK_SVG
-    }
+/// The app bar mark's colour for the scheme.
+pub fn brand_mark_argb(dark: bool) -> u32 {
+    if dark { BRAND_MARK_DARK } else { BRAND_MARK_LIGHT }
+}
+
+/// The app bar mark as an SVG document tinted for the scheme.
+pub fn brand_mark_doc(dark: bool) -> String {
+    tinted_svg(MARK_SIMPLE_SVG, 28.0, brand_mark_argb(dark))
 }
 
 #[cfg(test)]
@@ -343,6 +356,7 @@ mod tests {
                 "루틴",
                 "버전 관리",
                 "에이전트",
+                "도구",
                 "파일"
             ]
         );
@@ -382,6 +396,7 @@ mod tests {
             (NavMenu::Routines, Screen::Routines),
             (NavMenu::VersionControl, Screen::VersionControl),
             (NavMenu::Agents, Screen::Agents),
+            (NavMenu::Tools, Screen::Tools),
             (NavMenu::Files, Screen::Files),
         ];
         assert_eq!(expected.len(), NavMenu::ALL.len());
@@ -407,10 +422,10 @@ mod tests {
     }
 
     #[test]
-    fn fr_l28_more_holds_the_other_four_in_menu_order() {
+    fn fr_l28_more_holds_the_other_five_in_menu_order() {
         assert_eq!(
             labels(&MORE_MENUS),
-            ["루틴", "버전 관리", "에이전트", "파일"]
+            ["루틴", "버전 관리", "에이전트", "도구", "파일"]
         );
         // Together with the four tabs that are menus, every menu is reachable exactly once.
         let mut all: Vec<NavMenu> = BOTTOM_TABS
@@ -549,23 +564,12 @@ mod tests {
     }
 
     #[test]
-    fn logo_assets_exist_and_are_svg() {
-        for (name, svg) in [
-            ("mark", MARK_SVG),
-            ("mark-sm", MARK_SM_SVG),
-            ("app-icon", APP_ICON_SVG),
-            ("favicon", FAVICON_SVG),
-        ] {
-            assert!(svg.trim_start().starts_with("<svg"), "{name} is not an SVG");
-            assert!(svg.contains("</svg>"), "{name} is not closed");
-        }
-    }
-
-    #[test]
-    fn logo_uses_the_small_mark_at_32_or_less() {
-        assert_eq!(mark_svg_for(28.0), MARK_SM_SVG);
-        assert_eq!(mark_svg_for(32.0), MARK_SM_SVG);
-        assert_eq!(mark_svg_for(48.0), MARK_SVG);
+    fn fr_l40_brand_mark_is_tinted_per_scheme() {
+        assert!(MARK_SIMPLE_SVG.contains("currentColor"));
+        let light = brand_mark_doc(false);
+        let dark = brand_mark_doc(true);
+        assert!(light.contains("#e8642f") && !light.contains("currentColor"), "{light}");
+        assert!(dark.contains("#ff8a4c") && !dark.contains("currentColor"), "{dark}");
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub fn launch() {
             eprintln!("ember-app: {e}");
             std::process::exit(2);
         });
-        prepare();
+        prepare(config::AppPlatform::Desktop);
         let code = match ide::run_vscode_window(&args) {
             Ok(()) => 0,
             Err(e) => {
@@ -68,7 +68,7 @@ pub fn launch() {
         };
         std::process::exit(code);
     }
-    prepare();
+    prepare(config::AppPlatform::Desktop);
     open_window();
     shutdown();
 }
@@ -76,7 +76,7 @@ pub fn launch() {
 /// Everything before a window: logging, configuration, the runtime, the client (cache, demo
 /// data or the server connection), prefs and the installed services. Every entry point runs
 /// it once: the desktop `main` through [`launch`], and the Android entry (`android`, FR-L36).
-pub(crate) fn prepare() {
+pub(crate) fn prepare(platform: config::AppPlatform) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {
@@ -85,7 +85,7 @@ pub(crate) fn prepare() {
         )
         .try_init();
 
-    let config = AppConfig::from_env();
+    let config = AppConfig::from_env().with_platform(platform);
     // The app's own data folder is the last place the server token is looked for (FR-S11, #982):
     // on Windows a program started from the Start menu has no HOME, and a server in WSL writes
     // its token where the Windows app cannot see it.

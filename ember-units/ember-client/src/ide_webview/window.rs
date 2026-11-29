@@ -17,7 +17,7 @@ use crate::ide_webview::cli::{
     MIN_WINDOW_WIDTH,
 };
 use crate::ide_webview::opener::{
-    init_script, receive_eval_script, OpenWindowCommand, QueuedWindowOpener, WindowRegistry,
+    receive_eval_script, vscode_init_script, OpenWindowCommand, QueuedWindowOpener, WindowRegistry,
 };
 use crate::ide_webview::parent;
 
@@ -79,7 +79,6 @@ fn spawn_window(
     web_context: &mut WebContext,
     session_origin: &str,
     chrome_mode: ChromeMode,
-    vscode: bool,
     cmd: &OpenWindowCommand,
 ) -> Result<(WindowId, ManagedWindow), String> {
     let mut wb = WindowBuilder::new()
@@ -114,9 +113,9 @@ fn spawn_window(
     let title_proxy = proxy;
     let nav_origin = session_origin.to_owned();
     let popup_origin = session_origin.to_owned();
-    // The VS Code target (`--vscode`) has no proxy in front of the workbench (INTENT D55), so the
-    // window injects tab detach and the workbench defaults itself; behind the proxy the proxy does.
-    let init_js = init_script(&cmd.window_id, chrome_mode, vscode);
+    // The VS Code target has no proxy in front of the workbench (INTENT D55), so the window
+    // injects tab detach and the workbench defaults itself.
+    let init_js = vscode_init_script(&cmd.window_id, chrome_mode);
 
     let builder = WebViewBuilder::with_web_context(web_context)
         .with_url(&cmd.url)
@@ -199,11 +198,10 @@ fn spawn_window(
 pub fn run(config: Config) -> Result<(), String> {
     if config.validate_only {
         println!(
-            "ember-ide-webview ok: window_id={} origin={} url={} vscode={} chrome={:?} data_dir={}",
+            "ember-ide-webview ok: window_id={} origin={} url={} chrome={:?} data_dir={}",
             config.window_id,
             config.origin,
             config.url,
-            config.vscode,
             config.chrome_mode,
             config
                 .data_dir
@@ -223,8 +221,6 @@ pub fn run(config: Config) -> Result<(), String> {
             );
         }
     }
-
-    let vscode = config.vscode;
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -248,7 +244,6 @@ pub fn run(config: Config) -> Result<(), String> {
         &mut web_context,
         &session_origin,
         chrome_mode,
-        vscode,
         &initial,
     )?;
     tao_to_logical.insert(first_tao_id, first_win.logical_id.clone());
@@ -342,7 +337,6 @@ pub fn run(config: Config) -> Result<(), String> {
                         &mut web_context,
                         &session_origin,
                         chrome_mode,
-                        vscode,
                         &cmd,
                     ) {
                         Ok((tao_id, managed)) => {

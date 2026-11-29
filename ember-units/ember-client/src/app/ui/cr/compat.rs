@@ -364,7 +364,7 @@ pub fn CodeText(text: &str, max_lines: Option<u32>, error: bool) {
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(theme.palette.surface_2))
-                .corner_radius(CORNER_SM)
+                .squircle(CORNER_SM)
                 .padding(PAD_ROW_V), {
             // `.inset` pads 12 16; the uniform 12 above plus this 4 makes the left edge 16.
             { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), {
@@ -389,7 +389,7 @@ pub fn Banner(text: &str, tone: Tone) {
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(fill))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[2]), {
             Txt(text, TypeRole::Label, Some(paint(ink)), None, None, None, None);
         }) };

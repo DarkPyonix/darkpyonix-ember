@@ -64,8 +64,8 @@ pub fn gallery() {
                 AppButton("취소", None, ButtonKind::Default, false, true, false, || {});
                 AppButton("삭제", None, ButtonKind::Destructive, false, true, false, || {});
                 AppButton("작게", Some(IconRole::Close), ButtonKind::Default, true, true, false, || {});
-                IconButton(IconRole::Close, false, || {});
-                IconButton(IconRole::Close, true, || {});
+                IconButton(super::shell::ICON_CLOSE_SVG, super::a11y::CLOSE, false, || {});
+                IconButton(super::shell::ICON_CLOSE_SVG, super::a11y::CLOSE, true, || {});
             });
             section("Pick chips", || {
                 PickChip("프로젝트", Some(IconRole::Close), false, false, || {});

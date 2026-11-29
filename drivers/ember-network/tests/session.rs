@@ -63,6 +63,7 @@ struct Rig {
     a_to_b: Connection,
     at_b: Connection,
     clock: Arc<ManualClock>,
+    net: MemNetwork,
 }
 
 async fn rig() -> Rig {
@@ -71,7 +72,7 @@ async fn rig() -> Rig {
     let mut listener = b.listen(SERVICE).unwrap();
     let a_to_b = a.connect(b.peer_id(), SERVICE).await.unwrap();
     let at_b = listener.accept().await.unwrap();
-    Rig { a, b, a_to_b, at_b, clock: Arc::new(ManualClock::new()) }
+    Rig { a, b, a_to_b, at_b, clock: Arc::new(ManualClock::new()), net }
 }
 
 fn registered(ids: &[PeerId]) -> Arc<HashSet<PeerId>> {
@@ -105,6 +106,18 @@ async fn run(
     };
     let ((out, reply), handled) = tokio::join!(sender, receiver);
     (out, reply, handled)
+}
+
+/// D58 (#1188): the transfer stream is a bulk stream, so file bytes do not compete with
+/// interactive streams.
+#[tokio::test]
+async fn transfer_stream_is_opened_as_bulk() {
+    let rig = rig().await;
+    assert_eq!(rig.net.bulk_streams_opened(), 0);
+    let prompter = TestPrompter::answering(PromptAnswer::Accept);
+    let svc = service(&rig, registered(&[rig.a.peer_id()]), prompter, Limits::default(), ReceiveMode::Ask);
+    let _ = run(&rig, &svc, vec![file("a.txt", 3)]).await;
+    assert_eq!(rig.net.bulk_streams_opened(), 1);
 }
 
 #[tokio::test]

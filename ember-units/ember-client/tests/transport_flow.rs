@@ -80,6 +80,8 @@ async fn client_syncs_over_the_transport_and_revocation_cuts_it_off() {
             model: None,
             title: Some("A".into()),
             account: None,
+            mode: None,
+            effort: None,
         })
         .await
         .unwrap()

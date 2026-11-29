@@ -28,9 +28,9 @@ pub use crate::app::ui::vcs::{
     ahead_behind_text, bar_fractions, build_tree, check_glyph, check_of, commit_enabled,
     commit_label, effective_tab, fetched_text, folder_check, merge_gate, pane_layout, pane_tabs,
     parse_hunk_header, parse_unified, pick_project, remote_action, repo_projects, route_section,
-    section_count, section_count_with_stash, section_nav, soon_line, tab_after_select, upstream_text, Check,
+    section_count, section_count_with_stash, section_nav, tab_after_select, upstream_text, Check,
     CiState, DiffLine, FileDiff, FileStaging, FileStatus, Hunk, LineKind, PaneLayout, PaneTab,
-    RemoteAction, RepoSnapshot, ReviewState, Section, SectionNav, Staging, TreeRow, SOON,
+    RemoteAction, RepoSnapshot, ReviewState, Section, SectionNav, Staging, TreeRow, NO_SNAPSHOT_NOTE,
 };
 use crate::app::ui::coexist::SharedUi;
 use crate::app::ui::project::{display_name, project_boxes, ProjectBox};
@@ -152,10 +152,10 @@ fn commit_request(snap: &RepoSnapshot, staging: &Staging, summary: &str, descrip
 // ---------------------------------------------------------------------------------------------
 
 const SAMPLE_DIFF: &str = "\
-diff --git a/ember/proxy/src/shim.rs b/ember/proxy/src/shim.rs
+diff --git a/ember-units/ember-server/src/session_shim.rs b/ember-units/ember-server/src/session_shim.rs
 index 111..222 100644
---- a/ember/proxy/src/shim.rs
-+++ b/ember/proxy/src/shim.rs
+--- a/ember-units/ember-server/src/session_shim.rs
++++ b/ember-units/ember-server/src/session_shim.rs
 @@ -41,5 +41,8 @@ impl SessionShim {
      pub fn attach(&mut self, session: &Session) -> Result<()> {
          let id = session.id().clone();
@@ -176,22 +176,22 @@ index 111..222 100644
          self.egress.stop(id);
          tracing::debug!(%id, \"shim detached\");
      }
-diff --git a/ember/proxy/src/router.rs b/ember/proxy/src/router.rs
+diff --git a/ember-units/ember-server/src/session.rs b/ember-units/ember-server/src/session.rs
 index 333..444 100644
---- a/ember/proxy/src/router.rs
-+++ b/ember/proxy/src/router.rs
+--- a/ember-units/ember-server/src/session.rs
++++ b/ember-units/ember-server/src/session.rs
 @@ -12,3 +12,4 @@ use crate::shim::SessionShim;
  pub struct IdeRouter {
 -    routes: HashMap<SessionId, Handle>,
 +    routes: HashMap<SessionId, Handle>,
 +    attached: HashSet<SessionId>,
  }
-diff --git a/ember/proxy/tests/shim_attach.rs b/ember/proxy/tests/shim_attach.rs
+diff --git a/ember-units/ember-server/tests/session_flow.rs b/ember-units/ember-server/tests/session_flow.rs
 new file mode 100644
 --- /dev/null
-+++ b/ember/proxy/tests/shim_attach.rs
++++ b/ember-units/ember-server/tests/session_flow.rs
 @@ -0,0 +1,9 @@
-+use ember_proxy::shim::SessionShim;
++use ember_server::session_shim::SessionShim;
 +
 +#[tokio::test]
 +async fn attach_clones_handle_before_router() {
@@ -209,9 +209,9 @@ index 555..666 100644
 -- PX-13 Sessions attach through the shim.
 +- PX-13 Sessions attach through the shim.
 +- PX-14 Detach stops egress for that session.
-diff --git a/ember/proxy/src/legacy_bridge.rs b/ember/proxy/src/legacy_bridge.rs
+diff --git a/ember-units/ember-server/src/auth.rs b/ember-units/ember-server/src/auth.rs
 deleted file mode 100644
---- a/ember/proxy/src/legacy_bridge.rs
+--- a/ember-units/ember-server/src/auth.rs
 +++ /dev/null
 @@ -1,4 +0,0 @@
 -//! Bridge kept for the pre-shim proxy. Removed with PX-13.
@@ -241,7 +241,7 @@ pub fn sample_snapshot() -> RepoSnapshot {
         ],
         changes: parse_unified(SAMPLE_DIFF),
         staged: Default::default(),
-        conflicts: vec!["ember/app/src/ui/cr/shell.rs".to_string(), "docs/SPEC.md".to_string()],
+        conflicts: vec!["ember-units/ember-client/src/app/ui/cr/shell.rs".to_string(), "docs/SPEC.md".to_string()],
         notes: Vec::new(),
     }
 }
@@ -371,14 +371,14 @@ fn ConflictFileRow(path: &str, on_click: impl FnMut() + 'static) {
     let shown = path.to_string();
     NamedClickable(
         path,
-        Modifier::new().fill_max_width().height(CONFLICT_ROW_H).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(CONFLICT_ROW_H).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         move || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = CONFLICT_ROW_GAP, modifier = Modifier::new().fill_max_width().fill_max_height(), {
                 // `.vcs-cflist .vcs-file{padding-left:10px}`; the row gap adds 6.
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0 - CONFLICT_ROW_GAP)) };
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(CONFLICT_TILE, CONFLICT_TILE).background(paint(p.orange.soft)).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(CONFLICT_TILE, CONFLICT_TILE).background(paint(p.orange.soft)).squircle(CORNER_XS), alignment = Alignment::Center, {
                     NavIcon(ICON_WARN_SVG, p.orange.strong.to_argb(), CONFLICT_GLYPH);
                 }) };
                 Txt(&shown, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
@@ -444,19 +444,15 @@ fn VcsRadioRow<T: Copy + PartialEq + Send + 'static>(
     });
 }
 
-/// Card shown when a section's server data is not yet available.
-pub fn Unavailable(section: Section) {
+/// A section's card while the snapshot is missing (FR-L19.3). The bar's note above it says why
+/// (loading, not a repository, the server out of reach or the node's failure line).
+pub fn NoSnapshot(section: Section) {
     let p = ember_theme().palette;
     EmberCard(false, true, None, Some(SP[3]), None, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                Label(section.label(), Fs::Lg, Weight::Semibold, None, None);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                Pill(SOON, PillTone::Grey, true);
-            }) };
+            Label(section.label(), Fs::Lg, Weight::Semibold, None, None);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
-            // TODO(server, #168): this section needs the repository endpoints listed there.
-            Label(&soon_line(section.label()), Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
+            Label(NO_SNAPSHOT_NOTE, Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
         }) };
     });
 }
@@ -696,7 +692,7 @@ fn RemoteSubNote(snap: Option<&RepoSnapshot>) {
                 }) };
         }
         None => {
-            SmallNote(SOON);
+            SmallNote("원격 상태를 읽기 전입니다");
         }
     }
 }
@@ -705,7 +701,7 @@ fn RemoteSubNote(snap: Option<&RepoSnapshot>) {
 fn VcsCard(content: impl FnOnce()) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface))
-        .border(1.0, paint(p.line)).corner_radius(CORNER_LG), {
+        .border(1.0, paint(p.line)).squircle(CORNER_LG), {
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = content) };
     }) };
 }
@@ -799,7 +795,7 @@ fn BranchPopRow(name: &str, current: bool, on_click: impl FnMut() + 'static) {
             .fill_max_width()
             .height(BRANCH_POP_ROW_H)
             .background(fill)
-            .corner_radius(CORNER_SM)
+            .squircle(CORNER_SM)
             .role(cu::Role::MenuItem)
             .selected(current)
             .click_action(true),
@@ -843,7 +839,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
         .width(width)
         .background(paint(p.surface))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_LG)
+        .squircle(CORNER_LG)
         .role(cu::Role::Menu)
         .label(super::a11y::BRANCH_PICKER);
     { use ::compose_rust::ui::Popover; Popover!(
@@ -878,7 +874,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
                 let list_open = open.clone();
                 let rows = move || {
                     if branches.is_empty() {
-                        Label(&soon_line("브랜치 목록"), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
+                        Label(if has { "브랜치가 없습니다" } else { "브랜치 목록을 읽기 전입니다" }, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
                     } else if shown.is_empty() {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().padding(SP[2]), {
                             Label(BRANCH_POP_EMPTY, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
@@ -965,7 +961,7 @@ fn RepoBarWithActions(
     };
     let upstream = snap
         .map(|s| upstream_text(s.upstream.as_deref()))
-        .unwrap_or_else(|| SOON.to_string());
+        .unwrap_or_else(|| "추적 정보를 읽기 전입니다".to_string());
     let branches = snap.map(|s| s.branches.clone()).unwrap_or_default();
     let current_branch = snap.map(|s| s.branch.clone());
 
@@ -1113,7 +1109,7 @@ fn SectionListWithSample(
                 .fill_max_width()
                 .height(40.0)
                 .background(bg)
-                .corner_radius(CORNER_SM);
+                .squircle(CORNER_SM);
             if is_active {
                 m = with_shadows(m.border(1.0, paint(p.line)), ember_theme().shadow_sm());
             }
@@ -1355,7 +1351,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
             // Two lines (FR-L19): the path first, the counts and the staging chip below it.
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[2]), spacing = SP[1], {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, spacing = SP[1], {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
                         Label(file.status.letter(), Fs::Xs2, Weight::Semibold, Some(paint(tone_text)), Some(1));
                     }) };
                     Txt(&file.path, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), None, None);
@@ -1369,7 +1365,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
         } else {
         // File header row (52 px)
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(52.0).padding(SP[2]), alignment = Alignment::CenterStart, spacing = SP[1], {
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
                 Label(file.status.letter(), Fs::Xs2, Weight::Semibold, Some(paint(tone_text)), Some(1));
             }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -1512,7 +1508,7 @@ fn FilesHeader(
             CircleIconButton(ICON_STASH_SVG, remote_button_labels()[3], move || {
                 match &stash {
                     Some(a) => a.stash_now(diffs_len),
-                    None => notice::post(soon_line("스태시")),
+                    None => notice::post("서버에 연결되어 있지 않아 스태시할 수 없습니다".to_string()),
                 }
             });
         }) };
@@ -1627,7 +1623,7 @@ fn FilesTree(
                             Modifier::new()
                                 .fill_max_width()
                                 .height(34.0)
-                                .corner_radius(CORNER_XS),
+                                .squircle(CORNER_XS),
                             Alignment::TopStart,
                             move || {
                                 let mut f = f_state.get();
@@ -1679,7 +1675,7 @@ fn FilesTree(
                                     .fill_max_width()
                                     .height(34.0)
                                     .background(bg)
-                                    .corner_radius(CORNER_XS), alignment = Alignment::CenterStart, content = move || {
+                                    .squircle(CORNER_XS), alignment = Alignment::CenterStart, content = move || {
                                 if depth > 0 {
                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(depth as f32 * 14.0)) };
                                 }
@@ -1713,7 +1709,7 @@ fn FilesTree(
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                                                             .size(18.0, 18.0)
                                                             .background(paint(tone_fill))
-                                                            .corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                                                            .squircle(CORNER_XS), alignment = Alignment::Center, {
                                                         Label(
                                                             letter,
                                                             Fs::Xs2,
@@ -2177,7 +2173,7 @@ fn SectionContent(
         (Some(s), Section::PullRequests) => PullRequestsPane(actions, pr_count, pr_list, selected_pr, layout, Some(s.branch.clone())),
         (_, Section::Team) => TeamPane(actions, team_count, pr_list, Some(selected_pr), layout, sec_state, snap),
         (Some(_), Section::Branches) => BranchesPane(actions, branch_count, layout),
-        _ => Unavailable(sec),
+        _ => NoSnapshot(sec),
     }
 }
 
@@ -2199,7 +2195,7 @@ fn sample_conflict() -> ConflictFile {
             GitConflictBlock::Common { text: "}\n".into() },
         ],
     };
-    ConflictFile::from_node("ember/app/src/ui/cr/shell.rs", &c)
+    ConflictFile::from_node("ember-units/ember-client/src/app/ui/cr/shell.rs", &c)
 }
 
 /// How many conflict files the sample screen lists (the tab count and the banner agree).
@@ -2574,7 +2570,7 @@ fn ConflictBlocks(file: &ConflictFile, layout: PaneLayout, is_busy: bool, state:
                         let side = |label: &str, text: &str, ours_side: bool| {
                             let (bg, fg) = if ours_side { (p.green.soft, p.green.strong) } else { (p.blue.soft, p.blue.strong) };
                             let size = if two { Modifier::new().weight(1.0) } else { Modifier::new().fill_max_width() };
-                            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = size.background(paint(bg)).corner_radius(CORNER_LG).padding(SP[2]), {
+                            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = size.background(paint(bg)).squircle(CORNER_LG).padding(SP[2]), {
                                 Txt(&chip_text(label), TypeRole::Caption, Some(paint(fg)), Some(1), Some(TextOverflow::Ellipsis), None, None);
                                 Txt(text, TypeRole::Mono, Some(paint(p.text)), None, None, None, None);
                             }) };
@@ -2758,7 +2754,7 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
 }
 
 /// Commits for the review captures (`EMBER_CR_ROUTE=vcs`): the only path that reaches `HistoryPane`
-/// without actions, because a screen without services has no snapshot and shows 준비 중입니다.
+/// without actions, because a screen without services has no snapshot.
 fn sample_history() -> HistoryLoad {
     let e = |short: &str, subject: &str, author: &str, time: &str, merge: bool, refs: &[(&str, crate::core::api::GitLogRefKind)], unpushed: bool, remote_only: bool| HistoryEntry {
         sha: format!("{short}0000000000000000000000000000000000"),
@@ -2794,11 +2790,11 @@ fn sample_commit_detail(sha: &str) -> CommitDetailLoad {
     let f = |path: &str, status, add, del, binary| GitCommitFile { path: path.to_string(), old_path: None, status, additions: add, deletions: del, binary };
     let files = match e.short.as_str() {
         "a1b2c3d" => vec![
-            f("ember/proxy/src/shim.rs", S::Modified, 14, 3, false),
-            f("ember/proxy/tests/shim_attach.rs", S::Added, 22, 0, false),
+            f("ember-units/ember-server/src/session_shim.rs", S::Modified, 14, 3, false),
+            f("ember-units/ember-server/tests/session_flow.rs", S::Added, 22, 0, false),
             f("docs/assets/shim.png", S::Added, 0, 0, true),
         ],
-        "8f90123" => vec![f("ember/node/src/egress.rs", S::Modified, 9, 4, false), f("ember/node/src/legacy_egress.rs", S::Deleted, 0, 31, false)],
+        "8f90123" => vec![f("ember-units/ember-node/src/egress.rs", S::Modified, 9, 4, false), f("ember-units/ember-node/src/legacy_egress.rs", S::Deleted, 0, 31, false)],
         _ => vec![f("docs/SPEC.md", S::Modified, 2, 1, false)],
     };
     let d = GitCommitDetail {
@@ -2901,7 +2897,7 @@ fn CommitDetailBody(v: &CommitDetailView, ctl: &CommitCtl) {
                     for f in shown {
                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             let (bg, fg) = status_tone(f.status_letter);
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(bg).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(bg).squircle(CORNER_XS), alignment = Alignment::Center, {
                                 Label(f.status_letter, Fs::Xs2, Weight::Semibold, Some(fg.clone()), Some(1));
                             }) };
                             let name = match &f.old_path {
@@ -4191,7 +4187,7 @@ pub const ROW_ICON_TILE: f32 = 32.0;
 /// The `.vcs-bico` tile: 32 px, `CORNER_SM`, a 1 px `line` border, the glyph in `text_2`.
 fn RowIconTile(svg: &'static str) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(ROW_ICON_TILE, ROW_ICON_TILE).border(1.0, paint(p.line)).corner_radius(CORNER_SM), alignment = Alignment::Center, content = || NavIcon(svg, p.text_2.to_argb(), 16.0)) };
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(ROW_ICON_TILE, ROW_ICON_TILE).border(1.0, paint(p.line)).squircle(CORNER_SM), alignment = Alignment::Center, content = || NavIcon(svg, p.text_2.to_argb(), 16.0)) };
 }
 
 fn BranchIconTile() {
@@ -4496,7 +4492,7 @@ fn sample_members() -> Vec<MemberCwd> {
         title: title.to_string(),
     };
     vec![
-        m("ember-리더", "claude-code", true, "/Users/demo/darkpyonix-ember/ember/app", S::Running, "s1", "UI wire & state"),
+        m("ember-리더", "claude-code", true, "/Users/demo/darkpyonix-ember/ember-units/ember-client", S::Running, "s1", "UI wire & state"),
         m("ember-codex", "codex", false, "/Users/demo/worktrees/ui-phase-6", S::WaitingForApproval, "s2", "Compose Phase 6"),
     ]
 }
@@ -4544,7 +4540,7 @@ fn TeamRowView(
                 .fill_max_width()
                 .background(paint(p.surface))
                 .border(1.0, border)
-                .corner_radius(CORNER_LG), {
+                .squircle(CORNER_LG), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[3]), {
                 // Top row: Character, Name + (+N) + Leader, Subtitle (Title · Harness), State Pill
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
@@ -4594,7 +4590,7 @@ fn TeamRowView(
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new()
                                     .fill_max_width()
                                     .background(paint(p.surface_2))
-                                    .corner_radius(CORNER_MD)
+                                    .squircle(CORNER_MD)
                                     .padding(SP[2]), {
                                 // Branch line
                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -5369,7 +5365,6 @@ fn VcsScreenWithLoad(
                     }
                 } else {
                     Label("저장소를 둘 수 있는 프로젝트가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
-                    Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                 }
     };
     let page = || {
@@ -5511,7 +5506,7 @@ fn VcsSheetHeader(title: &str, subtitle: &str, phone: bool, project: Option<Stri
     let side = if phone { SP[3] } else { SP[4] };
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(SHEET_HEADER_H).background(paint(p.surface)), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(p.ink)).corner_radius(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.ink_text.to_argb(), 18.0)) };
+            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(p.ink)).squircle(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.ink_text.to_argb(), 18.0)) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), {
                 Label(title, Fs::Xl, Weight::Semibold, None, Some(1));
@@ -5554,7 +5549,7 @@ fn SectionRail(
             let mut m = Modifier::new()
                 .size(item_w, item_h)
                 .background(if on { paint(p.surface) } else { Paint::Literal(Color::argb(0)) })
-                .corner_radius(CORNER_MD);
+                .squircle(CORNER_MD);
             if on {
                 m = with_shadows(m.border(1.0, paint(p.line)), ember_theme().shadow_sm());
             }
@@ -6229,18 +6224,18 @@ mod tests {
         assert_eq!(files.len(), 5);
 
         let a = &files[0];
-        assert_eq!(a.path, "ember/proxy/src/shim.rs");
+        assert_eq!(a.path, "ember-units/ember-server/src/session_shim.rs");
         assert_eq!(a.status, FileStatus::Modified);
         assert_eq!(a.hunks.len(), 2);
         assert_eq!((a.added(), a.removed()), (6, 3));
 
         let attach = &files[2];
-        assert_eq!(attach.path, "ember/proxy/tests/shim_attach.rs");
+        assert_eq!(attach.path, "ember-units/ember-server/tests/session_flow.rs");
         assert_eq!(attach.status, FileStatus::Added);
         assert_eq!((attach.added(), attach.removed()), (9, 0));
 
         let bridge = &files[4];
-        assert_eq!(bridge.path, "ember/proxy/src/legacy_bridge.rs");
+        assert_eq!(bridge.path, "ember-units/ember-server/src/auth.rs");
         assert_eq!(bridge.status, FileStatus::Deleted);
         assert_eq!((bridge.added(), bridge.removed()), (0, 4));
     }
@@ -6292,8 +6287,8 @@ mod tests {
     #[test]
     fn fr_l19_file_tree_merges_single_child_folders() {
         let paths = s(&[
-            "ember/proxy/src/shim.rs",
-            "ember/proxy/src/router.rs",
+            "ember-units/ember-server/src/session_shim.rs",
+            "ember-units/ember-server/src/session.rs",
             "docs/SPEC.md",
         ]);
         let rows = build_tree(&paths, &BTreeSet::new());
@@ -6312,19 +6307,19 @@ mod tests {
                     depth: 1
                 },
                 TreeRow::Dir {
-                    label: "ember/proxy/src".into(),
-                    path: "ember/proxy/src/".into(),
+                    label: "ember-units/ember-server/src".into(),
+                    path: "ember-units/ember-server/src/".into(),
                     depth: 0,
                     open: true
                 },
                 TreeRow::File {
                     index: 0,
-                    name: "shim.rs".into(),
+                    name: "session_shim.rs".into(),
                     depth: 1
                 },
                 TreeRow::File {
                     index: 1,
-                    name: "router.rs".into(),
+                    name: "session.rs".into(),
                     depth: 1
                 },
             ]
@@ -6360,7 +6355,6 @@ mod tests {
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(3)), Some(3));
         assert_eq!(section_count_with_stash(Section::Stash, None, Some(0)), Some(0));
         assert_eq!(section_count_with_stash(Section::Changes, Some(&snap), Some(3)), Some(1));
-        assert_eq!(SOON, "준비 중입니다");
     }
 
     #[test]
@@ -6483,13 +6477,26 @@ mod tests {
         assert!(diff_header_wraps(500.0));
     }
 
+    /// What no screen says any more: every section has its endpoint (FR-L19.3, #168).
+    const SOON_WORDS: &str = "준비 중";
+
+    #[compose_rust::runtime::Composable]
+    fn vcs_without_snapshot() {
+        VcsScreenWith(None, sample_projects(), Some("ember".to_string()));
+    }
+
     #[test]
-    fn fr_l19_without_git_data_the_vcs_screen_says_it_is_not_ready() {
+    fn fr_l19_3_no_section_says_soon() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(VcsScreen);
         assert!(text.contains("버전 관리"));
-        assert!(text.contains(SOON));
+        assert!(!text.contains(SOON_WORDS), "{text}");
+        // Without a snapshot every section card says it waits for the repository, and the bar says why.
+        let text = text_of(vcs_without_snapshot);
+        assert!(text.contains(NO_SNAPSHOT_NOTE), "{text}");
+        assert!(text.contains(crate::app::ui::vcs::UNREACHABLE_NOTE), "{text}");
+        assert!(!text.contains(SOON_WORDS), "{text}");
     }
 
     #[compose_rust::runtime::Composable]
@@ -6517,7 +6524,7 @@ mod tests {
             assert!(text.contains("모든 브랜치"));
             assert!(text.contains("로컬 전용"));
             assert!(text.contains("푸시 안 됨"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -6527,7 +6534,7 @@ mod tests {
         compose_rust::window::reset_window_size();
         for content in [history_sample_wide as fn(), history_detail_body_sample as fn()] {
             let text = text_of(content);
-            assert!(text.contains("ember/proxy/src/shim.rs"));
+            assert!(text.contains("ember-units/ember-server/src/session_shim.rs"));
             assert!(text.contains("+14"));
             assert!(text.contains("바이너리"));
             assert!(text.contains("여기서 브랜치"));
@@ -6859,7 +6866,7 @@ mod tests {
             assert!(text.contains("체크 3/4 통과"));
             assert!(text.contains("병합할 수 있습니다"));
             assert!(text.contains("CI 체크가 실패했습니다"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
             assert!(!text.contains("병합 조건: CI 통과와 승인이 필요합니다."), "the placeholder is gone");
         }
     }
@@ -6889,21 +6896,21 @@ mod tests {
         // 1. Author of PR 412 is "BREW". When signed in as "BREW", self-approval is blocked.
         let mut gh = crate::app::demo::github_state();
         gh.account = Some("BREW".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh));
         let text = text_of(prs_sample_wide);
         assert!(text.contains(PR_SELF_APPROVAL_DISALLOWED), "{text}");
 
         // 2. Leading @ and case-insensitive: "@brew" is also blocked.
         let mut gh2 = crate::app::demo::github_state();
         gh2.account = Some("@brew".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh2));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh2));
         let text2 = text_of(prs_sample_wide);
         assert!(text2.contains(PR_SELF_APPROVAL_DISALLOWED), "{text2}");
 
         // 3. Different user: approval is allowed, no error message displayed.
         let mut gh3 = crate::app::demo::github_state();
         gh3.account = Some("other_user".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh3));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh3));
         let text3 = text_of(prs_sample_wide);
         assert!(!text3.contains(PR_SELF_APPROVAL_DISALLOWED), "{text3}");
 
@@ -7855,7 +7862,7 @@ mod tests {
             let text = text_of(content);
             assert!(text.contains("a.rs"));
             assert!(!text.contains("충돌이 없습니다"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -7901,7 +7908,7 @@ mod tests {
             assert!(text.contains("업스트림 없음"));
             assert!(text.contains("워크트리 ui-phase-6"));
             assert!(text.contains("전환"));
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -7919,7 +7926,7 @@ mod tests {
             assert!(text.contains("꺼내기"));
             assert!(text.contains("삭제"));
             assert!(!text.contains("정말 삭제합니다"), "no delete is asked before the first tap");
-            assert!(!text.contains(SOON));
+            assert!(!text.contains(SOON_WORDS));
         }
     }
 
@@ -8247,7 +8254,7 @@ mod tests {
         assert!(text.contains("feat/session-shim"));
         assert!(text.contains("Pull 1"));
         assert!(text.contains("변경 파일 5"));
-        assert!(text.contains("shim.rs"));
+        assert!(text.contains("session_shim.rs"));
     }
 
     #[test]
@@ -8514,10 +8521,10 @@ mod tests {
         );
 
         // Tree row exposes its own label
-        let has_tree_file_label = button_texts.values().any(|t| t == "shim.rs");
+        let has_tree_file_label = button_texts.values().any(|t| t == "session_shim.rs");
         assert!(
             has_tree_file_label,
-            "expected a Button node with tree row label 'shim.rs'"
+            "expected a Button node with tree row label 'session_shim.rs'"
         );
 
         // Remote action circle buttons at 1440
@@ -8724,8 +8731,8 @@ mod tests {
             "section row '히스토리' must expose its own label on Button"
         );
         assert!(
-            button_texts.values().any(|t| t == "shim.rs"),
-            "tree row 'shim.rs' must expose its own label on Button"
+            button_texts.values().any(|t| t == "session_shim.rs"),
+            "tree row 'session_shim.rs' must expose its own label on Button"
         );
         assert!(
             button_texts.values().any(|t| t == "docs"),

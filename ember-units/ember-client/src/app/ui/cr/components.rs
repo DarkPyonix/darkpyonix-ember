@@ -3892,9 +3892,10 @@ mod tests {
             // Existing direct buttons are explicitly counted until their specialized controls
             // move into shared components. Any additional bypass must be reviewed.
             let allowed_buttons = match name {
-                // AppButton, AppMenuButton, IconButton, InkIconButton and PickChip; ChoiceButton
-                // is Ember's clickable pill since review r5 (its 12 px label inset, FR-L10.2).
-                "components.rs" => 5,
+                // AppButton, AppMenuButton, InkIconButton and PickChip; ChoiceButton is Ember's
+                // clickable pill since review r5 (its 12 px label inset, FR-L10.2). IconButton is a
+                // named container drawing the nav glyph (#1201).
+                "components.rs" => 4,
                 // SegGroup moved onto ChoiceButton (#878); section rows, radios and chips are
                 // named containers (`NamedClickable`, compose-rust#831).
                 "agents.rs" => 0,

@@ -3152,7 +3152,9 @@ mod tests {
                     || t.ends_with("입니다")
                     || t.ends_with("합니다")
                     || t.ends_with("습니다")
-                    || t.ends_with("됩니다"),
+                    || t.ends_with("됩니다")
+                    // 아니다 in 합니다체 (FR-L18.2's "git 저장소가 아닙니다").
+                    || t.ends_with("아닙니다"),
                 "{t}"
             );
             assert!(!t.contains('\u{2014}'), "no em-dash: {t}");

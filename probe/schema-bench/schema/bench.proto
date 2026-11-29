@@ -1,0 +1,27 @@
+syntax = "proto3";
+package bench;
+
+message Env { string key = 1; string value = 2; }
+message PtySize { uint32 rows = 1; uint32 cols = 2; }
+message ExecStart {
+  repeated string argv = 1;
+  string cwd = 2;
+  repeated Env env = 3;
+  PtySize pty = 4;
+}
+message TermChunk { string term = 1; uint64 seq = 2; bytes data = 3; }
+message Progress { uint64 work = 1; uint64 done = 2; uint64 total = 3; string message = 4; }
+message FileChunk { string path = 1; uint64 offset = 2; bytes data = 3; bool last = 4; }
+message TermInfo {
+  string id = 1;
+  string title = 2;
+  repeated string argv = 3;
+  string cwd = 4;
+  optional uint32 pid = 5;
+  uint32 state = 6;
+  uint64 created_ms = 7;
+  uint64 last_activity_ms = 8;
+  repeated Env tags = 9;
+  bool has_screen = 10;
+}
+message TermList { repeated TermInfo terms = 1; }

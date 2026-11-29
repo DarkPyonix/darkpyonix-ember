@@ -1,0 +1,13 @@
+namespace bench;
+
+table Env { key: string; value: string; }
+table ExecStart { argv: [string]; cwd: string; env: [Env]; has_pty: bool; rows: ushort; cols: ushort; }
+table TermChunk { term: string; seq: ulong; data: [ubyte]; }
+table Progress { work: ulong; done: ulong; total: ulong; message: string; }
+table FileChunk { path: string; offset: ulong; data: [ubyte]; last: bool; }
+table TermInfo {
+  id: string; title: string; argv: [string]; cwd: string;
+  pid: uint = null; state: ubyte; created_ms: ulong; last_activity_ms: ulong;
+  tags: [Env]; has_screen: bool;
+}
+table TermList { terms: [TermInfo]; }

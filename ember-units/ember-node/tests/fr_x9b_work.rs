@@ -32,6 +32,10 @@ impl Drop for Fixture {
 }
 
 async fn start() -> Fixture {
+    start_with(node_work::WorkTimes::default()).await
+}
+
+async fn start_with(times: node_work::WorkTimes) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
@@ -40,7 +44,7 @@ async fn start() -> Fixture {
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
-    tokio::spawn(node_work::serve(&node_t, node.clone(), gate).unwrap());
+    tokio::spawn(node_work::serve_with(&node_t, node.clone(), gate, times).unwrap());
     Fixture { node, node_t, server_t, net, root, _dir: dir }
 }
 
@@ -113,6 +117,12 @@ async fn run_to_exit(stream: &mut Stream) -> (u32, String, String, ExitStatus) {
             other => panic!("not an exec event: {other:?}"),
         }
     }
+}
+
+/// A `Work` of `kind` carrying work id `id`.
+fn with_id(kind: work::Kind, id: u8) -> Work {
+    let context = WorkContext { work_id: vec![id; 16], agent: "test".into(), ..Default::default() };
+    Work { kind: Some(kind), context: Some(context), ..Default::default() }
 }
 
 fn stdin(data: &[u8]) -> input::Kind {
@@ -312,4 +322,96 @@ async fn fr_x9f_an_encoding_the_node_lacks_is_refused() {
     // The refusal is plain: the node does not speak the encoding the server named.
     let frame: Output = within(read_frame(&mut stream.recv)).await.unwrap().expect("a refusal");
     assert_eq!(refusal_code(frame.kind.unwrap()), RefusalCode::UnsupportedEncoding);
+}
+
+#[tokio::test]
+async fn fr_x9c_an_exec_sent_twice_with_one_id_runs_once() {
+    let f = start().await;
+    // Each start of the command appends a line to `starts`.
+    let command = exec(&f.root, &["sh", "-c", "echo started >> starts; sleep 1; echo done"]);
+    let mut first = open_work(&f.server_t, &f.node_t, with_id(command.clone(), 1)).await;
+    let pid = started(&mut first).await;
+    let mut second = open_work(&f.server_t, &f.node_t, with_id(command, 1)).await;
+    let (again, stdout, _, status) = run_to_exit(&mut second).await;
+    assert_eq!(again, pid, "the second Work re-attached to the first process");
+    assert_eq!(stdout, "done\n");
+    assert_eq!(status.code, Some(0));
+    let starts = std::fs::read_to_string(f.root.join("starts")).unwrap();
+    assert_eq!(starts.lines().count(), 1, "{starts}");
+    // The first stream was replaced by the second: it ends without the exit.
+    while let Some(frame) = first.frame().await {
+        assert!(!matches!(frame.kind, Some(output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Exit(_)) }))));
+    }
+}
+
+#[tokio::test]
+async fn fr_x9c_an_exec_whose_stream_is_dropped_keeps_running_and_re_attaches() {
+    let f = start().await;
+    let command = exec(&f.root, &["sh", "-c", "echo one; sleep 1; echo two"]);
+    let mut first = open_work(&f.server_t, &f.node_t, with_id(command.clone(), 2)).await;
+    let pid = started(&mut first).await;
+    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(data)) }) = next(&mut first).await else {
+        panic!("no output")
+    };
+    assert_eq!(data, b"one\n");
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // SAFETY: signal 0 only checks that the process exists.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, 0, "a dropped exec with an id was killed");
+
+    let mut second = open_work(&f.server_t, &f.node_t, with_id(command, 2)).await;
+    let (again, stdout, _, status) = run_to_exit(&mut second).await;
+    assert_eq!(again, pid);
+    assert!(stdout.ends_with("two\n"), "{stdout:?}");
+    assert_eq!(status.code, Some(0), "{status:?}");
+
+    // Sent again after it finished, it replays the kept tail and the exit without running.
+    let mut third = open_work(&f.server_t, &f.node_t, with_id(exec(&f.root, &["false"]), 2)).await;
+    let (again, stdout, _, status) = run_to_exit(&mut third).await;
+    assert_eq!(again, pid);
+    assert_eq!(stdout, "one\ntwo\n");
+    assert_eq!(status.code, Some(0));
+}
+
+#[tokio::test]
+async fn fr_x9c_a_detached_exec_is_killed_after_the_grace_period() {
+    let times = node_work::WorkTimes { detach_grace: Duration::from_millis(500), ..Default::default() };
+    let f = start_with(times).await;
+    let mut stream = open_work(&f.server_t, &f.node_t, with_id(exec(&f.root, &["sleep", "30"]), 3)).await;
+    let pid = started(&mut stream).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // SAFETY: signal 0 only checks that the process exists.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, 0, "killed before the grace period");
+    assert!(gone(pid).await, "pid {pid} outlived the grace period");
+}
+
+#[tokio::test]
+async fn fr_x9c_cancel_kills_an_exec_at_once() {
+    let f = start().await;
+    let mut stream = open_work(&f.server_t, &f.node_t, with_id(exec(&f.root, &["sleep", "30"]), 4)).await;
+    let pid = started(&mut stream).await;
+    input(&mut stream, input::Kind::Cancel(Cancel {})).await;
+    assert!(gone(pid).await, "pid {pid} outlived its cancel");
+    while let Some(frame) = stream.frame().await {
+        assert!(matches!(frame.kind, Some(output::Kind::Exec(_))), "{frame:?}");
+    }
+}
+
+#[tokio::test]
+async fn fr_x9c_a_finished_unary_work_sent_again_returns_the_kept_result() {
+    let f = start().await;
+    let create = work::Kind::TermCreate(TermCreate {
+        program: Some(term_create::Program::Argv(Argv { args: vec!["sh".into()] })),
+        cwd: f.root.display().to_string(),
+        ..Default::default()
+    });
+    let mut stream = open_work(&f.server_t, &f.node_t, with_id(create.clone(), 5)).await;
+    let first = next(&mut stream).await;
+    let mut stream = open_work(&f.server_t, &f.node_t, with_id(create, 5)).await;
+    let second = next(&mut stream).await;
+    assert_eq!(first, second, "the kept result");
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermList(TermList::default())).await;
+    let output::Kind::TermList(list) = next(&mut stream).await else { panic!("not a list") };
+    assert_eq!(list.terms.len(), 1, "the create ran twice");
 }

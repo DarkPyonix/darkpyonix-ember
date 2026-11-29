@@ -11,21 +11,41 @@
 //! the stream (`FR-X9f`): one [`wire::FrameWriter`] carries every `Output` and one
 //! [`wire::FrameReader`] every `Input` of that stream.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ember_network::transport::{PeerGate, Transport};
 use ember_network::work as wire;
 use ember_network::work::{input, output, work, RefusalCode};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::api::Node;
 use crate::exec::{self, kill_group};
 use crate::policy::PolicyError;
 use crate::proto;
+
+/// How long work outlives its stream (SPEC `FR-X9c`).
+#[derive(Clone, Copy, Debug)]
+pub struct WorkTimes {
+    /// A running exec whose stream was lost without `Cancel` is killed after this long with no
+    /// stream attached.
+    pub detach_grace: Duration,
+    /// A finished unit of work is kept this long, so a `Work` sent again with its id gets the
+    /// kept result instead of running again.
+    pub keep_finished: Duration,
+}
+
+impl Default for WorkTimes {
+    fn default() -> Self {
+        Self { detach_grace: Duration::from_secs(600), keep_finished: Duration::from_secs(600) }
+    }
+}
 
 /// Starts listening on [`ember_network::work::SERVICE`] now and returns the future that takes work from
 /// peers `gate` admits, until it is dropped or the transport closes. `transport` is unused
@@ -35,17 +55,28 @@ pub fn serve(
     node: Node,
     gate: PeerGate,
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
+    serve_with(transport, node, gate, WorkTimes::default())
+}
+
+/// As [`serve`], with the times work outlives its stream (tests shorten them).
+pub fn serve_with(
+    transport: &Transport,
+    node: Node,
+    gate: PeerGate,
+    times: WorkTimes,
+) -> io::Result<impl Future<Output = ()> + Send + 'static> {
     let mut listener = transport.listen(wire::SERVICE).map_err(io::Error::other)?;
+    let works = Arc::new(Works::new(times));
     // The gate is attached to the transport once, by `transport::serve`, which still serves the
     // HTTP routes beside this; it moves here with the last of them.
     Ok(async move {
         while let Some(conn) = listener.accept().await {
             // A peer that is not on the allow-list is closed here, before any frame is read.
             let Some(conn) = gate.admit(conn) else { continue };
-            let node = node.clone();
+            let (node, works) = (node.clone(), works.clone());
             tokio::spawn(async move {
                 while let Ok(stream) = conn.accept_bi().await {
-                    tokio::spawn(handle(node.clone(), stream));
+                    tokio::spawn(handle(node.clone(), works.clone(), stream));
                 }
             });
         }
@@ -53,11 +84,11 @@ pub fn serve(
 }
 
 /// Carries out the one unit of work `stream` holds, then finishes the stream.
-pub async fn handle<S>(node: Node, stream: S)
+async fn handle<S>(node: Node, works: Arc<Works>, stream: S)
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (mut reader, writer) = tokio::io::split(stream);
     let first = match wire::read_frame::<_, wire::Work>(&mut reader).await {
         Ok(Some(first)) => first,
         Ok(None) => return,
@@ -79,19 +110,42 @@ where
         }
     };
     let mut out = Out { writer, frames };
+    // A Work without an id is never matched with another.
+    let id = first.context.as_ref().map(|context| context.work_id.clone()).filter(|id| !id.is_empty());
     match kind {
         work::Kind::Exec(start) => {
             let (mut inputs, reading) = read_inputs(reader, input_frames);
-            exec_work(&node, start, &mut inputs, &mut out).await;
+            match works.exec(&node, id.as_deref(), start) {
+                Found::Exec(job) => {
+                    stream_exec(&job, works.times, id.is_some(), &mut inputs, &mut out).await;
+                }
+                Found::Answer(answer) => {
+                    let _ = out.send(&answer).await;
+                }
+            }
             reading.abort();
         }
+        // An attach is never deduplicated: re-attaching resumes by output offset instead.
         work::Kind::TermAttach(attach) => {
             let (mut inputs, reading) = read_inputs(reader, input_frames);
             attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
         unary => {
-            let answer = unary_work(&node, unary).await;
+            let answer = match id {
+                Some(id) => match works.answer(&id) {
+                    Some(Found::Answer(answer)) => answer,
+                    Some(Found::Exec(_)) => {
+                        wire::refused(RefusalCode::Conflict, "this work id belongs to a running exec")
+                    }
+                    None => {
+                        let answer = unary_work(&node, unary).await;
+                        works.keep(id, answer.clone());
+                        answer
+                    }
+                },
+                None => unary_work(&node, unary).await,
+            };
             let _ = out.send(&answer).await;
         }
     }
@@ -239,72 +293,300 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
     }
 }
 
-/// Runs a command and streams it, as `GET /exec` does. A server that drops the stream kills the
-/// command: a foreground command does not outlive the one that started it.
-async fn exec_work<W>(node: &Node, start: wire::ExecStart, inputs: &mut Inputs, writer: &mut Out<W>)
+// ---------------------------------------------------------------------------------------------
+// Work ids and detached exec (FR-X9c)
+
+/// The most output bytes a running exec keeps for a stream that re-attaches; older output is
+/// dropped first. Its start and its exit are always kept.
+const EXEC_BUFFER: usize = 4 << 20;
+
+/// The work this node holds by work id: running execs and the results of finished work.
+struct Works {
+    times: WorkTimes,
+    entries: Mutex<HashMap<Vec<u8>, Entry>>,
+}
+
+enum Entry {
+    Exec(Arc<ExecJob>),
+    Answer { output: wire::Output, at: Instant },
+}
+
+/// What a work id names.
+enum Found {
+    Exec(Arc<ExecJob>),
+    Answer(wire::Output),
+}
+
+impl Works {
+    fn new(times: WorkTimes) -> Self {
+        Self { times, entries: Mutex::new(HashMap::new()) }
+    }
+
+    /// Forgets finished work kept longer than [`WorkTimes::keep_finished`].
+    fn purge(&self, entries: &mut HashMap<Vec<u8>, Entry>) {
+        let keep = self.times.keep_finished;
+        entries.retain(|_, entry| match entry {
+            Entry::Exec(job) => job.finished_at().is_none_or(|at| at.elapsed() < keep),
+            Entry::Answer { at, .. } => at.elapsed() < keep,
+        });
+    }
+
+    /// The exec `id` names, or a new one started from `start`. With no id the exec is never
+    /// shared. A start that fails is answered with its error, kept like any other result.
+    fn exec(&self, node: &Node, id: Option<&[u8]>, start: wire::ExecStart) -> Found {
+        let Some(id) = id else {
+            return match ExecJob::start(node, start) {
+                Ok(job) => Found::Exec(job),
+                Err(answer) => Found::Answer(answer),
+            };
+        };
+        let mut entries = self.entries.lock().unwrap();
+        self.purge(&mut entries);
+        match entries.get(id) {
+            Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
+            Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
+            None => {}
+        }
+        // Started under the lock, so the same Work sent twice at once starts one process.
+        match ExecJob::start(node, start) {
+            Ok(job) => {
+                entries.insert(id.to_vec(), Entry::Exec(job.clone()));
+                Found::Exec(job)
+            }
+            Err(answer) => {
+                entries.insert(id.to_vec(), Entry::Answer { output: answer.clone(), at: Instant::now() });
+                Found::Answer(answer)
+            }
+        }
+    }
+
+    /// What `id` names, if this node still holds it.
+    fn answer(&self, id: &[u8]) -> Option<Found> {
+        let mut entries = self.entries.lock().unwrap();
+        self.purge(&mut entries);
+        match entries.get(id)? {
+            Entry::Exec(job) => Some(Found::Exec(job.clone())),
+            Entry::Answer { output, .. } => Some(Found::Answer(output.clone())),
+        }
+    }
+
+    /// Keeps the result of finished unary work under its id.
+    fn keep(&self, id: Vec<u8>, output: wire::Output) {
+        let mut entries = self.entries.lock().unwrap();
+        entries.entry(id).or_insert(Entry::Answer { output, at: Instant::now() });
+    }
+}
+
+/// A running (or finished) command, owned by the node rather than by a stream, so it outlives
+/// a lost stream and a new stream can re-attach to it.
+struct ExecJob {
+    pid: u32,
+    control: tokio::sync::Mutex<exec::Control>,
+    log: Mutex<ExecLog>,
+    /// Bumped on every new event and every change of the attached stream.
+    changed: watch::Sender<u64>,
+}
+
+struct ExecLog {
+    /// The events in order, each with its sequence number: the start, the output that fits in
+    /// [`EXEC_BUFFER`], and the exit once it came.
+    events: VecDeque<(u64, proto::ExecEvent)>,
+    next: u64,
+    output_bytes: usize,
+    finished_at: Option<Instant>,
+    /// The stream attached now, by its attach number; 0 when none is.
+    attached: u64,
+    /// The number of the latest attach.
+    attaches: u64,
+}
+
+/// Why a stream stopped streaming its exec.
+enum Ending {
+    /// The exit (or the start error) was sent.
+    Finished,
+    /// The server cancelled the exec.
+    Cancelled,
+    /// The stream was lost, or it sent something it should not have.
+    Lost,
+    /// Another stream with the same work id attached.
+    Replaced,
+}
+
+fn is_last(event: &proto::ExecEvent) -> bool {
+    matches!(event, proto::ExecEvent::Exit { .. } | proto::ExecEvent::Error { .. })
+}
+
+impl ExecJob {
+    /// Starts the command, or the error event to answer with when it does not start.
+    fn start(node: &Node, start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
+        let request = exec_request(start);
+        let started = node
+            .policy()
+            .resolve_existing(&request.command.cwd)
+            .map_err(|e| anyhow::anyhow!("cwd: {e}"))
+            .and_then(|cwd| match request.pty {
+                Some(size) => exec::spawn_pty(&request.command, &cwd, size),
+                None => exec::spawn_pipes(&request.command, &cwd, true),
+            });
+        let running = started.map_err(|error| exec_event(proto::ExecEvent::Error { message: format!("{error:#}") }))?;
+        let pid = running.pid;
+        let job = Arc::new(ExecJob {
+            pid,
+            control: tokio::sync::Mutex::new(running.control),
+            log: Mutex::new(ExecLog {
+                events: VecDeque::from([(0, proto::ExecEvent::Started { pid })]),
+                next: 1,
+                output_bytes: 0,
+                finished_at: None,
+                attached: 0,
+                attaches: 0,
+            }),
+            changed: watch::channel(0).0,
+        });
+        // The events are taken whether or not a stream is attached, so a detached command never
+        // blocks on its output.
+        let mut events = running.events;
+        let taker = job.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let last = is_last(&event);
+                taker.push(event);
+                if last {
+                    return;
+                }
+            }
+            taker.push(proto::ExecEvent::Error { message: "the command's output ended without an exit".into() });
+        });
+        Ok(job)
+    }
+
+    fn push(&self, event: proto::ExecEvent) {
+        {
+            let mut log = self.log.lock().unwrap();
+            if log.finished_at.is_some() {
+                return;
+            }
+            if let proto::ExecEvent::Stdout { data } | proto::ExecEvent::Stderr { data } = &event {
+                log.output_bytes += data.len();
+            }
+            if is_last(&event) {
+                log.finished_at = Some(Instant::now());
+            }
+            let seq = log.next;
+            log.next += 1;
+            log.events.push_back((seq, event));
+            // Drop the oldest output past the bound; the start and the exit stay.
+            while log.output_bytes > EXEC_BUFFER {
+                let Some(at) = log.events.iter().position(|(_, event)| {
+                    matches!(event, proto::ExecEvent::Stdout { .. } | proto::ExecEvent::Stderr { .. })
+                }) else {
+                    break;
+                };
+                if let Some((_, proto::ExecEvent::Stdout { data } | proto::ExecEvent::Stderr { data })) = log.events.remove(at) {
+                    log.output_bytes -= data.len();
+                }
+            }
+        }
+        self.changed.send_modify(|version| *version += 1);
+    }
+
+    fn finished_at(&self) -> Option<Instant> {
+        self.log.lock().unwrap().finished_at
+    }
+
+    /// Attaches a stream, replacing the one attached before; returns its attach number.
+    fn attach(&self) -> u64 {
+        let number = {
+            let mut log = self.log.lock().unwrap();
+            log.attaches += 1;
+            log.attached = log.attaches;
+            log.attached
+        };
+        self.changed.send_modify(|version| *version += 1);
+        number
+    }
+
+    /// The events from sequence number `from` on, or `None` when stream `number` was replaced.
+    fn since(&self, from: u64, number: u64) -> Option<Vec<(u64, proto::ExecEvent)>> {
+        let log = self.log.lock().unwrap();
+        if log.attached != number {
+            return None;
+        }
+        Some(log.events.iter().filter(|(seq, _)| *seq >= from).cloned().collect())
+    }
+
+    /// Stream `number` is gone. Returns whether the command is still running with no stream.
+    fn detach(&self, number: u64) -> bool {
+        let mut log = self.log.lock().unwrap();
+        if log.attached != number {
+            return false;
+        }
+        log.attached = 0;
+        log.finished_at.is_none()
+    }
+
+    /// Whether the command is still running and no stream attached since stream `number` left.
+    fn still_detached(&self, number: u64) -> bool {
+        let log = self.log.lock().unwrap();
+        log.attached == 0 && log.attaches == number && log.finished_at.is_none()
+    }
+
+    fn kill(&self) {
+        kill_group(self.pid, exec::SIGKILL);
+    }
+}
+
+/// Streams an exec to one stream, as `GET /exec` does: the buffered events, then the live ones,
+/// then the exit. Only `Cancel` kills the command. A stream lost without it detaches the command,
+/// which a stream with the same work id can re-attach to within [`WorkTimes::detach_grace`];
+/// a command without a work id cannot be re-attached and is killed at once.
+async fn stream_exec<W>(job: &Arc<ExecJob>, times: WorkTimes, has_id: bool, inputs: &mut Inputs, writer: &mut Out<W>)
 where
     W: AsyncWrite + Unpin,
 {
-    let request = exec_request(start);
-    let started = node
-        .policy()
-        .resolve_existing(&request.command.cwd)
-        .map_err(|e| anyhow::anyhow!("cwd: {e}"))
-        .and_then(|cwd| match request.pty {
-            Some(size) => exec::spawn_pty(&request.command, &cwd, size),
-            None => exec::spawn_pipes(&request.command, &cwd, true),
-        });
-    let mut running = match started {
-        Ok(running) => running,
-        Err(error) => {
-            let _ = writer.send(&exec_event(proto::ExecEvent::Error { message: format!("{error:#}") })).await;
-            return;
-        }
-    };
-    let pid = running.pid;
-    if writer.send(&exec_event(proto::ExecEvent::Started { pid })).await.is_err() {
-        kill_group(pid, exec::SIGKILL);
-        return;
-    }
+    let number = job.attach();
+    let mut changes = job.changed.subscribe();
     let stream_kind = work::Kind::Exec(wire::ExecStart::default());
-    let mut finished = false;
-    loop {
-        tokio::select! {
-            event = running.events.recv() => {
-                let Some(event) = event else { finished = true; break };
-                let last = matches!(event, proto::ExecEvent::Exit { .. } | proto::ExecEvent::Error { .. });
-                if !send_exec_event(writer, event).await {
-                    break;
-                }
-                if last {
-                    finished = true;
-                    break;
-                }
+    let mut cursor = 0;
+    let ending = 'stream: loop {
+        let _ = changes.borrow_and_update();
+        let Some(events) = job.since(cursor, number) else { break 'stream Ending::Replaced };
+        for (seq, event) in events {
+            cursor = seq + 1;
+            let last = is_last(&event);
+            if !send_exec_event(writer, event).await {
+                break 'stream Ending::Lost;
             }
+            if last {
+                break 'stream Ending::Finished;
+            }
+        }
+        tokio::select! {
+            _ = changes.changed() => {}
             frame = inputs.recv() => {
                 let input = match frame {
                     Some(Ok(input)) => input,
-                    // The server finished or dropped its half: it is gone.
-                    None => break,
+                    // The server finished or dropped its half without cancelling.
+                    None => break 'stream Ending::Lost,
                     Some(Err(error)) => {
                         let _ = writer.send(&error.refusal()).await;
-                        break;
+                        break 'stream Ending::Lost;
                     }
                 };
                 let kind = match wire::input_for(&stream_kind, &input) {
                     Ok(input::Kind::Exec(input)) => input.kind,
-                    // An explicit cancel: the command is killed below.
-                    Ok(input::Kind::Cancel(_)) => break,
+                    Ok(input::Kind::Cancel(_)) => break 'stream Ending::Cancelled,
                     Ok(_) => None,
                     Err(refusal) => {
                         let _ = writer.send(&refusal).await;
-                        break;
+                        break 'stream Ending::Lost;
                     }
                 };
+                let pid = job.pid;
                 let result = match kind {
-                    Some(wire::exec_input::Kind::Stdin(data)) => running.control.write_stdin(data).await,
-                    Some(wire::exec_input::Kind::CloseStdin(_)) => { running.control.close_stdin(); Ok(()) }
-                    Some(wire::exec_input::Kind::Resize(size)) => running.control.resize(pty_size(size)),
+                    Some(wire::exec_input::Kind::Stdin(data)) => job.control.lock().await.write_stdin(data).await,
+                    Some(wire::exec_input::Kind::CloseStdin(_)) => { job.control.lock().await.close_stdin(); Ok(()) }
+                    Some(wire::exec_input::Kind::Resize(size)) => job.control.lock().await.resize(pty_size(size)),
                     Some(wire::exec_input::Kind::Kill(sig)) => { kill_group(pid, signal(sig).unwrap_or(exec::SIGTERM)); Ok(()) }
                     None => Ok(()),
                 };
@@ -313,10 +595,32 @@ where
                 }
             }
         }
-    }
-    if !finished {
-        tracing::debug!(pid, "exec stream closed; killing process group");
-        kill_group(pid, exec::SIGKILL);
+    };
+    match ending {
+        Ending::Finished | Ending::Replaced => {}
+        Ending::Cancelled => {
+            tracing::debug!(pid = job.pid, "exec cancelled; killing process group");
+            job.kill();
+        }
+        Ending::Lost => {
+            if !job.detach(number) {
+                return;
+            }
+            if !has_id {
+                tracing::debug!(pid = job.pid, "exec stream closed; killing process group");
+                job.kill();
+                return;
+            }
+            tracing::debug!(pid = job.pid, "exec stream lost; detached");
+            let job = job.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(times.detach_grace).await;
+                if job.still_detached(number) {
+                    tracing::debug!(pid = job.pid, "detached exec not re-attached; killing process group");
+                    job.kill();
+                }
+            });
+        }
     }
 }
 

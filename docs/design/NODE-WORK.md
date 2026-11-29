@@ -192,6 +192,17 @@ or release control, kill, detach) and its events are `TermEvent` (attached, snap
 resized, control, refused, clients, title, exit, error). The fields are the ones in
 `ember/node/src/proto.rs`; `TermOrigin` and `TermState` become enums.
 
+### Files (FR-X9j)
+
+Replaces `/fs/*` but `/fs/watch`. `FsStat`, `FsLstat`, `FsList`, `FsReadlink`, `FsMkdir`,
+`FsRemove`, `FsRename`, `FsSymlink`, `FsSetattr`, `FsGlob` and `FsGrep` are unary. `FsRead`
+answers a `FileReadHead` and then `FileChunk` frames with exactly the bytes it names. `FsWrite`
+and `FsPwrite` name their size and take the bytes as `FileChunk` inputs; the node acts once all
+of them arrived. The three data kinds open bulk streams and compress chunk by chunk. A refused
+file operation carries the portable `errno`, and a failed `FsWrite` precondition is
+`PRECONDITION_FAILED` with `actual_sha256`. The server's own computer takes the same work over
+in-process streams.
+
 ## Moving callers
 
 The node serves both the HTTP router and `ember-work` while callers move, one group per pull

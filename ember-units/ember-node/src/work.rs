@@ -91,6 +91,29 @@ pub fn serve_with(
     })
 }
 
+/// A node served in this process, such as ember-server's own computer (SPEC `FR-X9j`): each
+/// stream handed to [`InProcess::serve`] carries one unit of work, as a transport stream from the
+/// enrolled server would. Clones share the work ids the node holds.
+#[derive(Clone)]
+pub struct InProcess {
+    node: Node,
+    works: Arc<Works>,
+}
+
+impl InProcess {
+    pub fn new(node: Node) -> Self {
+        Self { node, works: Arc::new(Works::new(WorkTimes::default())) }
+    }
+
+    /// Carries out the unit of work `stream` holds, on a task of its own.
+    pub fn serve<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        tokio::spawn(handle(self.node.clone(), self.works.clone(), stream));
+    }
+}
+
 /// Carries out the one unit of work `stream` holds, then finishes the stream.
 async fn handle<S>(node: Node, works: Arc<Works>, stream: S)
 where

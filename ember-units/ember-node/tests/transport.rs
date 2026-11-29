@@ -70,15 +70,10 @@ async fn http_and_websockets_work_over_the_transport() {
     assert!(f.client.peer().is_some());
     assert!(f.client.to_string().starts_with("peer:"));
 
-    // Plain requests: write, read, env.
-    let path = f.root.join("hello.txt");
-    within(f.client.write_file(&path, b"over the transport".to_vec(), None)).await.unwrap();
-    let r = within(f.client.read_file(&path)).await.unwrap();
-    assert_eq!(r.data, b"over the transport");
+    // A plain request. Files and commands run over the work wire, not this API
+    // (tests/fr_x9j_file_work.rs, tests/fr_x9b_work_client.rs).
     let env = within(f.client.env()).await.unwrap();
     assert_eq!(env.roots, vec![f.root.clone()]);
-
-    // Commands run over the work wire, not this API (tests/fr_x9b_work_client.rs).
 
     // Query strings survive the trip (terms listing).
     let none = within(f.client.terms(&TermListQuery { running: Some(true), ..Default::default() }))
@@ -191,9 +186,7 @@ async fn deadlines_bound_requests_over_the_transport() {
     // A deadline does not get in the way of a healthy node.
     let bounded = f.client.clone().with_deadline(Duration::from_secs(5));
     assert_eq!(bounded.deadline(), Some(Duration::from_secs(5)));
-    let path = f.root.join("d.txt");
-    within(bounded.write_file(&path, b"in time".to_vec(), None)).await.unwrap();
-    assert_eq!(within(bounded.read_file(&path)).await.unwrap().data, b"in time");
+    assert_eq!(within(bounded.env()).await.unwrap().roots, vec![f.root.clone()]);
 
     // A peer that accepts streams for the node service but never answers.
     let stuck = f.net.transport();
@@ -216,7 +209,7 @@ async fn deadlines_bound_requests_over_the_transport() {
 
     let bounded = unbounded.with_deadline(Duration::from_millis(200));
     let started = std::time::Instant::now();
-    let e = within(bounded.stat(&f.root)).await.unwrap_err();
+    let e = within(bounded.env()).await.unwrap_err();
     assert!(matches!(e, ClientError::Timeout(d) if d == Duration::from_millis(200)), "{e:?}");
     assert!(e.is_timeout() && e.is_transport());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());

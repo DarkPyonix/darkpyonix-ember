@@ -155,12 +155,10 @@ impl<'de> Deserialize<'de> for AgentKind {
 }
 
 /// A computer other than this server, as an adapter that performs tool I/O itself reaches it:
-/// its node API for files, and its work wire for commands (FR-X9b). `work` is `None` for a
-/// computer registered without a peer id, which takes no work (FR-X9h).
+/// its work wire, for files (FR-X9j) and commands (FR-X9b).
 #[derive(Debug, Clone)]
 pub struct RemoteComputer {
-    pub node: ember_network::node_proto::client::NodeClient,
-    pub work: Option<ember_network::work::client::WorkClient>,
+    pub work: ember_network::work::client::WorkClient,
 }
 
 /// Everything an adapter needs to start or resume an agent process.

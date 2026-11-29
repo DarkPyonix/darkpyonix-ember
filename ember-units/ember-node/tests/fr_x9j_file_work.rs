@@ -411,3 +411,192 @@ async fn fr_x9j_a_changing_kind_sent_again_with_its_id_returns_the_kept_result()
     let again = open(&f, mkdir(&f)).await.next().await;
     assert_eq!(again, first, "not run again, so no EEXIST");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ported from the node's HTTP file tests (`tests/node_api.rs`), which this work replaces.
+
+fn s(path: impl AsRef<Path>) -> String {
+    path.as_ref().display().to_string()
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, WorkError>) -> RefusalCode {
+    refusal(result).0
+}
+
+fn errno<T: std::fmt::Debug>(result: Result<T, WorkError>) -> String {
+    refusal(result).1
+}
+
+#[tokio::test]
+async fn fr_x9j_write_needs_its_parent_leaves_no_temp_file_and_keeps_the_mode() {
+    let f = start().await;
+    let c = &f.client;
+    let path = f.root.join("src/main.rs");
+    let absent = |create_parents| FsWrite { path: s(&path), expect: Some(fs_write::Expect::Absent(Empty {})), create_parents, ..Default::default() };
+    assert_eq!(code(within(c.fs_write(absent(false), b"fn main() {}\n")).await), RefusalCode::NotFound);
+    within(c.fs_write(absent(true), b"fn main() {}\n")).await.unwrap();
+
+    let names: Vec<_> = within(c.fs_list(s(f.root.join("src")))).await.unwrap().entries.into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["main.rs"], "no temporary file is left behind");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    within(c.fs_write(FsWrite { path: s(&path), ..Default::default() }, b"#!/bin/sh\n")).await.unwrap();
+    assert_eq!(within(c.fs_stat(s(&path))).await.unwrap().mode & 0o777, 0o755, "an atomic replace keeps the mode");
+}
+
+#[tokio::test]
+async fn fr_x9j_glob_and_grep_follow_the_ignore_rules() {
+    let f = start().await;
+    let c = &f.client;
+    std::fs::create_dir_all(f.root.join("src/nested")).unwrap();
+    std::fs::create_dir_all(f.root.join("target")).unwrap();
+    std::fs::write(f.root.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(f.root.join("src/a.rs"), "fn alpha() {}\n// TODO one\n").unwrap();
+    std::fs::write(f.root.join("src/nested/b.rs"), "fn beta() {}\n// todo two\n").unwrap();
+    std::fs::write(f.root.join("src/c.txt"), "TODO three\n").unwrap();
+    std::fs::write(f.root.join("target/gen.rs"), "// TODO ignored\n").unwrap();
+
+    let listing = within(c.fs_list(s(f.root.join("src")))).await.unwrap();
+    let names: Vec<_> = listing.entries.iter().map(|e| (e.name.as_str(), e.kind())).collect();
+    assert_eq!(names, [("a.rs", FileKind::File), ("c.txt", FileKind::File), ("nested", FileKind::Dir)]);
+
+    let glob = |root: PathBuf, pattern: &str, respect_ignore| FsGlob { root: s(root), pattern: pattern.into(), respect_ignore, limit: None };
+    let mut got = within(c.fs_glob(glob(f.root.clone(), "**/*.rs", true))).await.unwrap().paths;
+    got.sort();
+    assert_eq!(got, [s(f.root.join("src/a.rs")), s(f.root.join("src/nested/b.rs"))]);
+    // `*` does not cross directories.
+    assert_eq!(within(c.fs_glob(glob(f.root.join("src"), "*.rs", true))).await.unwrap().paths, [s(f.root.join("src/a.rs"))]);
+    // Ignored files are skipped unless asked for.
+    assert_eq!(within(c.fs_glob(glob(f.root.clone(), "**/*.rs", false))).await.unwrap().paths.len(), 3);
+
+    let grep = |pattern: &str, glob: Option<&str>, ci: bool| FsGrep {
+        root: s(&f.root),
+        pattern: pattern.into(),
+        glob: glob.map(Into::into),
+        case_insensitive: ci,
+        respect_ignore: true,
+        limit: None,
+    };
+    let found = within(c.fs_grep(grep("TODO", None, false))).await.unwrap();
+    let mut hits: Vec<_> = found.matches.iter().map(|m| (Path::new(&m.path).file_name().unwrap().to_str().unwrap().to_string(), m.line)).collect();
+    hits.sort();
+    assert_eq!(hits, [("a.rs".to_string(), 2), ("c.txt".to_string(), 1)]);
+
+    let found = within(c.fs_grep(grep("todo", Some("*.rs"), true))).await.unwrap();
+    assert_eq!(found.matches.len(), 2);
+    assert!(found.matches.iter().all(|m| m.path.ends_with(".rs")));
+    assert!(found.matches.iter().any(|m| m.text == "// todo two"));
+
+    let mut one = grep("fn|TODO", None, false);
+    one.limit = Some(1);
+    let found = within(c.fs_grep(one)).await.unwrap();
+    assert_eq!((found.matches.len(), found.truncated), (1, true));
+
+    assert_eq!(code(within(c.fs_grep(grep("(", None, false))).await), RefusalCode::BadRequest);
+}
+
+#[tokio::test]
+async fn fr_x9j_dotdot_symlink_escapes_and_relative_paths_are_refused() {
+    let f = start().await;
+    let c = &f.client;
+    std::os::unix::fs::symlink(&f.outside, f.root.join("escape")).unwrap();
+    let read = |path: PathBuf| read_req(s(path), 0, None, true);
+    assert_eq!(code(within(c.fs_read(read(f.root.join("../outside/secret.txt")))).await), RefusalCode::ForbiddenPath);
+    assert_eq!(code(within(c.fs_read(read(f.root.join("escape/secret.txt")))).await), RefusalCode::ForbiddenPath);
+    assert_eq!(code(within(c.fs_list(s(f.root.join("escape")))).await), RefusalCode::ForbiddenPath);
+    let planted = FsWrite { path: s(f.root.join("escape/new")), ..Default::default() };
+    assert_eq!(code(within(c.fs_write(planted, b"x")).await), RefusalCode::ForbiddenPath);
+    assert!(!f.outside.join("new").exists());
+    assert_eq!(code(within(c.fs_read(read_req("relative/path".into(), 0, None, true))).await), RefusalCode::BadRequest);
+}
+
+/// The namespace and attribute operations the project mount needs (lstat, readlink, symlink,
+/// mkdir, remove, rename, setattr, pwrite), their errno names, and the path policy on each.
+#[tokio::test]
+async fn fr_x9j_namespace_operations_for_the_mount() {
+    let f = start().await;
+    let c = &f.client;
+    let root = &f.root;
+    let mkdir = |path: PathBuf, parents, mode| FsMkdir { path: s(path), parents, mode };
+    let rename = |from: PathBuf, to: PathBuf, overwrite| FsRename { from: s(from), to: s(to), overwrite };
+    let write = |path: PathBuf, data: &'static [u8]| async move {
+        within(c.fs_write(FsWrite { path: s(path), ..Default::default() }, data)).await.unwrap()
+    };
+
+    // mkdir: one level needs the parent; `parents` is mkdir -p and idempotent.
+    assert_eq!(errno(within(c.fs_mkdir(mkdir(root.join("a/b"), false, None))).await), "ENOENT");
+    let dir = within(c.fs_mkdir(mkdir(root.join("a/b"), true, Some(0o750)))).await.unwrap();
+    assert_eq!((dir.kind(), dir.mode & 0o777), (FileKind::Dir, 0o750));
+    assert!(dir.ino.is_some());
+    within(c.fs_mkdir(mkdir(root.join("a/b"), true, None))).await.unwrap();
+    let (code_, errno_) = refusal(within(c.fs_mkdir(mkdir(root.join("a/b"), false, None))).await);
+    assert_eq!((code_, errno_.as_str()), (RefusalCode::Conflict, "EEXIST"));
+
+    // pwrite: in place, at an offset, existing files only.
+    write(root.join("a/f.txt"), b"hello world").await;
+    let stat = within(c.fs_pwrite(s(root.join("a/f.txt")), 6, b"WORLD!")).await.unwrap();
+    assert_eq!(stat.size, 12);
+    assert_eq!(std::fs::read(root.join("a/f.txt")).unwrap(), b"hello WORLD!");
+    assert_eq!(errno(within(c.fs_pwrite(s(root.join("a/missing")), 0, b"x")).await), "ENOENT");
+
+    // setattr: truncate, chmod, utimes in one call.
+    let at = |ms| Some(SetTime { kind: Some(set_time::Kind::UnixMs(ms)) });
+    let set = FsSetattr { path: s(root.join("a/f.txt")), size: Some(5), mode: Some(0o600), atime: at(1_000_000_000_000), mtime: at(1_000_000_123_000) };
+    let stat = within(c.fs_setattr(set)).await.unwrap();
+    assert_eq!((stat.size, stat.mode & 0o777, stat.mtime_ms), (5, 0o600, Some(1_000_000_123_000)));
+    assert_eq!(std::fs::read(root.join("a/f.txt")).unwrap(), b"hello");
+    let now = FsSetattr { path: s(root.join("a/f.txt")), mtime: Some(SetTime { kind: Some(set_time::Kind::Now(Empty {})) }), ..Default::default() };
+    assert!(within(c.fs_setattr(now)).await.unwrap().mtime_ms.unwrap() > 1_000_000_123_000);
+    // Extending fills with zeros.
+    let grow = FsSetattr { path: s(root.join("a/f.txt")), size: Some(8), ..Default::default() };
+    assert_eq!(within(c.fs_setattr(grow)).await.unwrap().size, 8);
+    assert_eq!(std::fs::read(root.join("a/f.txt")).unwrap(), b"hello\0\0\0");
+
+    // symlink / readlink / lstat: the link itself, never followed, even when it points outside.
+    let secret = f.outside.join("secret.txt");
+    assert_eq!(code(within(c.fs_symlink(s(root.join("a/out")), s(&secret))).await), RefusalCode::ForbiddenPath);
+    assert!(std::fs::symlink_metadata(root.join("a/out")).is_err());
+    std::os::unix::fs::symlink(&secret, root.join("a/out")).unwrap();
+    assert_eq!(within(c.fs_lstat(s(root.join("a/out")))).await.unwrap().kind(), FileKind::Symlink);
+    assert_eq!(within(c.fs_readlink(s(root.join("a/out")))).await.unwrap().target, s(&secret));
+    // stat follows it, so it is refused; reading through it too.
+    assert_eq!(code(within(c.fs_stat(s(root.join("a/out")))).await), RefusalCode::ForbiddenPath);
+    assert_eq!(errno(within(c.fs_read(read_req(s(root.join("a/out")), 0, None, false))).await), "EACCES");
+    within(c.fs_symlink(s(root.join("a/rel")), "f.txt")).await.unwrap();
+    assert_eq!(within(c.fs_readlink(s(root.join("a/rel")))).await.unwrap().target, "f.txt");
+    assert_eq!(within(c.fs_stat(s(root.join("a/rel")))).await.unwrap().kind(), FileKind::File);
+    assert_eq!(code(within(c.fs_symlink(s(f.outside.join("planted")), s(root.join("a/f.txt")))).await), RefusalCode::ForbiddenPath);
+
+    // list reports entry modes without following links.
+    let listing = within(c.fs_list(s(root.join("a")))).await.unwrap();
+    let out = listing.entries.iter().find(|e| e.name == "out").unwrap();
+    assert_eq!(out.kind(), FileKind::Symlink);
+    assert!(out.mode.is_some() && out.ino.is_some());
+
+    // rename: files, directories, overwrite control, and links move as links.
+    within(c.fs_rename(rename(root.join("a/f.txt"), root.join("a/b/g.txt"), true))).await.unwrap();
+    assert!(!root.join("a/f.txt").exists());
+    assert_eq!(std::fs::read(root.join("a/b/g.txt")).unwrap(), b"hello\0\0\0");
+    write(root.join("a/h.txt"), b"h").await;
+    assert_eq!(errno(within(c.fs_rename(rename(root.join("a/h.txt"), root.join("a/b/g.txt"), false))).await), "EEXIST");
+    within(c.fs_rename(rename(root.join("a/out"), root.join("a/out2"), true))).await.unwrap();
+    assert!(std::fs::symlink_metadata(root.join("a/out2")).unwrap().file_type().is_symlink());
+    assert!(secret.exists());
+    assert_eq!(code(within(c.fs_rename(rename(root.join("a/h.txt"), f.outside.join("stolen"), true))).await), RefusalCode::ForbiddenPath);
+    within(c.fs_rename(rename(root.join("a/b"), root.join("a/c"), true))).await.unwrap();
+    assert!(root.join("a/c/g.txt").exists());
+
+    // remove: a link (not its target), an empty dir, a non-empty dir only when recursive, never
+    // a root.
+    within(c.fs_remove(s(root.join("a/out2")), false)).await.unwrap();
+    assert!(secret.exists());
+    assert_eq!(errno(within(c.fs_remove(s(root.join("a/c")), false)).await), "ENOTEMPTY");
+    within(c.fs_remove(s(root.join("a/c")), true)).await.unwrap();
+    assert!(!root.join("a/c").exists());
+    let (code_, errno_) = refusal(within(c.fs_remove(s(root.join("a/nope")), false)).await);
+    assert_eq!((code_, errno_.as_str()), (RefusalCode::NotFound, "ENOENT"));
+    assert_eq!(errno(within(c.fs_remove(s(root), true)).await), "EBUSY");
+    assert!(root.exists());
+    assert_eq!(code(within(c.fs_remove(s(&secret), false)).await), RefusalCode::ForbiddenPath);
+    assert!(secret.exists());
+}

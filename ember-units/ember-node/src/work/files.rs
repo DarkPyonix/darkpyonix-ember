@@ -10,7 +10,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ember_network::node_proto as req;
 use ember_network::work as wire;
 use ember_network::work::{fs_write, input, output, set_time, work, RefusalCode};
 
@@ -68,16 +67,16 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn file_kind(kind: req::FileKind) -> i32 {
+fn file_kind(kind: fs::FileKind) -> i32 {
     (match kind {
-        req::FileKind::File => wire::FileKind::File,
-        req::FileKind::Dir => wire::FileKind::Dir,
-        req::FileKind::Symlink => wire::FileKind::Symlink,
-        req::FileKind::Other => wire::FileKind::Other,
+        fs::FileKind::File => wire::FileKind::File,
+        fs::FileKind::Dir => wire::FileKind::Dir,
+        fs::FileKind::Symlink => wire::FileKind::Symlink,
+        fs::FileKind::Other => wire::FileKind::Other,
     }) as i32
 }
 
-fn stat(s: req::Stat) -> output::Kind {
+fn stat(s: fs::Stat) -> output::Kind {
     output::Kind::FileStat(wire::FileStat {
         path: text(&s.path),
         kind: file_kind(s.kind),
@@ -92,10 +91,10 @@ fn stat(s: req::Stat) -> output::Kind {
     })
 }
 
-fn set_time(time: Option<wire::SetTime>) -> Option<req::SetTime> {
+fn set_time(time: Option<wire::SetTime>) -> Option<fs::SetTime> {
     match time?.kind? {
-        set_time::Kind::Now(_) => Some(req::SetTime::Now),
-        set_time::Kind::UnixMs(ms) => Some(req::SetTime::UnixMs(ms)),
+        set_time::Kind::Now(_) => Some(fs::SetTime::Now),
+        set_time::Kind::UnixMs(ms) => Some(fs::SetTime::UnixMs(ms)),
     }
 }
 
@@ -136,7 +135,7 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
             .await
         }
         work::Kind::FsGlob(r) => {
-            let request = req::GlobRequest {
+            let request = fs::GlobRequest {
                 root: r.root.into(),
                 pattern: r.pattern,
                 respect_ignore: r.respect_ignore,
@@ -151,7 +150,7 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
             .await
         }
         work::Kind::FsGrep(r) => {
-            let request = req::GrepRequest {
+            let request = fs::GrepRequest {
                 root: r.root.into(),
                 pattern: r.pattern,
                 glob: r.glob,
@@ -175,23 +174,23 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
             let _guard = node.write_lock().lock().await;
             match changing {
                 work::Kind::FsMkdir(r) => {
-                    let request = req::MkdirRequest { path: r.path.into(), parents: r.parents, mode: r.mode };
+                    let request = fs::MkdirRequest { path: r.path.into(), parents: r.parents, mode: r.mode };
                     blocking(move || fs::mkdir(n.policy(), &request), stat).await
                 }
                 work::Kind::FsRemove(r) => {
-                    let request = req::RemoveRequest { path: r.path.into(), recursive: r.recursive };
+                    let request = fs::RemoveRequest { path: r.path.into(), recursive: r.recursive };
                     blocking(move || fs::remove(n.policy(), &request), done).await
                 }
                 work::Kind::FsRename(r) => {
-                    let request = req::RenameRequest { from: r.from.into(), to: r.to.into(), overwrite: r.overwrite };
+                    let request = fs::RenameRequest { from: r.from.into(), to: r.to.into(), overwrite: r.overwrite };
                     blocking(move || fs::rename(n.policy(), &request), done).await
                 }
                 work::Kind::FsSymlink(r) => {
-                    let request = req::SymlinkRequest { path: r.path.into(), target: r.target.into() };
+                    let request = fs::SymlinkRequest { path: r.path.into(), target: r.target.into() };
                     blocking(move || fs::symlink(n.policy(), &request), stat).await
                 }
                 work::Kind::FsSetattr(r) => {
-                    let request = req::SetAttrRequest {
+                    let request = fs::SetAttrRequest {
                         path: r.path.into(),
                         mode: r.mode,
                         size: r.size,
@@ -212,7 +211,7 @@ pub(super) async fn unary(node: &Node, kind: work::Kind) -> wire::Output {
 /// Reads the range `read` names: the head to answer first and the bytes its chunks carry.
 pub(super) async fn read(node: &Node, read: wire::FsRead) -> Result<(wire::FileReadHead, Vec<u8>), wire::Output> {
     let n = node.clone();
-    let request = req::ReadRequest { path: PathBuf::from(read.path), offset: read.offset, len: read.len, hash: read.hash };
+    let request = fs::ReadRequest { path: PathBuf::from(read.path), offset: read.offset, len: read.len, hash: read.hash };
     match tokio::task::spawn_blocking(move || fs::read(n.policy(), &request)).await {
         Ok(Ok(r)) => {
             let head = wire::FileReadHead {
@@ -282,10 +281,10 @@ pub(super) async fn write(node: &Node, kind: work::Kind, data: Vec<u8>) -> wire:
         work::Kind::FsWrite(w) => {
             let expect = match w.expect {
                 None => None,
-                Some(fs_write::Expect::Absent(_)) => Some(req::Expect::Absent),
-                Some(fs_write::Expect::Sha256(sha256)) => Some(req::Expect::Sha256(sha256)),
+                Some(fs_write::Expect::Absent(_)) => Some(fs::Expect::Absent),
+                Some(fs_write::Expect::Sha256(sha256)) => Some(fs::Expect::Sha256(sha256)),
             };
-            let request = req::WriteRequest { path: w.path.into(), data, expect, create_parents: w.create_parents };
+            let request = fs::WriteRequest { path: w.path.into(), data, expect, create_parents: w.create_parents };
             blocking(move || fs::write(n.policy(), &request), |written| {
                 output::Kind::FileWritten(wire::FileWritten {
                     path: text(&written.path),
@@ -296,7 +295,7 @@ pub(super) async fn write(node: &Node, kind: work::Kind, data: Vec<u8>) -> wire:
             .await
         }
         work::Kind::FsPwrite(p) => {
-            let request = req::PwriteRequest { path: p.path.into(), offset: p.offset, data };
+            let request = fs::PwriteRequest { path: p.path.into(), offset: p.offset, data };
             blocking(move || fs::pwrite(n.policy(), &request), stat).await
         }
         other => wire::refused(RefusalCode::Internal, format!("{} takes no file data", wire::work_name(&other))),

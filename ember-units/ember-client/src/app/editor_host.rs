@@ -976,10 +976,6 @@ mod tests {
             server_url: String::new(),
             computer: String::new(),
             relay: String::new(),
-            vscode_relay: String::new(),
-            vscode_path: String::new(),
-            vscode_ticket: String::new(),
-            vscode_folder: String::new(),
             vscode_session: String::new(),
         };
 
@@ -1010,10 +1006,6 @@ mod tests {
             server_url: "https://Ember.Example.com/".into(),
             computer: computer.into(),
             relay: format!("/api/computers/{computer}/ide/relay/1"),
-            vscode_relay: String::new(),
-            vscode_path: String::new(),
-            vscode_ticket: String::new(),
-            vscode_folder: String::new(),
             vscode_session: String::new(),
         };
         let r1 = session_config_for(&make_relay("mac-mini", "/a"), &pool).storage_hub.unwrap();

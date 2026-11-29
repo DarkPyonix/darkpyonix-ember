@@ -432,11 +432,11 @@ mod editor_connection_tests {
     }
 
     /// SPEC FR-E10 (#32), FR-W4c, INTENT D55: the editor connection carries the VS Code target,
-    /// which the window offers on a fallback: a relay launch in the listing, an old server's
-    /// `url`, or (the current server) the session whose launch the button asks for.
+    /// which the window offers on a fallback: the session whose launch the button asks for,
+    /// whatever the listing's target carries (#1184).
     #[test]
     fn fr_e10_editor_connection_carries_the_vscode_target() {
-        use crate::app::ide::{IdeRelay, VsCodeFallback};
+        use crate::app::ide::VsCodeFallback;
         let relay_target = |available: bool| -> IdeTarget {
             serde_json::from_value(serde_json::json!({
                 "kind": "vscode", "available": available,
@@ -450,21 +450,16 @@ mod editor_connection_tests {
         };
         let mut l = launch(Some(("http://127.0.0.1:9000/", "tok"))).unwrap();
         assert_eq!(IdeLaunch::editor_connection(Some(&Ok(l.clone()))).vscode, None);
+        // A relay launch in the listing is not carried: the button asks for the session's launch.
         l.targets.push(relay_target(true));
         assert_eq!(
             IdeLaunch::editor_connection(Some(&Ok(l.clone()))).vscode,
-            Some(VsCodeFallback::Relay(IdeRelay {
-                relay: "/api/computers/c/ide/relay/v1".into(),
-                path: "/ide/ose/".into(),
-                ticket: "tk-v1".into(),
-                folder: "/w".into(),
-                server_url: "http://srv:7".into(),
-            }))
+            Some(VsCodeFallback::Start { session: "s".into() })
         );
         // VS Code is always offered (FR-W4c (1b)): `available` is not read.
         l.targets.pop();
         l.targets.push(relay_target(false));
-        assert!(matches!(IdeLaunch::editor_connection(Some(&Ok(l.clone()))).vscode, Some(VsCodeFallback::Relay(_))));
+        assert!(matches!(IdeLaunch::editor_connection(Some(&Ok(l.clone()))).vscode, Some(VsCodeFallback::Start { .. })));
 
         // The current server lists `{kind: "vscode"}` alone: the button asks for the session's launch.
         l.targets.pop();

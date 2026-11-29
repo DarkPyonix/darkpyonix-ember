@@ -105,14 +105,14 @@
     <p>
       응답에는 대상 셋이 항상 <code>ember</code>, <code>vscode</code>, <code>gateway</code> 순서로
       들어 있습니다. 각 대상에는 <code>available</code> 이 있고, 쓸 수 없을 때는
-      <code>reason</code> 이 붙습니다(예: "no ide_url configured for computer"). 클라이언트는
+      <code>reason</code> 이 붙습니다(예: "no ssh_host configured for computer"). 클라이언트는
       조용히 실패하지 않고 이 이유를 보여 줍니다.
     </p>
     <ul>
       <li>클라이언트는 마지막으로 고른 대상을 기억했다가 다음에 맨 앞에 보여 줍니다.</li>
-      <li>URL은 대상에 맞는 스킴일 때만 운영체제에 넘깁니다. VS Code는 <code>http</code> 나
-          <code>https</code>, Gateway는 <code>jetbrains-gateway://</code> 나
-          <code>jetbrains://</code> 입니다. 그래서 서버 응답이 클라이언트에게 로컬 파일이나
+      <li>URL은 Gateway에만, 그것도 <code>jetbrains-gateway://</code> 나
+          <code>jetbrains://</code> 스킴일 때만 운영체제에 넘깁니다. VS Code는 응답의 URL로 열지
+          않고, 고르면 서버에 실행을 요청합니다. 그래서 서버 응답이 클라이언트에게 로컬 파일이나
           프로그램을 열게 할 수 없습니다.</li>
       <li>열리는 폴더는 세션의 작업 디렉터리이고, 그 컴퓨터의 경로로 해석합니다.</li>
     </ul>
@@ -133,14 +133,12 @@
 <pre><code>{ <span class="at">"default_computer"</span>: <span class="s">"mini"</span>,
   <span class="at">"server_url"</span>: <span class="s">"http://mini.local:8740"</span>,
   <span class="at">"computers"</span>: {
-    <span class="at">"mini"</span>:   { <span class="at">"local"</span>: <span class="k">true</span>, <span class="at">"ide_url"</span>: <span class="s">"http://127.0.0.1:8890/"</span>, <span class="at">"os"</span>: <span class="s">"macos"</span> },
-    <span class="at">"studio"</span>: { <span class="at">"ide_url"</span>: <span class="s">"http://studio.local:8890/"</span>, <span class="at">"ssh_host"</span>: <span class="s">"studio.local"</span>,
+    <span class="at">"mini"</span>:   { <span class="at">"local"</span>: <span class="k">true</span>, <span class="at">"os"</span>: <span class="s">"macos"</span> },
+    <span class="at">"studio"</span>: { <span class="at">"ssh_host"</span>: <span class="s">"studio.local"</span>,
                 <span class="at">"ssh_user"</span>: <span class="s">"me"</span>, <span class="at">"os"</span>: <span class="s">"linux"</span> } } }</code></pre>
     </figure>
 
     <dl>
-      <dt><code>ide_url</code></dt>
-      <dd>그 컴퓨터에서 직접 띄운 VS Code Web 주소입니다. 예를 들어 VSC라면 <code>code serve-web</code> 입니다.</dd>
       <dt><code>ssh_host</code>, <code>ssh_user</code>, <code>ssh_port</code></dt>
       <dd>Gateway가 접속할 곳입니다. <code>ssh_host</code> 가 없으면 Gateway 대상은 쓸 수 없습니다. 포트 기본값은 22입니다.</dd>
       <dt><code>jetbrains_ide_path</code></dt>
@@ -149,8 +147,12 @@
       <dd><code>macos</code>, <code>linux</code>, <code>windows</code> 중 하나입니다.</dd>
     </dl>
     <p>
-      <code>EMBER_IDE_COMPUTERS</code> 가 없으면 컴퓨터는 <code>local</code> 하나이고, 그
-      <code>ide_url</code> 은 <code>EMBER_IDE_URL</code> 입니다. <code>server_url</code> 의 기본값은
+      그 밖의 필드는 시작할 때 그 이름을 밝힌 오류로 거절합니다. 예전에 VS Code 주소를 주던
+      <code>ide_url</code> 은 더 이상 없습니다. VS Code 대상은 언제나 서버의 릴레이를 거칩니다.
+    </p>
+    <p>
+      <code>EMBER_IDE_COMPUTERS</code> 가 없으면 컴퓨터는 <code>local</code> 하나입니다.
+      <code>server_url</code> 의 기본값은
       <code>EMBER_PUBLIC_URL</code> 이고, 없으면 요청이 들어온 호스트입니다. 이 대상을 <a href="computers.html">컴퓨터와 허브</a>
       에서 등록한 컴퓨터로 옮기는 일은 서버 코드에 남은 과제입니다.
     </p>
@@ -179,13 +181,11 @@
       OSE가 기본값인 이유는 Microsoft 서버 라이선스가 호스팅과 재배포를 금지하기 때문입니다.
       그래서 Ember는 Microsoft 서버를 내려받거나 함께 묶지 않고, VSC는 사용자가 직접 설치한
       사본만 실행합니다. OSE는 저장소 CI가 linux-x64, linux-arm64, darwin-arm64, darwin-x64용으로
-      빌드합니다. 2026-10-03 현재 공개된 OSE 릴리스는 아직 없습니다. 그래서 지금은
-      <code>--runtime vsc</code> 를 쓰거나, 가지고 있는 OSE 빌드를 <code>DPX_OSE_SERVER</code> 로
-      지정합니다.
+      빌드하고, DarkPyonix 매니저가 각 컴퓨터에 설치합니다.
     </p>
     <p>
-      VSC라면 컴퓨터에서 <code>code serve-web</code> 을 직접 띄우고 그 주소를 <code>ide_url</code> 로
-      줍니다. 두 런타임의 설정과 확장은 따로 두므로, 두 마켓플레이스가 섞이지 않습니다.
+      Ember의 IDE 창은 OSE를 엽니다. VSC 런타임을 열지, 연다면 어떻게 열지는 소유자에게 남은
+      질문입니다 (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>
 
     <h2 id="gateway">JetBrains Gateway <span class="pill partial">부분</span></h2>

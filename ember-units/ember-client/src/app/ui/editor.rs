@@ -25,23 +25,13 @@ pub struct EditorTarget {
     /// The server's relay route to the OSE (`/api/computers/{id}/ide/relay/{launch}`, FR-W4),
     /// dialed instead of `endpoint` when set (FR-N9.1). Empty when unknown.
     pub relay: String,
-    /// The VS Code target's relay path (`launch.ose.relay`, FR-W4c, INTENT D55), which the
-    /// fallback opens in the `--vscode-window` helper on [`Self::server_url`]
-    /// (`crate::app::ide::VsCodeFallback`). Empty when the server sent no relay launch.
-    pub vscode_relay: String,
-    /// The manager's path of the VS Code target's relay launch (`launch.ose.path`).
-    pub vscode_path: String,
-    /// The manager's ticket of the VS Code target's relay launch (`launch.ose.ticket`). A credential.
-    pub vscode_ticket: String,
-    /// The folder the VS Code target's relay launch opens (`launch.folder`).
-    pub vscode_folder: String,
     /// The session whose VS Code launch the fallback asks for (`POST /api/sessions/{id}/ide/vscode`,
-    /// FR-W4c (1c)) when VS Code was offered with no launch. Empty otherwise.
+    /// FR-W4c (1c), `crate::app::ide::VsCodeFallback`). Empty when VS Code was not offered.
     pub vscode_session: String,
 }
 
 impl std::fmt::Debug for EditorTarget {
-    // The tickets authorize the editor connection and the VS Code window, so they never reach logs.
+    // The ticket authorizes the editor connection, so it never reaches logs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EditorTarget")
             .field("project", &self.project)
@@ -52,10 +42,6 @@ impl std::fmt::Debug for EditorTarget {
             .field("server_url", &self.server_url)
             .field("computer", &self.computer)
             .field("relay", &self.relay)
-            .field("vscode_relay", &self.vscode_relay)
-            .field("vscode_path", &self.vscode_path)
-            .field("vscode_ticket", &"[REDACTED]")
-            .field("vscode_folder", &self.vscode_folder)
             .field("vscode_session", &self.vscode_session)
             .finish()
     }
@@ -2869,7 +2855,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l31_editor_target_debug_redacts_the_tickets() {
+    fn fr_l31_editor_target_debug_redacts_the_ticket() {
         let target = EditorTarget {
             project: "p".into(),
             folder: "/f".into(),
@@ -2879,15 +2865,11 @@ mod tests {
             server_url: "http://srv:1".into(),
             computer: "node-a".into(),
             relay: "/api/computers/node-a/ide/relay/l1".into(),
-            vscode_relay: String::new(),
-            vscode_path: String::new(),
-            vscode_ticket: "vs-s3cret".into(),
-            vscode_folder: String::new(),
-            vscode_session: String::new(),
+            vscode_session: "s1".into(),
         };
         let text = format!("{target:?}");
         assert!(text.contains("/api/computers/node-a/ide/relay/l1"), "{text}");
-        assert!(!text.contains("s3cret-token") && !text.contains("vs-s3cret"), "{text}");
+        assert!(!text.contains("s3cret-token"), "{text}");
         assert!(text.contains("[REDACTED]"));
         assert!(text.contains("127.0.0.1:9000"));
         assert!(text.contains("http://srv:1") && text.contains("node-a"));

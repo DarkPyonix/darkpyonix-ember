@@ -106,15 +106,15 @@
     <p>
       The answer lists three targets, always in the order <code>ember</code>, <code>vscode</code>,
       <code>gateway</code>. Each has <code>available</code>, and a <code>reason</code> when it is not
-      available, for example "no ide_url configured for computer". The client shows that reason
+      available, for example "no ssh_host configured for computer". The client shows that reason
       instead of failing silently.
     </p>
     <ul>
       <li>The client remembers the target you chose last and lists it first next time.</li>
-      <li>It hands a URL to your operating system only if the scheme fits the target:
-          <code>http</code> or <code>https</code> for VS Code, <code>jetbrains-gateway://</code> or
-          <code>jetbrains://</code> for Gateway. So a server answer cannot make the client open a
-          local file or program.</li>
+      <li>It hands a URL to your operating system only for Gateway, and only with the
+          <code>jetbrains-gateway://</code> or <code>jetbrains://</code> scheme. VS Code never opens
+          from a URL in the answer: picking it asks the server to start the launch. So a server
+          answer cannot make the client open a local file or program.</li>
       <li>The folder that opens is the session's working directory, read as a path on that
           computer.</li>
     </ul>
@@ -135,14 +135,12 @@
 <pre><code>{ <span class="at">"default_computer"</span>: <span class="s">"mini"</span>,
   <span class="at">"server_url"</span>: <span class="s">"http://mini.local:8740"</span>,
   <span class="at">"computers"</span>: {
-    <span class="at">"mini"</span>:   { <span class="at">"local"</span>: <span class="k">true</span>, <span class="at">"ide_url"</span>: <span class="s">"http://127.0.0.1:8890/"</span>, <span class="at">"os"</span>: <span class="s">"macos"</span> },
-    <span class="at">"studio"</span>: { <span class="at">"ide_url"</span>: <span class="s">"http://studio.local:8890/"</span>, <span class="at">"ssh_host"</span>: <span class="s">"studio.local"</span>,
+    <span class="at">"mini"</span>:   { <span class="at">"local"</span>: <span class="k">true</span>, <span class="at">"os"</span>: <span class="s">"macos"</span> },
+    <span class="at">"studio"</span>: { <span class="at">"ssh_host"</span>: <span class="s">"studio.local"</span>,
                 <span class="at">"ssh_user"</span>: <span class="s">"me"</span>, <span class="at">"os"</span>: <span class="s">"linux"</span> } } }</code></pre>
     </figure>
 
     <dl>
-      <dt><code>ide_url</code></dt>
-      <dd>A VS Code Web address on that computer that you serve yourself, for example <code>code serve-web</code> for VSC.</dd>
       <dt><code>ssh_host</code>, <code>ssh_user</code>, <code>ssh_port</code></dt>
       <dd>Where Gateway connects. Without <code>ssh_host</code> the Gateway target is unavailable. The port defaults to 22.</dd>
       <dt><code>jetbrains_ide_path</code></dt>
@@ -151,8 +149,13 @@
       <dd><code>macos</code>, <code>linux</code> or <code>windows</code>.</dd>
     </dl>
     <p>
-      With <code>EMBER_IDE_COMPUTERS</code> unset there is one computer, <code>local</code>, whose
-      <code>ide_url</code> is <code>EMBER_IDE_URL</code>. <code>server_url</code> defaults to
+      Any other field is refused at start with an error that names it. <code>ide_url</code>,
+      which once gave a VS Code address, no longer exists: the VS Code target always goes through
+      the server's relay.
+    </p>
+    <p>
+      With <code>EMBER_IDE_COMPUTERS</code> unset there is one computer, <code>local</code>.
+      <code>server_url</code> defaults to
       <code>EMBER_PUBLIC_URL</code>, else the host the request came to. Moving these targets onto the registered computers of
       <a href="computers.html">Computers and the hub</a> is an open item in the server code.
     </p>
@@ -181,14 +184,11 @@
       OSE is the default because Microsoft's server licence forbids hosting or redistributing
       it. Ember therefore never downloads or bundles Microsoft's server; VSC only runs the copy
       you installed yourself. OSE is built by the repository's CI for linux-x64, linux-arm64,
-      darwin-arm64 and darwin-x64. As of 2026-10-03 no OSE release has been published yet, so
-      today you either use <code>--runtime vsc</code> or point <code>DPX_OSE_SERVER</code> at an
-      OSE build you have.
+      darwin-arm64 and darwin-x64, and the DarkPyonix manager installs it on each computer.
     </p>
     <p>
-      For VSC you start <code>code serve-web</code> on the computer yourself and give its address
-      as <code>ide_url</code>. Settings and extensions of the two runtimes stay apart, so the two
-      marketplaces never mix.
+      Ember's IDE window opens OSE. Whether and how it opens a VSC runtime is an open question
+      with the owner (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>
 
     <h2 id="gateway">JetBrains Gateway <span class="pill partial">Partial</span></h2>

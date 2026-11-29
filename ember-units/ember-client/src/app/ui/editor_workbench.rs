@@ -1640,8 +1640,8 @@ pub mod page {
         // SPEC FR-E10, Q-E2 (#32): an unsupported server shows one sentence and the VS Code button
         // instead of the editor; the user chooses, nothing switches by itself.
         let fallback_text_for = |has_vscode: bool| fallback.as_ref().map(|f| crate::app::ui::editor::fallback_sentence(&f.fallback, has_vscode));
-        // The VS Code target's relay launch (FR-W4c, INTENT D55),
-        // else the session whose launch the button asks for (FR-W4c (1c)), checked as `crate::app::ide::plan` checks the VS Code target (`VsCodeFallback::for_editor`).
+        // The session whose VS Code launch the button asks for (FR-W4c (1c), INTENT D55,
+        // `VsCodeFallback::for_editor`).
         let fallback_vscode = fallback.as_ref().and(s.vscode.clone());
         let fallback_button = crate::app::ui::editor::FALLBACK_BUTTON;
         let fallback_text = fallback_text_for(fallback_vscode.is_some());

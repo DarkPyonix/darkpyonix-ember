@@ -546,6 +546,7 @@ pub fn accounts() -> Vec<Account> {
             status: "signed_in".into(),
             is_default: true,
             limited: false,
+            used_percent_now: Some(42),
         },
         Account {
             id: "demo-codex".into(),
@@ -554,6 +555,7 @@ pub fn accounts() -> Vec<Account> {
             status: "signed_in".into(),
             is_default: false,
             limited: false,
+            used_percent_now: None,
         },
     ]
 }

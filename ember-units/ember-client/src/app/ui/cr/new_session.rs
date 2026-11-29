@@ -142,6 +142,8 @@ pub fn build_request(
         account: None,
         // FR-L16a: the server starts the session in this mode (bypass included).
         mode: Some(mode.key().to_string()),
+        // FR-L16a: the agent gets the picked effort (none for a harness without one).
+        effort: option.effort.map(str::to_string),
     };
     let remember = LastUsed {
         agent,
@@ -575,6 +577,7 @@ mod tests {
         assert_eq!(body.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(body.account, None);
         assert_eq!(body.mode.as_deref(), Some("edits"), "FR-L16a: the mode goes to the server");
+        assert_eq!(body.effort.as_deref(), Some("High"), "FR-L16a: the effort goes to the server");
         assert_eq!(remember.agent, "codex");
         assert_eq!(remember.account, None);
         assert_eq!(remember.model.as_deref(), Some("gpt-5-codex"));

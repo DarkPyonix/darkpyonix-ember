@@ -138,6 +138,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
                 title: Some(demo_session_title(&r.name)),
                 account: None,
                 mode: Some(r.sel.mode.key().to_string()),
+                effort: r.sel.option.effort.map(str::to_string),
             };
             let svc = services();
             let sid = svc.create_session(&body).await.ok().map(|rec| rec.id);

@@ -4142,6 +4142,7 @@ pub(super) fn NewMemberSheet(
                 account: None,
                 // FR-L16a: the server starts the session in this mode (bypass included).
                 mode: Some(chosen_mode.key().to_string()),
+                effort: chosen_opt.effort.map(str::to_string),
             };
             busy_c.set(true);
             let b_done = busy_c.clone();

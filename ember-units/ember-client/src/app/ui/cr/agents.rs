@@ -261,8 +261,8 @@ fn account_infos(accounts: &[Account]) -> Vec<AccountInfo> {
                 id: a.id.clone(),
                 label: a.label.clone(),
                 harness: AgentHarness::of_kind(&a.agent)?,
-                // The server reports no remaining usage yet (FR-U3).
-                left_percent: None,
+                // What is left of the usage the agent last reported (FR-L20d).
+                left_percent: a.used_percent_now.map(|u| 100 - u.min(100)),
                 limited: a.limited,
             })
         })
@@ -1442,84 +1442,15 @@ fn HarnessCard(
 // 2. 모델 (Models)
 // ---------------------------------------------------------------------------------------------
 
-/// One model of Ember's reference catalog. `plans` run from the smaller plan to the larger, as
-/// the mockup's `plans` (`Pro`, `Max`; `Plus`, `Pro`).
-struct ModelSpec {
-    id: &'static str,
-    name: &'static str,
-    note: &'static str,
-    plans: &'static [(&'static str, bool)],
-}
-
-const CLAUDE_SPECS: [ModelSpec; 3] = [
-    ModelSpec {
-        id: "opus",
-        name: "Opus 5.5",
-        note: "가장 깊게 생각합니다",
-        plans: &[("Pro", true), ("Max", true)],
-    },
-    ModelSpec {
-        id: "sonnet",
-        name: "Sonnet 5.5",
-        note: "속도와 품질의 균형",
-        plans: &[("Pro", true), ("Max", true)],
-    },
-    ModelSpec {
-        id: "haiku",
-        name: "Haiku 5.5",
-        note: "가장 빠르고 저렴합니다",
-        plans: &[("Pro", true), ("Max", true)],
-    },
-];
-
-const CODEX_SPECS: [ModelSpec; 3] = [
-    ModelSpec {
-        id: "gpt-5",
-        name: "GPT-5",
-        note: "기본 코딩 모델",
-        plans: &[("Plus", true), ("Pro", true)],
-    },
-    ModelSpec {
-        id: "gpt-5-codex",
-        name: "GPT-5 Codex",
-        note: "긴 코딩 작업에 맞춥니다",
-        plans: &[("Plus", false), ("Pro", true)],
-    },
-    ModelSpec {
-        id: "gpt-5-mini",
-        name: "GPT-5 mini",
-        note: "빠른 수정용",
-        plans: &[("Plus", true), ("Pro", true)],
-    },
-];
-
-const GEMINI_SPECS: [ModelSpec; 2] = [
-    ModelSpec {
-        id: "gemini-2.5-pro",
-        name: "Gemini Pro",
-        note: "기본 모델",
-        plans: &[("Pro", true), ("Flash", true)],
-    },
-    ModelSpec {
-        id: "gemini-2.5-flash",
-        name: "Gemini Flash",
-        note: "빠른 응답용",
-        plans: &[("Pro", true), ("Flash", true)],
-    },
-];
-
-fn specs_of(h: AgentHarness) -> &'static [ModelSpec] {
-    match h {
-        AgentHarness::ClaudeCode => &CLAUDE_SPECS,
-        AgentHarness::Codex => &CODEX_SPECS,
-        AgentHarness::Gemini => &GEMINI_SPECS,
-        _ => &[],
-    }
+/// The server's models of a card's harness (`GET /api/agents/models`, FR-L20e); none for a
+/// harness the pickers do not offer.
+fn server_models(h: AgentHarness) -> Vec<crate::app::ui::home::CatalogModel> {
+    h.picker_harness().map(crate::app::ui::home::models_of).unwrap_or_default()
 }
 
 /// `(id, name)` of a harness's catalog models, for the default picker.
 fn model_pairs(h: AgentHarness) -> Vec<(String, String)> {
-    specs_of(h).iter().map(|m| (m.id.to_string(), m.name.to_string())).collect()
+    server_models(h).iter().map(|m| (m.model.to_string(), m.name.to_string())).collect()
 }
 
 /// `POST /api/accounts/{id}/default`, then re-read the account list so the chip shows the
@@ -1553,8 +1484,7 @@ async fn reload_accounts() {
 
 /// The catalog name for a stored model id, else the id itself.
 fn model_name(h: AgentHarness, id: &str) -> String {
-    let specs: &[ModelSpec] = specs_of(h);
-    specs.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.to_string())
+    server_models(h).iter().find(|m| m.model == id).map_or_else(|| id.to_string(), |m| m.name.to_string())
 }
 
 fn ModelsSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: bool) {
@@ -1893,30 +1823,26 @@ fn check_login(add: &MutableState<crate::app::ui::agents::AddAccount>, id: Strin
 fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, example: bool) {
     let p = ember_theme().palette;
     let settings = store.get().settings(h).clone();
-    let specs: &'static [ModelSpec] = match h {
-        AgentHarness::ClaudeCode => &CLAUDE_SPECS,
-        AgentHarness::Codex => &CODEX_SPECS,
-        AgentHarness::Gemini => &GEMINI_SPECS,
-        _ => &[],
-    };
+    let models = server_models(h);
+    let count = models.len();
 
     HeadedCard(
         move || {
             VendorDot(h);
             Label(h.label(), Fs::Md, Weight::Semibold, None, Some(1));
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            Pill(&format!("모델 {}", specs.len()), PillTone::Grey, true);
+            Pill(&format!("모델 {count}"), PillTone::Grey, true);
         },
         || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                // Row 1: 기본 추론 강도 (SegGroup with 낮음/보통/높음)
+                // Row 1: 기본 추론 강도 (SegGroup with 낮음/보통/높음), only for a harness whose
+                // agent takes an effort (FR-L16a: Claude Code, Codex).
+                if crate::app::ui::agents::takes_effort(h) {
                 SettingRowFirst(
                     "기본 추론 강도",
                     "새 팀원을 만들 때 처음 고른 값입니다.",
                     || {
-                        if h == AgentHarness::Gemini {
-                            Label("추론 강도를 고르지 않습니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-                        } else {
+                        {
                             const EFFORT_OPTIONS: [(&'static str, &'static str); 3] = [
                                 ("Low", "낮음"),
                                 ("Medium", "보통"),
@@ -1946,6 +1872,7 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                         }
                     },
                 );
+                }
 
                 // Row 2: 기본 권한 모드
                 let store_mode = store.clone();
@@ -1983,43 +1910,17 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                     },
                 );
 
-                // Model table (`.ag-mhead`, `.ag-mrow`): columns 28 | name | plans | switch, 12
-                // apart. The plans column is as wide as its pills and the header reads right-aligned
-                // over it on one line; below 560 dp the header hides and the plans go under the note
-                // (`agents.css` `@media (max-width:560px)`).
-                let phone = model_table_phone(crate::app::ui::window_size::current_window_size().width_dp);
+                // Model table (`.ag-mrow`): the server's models (FR-L20e), 28 | name, 12 apart. The
+                // name's second line lists the efforts the model takes. A harness whose server
+                // lists none runs its agent's own default model.
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
-                if !phone {
-                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(28.0), {
-                            Label("기본", Fs::Xs2, Weight::Medium, Some(paint(p.muted)), Some(1));
-                        }) };
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
-                            Label("모델", Fs::Xs2, Weight::Medium, Some(paint(p.muted)), Some(1));
-                        }) };
-                        Label(MODEL_PLANS_HEADER, Fs::Xs2, Weight::Medium, Some(paint(p.muted)), Some(1));
-                        // The mockup's header span wraps in its 36 px cell: 목록에 over 표시, left aligned.
-                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(MODEL_SWITCH_COL), alignment = Alignment::CenterStart, {
-                            Label(MODEL_SWITCH_HEADER, Fs::Xs2, Weight::Medium, Some(paint(p.muted)), Some(2));
-                        }) };
-                    }) };
+                if models.is_empty() {
+                    Label(MODELS_OWN_DEFAULT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 }
-
-                for m in specs {
-                    let is_def = settings.model.as_deref() == Some(m.id);
-                    let m_id = m.id.to_string();
+                for m in models {
+                    let is_def = settings.model.as_deref() == Some(m.model);
+                    let m_id = m.model.to_string();
                     let store_m = store.clone();
-                    let plans = || {
-                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[0], {
-                            for (p_name, ok) in m.plans {
-                                Pill(
-                                    &format!("{}{p_name}", if *ok { "✓ " } else { "✕ " }),
-                                    if *ok { PillTone::Green } else { PillTone::Grey },
-                                    true,
-                                );
-                            }
-                        }) };
-                    };
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[1]), {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(28.0), {
                             let m_id = m_id.clone();
@@ -2042,11 +1943,6 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                             });
                         }) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
-                            // `.ag-mn b`: the name, then the blue 기본 badge right after it. The
-                            // mockup's name and note wrap in their `minmax(0,1fr)` column instead of
-                            // ending in "..." (#886: at 1280 `GPT-5 Cod...`, `가장 깊게 생각...`), and
-                            // the badge keeps its own width (it was squeezed to a blob beside a name
-                            // measured first).
                             if is_def {
                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                                     NameThenPillLines(m.name, Fs::Md, Weight::Medium, None, false, MODEL_TEXT_LINES, SP[1], || Pill("기본", PillTone::Blue, true));
@@ -2054,26 +1950,10 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                             } else {
                                 Label(m.name, Fs::Md, Weight::Medium, None, Some(MODEL_TEXT_LINES));
                             }
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
-                            Label(m.note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(MODEL_TEXT_LINES));
-                            if phone {
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
-                                plans();
+                            if let Some(note) = crate::app::ui::agents::model_effort_note(m.efforts) {
+                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
+                                Label(&note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(MODEL_TEXT_LINES));
                             }
-                        }) };
-                        if !phone {
-                            plans();
-                        }
-                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(MODEL_SWITCH_COL), alignment = Alignment::CenterEnd, {
-                            let m_name = m.name.to_string();
-                            MockSwitch(&format!("{m_name} 활성화"), true, true, move |v| {
-                                let msg = if v {
-                                    format!("{m_name} 모델을 활성화했습니다")
-                                } else {
-                                    format!("{m_name} 모델을 비활성화했습니다")
-                                };
-                                post_notice(&msg);
-                            });
                         }) };
                     }) };
                 }
@@ -2082,22 +1962,11 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
     );
 }
 
-/// The plans column header. The marks are Ember's own reference list, not server data, and the
-/// column says so (SPEC FR-L20); the mockup's shorter 플랜별 사용 does not.
-pub const MODEL_PLANS_HEADER: &str = "플랜별 사용 (Ember 참고 목록)";
+/// Said in a model card whose harness the server lists no model for (FR-L20e).
+pub const MODELS_OWN_DEFAULT: &str = "서버가 알려 준 모델이 없습니다. 에이전트의 기본 모델로 실행합니다";
 /// The lines a model's name and note may take in the table: two, as the mockup's wrapping
 /// `.ag-mn` column shows them at 1280, where two model cards share a row (#886).
 pub const MODEL_TEXT_LINES: u32 = 2;
-/// The switch column: `.ag-mhead`/`.ag-mrow` `grid-template-columns: 28px minmax(0,1fr) auto 36px`,
-/// as wide as the 36 px switch (#886). Its header wraps to two lines, as the mockup's does.
-const MODEL_SWITCH_COL: f32 = 36.0;
-/// The switch column's header (`agents.js` `.ag-mhead`).
-const MODEL_SWITCH_HEADER: &str = "목록에 표시";
-
-/// Below 560 dp the model table hides its header and puts the plans under the note.
-pub fn model_table_phone(width_dp: f32) -> bool {
-    width_dp <= 560.0
-}
 
 // ---------------------------------------------------------------------------------------------
 // 3. 프로필 (Profiles)
@@ -3626,40 +3495,35 @@ mod tests {
     }
 
     #[test]
-    fn fr_l16_model_table_header_is_one_line_and_plans_run_from_the_smaller_plan() {
-        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+    fn fr_l20e_model_card_lists_the_server_models_and_no_reference_list() {
+        // Unit tests read the demo's list (`home::test_catalog`): three Claude Code models.
         let nodes = nodes_of(|| {
             let st = remember(|| mutable_state_of(AgentStore::default()));
             ModelCard(AgentHarness::ClaudeCode, &st, false, true);
         });
-        crate::app::ui::window_size::set_opened_for_test(None);
-        // SPEC FR-L20 keeps the longer wording; it reads on one line over the plan pills.
-        let head = text_node(&nodes, MODEL_PLANS_HEADER);
-        assert!(head.props.iter().any(|p| p == "MaxLines=Integer(1)"), "{:?}", head.props);
-        let holder = nodes.iter().find(|n| Some(n.id) == head.parent).unwrap();
-        assert_eq!(holder.widget, "Row", "the header is not squeezed into a fixed box");
-        assert!(!holder.mods.iter().any(|m| m == "Width(120.0)"));
-        // The mockup's `plans` order: Pro, then Max.
-        let order: Vec<&str> = nodes
-            .iter()
-            .filter_map(|n| n.props.iter().find(|p| p.contains("✓ Pro") || p.contains("✓ Max")))
-            .map(|p| if p.contains("Pro") { "Pro" } else { "Max" })
-            .take(2)
-            .collect();
-        assert_eq!(order, ["Pro", "Max"]);
-        // The grid's 12 dp column gap (`.ag-mrow{gap:var(--sp3)}`) and the header shown above 560.
-        assert!(holder.props.iter().any(|p| p.starts_with("Spacing=") && p.contains("12.0")), "{:?}", holder.props);
-        assert!(model_table_phone(560.0) && !model_table_phone(561.0));
+        for name in ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"] {
+            assert!(nodes.iter().any(|n| n.props.iter().any(|p| p.contains(name))), "{name}");
+        }
+        assert!(nodes.iter().any(|n| n.props.iter().any(|p| p.contains("모델 3"))));
+        let production = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
+        for gone in ["CLAUDE_SPECS", "Ember 참고 목록", "목록에 표시", "모델을 비활성화했습니다"] {
+            assert!(!production.contains(gone), "{gone}");
+        }
     }
 
     #[test]
-    fn fr_l20_model_switch_column_is_the_mockups_36() {
-        // #886: `.ag-mrow` ends in a 36 px column; ours was 60. The header wraps in it.
-        assert_eq!(MODEL_SWITCH_COL, 36.0);
-        let src = include_str!("agents.rs").split("#[cfg(test)]").next().unwrap();
-        assert_eq!(src.matches("Modifier::new().width(MODEL_SWITCH_COL)").count(), 2, "header and rows share the column");
-        assert!(src.contains("Label(MODEL_SWITCH_HEADER, Fs::Xs2, Weight::Medium, Some(paint(p.muted)), Some(2))"));
-        assert!(super::super::home::text_px("목록에", Fs::Xs2.size()) <= MODEL_SWITCH_COL, "the first line fits the column");
+    fn fr_l16a_effort_row_only_for_a_harness_that_takes_one() {
+        let has_effort = |content: fn()| {
+            nodes_of(content).iter().any(|n| n.props.iter().any(|p| p.contains("기본 추론 강도")))
+        };
+        fn card(h: AgentHarness) {
+            let st = remember(|| mutable_state_of(AgentStore::default()));
+            ModelCard(h, &st, false, true);
+        }
+        assert!(has_effort(|| card(AgentHarness::ClaudeCode)));
+        assert!(has_effort(|| card(AgentHarness::Codex)));
+        assert!(!has_effort(|| card(AgentHarness::Gemini)));
+        assert!(!has_effort(|| card(AgentHarness::Antigravity)));
     }
 
     #[test]

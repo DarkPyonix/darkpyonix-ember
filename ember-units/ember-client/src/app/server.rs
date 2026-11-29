@@ -56,6 +56,10 @@ pub struct Account {
     pub is_default: bool,
     #[serde(default)]
     pub limited: bool,
+    /// The usage the agent last reported for the account, while its window has not reset
+    /// (FR-L20d); `None` without a report.
+    #[serde(default)]
+    pub used_percent_now: Option<u8>,
 }
 
 /// The login commands the server returns with an account (`login_instructions`). The command
@@ -645,6 +649,10 @@ pub struct CreateSession {
     /// `None` takes the agent's stored mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The effort (`Low`, `Medium`, `High`, FR-L16a), only for an agent that takes one; `None`
+    /// takes the agent's stored effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1801,6 +1809,7 @@ mod tests {
             title: None,
             account: Some("a1".into()),
             mode: None,
+            effort: None,
         };
         assert_eq!(
             serde_json::to_value(&b).unwrap(),
@@ -1808,6 +1817,8 @@ mod tests {
         );
         let with_mode = CreateSession { mode: Some("bypass".into()), ..b };
         assert_eq!(serde_json::to_value(&with_mode).unwrap()["mode"], "bypass", "FR-L16a: the mode goes to the server");
+        let with_effort = CreateSession { effort: Some("High".into()), ..with_mode };
+        assert_eq!(serde_json::to_value(&with_effort).unwrap()["effort"], "High", "FR-L16a: the effort goes to the server");
         assert_eq!(seg("a b/c"), "a%20b%2Fc");
     }
 

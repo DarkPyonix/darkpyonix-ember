@@ -625,6 +625,7 @@ impl Composer {
             account: None,
             // FR-L16a: the server starts the session in this mode (bypass included).
             mode: Some(sel.mode.key().to_string()),
+            effort: sel.option.effort.map(str::to_string),
         };
         let computer_id = sel.computer.clone();
         let remember = LastUsed {

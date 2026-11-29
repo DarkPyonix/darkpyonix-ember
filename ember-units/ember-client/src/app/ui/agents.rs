@@ -218,6 +218,19 @@ pub fn default_settings(h: AgentHarness) -> HarnessSettings {
     }
 }
 
+/// Whether a card's agent takes an effort (FR-L16a): Claude Code `--effort`, Codex `turn/start`
+/// `effort`. The others get no effort control.
+pub fn takes_effort(h: AgentHarness) -> bool {
+    matches!(h, AgentHarness::ClaudeCode | AgentHarness::Codex)
+}
+
+/// The second line of a model row: the efforts the server says the model takes, in Korean, or
+/// nothing when it takes none.
+pub fn model_effort_note(efforts: &[&str]) -> Option<String> {
+    (!efforts.is_empty())
+        .then(|| format!("추론 강도: {}", efforts.iter().map(|e| home::effort_name(e)).collect::<Vec<_>>().join(" · ")))
+}
+
 /// The memory limits the card steps through, `None` first (no limit).
 pub const MEM_STEPS_MB: [Option<u32>; 5] = [None, Some(512), Some(1024), Some(2048), Some(4096)];
 
@@ -2458,6 +2471,16 @@ mod tests {
         let mut store = AgentStore::new();
         store.apply_server_profiles(&[wire, odd]);
         assert_eq!(store.profiles.len(), 1);
+    }
+
+    #[test]
+    fn fr_l16a_only_claude_code_and_codex_take_an_effort() {
+        assert!(takes_effort(AgentHarness::ClaudeCode) && takes_effort(AgentHarness::Codex));
+        for h in [AgentHarness::Gemini, AgentHarness::Antigravity, AgentHarness::Acp] {
+            assert!(!takes_effort(h), "{h:?}");
+        }
+        assert_eq!(model_effort_note(&["High", "Low"]).as_deref(), Some("추론 강도: 높음 · 낮음"));
+        assert_eq!(model_effort_note(&[]), None);
     }
 
     #[test]

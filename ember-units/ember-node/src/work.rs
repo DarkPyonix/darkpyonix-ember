@@ -548,21 +548,46 @@ where
     let mut changes = job.changed.subscribe();
     let stream_kind = work::Kind::Exec(wire::ExecStart::default());
     let mut cursor = 0;
+    let mut merge = Merge::new();
     let ending = 'stream: loop {
         let _ = changes.borrow_and_update();
         let Some(events) = job.since(cursor, number) else { break 'stream Ending::Replaced };
         for (seq, event) in events {
             cursor = seq + 1;
-            let last = is_last(&event);
-            if !send_exec_event(writer, event).await {
-                break 'stream Ending::Lost;
-            }
-            if last {
-                break 'stream Ending::Finished;
+            let earlier = match event {
+                proto::ExecEvent::Stdout { data } => merge.push(Pipe::Stdout, data),
+                proto::ExecEvent::Stderr { data } => merge.push(Pipe::Stderr, data),
+                other => {
+                    let last = is_last(&other);
+                    if !flush_exec(writer, &mut merge).await || !send_exec_event(writer, other).await {
+                        break 'stream Ending::Lost;
+                    }
+                    merge.sent();
+                    if last {
+                        break 'stream Ending::Finished;
+                    }
+                    continue;
+                }
+            };
+            // Output of the other pipe goes first, so the order between them holds.
+            if let Some(earlier) = earlier {
+                if !send_exec_event(writer, earlier.into_event()).await {
+                    break 'stream Ending::Lost;
+                }
+                merge.sent();
             }
         }
+        if merge.ready() && !flush_exec(writer, &mut merge).await {
+            break 'stream Ending::Lost;
+        }
+        let due = merge.due();
         tokio::select! {
             _ = changes.changed() => {}
+            _ = tokio::time::sleep_until(due), if merge.waiting() => {
+                if !flush_exec(writer, &mut merge).await {
+                    break 'stream Ending::Lost;
+                }
+            }
             frame = inputs.recv() => {
                 let input = match frame {
                     Some(Ok(input)) => input,
@@ -624,6 +649,102 @@ where
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Merging output while busy (FR-X9f)
+
+/// Output produced within this long of the last frame sent waits for the rest of this window
+/// and goes as one frame; output after a longer idle gap goes at once.
+const MERGE_WINDOW: Duration = Duration::from_millis(20);
+
+/// Which output of an exec.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+/// Output waiting to be sent, all of one kind `K`.
+struct Pending<K> {
+    kind: K,
+    data: Vec<u8>,
+}
+
+impl Pending<Pipe> {
+    fn into_event(self) -> proto::ExecEvent {
+        match self.kind {
+            Pipe::Stdout => proto::ExecEvent::Stdout { data: self.data },
+            Pipe::Stderr => proto::ExecEvent::Stderr { data: self.data },
+        }
+    }
+}
+
+/// Merges output only while a stream is busy: a frame sent less than [`MERGE_WINDOW`] ago holds
+/// new output back until the window has passed (or a chunk is full); after an idle gap, output
+/// goes at once. Each frame saves the transport's fixed cost of a record.
+struct Merge<K> {
+    pending: Option<Pending<K>>,
+    last_sent: Option<Instant>,
+}
+
+impl<K: Copy + PartialEq> Merge<K> {
+    fn new() -> Self {
+        Self { pending: None, last_sent: None }
+    }
+
+    /// Adds output of `kind`. Returns waiting output of another kind, which must be sent first.
+    fn push(&mut self, kind: K, data: Vec<u8>) -> Option<Pending<K>> {
+        match &mut self.pending {
+            Some(pending) if pending.kind == kind => {
+                pending.data.extend(data);
+                None
+            }
+            _ => self.pending.replace(Pending { kind, data }),
+        }
+    }
+
+    /// Whether output is waiting.
+    fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// When waiting output is due: the end of the window after the last frame sent.
+    fn due(&self) -> Instant {
+        self.last_sent.map_or_else(Instant::now, |sent| sent + MERGE_WINDOW)
+    }
+
+    /// Whether the waiting output goes now: the stream was idle, or a chunk is full.
+    fn ready(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.data.len() >= wire::MAX_CHUNK || Instant::now() >= self.due())
+    }
+
+    fn take(&mut self) -> Option<Pending<K>> {
+        self.pending.take()
+    }
+
+    /// A frame went out now.
+    fn sent(&mut self) {
+        self.last_sent = Some(Instant::now());
+    }
+}
+
+/// Sends the waiting exec output, if any.
+async fn flush_exec<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<Pipe>) -> bool {
+    let Some(pending) = merge.take() else { return true };
+    let sent = send_exec_event(writer, pending.into_event()).await;
+    merge.sent();
+    sent
+}
+
+/// Sends the waiting terminal output, if any; `offset` is where it starts.
+async fn flush_term<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<()>, offset: &mut u64) -> bool {
+    let Some(pending) = merge.take() else { return true };
+    let sent = send_term_event(writer, proto::TermEvent::Output { data: pending.data }, offset).await;
+    merge.sent();
+    sent
+}
+
 /// Sends one exec event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`].
 async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::ExecEvent) -> bool {
     match event {
@@ -671,16 +792,31 @@ where
     let stream_kind = work::Kind::TermAttach(wire::TermAttach::default());
     let mut saw_last = false;
     let mut dropped = false;
+    let mut merge = Merge::new();
     loop {
+        let due = merge.due();
         tokio::select! {
             event = events.recv() => {
                 let Some(event) = event else { dropped = true; break };
+                if let proto::TermEvent::Output { data } = event {
+                    merge.push((), data);
+                    if merge.ready() && !flush_term(writer, &mut merge, &mut offset).await {
+                        break;
+                    }
+                    continue;
+                }
                 let last = matches!(event, proto::TermEvent::Exit { .. } | proto::TermEvent::Error { .. });
-                if !send_term_event(writer, event, &mut offset).await {
+                if !flush_term(writer, &mut merge, &mut offset).await || !send_term_event(writer, event, &mut offset).await {
                     break;
                 }
+                merge.sent();
                 if last {
                     saw_last = true;
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(due), if merge.waiting() => {
+                if !flush_term(writer, &mut merge, &mut offset).await {
                     break;
                 }
             }

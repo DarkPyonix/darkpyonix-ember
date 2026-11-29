@@ -63,7 +63,12 @@ struct Stream {
 impl Stream {
     /// The next output frame, or `None` when the node finished the stream.
     async fn frame(&mut self) -> Option<Output> {
-        within(self.reader.read(&mut self.recv)).await.unwrap()
+        within(self.frame_untimed()).await
+    }
+
+    /// As [`Stream::frame`], with no timeout.
+    async fn frame_untimed(&mut self) -> Option<Output> {
+        self.reader.read(&mut self.recv).await.unwrap()
     }
 }
 
@@ -74,8 +79,13 @@ async fn open(from: &Transport, node: &Transport, kind: work::Kind) -> Stream {
 
 /// As [`open`], with the whole `Work` frame given.
 async fn open_work(from: &Transport, node: &Transport, work: Work) -> Stream {
-    let conn = within(from.connect(node.peer_id(), SERVICE)).await.unwrap();
-    let (mut send, recv) = within(conn.open_bi()).await.unwrap().into_split();
+    within(open_untimed(from, node, work)).await
+}
+
+/// As [`open_work`], with no timeout: a test on a paused clock must not have a timer pending.
+async fn open_untimed(from: &Transport, node: &Transport, work: Work) -> Stream {
+    let conn = from.connect(node.peer_id(), SERVICE).await.unwrap();
+    let (mut send, recv) = conn.open_bi().await.unwrap().into_split();
     write_frame(&mut send, &work).await.unwrap();
     let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe {}));
     let compression = compression(&work, &kind).unwrap_or(Compression::None);
@@ -522,4 +532,66 @@ async fn fr_x9e_an_offset_the_ring_no_longer_holds_yields_a_snapshot_then_live_o
     input(&mut stream, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Input(b"z\n".to_vec())) })).await;
     receive_until(&mut stream, &id, &mut again, |r| contains(r, "got-z")).await;
     assert!(again.start.unwrap() >= 1_200_000, "live output continues the session's offsets");
+}
+
+/// The terminal event an output frame carries.
+fn term_kind(frame: Option<Output>) -> term_event::Kind {
+    match frame.and_then(|frame| frame.kind) {
+        Some(output::Kind::TermEvent(TermEvent { kind: Some(kind) })) => kind,
+        other => panic!("not a terminal event: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fr_x9f_a_keystroke_echo_after_an_idle_gap_is_sent_without_waiting() {
+    let f = start().await;
+    let create = work::Kind::TermCreate(TermCreate {
+        program: Some(term_create::Program::Argv(Argv { args: vec!["cat".into()] })),
+        cwd: f.root.display().to_string(),
+        ..Default::default()
+    });
+    let mut stream = open_untimed(&f.server_t, &f.node_t, Work { kind: Some(create), ..Default::default() }).await;
+    let Some(output::Kind::TermCreated(created)) = stream.frame_untimed().await.and_then(|frame| frame.kind) else {
+        panic!("not created")
+    };
+    let id = created.term.unwrap().id;
+    let attach = Work { kind: Some(attach_from(&id, None)), ..Default::default() };
+    let mut stream = open_untimed(&f.server_t, &f.node_t, attach).await;
+    // `cat` writes nothing until it reads: the attach is done once the client list arrives.
+    while !matches!(term_kind(stream.frame_untimed().await), term_event::Kind::Clients(_)) {}
+
+    tokio::time::advance(Duration::from_millis(100)).await;
+    let typed = tokio::time::Instant::now();
+    input(&mut stream, input::Kind::Term(TermInput { kind: Some(term_input::Kind::Input(b"k".to_vec())) })).await;
+    let echo = loop {
+        if let term_event::Kind::Output(output) = term_kind(stream.frame_untimed().await) {
+            break output;
+        }
+    };
+    assert_eq!(echo.data, b"k");
+    // The clock only moves when the node waits on a timer: an echo held for merging would have
+    // moved it by the merge window.
+    assert!(typed.elapsed() < Duration::from_millis(20), "the echo waited {:?}", typed.elapsed());
+}
+
+#[tokio::test]
+async fn fr_x9f_a_burst_of_small_chunks_arrives_as_a_few_frames() {
+    let f = start().await;
+    let burst = "i=0; while [ $i -lt 100 ]; do printf '%03d,' $i; i=$((i+1)); done";
+    let mut stream = open(&f.server_t, &f.node_t, exec(&f.root, &["sh", "-c", burst])).await;
+    let (mut frames, mut stdout) = (0, Vec::new());
+    loop {
+        match next(&mut stream).await {
+            output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(data)) }) => {
+                frames += 1;
+                stdout.extend(data);
+            }
+            output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Exit(_)) }) => break,
+            output::Kind::Exec(_) => {}
+            other => panic!("not an exec event: {other:?}"),
+        }
+    }
+    let expected: String = (0..100).map(|i| format!("{i:03},")).collect();
+    assert_eq!(String::from_utf8(stdout).unwrap(), expected);
+    assert!(frames <= 8, "100 writes took {frames} frames");
 }

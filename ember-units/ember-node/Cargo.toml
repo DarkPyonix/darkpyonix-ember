@@ -77,3 +77,5 @@ letify = ["ember-network/letify"]
 # The in-process hub for the hub tests.
 ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
 tempfile = "3"
+# A paused clock for the merging tests (SPEC FR-X9f).
+tokio = { version = "1", features = ["full", "test-util"] }

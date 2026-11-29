@@ -86,6 +86,7 @@ fn works() -> Vec<work::Kind> {
             read_only: false,
             snapshot: Some(false),
             from_offset: Some(4096),
+            from_epoch: Some(3),
         }),
         work::Kind::TermControl(TermControl { id: "t1".into(), client: 7, take: true }),
         work::Kind::TermKill(TermKill { id: "t1".into(), signal: 9 }),
@@ -124,15 +125,15 @@ fn outputs() -> Vec<output::Kind> {
             encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
         }),
         exec(exec_event::Kind::Started(321)),
-        exec(exec_event::Kind::Stdout(b"ok\n".to_vec())),
-        exec(exec_event::Kind::Stderr(b"warn\n".to_vec())),
+        exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"ok\n".to_vec() })),
+        exec(exec_event::Kind::Stderr(ExecOutput { offset: 3, data: b"warn\n".to_vec() })),
         exec(exec_event::Kind::Exit(ExitStatus { code: Some(0), signal: None })),
         exec(exec_event::Kind::Error("no such file".into())),
         output::Kind::TermCreated(TermCreated { created: true, term: Some(info()) }),
         output::Kind::TermList(TermInfoList { terms: vec![info(), info()] }),
         output::Kind::Term(info()),
         output::Kind::TermSnapshot(snapshot()),
-        term(term_event::Kind::Attached(TermAttached { client: 7, term: Some(info()) })),
+        term(term_event::Kind::Attached(TermAttached { client: 7, term: Some(info()), epoch: 3 })),
         term(term_event::Kind::Snapshot(snapshot())),
         term(term_event::Kind::Output(TermOutput { offset: 1 << 33, data: b"\x1b[32mok\x1b[0m".to_vec() })),
         term(term_event::Kind::Resized(PtySize { rows: 30, cols: 90 })),
@@ -168,6 +169,7 @@ async fn fr_x9a_every_message_kind_round_trips() {
                 agent: "claude".into(),
                 session: "s1".into(),
                 deadline_ms: Some(1_800_000_000_000),
+                resume_offset: Some(12),
             }),
             encoding: Encoding::Zstd as i32,
         })
@@ -222,7 +224,7 @@ async fn fr_x9a_a_frame_over_the_limit_is_a_bad_frame() {
     let Some(output::Kind::Refused(refused)) = error.refusal().kind else { panic!() };
     assert_eq!(refused.code(), RefusalCode::BadFrame);
 
-    let too_big = Output { kind: Some(output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(vec![0; MAX_FRAME])) })) };
+    let too_big = Output { kind: Some(output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: vec![0; MAX_FRAME] })) })) };
     assert!(matches!(write_frame(&mut Vec::new(), &too_big).await, Err(FrameError::TooLarge(_))), "a sender keeps to the limit too");
 }
 

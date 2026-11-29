@@ -209,7 +209,7 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
 }
 
 #[tokio::test]
-async fn fr_s14_only_the_allowed_or_asked_project_agent_and_session_get_mcp_at_start() {
+async fn fr_s14_every_scoped_mcp_server_starts_behind_the_gateway_whatever_its_mode() {
     use async_trait::async_trait;
     use ember_server::agents::{
         scripted::ScriptedAdapter, AgentAdapter, AgentKind, AgentRun, Detected, StartRequest,
@@ -265,7 +265,7 @@ async fn fr_s14_only_the_allowed_or_asked_project_agent_and_session_get_mcp_at_s
         ]
     }));
     mcp.install(&sessions);
-    let app = tools::router(store, mcp);
+    let app = tools::router(store, mcp.clone());
     let uri = format!("/api/tools/mcp_servers/{}/access", entry.id);
     let start = |project: &str, agent| {
         sessions
@@ -303,14 +303,14 @@ async fn fr_s14_only_the_allowed_or_asked_project_agent_and_session_get_mcp_at_s
         );
     }
 
-    for (project, agent, mode, allowed) in [
-        ("alpha", AgentKind::Scripted, "allow", true),
-        ("beta", AgentKind::Scripted, "allow", false),
-        // The agent level's ask beats the other levels' allow: attached behind the gateway.
-        ("alpha", AgentKind::Codex, "allow", true),
-        ("alpha", AgentKind::Scripted, "deny", false),
-        // Ask attaches the gateway, which holds each call for approval.
-        ("alpha", AgentKind::Scripted, "ask", true),
+    // Every mode attaches the server behind the gateway, which applies the mode at each call
+    // (`tests/fr_s14_mcp_gateway.rs`), so a later change, deny to allow included, needs no restart.
+    for (project, agent, mode) in [
+        ("alpha", AgentKind::Scripted, "allow"),
+        ("beta", AgentKind::Scripted, "allow"),
+        ("alpha", AgentKind::Codex, "allow"),
+        ("alpha", AgentKind::Scripted, "deny"),
+        ("alpha", AgentKind::Scripted, "ask"),
     ] {
         let id = start(project, agent);
         let (status, policy) = request(
@@ -324,18 +324,14 @@ async fn fr_s14_only_the_allowed_or_asked_project_agent_and_session_get_mcp_at_s
         assert_eq!(policy["sessions"][id.as_str()], mode);
         assert_eq!(policy["agents"]["scripted"], "allow");
         sessions.send(&id, "hi").await.unwrap();
-        assert_eq!(!starts.try_recv().unwrap().mcp_servers.is_empty(), allowed);
+        let req = starts.try_recv().unwrap();
+        assert_eq!(req.mcp_servers.len(), 1, "{project} {agent:?} {mode}");
+        assert_eq!(req.mcp_servers[0].command, "/opt/ember/ember-a2a");
+        assert_eq!(req.allowed_tools, ["mcp__tool__*"], "Ember decides each call, the harness does not ask again");
     }
 
-    // Deny wins over the other dimension's explicit allow. The next start reads the change.
-    let (status, _) = request(
-        &app,
-        Method::PUT,
-        &uri,
-        json!({"scope": "agent", "id": "scripted", "mode": "deny"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    // A server out of the session's scope is not attached.
+    mcp.update(&entry.id, serde_json::from_value(json!({"scope": "project:other"})).unwrap()).unwrap();
     let id = start("alpha", AgentKind::Scripted);
     sessions.send(&id, "hi").await.unwrap();
     assert!(starts.try_recv().unwrap().mcp_servers.is_empty());

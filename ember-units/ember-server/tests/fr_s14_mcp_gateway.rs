@@ -14,7 +14,7 @@ use ember_server::a2a::{A2a, A2aConfig, A2aStore};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, McpServer, StartRequest};
 use ember_server::events::{AgentEvent, ApprovalDecision, SessionStatus};
-use ember_server::mcp::gateway::{DENIED_PERSON, UNAVAILABLE};
+use ember_server::mcp::gateway::{DENIED_ACCESS, DENIED_PERSON, UNAVAILABLE};
 use ember_server::mcp::{McpRegistry, NewMcp};
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
@@ -182,7 +182,7 @@ fn resolved(w: &World, id: &str, approval_id: &str) -> Option<ApprovalDecision> 
 }
 
 #[tokio::test]
-async fn fr_s14_allowed_and_asked_servers_start_behind_the_gateway_and_denied_ones_do_not() {
+async fn fr_s14_every_scoped_server_starts_behind_the_gateway_with_its_allow_rule() {
     let w = world("http://127.0.0.1:8740");
     let open = add(&w, json!({"name": "open", "command": "open-mcp", "args": ["--stdio"], "env": {"OPEN_KEY": "open-secret"}}));
     let asked = add(&w, json!({"name": "asked", "command": "asked-mcp"}));
@@ -191,8 +191,10 @@ async fn fr_s14_allowed_and_asked_servers_start_behind_the_gateway_and_denied_on
     set_access(&w, &blocked, json!({"scope": "agent", "id": "scripted", "mode": "deny"})).await;
     let id = started(&w).await;
     let req = w.agents.request(&id);
+    // Deny included: the gateway refuses its calls, and a later allow needs no restart.
     let names: Vec<&str> = req.mcp_servers.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["asked", "open"]);
+    assert_eq!(names, ["asked", "blocked", "open"]);
+    assert_eq!(req.allowed_tools, ["mcp__asked__*", "mcp__blocked__*", "mcp__open__*"]);
     let server: &McpServer = req.mcp_servers.iter().find(|s| s.name == "open").unwrap();
     assert_eq!(server.command, A2A_BIN);
     assert_eq!(server.args, ["mcp", "gateway", open.as_str(), "--", "open-mcp", "--stdio"]);
@@ -286,12 +288,13 @@ async fn fr_s14_a_session_level_change_applies_to_the_running_agents_next_call()
     w.sessions.answer(&id, "ember-held:a2", ApprovalDecision::AllowOnce).await.unwrap();
     assert_eq!(answer_of(task).await, json!({"decision": "allow"}));
 
-    // A deny set while an approval waits wins over the person's allow.
+    // A deny set while an approval waits answers it at once; the person's late allow finds
+    // nothing waiting.
     let task = ask(&w, &token, &server, "a3", "read");
     wait_held(&w, &id, "ember-held:a3").await;
     set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "deny"})).await;
-    w.sessions.answer(&id, "ember-held:a3", ApprovalDecision::AllowOnce).await.unwrap();
     assert_eq!(answer_of(task).await, json!({"decision": "deny", "code": "access"}));
+    assert!(w.sessions.answer(&id, "ember-held:a3", ApprovalDecision::AllowOnce).await.is_err());
 
     // Deny: refused at once, nothing asked.
     assert_eq!(answer_of(ask(&w, &token, &server, "a4", "read")).await, json!({"decision": "deny", "code": "access"}));
@@ -301,9 +304,52 @@ async fn fr_s14_a_session_level_change_applies_to_the_running_agents_next_call()
     set_access(&w, &server, json!({"scope": "session", "id": id, "mode": null})).await;
     assert_eq!(answer_of(ask(&w, &token, &server, "a5", "read")).await, json!({"decision": "allow"}));
 
-    // A server switched off or out of the session's scope is unavailable.
+    // Deny to allow, live: the server was attached at the start whatever its mode.
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "deny"})).await;
+    assert_eq!(answer_of(ask(&w, &token, &server, "a6", "read")).await, json!({"decision": "deny", "code": "access"}));
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "allow"})).await;
+    assert_eq!(answer_of(ask(&w, &token, &server, "a7", "read")).await, json!({"decision": "allow"}));
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": null})).await;
+
+    // A change while a call is held resolves it at once, from any level, and withdraws the
+    // approval: to deny answers it as denied, to allow releases it, and another ask keeps it.
+    set_access(&w, &server, json!({"scope": "default", "mode": "ask"})).await;
+    let task = ask(&w, &token, &server, "h1", "read");
+    wait_held(&w, &id, "ember-held:h1").await;
+    set_access(&w, &server, json!({"scope": "project", "id": "acme", "mode": "ask"})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!task.is_finished(), "still ask: still waiting");
+    set_access(&w, &server, json!({"scope": "project", "id": "acme", "mode": "deny"})).await;
+    assert_eq!(answer_of(task).await, json!({"decision": "deny", "code": "access"}));
+    assert!(withdrawn(&w, &id, "ember-held:h1"));
+    assert_eq!(resolved(&w, &id, "ember-held:h1"), None);
+    set_access(&w, &server, json!({"scope": "project", "id": "acme", "mode": null})).await;
+
+    let task = ask(&w, &token, &server, "h2", "read");
+    wait_held(&w, &id, "ember-held:h2").await;
+    set_access(&w, &server, json!({"scope": "agent", "id": "scripted", "mode": "allow"})).await;
+    assert_eq!(answer_of(task).await, json!({"decision": "allow"}));
+    assert!(withdrawn(&w, &id, "ember-held:h2"));
+    set_access(&w, &server, json!({"scope": "agent", "id": "scripted", "mode": null})).await;
+
+    let task = ask(&w, &token, &server, "h3", "read");
+    wait_held(&w, &id, "ember-held:h3").await;
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "deny"})).await;
+    assert_eq!(answer_of(task).await, json!({"decision": "deny", "code": "access"}));
+    assert!(withdrawn(&w, &id, "ember-held:h3"));
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": null})).await;
+
+    // Switched off while held: unavailable at once.
+    let task = ask(&w, &token, &server, "h4", "read");
+    wait_held(&w, &id, "ember-held:h4").await;
+    w.mcp.update(&server, serde_json::from_value(json!({"enabled": false})).unwrap()).unwrap();
+    assert_eq!(answer_of(task).await, json!({"decision": "deny", "code": "unavailable"}));
+    assert!(withdrawn(&w, &id, "ember-held:h4"));
+    w.mcp.update(&server, serde_json::from_value(json!({"enabled": true})).unwrap()).unwrap();
+
+    // A server out of the session's scope is unavailable.
     w.mcp.update(&server, serde_json::from_value(json!({"scope": "project:other"})).unwrap()).unwrap();
-    assert_eq!(answer_of(ask(&w, &token, &server, "a6", "read")).await, json!({"decision": "deny", "code": "unavailable"}));
+    assert_eq!(answer_of(ask(&w, &token, &server, "a8", "read")).await, json!({"decision": "deny", "code": "unavailable"}));
 }
 
 #[tokio::test]
@@ -434,6 +480,15 @@ async fn fr_s14_the_gateway_binary_asks_before_forwarding_a_call_to_the_mcp_serv
     set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "allow"})).await;
     send(&mut stdin, json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "list_agents", "arguments": {}}})).await;
     assert_eq!(frame(&mut out).await["id"], 6, "the cancelled call got no answer; the allowed one passed unasked");
+
+    // Deny: tools/list stays as the server reports it, and each call is refused by the gateway.
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "deny"})).await;
+    send(&mut stdin, json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})).await;
+    let list = frame(&mut out).await;
+    assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "list_agents"), "{list}");
+    send(&mut stdin, json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "list_agents", "arguments": {}}})).await;
+    assert_eq!(frame(&mut out).await["result"]["content"][0]["text"], DENIED_ACCESS);
+    set_access(&w, &server, json!({"scope": "session", "id": id, "mode": "allow"})).await;
 
     // Off for this session: unavailable, said by the gateway in its own words.
     w.mcp.update(&server, serde_json::from_value(json!({"enabled": false})).unwrap()).unwrap();

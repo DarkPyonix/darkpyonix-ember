@@ -6,10 +6,10 @@
 //! `--mcp-config`, Codex as `-c mcp_servers.<name>.…` overrides and Antigravity in its session
 //! root's `mcp_config.json`. A server applies to every project (`scope: "all"`) or to one
 //! (`"project:<name>"`), and can be switched off without deleting it. Within its scope, a session
-//! gets it when the server's Tools access (FR-S14, `crate::api::tools::access`) is allow or ask
-//! for the session's project, agent kind and session, and always behind the Ember MCP gateway
-//! ([`gateway`], `ember-a2a mcp gateway`), which asks the server ([`calls`]) before each tool
-//! call, so an access change reaches a running agent's next call.
+//! gets it behind the Ember MCP gateway ([`gateway`], `ember-a2a mcp gateway`), whatever its
+//! Tools access (FR-S14, `crate::api::tools::access`): the gateway asks the server ([`calls`])
+//! before each tool call, which reads the access for the session's project, agent kind and
+//! session at that moment, so any access change reaches a running agent's next call.
 //!
 //! # Secrets
 //!
@@ -223,6 +223,10 @@ fn aad(id: &str) -> Vec<u8> {
 pub struct McpRegistry {
     store: Arc<Store>,
     secrets: SecretBox,
+    /// Bumped on every change that can change a server's mode for a session (its Tools access,
+    /// its switch, its scope, its removal): a call held for approval reads the mode again
+    /// ([`calls`], FR-S14).
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at";
@@ -254,7 +258,18 @@ impl McpRegistry {
     }
 
     pub fn with_secrets(store: Arc<Store>, secrets: SecretBox) -> Arc<McpRegistry> {
-        Arc::new(McpRegistry { store, secrets })
+        Arc::new(McpRegistry { store, secrets, changes: tokio::sync::watch::channel(0).0 })
+    }
+
+    /// Something that can change a server's mode for a session changed: the Tools access of an
+    /// MCP server (`crate::api::tools`), or this registry's switch, scope or entries.
+    pub fn access_changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Wakes on each [`McpRegistry::access_changed`] after this call.
+    pub fn watch_access(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Give every agent process this registry's servers (a start-config hook).
@@ -412,6 +427,7 @@ impl McpRegistry {
              WHERE id = ?1",
             params![id, name, patch.command, conn_args, patch.enabled, scope, now],
         )?;
+        self.access_changed();
         self.get(id)
     }
 
@@ -420,6 +436,7 @@ impl McpRegistry {
         if n == 0 {
             return Err(McpError::NotFound(id.to_string()));
         }
+        self.access_changed();
         Ok(())
     }
 
@@ -448,20 +465,17 @@ impl McpRegistry {
     }
 
     /// The servers a session starts with, as the adapters take them: each enabled server whose
-    /// `scope` covers the session's project and whose Tools access (FR-S14) is allow or ask for
-    /// the session's project, agent kind and session, behind the gateway
+    /// `scope` covers the session's project, behind the gateway
     /// (`<ember-a2a> mcp gateway <id> -- <command> <args...>`) under the server's own name, with
-    /// the server's environment and the gateway's `EMBER_URL` and `EMBER_RUNTIME_TOKEN`. Deny
-    /// attaches nothing. A server whose environment cannot be decrypted is left out (logged by
-    /// name).
+    /// the server's environment and the gateway's `EMBER_URL` and `EMBER_RUNTIME_TOKEN`. Its Tools
+    /// access (FR-S14) is not read here: deny included, the gateway applies it at each call, so a
+    /// change from deny to allow reaches the running agent too. A server whose environment cannot
+    /// be decrypted is left out (logged by name).
     pub fn servers_for(&self, rec: &SessionRecord, gateway: &GatewayEnv) -> anyhow::Result<Vec<McpServer>> {
-        use crate::api::tools::access::AccessMode;
-
         let mut out = Vec::new();
         for e in self.list()? {
-            match self.mode_for(&e.id, rec)? {
-                Some((_, AccessMode::Allow | AccessMode::Ask)) => {}
-                Some((_, AccessMode::Deny)) | None => continue,
+            if self.mode_for(&e.id, rec)?.is_none() {
+                continue;
             }
             let env = match self.env_of(&e.id) {
                 Ok(env) => env,
@@ -489,6 +503,9 @@ impl McpRegistry {
 
     /// Add the registry's servers for the session (`servers_for`) to `req`, after whatever
     /// earlier hooks added (the project browser). A name already present is not added twice.
+    /// Each added server gets the allow rule `mcp__<name>__*`: Ember decides every call of it, so
+    /// a harness that asks for MCP tools by itself (Claude Code's `--allowedTools`) does not ask
+    /// a second time.
     /// Without the gateway's environment (no `ember-a2a`, no runtime token) nothing is added: a
     /// server attached without the gateway would escape the session's Tools access.
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
@@ -502,6 +519,10 @@ impl McpRegistry {
             if req.mcp_servers.iter().any(|s| s.name == server.name) {
                 tracing::warn!(mcp = %server.name, session = %rec.id, "MCP server name already in use for this session; registry entry skipped");
                 continue;
+            }
+            let rule = format!("mcp__{}__*", server.name);
+            if !req.allowed_tools.contains(&rule) {
+                req.allowed_tools.push(rule);
             }
             req.mcp_servers.push(server);
         }
@@ -623,6 +644,8 @@ mod tests {
             ]
         );
         assert!(!format!("{req:?}").contains("t-1"), "Debug never prints values");
+        // Ember decides every call of these servers: the harness gets one allow rule per server.
+        assert_eq!(req.allowed_tools, ["mcp__acme-only__*", "mcp__everywhere__*"]);
     }
 
     #[test]

@@ -14,8 +14,10 @@
 //! `unavailable` (the server is gone, off or out of the session's scope, or the approval was
 //! withdrawn). An ask holds the request until the session's approval is answered: it is raised
 //! with [`Sessions::hold_approval`] as `mcp__<server>__<tool>` and answered through the approval
-//! routes like the agents' own requests. A request that goes away while it waits withdraws the
-//! approval. Errors are `{error, code}` with `code` one of `unauthorized`, `bad_request`,
+//! routes like the agents' own requests. An access change while it waits
+//! ([`McpRegistry::watch_access`]) resolves it at once: deny or allow answers the gateway and
+//! withdraws the approval, ask keeps it waiting. A request that goes away while it waits
+//! withdraws the approval. Errors are `{error, code}` with `code` one of `unauthorized`, `bad_request`,
 //! `conflict`, `internal`. Served on the local listener only: agents run on this server (FR-A12).
 
 use std::sync::Arc;
@@ -92,6 +94,8 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    // Before the mode is read, so no change between the read and the wait is missed.
+    let mut changes = c.registry.watch_access();
     if !valid_call_id(&body.call) || !valid_name(&body.server) || !valid_name(&body.tool) {
         return error(StatusCode::BAD_REQUEST, "bad_request", "Invalid MCP tool call");
     }
@@ -125,19 +129,39 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         Err(HoldError::NoSession(_)) => return deny("unavailable"),
         Err(HoldError::Other(e)) => return internal(e),
     };
-    // Held until answered or withdrawn; a request that goes away drops `prompt`, which withdraws it.
-    let decision = prompt.decision().await;
-    // Read again: a deny set while the approval waited wins over the answer.
-    let now = match c.registry.mode_for(&body.server, &rec) {
-        Ok(found) => found.map(|(_, mode)| mode),
-        Err(e) => return internal(e),
-    };
-    match (now, decision) {
-        (None, _) => deny("unavailable"),
-        (Some(AccessMode::Deny), _) => deny("access"),
-        (_, Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways)) => allow(),
-        (_, Some(ApprovalDecision::Deny)) => deny("person"),
-        (_, None) => deny("unavailable"),
+    // Held until answered, withdrawn, or the access no longer asks. Whenever the call ends
+    // unanswered, `prompt` is dropped here, which withdraws the approval from the session (a
+    // request that goes away drops it the same way).
+    loop {
+        let decision = tokio::select! {
+            d = prompt.decision() => Some(d),
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    // The registry is gone with the server; the answer still decides.
+                    Some(prompt.decision().await)
+                } else {
+                    None
+                }
+            }
+        };
+        let now = match c.registry.mode_for(&body.server, &rec) {
+            Ok(found) => found.map(|(_, mode)| mode),
+            Err(e) => return internal(e),
+        };
+        return match (now, decision) {
+            // The access changed while the call was held: deny answers it as denied, allow
+            // releases it, and ask keeps it waiting.
+            (None, None) => deny("unavailable"),
+            (Some(AccessMode::Deny), None) => deny("access"),
+            (Some(AccessMode::Allow), None) => allow(),
+            (Some(AccessMode::Ask), None) => continue,
+            // Answered: read again, so a deny set at the same moment wins over the answer.
+            (None, Some(_)) => deny("unavailable"),
+            (Some(AccessMode::Deny), Some(_)) => deny("access"),
+            (_, Some(Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways))) => allow(),
+            (_, Some(Some(ApprovalDecision::Deny))) => deny("person"),
+            (_, Some(None)) => deny("unavailable"),
+        };
     }
 }
 

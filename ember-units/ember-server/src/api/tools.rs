@@ -202,6 +202,10 @@ async fn update_access(
     }
     let actor = crate::editor_settings::caller_name(&ext);
     let policy = access::update(&tools.store, kind, &id, change, &actor).map_err(storage_error)?;
+    if matches!(kind, ToolKind::Mcp) {
+        // A call held for approval resolves at once when its mode is no longer ask (FR-S14).
+        tools.mcp.access_changed();
+    }
     Ok(Json(policy))
 }
 

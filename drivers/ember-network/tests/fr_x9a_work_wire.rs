@@ -61,6 +61,7 @@ fn works() -> Vec<work::Kind> {
             env: HashMap::from([("RUST_LOG".into(), "debug".into())]),
             env_clear: false,
             pty: size(),
+            server_clis: vec!["gh".into()],
         }),
         work::Kind::TermCreate(TermCreate {
             program: Some(term_create::Program::Shell("make watch".into())),
@@ -74,6 +75,7 @@ fn works() -> Vec<work::Kind> {
             key: Some("k".into()),
             tags: HashMap::from([("a".into(), "b".into())]),
             session: Some("s1".into()),
+            server_clis: vec!["gh".into(), "gcloud".into()],
         }),
         work::Kind::TermList(TermList { project: Some("/work/app".into()), origin: Some(TermOrigin::User as i32), running: Some(true), session: Some("s1".into()) }),
         work::Kind::TermGet(TermGet { id: "t1".into() }),
@@ -92,6 +94,13 @@ fn works() -> Vec<work::Kind> {
         }),
         work::Kind::TermControl(TermControl { id: "t1".into(), client: 7, take: true }),
         work::Kind::TermKill(TermKill { id: "t1".into(), signal: 9 }),
+        work::Kind::ServerCli(ServerCliCall {
+            command: "gh".into(),
+            args: vec!["auth".into(), "status".into()],
+            pty: size(),
+            origin: vec![9; 16],
+            node_cwd: "/work/app".into(),
+        }),
     ]
 }
 
@@ -249,13 +258,19 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
     let works = works();
     let exec = works.iter().find(|w| matches!(w, work::Kind::Exec(_))).unwrap();
     let attach = works.iter().find(|w| matches!(w, work::Kind::TermAttach(_))).unwrap();
+    let server_cli = works.iter().find(|w| matches!(w, work::Kind::ServerCli(_))).unwrap();
     for input in inputs() {
         let input = Input { kind: Some(input) };
         let cancel = matches!(input.kind, Some(input::Kind::Cancel(_)));
         let for_exec = matches!(input.kind, Some(input::Kind::Exec(_)));
         assert_eq!(input_for(exec, &input).is_ok(), for_exec || cancel);
         assert_eq!(input_for(attach, &input).is_ok(), !for_exec);
-        for unary in works.iter().filter(|w| !matches!(w, work::Kind::Exec(_) | work::Kind::TermAttach(_))) {
+        // A server CLI call takes an exec's input, sent by the node (FR-X8).
+        assert_eq!(input_for(server_cli, &input).is_ok(), for_exec || cancel);
+        for unary in works
+            .iter()
+            .filter(|w| !matches!(w, work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::ServerCli(_)))
+        {
             let refusal = input_for(unary, &input).expect_err("a unary kind takes no input");
             let Some(output::Kind::Refused(refused)) = refusal.kind else { panic!() };
             assert_eq!(refused.code(), RefusalCode::WrongInput, "{}", work_name(unary));

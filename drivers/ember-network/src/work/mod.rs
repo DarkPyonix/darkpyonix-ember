@@ -170,7 +170,8 @@ fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermSnapshot(_)
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
-        | work::Kind::TermKill(_) => false,
+        | work::Kind::TermKill(_)
+        | work::Kind::ServerCli(_) => false,
     }
 }
 
@@ -328,8 +329,11 @@ pub fn work_kind(work: &Work) -> Result<&work::Kind, Output> {
 pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Output> {
     let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
-        (work::Kind::Exec(_) | work::Kind::TermAttach(_), kind @ input::Kind::Cancel(_)) => Ok(kind),
-        (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
+        (
+            work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::ServerCli(_),
+            kind @ input::Kind::Cancel(_),
+        ) => Ok(kind),
+        (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         _ => Err(wrong()),
     }
@@ -347,6 +351,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::ServerCli(_) => "server_cli",
     }
 }
 

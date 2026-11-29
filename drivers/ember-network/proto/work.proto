@@ -23,6 +23,9 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    // The one kind the node sends: a CLI registered on the server, called in a node terminal
+    // (SPEC FR-X8). Only the server serves it; a node refuses it with WRONG_DIRECTION.
+    ServerCliCall server_cli = 30;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -54,22 +57,27 @@ enum Encoding {
   ZSTD = 1;
 }
 
-// What the server sends after the Work frame, for a kind that streams.
+// What the server sends after the Work frame, for a kind that streams. On a server_cli stream
+// the node sends them, as the side that opened the stream.
 message Input {
   oneof kind {
     // End the work: an exec is killed, an attach detaches. A stream lost without Cancel
-    // leaves a running exec detached for re-attach by its work id.
+    // leaves a running exec detached for re-attach by its work id. A server_cli call is killed
+    // either way.
     Cancel cancel = 1;
+    // Also the input of a server_cli call.
     ExecInput exec = 10;
     TermInput term = 24;
   }
 }
 
-// What the node sends back.
+// What the node sends back. On a server_cli stream the server sends them, as the side that
+// serves the call.
 message Output {
   oneof kind {
     Refused refused = 1;
     NodeDescription description = 2;
+    // Also the events of a server_cli call.
     ExecEvent exec = 10;
     TermCreated term_created = 20;
     TermInfoList term_list = 21;
@@ -116,6 +124,14 @@ enum RefusalCode {
   CONFLICT = 14;
   TIMEOUT = 15;
   TOO_LARGE = 16;
+  // The kind is one the other side serves: a node was sent a server_cli call, or the server
+  // was sent work only a node carries out.
+  WRONG_DIRECTION = 6;
+  // Tools access (SPEC FR-S14) denies the call for its project, agent or session, or the
+  // person asked denied it (FR-X8).
+  ACCESS_DENIED = 17;
+  // The call names an origin the server did not send to this node (FR-X8).
+  UNKNOWN_ORIGIN = 18;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -177,6 +193,9 @@ message ExecStart {
   bool env_clear = 5;
   // Run under a pseudo-terminal of this size; unset runs with pipes.
   PtySize pty = 6;
+  // The command names registered on the server (SPEC FR-X8). The node puts a shim for each in
+  // front of the command's PATH; calling one runs it on the server (ServerCliCall).
+  repeated string server_clis = 7;
 }
 
 message ExecInput {
@@ -253,6 +272,8 @@ message TermCreate {
   map<string, string> tags = 11;
   // The Ember session the terminal serves, so a session's pane lists its own terminals.
   optional string session = 12;
+  // The command names registered on the server, as in ExecStart.server_clis (SPEC FR-X8).
+  repeated string server_clis = 13;
 }
 
 message TermCreated {
@@ -421,4 +442,27 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+// ------------------------------------------------------------------------------------------
+// Server CLIs (FR-X8)
+
+// A CLI registered on the server (SPEC FR-S14), called in a node terminal and run on the server
+// with the server's install and login. The node opens this stream on the connection the server
+// dialed: it sends this Work, then Input frames (ExecInput: stdin, close_stdin, resize, kill; or
+// Cancel), and the server answers with Output frames as for an exec (ExecEvent: started, stdout,
+// stderr, then exit or error) or one Refused. The node never resolves or runs the command itself.
+message ServerCliCall {
+  // The registered command name the call was made with (the shim's file name).
+  string command = 1;
+  // The arguments after the command name.
+  repeated string args = 2;
+  // Run under a server pseudo-terminal of this size, because the caller's stdin is a terminal;
+  // unset runs with pipes.
+  PtySize pty = 3;
+  // The work id of the exec or terminal work whose process made the call. The server takes the
+  // session, project and agent from its own record of that work, never from the node.
+  bytes origin = 4;
+  // The caller's working directory on the node, for the server's log.
+  string node_cwd = 5;
 }

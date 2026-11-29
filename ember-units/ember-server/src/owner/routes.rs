@@ -61,6 +61,10 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/agents/antigravity/hook", Exempt),
     ("GET", "/api/agents/defaults", Token),
     ("PUT", "/api/agents/defaults", Token),
+    ("GET", "/api/agents/models", Token),
+    ("GET", "/api/agents/profiles", Token),
+    ("DELETE", "/api/agents/profiles/{id}", Owner),
+    ("PUT", "/api/agents/profiles/{id}", Owner),
     ("GET", "/api/agents/settings", Token),
     ("PUT", "/api/agents/{agent}/settings", Owner),
     ("GET", "/api/browsers", Token),
@@ -314,6 +318,10 @@ mod tests {
         assert!(owner_route(&Method::DELETE, "/api/computers/c1"));
         assert!(owner_route(&Method::POST, "/api/computers/enrol-codes"));
         assert!(owner_route(&Method::PUT, "/api/agents/codex/settings"));
+        assert!(owner_route(&Method::PUT, "/api/agents/profiles/pf-1"));
+        assert!(owner_route(&Method::DELETE, "/api/agents/profiles/pf-1"));
+        assert!(!owner_route(&Method::GET, "/api/agents/profiles"));
+        assert!(!owner_route(&Method::GET, "/api/agents/models"));
     }
 
     /// FR-W7, FR-W7a (D56): changing the editor settings is an owner route, reading them is not.

@@ -4150,11 +4150,13 @@ pub(super) fn NewMemberSheet(
                 project: proj_c.clone(),
                 agent: chosen_opt.harness.kind().to_string(),
                 cwd,
-                model: Some(chosen_opt.model.to_string()),
+                model: chosen_opt.model_id(),
                 title: Some(r_title),
                 account: None,
+                // FR-L16a: the server starts the session in this mode (bypass included).
+                mode: Some(chosen_mode.key().to_string()),
+                effort: chosen_opt.effort.map(str::to_string),
             };
-            let bypass = crate::app::ui::home::needs_approve_all(chosen_mode);
             busy_c.set(true);
             let b_done = busy_c.clone();
             let u_done = ui.clone();
@@ -4163,13 +4165,7 @@ pub(super) fn NewMemberSheet(
                 async move {
                     let s = services();
                     let rec = s.create_session(&body).await?;
-                    let mut note = None;
-                    if bypass {
-                        if let Err(e) = s.set_approve_all(&rec.id, true).await {
-                            note = Some(format!("모두 허용을 켜지 못했습니다({e})"));
-                        }
-                    }
-                    Ok::<_, String>((rec, note))
+                    Ok::<_, String>((rec, None::<String>))
                 },
                 move |res| {
                     b_done.set(false);

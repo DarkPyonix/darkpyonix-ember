@@ -18,7 +18,7 @@ use compose_rust::{Alignment, Color, DrawList, Paint, IconRole, ShapeRole};
 
 pub use crate::app::ui::home::{
     apply_suggestion, can_send, computers_line, default_mode, effective_message, filter_models,
-    harness_block, kpis, mode_after_harness_change, composer_chip_rows, composer_chip_width, composer_chip_line, ChipLine, mode_header, mode_picker_rows_pending, mode_tap, popover_width, model_catalog, modes_for, needs_approve_all,
+    harness_block, kpis, mode_after_harness_change, composer_chip_rows, composer_chip_width, composer_chip_line, ChipLine, mode_header, mode_picker_rows_pending, mode_tap, popover_width, model_catalog, modes_for,
     project_options, project_tile_line, resolve_cwd, shortcut_label, split_chip_rows,
     success_percent, title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
     ModeRow, PermMode, ProjectTile, Selection, StatusCounts, ComposerAttachment, ATTACH_HINT, COMPOSER_PLACEHOLDER, DEFAULT_PROJECT,
@@ -910,12 +910,14 @@ impl Composer {
             project: sel.project.clone(),
             agent: sel.option.harness.kind().to_string(),
             cwd: cwd.clone(),
-            model: Some(sel.option.model.to_string()),
+            model: sel.option.model_id(),
             title: Some(title_from_message(&message)),
             account: None,
+            // FR-L16a: the server starts the session in this mode (bypass included).
+            mode: Some(sel.mode.key().to_string()),
+            effort: sel.option.effort.map(str::to_string),
         };
         let computer_id = sel.computer.clone();
-        let bypass = needs_approve_all(sel.mode);
         let remember = LastUsed {
             agent: body.agent.clone(),
             account: None,
@@ -936,11 +938,6 @@ impl Composer {
                 if let Some(cid) = computer_id.filter(|_| s.demo.is_none()) {
                     if let Err(e) = s.server.switch_computer(&rec.id, &cid).await {
                         note = Some(format!("메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"));
-                    }
-                }
-                if bypass {
-                    if let Err(e) = s.set_approve_all(&rec.id, true).await {
-                        note = Some(format!("모두 허용을 켜지 못했습니다({e})"));
                     }
                 }
                 Ok::<_, String>((rec, note))

@@ -390,7 +390,8 @@ impl AgentAdapter for AntigravityAdapter {
             home: self.home.clone(),
             root,
             new_root,
-            sandbox: self.sandbox,
+            // The harness setting wins over the server default (FR-L20c).
+            sandbox: req.sandbox.unwrap_or(self.sandbox),
             req,
             events,
             hooks: self.hooks.clone(),

@@ -29,7 +29,7 @@ async fn fr_d3a_over_long_socket_dir_fails_the_shim_start_with_the_limit() {
     let shim = PathBuf::from(env!("CARGO_BIN_EXE_ember-shim"));
 
     // The server side refuses before it starts anything.
-    let err = match spawn_shim(&shim, shims.path(), &spec).await {
+    let err = match spawn_shim(&shim, shims.path(), None, &spec).await {
         Ok(_) => panic!("an over-long socket path cannot start a shim"),
         Err(e) => format!("{e:#}"),
     };

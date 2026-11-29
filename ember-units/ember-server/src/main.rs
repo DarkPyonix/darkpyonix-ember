@@ -176,7 +176,7 @@ async fn serve_main() -> anyhow::Result<()> {
         Some(bin) if ember_server::agents::proc::shim_enabled() => {
             let dir = data_dir.join("shims");
             ember_server::session_shim::private_dir(&dir)?;
-            let rt = ember_server::agents::proc::ShimRuntime { bin, dir, store: store.clone() };
+            let rt = ember_server::agents::proc::ShimRuntime { bin, dir, sockets: None, store: store.clone() };
             ember_server::agents::proc::install_runtime(rt.clone());
             Some(rt)
         }

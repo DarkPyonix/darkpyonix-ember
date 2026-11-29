@@ -14,6 +14,7 @@ use ember_server::session_shim::{
     attach, attach_or_resume, pid_alive, reattach_all, scan, spawn_shim, Reattach, ShimClient,
     ShimEvent, ShimSpec,
 };
+use ember_platform::test_support::ScratchSocketDir;
 use shim_guard::{wait_ended, ShimGuard};
 
 fn shim_bin() -> PathBuf {
@@ -82,7 +83,8 @@ async fn stop(mut c: ShimClient) {
 async fn fr_s8_agent_keeps_running_after_server_handle_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec("a", dir.path())).await.unwrap();
+    let sockets = ScratchSocketDir::new();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec("a", dir.path())).await.unwrap();
     read_until(&mut c, "tick 1").await;
     let meta = scan(dir.path()).pop().expect("meta file");
     drop(c);
@@ -90,19 +92,20 @@ async fn fr_s8_agent_keeps_running_after_server_handle_is_dropped() {
     assert!(pid_alive(meta.agent_pid), "agent died with the server handle");
     assert!(pid_alive(meta.shim_pid), "shim died with the server handle");
     // clean up
-    stop(attach(dir.path(), "a", 0).await.unwrap()).await;
+    stop(attach(dir.path(), Some(sockets.path()), "a", 0).await.unwrap()).await;
 }
 
 #[tokio::test]
 async fn fr_s8_new_server_reattaches_and_receives_subsequent_output() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec("b", dir.path())).await.unwrap();
+    let sockets = ScratchSocketDir::new();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec("b", dir.path())).await.unwrap();
     let (_, end) = read_until(&mut c, "tick 2").await;
     c.ack(end).await.unwrap();
     drop(c); // the "server" goes away mid-turn
 
-    let reattached = reattach_all(dir.path(), &HashMap::from([("b".to_string(), end)])).await;
+    let reattached = reattach_all(dir.path(), Some(sockets.path()), &HashMap::from([("b".to_string(), end)])).await;
     assert_eq!(reattached.len(), 1);
     let (id, r) = reattached.into_iter().next().unwrap();
     assert_eq!(id, "b");
@@ -118,10 +121,11 @@ async fn fr_s8_new_server_reattaches_and_receives_subsequent_output() {
 async fn fr_s8_unacked_output_is_replayed_after_reattach() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec("r", dir.path())).await.unwrap();
+    let sockets = ScratchSocketDir::new();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec("r", dir.path())).await.unwrap();
     read_until(&mut c, "tick 2").await; // no ack
     drop(c);
-    let Reattach::Live(mut c2) = attach_or_resume(dir.path(), "r", 0).await else {
+    let Reattach::Live(mut c2) = attach_or_resume(dir.path(), Some(sockets.path()), "r", 0).await else {
         panic!("expected a live shim")
     };
     let (text, _) = read_until(&mut c2, "tick 3").await;
@@ -133,11 +137,12 @@ async fn fr_s8_unacked_output_is_replayed_after_reattach() {
 async fn fr_s8_missing_shim_falls_back_to_native_resume() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
+    let sockets = ScratchSocketDir::new();
     // Never existed.
-    assert!(matches!(attach_or_resume(dir.path(), "none", 0).await, Reattach::Resume));
+    assert!(matches!(attach_or_resume(dir.path(), Some(sockets.path()), "none", 0).await, Reattach::Resume));
 
     // Existed, then the shim was killed: stale files are left behind.
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec("dead", dir.path())).await.unwrap();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec("dead", dir.path())).await.unwrap();
     read_until(&mut c, "tick 1").await;
     let meta = scan(dir.path()).pop().unwrap();
     drop(c);
@@ -149,7 +154,7 @@ async fn fr_s8_missing_shim_falls_back_to_native_resume() {
     // Wait for the shim's end itself (its socket closes with it), not for a fixed time: a shim
     // still alive after a fixed 300 ms under load would answer and look live (#924).
     wait_ended(meta.shim_pid, "the killed shim").await;
-    let all = reattach_all(dir.path(), &HashMap::new()).await;
+    let all = reattach_all(dir.path(), Some(sockets.path()), &HashMap::new()).await;
     assert_eq!(all.len(), 1);
     assert!(matches!(all[0].1, Reattach::Resume));
     assert!(scan(dir.path()).is_empty(), "stale shim files were not removed");
@@ -159,10 +164,11 @@ async fn fr_s8_missing_shim_falls_back_to_native_resume() {
 async fn fr_s8_memory_limit_ends_only_the_offending_session() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
+    let sockets = ScratchSocketDir::new();
     let mut limited = spec("limited", dir.path());
     limited.mem_limit_bytes = Some(1024); // any shell exceeds 1 KiB resident
-    let mut bad = spawn_shim(&shim_bin(), dir.path(), &limited).await.unwrap();
-    let mut good = spawn_shim(&shim_bin(), dir.path(), &spec("good", dir.path())).await.unwrap();
+    let mut bad = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &limited).await.unwrap();
+    let mut good = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec("good", dir.path())).await.unwrap();
 
     assert_eq!(wait_exit(&mut bad).await, "memory-limit");
     bad.ack(u64::MAX).await.unwrap();
@@ -177,12 +183,13 @@ async fn fr_s8_memory_limit_ends_only_the_offending_session() {
 async fn fr_s8_exit_status_is_reported_to_a_reattached_server() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
+    let sockets = ScratchSocketDir::new();
     let mut s = spec("quick", dir.path());
     s.env = vec![("FAKE_TICKS".into(), "2".into())];
-    let c = spawn_shim(&shim_bin(), dir.path(), &s).await.unwrap();
+    let c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &s).await.unwrap();
     drop(c);
     tokio::time::sleep(Duration::from_millis(800)).await; // agent ended while no server attached
-    let Reattach::Live(mut c2) = attach_or_resume(dir.path(), "quick", 0).await else {
+    let Reattach::Live(mut c2) = attach_or_resume(dir.path(), Some(sockets.path()), "quick", 0).await else {
         panic!("shim should linger until the exit is acknowledged")
     };
     assert_eq!(wait_exit(&mut c2).await, "exit:0");
@@ -208,6 +215,7 @@ async fn fr_s8_shim_stderr_log_is_redacted_and_private() {
     let dir = root.path().join("shims");
     std::fs::create_dir_all(&dir).unwrap();
     let _guard = ShimGuard::new(&[dir.as_path()]);
+    let sockets = ScratchSocketDir::new();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let key = format!("AIza{}", "Q".repeat(17) + &"7".repeat(18));
     let long = "w ".repeat(400);
@@ -217,7 +225,7 @@ async fn fr_s8_shim_stderr_log_is_redacted_and_private() {
     let mut s = spec("redact", root.path());
     s.program = PathBuf::from("/bin/sh");
     s.args = vec!["-c".into(), script];
-    let mut c = spawn_shim(&shim_bin(), &dir, &s).await.unwrap();
+    let mut c = spawn_shim(&shim_bin(), &dir, Some(sockets.path()), &s).await.unwrap();
     read_until(&mut c, "done").await;
     wait_exit(&mut c).await;
     c.ack(u64::MAX).await.unwrap();
@@ -268,10 +276,11 @@ fn fr_s8_shim_logs_older_than_the_retention_are_swept() {
 async fn fr_s8_agent_background_jobs_end_with_the_agent() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
+    let sockets = ScratchSocketDir::new();
     let mut s = spec("bg", dir.path());
     s.program = PathBuf::from("/bin/sh");
     s.args = vec!["-c".into(), "sleep 300 & echo \"bg $!\"; exit 0".into()];
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &s).await.unwrap();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &s).await.unwrap();
     let (text, _) = read_until(&mut c, "\n").await;
     let bg: u32 = text
         .lines()
@@ -289,11 +298,12 @@ async fn fr_s8_agent_background_jobs_end_with_the_agent() {
 async fn fr_s8_a_slow_shim_start_is_awaited() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
+    let sockets = ScratchSocketDir::new();
     // The stand-in reads the real shim's path from here (a data file, so nothing is written and
     // then executed by this test).
     std::fs::write(dir.path().join("real-shim.path"), shim_bin().to_string_lossy().as_bytes()).unwrap();
     let slow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/shim/slow-shim.sh");
-    let mut c = spawn_shim(&slow, dir.path(), &spec("slow", dir.path())).await.expect("a slow shim is awaited");
+    let mut c = spawn_shim(&slow, dir.path(), Some(sockets.path()), &spec("slow", dir.path())).await.expect("a slow shim is awaited");
     read_until(&mut c, "tick 1").await;
     stop(c).await;
 }
@@ -304,8 +314,9 @@ async fn fr_s8_a_slow_shim_start_is_awaited() {
 async fn fr_s8_a_shim_that_ends_before_ready_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
+    let sockets = ScratchSocketDir::new();
     let started = std::time::Instant::now();
-    let err = match spawn_shim(Path::new("/usr/bin/false"), dir.path(), &spec("dead", dir.path())).await {
+    let err = match spawn_shim(Path::new("/usr/bin/false"), dir.path(), Some(sockets.path()), &spec("dead", dir.path())).await {
         Ok(_) => panic!("a shim that exits at once cannot be attached"),
         Err(e) => format!("{e:#}"),
     };
@@ -326,9 +337,10 @@ async fn fr_d3a_shim_binds_under_a_deep_shim_dir() {
     let id = "0123456789abcdef0123456789abcdef";
     assert!(dir.path().join(format!("{id}.sock")).as_os_str().len() > 108, "the old path would not fit");
     let _guard = ShimGuard::new(&[dir.path()]);
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec(id, dir.path())).await.expect("the shim starts");
+    let sockets = ScratchSocketDir::new();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec(id, dir.path())).await.expect("the shim starts");
     read_until(&mut c, "tick 1").await;
-    let sock = ember_server::session_shim::socket_path(dir.path(), id).unwrap();
+    let sock = ember_server::session_shim::socket_path(dir.path(), Some(sockets.path()), id).unwrap();
     assert!(sock.exists(), "{}", sock.display());
     assert!(sock.as_os_str().len() <= ember_platform::socket::max_path_len());
     assert!(!sock.starts_with(dir.path()));
@@ -344,7 +356,8 @@ async fn fr_d3a_shim_binds_under_a_deep_shim_dir() {
 async fn fr_s8_a_killed_agents_shim_exits_without_an_acknowledgement() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = ShimGuard::new(&[dir.path()]);
-    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec("k", dir.path())).await.unwrap();
+    let sockets = ScratchSocketDir::new();
+    let mut c = spawn_shim(&shim_bin(), dir.path(), Some(sockets.path()), &spec("k", dir.path())).await.unwrap();
     read_until(&mut c, "tick 1").await;
     let meta = scan(dir.path()).pop().expect("meta file");
     c.kill().await.unwrap();

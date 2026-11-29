@@ -133,16 +133,21 @@ pub struct ShimMeta {
 
 /// The control socket of session `id`'s shim under the shim directory `dir`: a short name from the
 /// canonical `dir` and `id` in the per-user socket directory (SPEC FR-D3a), so two servers with
-/// their own shim directories never share a socket. Fails with the driver's error naming the path
-/// and the limit when it would not fit `sun_path`.
+/// their own shim directories never share a socket. `sockets` replaces the per-user socket
+/// directory (tests give their own; [`spawn_shim`] passes it to the shim as `EMBER_SOCKET_DIR`).
+/// Fails with the driver's error naming the path and the limit when it would not fit `sun_path`.
 #[cfg(unix)]
-pub fn socket_path(dir: &Path, id: &str) -> Result<PathBuf, ember_platform::socket::SocketPathError> {
+pub fn socket_path(
+    dir: &Path,
+    sockets: Option<&Path>,
+    id: &str,
+) -> Result<PathBuf, ember_platform::socket::SocketPathError> {
     use std::os::unix::ffi::OsStrExt;
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut key = canonical.as_os_str().as_bytes().to_vec();
     key.push(0);
     key.extend_from_slice(id.as_bytes());
-    ember_platform::socket::socket_path(&ember_platform::socket::short_name("shim", &key))
+    ember_platform::socket::socket_path_or_default(sockets, &ember_platform::socket::short_name("shim", &key))
 }
 fn meta_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
@@ -236,9 +241,9 @@ async fn copy_stderr_redacted(stderr: tokio::process::ChildStderr, mut log: std:
     }
 }
 
-fn cleanup(dir: &Path, id: &str) {
+fn cleanup(dir: &Path, sockets: Option<&Path>, id: &str) {
     #[cfg(unix)]
-    if let Ok(sock) = socket_path(dir, id) {
+    if let Ok(sock) = socket_path(dir, sockets, id) {
         let _ = std::fs::remove_file(sock);
     }
     for p in [meta_path(dir, id), spec_path(dir, id)] {
@@ -280,7 +285,9 @@ impl Shared {
 #[cfg(unix)]
 pub async fn run_shim(dir: &Path, id: &str) -> anyhow::Result<()> {
     // The socket path first: one that does not fit fails before the agent starts (FR-D3a).
-    let sock = socket_path(dir, id)?;
+    // The socket directory is the one in this process's environment: [`spawn_shim`] sets
+    // `EMBER_SOCKET_DIR` when the server was given its own.
+    let sock = socket_path(dir, None, id)?;
     let spec: ShimSpec = serde_json::from_slice(&std::fs::read(spec_path(dir, id))?)?;
     let _ = std::fs::remove_file(spec_path(dir, id));
     private_dir(dir)?;
@@ -395,7 +402,7 @@ pub async fn run_shim(dir: &Path, id: &str) -> anyhow::Result<()> {
             shared.bump();
             // An end that was asked for (`KILL`) is not kept for a later server (#923).
             tokio::time::sleep(if killed { KILLED_LINGER.min(linger) } else { linger }).await;
-            cleanup(&dir, &id);
+            cleanup(&dir, None, &id);
             std::process::exit(0);
         });
     }
@@ -619,7 +626,7 @@ async fn read_commands(
                 g.exit.is_some() && n >= end
             };
             if done {
-                cleanup(dir, id);
+                cleanup(dir, None, id);
                 std::process::exit(0);
             }
         } else if l == "KILL" {
@@ -710,8 +717,8 @@ impl ShimClient {
 
 /// Connect to a running shim and replay output from `from_offset`.
 #[cfg(unix)]
-pub async fn attach(dir: &Path, id: &str, from_offset: u64) -> anyhow::Result<ShimClient> {
-    let stream = UnixStream::connect(socket_path(dir, id)?).await?;
+pub async fn attach(dir: &Path, sockets: Option<&Path>, id: &str, from_offset: u64) -> anyhow::Result<ShimClient> {
+    let stream = UnixStream::connect(socket_path(dir, sockets, id)?).await?;
     let (r, mut w) = stream.into_split();
     w.write_all(format!("ATTACH {from_offset}\n").as_bytes()).await?;
     let (tx, rx) = mpsc::channel(256);
@@ -747,7 +754,7 @@ pub async fn attach(dir: &Path, id: &str, from_offset: u64) -> anyhow::Result<Sh
 }
 
 #[cfg(not(unix))]
-pub async fn attach(_dir: &Path, _id: &str, _from_offset: u64) -> anyhow::Result<ShimClient> {
+pub async fn attach(_dir: &Path, _sockets: Option<&Path>, _id: &str, _from_offset: u64) -> anyhow::Result<ShimClient> {
     anyhow::bail!("ember-shim is only supported on Unix")
 }
 
@@ -756,6 +763,7 @@ pub async fn attach(_dir: &Path, _id: &str, _from_offset: u64) -> anyhow::Result
 pub async fn spawn_shim(
     shim_bin: &Path,
     dir: &Path,
+    sockets: Option<&Path>,
     spec: &ShimSpec,
 ) -> anyhow::Result<ShimClient> {
     private_dir(dir)?;
@@ -763,7 +771,7 @@ pub async fn spawn_shim(
     let id = spec.session.clone();
     // A socket path that does not fit fails the start here with the driver's error naming the
     // path and the limit, not later as a shim that ends before it is ready (FR-D3a).
-    socket_path(dir, &id)?;
+    socket_path(dir, sockets, &id)?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -781,6 +789,10 @@ pub async fn spawn_shim(
         // The shim writes READY_LINE here once its socket listens (#924).
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
+    if let Some(sockets) = sockets {
+        // The shim binds in the directory this server was given, never in the default.
+        cmd.env(ember_platform::socket::DIR_ENV, sockets);
+    }
     // SAFETY: setsid is async-signal-safe and runs between fork and exec.
     unsafe {
         cmd.pre_exec(|| {
@@ -829,13 +841,14 @@ pub async fn spawn_shim(
             )
         }
     }
-    attach(dir, &id, 0).await
+    attach(dir, sockets, &id, 0).await
 }
 
 #[cfg(not(unix))]
 pub async fn spawn_shim(
     _shim_bin: &Path,
     _dir: &Path,
+    _sockets: Option<&Path>,
     _spec: &ShimSpec,
 ) -> anyhow::Result<ShimClient> {
     anyhow::bail!("ember-shim is only supported on Unix")
@@ -867,11 +880,11 @@ pub enum Reattach {
 
 /// Reattach to a session's shim, or say it must be resumed natively. Stale files of a dead shim
 /// are removed.
-pub async fn attach_or_resume(dir: &Path, id: &str, from_offset: u64) -> Reattach {
-    match attach(dir, id, from_offset).await {
+pub async fn attach_or_resume(dir: &Path, sockets: Option<&Path>, id: &str, from_offset: u64) -> Reattach {
+    match attach(dir, sockets, id, from_offset).await {
         Ok(c) => Reattach::Live(c),
         Err(_) => {
-            cleanup(dir, id);
+            cleanup(dir, sockets, id);
             Reattach::Resume
         }
     }
@@ -879,11 +892,11 @@ pub async fn attach_or_resume(dir: &Path, id: &str, from_offset: u64) -> Reattac
 
 /// Server startup: reattach every shim found under `dir`. `offsets` maps session id to the last
 /// acknowledged offset (missing means 0).
-pub async fn reattach_all(dir: &Path, offsets: &HashMap<String, u64>) -> Vec<(String, Reattach)> {
+pub async fn reattach_all(dir: &Path, sockets: Option<&Path>, offsets: &HashMap<String, u64>) -> Vec<(String, Reattach)> {
     let mut out = Vec::new();
     for m in scan(dir) {
         let from = offsets.get(&m.session).copied().unwrap_or(0);
-        let r = attach_or_resume(dir, &m.session, from).await;
+        let r = attach_or_resume(dir, sockets, &m.session, from).await;
         out.push((m.session, r));
     }
     out

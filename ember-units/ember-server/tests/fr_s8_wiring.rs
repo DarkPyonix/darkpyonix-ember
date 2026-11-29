@@ -24,6 +24,7 @@ use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
 use ember_server::events::{AgentEvent, ApprovalDecision, SessionStatus, TurnOutcome};
 use ember_server::session::{SessionError, Sessions};
 use ember_server::session_shim::{pid_alive, scan};
+use ember_platform::test_support::ScratchSocketDir;
 use ember_server::store::Store;
 use shim_guard::ShimGuard;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -36,11 +37,13 @@ fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn install(dir: &Path) -> Arc<Store> {
+/// `sockets` is the test's socket directory inside the repository (FR-D3a).
+fn install(dir: &Path, sockets: &Path) -> Arc<Store> {
     let store = Arc::new(Store::open_in_memory().unwrap());
     install_runtime(ShimRuntime {
         bin: PathBuf::from(env!("CARGO_BIN_EXE_ember-shim")),
         dir: dir.to_path_buf(),
+        sockets: Some(sockets.to_path_buf()),
         store: store.clone(),
     });
     store
@@ -70,9 +73,10 @@ async fn fr_s8_agent_survives_dropping_the_server_and_a_new_one_reattaches_witho
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
 
     // Server 1 starts the agent and reads the first ticks.
     let proc = spawn_agent(fake_agent_cmd("s-survive", work.path(), 25)).await.unwrap();
@@ -145,9 +149,10 @@ async fn fr_s8_offsets_persist_in_the_store_across_reopen() {
 async fn fr_s8_session_shim_off_keeps_direct_spawn() {
     let _g = LOCK.lock().await;
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    install(shims.path());
+    install(shims.path(), sockets.path());
     std::env::set_var("EMBER_SESSION_SHIM", "off");
     let mut proc = spawn_agent(fake_agent_cmd("s-direct", work.path(), 3)).await.unwrap();
     std::env::remove_var("EMBER_SESSION_SHIM");
@@ -169,8 +174,9 @@ async fn fr_s8_without_a_session_id_or_runtime_the_spawn_is_direct() {
     let proc = spawn_agent(fake_agent_cmd("s-none", work.path(), 1)).await.unwrap();
     assert!(matches!(proc.handle, ProcHandle::Direct(_)));
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
-    install(shims.path());
+    install(shims.path(), sockets.path());
     let mut cmd = fake_agent_cmd("x", work.path(), 1);
     cmd.env.retain(|(k, _)| k != SESSION_ENV);
     let proc = spawn_agent(cmd).await.unwrap();
@@ -192,9 +198,10 @@ async fn fr_s8_claude_adapter_runs_under_the_shim() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    install(shims.path());
+    install(shims.path(), sockets.path());
     let (tx, mut rx) = mpsc::channel(64);
     let mut run = ClaudeCodeAdapter::new(crate_dir().join("tests/fixtures/claude/fake-claude.sh"))
         .start(
@@ -208,7 +215,7 @@ async fn fr_s8_claude_adapter_runs_under_the_shim() {
         .await
         .unwrap();
     assert!(
-        ember_server::session_shim::socket_path(shims.path(), "s-claude").unwrap().exists(),
+        ember_server::session_shim::socket_path(shims.path(), Some(sockets.path()), "s-claude").unwrap().exists(),
         "the agent runs under a shim"
     );
     run.send("hello").await.unwrap();
@@ -288,10 +295,11 @@ fn ended(store: &Store, id: &str) -> bool {
     events_of(store, id).iter().any(|e| matches!(e, AgentEvent::TurnEnded { .. }))
 }
 
-fn runtime(dir: &Path, store: &Arc<Store>) -> ShimRuntime {
+fn runtime(dir: &Path, sockets: &Path, store: &Arc<Store>) -> ShimRuntime {
     ShimRuntime {
         bin: PathBuf::from(env!("CARGO_BIN_EXE_ember-shim")),
         dir: dir.to_path_buf(),
+        sockets: Some(sockets.to_path_buf()),
         store: store.clone(),
     }
 }
@@ -303,9 +311,10 @@ async fn fr_s8_shim_killed_mid_turn_triggers_native_resume_on_next_message() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let bin = crate_dir().join("tests/fixtures/claude/fake-claude.sh");
     let id = store
         .create_session("p", AgentKind::ClaudeCode, work.path().to_str().unwrap(), None, "t")
@@ -336,9 +345,10 @@ async fn fr_s8_crash_between_stdout_read_and_store_commit_replays_event() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
 
     let gate = require_commit("s-commit");
     let proc = spawn_agent(fake_agent_cmd("s-commit", work.path(), 10)).await.unwrap();
@@ -400,9 +410,10 @@ async fn fr_s8_failed_event_store_never_acknowledges_later_output() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let gate = require_commit("s-store-failed");
     let proc = spawn_agent(fake_agent_cmd("s-store-failed", work.path(), 10)).await.unwrap();
     let mut lines = BufReader::new(proc.stdout).lines();
@@ -434,9 +445,10 @@ async fn fr_s8_pending_approval_restored_and_answerable_after_server_crash() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let bin = crate_dir().join("tests/fixtures/claude/fake-claude-approval.sh");
     let id = store
         .create_session("p", AgentKind::ClaudeCode, work.path().to_str().unwrap(), None, "t")
@@ -463,7 +475,7 @@ async fn fr_s8_pending_approval_restored_and_answerable_after_server_crash() {
 
     let sessions =
         Sessions::new(store.clone(), vec![Arc::new(ClaudeCodeAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
-    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), &store)).await;
+    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await;
     assert_eq!(rejoined, vec![id.clone()]);
     sessions
         .answer(&id, "r1", ApprovalDecision::AllowOnce)
@@ -485,9 +497,10 @@ async fn fr_s8_codex_mid_turn_output_drained_and_persisted_after_server_crash() 
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let bin = crate_dir().join("tests/fixtures/codex/fake-app-server.sh");
     let id = store
         .create_session("p", AgentKind::Codex, work.path().to_str().unwrap(), None, "t")
@@ -523,7 +536,7 @@ async fn fr_s8_codex_mid_turn_output_drained_and_persisted_after_server_crash() 
 
     let sessions =
         Sessions::new(store.clone(), vec![Arc::new(CodexAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
-    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), &store)).await;
+    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await;
     assert!(rejoined.is_empty(), "Codex is drained, not rejoined");
     let events = events_of(&store, &id);
     assert!(events.len() > before, "the rest of the turn was stored");
@@ -553,9 +566,10 @@ async fn fr_s8_acp_mid_turn_output_drained_and_persisted_after_server_crash() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let config = || AcpConfig {
         name: "fake-acp-s8".into(),
         command: crate_dir().join("tests/fixtures/acp/fake-acp-agent.sh"),
@@ -594,7 +608,7 @@ async fn fr_s8_acp_mid_turn_output_drained_and_persisted_after_server_crash() {
         store.clone(),
         vec![Arc::new(AcpAdapter::new(config()).unwrap()) as Arc<dyn AgentAdapter>],
     );
-    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), &store)).await;
+    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await;
     assert!(rejoined.is_empty(), "an ACP agent is drained, not rejoined");
     let events = events_of(&store, &id);
     assert!(events.len() > before, "the rest of the turn was stored");
@@ -628,9 +642,10 @@ async fn fr_s8_acp_drain_stores_each_tool_call_once() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let config = || AcpConfig {
         name: "fake-acp-s8".into(),
         command: crate_dir().join("tests/fixtures/acp/fake-acp-agent.sh"),
@@ -683,7 +698,7 @@ async fn fr_s8_acp_drain_stores_each_tool_call_once() {
         store.clone(),
         vec![Arc::new(AcpAdapter::new(config()).unwrap()) as Arc<dyn AgentAdapter>],
     );
-    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), &store)).await;
+    let rejoined = sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await;
     assert!(rejoined.is_empty(), "an ACP agent is drained, not rejoined");
     let events = events_of(&store, &id);
     assert_eq!(calls(&events, "t1"), 1, "the stored call is not repeated: {events:?}");
@@ -705,8 +720,9 @@ async fn fr_s8_update_server_with_three_sessions_running_none_stops_or_loses_tur
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let bin = crate_dir().join("tests/fixtures/claude/fake-claude-ticks.sh");
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
     let ids: Vec<String> = dirs
@@ -758,7 +774,7 @@ async fn fr_s8_update_server_with_three_sessions_running_none_stops_or_loses_tur
 
     let sessions =
         Sessions::new(store.clone(), vec![Arc::new(ClaudeCodeAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
-    let mut rejoined = sessions.rejoin_shims(&runtime(shims.path(), &store)).await;
+    let mut rejoined = sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await;
     rejoined.sort();
     let mut expect = ids.clone();
     expect.sort();
@@ -783,10 +799,11 @@ async fn fr_s8_antigravity_turn_survives_server_restart() {
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let bin = crate_dir().join("tests/fixtures/agy/fake-agy-ticks.sh");
     let id = store.create_session("p", AgentKind::Antigravity, work.path().to_str().unwrap(), None, "t").unwrap().id;
     {
@@ -804,7 +821,7 @@ async fn fr_s8_antigravity_turn_survives_server_restart() {
     let hooks = HookBroker::new();
     hooks.set_base_url("http://127.0.0.1:1");
     let sessions = Sessions::new(store.clone(), vec![Arc::new(AntigravityAdapter::new(bin, home.path(), hooks)) as Arc<dyn AgentAdapter>]);
-    assert_eq!(sessions.rejoin_shims(&runtime(shims.path(), &store)).await, vec![id.clone()]);
+    assert_eq!(sessions.rejoin_shims(&runtime(shims.path(), sockets.path(), &store)).await, vec![id.clone()]);
     wait_for("Antigravity turn end", || ended(&store, &id)).await;
     let text: String = events_of(&store, &id).iter().filter_map(|e| match e { AgentEvent::AssistantDelta { text } => Some(text.clone()), _ => None }).collect();
     assert!(text.contains("tick 25 "), "{text}");
@@ -845,9 +862,10 @@ async fn fr_s8_per_session_memory_limit_from_the_start_request_ends_only_that_se
     std::env::remove_var("EMBER_SESSION_MEM_LIMIT_MB");
     std::env::set_var("EMBER_SESSION_MEM_POLL_MS", "100");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let _store = install(shims.path());
+    let _store = install(shims.path(), sockets.path());
 
     let hog = spawn_agent(memhog_cmd("s-hog", work.path(), Some(1))).await.unwrap();
     let free = spawn_agent(memhog_cmd("s-free", work.path(), None)).await.unwrap();
@@ -943,9 +961,10 @@ async fn fr_s8_recovery_drains_a_running_acp_session_in_the_background_and_guard
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let kind = AcpAdapter::new(acp_recovery_config()).unwrap().kind();
     let id = store.create_session("p", kind, work.path().to_str().unwrap(), None, "t").unwrap().id;
 
@@ -976,7 +995,7 @@ async fn fr_s8_recovery_drains_a_running_acp_session_in_the_background_and_guard
         store.clone(),
         vec![Arc::new(AcpAdapter::new(acp_recovery_config()).unwrap()) as Arc<dyn AgentAdapter>],
     );
-    let recovery = sessions.recover_after_restart(Some(&runtime(shims.path(), &store))).await.unwrap();
+    let recovery = sessions.recover_after_restart(Some(&runtime(shims.path(), sockets.path(), &store))).await.unwrap();
     assert_eq!(recovery.draining, vec![id.clone()], "the interrupted turn is being drained");
     assert!(recovery.rejoined.is_empty(), "an ACP agent is drained, not rejoined");
     assert_eq!(recovery.reset, 0, "a draining session is not marked idle");
@@ -1030,9 +1049,10 @@ async fn fr_s8_recovery_keeps_a_rejoined_session_mid_turn_and_marks_an_orphan_id
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    let store = install(shims.path());
+    let store = install(shims.path(), sockets.path());
     let bin = crate_dir().join("tests/fixtures/claude/fake-claude-approval.sh");
     let id = store
         .create_session("p", AgentKind::ClaudeCode, work.path().to_str().unwrap(), None, "t")
@@ -1059,7 +1079,7 @@ async fn fr_s8_recovery_keeps_a_rejoined_session_mid_turn_and_marks_an_orphan_id
 
     let sessions =
         Sessions::new(store.clone(), vec![Arc::new(ClaudeCodeAdapter::new(bin)) as Arc<dyn AgentAdapter>]);
-    let recovery = sessions.recover_after_restart(Some(&runtime(shims.path(), &store))).await.unwrap();
+    let recovery = sessions.recover_after_restart(Some(&runtime(shims.path(), sockets.path(), &store))).await.unwrap();
     assert_eq!(recovery.rejoined, vec![id.clone()]);
     assert!(recovery.draining.is_empty());
     assert_eq!(recovery.reset, 1, "only the orphan is marked idle");
@@ -1124,9 +1144,10 @@ async fn fr_s8_shutdown_after_kill_lets_the_shim_exit() {
     std::env::remove_var("EMBER_SESSION_SHIM");
     std::env::remove_var("EMBER_SESSION_MEM_LIMIT_MB");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    install(shims.path());
+    install(shims.path(), sockets.path());
     // memhog ignores its stdin, so closing it does not end the session: shutdown has to kill.
     let proc = spawn_agent(memhog_cmd("s-kill", work.path(), None)).await.unwrap();
     let shim = scan(shims.path()).into_iter().find(|m| m.session == "s-kill").expect("a shim").shim_pid;
@@ -1145,9 +1166,10 @@ async fn fr_s8_shutdown_after_the_reader_was_dropped_lets_the_shim_exit() {
     std::env::remove_var("EMBER_SESSION_SHIM");
     std::env::remove_var("EMBER_SESSION_MEM_LIMIT_MB");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
-    install(shims.path());
+    install(shims.path(), sockets.path());
     let proc = spawn_agent(fake_agent_cmd("s-dropped", work.path(), 1000)).await.unwrap();
     let shim = scan(shims.path()).into_iter().find(|m| m.session == "s-dropped").expect("a shim").shim_pid;
     let mut lines = BufReader::new(proc.stdout).lines();

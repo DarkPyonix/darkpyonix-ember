@@ -22,7 +22,6 @@ pub mod guest_door;
 pub mod history;
 pub mod mcp;
 pub mod members;
-pub mod ose;
 pub mod owner;
 pub mod projects;
 pub mod runtime_dir;

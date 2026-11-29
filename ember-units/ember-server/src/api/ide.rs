@@ -62,16 +62,18 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_node::client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_node::editor_manager::{EditorRelays, ManagerError, ManagerSource, RelayLookupError, OSE_RUNTIME};
-use ember_node::ose_api::{pump_ose_relay, OseLaunchResponse, OseRelayStream, OseTarget};
-use ember_node::proto::ErrorCode;
+use ember_network::node_proto::client::OseRelayStream;
+use ember_node::ose_api::pump_ose_relay;
+use ember_network::node_proto::editor::{OseLaunchResponse, OseTarget};
+use ember_network::node_proto::ErrorCode;
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::computers::{Computer, Computers, LOCAL, LOCAL_NAME};
-use crate::ose::valid_computer_id;
+use ember_node::ose::valid_computer_id;
 use crate::session::Sessions;
 use crate::store::SessionRecord;
 
@@ -1132,7 +1134,7 @@ mod tests {
     /// manager codes pass through.
     #[test]
     fn fr_w4c_node_vscode_pick_answers_the_launch_or_a_coded_error() {
-        use ember_node::proto::ErrorBody;
+        use ember_network::node_proto::ErrorBody;
         let dir = tempfile::tempdir().unwrap();
         let rec = record(dir.path());
         let computer = IdeComputer {

@@ -38,7 +38,7 @@
 //! The node token (`dpn_`, 366 bits) is minted by the server at confirm, never before, and the
 //! node never chooses it. It never crosses the network in clear (FR-C2d, #540): the door seals
 //! it to the one-time key the node sent at redeem ([`NodeInfo::enrol_key`],
-//! `ember_node::enrol_seal`), and a redeem without such a key is refused. The registry keeps it in clear (it presents it as a bearer, like every
+//! `ember_network::node_proto::enrol_seal`), and a redeem without such a key is refused. The registry keeps it in clear (it presents it as a bearer, like every
 //! computer). The pending copy for delivery is kept in MEMORY only (`Enrol::pending`), never in
 //! SQLite: it is handed to the node once by [`Enrol::take_delivery`] and wiped. A server restart
 //! between the confirm and the delivery loses it; the next look at the enrolment reads `expired`,
@@ -318,7 +318,7 @@ impl NodeInfo {
             node_version: String::new(),
             url: None,
             peer_id: None,
-            enrol_key: Some(ember_node::enrol_seal::NodeKey::generate().public_hex()),
+            enrol_key: Some(ember_network::node_proto::enrol_seal::NodeKey::generate().public_hex()),
         }
     }
 
@@ -358,7 +358,7 @@ impl NodeInfo {
         };
         // FR-C2d: no enrol key, no redeem. A key of the wrong shape or a weak point (one the
         // token could not be sealed to) is refused here, before the code is spent.
-        let enrol_key = self.enrol_key.as_ref().filter(|k| ember_node::enrol_seal::key_ok(k))?.clone();
+        let enrol_key = self.enrol_key.as_ref().filter(|k| ember_network::node_proto::enrol_seal::key_ok(k))?.clone();
         let out = NodeInfo {
             hostname: text(&self.hostname, 1, MAX_INFO_CHARS)?,
             os: text(&self.os, 0, MAX_INFO_CHARS)?,
@@ -404,7 +404,7 @@ pub struct Redeemed {
     /// service holds no identity key (FR-C2j, #541).
     pub server_peer_id: Option<String>,
     /// The identity's signature over this enrol id and the node's enrol key
-    /// (`ember_node::enrol_seal::sign_proof`, 128 hex). Present exactly when `server_peer_id` is.
+    /// (`ember_network::node_proto::enrol_seal::sign_proof`, 128 hex). Present exactly when `server_peer_id` is.
     pub server_proof: Option<String>,
 }
 
@@ -1080,7 +1080,7 @@ impl Enrol {
                 // redeem. Signing happens only after the code was accepted: nobody gets a
                 // signature from the server without a valid code.
                 let server_proof = match (&self.server_key, &info.enrol_key) {
-                    (Some(key), Some(node_key)) => ember_node::enrol_seal::sign_proof(key, &enrol_id, node_key),
+                    (Some(key), Some(node_key)) => ember_network::node_proto::enrol_seal::sign_proof(key, &enrol_id, node_key),
                     _ => None,
                 };
                 let server_peer_id = self.server_identity.clone().filter(|_| server_proof.is_some());
@@ -1900,7 +1900,7 @@ mod tests {
     fn fr_c2d_the_delivery_names_the_key_the_node_sent_and_the_node_opens_the_seal() {
         let (_, e) = svc();
         let fake = Fake::default();
-        let node = ember_node::enrol_seal::NodeKey::generate();
+        let node = ember_network::node_proto::enrol_seal::NodeKey::generate();
         let m = mint(&e, T0);
         let r = e.redeem(m.code.expose(), &info().with_enrol_key(&node.public_hex()), T0 + 1, SRC).unwrap();
         e.confirm(&r.enrol_id, None, None, T0 + 10, &fake).unwrap();
@@ -1908,10 +1908,10 @@ mod tests {
             Delivery::Joined { token, enrol_key, .. } => {
                 assert_eq!(enrol_key, node.public_hex());
                 // What the door does with it: the node opens the seal, nobody else does.
-                let sealed = ember_node::enrol_seal::seal(&r.enrol_id, &enrol_key, token.expose()).unwrap();
+                let sealed = ember_network::node_proto::enrol_seal::seal(&r.enrol_id, &enrol_key, token.expose()).unwrap();
                 assert_eq!(node.open(&r.enrol_id, &sealed).unwrap().as_str(), token.expose());
                 assert_eq!(token.expose(), fake.token(0));
-                let other = ember_node::enrol_seal::NodeKey::generate();
+                let other = ember_network::node_proto::enrol_seal::NodeKey::generate();
                 assert!(other.open(&r.enrol_id, &sealed).is_err());
             }
             other => panic!("{other:?}"),
@@ -1940,7 +1940,7 @@ mod tests {
 
     #[test]
     fn fr_c2j_redeem_answer_proves_the_server_identity_for_this_node_key() {
-        use ember_node::enrol_seal::{verify_proof, NodeKey};
+        use ember_network::node_proto::enrol_seal::{verify_proof, NodeKey};
         let (_, id) = server_key(0x21);
         let e = enrol_with(Some(0x21));
         let node = NodeKey::generate().public_hex();
@@ -2809,7 +2809,7 @@ mod tests {
             node_version: "0.1.0".into(),
             url: Some("http://10.0.0.7:8741".into()),
             peer_id: Some("ab".repeat(32)),
-            enrol_key: Some(ember_node::enrol_seal::NodeKey::from_bytes([7u8; 32]).public_hex()),
+            enrol_key: Some(ember_network::node_proto::enrol_seal::NodeKey::from_bytes([7u8; 32]).public_hex()),
         };
         let r = e.redeem(m.code.expose(), &good, T0 + 2, SRC).unwrap();
         let d = e.status_detail(&r.enrol_id, T0 + 3).unwrap();

@@ -10,8 +10,8 @@
 //! | Server OS | Mechanism (feature) | Privileges |
 //! |-|-|-|
 //! | macOS (Mac mini) | loopback NFSv3 server in this process ([`nfs`], `nfsserve`) + `/sbin/mount_nfs` (`mount-nfs`) | none for a mount point this user owns **[U]**; creating a missing mount point outside the user's directories needs a one-time `sudo` (and `/etc/auto_master` for `/home`, `/etc/synthetic.conf` for a new top-level directory) |
-//! | Linux (Raspberry Pi) | FUSE in this process ([`fuse`], `fuser`) via setuid `fusermount3` (`mount-fuse`) | none for an owned mount point (package `fuse3`); creating `/Users/<u>/…` or `/home/<other>/…` needs a one-time `sudo mkdir`+`chown` |
-//! | Windows | a ProjFS projection of this process ([`served`], `ember_platform::projfs`) in a new directory under [`ENV_MOUNT_DIR`] (`mount-projfs`) | none; the Windows feature `Client-ProjFS` is turned on once by an administrator |
+//! | Linux (Raspberry Pi) | FUSE in this process ([`served`] over `ember_platform::fuse`, `fuser`) via setuid `fusermount3` (`mount-fuse`) | none for an owned mount point (package `fuse3`); creating `/Users/<u>/…` or `/home/<other>/…` needs a one-time `sudo mkdir`+`chown` |
+//! | Windows | a ProjFS projection of this process ([`served`] over `ember_platform::projfs`) in a new directory under [`ENV_MOUNT_DIR`] (`mount-projfs`) | none; the Windows feature `Client-ProjFS` is turned on once by an administrator |
 //!
 //! On Windows a node's path (`/Users/a/proj`) is not a path there, so the mount is not at the
 //! node's path: [`Mounter::place`] picks a new directory and [`ProjectMounts::acquire`] returns
@@ -51,8 +51,6 @@ use ember_network::transport::Dialer;
 use super::Computer;
 
 pub mod cmd;
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-pub mod fuse;
 #[cfg(feature = "mount-nfs")]
 pub mod nfs;
 pub mod remote_fs;
@@ -60,6 +58,13 @@ pub mod served;
 
 use cmd::{MountPoint, Os};
 use remote_fs::{CacheConfig, FsErr, NodeFs, RemoteFs, ROOT_ID};
+
+/// Whether this build mounts with FUSE: the `mount-fuse` feature on an OS where the platform
+/// driver has FUSE (Linux).
+#[cfg(feature = "mount-fuse")]
+const FUSE: bool = ember_platform::fuse::AVAILABLE;
+#[cfg(not(feature = "mount-fuse"))]
+const FUSE: bool = false;
 
 /// `off`, `nfs`, `fuse`, `projfs` or `auto` (default): which mechanism mounts project directories.
 pub const ENV_MOUNT: &str = "EMBER_MOUNT";
@@ -110,7 +115,7 @@ impl MountSettings {
     }
 
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> MountSettings {
-        let auto = if cfg!(all(feature = "mount-fuse", target_os = "linux")) {
+        let auto = if FUSE {
             Mechanism::Fuse
         } else if PROJFS {
             Mechanism::Projfs
@@ -266,16 +271,16 @@ impl Mounter for NfsMounter {
     }
 }
 
-/// In-process FUSE (Linux).
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+/// In-process FUSE (Linux; the driver answers `Unsupported` elsewhere).
+#[cfg(feature = "mount-fuse")]
 pub struct FuseMounter {
     pub ttl: Duration,
 }
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-struct FuseActive(fuse::FuseMount);
+#[cfg(feature = "mount-fuse")]
+struct FuseActive(ember_platform::fuse::Mount);
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 #[async_trait]
 impl ActiveMount for FuseActive {
     async fn unmount(self: Box<Self>) -> anyhow::Result<()> {
@@ -285,7 +290,7 @@ impl ActiveMount for FuseActive {
     }
 }
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 #[async_trait]
 impl Mounter for FuseMounter {
     fn name(&self) -> &'static str {
@@ -294,7 +299,8 @@ impl Mounter for FuseMounter {
 
     async fn mount(&self, fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>> {
         let (rt, ttl, at) = (tokio::runtime::Handle::current(), self.ttl, at.to_path_buf());
-        let m = tokio::task::spawn_blocking(move || fuse::FuseMount::mount(fs, &at, ttl, rt)).await??;
+        // `RemoteFs` is the served filesystem (`served`), which the driver mounts through FUSE.
+        let m = tokio::task::spawn_blocking(move || ember_platform::fuse::mount(fs, &at, ttl, rt)).await??;
         Ok(Box::new(FuseActive(m)))
     }
 
@@ -405,8 +411,8 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
             Some(os) => Arc::new(NfsMounter { os }),
             None => Arc::new(NoMount),
         },
-        #[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-        Mechanism::Fuse => Arc::new(FuseMounter { ttl: settings.cache.attr_ttl }),
+        #[cfg(feature = "mount-fuse")]
+        Mechanism::Fuse if FUSE => Arc::new(FuseMounter { ttl: settings.cache.attr_ttl }),
         #[cfg(feature = "mount-projfs")]
         Mechanism::Projfs => Arc::new(ProjfsMounter::new(settings.mount_dir.clone())),
         _ => Arc::new(NoMount),
@@ -422,7 +428,7 @@ pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc
 /// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
 /// over HTTP for a URL, over the transport through `dialer` for a peer-addressed computer,
 /// with every request bounded by the deadline
-/// ([`ember_node::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
+/// ([`ember_network::node_proto::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
 /// get one with the server's own dialer.
 pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {
@@ -594,7 +600,7 @@ impl ProjectMounts {
             .map_err(|e| MountError::Unreachable { computer: computer.name.clone(), error: format!("{e:#}") })?;
         let fs = Arc::new(RemoteFs::new(node, root.to_path_buf(), self.settings.cache.clone()));
         match fs.getattr(ROOT_ID).await {
-            Ok(a) if a.kind == ember_node::proto::FileKind::Dir => {}
+            Ok(a) if a.kind == ember_network::node_proto::FileKind::Dir => {}
             Ok(_) => return Err(MountError::NotADirectory { path: root.into(), computer: computer.name.clone() }),
             Err(FsErr::NoEnt) => {
                 return Err(MountError::MissingOnNode { path: root.into(), computer: computer.name.clone() })
@@ -851,6 +857,20 @@ pub(crate) mod tests {
     use super::remote_fs::tests::FakeNode;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn fr_d3_fuse_is_chosen_only_where_it_is_built_and_the_driver_has_it() {
+        let auto = MountSettings::from_vars(|_| None);
+        if FUSE {
+            assert_eq!(auto.mechanism, Mechanism::Fuse);
+        } else {
+            assert_ne!(auto.mechanism, Mechanism::Fuse);
+        }
+        let asked = MountSettings::from_vars(|k| (k == ENV_MOUNT).then(|| "fuse".to_string()));
+        assert_eq!(asked.mechanism, Mechanism::Fuse);
+        let m = mounter_for(&asked);
+        assert_eq!(m.name(), if FUSE { "fuse" } else { "none" }, "no FUSE mounter where it cannot mount");
+    }
 
     /// Records mounts instead of calling the kernel.
     #[derive(Default)]

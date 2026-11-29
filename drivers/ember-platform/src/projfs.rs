@@ -54,7 +54,7 @@ use tokio::runtime::Handle;
 use crate::vfs::{Attr, Errno, Filesystem, Kind, SetAttr, ROOT};
 
 /// Whether [`Projection::start`] can project on this OS (Windows).
-pub const AVAILABLE: bool = cfg!(windows);
+pub const AVAILABLE: bool = crate::os::CURRENT.is_windows();
 
 /// How to turn ProjFS on, for errors.
 pub const ENABLE_HINT: &str = "turn on ProjFS once as an administrator: \
@@ -699,51 +699,6 @@ impl<F: Filesystem> Control for Provider<F> {
     }
 }
 
-/// A filesystem with nothing in it, for clearing a root left by an earlier run.
-struct Nothing;
-
-impl Filesystem for Nothing {
-    fn label(&self) -> String {
-        "nothing".into()
-    }
-    async fn lookup(&self, _: u64, _: &OsStr) -> Result<Attr, Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn getattr(&self, _: u64) -> Result<Attr, Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn setattr(&self, _: u64, _: SetAttr) -> Result<Attr, Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn readlink(&self, _: u64) -> Result<PathBuf, Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn mkdir(&self, _: u64, _: &OsStr, _: Option<u32>) -> Result<Attr, Errno> {
-        Err(libc::EROFS)
-    }
-    async fn remove(&self, _: u64, _: &OsStr) -> Result<(), Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn symlink(&self, _: u64, _: &OsStr, _: &Path) -> Result<Attr, Errno> {
-        Err(libc::EROFS)
-    }
-    async fn rename(&self, _: u64, _: &OsStr, _: u64, _: &OsStr) -> Result<(), Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn read(&self, _: u64, _: u64, _: u32) -> Result<Vec<u8>, Errno> {
-        Err(libc::ENOENT)
-    }
-    async fn write(&self, _: u64, _: u64, _: &[u8]) -> Result<(), Errno> {
-        Err(libc::EROFS)
-    }
-    async fn readdir(&self, _: u64) -> Result<Vec<(std::ffi::OsString, Attr)>, Errno> {
-        Ok(Vec::new())
-    }
-    async fn create(&self, _: u64, _: &OsStr, _: SetAttr, _: bool) -> Result<Attr, Errno> {
-        Err(libc::EROFS)
-    }
-}
-
 /// A running projection; [`Projection::stop`] ends it.
 pub struct Projection {
     session: backend::Session,
@@ -795,7 +750,7 @@ pub fn discard(root: &Path, rt: Handle) -> io::Result<()> {
     if !AVAILABLE || backend::check().is_err() {
         return std::fs::remove_dir_all(root);
     }
-    let provider = Arc::new(Provider::new(Arc::new(Nothing), root.to_path_buf()));
+    let provider = Arc::new(Provider::new(Arc::new(crate::vfs::Empty), root.to_path_buf()));
     provider.detach();
     match backend::start(provider, root, rt) {
         Ok(session) => session.stop(),

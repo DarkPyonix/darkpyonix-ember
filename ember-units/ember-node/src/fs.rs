@@ -50,7 +50,7 @@ use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ember_platform::fs::{io_errno, mtime_ms, sha256_bytes, sha256_file, sha256_reader};
 
 use crate::policy::PathPolicy;
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {

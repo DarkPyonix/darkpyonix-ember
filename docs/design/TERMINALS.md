@@ -76,7 +76,7 @@ editor), agents and people are clients that attach and detach.
 
 Code: `ember-units/ember-node/src/term/` (`mod.rs` registry, `session.rs` one session, `screen.rs` VT model,
 `pty.rs` PTY + keeper, `store.rs` metadata), routes in `ember-units/ember-node/src/api.rs`, wire types in
-`ember-units/ember-node/src/proto.rs`, typed client in `ember-units/ember-node/src/client.rs`.
+`drivers/ember-network/src/node_proto/wire.rs`, typed client in `drivers/ember-network/src/node_proto/client/`.
 
 A persistent session is separate from `/exec` (whose PTY lives as long as its WebSocket) and
 from jobs (pipes, no terminal). It is created by one request and runs until the program exits or

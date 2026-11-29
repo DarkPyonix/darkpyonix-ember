@@ -1,6 +1,6 @@
 //! [`RemoteFs`] as the platform driver's served filesystem ([`ember_platform::vfs::Filesystem`]),
-//! which the driver puts into the OS: a ProjFS projection on a Windows server (feature
-//! `mount-projfs`, SPEC `FR-X8`).
+//! which the driver puts into the OS: FUSE on a Linux server (feature `mount-fuse`, SPEC `FR-X2`)
+//! and a ProjFS projection on a Windows server (feature `mount-projfs`, SPEC `FR-X8`).
 //!
 //! [`RemoteFs`] bounds every node call, so every request gets an answer (a network error or a
 //! timeout at worst) and no process waits forever.
@@ -8,7 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use ember_node::proto::{FileKind, SetTime};
+use ember_network::node_proto::{FileKind, SetTime};
 use ember_platform::vfs;
 
 use super::remote_fs::{Attr, FsErr, RemoteFs, SetAttr};
@@ -124,12 +124,26 @@ mod tests {
         OsStr::new(s)
     }
 
+    #[test]
+    fn fr_x2_node_attributes_map_to_the_driver_and_back() {
+        assert_eq!(ROOT_ID, vfs::ROOT, "the served root inode is the node tree's root");
+        let a = Attr { id: 9, kind: FileKind::Other, size: 3, perm: 0o600, nlink: 2, mtime_ms: 5, atime_ms: 4, ctime_ms: 6 };
+        assert_eq!(
+            attr(a),
+            vfs::Attr { id: 9, kind: vfs::Kind::File, size: 3, perm: 0o600, nlink: 2, atime_ms: 4, mtime_ms: 5, ctime_ms: 6 }
+        );
+        let s = set_attr(vfs::SetAttr { perm: Some(0o640), size: Some(0), atime: Some(vfs::SetTime::Now), mtime: Some(vfs::SetTime::UnixMs(7)) });
+        assert_eq!(s.perm, Some(0o640));
+        assert_eq!(s.size, Some(0));
+        assert_eq!(s.atime, Some(SetTime::Now));
+        assert_eq!(s.mtime, Some(SetTime::UnixMs(7)));
+    }
+
     /// FR-X8: the project mount's file calls (lstat, list, read, pwrite, create new, mkdir,
     /// remove, rename, symlink, readlink, setattr) reach the node through the served filesystem
     /// a Windows server projects.
     #[tokio::test]
     async fn fr_x8_the_served_filesystem_reaches_the_node_for_every_file_call() {
-        assert_eq!(vfs::ROOT, ROOT_ID);
         let (node, fs) = served();
         let root = Filesystem::getattr(&fs, vfs::ROOT).await.unwrap();
         assert_eq!(root.kind, vfs::Kind::Dir);

@@ -1,4 +1,5 @@
-//! Wire types shared by the daemon ([`crate::api`]) and the client ([`crate::client`]).
+//! Wire types shared by the node daemon (ember-node's `api`) and its client (`node_proto::client`,
+//! feature `node-client`).
 //!
 //! Every request and response is JSON. Byte payloads (file contents, process output, stdin) are
 //! base64 strings so that one encoding carries over any transport. The node ↔ server transport

@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_node::client::{NodeClient, TermAttachment};
+use ember_network::node_proto::client::{NodeClient, TermAttachment};
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
@@ -348,7 +348,7 @@ async fn kill_ends_the_session_and_finished_sessions_replay_their_output() {
         // Finished sessions can be forgotten; running ones cannot.
         let running = f.client.term_create(&req(&f.root, &["sleep", "30"])).await.unwrap().term;
         let e = f.client.term_remove(&running.id).await.unwrap_err();
-        assert!(matches!(e, ember_node::client::ClientError::Api { status: 409, .. }), "{e:?}");
+        assert!(matches!(e, ember_network::node_proto::client::ClientError::Api { status: 409, .. }), "{e:?}");
         f.client.term_remove(&t.id).await.unwrap();
         assert_eq!(f.client.term(&t.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
         f.client.term_kill(&running.id, Some(9)).await.unwrap();

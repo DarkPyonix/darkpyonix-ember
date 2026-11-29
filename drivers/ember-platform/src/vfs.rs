@@ -1,6 +1,6 @@
 //! A filesystem this process serves to the OS (SPEC `FR-X2`, `FR-X8`): the operations a unit
-//! implements once, and each OS front end of the driver ([`crate::projfs`] on Windows) puts into
-//! the kernel.
+//! implements once, and each OS front end of the driver puts into the kernel (`crate::fuse` on
+//! Linux, `crate::projfs` on Windows).
 //!
 //! Inodes are numbers the filesystem hands out; [`ROOT`] is the root directory. Reads and writes
 //! go by inode (no open file state). A failed operation answers an errno value (`libc::ENOENT`
@@ -85,4 +85,68 @@ pub fn time_of(ms: u64) -> SystemTime {
 /// A `SystemTime` as milliseconds since the Unix epoch (0 before it).
 pub fn ms_of(t: SystemTime) -> u64 {
     t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// A filesystem with nothing in it that takes no change: for clearing a ProjFS root an earlier
+/// run left, and for tests of a front end that never gets as far as a call.
+pub struct Empty;
+
+impl Filesystem for Empty {
+    fn label(&self) -> String {
+        "empty".into()
+    }
+    async fn lookup(&self, _: u64, _: &OsStr) -> Result<Attr, Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn getattr(&self, _: u64) -> Result<Attr, Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn setattr(&self, _: u64, _: SetAttr) -> Result<Attr, Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn readlink(&self, _: u64) -> Result<PathBuf, Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn mkdir(&self, _: u64, _: &OsStr, _: Option<u32>) -> Result<Attr, Errno> {
+        Err(libc::EROFS)
+    }
+    async fn remove(&self, _: u64, _: &OsStr) -> Result<(), Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn symlink(&self, _: u64, _: &OsStr, _: &Path) -> Result<Attr, Errno> {
+        Err(libc::EROFS)
+    }
+    async fn rename(&self, _: u64, _: &OsStr, _: u64, _: &OsStr) -> Result<(), Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn read(&self, _: u64, _: u64, _: u32) -> Result<Vec<u8>, Errno> {
+        Err(libc::ENOENT)
+    }
+    async fn write(&self, _: u64, _: u64, _: &[u8]) -> Result<(), Errno> {
+        Err(libc::EROFS)
+    }
+    async fn readdir(&self, _: u64) -> Result<Vec<(OsString, Attr)>, Errno> {
+        Ok(Vec::new())
+    }
+    async fn create(&self, _: u64, _: &OsStr, _: SetAttr, _: bool) -> Result<Attr, Errno> {
+        Err(libc::EROFS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr_x2_times_round_trip_through_milliseconds() {
+        assert_eq!(ms_of(time_of(1_700_000_000_123)), 1_700_000_000_123);
+        assert_eq!(ms_of(SystemTime::UNIX_EPOCH - Duration::from_secs(1)), 0);
+    }
+
+    #[tokio::test]
+    async fn fr_x8_the_empty_filesystem_has_nothing_and_takes_nothing() {
+        assert_eq!(Empty.getattr(ROOT).await.unwrap_err(), libc::ENOENT);
+        assert!(Empty.readdir(ROOT).await.unwrap().is_empty());
+        assert_eq!(Empty.create(ROOT, OsStr::new("a"), SetAttr::default(), true).await.unwrap_err(), libc::EROFS);
+    }
 }

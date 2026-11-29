@@ -24,7 +24,7 @@ use ember_server::api::ide_extensions::{
 };
 use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::{self, Computers, Registry};
-use ember_server::ose::{InstallError, OseManager};
+use ember_node::ose::{InstallError, OseManager};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};

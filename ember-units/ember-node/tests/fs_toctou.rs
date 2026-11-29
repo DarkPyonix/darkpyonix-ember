@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ember_node::fs;
 use ember_node::policy::PathPolicy;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 
 const ROUNDS: usize = 3000;
 

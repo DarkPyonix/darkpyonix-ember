@@ -319,6 +319,15 @@ jobs:
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
         run: cargo clippy --locked -- -D warnings
+      # The merged client crate is built twice (default features, then `ide-webview`); two full
+      # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
+      - name: Free disk space
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af > /dev/null 2>&1 || true
+          df -h /
       - name: Renderer system libraries
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
@@ -353,6 +362,11 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           set -o pipefail
+          # The previous step's test executables (one per file in tests/, each a full link of
+          # the client) and the client's own artifacts are not reused by the feature build.
+          find target/debug/deps -maxdepth 1 -type f -perm -u+x -delete
+          rm -rf target/debug/deps/libember_client-* target/debug/deps/ember_client-* target/debug/incremental
+          df -h .
           log="$RUNNER_TEMP/ide-webview-build.log"
           run() {
             if ! "$@" > "$log" 2>&1; then

@@ -3,33 +3,42 @@
 # Per INTENT D44 Option A and SPEC FR-E8: only the editor window's webview host module
 # may interface with platform webviews for extension content.
 #
-# 1. Sources: no webview API is named in launcher-process code (ember/app/ and ember/client/).
-# 2. Manifests: no webview crate is declared there.
-# 3. Dependency graph: if cargo is available, no webview crate is reachable from ember-app on
-#    any target (`cargo tree --target all`; resolves the graph without compiling).
+# The client is one crate, ember-units/ember-client/ (INTENT D58). The standalone IDE window
+# host is its feature `ide-webview` (src/ide_webview/ and the ember-ide-webview binary), off by
+# default, and the launcher binary ember-app is built with the default features.
 #
-# ember/app/tests/no_webview.rs runs the same checks under `cargo test`.
+# 1. Sources: no webview API is named in the crate's sources, except in the IDE window host
+#    (src/ide_webview/, src/bin/ember-ide-webview.rs), the message protocol it speaks
+#    (src/bridge/, which links no webview) and the editor's webview host model
+#    (src/editor/webview/, src/app/ui/editor_webview*).
+# 2. Manifest: a webview crate is declared only as an optional dependency, and `ide-webview`
+#    is not a default feature.
+# 3. Dependency graph: if cargo is available, no webview crate is reachable from the crate
+#    with its default features on any target (`cargo tree --target all`, without
+#    `--features ide-webview`; resolves the graph without compiling).
+#
+# ember-units/ember-client/tests/no_webview.rs runs the same checks under `cargo test`.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
-dirs=()
-for d in ember/app ember/client; do
-  [ -d "$d" ] && dirs+=("$d")
-done
-if [ "${#dirs[@]}" -eq 0 ]; then
-  echo "no launcher crates on this ref; skipping"
+crate=ember-units/ember-client
+if [ ! -f "$crate/Cargo.toml" ]; then
+  echo "no client crate on this ref; skipping"
   exit 0
 fi
 
 fail=0
 
-# 1. webview APIs in sources (tests excluded: they name what they forbid; editor webview host module
-# is allowed per INTENT D44 Option A and SPEC FR-E8).
+# 1. webview APIs in sources (tests are not scanned: they name what they forbid).
 api_re='WKWebView|WebView2|ICoreWebView2|android[./]webkit[./]WebView|webkit2gtk|WebKitGTK|wry::|tauri::|dioxus_desktop'
 hits="$(
-  find "${dirs[@]}" \( -path '*/target' -o -path '*/tests' -o -path '*/src/ui/editor_webview.rs' -o -path '*/src/ui/editor_webview/*' \) -prune -o -type f -name '*.rs' -print0 \
+  find "$crate/src" \( \
+      -path "$crate/src/ide_webview" -o -path "$crate/src/bin/ember-ide-webview.rs" \
+      -o -path "$crate/src/bridge" -o -path "$crate/src/editor/webview" \
+      -o -path "$crate/src/app/ui/editor_webview.rs" -o -path "$crate/src/app/ui/editor_webview" \
+    \) -prune -o -type f -name '*.rs' -print0 \
   | xargs -0 grep -n -E "$api_re" /dev/null 2>/dev/null || true
 )"
 if [ -n "$hits" ]; then
@@ -40,28 +49,35 @@ fi
 
 # 2 and 3. webview crates.
 crate_re='^(wry|tauri|tauri-.*|webview2|webview2-.*|webkit2gtk|webkit2gtk-.*|javascriptcore-rs|objc2-web-kit|web-view|webview-sys|dioxus-desktop|dioxus-mobile|cef)$'
-for d in "${dirs[@]}"; do
-  declared="$(sed -n '/^\[.*dependencies\]/,/^\[/p' "$d/Cargo.toml" | sed -n 's/^\([A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p' | grep -E "$crate_re" || true)"
-  if [ -n "$declared" ]; then
-    echo "NFR-L2 violation: $d/Cargo.toml declares webview crates: $declared" >&2
+dep_lines="$(sed -n '/^\[.*dependencies\]/,/^\[/p' "$crate/Cargo.toml" | grep -E '^[A-Za-z0-9_-]+[[:space:]]*=' || true)"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  name="$(printf '%s\n' "$line" | sed -n 's/^\([A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p')"
+  if printf '%s\n' "$name" | grep -q -E "$crate_re" && ! printf '%s\n' "$line" | grep -q 'optional = true'; then
+    echo "NFR-L2 violation: $crate/Cargo.toml declares the webview crate $name without 'optional = true' (it belongs to the ide-webview feature)" >&2
     fail=1
   fi
-done
+done <<< "$dep_lines"
+if grep -E '^default[[:space:]]*=' "$crate/Cargo.toml" | grep -q 'ide-webview'; then
+  echo "NFR-L2 violation: $crate/Cargo.toml has ide-webview among its default features" >&2
+  fail=1
+fi
 
-if [ -f ember/app/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
-  tree="$(cargo tree --manifest-path ember/app/Cargo.toml --target all --edges normal,build --prefix none --format '{p}' 2>&1)" || {
+if command -v cargo >/dev/null 2>&1; then
+  # Default features only: no --features, so the optional webview crates are outside the graph.
+  tree="$(cargo tree --manifest-path "$crate/Cargo.toml" --target all --edges normal,build --prefix none --format '{p}' 2>&1)" || {
     echo "cargo tree failed:" >&2
     echo "$tree" >&2
     exit 1
   }
   found="$(echo "$tree" | awk '{print $1}' | sort -u | grep -E "$crate_re" || true)"
   if [ -n "$found" ]; then
-    echo "NFR-L2 violation: webview crates reachable from ember-app:" >&2
+    echo "NFR-L2 violation: webview crates reachable from ember-client's default features (the ember-app binary):" >&2
     echo "$found" >&2
     fail=1
   fi
 else
-  echo "cargo not available: dependency graph not checked (sources and manifests were)"
+  echo "cargo not available: dependency graph not checked (sources and the manifest were)"
 fi
 
 if [ "$fail" -ne 0 ]; then

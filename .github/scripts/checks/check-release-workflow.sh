@@ -14,9 +14,9 @@ need 'linux-x86_64' 'Linux x86_64 target missing'
 need 'SHA256SUMS' 'SHA256SUMS missing'
 need '--verify-tag' 'release must verify the tag'
 need 'codesign --force --deep -s -' 'ad hoc signing step missing'
-need 'ember/app' 'client job must build ember/app'
+need 'ember-units/ember-client' 'client job must build ember-units/ember-client'
 need 'ember-app' 'client binary ember-app missing'
-[ -f ember/app/Dioxus.toml ] || { echo 'error: ember/app/Dioxus.toml missing' >&2; fail=1; }
+[ -f ember-units/ember-client/Dioxus.toml ] || { echo 'error: ember-units/ember-client/Dioxus.toml missing' >&2; fail=1; }
 need '^  client:' 'client app job missing'
 need 'EMBER_CLIENT_RELEASE' 'client job must be gated by EMBER_CLIENT_RELEASE'
 for fmt in 'app dmg' 'zip msix' 'AppImage'; do need "formats: \"$fmt\"" "client format list '$fmt' missing"; done
@@ -61,19 +61,19 @@ android_if="$(sed -n '/^  android:/,/^  [a-z-]*:$/p' "$f" | grep -m1 '^    if:' 
 client_if="$(sed -n '/^  client:/,/^  [a-z-]*:$/p' "$f" | grep -m1 '^    if:' || true)"
 [ -n "$android_if" ] && [ "$android_if" = "$client_if" ] \
     || { echo "error: $f: the Android job must run under the client job's condition" >&2; fail=1; }
-grep -q 'proguard-keep\.pro' ember/app/Dioxus.toml 2>/dev/null \
-    || { echo 'error: ember/app/Dioxus.toml must name android/proguard-keep.pro (R8 in a signed build)' >&2; fail=1; }
+grep -q 'proguard-keep\.pro' ember-units/ember-client/Dioxus.toml 2>/dev/null \
+    || { echo 'error: ember-units/ember-client/Dioxus.toml must name android/proguard-keep.pro (R8 in a signed build)' >&2; fail=1; }
 if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
     echo 'error: a keystore is committed; it belongs in the EMBER_ANDROID_* secrets' >&2; fail=1
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
 # OSE install bundle in Ember release archives (FR-W4 acceptance step 6, #83).
 need '.github/scripts/ose/VERSION' 'release must read .github/scripts/ose/VERSION for OSE_VERSION'
-need 'cp ember/server/scripts/install-ose\.sh "stage/\$name/"' 'release archives must bundle install-ose.sh'
+need 'cp ember-units/ember-server/scripts/install-ose\.sh "stage/\$name/"' 'release archives must bundle install-ose.sh'
 need 'stage/\$name/OSE_VERSION' 'release archives must bundle OSE_VERSION'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/pack-velopack.sh \
-         .github/scripts/release/dry-run-summary.sh ember/app/scripts/build-android.sh \
-         ember/server/scripts/install-ose.sh .github/scripts/ose/VERSION; do
+         .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \
+         ember-units/ember-server/scripts/install-ose.sh .github/scripts/ose/VERSION; do
     [ -f "$s" ] || { echo "error: $s missing" >&2; fail=1; }
 done
 grep -q 'scripts/package-velopack\.py' .github/scripts/release/pack-velopack.sh 2>/dev/null \

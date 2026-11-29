@@ -1220,7 +1220,26 @@ Agent CLIs never run on a phone; they run on ember-server. *[user, 2026-11-27, c
 
 **Client screens** *[user, 2026-11-27]*: the integration parts of the main page's dashboard move to the Tools section. The dashboard opens by pulling the main page down (overscroll at the top; pulled all the way it pours out) and by pressing the DarkPyonix logo, not by scrolling down. The app bar logo is a simplified mark; the full DarkPyonix logo is used only at the Ember editor's top left and as the app's taskbar/dock icon.
 
+**Update 2026-11-29** *[user, relayed by the leader: "1번 2단으로 해, 2번 지워"]*:
+- **Two-level layout:** a unit or driver folder is its crate root: `ember-units/ember-client/`, `ember-units/ember-server/`, `ember-units/ember-node/`, `drivers/ember-network/`, `drivers/ember-platform/`.
+- **ember-client is one crate.** Today's crates (core, app, editor, editor-conn, gateway, bridge) are its modules, with a GUI binary (`ember-app`) and later a CLI binary.
+- **ember-network is one crate** with layer modules (transport, hub, transfer, and the work protocol). Heavy parts sit behind cargo features.
+- **The IDE window host is a cargo feature.** `ember-ide-webview` is an `ide-webview` feature with its own binary, so the launcher's default build links no webview (NFR-L2). It goes away when the extended webview widget lands.
+- **`ember/proxy` is deleted** (#1184). Its persistent-terminals companion folds into `vscode-darkpyonix`, because the owner names exactly three extensions.
+
+Rejected:
+- a crate per unit part at depth 3;
+- a crate per endpoint at depth 2.
+
 **Webviews** *[user, 2026-11-27: "아니 뭔 소리야 extended에 있어야지. 그리고 그걸 compose-rust랑 dioxus-compose에 넣어야지. 왜 자꾸 웹뷰를 안쓴다는 말을 과대 해석하는거지? 개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아"]*: "no webview" means a toolkit's own UI is never drawn with a webview; it does not mean the toolkits offer no webview. The OS webview host (WKWebView, WebView2, WebKitGTK, Android WebView) belongs in compose-multiplatform-core-extended and is exposed as a widget by compose-rust and dioxus-compose. Ember's `ember/ide-webview` moves onto that widget.
+
+**Update 2026-11-29: mobile, tools and CLIs** *[user, relayed by the leader]*:
+- **Tool access** ("프로젝트 화면이랑 세션별 개별 세팅에는 넣어줘. 각 프로젝트별로, 그리고 각 대화 세션별로 허용할 수 있어야 하니까"): access is set per project, per agent and per conversation session. The project screen and each session's settings have a tool access section, and the Tools screen keeps its place. The most restrictive level that is set wins (SPEC `FR-S14`, `FR-L38`).
+- **Registered CLIs run on the server** ("...너는 그럼 cli가 의존하는 로그인 등을 노드마다 따로 할 생각으로 나한테 이런식으로 말을 하는건 아니지? 겨우 그런 원시적인 방법이 우리 방식이 아닐텐데?"). A CLI registered in the Tools section is never installed or logged in per node. When a node's terminal meets its name, the call runs on the server and the I/O is relayed (SPEC `FR-X8`). Rejected: looking the CLI up on the node's environment, with one install and login per computer.
+- **The phone** ("5 그렇게 해"):
+  1. **The Ember editor on a phone goes the vscode.dev way first.** The OSE workbench runs with the web extension host, and files come through the node's file work (`FR-X9`). There is no Node on the phone and no rewrite of the OSE server. Rejected for now: a `serve-web`-compatible Rust backend on the phone.
+  2. **No phone shell in 1.0** (no `ls`, `cp` on the phone). CLIs registered on the server are callable from the phone through the terminal abstraction; they run on the server (`FR-X8`).
+  3. **Mobile Use** builds on the DarkPyonix Python kernel (python-multiplatform), plus accessibility for screen control (Android `AccessibilityService`, `adb`). This answers the 2026-11-27 open question. Rejected: terminal emulation and OSE on Node on the phone.
 
 **Node work wire: transfer efficiency and link stability first** *[user, 2026-11-29]*: "전송 효율을 가장 중요하게 고려해줄래? 통신 안정성이 제일 중요하거든", then, on the second analysis, "그래 그렇게 진행해. 추천대로 갈게". The node work wire (`FR-X9`) is chosen by transfer efficiency and link stability first; version skew in both directions stays a hard requirement. The analysis measured realistic traffic (a terminal session, a progress stream, 16 MiB files, a 2000-entry listing) per format with our framing, letify-link's records and TCP/IP (probe `probe/schema-traffic`, CI run 46226863431). It found that the schema format moves the bytes on the wire by 0.6-8% once compressed, while the framing policy moves them by 25-56%, because each message carries about 93 bytes of fixed transport cost (a 41-byte letify record and about 52 bytes of TCP/IP). The owner accepted the recommendation:
 

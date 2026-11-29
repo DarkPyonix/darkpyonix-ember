@@ -475,6 +475,217 @@ pub struct GithubTotals {
     pub ci_pass_percent: Option<u64>,
 }
 
+// ---- the server's Tools section (FR-S14, read by the Tools screen of FR-L38) ------------------
+
+/// How a tool may be used in a scope: 허용 (`allow`), 요청 시 확인 (`ask`: every use waits for an
+/// approval) or 차단 (`deny`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolMode {
+    Allow,
+    /// The mockup's default for a tool with no setting yet (`tlAcc`).
+    #[default]
+    Ask,
+    Deny,
+}
+
+impl ToolMode {
+    /// How restrictive the mode is: allow 0, ask 1, deny 2 (FR-S14).
+    pub fn rank(self) -> u8 {
+        match self {
+            ToolMode::Allow => 0,
+            ToolMode::Ask => 1,
+            ToolMode::Deny => 2,
+        }
+    }
+
+    pub fn is_stricter_than(self, other: ToolMode) -> bool {
+        self.rank() > other.rank()
+    }
+}
+
+/// The level an effective mode came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessLevel {
+    /// No level was set; the tool's default applies.
+    Default,
+    Project,
+    /// The agent kind (`claude-code`, `codex`, ...).
+    Agent,
+    /// One conversation session.
+    Session,
+}
+
+/// The mode that applies to a session and the level it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveMode {
+    pub mode: ToolMode,
+    pub level: AccessLevel,
+}
+
+/// The FR-S14 rule in one place: the most restrictive of the levels that are set (any deny
+/// wins, ask beats allow). An unset level takes no part; the default applies only when all three
+/// are unset. A tie names the earlier level (project, then agent, then session).
+pub fn effective_mode(default: ToolMode, project: Option<ToolMode>, agent: Option<ToolMode>, session: Option<ToolMode>) -> EffectiveMode {
+    let mut best: Option<EffectiveMode> = None;
+    for (level, mode) in [(AccessLevel::Project, project), (AccessLevel::Agent, agent), (AccessLevel::Session, session)] {
+        let Some(mode) = mode else { continue };
+        if best.is_none_or(|b| mode.is_stricter_than(b.mode)) {
+            best = Some(EffectiveMode { mode, level });
+        }
+    }
+    best.unwrap_or(EffectiveMode { mode: default, level: AccessLevel::Default })
+}
+
+/// What a session setting cannot loosen: the stricter of the project's and the agent's setting,
+/// or `None` when neither is set.
+pub fn access_cap(project: Option<ToolMode>, agent: Option<ToolMode>) -> Option<EffectiveMode> {
+    if project.is_none() && agent.is_none() {
+        return None;
+    }
+    Some(effective_mode(ToolMode::Ask, project, agent, None))
+}
+
+/// The three sections of `GET /api/tools`, in the screen's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ToolKind {
+    Integration,
+    McpServer,
+    Cli,
+}
+
+impl ToolKind {
+    pub const ALL: [ToolKind; 3] = [ToolKind::Integration, ToolKind::McpServer, ToolKind::Cli];
+
+    /// The `{kind}` segment of `PUT /api/tools/{kind}/{id}/access`: the section's key in the
+    /// `GET /api/tools` body.
+    pub fn path_segment(self) -> &'static str {
+        match self {
+            ToolKind::Integration => "integrations",
+            ToolKind::McpServer => "mcp_servers",
+            ToolKind::Cli => "clis",
+        }
+    }
+}
+
+/// A tool's access (FR-S14): the default, used only when no level is set, and the explicit
+/// modes per project id, per agent kind and per session id. A missing entry is unset and takes no
+/// part ([`effective_mode`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolAccess {
+    #[serde(default)]
+    pub default: ToolMode,
+    #[serde(default)]
+    pub projects: std::collections::BTreeMap<String, ToolMode>,
+    #[serde(default)]
+    pub agents: std::collections::BTreeMap<String, ToolMode>,
+    #[serde(default)]
+    pub sessions: std::collections::BTreeMap<String, ToolMode>,
+}
+
+impl ToolAccess {
+    /// The explicit mode of one level, `None` when unset. The default scope reads the default.
+    pub fn level(&self, scope: AccessScope, id: &str) -> Option<ToolMode> {
+        match scope {
+            AccessScope::Default => Some(self.default),
+            AccessScope::Project => self.projects.get(id).copied(),
+            AccessScope::Agent => self.agents.get(id).copied(),
+            AccessScope::Session => self.sessions.get(id).copied(),
+        }
+    }
+
+    /// The mode that applies to a session in `project`, run by agent kind `agent`.
+    pub fn effective(&self, project: &str, agent: &str, session: &str) -> EffectiveMode {
+        effective_mode(
+            self.default,
+            self.projects.get(project).copied(),
+            self.agents.get(agent).copied(),
+            self.sessions.get(session).copied(),
+        )
+    }
+
+    /// What a session in `project` with agent kind `agent` cannot loosen.
+    pub fn cap(&self, project: &str, agent: &str) -> Option<EffectiveMode> {
+        access_cap(self.projects.get(project).copied(), self.agents.get(agent).copied())
+    }
+}
+
+/// One row of `GET /api/tools`. `id`, `name` and `access` are the contract; the other fields are
+/// optional display details the screen shows when the server sends them, and unknown fields are
+/// ignored.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub access: ToolAccess,
+    /// The GitHub integration's status endpoint (the `FR-L35` card's `GET /api/integrations/github`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_path: Option<String>,
+    /// `on`, `warn`, `off` or `busy` when the server reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// One line under the name (an account, a transport and command, a version and path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolsCatalog {
+    #[serde(default)]
+    pub integrations: Vec<ToolEntry>,
+    #[serde(default)]
+    pub mcp_servers: Vec<ToolEntry>,
+    #[serde(default)]
+    pub clis: Vec<ToolEntry>,
+}
+
+impl ToolsCatalog {
+    pub fn of(&self, kind: ToolKind) -> &[ToolEntry] {
+        match kind {
+            ToolKind::Integration => &self.integrations,
+            ToolKind::McpServer => &self.mcp_servers,
+            ToolKind::Cli => &self.clis,
+        }
+    }
+
+    pub fn of_mut(&mut self, kind: ToolKind) -> &mut Vec<ToolEntry> {
+        match kind {
+            ToolKind::Integration => &mut self.integrations,
+            ToolKind::McpServer => &mut self.mcp_servers,
+            ToolKind::Cli => &mut self.clis,
+        }
+    }
+}
+
+/// Which level of a tool's access one edit changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessScope {
+    Default,
+    Project,
+    Agent,
+    Session,
+}
+
+/// The body of `PUT /api/tools/{kind}/{id}/access` (owner only): one scoped mode. `id` names the
+/// project, the agent kind or the session and is absent for the default; `mode` null resets that
+/// entry to unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolAccessEdit {
+    pub scope: AccessScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub mode: Option<ToolMode>,
+}
+
+/// Path of `PUT /tools/{kind}/{id}/access`, the id encoded.
+pub fn tool_access_path(kind: ToolKind, id: &str) -> String {
+    format!("/tools/{}/{}/access", kind.path_segment(), seg(id))
+}
+
 /// Pull requests of the repository's GitHub remote (`POST /projects/{id}/git/prs`, FR-G8).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct GitPrs {
@@ -1208,6 +1419,22 @@ impl Api {
     /// caches its answer for 90 seconds.
     pub async fn github_summary(&self) -> ApiResult<GithubSummary> {
         self.get("/integrations/github").await
+    }
+
+    // ---- tools (FR-S14, FR-L38) ------------------------------------------------------------
+
+    /// The server's Tools section: integrations, MCP servers and CLIs, each with its access per
+    /// project and per agent.
+    pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
+        self.get("/tools").await
+    }
+
+    /// Change one scoped mode of a tool's access (owner only; another member gets 403
+    /// `owner_required`). The answer's body is not read.
+    pub async fn set_tool_access(&self, kind: ToolKind, id: &str, edit: &ToolAccessEdit) -> ApiResult<()> {
+        let body = serde_json::to_value(edit).expect("ToolAccessEdit serialises");
+        Self::check(self.send(Method::PUT, &tool_access_path(kind, id), Some(body)).await?)?;
+        Ok(())
     }
 
     /// Every project with its assigned computers.
@@ -3474,5 +3701,134 @@ mod device_scope_tests {
         let d: DeviceRecord =
             serde_json::from_str(r#"{"peer_id":"p","name":"n","created_at":1,"source":"local"}"#).unwrap();
         assert_eq!(d.scope, DeviceScope::Full);
+    }
+}
+
+#[cfg(test)]
+mod tools_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {
+        let c: ToolsCatalog = serde_json::from_value(json!({
+            "integrations": [
+                {"id": "github", "name": "GitHub", "status_path": "/api/integrations/github",
+                 "access": {"default": "ask", "projects": {"ember": "allow", "site": "deny"},
+                            "agents": {"s12": "ask"}},
+                 "state": "on", "later_field": {"x": 1}}
+            ],
+            "mcp_servers": [
+                {"id": "playwright", "name": "Playwright", "access": {"default": "deny"}}
+            ],
+            "clis": [{"id": "gh", "name": "gh"}],
+            "future_section": []
+        }))
+        .unwrap();
+        let g = &c.integrations[0];
+        assert_eq!(g.status_path.as_deref(), Some("/api/integrations/github"));
+        assert_eq!(g.access.default, ToolMode::Ask);
+        assert_eq!(g.access.projects.get("ember"), Some(&ToolMode::Allow));
+        assert_eq!(g.access.projects.get("site"), Some(&ToolMode::Deny));
+        assert_eq!(g.access.agents.get("s12"), Some(&ToolMode::Ask));
+        assert_eq!(g.state.as_deref(), Some("on"));
+        assert_eq!(c.mcp_servers[0].access.default, ToolMode::Deny);
+        assert!(c.mcp_servers[0].access.projects.is_empty());
+        // A row with no access reads as the default with no exceptions.
+        assert_eq!(c.clis[0].access, ToolAccess::default());
+        assert!(g.access.sessions.is_empty());
+        assert_eq!(c.of(ToolKind::Cli).len(), 1);
+        // An empty body is an empty catalog.
+        assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
+    }
+
+    #[test]
+    fn fr_l38_access_edit_bodies_and_path() {
+        let set = ToolAccessEdit { scope: AccessScope::Project, id: Some("ember".into()), mode: Some(ToolMode::Deny) };
+        assert_eq!(serde_json::to_value(&set).unwrap(), json!({"scope": "project", "id": "ember", "mode": "deny"}));
+        let reset = ToolAccessEdit { scope: AccessScope::Agent, id: Some("s1".into()), mode: None };
+        assert_eq!(serde_json::to_value(&reset).unwrap(), json!({"scope": "agent", "id": "s1", "mode": null}));
+        let def = ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(ToolMode::Allow) };
+        assert_eq!(serde_json::to_value(&def).unwrap(), json!({"scope": "default", "mode": "allow"}));
+        assert_eq!(tool_access_path(ToolKind::Integration, "github"), "/tools/integrations/github/access");
+        assert_eq!(tool_access_path(ToolKind::McpServer, "a b"), "/tools/mcp_servers/a%20b/access");
+        assert_eq!(tool_access_path(ToolKind::Cli, "gh"), "/tools/clis/gh/access");
+        let session = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(ToolMode::Ask) };
+        assert_eq!(serde_json::to_value(&session).unwrap(), json!({"scope": "session", "id": "s9", "mode": "ask"}));
+        let session_reset = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: None };
+        assert_eq!(serde_json::to_value(&session_reset).unwrap(), json!({"scope": "session", "id": "s9", "mode": null}));
+    }
+
+    #[test]
+    fn fr_s14_access_decodes_the_session_level() {
+        let a: ToolAccess = serde_json::from_value(json!({
+            "default": "deny",
+            "projects": {"ember": "allow"},
+            "agents": {"codex": "ask"},
+            "sessions": {"s1": "deny", "s2": "allow"}
+        }))
+        .unwrap();
+        assert_eq!(a.sessions.get("s1"), Some(&ToolMode::Deny));
+        assert_eq!(a.sessions.get("s2"), Some(&ToolMode::Allow));
+        assert_eq!(a.level(AccessScope::Session, "s1"), Some(ToolMode::Deny));
+        assert_eq!(a.level(AccessScope::Agent, "codex"), Some(ToolMode::Ask));
+        assert_eq!(a.level(AccessScope::Project, "core"), None);
+        // A body from before the session level reads with no session entries.
+        let old: ToolAccess = serde_json::from_value(json!({"default": "ask", "agents": {"codex": "deny"}})).unwrap();
+        assert!(old.sessions.is_empty());
+    }
+
+    use ToolMode::{Allow, Ask, Deny};
+
+    #[test]
+    fn fr_s14_effective_mode_all_unset_takes_the_default() {
+        for d in [Allow, Ask, Deny] {
+            assert_eq!(effective_mode(d, None, None, None), EffectiveMode { mode: d, level: AccessLevel::Default });
+        }
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_deny_at_any_level_wins() {
+        // The default does not take part once a level is set, so a default deny does not block.
+        assert_eq!(effective_mode(Deny, Some(Allow), None, None).mode, Allow);
+        assert_eq!(effective_mode(Allow, Some(Deny), Some(Allow), Some(Allow)), EffectiveMode { mode: Deny, level: AccessLevel::Project });
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Deny), Some(Allow)), EffectiveMode { mode: Deny, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Ask), Some(Deny)), EffectiveMode { mode: Deny, level: AccessLevel::Session });
+        assert_eq!(effective_mode(Allow, None, None, Some(Deny)).mode, Deny);
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_ask_beats_allow() {
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Ask), None), EffectiveMode { mode: Ask, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Deny, Some(Ask), None, Some(Allow)), EffectiveMode { mode: Ask, level: AccessLevel::Project });
+        // A session allow never loosens its project's ask.
+        assert_eq!(effective_mode(Allow, Some(Ask), None, Some(Allow)).mode, Ask);
+        // A tie names the earlier level: project, then agent, then session.
+        assert_eq!(effective_mode(Allow, Some(Ask), Some(Ask), Some(Ask)).level, AccessLevel::Project);
+        assert_eq!(effective_mode(Allow, None, Some(Allow), Some(Allow)).level, AccessLevel::Agent);
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_skips_unset_levels() {
+        // An unset level does not bring in the default: a project allow is enough with a default deny.
+        assert_eq!(effective_mode(Deny, Some(Allow), None, None), EffectiveMode { mode: Allow, level: AccessLevel::Project });
+        assert_eq!(effective_mode(Deny, None, Some(Allow), None), EffectiveMode { mode: Allow, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Ask, None, None, Some(Allow)), EffectiveMode { mode: Allow, level: AccessLevel::Session });
+        // The cap a session cannot loosen comes from the project and the agent only.
+        assert_eq!(access_cap(None, None), None);
+        assert_eq!(access_cap(Some(Allow), Some(Ask)), Some(EffectiveMode { mode: Ask, level: AccessLevel::Agent }));
+        assert_eq!(access_cap(None, Some(Deny)), Some(EffectiveMode { mode: Deny, level: AccessLevel::Agent }));
+        // Through a held access: the session's project, agent kind and id.
+        let a = ToolAccess {
+            default: Deny,
+            projects: [("ember".to_string(), Allow)].into_iter().collect(),
+            agents: [("codex".to_string(), Ask)].into_iter().collect(),
+            sessions: [("s2".to_string(), Deny)].into_iter().collect(),
+        };
+        assert_eq!(a.effective("ember", "claude-code", "s1").mode, Allow);
+        assert_eq!(a.effective("ember", "codex", "s1").mode, Ask);
+        assert_eq!(a.effective("ember", "claude-code", "s2").mode, Deny);
+        assert_eq!(a.effective("site", "claude-code", "s3"), EffectiveMode { mode: Deny, level: AccessLevel::Default });
+        assert_eq!(a.cap("ember", "codex"), Some(EffectiveMode { mode: Ask, level: AccessLevel::Agent }));
+        assert!(Deny.is_stricter_than(Ask) && Ask.is_stricter_than(Allow) && !Allow.is_stricter_than(Allow));
     }
 }

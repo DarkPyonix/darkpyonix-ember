@@ -183,3 +183,81 @@ async fn fr_x9i_client_runs_work_over_given_streams() {
     assert_eq!(stdout, b"given\n");
     assert_eq!(status.code, Some(4));
 }
+
+// Ported from the HTTP exec tests of `tests/node_api.rs` (the `/exec` route is gone, FR-X9b).
+
+#[tokio::test]
+async fn fr_x9b_client_exec_passes_env_and_cwd_and_streams_output_as_it_comes() {
+    let f = start().await;
+    let mut start = exec(&f.root, &["sh", "-c", "echo out; echo err >&2; printf '%s' \"$EMBER_X\"; pwd; exit 3"]);
+    start.env.insert("EMBER_X".into(), "from-env\n".into());
+    let (_, mut events) = within(f.client.exec(start)).await.unwrap().into_split();
+    let (stdout, stderr, status) = run_to_exit(&mut events).await;
+    assert_eq!(String::from_utf8_lossy(&stdout), format!("out\nfrom-env\n{}\n", f.root.display()));
+    assert_eq!(stderr, b"err\n");
+    assert_eq!((status.code, status.signal), (Some(3), None));
+
+    // Output arrives as it is produced, not only at exit.
+    let (_, mut events) =
+        within(f.client.exec(exec(&f.root, &["sh", "-c", "echo first; sleep 0.5; echo second"]))).await.unwrap().into_split();
+    let t0 = std::time::Instant::now();
+    match within(events.recv()).await.unwrap() {
+        Some(exec_event::Kind::Stdout(output)) => assert_eq!(output.data, b"first\n"),
+        other => panic!("not the first line: {other:?}"),
+    }
+    assert!(t0.elapsed() < Duration::from_millis(400), "the first line was not streamed");
+    let (rest, _, status) = run_to_exit(&mut events).await;
+    assert_eq!(rest, b"second\n");
+    assert_eq!(status.code, Some(0));
+}
+
+#[tokio::test]
+async fn fr_x9b_client_signal_zero_is_sigterm_and_a_missing_program_is_reported() {
+    let f = start().await;
+    let (sender, mut events) = within(f.client.exec(exec(&f.root, &["sleep", "30"]))).await.unwrap().into_split();
+    within(sender.signal(0)).await.unwrap();
+    let (_, _, status) = run_to_exit(&mut events).await;
+    assert_eq!((status.code, status.signal), (None, Some(15)));
+
+    match within(f.client.exec(exec(&f.root, &["/nonexistent/bin"]))).await {
+        Err(WorkError::NotStarted(message)) => assert!(message.contains("spawn"), "{message}"),
+        Err(other) => panic!("not a start error: {other}"),
+        Ok(_) => panic!("a missing program started"),
+    }
+}
+
+#[tokio::test]
+async fn fr_x9b_client_pty_echoes_input_resizes_and_reports_a_tty() {
+    let f = start().await;
+    let mut start = exec(&f.root, &["/bin/sh"]);
+    start.pty = Some(ember_network::work::PtySize { rows: 24, cols: 80 });
+    let (sender, mut events) = within(f.client.exec(start)).await.unwrap().into_split();
+    let mut out = String::new();
+    // Collects PTY output until `needle` appears.
+    async fn until(events: &mut ember_network::work::client::ExecEvents, out: &mut String, needle: &str) {
+        while !out.contains(needle) {
+            match within(events.recv()).await.unwrap() {
+                Some(exec_event::Kind::Stdout(output)) => out.push_str(&String::from_utf8_lossy(&output.data)),
+                other => panic!("unexpected {other:?} while waiting for {needle:?}; output so far {out:?}"),
+            }
+        }
+    }
+    // `IS_A_''TTY` in the typed line, so the terminal's echo of it cannot satisfy the wait.
+    within(sender.stdin(b"stty size; test -t 0 && echo IS_A_''TTY\n")).await.unwrap();
+    until(&mut events, &mut out, "24 80").await;
+    until(&mut events, &mut out, "IS_A_TTY\r\n").await;
+
+    within(sender.resize(40, 100)).await.unwrap();
+    within(sender.stdin(b"stty size\n")).await.unwrap();
+    until(&mut events, &mut out, "40 100").await;
+
+    // The terminal echoes typed input back, as an interactive program expects.
+    out.clear();
+    within(sender.stdin(b"echo he''llo\n")).await.unwrap();
+    until(&mut events, &mut out, "echo he''llo").await;
+    until(&mut events, &mut out, "hello\r\n").await;
+
+    within(sender.stdin(b"exit 7\n")).await.unwrap();
+    let (_, _, status) = run_to_exit(&mut events).await;
+    assert_eq!(status.code, Some(7));
+}

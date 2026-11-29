@@ -469,24 +469,49 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
 }
 
 #[tokio::test]
-async fn claude_code_on_a_node_gets_the_shell_shim() {
-    let f = fixture();
-    let c = &f.computers;
-    let pi = c.register("pi", "http://pi:8741", "tok").unwrap();
+async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_credentials() {
+    let net = ember_network::transport::mem::MemNetwork::new();
+    let dialer = ember_network::transport::Dialer::new(net.transport());
+    let c = Computers::with_transport(
+        Registry::open_in_memory().unwrap(),
+        fake_connector(),
+        Some("/opt/ember/bin/ember-exec".into()),
+        Some(dialer),
+    );
+    let runtime = tempfile::tempdir().unwrap();
+    c.set_runtime_dir(runtime.path().to_path_buf());
+    let node = ember_network::transport::PeerAddr::new(net.transport().peer_id());
+    let pi = c.register_peer("pi", &node, "tok").unwrap();
     c.registry().set_session_computer("s-claude", &pi.id, Some(&env_for("pi")), None).unwrap();
 
     let mut req = StartRequest { cwd: "/home/pi/proj".into(), ..Default::default() };
     c.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
     let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
     assert_eq!(env["CLAUDE_CODE_SHELL_PREFIX"], "/opt/ember/bin/ember-exec");
-    assert_eq!(env[computers::shim::ENV_NODE_URL], "http://pi:8741");
-    assert_eq!(env[computers::shim::ENV_NODE_TOKEN], "tok");
+    assert!(env[computers::shim::ENV_BRIDGE].starts_with(&*runtime.path().to_string_lossy()), "{env:?}");
+    assert_eq!(env[computers::shim::ENV_SECRET].len(), computers::bridge::SECRET_LEN);
     assert_eq!(env[computers::shim::ENV_REMOTE_SHELL], "/bin/zsh");
+    // No node URL or token reaches the shim (FR-X9i criterion 4).
+    assert!(env.keys().all(|k| !k.contains("NODE_URL") && !k.contains("NODE_TOKEN")), "{env:?}");
+    assert!(env.values().all(|v| v != "tok"), "{env:?}");
+    // Each launch gets a secret of its own.
+    let mut again = StartRequest::default();
+    c.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut again).unwrap();
+    let again: BTreeMap<_, _> = again.env.iter().cloned().collect();
+    assert_ne!(again[computers::shim::ENV_SECRET], env[computers::shim::ENV_SECRET]);
     assert!(req.remote.is_none());
     // The environment block is an instructions hook, not part of configure_start.
     assert!(req.instructions.is_none());
     let instr = c.instructions(&record("s-claude", AgentKind::ClaudeCode)).unwrap().unwrap();
     assert!(instr.contains("hostname pi"), "{instr}");
+
+    // A computer registered without a peer id takes no work (FR-X9h): the start fails.
+    let f = fixture();
+    let by_url = f.computers.register("pi", "http://pi:8741", "tok").unwrap();
+    f.computers.registry().set_session_computer("s", &by_url.id, Some(&env_for("pi")), None).unwrap();
+    let mut req = StartRequest::default();
+    let e = f.computers.configure_start(&record("s", AgentKind::ClaudeCode), &mut req).unwrap_err();
+    assert!(e.to_string().contains("peer id"), "{e}");
 
     // Without a shim the start fails rather than silently running Bash on the server.
     let no_shim = Computers::new(Registry::open_in_memory().unwrap(), fake_connector());

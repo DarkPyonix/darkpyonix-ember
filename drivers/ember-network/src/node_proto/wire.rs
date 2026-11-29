@@ -485,38 +485,6 @@ pub struct GrepResponse {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Commands
-
-/// First message a client sends on `/exec`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExecRequest {
-    #[serde(flatten)]
-    pub command: CommandSpec,
-    /// Run under a pseudo-terminal of this size. Output then arrives as `stdout` only.
-    #[serde(default)]
-    pub pty: Option<PtySize>,
-}
-
-/// Client → daemon messages on `/exec` after the [`ExecRequest`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "type")]
-pub enum ExecInput {
-    Stdin {
-        #[serde(with = "b64")]
-        data: Vec<u8>,
-    },
-    /// Close stdin (pipe mode). In PTY mode send `\x04` as stdin instead.
-    CloseStdin,
-    /// PTY mode only.
-    Resize { size: PtySize },
-    /// Signal the process group (default `SIGTERM`).
-    Kill {
-        #[serde(default)]
-        signal: Option<i32>,
-    },
-}
-
-// ---------------------------------------------------------------------------------------------
 // Background jobs (FR-X4)
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

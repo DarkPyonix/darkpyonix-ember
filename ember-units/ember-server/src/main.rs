@@ -307,6 +307,8 @@ async fn serve_main() -> anyhow::Result<()> {
         shim,
         dialer.clone(),
     );
+    // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
+    computers.set_runtime_dir(ember_node::ose::runtime_dir(&data_dir));
     // The local computer's terminals outlive this process (FR-P6): records and PTY keepers in
     // `<data dir>/local-node`; a restart re-adopts them. EMBER_NODE_KEEP_PTY=0 turns it off.
     let local_node_options = computers::local_node::LocalNodeOptions::from_env(&data_dir);

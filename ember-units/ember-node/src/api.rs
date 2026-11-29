@@ -41,7 +41,6 @@
 //! | POST | `/git/stash/{list,push,apply,pop,drop}` | FR-G6 stash list and operations (409 on conflicts) |
 //! | POST | `/git/conflict`, `/git/resolve` | conflict blocks and resolution (FR-G7) |
 //! | POST | `/git/conflicts` | [`GitRepoRequest`] → [`GitConflicts`] |
-//! | GET (WS) | `/exec` | send [`ExecRequest`], then [`ExecInput`]s; receive [`ExecEvent`]s |
 //! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
 //! | GET (WS) | `/egress` | one proxied TCP connection as a raw SOCKS5 byte stream ([`crate::egress`]; 403 when disabled) |
 //! | POST | `/jobs` | [`JobRequest`] → [`JobInfo`] |
@@ -66,8 +65,8 @@
 //! | POST | `/ide/extensions` | `{id, version?}` → `{installed, id, output}` (FR-W4b: 400 for a bad id, 409 while another install runs, 502 for a failed run, 503 without an OSE binary) |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Closing the `/exec` socket kills the command's process group; jobs are unaffected by any
-//! connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
+//! Commands run as work, not as a route (`crate::work`, SPEC `FR-X9b`); jobs are unaffected by
+//! any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
 //! daemon: closing an attach socket only detaches. Errors are [`ErrorBody`] with a matching
 //! status code; file errors also carry the portable `errno` name (409 for `EEXIST` /
 //! `ENOTEMPTY`, 400 for `ENOTDIR` / `EISDIR` / `EINVAL`).
@@ -87,8 +86,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_platform::exec::{self, kill_group};
-use ember_platform::types::{EnvInfo, ExecEvent, PortOwner, PortOwnerKind};
+use ember_platform::types::{EnvInfo, PortOwner, PortOwnerKind};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
@@ -295,7 +293,6 @@ pub fn router(node: Node) -> Router {
         .route("/git/conflict", post(git_conflict))
         .route("/git/resolve", post(git_resolve))
         // FR-G7 routes end.
-        .route("/exec", get(exec_ws))
         .route("/exec-server", get(crate::exec_server::ws))
         .route("/egress", get(crate::egress::ws))
         .route("/jobs", get(list_jobs).post(start_job))
@@ -861,101 +858,6 @@ async fn remove_job(State(n): State<Node>, Path(id): Path<String>) -> Result<Sta
 async fn send_json<T: serde::Serialize>(ws: &mut WebSocket, v: &T) -> bool {
     let text = serde_json::to_string(v).expect("serialisable");
     ws.send(Message::Text(text.into())).await.is_ok()
-}
-
-async fn exec_ws(State(n): State<Node>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| exec_session(n, socket))
-}
-
-async fn exec_session(node: Node, mut ws: WebSocket) {
-    let req: ExecRequest = loop {
-        match ws.recv().await {
-            Some(Ok(Message::Text(t))) => match serde_json::from_str(&t) {
-                Ok(r) => break r,
-                Err(e) => {
-                    send_json(&mut ws, &ExecEvent::Error { message: format!("bad exec request: {e}") }).await;
-                    return;
-                }
-            },
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-            _ => return,
-        }
-    };
-    let started = node
-        .0
-        .policy
-        .resolve_existing(&req.command.cwd)
-        .map_err(|e| anyhow::anyhow!("cwd: {e}"))
-        .and_then(|cwd| match req.pty {
-            Some(size) => exec::spawn_pty(&req.command, &cwd, size),
-            None => exec::spawn_pipes(&req.command, &cwd, true),
-        });
-    let mut running = match started {
-        Ok(r) => r,
-        Err(e) => {
-            send_json(&mut ws, &ExecEvent::Error { message: format!("{e:#}") }).await;
-            return;
-        }
-    };
-    let pid = running.pid;
-    tracing::debug!(pid, pty = req.pty.is_some(), "exec started");
-    if !send_json(&mut ws, &ExecEvent::Started { pid }).await {
-        kill_group(pid, ember_platform::exec::SIGKILL);
-        return;
-    }
-
-    let (mut sink, mut stream) = ws.split();
-    let mut finished = false;
-    loop {
-        tokio::select! {
-            ev = running.events.recv() => {
-                let Some(ev) = ev else { finished = true; break };
-                let last = matches!(ev, ExecEvent::Exit { .. } | ExecEvent::Error { .. });
-                let text = serde_json::to_string(&ev).expect("serialisable");
-                if sink.send(Message::Text(text.into())).await.is_err() {
-                    break;
-                }
-                if last {
-                    finished = true;
-                    break;
-                }
-            }
-            msg = stream.next() => {
-                let input = match msg {
-                    Some(Ok(Message::Text(t))) => serde_json::from_str::<ExecInput>(&t),
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => continue,
-                };
-                let res = match input {
-                    Ok(ExecInput::Stdin { data }) => running.control.write_stdin(data).await,
-                    Ok(ExecInput::CloseStdin) => { running.control.close_stdin(); Ok(()) }
-                    Ok(ExecInput::Resize { size }) => running.control.resize(size),
-                    Ok(ExecInput::Kill { signal }) => { kill_group(pid, signal.unwrap_or(ember_platform::exec::SIGTERM)); Ok(()) }
-                    Err(e) => Err(anyhow::anyhow!("bad input: {e}")),
-                };
-                if let Err(e) = res {
-                    tracing::debug!(pid, "exec input: {e:#}");
-                }
-            }
-        }
-    }
-    if !finished {
-        // The controlling connection went away: a foreground command does not outlive it.
-        tracing::debug!(pid, "exec connection closed; killing process group");
-        kill_group(pid, ember_platform::exec::SIGKILL);
-    }
-    let _ = sink.close().await;
-    // Read whatever the client still sends until it answers the close. Dropping the socket with
-    // unread input makes the kernel reset the connection, and the client then loses the exit
-    // event it has not read yet (seen on Linux CI).
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while let Some(Ok(msg)) = stream.next().await {
-            if matches!(msg, Message::Close(_)) {
-                break;
-            }
-        }
-    })
-    .await;
 }
 
 #[derive(Deserialize)]

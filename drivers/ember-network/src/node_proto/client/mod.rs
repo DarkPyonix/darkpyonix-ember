@@ -8,7 +8,8 @@
 //! - **Transport** ([`NodeClient::over_transport`]): the peer-to-peer transport (SPEC `FR-N1`,
 //!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`]. Each HTTP
 //!   request runs on a fresh stream of one cached connection ([`Dialer`]); each WebSocket
-//!   (exec, events, exec-server, terminal attach, OSE relay) gets its own stream.
+//!   (events, exec-server, terminal attach, OSE relay) gets its own stream. Commands go over the
+//!   work wire instead (`crate::work::client`, SPEC `FR-X9b`).
 //!
 //! [`NodeClient::with_deadline`] bounds every HTTP request the same way on both reaches (for the
 //! transport: stream open, HTTP handshake, request and the whole response body). WebSockets are
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::transport::{Dialer, PeerAddr};
-use ember_platform::types::{CommandSpec, EnvInfo, ExecEvent, Program};
+use ember_platform::types::{CommandSpec, EnvInfo, Program};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use http::{header, Method, StatusCode};
@@ -221,7 +222,7 @@ impl NodeClient {
     /// node is reached. Over the transport the deadline covers opening the stream (including
     /// dialing a connection that is not cached), the HTTP handshake, the request and reading
     /// the whole response. Over HTTP the reqwest client additionally gets
-    /// `timeout(deadline)` and `connect_timeout(min(deadline, 5s))`. WebSockets (exec, events,
+    /// `timeout(deadline)` and `connect_timeout(min(deadline, 5s))`. WebSockets (events,
     /// terminal attach) are not affected.
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
         if let Reach::Http { http, .. } = &mut self.reach {
@@ -520,46 +521,6 @@ impl NodeClient {
         self.post("/fs/grep", req).await
     }
 
-    /// Start a command and return its live session. Dropping the session kills the command.
-    pub async fn exec(&self, req: &ExecRequest) -> Result<ExecSession> {
-        let mut ws = self.websocket("/exec").await?;
-        ws.send(Message::Text(serde_json::to_string(req).expect("serialisable").into())).await?;
-        let (sink, stream) = ws.split();
-        let mut session = ExecSession { tx: ExecSender { sink }, rx: ExecReceiver { stream }, pid: 0 };
-        match session.rx.recv().await? {
-            Some(ExecEvent::Started { pid }) => {
-                session.pid = pid;
-                Ok(session)
-            }
-            Some(ExecEvent::Error { message }) => Err(ClientError::Api {
-                status: 400,
-                body: ErrorBody { code: ErrorCode::BadRequest, error: message, actual_sha256: None, errno: None },
-            }),
-            other => Err(ClientError::Protocol(format!("expected started, got {other:?}"))),
-        }
-    }
-
-    /// Run a command to completion, collecting its output.
-    pub async fn run(&self, command: CommandSpec) -> Result<ExecOutput> {
-        let mut s = self.exec(&ExecRequest { command, pty: None }).await?;
-        s.tx.send(ExecInput::CloseStdin).await?;
-        let mut out = ExecOutput::default();
-        while let Some(ev) = s.rx.recv().await? {
-            match ev {
-                ExecEvent::Stdout { data } => out.stdout.extend(data),
-                ExecEvent::Stderr { data } => out.stderr.extend(data),
-                ExecEvent::Exit { code, signal } => {
-                    out.code = code;
-                    out.signal = signal;
-                    return Ok(out);
-                }
-                ExecEvent::Error { message } => return Err(ClientError::Protocol(message)),
-                ExecEvent::Started { .. } => {}
-            }
-        }
-        Err(ClientError::Protocol("connection closed before exit".into()))
-    }
-
     pub async fn start_job(&self, req: &JobRequest) -> Result<JobInfo> {
         self.post("/jobs", req).await
     }
@@ -717,62 +678,6 @@ pub struct TermReceiver {
 
 impl TermReceiver {
     pub async fn recv(&mut self) -> Result<Option<TermEvent>> {
-        next_json(&mut self.stream).await
-    }
-}
-
-/// Output of [`NodeClient::run`].
-#[derive(Debug, Default, Clone)]
-pub struct ExecOutput {
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub code: Option<i32>,
-    pub signal: Option<i32>,
-}
-
-/// A live command. Use [`ExecSession::into_split`] to send and receive from separate tasks.
-pub struct ExecSession {
-    pub tx: ExecSender,
-    pub rx: ExecReceiver,
-    pub pid: u32,
-}
-
-impl ExecSession {
-    pub async fn send(&mut self, input: ExecInput) -> Result<()> {
-        self.tx.send(input).await
-    }
-
-    /// Next event; `None` once the daemon closed the stream (after `Exit`).
-    pub async fn recv(&mut self) -> Result<Option<ExecEvent>> {
-        self.rx.recv().await
-    }
-
-    pub fn into_split(self) -> (ExecSender, ExecReceiver) {
-        (self.tx, self.rx)
-    }
-}
-
-pub struct ExecSender {
-    sink: SplitSink<Ws, Message>,
-}
-
-impl ExecSender {
-    pub async fn send(&mut self, input: ExecInput) -> Result<()> {
-        self.sink.send(Message::Text(serde_json::to_string(&input).expect("serialisable").into())).await?;
-        Ok(())
-    }
-
-    pub async fn stdin(&mut self, data: impl Into<Vec<u8>>) -> Result<()> {
-        self.send(ExecInput::Stdin { data: data.into() }).await
-    }
-}
-
-pub struct ExecReceiver {
-    stream: SplitStream<Ws>,
-}
-
-impl ExecReceiver {
-    pub async fn recv(&mut self) -> Result<Option<ExecEvent>> {
         next_json(&mut self.stream).await
     }
 }

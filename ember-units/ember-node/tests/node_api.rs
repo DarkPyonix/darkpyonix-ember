@@ -1,5 +1,6 @@
 //! In-process integration tests: the daemon on an ephemeral port, driven through the client.
-//! Covers FR-X1 (files, search, exec, PTY), FR-X4 (jobs and completion events), the path
+//! Covers FR-X1 (files, search; commands run over the work wire, `tests/fr_x9b_work_client.rs`),
+//! FR-X4 (jobs and completion events), the path
 //! policy and authentication.
 
 use std::path::PathBuf;
@@ -9,7 +10,6 @@ use ember_node::api::{self, Node};
 use ember_network::node_proto::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
-use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 
 const TOKEN: &str = "test-token";
 
@@ -55,8 +55,6 @@ async fn health_is_open_but_everything_else_needs_the_token() {
         assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
         assert_eq!(e.code(), Some(ErrorCode::Unauthorized));
         // WebSocket upgrades are refused too.
-        let e = bad.exec(&ExecRequest { command: shell("true", &f.root), pty: None }).await.err().unwrap();
-        assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
         let e = bad.events(0).await.err().unwrap();
         assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
     }
@@ -227,151 +225,9 @@ async fn path_policy_rejects_paths_outside_the_roots() {
     let e = c.read_file("relative/path").await.unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::BadRequest));
 
-    // Commands and jobs may not start outside the roots either.
-    let e = c.exec(&ExecRequest { command: shell("pwd", &f.outside), pty: None }).await.err().unwrap();
-    assert!(e.to_string().contains("outside the allowed roots"), "{e}");
+    // Jobs may not start outside the roots either (commands: tests/fr_x9b_work_client.rs).
     let e = c.start_job(&JobRequest { command: shell("pwd", &f.outside), label: None }).await.unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath));
-}
-
-#[tokio::test]
-async fn exec_streams_stdout_stderr_and_exit_status() {
-    let f = start().await;
-    within(async {
-        let mut cmd = shell("echo out; echo err >&2; printf '%s' \"$EMBER_X\"; pwd; exit 3", &f.root);
-        cmd.env.insert("EMBER_X".into(), "from-env\n".into());
-        let out = f.client.run(cmd).await.unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("out\nfrom-env\n{}\n", f.root.display()));
-        assert_eq!(out.stderr, b"err\n");
-        assert_eq!(out.code, Some(3));
-        assert_eq!(out.signal, None);
-
-        // Output arrives as it is produced, not only at exit.
-        let mut s = f
-            .client
-            .exec(&ExecRequest { command: shell("echo first; sleep 0.5; echo second", &f.root), pty: None })
-            .await
-            .unwrap();
-        let t0 = std::time::Instant::now();
-        let ev = s.recv().await.unwrap().unwrap();
-        assert_eq!(ev, ExecEvent::Stdout { data: b"first\n".to_vec() });
-        assert!(t0.elapsed() < Duration::from_millis(400), "first chunk was not streamed");
-        let mut rest = Vec::new();
-        while let Some(ev) = s.recv().await.unwrap() {
-            rest.push(ev);
-        }
-        assert_eq!(rest.last(), Some(&ExecEvent::Exit { code: Some(0), signal: None }));
-
-        // Stdin is forwarded; closing it ends `cat`.
-        let mut s = f
-            .client
-            .exec(&ExecRequest {
-                command: CommandSpec { program: Program::Argv(vec!["cat".into()]), ..shell("", &f.root) },
-                pty: None,
-            })
-            .await
-            .unwrap();
-        s.tx.stdin("ping\n").await.unwrap();
-        assert_eq!(s.recv().await.unwrap(), Some(ExecEvent::Stdout { data: b"ping\n".to_vec() }));
-        s.send(ExecInput::CloseStdin).await.unwrap();
-        assert_eq!(s.recv().await.unwrap(), Some(ExecEvent::Exit { code: Some(0), signal: None }));
-
-        // Kill signals the whole process group.
-        let mut s = f.client.exec(&ExecRequest { command: shell("sleep 30", &f.root), pty: None }).await.unwrap();
-        s.send(ExecInput::Kill { signal: None }).await.unwrap();
-        assert_eq!(s.recv().await.unwrap(), Some(ExecEvent::Exit { code: None, signal: Some(libc_sigterm()) }));
-
-        // A missing program is reported, not hung.
-        let e = f
-            .client
-            .exec(&ExecRequest {
-                command: CommandSpec { program: Program::Argv(vec!["/nonexistent/bin".into()]), ..shell("", &f.root) },
-                pty: None,
-            })
-            .await
-            .err()
-            .unwrap();
-        assert!(e.to_string().contains("spawn"), "{e}");
-    })
-    .await;
-}
-
-fn libc_sigterm() -> i32 {
-    15
-}
-
-#[tokio::test]
-async fn dropping_the_exec_connection_kills_the_command() {
-    let f = start().await;
-    within(async {
-        let marker = f.root.join("survived");
-        let s = f
-            .client
-            .exec(&ExecRequest { command: shell(format!("sleep 1; touch {}", marker.display()), &f.root), pty: None })
-            .await
-            .unwrap();
-        drop(s);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert!(!marker.exists(), "foreground command outlived its connection");
-    })
-    .await;
-}
-
-/// Collect PTY output until `needle` appears.
-async fn pty_until(s: &mut ember_network::node_proto::client::ExecSession, out: &mut String, needle: &str) {
-    while !out.contains(needle) {
-        let next = tokio::time::timeout(Duration::from_secs(60), s.recv())
-            .await
-            .unwrap_or_else(|_| panic!("no output while waiting for {needle:?}; output so far {out:?}"));
-        match next.unwrap() {
-            Some(ExecEvent::Stdout { data }) => out.push_str(&String::from_utf8_lossy(&data)),
-            Some(other) => panic!("unexpected {other:?} while waiting for {needle:?}; output so far {out:?}"),
-            None => panic!("closed while waiting for {needle:?}; output so far {out:?}"),
-        }
-    }
-}
-
-#[tokio::test]
-async fn pty_echoes_input_resizes_and_reports_a_tty() {
-    let f = start().await;
-    within(async {
-        let mut s = f
-            .client
-            .exec(&ExecRequest {
-                command: CommandSpec { program: Program::Argv(vec!["/bin/sh".into()]), ..shell("", &f.root) },
-                pty: Some(PtySize { rows: 24, cols: 80 }),
-            })
-            .await
-            .unwrap();
-        let mut out = String::new();
-        // `IS_A_''TTY` in the typed line, so the terminal's echo of it cannot satisfy the wait.
-        s.tx.stdin("stty size; test -t 0 && echo IS_A_''TTY\n").await.unwrap();
-        pty_until(&mut s, &mut out, "24 80").await;
-        pty_until(&mut s, &mut out, "IS_A_TTY\r\n").await;
-
-        s.send(ExecInput::Resize { size: PtySize { rows: 40, cols: 100 } }).await.unwrap();
-        s.tx.stdin("stty size\n").await.unwrap();
-        pty_until(&mut s, &mut out, "40 100").await;
-
-        // The terminal echoes typed input back, as an interactive program expects.
-        out.clear();
-        s.tx.stdin("echo he''llo\n").await.unwrap();
-        pty_until(&mut s, &mut out, "echo he''llo").await;
-        pty_until(&mut s, &mut out, "hello\r\n").await;
-
-        s.tx.stdin("exit 7\n").await.unwrap();
-        loop {
-            match s.recv().await.unwrap() {
-                Some(ExecEvent::Stdout { .. }) => continue,
-                Some(ev) => {
-                    assert_eq!(ev, ExecEvent::Exit { code: Some(7), signal: None });
-                    break;
-                }
-                None => panic!("closed before exit"),
-            }
-        }
-    })
-    .await;
 }
 
 #[tokio::test]

@@ -1,9 +1,10 @@
 //! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`).
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
-//! The first frame names the work. The node checks it, carries it out with the same code the
-//! HTTP routes use, and answers with `Output` frames. Exec and terminals are the first kinds;
-//! the rest of the node still answers over HTTP until its callers move (`docs/design/NODE-WORK.md`).
+//! The first frame names the work. The node checks it, carries it out, and answers with `Output`
+//! frames. Exec runs only here (its HTTP route is gone); terminals are served here and still over
+//! HTTP until their callers move, and the rest of the node answers over HTTP
+//! (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -611,7 +612,7 @@ impl ExecJob {
     }
 }
 
-/// Streams an exec to one stream, as `GET /exec` does: the buffered events, then the live ones,
+/// Streams an exec to one stream: the buffered events, then the live ones,
 /// then the exit. With `resume`, output up to that offset is not sent again; the start and the
 /// exit always are. Only `Cancel` kills the command. A server that finishes its send half is not
 /// gone: the stream keeps the output. A stream lost without `Cancel` (reading an input fails, or
@@ -987,13 +988,19 @@ fn program(argv: Option<wire::Argv>, shell: Option<String>) -> Option<proto::Pro
     }
 }
 
-fn exec_request(start: wire::ExecStart) -> proto::ExecRequest {
+/// What an `ExecStart` asks the node to run: the command, and the PTY size when it runs under one.
+struct ExecRequest {
+    command: proto::CommandSpec,
+    pty: Option<proto::PtySize>,
+}
+
+fn exec_request(start: wire::ExecStart) -> ExecRequest {
     let (argv, shell) = match start.program {
         Some(wire::exec_start::Program::Argv(argv)) => (Some(argv), None),
         Some(wire::exec_start::Program::Shell(shell)) => (None, Some(shell)),
         None => (None, None),
     };
-    proto::ExecRequest {
+    ExecRequest {
         command: proto::CommandSpec {
             // An exec with no program runs nothing: an empty argv fails to spawn with a message.
             program: program(argv, shell).unwrap_or(proto::Program::Argv(Vec::new())),

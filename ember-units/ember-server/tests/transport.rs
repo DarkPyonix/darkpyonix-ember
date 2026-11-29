@@ -1,6 +1,7 @@
 //! ember server on the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5): a real ember node
-//! registered by peer and reached through the server's dialer (health, env, exec, terminal
-//! attach, the shim's loopback bridge), and the server's own API served to allowed devices only.
+//! registered by peer and reached through the server's dialer (health, env, terminal attach;
+//! commands over the work wire, FR-X9b, and through the shim's bridge, FR-X9i), and the server's
+//! own API served to allowed devices only.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,8 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ember_node::api::Node;
-use ember_network::node_proto::client::{shell, NodeClient};
+use ember_network::work::client::{ExecEvents, WorkClient};
+use ember_network::work::{exec_event, exec_start, ExecStart, ExitStatus};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
 use ember_platform::types::{Program, PtySize};
@@ -64,7 +66,8 @@ fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let node_t = net.transport();
     let gate = PeerGate::allow_list([server.peer_id()]);
-    tokio::spawn(ember_node::transport::serve(&node_t, node, gate.clone()).unwrap());
+    tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
     NodeFixture { node_t, gate, root, _dir: dir }
 }
 
@@ -72,6 +75,8 @@ struct ServerFixture {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
     st: ServerTransport,
+    /// The runtime dir, where the shim bridge's socket goes.
+    runtime: tempfile::TempDir,
 }
 
 fn start_server(server_t: Transport) -> ServerFixture {
@@ -86,7 +91,9 @@ fn start_server(server_t: Transport) -> ServerFixture {
         Some(st.dialer.clone()),
     );
     computers.install(&sessions);
-    ServerFixture { sessions, computers, st }
+    let runtime = tempfile::tempdir().unwrap();
+    computers.set_runtime_dir(runtime.path().to_path_buf());
+    ServerFixture { sessions, computers, st, runtime }
 }
 
 fn record(id: &str, agent: AgentKind) -> SessionRecord {
@@ -160,11 +167,15 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(status["peer"], n.node_t.peer_id().to_string());
     assert_eq!(status["env"]["roots"][0], n.root.display().to_string());
 
-    // Exec and a terminal attach through the same client the server uses.
+    // A command over the work wire, through the work client the server uses (FR-X9b).
+    let c = s.computers.registry().get(&gpu_id).unwrap().unwrap();
+    let work = computers::work_client(&c, Some(&s.st.dialer)).unwrap();
+    let (stdout, status) = within(run(&work, "echo from-$((6*7))", &n.root)).await;
+    assert_eq!(stdout, b"from-42\n");
+    assert_eq!(status.code, Some(0));
+
+    // A terminal attach through the same node client the server uses.
     let client = s.computers.client(&gpu_id).unwrap();
-    let out = within(client.run(shell("echo from-$((6*7))", &n.root))).await.unwrap();
-    assert_eq!(out.stdout, b"from-42\n");
-    assert_eq!(out.code, Some(0));
 
     let term = within(client.term_create(&term_req(&n.root))).await.unwrap().term;
     let hello = TermHello {
@@ -194,8 +205,8 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     drop(a);
     within(client.term_kill(&term.id, Some(9))).await.unwrap();
 
-    // Claude Code on a peer node: the shim gets a loopback bridge URL, which carries plain
-    // HTTP/WebSocket to the node over the transport.
+    // Claude Code on a peer node: the shim gets the server bridge's address and a secret, and
+    // runs its command through the bridge (FR-X9i criteria 1 and 4).
     s.computers
         .registry()
         .set_session_computer("s-claude", &gpu_id, Some(&client.env().await.unwrap()), None)
@@ -203,17 +214,108 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     let mut req = StartRequest::default();
     s.computers.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
     let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
-    let bridge = env[computers::shim::ENV_NODE_URL].clone();
-    assert!(bridge.starts_with("http://127.0.0.1:"), "{bridge}");
-    let via_bridge = NodeClient::new(&bridge, TOKEN).unwrap();
-    let out = within(via_bridge.run(shell("echo bridged", &n.root))).await.unwrap();
-    assert_eq!(out.stdout, b"bridged\n");
+    assert_no_node_credentials(&env);
+    let streams = computers::shim::BridgeStreams {
+        address: env[computers::shim::ENV_BRIDGE].clone(),
+        secret: env[computers::shim::ENV_SECRET].clone(),
+    };
+    let (stdout, status) = within(run(&WorkClient::over_streams(streams), "echo bridged; exit 5", &n.root)).await;
+    assert_eq!(stdout, b"bridged\n");
+    assert_eq!(status.code, Some(5));
 
     // Codex: the exec-server relay is created for the peer node too.
     let mut req = StartRequest::default();
     s.computers.registry().set_session_computer("s-codex", &gpu_id, None, None).unwrap();
     s.computers.configure_start(&record("s-codex", AgentKind::Codex), &mut req).unwrap();
     assert!(req.remote.unwrap().exec_server_url.starts_with("ws://127.0.0.1:"));
+}
+
+/// Runs `script` with `sh -c` on the node through `work`: its stdout and exit status.
+async fn run(work: &WorkClient, script: &str, root: &Path) -> (Vec<u8>, ExitStatus) {
+    let start = ExecStart {
+        program: Some(exec_start::Program::Shell(script.into())),
+        cwd: root.display().to_string(),
+        ..Default::default()
+    };
+    let (_, mut events) = work.exec(start).await.unwrap().into_split();
+    to_exit(&mut events).await
+}
+
+async fn to_exit(events: &mut ExecEvents) -> (Vec<u8>, ExitStatus) {
+    let mut stdout = Vec::new();
+    loop {
+        match events.recv().await.unwrap().expect("an event before the exit") {
+            exec_event::Kind::Stdout(out) => stdout.extend(out.data),
+            exec_event::Kind::Exit(status) => return (stdout, status),
+            exec_event::Kind::Error(message) => panic!("exec failed: {message}"),
+            _ => {}
+        }
+    }
+}
+
+/// FR-X9i criterion 4: the shim's environment names the bridge, never the node.
+fn assert_no_node_credentials(env: &BTreeMap<String, String>) {
+    for (name, value) in env {
+        assert!(!name.contains("NODE_URL") && !name.contains("NODE_TOKEN"), "{name} reaches the shim");
+        assert_ne!(value, TOKEN, "{name} carries the node token");
+        assert!(!value.starts_with("http://") && !value.starts_with("https://"), "{name}={value} is a URL");
+    }
+    assert!(env.contains_key(computers::shim::ENV_BRIDGE));
+    assert_eq!(env[computers::shim::ENV_SECRET].len(), computers::bridge::SECRET_LEN);
+}
+
+/// FR-X9i criteria 2 and 3: the bridge socket is the server user's only, and a connection
+/// without the right secret is closed before any frame is read.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let net = MemNetwork::new();
+    let server_t = net.transport();
+    let n = start_node(&net, &server_t);
+    let s = start_server(server_t.clone());
+    let gpu = s.computers.register_peer("gpu", &PeerAddr::new(n.node_t.peer_id()), TOKEN).unwrap();
+    s.computers.registry().set_session_computer("s-claude", &gpu.id, None, None).unwrap();
+    let mut req = StartRequest::default();
+    s.computers.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
+    let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
+    assert_no_node_credentials(&env);
+    let socket = PathBuf::from(&env[computers::shim::ENV_BRIDGE]);
+    assert!(socket.starts_with(s.runtime.path()), "{} is not in the runtime dir", socket.display());
+
+    // Mode 0600, in a folder only the server's user can enter.
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "socket mode {mode:o}");
+    let dir_mode = std::fs::metadata(socket.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700, "socket folder mode {dir_mode:o}");
+
+    // A Describe frame, which the node would answer if it got it.
+    let mut describe = Vec::new();
+    {
+        let work = ember_network::work::Work {
+            kind: Some(ember_network::work::work::Kind::Describe(ember_network::work::Describe {})),
+            ..Default::default()
+        };
+        ember_network::work::write_frame(&mut describe, &work).await.unwrap();
+    }
+    let wrong = "0".repeat(computers::bridge::SECRET_LEN);
+    for first in [wrong.into_bytes(), Vec::new()] {
+        let mut conn = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        conn.write_all(&first).await.unwrap();
+        // With no secret at all, the frame itself is short of a secret: the bridge waits for
+        // the rest, then closes.
+        let _ = conn.write_all(&describe).await;
+        let mut answer = Vec::new();
+        let read = within(conn.read_to_end(&mut answer)).await;
+        assert!(read.is_err() || answer.is_empty(), "the bridge answered {answer:?}");
+    }
+
+    // The granted secret gets the node's description.
+    let streams = computers::shim::BridgeStreams { address: env[computers::shim::ENV_BRIDGE].clone(), secret: env[computers::shim::ENV_SECRET].clone() };
+    let described = within(WorkClient::over_streams(streams).describe()).await.unwrap();
+    assert!(!described.versions.is_empty());
 }
 
 #[tokio::test]

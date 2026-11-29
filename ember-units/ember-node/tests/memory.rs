@@ -1,8 +1,9 @@
 //! FR-X5 / NFR-X1: the daemon's memory stays bounded however many sessions use it.
 //!
 //! The node runs in this test process on an ephemeral port, so the process RSS is the daemon's
-//! RSS plus the test client's. Each "session" is one round of file write, read, stat, list and a
-//! process run, the requests an agent session sends. No new dependencies: RSS comes from
+//! RSS plus the test client's. Each "session" is one round of file write, read, stat and list,
+//! the file requests an agent session sends (commands run over the work wire, FR-X9b, and are
+//! not part of this HTTP round). No new dependencies: RSS comes from
 //! `/proc/self/status` on Linux and `ps -o rss=` elsewhere (macOS); CPU time from `getrusage`.
 //!
 //! `bounded_rss_over_many_sessions` is the CI gate with a generous budget (the budget is
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_network::node_proto::client::{shell, NodeClient};
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 
 const TOKEN: &str = "test-token";
@@ -72,8 +73,6 @@ async fn session(f: &Fixture, n: usize) {
         assert!(!r.data.is_empty());
         f.client.stat(&path).await.unwrap();
         f.client.list(&f.root).await.unwrap();
-        let out = f.client.run(shell("echo hi", &f.root)).await.unwrap();
-        assert_eq!(out.code, Some(0));
     })
     .await
     .expect("session timed out");

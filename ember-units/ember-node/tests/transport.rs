@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_network::node_proto::client::{shell, ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
 use ember_platform::types::{Program, PtySize};
@@ -78,19 +78,7 @@ async fn http_and_websockets_work_over_the_transport() {
     let env = within(f.client.env()).await.unwrap();
     assert_eq!(env.roots, vec![f.root.clone()]);
 
-    // A WebSocket: exec run.
-    let out = within(f.client.run(shell("echo hi; echo err >&2; exit 3", &f.root))).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "err\n");
-    assert_eq!(out.code, Some(3));
-
-    // Several commands at once share one transport connection, one stream each.
-    let (a, b) = tokio::join!(
-        f.client.run(shell("echo a", &f.root)),
-        f.client.run(shell("echo b", &f.root))
-    );
-    assert_eq!(a.unwrap().stdout, b"a\n");
-    assert_eq!(b.unwrap().stdout, b"b\n");
+    // Commands run over the work wire, not this API (tests/fr_x9b_work_client.rs).
 
     // Query strings survive the trip (terms listing).
     let none = within(f.client.terms(&TermListQuery { running: Some(true), ..Default::default() }))
@@ -182,14 +170,12 @@ async fn deadlines_bound_requests_over_the_transport() {
     let f = start().await;
     within(wait_up(&f.client)).await;
 
-    // A deadline does not get in the way of a healthy node (requests and WebSockets).
+    // A deadline does not get in the way of a healthy node.
     let bounded = f.client.clone().with_deadline(Duration::from_secs(5));
     assert_eq!(bounded.deadline(), Some(Duration::from_secs(5)));
     let path = f.root.join("d.txt");
     within(bounded.write_file(&path, b"in time".to_vec(), None)).await.unwrap();
     assert_eq!(within(bounded.read_file(&path)).await.unwrap().data, b"in time");
-    let out = within(bounded.run(shell("echo ok", &f.root))).await.unwrap();
-    assert_eq!(out.stdout, b"ok\n");
 
     // A peer that accepts streams for the node service but never answers.
     let stuck = f.net.transport();

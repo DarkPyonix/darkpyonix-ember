@@ -15,9 +15,10 @@
 //!   forwards to the node's `/exec-server`, which runs `codex exec-server --listen stdio`
 //!   there. Shell, PTY and file changes then run on the node.
 //! - **Claude Code**: `CLAUDE_CODE_SHELL_PREFIX` points at the `ember-exec` shim ([`shim`]), so
-//!   the Bash tool runs on the node via `/exec`. The shim is a separate process that speaks
-//!   HTTP, so for a peer-addressed node it is given a loopback bridge in this process
-//!   ([`bridge`]) that carries each TCP connection over one transport stream. Read, Edit, Write,
+//!   the Bash tool runs on the node over the work wire (FR-X9b). The shim is a separate process
+//!   with no transport identity, so it speaks work frames to the bridge in this process
+//!   ([`bridge`], FR-X9i) on a socket only this user can open, with a secret per launch, and the
+//!   bridge forwards them to the node's `ember-work` service. Read, Edit, Write,
 //!   Glob and Grep reach the node through the project mount ([`mount`]): the session's cwd is
 //!   mounted here at the same path before the agent starts (when a mount mechanism is enabled,
 //!   `EMBER_MOUNT`; otherwise they stay local).
@@ -45,6 +46,7 @@ use ember_network::node_proto::client::NodeClient;
 use ember_network::node_proto::Health;
 use ember_platform::types::EnvInfo;
 use ember_network::transport::{Dialer, PeerAddr};
+use ember_network::work::client::WorkClient;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
@@ -746,6 +748,27 @@ pub fn node_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<Node
     }
 }
 
+/// The peer address `c` takes work at (FR-X9h): a computer registered without a peer id is not
+/// reachable for work.
+pub fn work_peer(c: &Computer) -> anyhow::Result<PeerAddr> {
+    c.peer.clone().ok_or_else(|| {
+        anyhow::anyhow!("computer {} was registered without a peer id, so it cannot take work; enrol it again", c.name)
+    })
+}
+
+/// The work client of `c` (FR-X9b): its work wire over the server's transport.
+pub fn work_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<WorkClient> {
+    let peer = work_peer(c)?;
+    let dialer = dialer.ok_or_else(|| {
+        anyhow::anyhow!(
+            "computer {} is reached over the transport, but this server has none (set {}=1)",
+            c.name,
+            crate::transport::ENABLE_ENV
+        )
+    })?;
+    Ok(WorkClient::new(dialer.clone(), peer))
+}
+
 /// The real connector without a transport: [`NodeClient`] over HTTP for nodes, [`LocalNode`]
 /// (roots = `$HOME`) for this server. Peer-addressed computers are unreachable.
 pub fn default_connector() -> Connector {
@@ -883,8 +906,11 @@ pub struct Computers {
     mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, mount::CtlSocket)>,
     /// The server's transport dialer, for peer-addressed computers (`None`: no transport).
     dialer: Option<Dialer>,
-    /// Loopback HTTP bridges to peer-addressed nodes (for the `ember-exec` shim), by computer id.
-    bridges: Mutex<HashMap<String, bridge::NodeBridge>>,
+    /// The `ember-exec` shim's channel to nodes (FR-X9i), started on first use.
+    bridge: Mutex<Option<bridge::ExecBridge>>,
+    /// Where the bridge's socket goes ([`Computers::set_runtime_dir`]); `None`: the runtime dir of
+    /// the data dir the environment names.
+    runtime_dir: Mutex<Option<PathBuf>>,
     /// Browser egress listeners (loopback SOCKS5 → node `/egress`), by computer id.
     egress: Mutex<HashMap<String, egress::EgressListener>>,
     /// Consecutive probes that must disagree with a session's computer before it moves (FR-X3).
@@ -962,7 +988,8 @@ impl Computers {
             relays: Mutex::new(HashMap::new()),
             mounts: std::sync::OnceLock::new(),
             dialer,
-            bridges: Mutex::new(HashMap::new()),
+            bridge: Mutex::new(None),
+            runtime_dir: Mutex::new(None),
             egress: Mutex::new(HashMap::new()),
             debounce: std::sync::atomic::AtomicU32::new(fallback_env().0),
             watch_secs: std::sync::atomic::AtomicU64::new(fallback_env().1),
@@ -1191,6 +1218,7 @@ impl Computers {
             return Err(ComputerError::BadRequest("the local computer cannot be removed".into()));
         }
         let existing = self.registry.get(id)?;
+        let existing_peer = existing.as_ref().and_then(|c| c.peer.as_ref()).map(|p| p.peer);
         if !self.registry.remove(id)? {
             return Err(ComputerError::NotFound(id.to_string()));
         }
@@ -1201,9 +1229,17 @@ impl Computers {
             }
         }
         self.relays.lock().unwrap().remove(id);
-        self.bridges.lock().unwrap().remove(id);
+        if let (Some(c), Some(b)) = (existing_peer, self.bridge.lock().unwrap().as_ref()) {
+            b.revoke_peer(&c);
+        }
         self.egress.lock().unwrap().remove(id);
         Ok(())
+    }
+
+    /// The runtime dir (FR-A11) the shim bridge's socket goes in (FR-X9i). Without it, the runtime
+    /// dir of the data dir the environment names.
+    pub fn set_runtime_dir(&self, dir: PathBuf) {
+        *self.runtime_dir.lock().unwrap() = Some(dir);
     }
 
     /// The proxy URL through which a browser egresses from computer `id` (FR-R1): `None` for
@@ -1549,12 +1585,14 @@ impl Computers {
             anyhow::anyhow!("the ember-exec shim was not found; set EMBER_EXEC_BIN to run Claude Code on {}", c.name)
         })?;
         anyhow::ensure!(shim.is_absolute(), "EMBER_EXEC_BIN must be an absolute path");
-        // The shim speaks HTTP: a peer-addressed node is reached through a loopback bridge.
-        let url = if c.peer.is_some() { self.bridge_url(c)? } else { c.url.clone() };
+        // The shim has no transport identity: it reaches the node through the server's bridge,
+        // with a secret of its own (FR-X9i). No node URL or token goes into its environment.
+        let peer = work_peer(c)?;
+        let (address, secret) = self.bridge_grant(c, peer)?;
         let mut vars = vec![
             ("CLAUDE_CODE_SHELL_PREFIX".to_string(), shim.to_string_lossy().into_owned()),
-            (shim::ENV_NODE_URL.to_string(), url),
-            (shim::ENV_NODE_TOKEN.to_string(), c.token.clone()),
+            (shim::ENV_BRIDGE.to_string(), address),
+            (shim::ENV_SECRET.to_string(), secret),
         ];
         if let Some(sh) = env.and_then(|e| e.shell.clone()) {
             vars.push((shim::ENV_REMOTE_SHELL.to_string(), sh));
@@ -1574,21 +1612,21 @@ impl Computers {
         Ok(url)
     }
 
-    /// Loopback HTTP URL that reaches peer-addressed `c` over the transport, starting its bridge
-    /// on first use.
-    fn bridge_url(&self, c: &Computer) -> anyhow::Result<String> {
-        let mut bridges = self.bridges.lock().unwrap();
-        if let Some(b) = bridges.get(&c.id) {
-            return Ok(b.url().to_string());
+    /// The bridge's address and a fresh secret that reaches `peer`, starting the bridge on first
+    /// use (FR-X9i).
+    fn bridge_grant(&self, c: &Computer, peer: PeerAddr) -> anyhow::Result<(String, String)> {
+        let mut bridge = self.bridge.lock().unwrap();
+        if bridge.is_none() {
+            let dialer = self.dialer.clone().ok_or_else(|| {
+                anyhow::anyhow!("computer {} is reached over the transport, but this server has none", c.name)
+            })?;
+            let dir = self.runtime_dir.lock().unwrap().clone().unwrap_or_else(|| {
+                ember_node::ose::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
+            });
+            *bridge = Some(bridge::ExecBridge::start(dialer, &dir)?);
         }
-        let peer = c.peer.clone().ok_or_else(|| anyhow::anyhow!("computer {} has no peer address", c.name))?;
-        let dialer = self.dialer.clone().ok_or_else(|| {
-            anyhow::anyhow!("computer {} is reached over the transport, but this server has none", c.name)
-        })?;
-        let b = bridge::NodeBridge::start(dialer, peer)?;
-        let url = b.url().to_string();
-        bridges.insert(c.id.clone(), b);
-        Ok(url)
+        let b = bridge.as_ref().expect("started above");
+        Ok((b.address().to_string(), b.grant(peer)))
     }
 
     /// The environment block for a session's current computer (FR-X3), or `None` when the
@@ -1637,7 +1675,12 @@ impl Computers {
             // ACP agents ask the client (Ember) to read/write files and run commands; the ACP
             // adapter serves those requests through this computer's node API.
             AgentKind::Acp(_) => {
-                req.computer = Some(node_client(&c, self.dialer.as_ref())?);
+                // Commands go over the work wire (FR-X9b); a computer without a peer id keeps its
+                // file calls and refuses commands.
+                req.computer = Some(crate::agents::RemoteComputer {
+                    node: node_client(&c, self.dialer.as_ref())?,
+                    work: work_client(&c, self.dialer.as_ref()).ok(),
+                });
             }
         }
         Ok(())

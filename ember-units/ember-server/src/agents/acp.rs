@@ -46,8 +46,8 @@
 //! - `fs/read_text_file`, `fs/write_text_file`: served on this server, or on the session's
 //!   computer through its node API when [`StartRequest::computer`] is set.
 //! - `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`,
-//!   `terminal/release`: commands run directly (argv, no shell), on this server or through the
-//!   node's `/exec`.
+//!   `terminal/release`: commands run directly (argv, no shell), on this server or on the node
+//!   over its work wire (`FR-X9b`).
 //! - Anything else (e.g. `elicitation/create`) gets JSON-RPC error `-32601`.
 //!
 //! # Configuration
@@ -98,7 +98,8 @@
 //!
 //! # Another computer
 //!
-//! With [`StartRequest::computer`] set, `fs/*` and `terminal/*` go to that computer's node. The
+//! With [`StartRequest::computer`] set, `fs/*` and `terminal/*` go to that computer's node:
+//! files through its node API, commands over its work wire (`FR-X9b`). The
 //! agent process itself still runs here, so an agent's tools that do not use the ACP client
 //! methods read this server's filesystem; for those the project mount (`computers::mount`) is
 //! acquired for ACP sessions as for Claude Code.
@@ -113,6 +114,8 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context};
 use async_trait::async_trait;
 use ember_network::node_proto::client::NodeClient;
+use ember_network::work as wire;
+use ember_network::work::client::{Exec, WorkClient};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -726,7 +729,7 @@ pub(crate) struct Setup {
     /// Fork this native session with `session/fork` (FR-S5).
     pub fork_from: Option<ForkFrom>,
     pub mcp_servers: Vec<McpServer>,
-    pub computer: Option<NodeClient>,
+    pub computer: Option<super::RemoteComputer>,
     /// Put in front of the first prompt (agents without an instructions argument).
     pub prepend_instructions: Option<String>,
     /// The agent's name (`AcpConfig::name`), for agent-specific error texts.
@@ -1868,6 +1871,9 @@ struct Host {
     /// Default working directory for terminals.
     cwd: PathBuf,
     node: Option<NodeClient>,
+    /// The work wire of the same computer, for commands; `None` on this server, or for a
+    /// computer that takes no work (FR-X9h).
+    work: Option<WorkClient>,
     terminals: Mutex<HashMap<String, Arc<Term>>>,
     /// Final output of released terminals, newest last.
     released: Mutex<VecDeque<(String, String)>>,
@@ -1974,10 +1980,15 @@ fn signal_name(sig: i32) -> String {
 }
 
 impl Host {
-    fn new(cwd: PathBuf, node: Option<NodeClient>) -> Host {
+    fn new(cwd: PathBuf, computer: Option<super::RemoteComputer>) -> Host {
+        let (node, work) = match computer {
+            Some(c) => (Some(c.node), c.work),
+            None => (None, None),
+        };
         Host {
             cwd,
             node,
+            work,
             terminals: Mutex::new(HashMap::new()),
             released: Mutex::new(VecDeque::new()),
             next_terminal: AtomicU64::new(1),
@@ -2122,20 +2133,21 @@ impl Host {
             kill: Notify::new(),
         });
         match &self.node {
-            Some(node) => {
+            Some(_) => {
+                let work = self.work.as_ref().ok_or_else(|| {
+                    RpcError::internal("terminal/create: this computer was registered without a peer id and takes no work")
+                })?;
                 let mut argv = vec![command];
                 argv.extend(args);
-                let spec = ember_platform::types::CommandSpec {
-                    program: ember_platform::types::Program::Argv(argv),
-                    cwd,
+                let start = wire::ExecStart {
+                    program: Some(wire::exec_start::Program::Argv(wire::Argv { args: argv })),
+                    cwd: cwd.display().to_string(),
                     env: env.into_iter().collect(),
                     env_clear: false,
+                    pty: None,
                 };
-                let session = node
-                    .exec(&ember_network::node_proto::ExecRequest { command: spec, pty: None })
-                    .await
-                    .map_err(|e| RpcError::node(&e, "terminal/create"))?;
-                tokio::spawn(drive_node_terminal(term.clone(), session));
+                let exec = work.exec(start).await.map_err(|e| RpcError::internal(format!("terminal/create: {e}")))?;
+                tokio::spawn(drive_node_terminal(term.clone(), exec));
             }
             None => {
                 // The agent asked Ember to run this, so it gets the agent's limits (FR-A11): no
@@ -2212,29 +2224,29 @@ async fn drive_local_terminal(
     term.exit.send_replace(Some(exit));
 }
 
-async fn drive_node_terminal(term: Arc<Term>, session: ember_network::node_proto::client::ExecSession) {
-    use ember_network::node_proto::ExecInput;
-    use ember_platform::types::ExecEvent;
-    let (mut tx, mut rx) = session.into_split();
-    let _ = tx.send(ExecInput::CloseStdin).await;
+async fn drive_node_terminal(term: Arc<Term>, exec: Exec) {
+    use wire::exec_event::Kind;
+    let (tx, mut rx) = exec.into_split();
+    let _ = tx.close_stdin().await;
     let exit = loop {
         tokio::select! {
             ev = rx.recv() => match ev {
-                Ok(Some(ExecEvent::Stdout { data } | ExecEvent::Stderr { data })) => {
-                    term.output.lock().unwrap().push(&data);
+                Ok(Some(Kind::Stdout(out) | Kind::Stderr(out))) => {
+                    term.output.lock().unwrap().push(&out.data);
                 }
-                Ok(Some(ExecEvent::Exit { code, signal })) => {
-                    break ExitStatus { code, signal: signal.map(signal_name) };
+                Ok(Some(Kind::Exit(status))) => {
+                    break ExitStatus { code: status.code, signal: status.signal.map(signal_name) };
                 }
-                Ok(Some(ExecEvent::Error { message })) => {
+                Ok(Some(Kind::Error(message))) => {
                     term.output.lock().unwrap().push(format!("\n{message}\n").as_bytes());
                     break ExitStatus { code: None, signal: None };
                 }
-                Ok(Some(ExecEvent::Started { .. })) => {}
+                Ok(Some(Kind::Started(_))) => {}
                 Ok(None) | Err(_) => break ExitStatus { code: None, signal: None },
             },
             _ = term.kill.notified() => {
-                let _ = tx.send(ExecInput::Kill { signal: None }).await;
+                // SIGTERM to the process group, as before; the exit still arrives on the stream.
+                let _ = tx.signal(0).await;
             }
         }
     };

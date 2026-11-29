@@ -5,10 +5,11 @@
 //! without a renderer. The components in the second half only hand them to dioxus-compose.
 //!
 //! Only data the client holds is shown as fact: the detected agents (installed, version),
-//! the accounts, the ChatGPT accounts' tokens today and the computers' reachability. The server
-//! has no settings, profile, egress or usage API yet, so every setting here lives in a local
-//! store ([`LOCAL_STORE_NOTE`]) and every missing figure says "준비 중입니다". No number or
-//! account is invented.
+//! the accounts, the ChatGPT accounts' tokens today and the computers' reachability. Every
+//! harness setting and profile is the main server's (`FR-L20c`, `FR-L20d`): [`AgentStore`]
+//! mirrors what the server answered, and each change is written back to it ([`settings_patch`],
+//! [`profile_changes`]). The server has no egress API yet, so those figures say "준비 중입니다".
+//! No number or account is invented.
 
 use crate::core::state::Reachability;
 use crate::core::wire::DetectedAgent;
@@ -17,9 +18,6 @@ use super::components::PillTone;
 use super::home::{self, Harness, PermMode, UNAVAILABLE};
 use crate::app::server::ChatGptAccount;
 
-/// Said on every screen part whose settings are kept on this device only.
-pub const LOCAL_STORE_NOTE: &str =
-    "이번 실행에서만 유지됩니다. 서버 저장은 준비 중입니다 (#670)";
 
 // ---------------------------------------------------------------------------------------------
 // Sections (FR-L20)
@@ -87,10 +85,10 @@ pub enum NavShape {
     Pills,
 }
 
-/// TODO(GAPS: 창 폭 레이아웃): the design switches at 900 px; the toolkit reports three size
-/// classes, so only the compact class gets pills.
-pub fn nav_shape(compact: bool) -> NavShape {
-    if compact {
+/// The section nav for a window width: pills up to 900 dp, a side column above (the design's
+/// break). The window reports its width in dp on every change, so the 900 break is read directly.
+pub fn nav_shape(width_dp: f32) -> NavShape {
+    if width_dp <= 900.0 {
         NavShape::Pills
     } else {
         NavShape::Side
@@ -187,8 +185,8 @@ impl AgentHarness {
     }
 }
 
-/// The settings of one harness. TODO(server): none of this has an endpoint; see
-/// [`LOCAL_STORE_NOTE`].
+/// The settings of one harness, as the server stores them (`PUT /api/agents/{agent}/settings`,
+/// FR-L20c); a key the server has not stored shows the harness default ([`default_settings`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessSettings {
     /// `None` where the harness has no sandbox switch.
@@ -211,13 +209,26 @@ pub fn default_settings(h: AgentHarness) -> HarnessSettings {
         shim: h.shim_supported(),
         mem_limit_mb: None,
         default_profile: None,
-        model: option.map(|o| o.model.to_string()),
+        model: option.and_then(|o| o.model_id()),
         effort: option.and_then(|o| o.effort).map(String::from),
         mode: h
             .picker_harness()
             .map(home::default_mode)
             .unwrap_or(PermMode::Ask),
     }
+}
+
+/// Whether a card's agent takes an effort (FR-L16a): Claude Code `--effort`, Codex `turn/start`
+/// `effort`. The others get no effort control.
+pub fn takes_effort(h: AgentHarness) -> bool {
+    matches!(h, AgentHarness::ClaudeCode | AgentHarness::Codex)
+}
+
+/// The second line of a model row: the efforts the server says the model takes, in Korean, or
+/// nothing when it takes none.
+pub fn model_effort_note(efforts: &[&str]) -> Option<String> {
+    (!efforts.is_empty())
+        .then(|| format!("추론 강도: {}", efforts.iter().map(|e| home::effort_name(e)).collect::<Vec<_>>().join(" · ")))
 }
 
 /// The memory limits the card steps through, `None` first (no limit).
@@ -483,33 +494,6 @@ pub fn can_delete_profile(profile_id: &str, defaults: &[Option<String>]) -> bool
     !defaults.iter().any(|d| d.as_deref() == Some(profile_id))
 }
 
-/// One profile per harness that has accounts, named after the harness, fixed on the account
-/// the server marks default (else the first). Gives a first run something real to show without
-/// inventing an account.
-pub fn seed_profiles(accounts: &[AccountInfo], default_ids: &[String]) -> Vec<Profile> {
-    let mut out = Vec::new();
-    for h in AgentHarness::ALL {
-        let of_h: Vec<&AccountInfo> = accounts.iter().filter(|a| a.harness == h).collect();
-        let chosen = of_h
-            .iter()
-            .find(|a| default_ids.contains(&a.id))
-            .or(of_h.first());
-        let Some(chosen) = chosen else { continue };
-        out.push(Profile {
-            id: format!("seed-{}", h.kind().unwrap_or("acp")),
-            name: format!("{} 기본", h.label()),
-            harness: h,
-            mode: AccountMode::Fixed,
-            accounts: vec![chosen.id.clone()],
-            threshold: 90,
-            policy: Routing::Order,
-            on_fail: OnFail::Wait,
-            proxy: None,
-        });
-    }
-    out
-}
-
 /// Whether a harness can run through a model proxy (FR-U6): Claude Code, Codex (#145) and
 /// Antigravity (#146) have verified proxy routes; Gemini CLI and ACP do not yet.
 pub fn proxy_supported(h: AgentHarness) -> bool {
@@ -604,7 +588,7 @@ pub fn kpi_shim(running: Option<usize>) -> Option<usize> {
 }
 
 /// The sum of the memory limits set on the installed harnesses, in MB. `None` when no
-/// installed harness has a limit (the limits are this device's settings, `LOCAL_STORE_NOTE`).
+/// installed harness has a limit (the limits are the server's settings, FR-L20c).
 pub fn kpi_mem_total_mb(limits_of_installed: &[Option<u32>]) -> Option<u64> {
     let set: Vec<u64> = limits_of_installed.iter().flatten().map(|m| u64::from(*m)).collect();
     if set.is_empty() {
@@ -854,16 +838,15 @@ pub fn format_tokens(n: u64) -> String {
 // The local store
 // ---------------------------------------------------------------------------------------------
 
-/// Everything the screen lets the user change. TODO(server): there is no settings or profile
-/// API, so it is kept in memory for this run of the app ([`LOCAL_STORE_NOTE`]); the server's
-/// store replaces it and then every client sees the same values (PR-1).
+/// Everything the screen lets the user change, as the main server answered it (FR-L20c,
+/// FR-L20d, PR-1): every client sees the same values. A change is made here and written to the
+/// server ([`settings_patch`], [`profile_changes`]); the next refresh brings the server's answer.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LocalStore {
+pub struct AgentStore {
     /// One entry per [`AgentHarness::ALL`].
     pub harness: Vec<HarnessSettings>,
-    /// `None` until the user edits: the profiles are then derived from the real accounts
-    /// ([`seed_profiles`]).
-    pub profiles: Option<Vec<Profile>>,
+    /// The server's profiles (`GET /api/agents/profiles`), in its order.
+    pub profiles: Vec<Profile>,
     /// The harness the owner chose as the default for new team members; `None` until chosen
     /// (FR-L20). Never seeded from the Home catalog.
     pub default_harness: Option<AgentHarness>,
@@ -871,14 +854,14 @@ pub struct LocalStore {
     pub default_model: Option<String>,
 }
 
-impl LocalStore {
-    pub fn new() -> LocalStore {
-        LocalStore {
+impl AgentStore {
+    pub fn new() -> AgentStore {
+        AgentStore {
             harness: AgentHarness::ALL
                 .iter()
                 .map(|h| default_settings(*h))
                 .collect(),
-            profiles: None,
+            profiles: Vec::new(),
             default_harness: None,
             default_model: None,
         }
@@ -914,17 +897,28 @@ impl LocalStore {
         }
     }
 
-    /// Apply the server's per-harness settings (`GET /api/agents/settings`, FR-L20, FR-S8).
+    /// Apply the server's per-harness settings (`GET /api/agents/settings`, FR-L20c, FR-S8): a
+    /// stored key wins, an unset one is the harness default.
     pub fn apply_server_settings(&mut self, settings: &crate::app::server::AgentSettingsResponse) {
         for h in AgentHarness::ALL {
-            if let Some(kind) = h.kind() {
-                self.settings_mut(h).mem_limit_mb = settings
-                    .settings
-                    .get(kind)
-                    .and_then(|s| s.mem_limit_mb)
-                    .and_then(|mb| u32::try_from(mb).ok());
-            }
+            let Some(kind) = h.kind() else { continue };
+            let got = settings.settings.get(kind).cloned().unwrap_or_default();
+            let d = default_settings(h);
+            let out = self.settings_mut(h);
+            out.mem_limit_mb = got.mem_limit_mb.and_then(|mb| u32::try_from(mb).ok());
+            out.shim = got.shim.unwrap_or(d.shim);
+            out.sandbox = d.sandbox.map(|off| got.sandbox.unwrap_or(off));
+            out.default_profile = got.default_profile;
+            out.model = got.model.or(d.model);
+            out.effort = got.effort.or(d.effort);
+            out.mode = got.mode.as_deref().and_then(home::PermMode::from_key).unwrap_or(d.mode);
         }
+    }
+
+    /// Take the server's profiles (`GET /api/agents/profiles`, FR-L20d). A profile of a harness
+    /// this screen has no card for is left out.
+    pub fn apply_server_profiles(&mut self, list: &[crate::app::server::ServerProfile]) {
+        self.profiles = list.iter().filter_map(profile_from_server).collect();
     }
 
     /// Build the `PUT /api/agents/defaults` payload for the current default harness (`FR-L20`, #481, #670).
@@ -942,9 +936,104 @@ impl LocalStore {
     }
 }
 
-impl Default for LocalStore {
+/// The `PUT /api/agents/{agent}/settings` body for what changed between `before` and `after`
+/// (FR-L20c); `None` when nothing did or the harness has no server kind. Cleared values are
+/// `null`.
+pub fn settings_patch(h: AgentHarness, before: &HarnessSettings, after: &HarnessSettings) -> Option<serde_json::Value> {
+    h.kind()?;
+    let mut m = serde_json::Map::new();
+    if before.mem_limit_mb != after.mem_limit_mb {
+        m.insert("mem_limit_mb".into(), serde_json::json!(after.mem_limit_mb));
+    }
+    if before.shim != after.shim {
+        m.insert("shim".into(), serde_json::json!(after.shim));
+    }
+    if before.sandbox != after.sandbox && h == AgentHarness::Antigravity {
+        m.insert("sandbox".into(), serde_json::json!(after.sandbox));
+    }
+    if before.default_profile != after.default_profile {
+        m.insert("default_profile".into(), serde_json::json!(after.default_profile));
+    }
+    if before.model != after.model {
+        m.insert("model".into(), serde_json::json!(after.model));
+    }
+    if before.effort != after.effort {
+        m.insert("effort".into(), serde_json::json!(after.effort));
+    }
+    if before.mode != after.mode {
+        m.insert("mode".into(), serde_json::json!(after.mode.key()));
+    }
+    (!m.is_empty()).then_some(serde_json::Value::Object(m))
+}
+
+/// What to write to the server for a changed profile list (FR-L20d): the profiles to `PUT`
+/// (new or changed) and the ids to `DELETE`.
+pub fn profile_changes(before: &[Profile], after: &[Profile]) -> (Vec<Profile>, Vec<String>) {
+    let put = after.iter().filter(|p| !before.contains(p)).cloned().collect();
+    let delete = before.iter().filter(|b| !after.iter().any(|a| a.id == b.id)).map(|b| b.id.clone()).collect();
+    (put, delete)
+}
+
+/// A profile as the server stores it; `None` for a harness with no server kind (Gemini, ACP).
+pub fn profile_to_server(p: &Profile) -> Option<crate::app::server::ServerProfile> {
+    Some(crate::app::server::ServerProfile {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        harness: p.harness.kind()?.to_string(),
+        mode: match p.mode {
+            AccountMode::Fixed => "fixed",
+            AccountMode::Auto => "auto",
+        }
+        .into(),
+        accounts: p.accounts.clone(),
+        threshold: u32::from(p.threshold),
+        policy: match p.policy {
+            Routing::Order => "order",
+            Routing::MostLeft => "most_left",
+        }
+        .into(),
+        on_fail: match p.on_fail {
+            OnFail::NextAccount => "next_account",
+            OnFail::Wait => "wait",
+            OnFail::Stop => "stop",
+        }
+        .into(),
+        proxy: p.proxy.clone(),
+    })
+}
+
+/// The server's profile on this screen; `None` for a value this client does not know.
+pub fn profile_from_server(p: &crate::app::server::ServerProfile) -> Option<Profile> {
+    let harness = AgentHarness::of_kind(&p.harness).filter(|h| h.kind() == Some(p.harness.as_str()))?;
+    Some(Profile {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        harness,
+        mode: match p.mode.as_str() {
+            "fixed" => AccountMode::Fixed,
+            "auto" => AccountMode::Auto,
+            _ => return None,
+        },
+        accounts: p.accounts.clone(),
+        threshold: u8::try_from(p.threshold).ok()?,
+        policy: match p.policy.as_str() {
+            "order" => Routing::Order,
+            "most_left" => Routing::MostLeft,
+            _ => return None,
+        },
+        on_fail: match p.on_fail.as_str() {
+            "next_account" => OnFail::NextAccount,
+            "wait" => OnFail::Wait,
+            "stop" => OnFail::Stop,
+            _ => return None,
+        },
+        proxy: p.proxy.clone(),
+    })
+}
+
+impl Default for AgentStore {
     fn default() -> Self {
-        LocalStore::new()
+        AgentStore::new()
     }
 }
 
@@ -1079,7 +1168,7 @@ pub struct DefaultChips {
 /// The chips come from what is stored: the harness and model this device keeps once the owner
 /// chose them, and the account the server marks default for that harness. With no harness
 /// chosen the account shows only when exactly one account is default (no guess among several).
-pub fn default_chips(accounts: &[AccountInfo], default_ids: &[String], store: &LocalStore) -> DefaultChips {
+pub fn default_chips(accounts: &[AccountInfo], default_ids: &[String], store: &AgentStore) -> DefaultChips {
     let defaults: Vec<&AccountInfo> = default_ids.iter().filter_map(|id| accounts.iter().find(|a| &a.id == id)).collect();
     let harness = store.default_harness;
     let account = match harness {
@@ -1220,7 +1309,7 @@ pub fn pick_rows(options: &[HarnessOption], models: impl Fn(AgentHarness) -> Vec
 }
 
 /// Keeps a chosen row on this device. A disabled row changes nothing; returns whether it did.
-pub fn apply_pick(store: &mut LocalStore, row: &PickRow) -> bool {
+pub fn apply_pick(store: &mut AgentStore, row: &PickRow) -> bool {
     if !row.enabled {
         return false;
     }
@@ -1536,9 +1625,13 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_nav_is_pills_on_compact_and_a_side_column_otherwise() {
-        assert_eq!(nav_shape(true), NavShape::Pills);
-        assert_eq!(nav_shape(false), NavShape::Side);
+    fn fr_l20_nav_is_pills_up_to_900_dp_and_a_side_column_above() {
+        for w in [0.0, 390.0, 600.0, 840.0, 900.0] {
+            assert_eq!(nav_shape(w), NavShape::Pills, "{w}");
+        }
+        for w in [901.0, 1024.0, 1280.0, 1440.0] {
+            assert_eq!(nav_shape(w), NavShape::Side, "{w}");
+        }
     }
 
     // ---- harness defaults ----------------------------------------------------------------
@@ -1661,30 +1754,6 @@ mod tests {
         assert!(!can_delete_profile("c1", &defaults));
         assert!(!can_delete_profile("x1", &defaults));
         assert!(can_delete_profile("c2", &defaults));
-    }
-
-    #[test]
-    fn fr_l17_seed_makes_one_fixed_profile_per_harness_from_real_accounts() {
-        let mut a = info("a1", None, false);
-        let mut b = info("a2", None, false);
-        let mut c = info("c1", None, false);
-        a.harness = AgentHarness::ClaudeCode;
-        b.harness = AgentHarness::ClaudeCode;
-        c.harness = AgentHarness::Codex;
-        let ps = seed_profiles(&[a, b, c], &s(&["a2"]));
-        assert_eq!(ps.len(), 2);
-        let claude = ps
-            .iter()
-            .find(|p| p.harness == AgentHarness::ClaudeCode)
-            .unwrap();
-        assert_eq!(claude.mode, AccountMode::Fixed);
-        assert_eq!(claude.accounts, s(&["a2"]));
-        let codex = ps
-            .iter()
-            .find(|p| p.harness == AgentHarness::Codex)
-            .unwrap();
-        assert_eq!(codex.accounts, s(&["c1"]));
-        assert!(seed_profiles(&[], &[]).is_empty());
     }
 
     // ---- account ordering ----------------------------------------------------------------
@@ -2088,7 +2157,7 @@ mod tests {
 
     #[test]
     fn fr_l20_default_chips_say_not_chosen_when_nothing_is_stored() {
-        let chips = default_chips(&[], &[], &LocalStore::new());
+        let chips = default_chips(&[], &[], &AgentStore::new());
         assert_eq!(chips, DefaultChips { harness: None, model: None, account: None });
         assert_eq!(harness_chip_text(&chips, |_, m| m.to_string(), false), NOT_CHOSEN);
         assert_eq!(account_chip_text(&chips, 0, false), NO_ACCOUNTS);
@@ -2137,11 +2206,11 @@ mod tests {
 
     #[test]
     fn fr_l20_default_chip_model_is_not_seeded_from_the_home_catalog() {
-        let store = LocalStore::new();
+        let store = AgentStore::new();
         // The per-harness card still holds the seeded value; the chip never reads it.
         assert!(store.settings(AgentHarness::ClaudeCode).model.is_some());
         assert_eq!(default_chips(&[], &[], &store).model, None);
-        let mut chosen = LocalStore::new();
+        let mut chosen = AgentStore::new();
         let row = PickRow { harness: AgentHarness::Codex, model: Some("gpt-5".into()), label: String::new(), enabled: true };
         assert!(apply_pick(&mut chosen, &row));
         let chips = default_chips(&[], &[], &chosen);
@@ -2151,7 +2220,7 @@ mod tests {
 
     #[test]
     fn fr_l20_a_demo_account_pick_shows_on_the_chip() {
-        let chips = default_chips(&[], &[], &LocalStore::new());
+        let chips = default_chips(&[], &[], &AgentStore::new());
         assert_eq!(with_local_account(chips.clone(), None), chips, "no pick, the server's answer");
         let picked = with_local_account(chips, Some("Claude Max".into()));
         assert_eq!(picked.account.as_deref(), Some("Claude Max"));
@@ -2165,7 +2234,7 @@ mod tests {
     fn fr_l20_default_account_chip_shows_the_default_of_the_chosen_harness() {
         let accounts = [acct("c1", "work", AgentHarness::ClaudeCode, false), acct("x1", "plus", AgentHarness::Codex, false)];
         let ids = vec!["c1".to_string(), "x1".to_string()];
-        let mut store = LocalStore::new();
+        let mut store = AgentStore::new();
         // Two defaults and no chosen harness: no guess.
         assert_eq!(default_chips(&accounts, &ids, &store).account, None);
         store.default_harness = Some(AgentHarness::Codex);
@@ -2173,7 +2242,7 @@ mod tests {
         store.default_harness = Some(AgentHarness::ClaudeCode);
         assert_eq!(default_chips(&accounts, &ids, &store).account.as_deref(), Some("work"));
         // One default and no chosen harness: that one.
-        assert_eq!(default_chips(&accounts, &ids[..1], &LocalStore::new()).account.as_deref(), Some("work"));
+        assert_eq!(default_chips(&accounts, &ids[..1], &AgentStore::new()).account.as_deref(), Some("work"));
     }
 
     #[test]
@@ -2204,7 +2273,7 @@ mod tests {
         assert_eq!(rows[0].label, "Claude Code · Opus");
         let disabled = rows.iter().find(|r| r.harness == AgentHarness::Codex).unwrap();
         assert!(!disabled.enabled && disabled.label.contains(NOT_INSTALLED_REASON));
-        let mut store = LocalStore::new();
+        let mut store = AgentStore::new();
         assert!(!apply_pick(&mut store, disabled));
         assert_eq!(store.default_harness, None);
     }
@@ -2280,7 +2349,7 @@ mod tests {
 
     #[test]
     fn fr_l20_local_store_server_defaults_and_settings_roundtrip() {
-        let mut store = LocalStore::new();
+        let mut store = AgentStore::new();
         assert_eq!(store.default_harness, None);
         assert_eq!(store.default_model, None);
         let d = crate::app::server::AgentDefaults {
@@ -2300,7 +2369,7 @@ mod tests {
         let mut settings = std::collections::HashMap::new();
         settings.insert(
             "claude-code".to_string(),
-            crate::app::server::AgentHarnessSettings { mem_limit_mb: Some(2048) },
+            crate::app::server::AgentHarnessSettings { mem_limit_mb: Some(2048), ..Default::default() },
         );
         store.apply_server_settings(&crate::app::server::AgentSettingsResponse { settings });
         assert_eq!(store.settings(AgentHarness::ClaudeCode).mem_limit_mb, Some(2048));
@@ -2311,6 +2380,119 @@ mod tests {
         assert_eq!(sel.option.model, "gpt-5-codex");
         assert_eq!(sel.option.effort, Some("High"));
         assert_eq!(sel.mode, home::PermMode::Edits);
+    }
+
+    #[test]
+    fn fr_l20c_server_settings_apply_with_defaults_for_unset_keys() {
+        let mut store = AgentStore::new();
+        let mut settings = std::collections::HashMap::new();
+        settings.insert(
+            "antigravity".to_string(),
+            crate::app::server::AgentHarnessSettings { shim: Some(false), sandbox: Some(true), ..Default::default() },
+        );
+        settings.insert(
+            "claude-code".to_string(),
+            crate::app::server::AgentHarnessSettings {
+                default_profile: Some("pf-1".into()),
+                model: Some("haiku".into()),
+                mode: Some("plan".into()),
+                ..Default::default()
+            },
+        );
+        store.apply_server_settings(&crate::app::server::AgentSettingsResponse { settings });
+        let agy = store.settings(AgentHarness::Antigravity);
+        assert_eq!((agy.shim, agy.sandbox), (false, Some(true)));
+        let claude = store.settings(AgentHarness::ClaudeCode);
+        assert_eq!(claude.default_profile.as_deref(), Some("pf-1"));
+        assert_eq!(claude.model.as_deref(), Some("haiku"));
+        assert_eq!(claude.mode, home::PermMode::Plan);
+        assert_eq!(claude.effort, default_settings(AgentHarness::ClaudeCode).effort, "unset: the harness default");
+        assert_eq!(*store.settings(AgentHarness::Codex), default_settings(AgentHarness::Codex));
+    }
+
+    #[test]
+    fn fr_l20c_settings_patch_sends_only_what_changed() {
+        let h = AgentHarness::ClaudeCode;
+        let before = default_settings(h);
+        assert_eq!(settings_patch(h, &before, &before), None);
+        let mut after = before.clone();
+        after.shim = false;
+        after.mem_limit_mb = Some(1024);
+        after.mode = home::PermMode::Edits;
+        assert_eq!(
+            settings_patch(h, &before, &after),
+            Some(serde_json::json!({ "shim": false, "mem_limit_mb": 1024, "mode": "edits" }))
+        );
+        let mut cleared = after.clone();
+        cleared.mem_limit_mb = None;
+        assert_eq!(settings_patch(h, &after, &cleared), Some(serde_json::json!({ "mem_limit_mb": null })));
+        let g = AgentHarness::Gemini;
+        let mut gem = default_settings(g);
+        gem.shim = false;
+        assert_eq!(settings_patch(g, &default_settings(g), &gem), None, "no server kind: nothing to write");
+    }
+
+    fn profile(id: &str, harness: AgentHarness) -> Profile {
+        Profile {
+            id: id.into(),
+            name: format!("{id} 이름"),
+            harness,
+            mode: AccountMode::Auto,
+            accounts: s(&["a1", "a2"]),
+            threshold: 80,
+            policy: Routing::MostLeft,
+            on_fail: OnFail::NextAccount,
+            proxy: None,
+        }
+    }
+
+    #[test]
+    fn fr_l20d_profile_changes_put_new_and_changed_delete_removed() {
+        let a = profile("pf-1", AgentHarness::Codex);
+        let b = profile("pf-2", AgentHarness::Codex);
+        let mut b2 = b.clone();
+        b2.threshold = 50;
+        let c = profile("pf-3", AgentHarness::ClaudeCode);
+        let (put, delete) = profile_changes(&[a.clone(), b], &[b2.clone(), c.clone()]);
+        assert_eq!(put, vec![b2, c]);
+        assert_eq!(delete, s(&["pf-1"]));
+        assert_eq!(profile_changes(&[a.clone()], &[a]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn fr_l20d_profile_roundtrips_through_the_server_shape() {
+        let p = profile("pf-1", AgentHarness::Codex);
+        let wire = profile_to_server(&p).unwrap();
+        assert_eq!(
+            (wire.harness.as_str(), wire.mode.as_str(), wire.policy.as_str(), wire.on_fail.as_str()),
+            ("codex", "auto", "most_left", "next_account")
+        );
+        assert_eq!(profile_from_server(&wire), Some(p));
+        assert!(profile_to_server(&profile("g", AgentHarness::Gemini)).is_none());
+        let mut odd = wire.clone();
+        odd.policy = "sideways".into();
+        assert_eq!(profile_from_server(&odd), None);
+        let mut store = AgentStore::new();
+        store.apply_server_profiles(&[wire, odd]);
+        assert_eq!(store.profiles.len(), 1);
+    }
+
+    #[test]
+    fn fr_l16a_only_claude_code_and_codex_take_an_effort() {
+        assert!(takes_effort(AgentHarness::ClaudeCode) && takes_effort(AgentHarness::Codex));
+        for h in [AgentHarness::Gemini, AgentHarness::Antigravity, AgentHarness::Acp] {
+            assert!(!takes_effort(h), "{h:?}");
+        }
+        assert_eq!(model_effort_note(&["High", "Low"]).as_deref(), Some("추론 강도: 높음 · 낮음"));
+        assert_eq!(model_effort_note(&[]), None);
+    }
+
+    #[test]
+    fn fr_l20c_no_local_only_store_note_remains() {
+        let source = include_str!("cr/agents.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("이번 실행에서만 유지됩니다"));
+        assert!(!production.contains("seed_profiles"));
     }
 
     #[test]

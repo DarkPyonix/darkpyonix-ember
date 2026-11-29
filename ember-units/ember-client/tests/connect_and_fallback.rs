@@ -2,7 +2,7 @@
 //! `EditorSession::connect_tcp_or_fallback` (M8 / Issue #32):
 //!
 //! 1. Connect-time version check (`GET /version` vs `PINNED_COMMIT`) and fallback to the VS Code
-//!    target (`<ide_url>/?folder=<workspace_path>`) when the commit differs, is missing/404, is an
+//!    target when the commit differs, is missing/404, is an
 //!    empty body, is non-version HTML, or when the server replies `"Client refused: version
 //!    mismatch"` during the handshake.
 //! 2. Non-version errors (such as auth refusal) surface as `Err` without switching targets.
@@ -119,8 +119,7 @@ async fn version_mismatch_commit_falls_back_to_vscode_target_before_upgrade() {
     let dials = Arc::new(AtomicUsize::new(0));
     let dials_for_cb = Arc::clone(&dials);
 
-    let config = SessionConfig::new("127.0.0.1:8000", "/workspace/project")
-        .with_vscode_url("http://127.0.0.1:8890/");
+    let config = SessionConfig::new("127.0.0.1:8000", "/workspace/project");
 
     let outcome = EditorSession::connect_or_fallback(config, move || {
         let dials = Arc::clone(&dials_for_cb);
@@ -148,7 +147,6 @@ async fn version_mismatch_commit_falls_back_to_vscode_target_before_upgrade() {
         target,
         FallbackTarget {
             fallback: Fallback::OpenInVsCode { server_commit: Some(other_commit.into()) },
-            vscode_url: Some("http://127.0.0.1:8890/?folder=/workspace/project".into()),
         }
     );
     assert!(target.fallback.message().contains(other_commit));
@@ -210,8 +208,7 @@ async fn unknown_version_404_or_empty_or_html_falls_back_to_vscode_target() {
     for raw_resp in responses {
         let dials = Arc::new(AtomicUsize::new(0));
         let dials_for_cb = Arc::clone(&dials);
-        let config = SessionConfig::new("127.0.0.1:8000", "/workspace/my project")
-            .with_vscode_url("http://127.0.0.1:8890");
+        let config = SessionConfig::new("127.0.0.1:8000", "/workspace/my project");
 
         let outcome = EditorSession::connect_or_fallback(config, move || {
             let dials = Arc::clone(&dials_for_cb);
@@ -238,7 +235,6 @@ async fn unknown_version_404_or_empty_or_html_falls_back_to_vscode_target() {
             target,
             FallbackTarget {
                 fallback: Fallback::OpenInVsCode { server_commit: None },
-                vscode_url: Some("http://127.0.0.1:8890/?folder=/workspace/my%20project".into()),
             }
         );
         assert!(target.fallback.message().contains("version is unknown"));
@@ -274,8 +270,7 @@ async fn handshake_version_mismatch_falls_back_to_vscode_target() {
         let _ = s2.read(&mut buf).await;
     });
 
-    let config = SessionConfig::new(addr.to_string(), "/workspace/project")
-        .with_vscode_url("http://127.0.0.1:8890/");
+    let config = SessionConfig::new(addr.to_string(), "/workspace/project");
     let outcome = EditorSession::connect_tcp_or_fallback(config).await.unwrap();
     let ConnectOutcome::Fallback(target) = outcome else {
         panic!("expected Fallback, got {outcome:?}");
@@ -284,7 +279,6 @@ async fn handshake_version_mismatch_falls_back_to_vscode_target() {
         target,
         FallbackTarget {
             fallback: Fallback::OpenInVsCode { server_commit: None },
-            vscode_url: Some("http://127.0.0.1:8890/?folder=/workspace/project".into()),
         }
     );
 }
@@ -293,8 +287,7 @@ async fn handshake_version_mismatch_falls_back_to_vscode_target() {
 async fn network_or_auth_errors_do_not_fall_back() {
     let dials = Arc::new(AtomicUsize::new(0));
     let dials_for_cb = Arc::clone(&dials);
-    let config = SessionConfig::new("127.0.0.1:8000", "/workspace/project")
-        .with_vscode_url("http://127.0.0.1:8890/");
+    let config = SessionConfig::new("127.0.0.1:8000", "/workspace/project");
 
     let err = EditorSession::connect_or_fallback(config, move || {
         let dials = Arc::clone(&dials_for_cb);
@@ -631,8 +624,7 @@ async fn pinned_commit_connects_lists_workspace_opens_edits_shows_diagnostics_an
     let dials = Arc::new(AtomicUsize::new(0));
     let dials_for_cb = Arc::clone(&dials);
 
-    let config = SessionConfig::new("127.0.0.1:8000", "/workspace/project")
-        .with_vscode_url("http://127.0.0.1:8890/");
+    let config = SessionConfig::new("127.0.0.1:8000", "/workspace/project");
 
     let outcome = EditorSession::connect_or_fallback(config, move || {
         let step = dials_for_cb.fetch_add(1, Ordering::SeqCst);

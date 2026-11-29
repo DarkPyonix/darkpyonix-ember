@@ -230,7 +230,7 @@ fn StyleCard(seed_name: &str, style: CharStyle, chosen: bool, columns: usize, on
         .height(style_card_height(columns))
         .background(paint(fill))
         .border(1.0, paint(line))
-        .corner_radius(CORNER_MD)
+        .squircle(CORNER_MD)
         .role(Role::RadioButton)
         .checked(chosen)
         .label(style.label());

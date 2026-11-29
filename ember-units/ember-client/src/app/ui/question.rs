@@ -84,15 +84,15 @@ impl SkipStep {
 }
 
 /// `text` cleaned of control and bidi characters, whitespace collapsed, and capped to
-/// `SHOWN_CHARS_MAX` characters with an ellipsis (reusing `crate::app::ui::home::clean_text`).
+/// `SHOWN_CHARS_MAX` characters with an ellipsis (reusing `crate::app::ui::github_card::clean_text`).
 pub fn shown(text: &str) -> String {
-    crate::app::ui::home::clean_text(text, SHOWN_CHARS_MAX + 1)
+    crate::app::ui::github_card::clean_text(text, SHOWN_CHARS_MAX + 1)
 }
 
 /// `header` cleaned of control and bidi characters, whitespace collapsed, and capped to
 /// `SHOWN_HEADER_MAX` characters with an ellipsis.
 pub fn shown_header(header: &str) -> String {
-    crate::app::ui::home::clean_text(header, SHOWN_HEADER_MAX + 1)
+    crate::app::ui::github_card::clean_text(header, SHOWN_HEADER_MAX + 1)
 }
 
 /// What the person has picked or typed so far, per question id.
@@ -267,19 +267,6 @@ pub fn needs_you_label((approvals, questions): (usize, usize)) -> Option<String>
         (a, 0) => Some(format!("승인 대기 {a}")),
         (0, q) => Some(format!("답 필요 {q}")),
         (a, q) => Some(format!("확인 필요 {}", a + q)),
-    }
-}
-
-/// Estimated height (dp) of a question card, for the tail anchoring of the transcript.
-pub fn estimate_height(questions: &[Question], pending: bool) -> f32 {
-    if pending {
-        let rows: usize = questions
-            .iter()
-            .map(|q| q.options.len() + usize::from(q.allow_other && !q.secret) + 1)
-            .sum();
-        120.0 + 44.0 * rows as f32
-    } else {
-        28.0 * questions.len() as f32 + 40.0
     }
 }
 
@@ -544,19 +531,5 @@ mod tests {
             );
             assert!(!t.contains('\u{2014}'), "{t}");
         }
-    }
-
-    #[test]
-    fn fr_l5_question_card_height_makes_room_for_every_option() {
-        let qs = vec![q("q0", false, false, true)];
-        // 3 options + the text field + the question line, 44 each, plus the frame.
-        assert_eq!(estimate_height(&qs, true), 120.0 + 44.0 * 5.0);
-    }
-
-    #[test]
-    fn fr_t11_question_estimate_grows_with_options_only_while_pending() {
-        let qs = vec![q("q0", false, false, true)];
-        assert!(estimate_height(&qs, true) > estimate_height(&qs, false));
-        assert_eq!(estimate_height(&qs, false), 68.0);
     }
 }

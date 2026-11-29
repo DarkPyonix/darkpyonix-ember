@@ -1,10 +1,10 @@
 // Ember's Android host (FR-L36, #770).
 //
 // compose-rust generates an Activity like this one for an application that has none. Ember
-// keeps its own because three things are the platform's to say and the toolkit has no way to
-// say them yet: where the data directory is, the launch settings of a debug run, and back
-// (TODO(compose-rust#302): the toolkit has no BackRequested event). Everything else is the
-// generated Activity's text for compose-rust v0.0.6: Kotlin owns the process and the frame
+// keeps its own because two things are the platform's to say and the toolkit has no way to
+// say them yet: where the data directory is, and the launch settings of a debug run. Back is
+// the toolkit's: the renderer turns the system back into `BackRequested` on the shell's root
+// (ember-units/ember-client/src/app/ui/back.rs). Everything else is the generated Activity's text for compose-rust v0.0.6: Kotlin owns the process and the frame
 // loop, the interpreter draws the Host's tree in a ComposeView, and Rust runs as a cdylib in
 // the same process. When the toolkit changes its generated Activity, this file follows it.
 //
@@ -20,7 +20,6 @@ import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.system.Os
 import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -37,9 +36,6 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             AndroidNotifications.permissionAnswered()
         }
-
-    // One back step in the app (ember-units/ember-client/src/app/ui/back.rs). False: the app did not handle it.
-    private external fun emberBack(): Boolean
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSystemChrome(this)
@@ -63,21 +59,6 @@ class MainActivity : ComponentActivity() {
             ComposeRustContent(host, Modifier.fillMaxSize())
         }
         setContentView(view)
-        // The system back gesture and button are the app's back. A widget that goes back on
-        // its own (the toolkit's split pane) registers later and so is asked first.
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    if (!emberBack()) {
-                        // Not handled: the system's own back, which leaves the app.
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                        isEnabled = true
-                    }
-                }
-            },
-        )
     }
 
     // The settings the desktop reads from its environment, under the same names.

@@ -4,7 +4,8 @@
 #   .github/scripts/ose/smoke.sh <unpacked build dir>     e.g. .github/scripts/ose/.work/dpx-ose-1.139.1-linux-x64
 #
 #   1. product.json passes .github/scripts/ose/check-product.sh (Open VSX, telemetry off, no MS marketplace)
-#   2. the server starts with the flags ember/proxy/dpx launches it with and serves the workbench
+#   2. the server starts on loopback with a data dir and the licence flag (the flags of the node's
+#      ember-units/ember-node/src/ose.rs, see step 2) and serves the workbench
 #   3. an Open VSX search through the gallery URL in product.json returns results
 #   4. the server CLI installs an extension from Open VSX (OSE_SMOKE_EXTENSION)
 #
@@ -57,7 +58,8 @@ echo "== 1. product.json"
 
 # Code-OSS has no Marketplace signature verifier (@vscode/vsce-sign is Microsoft-only), so
 # installs fail with "Signature verification was not executed" unless verification is off.
-# ember/proxy/dpx/vscode/runtime.py writes the same machine setting for the OSE runtime.
+# This script writes the setting for its own run; on a computer the DarkPyonix manager owns the
+# OSE runtime and its settings (INTENT D55).
 # The running server reads Machine settings; the server CLI (--install-extension) reads the
 # default profile's User settings (remoteExtensionHostAgentCli.ts), so both get it.
 for scope in Machine User; do
@@ -67,7 +69,10 @@ done
 
 echo "== 2. server starts and serves the workbench"
 port="$("$py" -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])' | tr -d '\r')"
-# Same flags as DEFAULT_OSE_ARGS in ember/proxy/dpx/vscode/runtime.py, plus telemetry off.
+# `--server-data-dir` and `--accept-server-license-terms` are what the node's
+# ember-units/ember-node/src/ose.rs passes to every OSE run (`run_extension_command`); the project
+# server itself is started by the DarkPyonix manager on a Unix socket (INTENT D55). Loopback, no
+# connection token and telemetry off are this smoke run's own choices.
 "${server[@]}" --host 127.0.0.1 --port "$port" --without-connection-token --accept-server-license-terms \
   --server-data-dir "$tmp/data" --telemetry-level off > "$tmp/server.log" 2>&1 &
 pid=$!

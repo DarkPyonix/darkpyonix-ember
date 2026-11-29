@@ -4,9 +4,12 @@
 //! state closes first, then a detail view returns to its list, then any menu returns to 홈,
 //! and on 홈 with nothing open the press is not handled, so the system leaves the app.
 //!
-//! TODO(compose-rust#302): the toolkit has no BackRequested event yet. Until it has one, the
-//! Android Activity (`android/MainActivity.kt`) calls [`back`] itself, and a sheet a screen
-//! keeps in its own composable state (settings, project settings) is not closed by back.
+//! The press arrives as the toolkit's `BackRequested` (compose-rust#302: Android back, Escape,
+//! mouse button 4, the iOS edge swipe) on the shell's root ([`on_back_requested`]). An open
+//! toolkit `Sheet` or `Dialog` hears it before the root, so every sheet closes first, the ones a
+//! screen keeps in its own composable state (settings, project settings) included.
+
+use compose_rust::BackRequested;
 
 use crate::app::ui::coexist::SharedUi;
 use crate::app::ui::shell::NavMenu;
@@ -59,11 +62,20 @@ pub fn back(ui: &SharedUi) -> bool {
     true
 }
 
+/// The shell root's `on_back_requested`: one back step, consumed when the app handled it, so an
+/// unhandled press on 홈 falls through to the platform (the system leaves the app).
+pub fn on_back_requested(ui: &SharedUi, event: &BackRequested) {
+    if back(ui) {
+        event.consume();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::prefs::Prefs;
     use crate::app::ui::Route;
+    use compose_rust::BackSource;
 
     #[test]
     fn fr_l36_back_order_is_sheet_then_detail_then_home_then_leave() {
@@ -103,5 +115,31 @@ mod tests {
         assert_eq!(ui.menu.get_untracked(), NavMenu::Channels);
         assert!(back(&ui));
         assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
+    }
+
+    #[test]
+    fn fr_l36_a_back_request_is_consumed_only_when_the_app_took_a_step() {
+        let ui = SharedUi::new(Prefs::default());
+        ui.open_conversation("s1");
+        let event = BackRequested::new(BackSource::SystemBack);
+        on_back_requested(&ui, &event);
+        assert!(event.consumed(), "leaving a conversation is the app's own step");
+        assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
+        let event = BackRequested::new(BackSource::SystemBack);
+        on_back_requested(&ui, &event);
+        assert!(!event.consumed(), "홈 with nothing open is left to the platform");
+    }
+
+    #[test]
+    fn fr_l36_the_shell_root_hears_back_and_the_activity_keeps_no_back_of_its_own() {
+        let shell = include_str!("cr/shell.rs");
+        assert!(shell.contains("on_back_requested = Some("), "the shell root takes BackRequested");
+        assert!(shell.contains("back::on_back_requested("));
+        let activity = include_str!("../../../android/MainActivity.kt");
+        assert!(!activity.contains("emberBack"), "back is the toolkit's event, not a JNI call");
+        assert!(!activity.contains("OnBackPressedCallback"));
+        let android = include_str!("../android.rs");
+        assert!(!android.contains("emberBack"));
+        assert!(!android.contains(concat!("compose-rust#", "302")));
     }
 }

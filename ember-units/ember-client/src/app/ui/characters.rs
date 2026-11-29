@@ -6,8 +6,9 @@
 //! string itself). Everything here except [`Character`] and [`StylePicker`] is a pure function,
 //! tested without a renderer. The port follows the mockup's `chars.js`.
 //!
-//! #166 workarounds: the toolkit has no animation, so a state shows as a static pose (eyes, mouth
-//! and a small mark), not as motion. TODO(animation): breathe, blink and wave when it lands.
+//! The drawing shows a state as a pose (eyes, mouth and a small mark). Motion is the component's:
+//! `ui::cr::characters` moves a running or waiting character with the toolkit's graphics layer
+//! (`char_anim_for`) and keeps it still under reduced motion.
 //!
 //! The project's style is the project record's `character_style` on the server (FR-L26.3).
 

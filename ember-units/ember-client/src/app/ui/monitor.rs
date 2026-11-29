@@ -269,15 +269,6 @@ pub fn offline_notice(r: Reachability) -> Option<&'static str> {
     }
 }
 
-/// Cards per row: 2 wide or medium, 1 on a phone. TODO(GAPS: 창 폭 레이아웃): 4 at 1280 and up.
-pub fn card_columns(compact: bool) -> usize {
-    if compact {
-        1
-    } else {
-        2
-    }
-}
-
 /// CPU percent text for a reported value; a missing one is a dash.
 pub fn cpu_text(v: Option<f32>) -> String {
     v.map_or_else(|| "-".to_string(), |v| format!("{v:.1}%"))
@@ -1509,12 +1500,6 @@ mod tests {
         assert_eq!(mem_text(None), "-");
         assert_eq!(mem_text(Some(512 << 20)), "512 MB");
         assert_eq!(mem_text(Some(3 << 30)), "3.0 GB");
-    }
-
-    #[test]
-    fn card_columns_by_width() {
-        assert_eq!(card_columns(false), 2);
-        assert_eq!(card_columns(true), 1);
     }
 
     // ---- FR-X7 / FR-L21 live feed ----

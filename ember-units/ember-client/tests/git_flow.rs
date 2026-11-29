@@ -334,10 +334,10 @@ async fn fr_g16_merge_state_decodes_and_fr_g17_calls_send_confirm() {
     assert!(err.to_string().contains("충돌이 남아"), "{err}");
 }
 
-/// FR-L18.2: `git_raw_in` sends the session as `?session=<id>` so the server picks that session's
+/// FR-L18.3: `git_raw_in` sends the session as `?session=<id>` so the server picks that session's
 /// folder; the body is the operation's own.
 #[tokio::test]
-async fn fr_l18_2_git_raw_passes_the_session() {
+async fn fr_l18_3_git_raw_passes_the_session() {
     type Queries = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
     async fn h(
         State(seen): State<Queries>,

@@ -80,3 +80,8 @@ html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font
    terminal's and the run panel's notices) is prose: the UI face at `--fs-sm`, `muted`, in the terminal
    body's padding (`editor.css:103` `.ed-term`), which stays mono for output only. */
 .ed-note{flex:1;overflow:auto;min-height:0;padding:var(--sp3) var(--sp4);font:var(--fw-regular) var(--fs-sm)/var(--lh-sm) var(--font);color:var(--muted)}
+/* The "Waiting for preLaunchTask" card's bar, Code-OSS's indeterminate progress: a 30% segment slides
+   from off the left edge to off the right edge (333% of its own width is the track) and starts again. */
+.ed-progress-bit{width:30%;height:100%;background:var(--c-blue);animation:ed-progress 1.5s linear infinite}
+@keyframes ed-progress{from{transform:translateX(-100%)}to{transform:translateX(333%)}}
+@media (prefers-reduced-motion:reduce){.ed-progress-bit{animation:none}}

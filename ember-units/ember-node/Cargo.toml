@@ -11,24 +11,17 @@ alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-# The enrol seal's cipher (SPEC FR-C2d, #540); the same crate and version the server already uses.
-chacha20poly1305 = "0.10"
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N5): serve the API
 # and dial nodes by peer id, with the default features (`letify`, `http`). `transfer`: the shared
 # receive store for files sent to this computer (SPEC FR-F13). `hub`: the darkpyonix.dev hub,
-# registering this computer to the user's account (SPEC FR-N2).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer"] }
+# registering this computer to the user's account (SPEC FR-N2). `node-proto`: the messages the
+# server and the node exchange, the key store and the enrolment seal (SPEC FR-D1, #1182).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto"] }
 futures = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 hex = "0.4"
-# Secret keys in the OS keystore (SPEC FR-S13, #784): Keychain, Windows Credential Manager, Linux
-# Secret Service. `vendored` builds libdbus from source, so Linux CI needs no libdbus-dev and no
-# running Secret Service (the store is probed at runtime and falls back to the file).
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
-# The enrol seal's key derivation, HKDF-SHA256 (SPEC FR-C2d, #540).
-hkdf = "0.12"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
@@ -54,9 +47,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 # Root certificates for that TLS relay (the set reqwest's rustls-tls already brings).
 webpki-roots = "1"
-# The enrol seal's key agreement (SPEC FR-C2d, #540). Version 2 sits on curve25519-dalek 4, which the transport's dependencies already bring into the lock file. `static_secrets`: a key made from bytes this crate drew itself.
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-zeroize = "1"
 
 # Own the OSE process tree with a Job Object. Assign the suspended launcher before it runs.
 [target.'cfg(windows)'.dependencies]

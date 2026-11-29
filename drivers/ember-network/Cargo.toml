@@ -9,6 +9,7 @@ license = "Apache-2.0"
 #   src/transport/  the transport, always built (formerly the ember-transport crate)
 #   src/hub/        feature `hub` (formerly the ember-hub crate)
 #   src/transfer/   feature `transfer` (formerly the ember-transfer crate)
+#   src/node_proto/ feature `node-proto` (from ember-node, #1182)
 # A unit turns on only the layers it needs.
 [features]
 default = ["letify", "http"]
@@ -29,6 +30,20 @@ fake = ["hub", "dep:axum", "letify"]
 # File transfer between the user's devices: offer, answer and cancel over transport streams
 # (SPEC FR-F1..FR-F10). Peers are reached only through transport streams (SPEC FR-F6, FR-N5).
 transfer = ["dep:sha2", "dep:serde_json"]
+# What ember-server and ember-node share to talk to each other (SPEC FR-D1, #1182): the node API's
+# wire types, the node service name, the OS key store and the enrolment seal. A feature, so a unit
+# that never talks to a node (the client) does not build the keystore and the cipher.
+node-proto = [
+    "dep:anyhow",
+    "dep:base64",
+    "dep:chacha20poly1305",
+    "dep:hkdf",
+    "dep:keyring",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:x25519-dalek",
+    "dep:zeroize",
+]
 
 [dependencies]
 async-trait = "0.1"
@@ -59,13 +74,29 @@ serde_json = { version = "1", optional = true }
 
 # The hub client (`hub`).
 base64 = { version = "0.22", optional = true }
-# File transfer (`transfer`).
+# File transfer (`transfer`) and the enrol seal's HKDF-SHA256 (`node-proto`).
 sha2 = { version = "0.10", optional = true }
+
+# The node protocol (`node-proto`). Versions follow ember-units/ember-node/Cargo.toml, so the lock
+# files resolve the same crates.
+anyhow = { version = "1", optional = true }
+# The enrol seal's cipher (SPEC FR-C2d, #540).
+chacha20poly1305 = { version = "0.10", optional = true }
+# The enrol seal's key derivation, HKDF-SHA256 (SPEC FR-C2d, #540).
+hkdf = { version = "0.12", optional = true }
+# Secret keys in the OS keystore (SPEC FR-S13, #784): Keychain, Windows Credential Manager, Linux
+# Secret Service. `vendored` builds libdbus from source, so Linux CI needs no libdbus-dev and no
+# running Secret Service (the store is probed at runtime and falls back to the file).
+keyring = { version = "3", optional = true, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+# The enrol seal's key agreement (SPEC FR-C2d, #540). `static_secrets`: a key made from bytes this
+# crate drew itself.
+x25519-dalek = { version = "2", optional = true, features = ["static_secrets"] }
+zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
 # The tests of every layer run in one `cargo test`: the hub tests need the in-process hub
-# (`fake`), the transfer tests the `transfer` module.
-ember-network = { path = ".", features = ["hub", "transfer", "fake"] }
+# (`fake`), the transfer tests the `transfer` module, the keystore and seal tests `node-proto`.
+ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-proto"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 tempfile = "3"

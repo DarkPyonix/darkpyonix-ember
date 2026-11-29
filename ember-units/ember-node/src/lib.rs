@@ -10,8 +10,9 @@
 //!   peers only (SPEC `FR-N1`, `FR-N3`).
 //! - [`hub`]: registering this computer to the user's darkpyonix.dev account, and the hub's
 //!   address directory and relay (SPEC `FR-N2`).
-//! - [`client`]: the typed client ember server uses, over HTTP or the transport.
-//! - [`proto`]: wire types shared by both.
+//! - [`client`]: the node's own typed client, for `ember-term` and the node's API tests. The
+//!   server has its own (`ember-server`'s `computers::node_client`, #1182).
+//! - [`proto`]: wire types shared by both, from the network driver (`ember_network::node_proto`).
 //! - [`term`]: persistent terminal sessions (SPEC §P), owned by the daemon, attachable by many
 //!   clients, with a terminal model for redraw on attach; the `ember-term` binary
 //!   (`src/bin/ember-term.rs`) attaches a local terminal (e.g. VS Code's) to one.
@@ -23,13 +24,17 @@
 //! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as `/egress` (one
 //!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
+/// The wire types, the key store and the enrolment seal in the network driver (SPEC FR-D1,
+/// #1182), re-exported under their old paths for now.
+pub use ember_network::node_proto as proto;
+pub use ember_network::node_proto::{enrol_seal, keystore};
+
 pub mod api;
 pub mod client;
 pub mod config;
 pub mod egress;
 pub mod enrol;
 pub mod enrol_cli;
-pub mod enrol_seal;
 pub mod envinfo;
 pub mod exec;
 pub mod exec_server;
@@ -40,7 +45,6 @@ pub mod git;
 pub mod git_conflict;
 pub mod hub;
 pub mod jobs;
-pub mod keystore;
 pub mod metrics;
 pub mod editor_manager;
 pub mod editor_settings;
@@ -48,7 +52,6 @@ pub mod ose;
 pub mod ose_api;
 pub mod policy;
 pub mod ports;
-pub mod proto;
 pub mod term;
 pub mod transfers;
 pub mod transport;

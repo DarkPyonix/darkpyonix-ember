@@ -202,6 +202,11 @@ impl Node {
         &self.0.policy
     }
 
+    /// Serialises the operations that change files (`crate::work`), as the write routes do.
+    pub(crate) fn write_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.0.write_lock
+    }
+
     pub fn transfers(&self) -> &Arc<crate::transfers::Receiver> {
         &self.0.transfers
     }

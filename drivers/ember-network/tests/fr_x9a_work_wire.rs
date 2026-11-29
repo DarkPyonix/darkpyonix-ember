@@ -1,4 +1,4 @@
-//! The work wire's schema and framing (SPEC `FR-X9a` criteria 1 to 4).
+//! The work wire's schema and framing (SPEC `FR-X9a` criteria 1 to 4, `FR-X9j` criterion 1).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -92,7 +92,54 @@ fn works() -> Vec<work::Kind> {
         }),
         work::Kind::TermControl(TermControl { id: "t1".into(), client: 7, take: true }),
         work::Kind::TermKill(TermKill { id: "t1".into(), signal: 9 }),
+        work::Kind::FsStat(FsStat { path: "/work/app/main.rs".into() }),
+        work::Kind::FsLstat(FsLstat { path: "/work/app/link".into() }),
+        work::Kind::FsList(FsList { path: "/work/app".into() }),
+        work::Kind::FsRead(FsRead { path: "/work/app/main.rs".into(), offset: 4096, len: Some(100), hash: true }),
+        work::Kind::FsWrite(FsWrite {
+            path: "/work/app/main.rs".into(),
+            size: 12,
+            expect: Some(fs_write::Expect::Sha256("ab".repeat(32))),
+            create_parents: true,
+        }),
+        work::Kind::FsPwrite(FsPwrite { path: "/work/app/data.bin".into(), offset: 1 << 33, size: 3 }),
+        work::Kind::FsMkdir(FsMkdir { path: "/work/app/src".into(), parents: true, mode: Some(0o750) }),
+        work::Kind::FsRemove(FsRemove { path: "/work/app/target".into(), recursive: true }),
+        work::Kind::FsRename(FsRename { from: "/work/app/a".into(), to: "/work/app/b".into(), overwrite: false }),
+        work::Kind::FsSymlink(FsSymlink { path: "/work/app/cfg".into(), target: "../shared/cfg.toml".into() }),
+        work::Kind::FsReadlink(FsReadlink { path: "/work/app/cfg".into() }),
+        work::Kind::FsSetattr(FsSetattr {
+            path: "/work/app/main.rs".into(),
+            mode: Some(0o644),
+            size: Some(0),
+            atime: Some(SetTime { kind: Some(set_time::Kind::Now(Empty {})) }),
+            mtime: Some(SetTime { kind: Some(set_time::Kind::UnixMs(42_000)) }),
+        }),
+        work::Kind::FsGlob(FsGlob { root: "/work/app".into(), pattern: "**/*.rs".into(), respect_ignore: true, limit: Some(50) }),
+        work::Kind::FsGrep(FsGrep {
+            root: "/work/app".into(),
+            pattern: "fn main".into(),
+            glob: Some("*.rs".into()),
+            case_insensitive: true,
+            respect_ignore: false,
+            limit: None,
+        }),
     ]
+}
+
+fn stat() -> FileStat {
+    FileStat {
+        path: "/work/app/main.rs".into(),
+        kind: FileKind::File as i32,
+        size: 12,
+        mtime_ms: Some(1_700_000_000_000),
+        mode: 0o100644,
+        readonly: false,
+        ino: Some(77),
+        nlink: Some(1),
+        atime_ms: Some(1),
+        ctime_ms: None,
+    }
 }
 
 fn inputs() -> Vec<input::Kind> {
@@ -110,6 +157,7 @@ fn inputs() -> Vec<input::Kind> {
         term(term_input::Kind::ReleaseControl(Empty {})),
         term(term_input::Kind::Kill(15)),
         term(term_input::Kind::Detach(Empty {})),
+        input::Kind::FileChunk(FileChunk { offset: 1 << 33, data: b"fn main() {}".to_vec() }),
     ]
 }
 
@@ -117,7 +165,18 @@ fn outputs() -> Vec<output::Kind> {
     let exec = |kind| output::Kind::Exec(ExecEvent { kind: Some(kind) });
     let term = |kind| output::Kind::TermEvent(TermEvent { kind: Some(kind) });
     vec![
-        output::Kind::Refused(Refused { code: RefusalCode::ForbiddenPath as i32, message: "outside".into(), errno: "EACCES".into() }),
+        output::Kind::Refused(Refused {
+            code: RefusalCode::ForbiddenPath as i32,
+            message: "outside".into(),
+            errno: "EACCES".into(),
+            actual_sha256: None,
+        }),
+        output::Kind::Refused(Refused {
+            code: RefusalCode::PreconditionFailed as i32,
+            message: "changed".into(),
+            errno: String::new(),
+            actual_sha256: Some("cd".repeat(32)),
+        }),
         output::Kind::Description(NodeDescription {
             versions: vec![VERSION.into()],
             kinds: vec![NodeKind::CommonAgent as i32],
@@ -146,6 +205,35 @@ fn outputs() -> Vec<output::Kind> {
         term(term_event::Kind::Exit(ExitStatus { code: None, signal: Some(1) })),
         term(term_event::Kind::Error("too slow".into())),
         output::Kind::Done(Done {}),
+        output::Kind::FileStat(stat()),
+        output::Kind::DirListing(DirListing {
+            path: "/work/app".into(),
+            entries: vec![DirEntry {
+                name: "main.rs".into(),
+                kind: FileKind::File as i32,
+                size: 12,
+                mtime_ms: Some(1),
+                mode: Some(0o100644),
+                ino: Some(77),
+            }],
+        }),
+        output::Kind::FileRead(FileReadHead {
+            path: "/work/app/main.rs".into(),
+            size: 1 << 34,
+            mtime_ms: None,
+            sha256: Some("ef".repeat(32)),
+            offset: 4096,
+            len: 100,
+            eof: false,
+        }),
+        output::Kind::FileChunk(FileChunk { offset: 4096, data: vec![0, 1, 2, 255] }),
+        output::Kind::FileWritten(FileWritten { path: "/work/app/main.rs".into(), size: 12, sha256: "01".repeat(32) }),
+        output::Kind::LinkTarget(LinkTarget { path: "/work/app/cfg".into(), target: "../shared/cfg.toml".into() }),
+        output::Kind::GlobMatches(GlobMatches { paths: vec!["/work/app/main.rs".into()], truncated: true }),
+        output::Kind::GrepMatches(GrepMatches {
+            matches: vec![GrepMatch { path: "/work/app/main.rs".into(), line: 1, text: "fn main() {}".into() }],
+            truncated: false,
+        }),
     ]
 }
 
@@ -244,18 +332,30 @@ async fn fr_x9a_a_frame_that_does_not_decode_is_a_bad_frame() {
     assert!(matches!(error, FrameError::Truncated), "{error:?}");
 }
 
+/// The kinds that take inputs: exec, attach, and the file writes (SPEC `FR-X9j`).
+fn takes_input(kind: &work::Kind) -> bool {
+    matches!(kind, work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_))
+}
+
 #[test]
 fn fr_x9a_an_input_of_another_kind_is_refused() {
     let works = works();
     let exec = works.iter().find(|w| matches!(w, work::Kind::Exec(_))).unwrap();
     let attach = works.iter().find(|w| matches!(w, work::Kind::TermAttach(_))).unwrap();
+    let writes: Vec<_> = works.iter().filter(|w| matches!(w, work::Kind::FsWrite(_) | work::Kind::FsPwrite(_))).collect();
+    assert_eq!(writes.len(), 2);
     for input in inputs() {
         let input = Input { kind: Some(input) };
         let cancel = matches!(input.kind, Some(input::Kind::Cancel(_)));
         let for_exec = matches!(input.kind, Some(input::Kind::Exec(_)));
+        let for_term = matches!(input.kind, Some(input::Kind::Term(_)));
+        let chunk = matches!(input.kind, Some(input::Kind::FileChunk(_)));
         assert_eq!(input_for(exec, &input).is_ok(), for_exec || cancel);
-        assert_eq!(input_for(attach, &input).is_ok(), !for_exec);
-        for unary in works.iter().filter(|w| !matches!(w, work::Kind::Exec(_) | work::Kind::TermAttach(_))) {
+        assert_eq!(input_for(attach, &input).is_ok(), for_term || cancel);
+        for write in &writes {
+            assert_eq!(input_for(write, &input).is_ok(), chunk || cancel, "{}", work_name(write));
+        }
+        for unary in works.iter().filter(|w| !takes_input(w)) {
             let refusal = input_for(unary, &input).expect_err("a unary kind takes no input");
             let Some(output::Kind::Refused(refused)) = refusal.kind else { panic!() };
             assert_eq!(refused.code(), RefusalCode::WrongInput, "{}", work_name(unary));
@@ -271,4 +371,15 @@ fn fr_x9a_payloads_are_cut_into_chunks() {
     let sizes: Vec<_> = chunks(&data).map(<[u8]>::len).collect();
     assert_eq!(sizes, [MAX_CHUNK, MAX_CHUNK, 5]);
     assert_eq!(chunks(&[]).count(), 0);
+}
+
+#[test]
+fn fr_x9j_the_file_data_kinds_compress_chunk_by_chunk() {
+    for kind in works() {
+        let work = Work { kind: Some(kind.clone()), encoding: Encoding::Zstd as i32, ..Work::default() };
+        let data = matches!(kind, work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_));
+        assert_eq!(carries_chunks(&kind), data, "{}", work_name(&kind));
+        let expected = if data { Compression::ZstdChunks } else { Compression::ZstdStream };
+        assert_eq!(compression(&work, &kind).unwrap(), expected, "{}", work_name(&kind));
+    }
 }

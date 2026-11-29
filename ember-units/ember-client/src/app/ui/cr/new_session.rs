@@ -4,13 +4,14 @@
 //! for the project. Accounts come from the harness profile (`FR-L17`), never a per-session
 //! choice.
 //!
-//! v0.0.7: #374 fixed (`TextField::text`); workaround kept until checked on a display (a
-//! controlled value must not move the caret while typing), so remembered text (folder) is
-//! shown as the placeholder and an untouched field means "use it".
+//! The folder field holds the remembered or derived folder as its text (`TextField` starts
+//! from it, and a project change that brings another default puts that one in through the
+//! field's handle, compose-rust#1075) unless the person typed a folder of their own.
 
 #![allow(non_snake_case)]
 
-use compose_rust::runtime::{mutable_state_of, remember_with_key, MutableState};
+use compose_rust::runtime::{launched_effect, mutable_state_of, remember_with_key, MutableState};
+use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{ColorRole, Paint, SpaceRole, TypeRole};
 
@@ -50,6 +51,14 @@ pub fn NewSessionDialog() {
     if let Some(preset) = shared_ui().new_session.get() {
         NewSessionForm(&preset);
     }
+}
+
+/// The folder the field takes when the default moves from `old_default` to `new_default`: the
+/// new default while the field is empty or still holds the old one, `None` when the person typed
+/// a folder of their own.
+pub fn folder_for_new_default(typed: &str, old_default: &str, new_default: &str) -> Option<String> {
+    let typed = typed.trim();
+    (typed.is_empty() || typed == old_default.trim()).then(|| new_default.to_string())
 }
 
 /// Whether Start is enabled: not already starting, and a project, a folder and an agent chosen.
@@ -197,6 +206,9 @@ fn NewSessionForm(preset: &str) {
     let mode = remember_with_key(key.clone(), || mutable_state_of(initial.2));
     let computer = remember_with_key(key.clone(), || mutable_state_of(initial.3.clone()));
     let cwd = remember_with_key(key.clone(), || mutable_state_of(String::new()));
+    let cwd_field = remember_with_key(key.clone(), cu::TextFieldHandle::new);
+    // The default the folder field was last given.
+    let cwd_default = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let title = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let busy = remember_with_key(key, || mutable_state_of(false));
 
@@ -281,12 +293,18 @@ fn NewSessionForm(preset: &str) {
         .filter(|c| !c.is_empty())
         .or_else(|| services().client.read(|s| model::latest_cwd(s, &effective_project)))
         .unwrap_or_default();
+    {
+        let (cwd, field, given, new_default) = (cwd.clone(), cwd_field.clone(), cwd_default.clone(), default_cwd.clone());
+        launched_effect(default_cwd.clone(), move || async move {
+            if let Some(folder) = folder_for_new_default(&cwd.get_untracked(), &given.get_untracked(), &new_default) {
+                field.set_text(&folder);
+                cwd.set(folder);
+            }
+            given.set(new_default);
+        });
+    }
     let cwd_text = cwd.get();
-    let cwd_value = if cwd_text.trim().is_empty() {
-        default_cwd.clone()
-    } else {
-        cwd_text.trim().to_string()
-    };
+    let cwd_value = cwd_text.trim().to_string();
     let can_start = can_start(
         busy.get(),
         &effective_project,
@@ -428,11 +446,9 @@ fn NewSessionForm(preset: &str) {
                     let v = cwd.clone();
                     EmberField(FieldOptions {
                         fill_max_width: true,
-                        placeholder: if default_cwd.is_empty() {
-                            "/path/to/project".to_string()
-                        } else {
-                            default_cwd.clone()
-                        },
+                        placeholder: "/path/to/project".to_string(),
+                        text: Some(if cwd_text.is_empty() { default_cwd.clone() } else { cwd_text.clone() }),
+                        text_handle: Some(cwd_field.clone()),
                         on_value_change: Some(Box::new(move |t| v.set(t))),
                         ..Default::default()
                     });
@@ -549,6 +565,18 @@ mod tests {
     use super::*;
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
     use compose_rust::{Host, Recomposer};
+
+    #[test]
+    fn fr_l8_the_folder_field_takes_a_new_default_unless_a_folder_was_typed() {
+        // Empty, or still the default it was given: the project's new default goes in.
+        assert_eq!(folder_for_new_default("", "", "/work"), Some("/work".to_string()));
+        assert_eq!(folder_for_new_default("/work ", "/work", "/other"), Some("/other".to_string()));
+        // A folder the person typed stays.
+        assert_eq!(folder_for_new_default("/mine", "/work", "/other"), None);
+        let production = include_str!("new_session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("text_handle: Some(cwd_field.clone())"));
+        assert!(!production.contains(concat!("workaround kept", " until")));
+    }
 
     #[test]
     fn fr_l8_start_needs_a_project_a_folder_and_an_agent() {

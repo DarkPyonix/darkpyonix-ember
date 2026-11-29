@@ -15,7 +15,7 @@ use compose_rust::ui::{Modifier, Role};
 use compose_rust::{Alignment, Color, DrawList, Paint, IconRole, ShapeRole};
 
 pub use crate::app::ui::home::{
-    apply_suggestion, can_send, computers_line, default_mode, effective_message, filter_models,
+    apply_suggestion, can_send, computers_line, default_mode, filter_models,
     harness_block, kpis, mode_after_harness_change, composer_chip_rows, composer_chip_width, composer_chip_line, ChipLine, mode_header, mode_picker_rows_pending, mode_tap, popover_width, model_catalog, modes_for, needs_approve_all,
     project_options, project_tile_line, resolve_cwd, shortcut_label, split_chip_rows,
     success_percent, title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
@@ -316,28 +316,32 @@ fn Weighted(stacked: bool, gap: f32, parts: Vec<(f32, Part<'_>)>) {
 
 /// A dashboard tile: a card with its content in a column.
 pub fn Tile(content: impl FnOnce()) {
-    TileH(None, content);
+    TileFill(false, content);
 }
 
-/// The inner height of the success tile (donut 132 + head 30 + gap 8 + the card's 16 px padding
-/// each side is outside it): tiles beside it take the same, since the toolkit rows do not
-/// stretch their children. v0.0.7: #389 fixed (`Row::equal_height` with `fill_max_height`
-/// children, as `EmberCardSized` uses); workaround kept until checked on a display (the tiles
-/// here are not `EmberCardSized` yet). This number is fragile when the success tile's content changes.
-const ROW_TILE_H: f32 = 171.0;
-
-fn TileH(height: Option<f32>, content: impl FnOnce()) {
-    super::components::EmberCard(false, true, None, None, None, || {
-        let m = Modifier::new().fill_max_width();
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = match height { Some(h) => m.height(h), None => m }, content = content) };
+/// [`Tile`] that fills the height its row gives it when `fill`: in an [`EqualRow`] every tile is
+/// as tall as the tallest, as the mockup's grid stretches its cells (compose-rust#389).
+fn TileFill(fill: bool, content: impl FnOnce()) {
+    super::components::EmberCardSized(false, true, fill, None, None, None, || {
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = content) };
     });
+}
+
+/// Equal columns in one row whose tiles share the tallest one's height (`Row::intrinsic_size`
+/// with `fill_max_height` cells, compose-rust#389).
+fn EqualRow(gap: f32, parts: Vec<Part<'_>>) {
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, spacing = gap, intrinsic_size = true, modifier = Modifier::new().fill_max_width(), {
+        for part in parts {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).fill_max_height(), content = part) };
+        }
+    }) };
 }
 
 /// `.hm-ch`: the 30 px outlined icon, the title, and what goes at the right.
 pub fn CardHead(icon: &'static str, title: &str, trailing: impl FnOnce()) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(30.0), {
-        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(30.0, 30.0).border(1.0, paint(p.line)).corner_radius(CORNER_SM), content = || NavIcon(icon, p.text_2.to_argb(), 16.0)) };
+        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(30.0, 30.0).border(1.0, paint(p.line)).squircle(CORNER_SM), content = || NavIcon(icon, p.text_2.to_argb(), 16.0)) };
         Label(title, Fs::Lg, Weight::Semibold, None, Some(1));
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         trailing();
@@ -428,48 +432,39 @@ fn initial_suggestion() -> Option<String> {
     SUGGESTIONS.get(i).map(|s| s.to_string())
 }
 
-/// `EMBER_CR_SCROLL=<dp|bottom|status|usage|efficiency|small>` for review captures: the toolkit cannot scroll a column from
-/// code before v0.0.5 (v0.0.7: #385 fixed with `ScrollState::scroll_to`; workaround kept until
-/// checked on a display, because the capture script relies on it), so the blocks that would have scrolled out (by their estimated heights) are left out.
-struct Skip(std::cell::Cell<f32>);
-
-impl Skip {
-    fn from_env(total_est: f32, window_h: f32) -> Skip {
-        let v = match std::env::var("EMBER_CR_SCROLL").ok().as_deref() {
-            Some("bottom") => (total_est - window_h).max(0.0),
-            // Named starts: the first block in view. `status` shows the 팀원 상태 card with its
-            // legend at the top, `usage` the 하네스별 사용량 and 지금 일하는 팀원 row.
-            Some("status") => EST_HERO + EST_HEAD,
-            Some("usage") => EST_HERO + EST_HEAD + EST_TREND,
-            Some("efficiency") => EST_HERO + EST_HEAD + EST_TREND + EST_USAGE,
-            Some("small") => EST_HERO + EST_HEAD + EST_TREND + EST_USAGE + EST_EFF,
-            Some(n) => n.parse::<f32>().unwrap_or(0.0),
-            None => 0.0,
-        };
-        Skip(std::cell::Cell::new(v))
-    }
-
-    /// Whether a block of about `est` dp is still in view.
-    fn show(&self, est: f32) -> bool {
-        let left = self.0.get();
-        if left >= est {
-            self.0.set(left - est);
-            false
-        } else {
-            self.0.set(0.0);
-            true
-        }
-    }
+/// Where `EMBER_CR_SCROLL=<dp|bottom|status|usage|efficiency|small>` starts the screen for
+/// review captures. The screen's column scrolls there with the toolkit's scroll state
+/// (`ScrollState::scroll_to`, compose-rust#385); every block is composed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CaptureScroll {
+    /// This many dp down: a number, or a named block's estimated offset.
+    To(f32),
+    /// The end of the page, kept there once the content is measured.
+    End,
 }
 
-/// Estimated heights of the blocks, wide layout, for [`Skip`].
+/// The start `EMBER_CR_SCROLL` names, if any. Named starts put the first block of that name at
+/// the top, by the blocks' estimated heights above it.
+pub(super) fn capture_scroll(value: Option<&str>) -> Option<CaptureScroll> {
+    let to = match value.map(str::trim)? {
+        "bottom" => return Some(CaptureScroll::End),
+        // `status` shows the 팀원 상태 card with its legend at the top, `usage` the 하네스별
+        // 사용량 and 지금 일하는 팀원 row.
+        "status" => EST_HERO + EST_HEAD,
+        "usage" => EST_HERO + EST_HEAD + EST_TREND,
+        "efficiency" => EST_HERO + EST_HEAD + EST_TREND + EST_USAGE,
+        "small" => EST_HERO + EST_HEAD + EST_TREND + EST_USAGE + EST_EFF,
+        n => n.parse::<f32>().ok()?,
+    };
+    (to > 0.0).then_some(CaptureScroll::To(to))
+}
+
+/// Estimated heights of the blocks, wide layout, for the named starts of [`capture_scroll`].
 const EST_HERO: f32 = 560.0;
 const EST_HEAD: f32 = 190.0;
 const EST_TREND: f32 = 380.0;
 const EST_USAGE: f32 = 340.0;
-const EST_SMALL: f32 = 340.0;
 const EST_EFF: f32 = 120.0;
-const EST_PROJ: f32 = 330.0;
 
 /// The Home screen: the chat-first top, then the dashboard.
 pub fn HomeScreen() {
@@ -489,15 +484,18 @@ pub fn HomeScreen() {
 
     // The lists are modals; they sit beside the scroller so no parent's spacing counts them.
     let composer = remember(|| Composer::new());
-    let skip = Skip::from_env(EST_HERO + EST_HEAD + EST_TREND + EST_USAGE + EST_SMALL + EST_EFF + EST_PROJ, window.height_dp);
+    let page_scroll = cu::remember_scroll_state();
+    match capture_scroll(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+        Some(CaptureScroll::End) => super::project::ScrollToEnd(page_scroll.clone()),
+        Some(CaptureScroll::To(dp)) => super::project::ScrollToOnce(page_scroll.clone(), dp),
+        None => {}
+    }
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
             { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().padding(pad), {
-                if skip.show(EST_HERO) {
-                    Hero(&composer, &ui, window.width_dp, window.height_dp, content_w, l);
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[5])) };
-                }
-                Dashboard(&dash, &ui, l, content_w, &skip);
+                Hero(&composer, &ui, window.width_dp, window.height_dp, content_w, l);
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[5])) };
+                Dashboard(&dash, &ui, l, content_w);
             }) };
         }) };
         composer.lists(&ui);
@@ -513,7 +511,11 @@ pub(super) struct Composer {
     attachment_open: MutableState<bool>,
     attachment_path: MutableState<String>,
     attachment_error: MutableState<Option<String>>,
-    suggestion: MutableState<Option<String>>,
+    /// The composer field's handle: the field is uncontrolled, and a suggestion chip puts its
+    /// text in it (`qt.value=a.dataset.suggest; qt.focus()` in `home.js`, compose-rust#1075).
+    field: cu::TextFieldHandle,
+    /// Puts the caret in the composer field after a suggestion is taken.
+    field_focus: cu::FocusHandle,
     busy: MutableState<bool>,
     pub(super) open: MutableState<Option<Pick>>,
     /// The mode that waits for its confirming tap (bypass), if any.
@@ -523,9 +525,9 @@ pub(super) struct Composer {
     /// The row the arrow keys moved to in the model picker (`st.act`); `None` is the default
     /// row ([`model_active_row`]).
     model_act: MutableState<Option<usize>>,
-    /// The search field keeps what was typed on its own (it is uncontrolled), so a rail tap
-    /// that clears the query gives the field a new identity, which starts empty.
-    model_field_gen: MutableState<u32>,
+    /// The model search field's handle: the field is uncontrolled, and a rail tap that clears
+    /// the query clears it in place (compose-rust#1075).
+    model_field: cu::TextFieldHandle,
 }
 
 impl Composer {
@@ -538,12 +540,13 @@ impl Composer {
                 Some(m) => base_sel.with_mode(m),
                 None => base_sel,
             }),
-            typed: mutable_state_of(String::new()),
+            typed: mutable_state_of(initial_suggestion().unwrap_or_default()),
             attachments: mutable_state_of(Vec::new()),
             attachment_open: mutable_state_of(false),
             attachment_path: mutable_state_of(String::new()),
             attachment_error: mutable_state_of(None),
-            suggestion: mutable_state_of(initial_suggestion()),
+            field: cu::TextFieldHandle::new(),
+            field_focus: cu::FocusHandle::new(),
             busy: mutable_state_of(false),
             open: mutable_state_of(initial_pick()),
             mode_pending: mutable_state_of(
@@ -552,7 +555,7 @@ impl Composer {
             harness_filter: mutable_state_of(None),
             query: mutable_state_of(String::new()),
             model_act: mutable_state_of(None),
-            model_field_gen: mutable_state_of(0),
+            model_field: cu::TextFieldHandle::new(),
         }
     }
 
@@ -594,7 +597,7 @@ impl Composer {
     }
 
     fn send(&self, ui: &SharedUi) {
-        let message = effective_message(&self.typed.get_untracked(), self.suggestion.get_untracked().as_deref());
+        let message = self.typed.get_untracked().trim().to_string();
         let staged = self.attachments.get_untracked();
         let message = crate::app::ui::home::attachment_message(&message, &staged);
         if !can_send(&message, self.busy.get_untracked()) {
@@ -860,7 +863,7 @@ impl Composer {
     fn rail_tap(&self, h: Harness) {
         if !self.query.get_untracked().is_empty() {
             self.query.set(String::new());
-            self.model_field_gen.set(self.model_field_gen.get_untracked().wrapping_add(1));
+            self.model_field.set_text("");
         }
         self.model_act.set(None);
         self.harness_filter.set(Some(h));
@@ -915,7 +918,7 @@ impl Composer {
                     .height(model_popover_height(window.height_dp))
                     .background(paint(p.surface))
                     .border(1.0, paint(p.line))
-                    .corner_radius(CORNER_LG)
+                    .squircle(CORNER_LG)
                     .label(super::a11y::MODEL_PICKER),
             ), anchor = Some(anchor), {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = || self.model_body(ui, sel, false, open, dismiss)) };
@@ -1017,7 +1020,7 @@ impl Composer {
                     .fill_max_height()
                     .background(paint(p.surface_2))
                     // The box's own corners, inside its 1 dp line; the sheet's top is `r-xl`.
-                    .corner_radii(if phone { [CORNER_XL, 0.0, 0.0, 0.0] } else { [CORNER_LG - 1.0, 0.0, 0.0, CORNER_LG - 1.0] }), {
+                    .squircle_radii(if phone { [CORNER_XL, 0.0, 0.0, 0.0] } else { [CORNER_LG - 1.0, 0.0, 0.0, CORNER_LG - 1.0] }), {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[0])) };
                 for h in Harness::ALL {
                     let me = self.clone();
@@ -1070,23 +1073,22 @@ impl Composer {
                                     }
                                 }
                             };
-                            compose_rust::runtime::key(self.model_field_gen.get(), || {
-                                EmberField(FieldOptions {
-                                    bare: true,
-                                    height: Some(MODEL_SEARCH_H - 1.0),
-                                    weight: Some(1.0),
-                                    placeholder: "모델 검색".to_string(),
-                                    text: Some(query.clone()),
-                                    // Typing starts again from the first match (`st.act=0`).
-                                    on_value_change: Some(Box::new(move |v| {
-                                        act.set(None);
-                                        q.set(v);
-                                    })),
-                                    on_submit: Some(Box::new(enter)),
-                                    on_key_down: Some(Box::new(keys)),
-                                    focus: Some(search_focus.clone()),
-                                    ..Default::default()
-                                })
+                            EmberField(FieldOptions {
+                                bare: true,
+                                height: Some(MODEL_SEARCH_H - 1.0),
+                                weight: Some(1.0),
+                                placeholder: "모델 검색".to_string(),
+                                text: Some(query.clone()),
+                                text_handle: Some(self.model_field.clone()),
+                                // Typing starts again from the first match (`st.act=0`).
+                                on_value_change: Some(Box::new(move |v| {
+                                    act.set(None);
+                                    q.set(v);
+                                })),
+                                on_submit: Some(Box::new(enter)),
+                                on_key_down: Some(Box::new(keys)),
+                                focus: Some(search_focus.clone()),
+                                ..Default::default()
                             });
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                         }) };
@@ -1190,7 +1192,7 @@ fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: 
             }) };
             if let Some(k) = shortcut {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(MODEL_KEY_CAP_W, MODEL_KEY_CAP_H).background(paint(p.surface_2)).corner_radius(CORNER_2XS), content = || Label(&k, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1))) };
+                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(MODEL_KEY_CAP_W, MODEL_KEY_CAP_H).background(paint(p.surface_2)).squircle(CORNER_2XS), content = || Label(&k, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1))) };
             }
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }) };
@@ -1208,7 +1210,7 @@ fn RailEntry(h: Harness, on: bool, on_click: impl FnMut() + 'static) {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side.floor())) };
         NamedClickable(
             h.label(),
-            Modifier::new().size(MODEL_RAIL_BUTTON, MODEL_RAIL_BUTTON).corner_radius(CORNER_SM).selected(on),
+            Modifier::new().size(MODEL_RAIL_BUTTON, MODEL_RAIL_BUTTON).squircle(CORNER_SM).selected(on),
             Alignment::Center,
             on_click,
             || NavIcon(harness_glyph(h), harness_tint(h), 22.0),
@@ -1462,9 +1464,9 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let p = theme.palette;
     let sel = c.selection.get();
     let (_, computers) = c.live(ui);
-    let message = effective_message(&c.typed.get(), c.suggestion.get().as_deref());
+    let message = c.typed.get().trim().to_string();
     let sendable = can_send(&crate::app::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
-    let placeholder = c.suggestion.get().unwrap_or_else(|| COMPOSER_PLACEHOLDER.to_string());
+    let placeholder = COMPOSER_PLACEHOLDER.to_string();
     let computer_text = crate::app::ui::home::computer_chip_text(sel.computer.as_deref(), &computers);
     let computer_text = if sel.computer.is_none() { c.local_name(ui) } else { computer_text };
     let gap = if l.compact { SP[0] } else { 6.0 };
@@ -1494,7 +1496,8 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     };
     let add = || {
         let open = c.attachment_open.clone();
-        super::components::IconButton(IconRole::Add, true, move || open.set(!open.get_untracked()));
+        // `.bigcomposer .attach`: the `plus` icon button named 첨부.
+        super::components::IconButton(shell::ICON_PLUS_SVG, super::a11y::ATTACH, true, move || open.set(!open.get_untracked()));
     };
     let send = || {
         let (c2, ui2) = (c.clone(), ui.clone());
@@ -1508,7 +1511,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 .width(w)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_XL)
+                .squircle(CORNER_XL)
                 .padding(if l.compact { SP[2] } else { COMPOSER_PAD }), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                 for item in c.attachments.get() {
@@ -1541,9 +1544,8 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                     PickChip("첨부", None, false, false, move || add.add_attachment());
                 }
                 let (typed, ui2, c2) = (c.typed.clone(), ui.clone(), c.clone());
-                // v0.0.7: #374 and #376 fixed (`TextField::text`, and the field takes the node's
-                // frame); workaround kept until checked on a display (a controlled value must not
-                // move the caret while typing), so a suggestion shows as the placeholder.
+                // The field is uncontrolled: it starts from what was typed, and a suggestion chip
+                // puts its text in it through the handle.
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     multiline: true,
@@ -1551,18 +1553,13 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                     inset: Some((2.0, 2.0)),
                     height: Some(if l.compact { 64.0 } else { 84.0 }),
                     placeholder,
+                    text: Some(c.typed.get_untracked()),
+                    text_handle: Some(c.field.clone()),
+                    focus: Some(c.field_focus.clone()),
                     on_value_change: Some(Box::new(move |v| typed.set(v))),
                     on_submit: Some(Box::new(move |_| c2.send(&ui2))),
                     ..Default::default()
                 });
-                if c.suggestion.get().is_some() {
-                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                        Label("제안을 고르셨습니다. 입력하지 않으면 이 내용으로 시작합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                        let s = c.suggestion.clone();
-                        PickChip("취소", None, false, false, move || s.set(None));
-                    }) };
-                }
                 { use ::compose_rust::ui::Row; Row!(spacing = gap, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(36.0, 36.0), content = add) };
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().weight(1.0).clip(true), {
@@ -1680,9 +1677,14 @@ fn Suggestions(c: &Composer, width_dp: f32) {
         for (row, line) in SUGGESTIONS.chunks(n).enumerate() {
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
                 for (i, text) in line.iter().enumerate() {
-                    let s = c.suggestion.clone();
+                    // `home.js`: the chip's text goes into the field, and the caret with it.
+                    let (typed, field, focus) = (c.typed.clone(), c.field.clone(), c.field_focus.clone());
                     let t = apply_suggestion(&c.typed.get_untracked(), text);
-                    SuggestionChip(text, suggestion_icon(row * n + i), move || s.set(Some(t.clone())));
+                    SuggestionChip(text, suggestion_icon(row * n + i), move || {
+                        field.set_text(&t);
+                        typed.set(t.clone());
+                        focus.request();
+                    });
                 }
             }) };
         }
@@ -1693,52 +1695,49 @@ fn Suggestions(c: &Composer, width_dp: f32) {
 // Dashboard
 // ---------------------------------------------------------------------------------------------
 
-fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip) {
+fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32) {
     let week = services().client.read(|s| weekday_usage(s, now_ms()));
     let p = ember_theme().palette;
     let k = kpis(&d.counts, d.online, d.computers);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
-        if skip.show(EST_HEAD) {
-            { use ::compose_rust::ui::Column; Column!({
-                // `.hm-sh h2` is 28/600 at every width (review 2026-11-14 H7, #849).
-                Label("오늘의 팀", Fs::Xl2, Weight::Semibold, None, Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-                Label(&format!("{} · 서버 기준", date_line(&crate::app::ui::home::today_utc())), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
-            }) };
-            KpiStrip(&k, &d.counts, l);
-        }
+        { use ::compose_rust::ui::Column; Column!({
+            // `.hm-sh h2` is 28/600 at every width (review 2026-11-14 H7, #849).
+            Label("오늘의 팀", Fs::Xl2, Weight::Semibold, None, Some(1));
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
+            Label(&format!("{} · 서버 기준", date_line(&crate::app::ui::home::today_utc())), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
+        }) };
+        KpiStrip(&k, &d.counts, l);
         let stacked = !l.wide;
         // The trend's chart is a fixed-width canvas: the card's inner width.
         let chart_w = if l.wide { content_w * 8.0 / 12.0 - GAP_CARD - 2.0 * PAD_CARD_H } else { content_w - 2.0 * PAD_CARD_H }.max(200.0);
-        if skip.show(EST_TREND) {
-            Weighted(stacked, GAP_CARD, vec![
-                (8.0, Box::new(|| TokenTrendTile(ui, chart_w)) as Part),
-                (4.0, Box::new(|| StatusTile(&d.counts, ui, if l.wide { (content_w - GAP_CARD) * 4.0 / 12.0 } else { content_w }, l.compact))),
-            ]);
-        }
+        Weighted(stacked, GAP_CARD, vec![
+            (8.0, Box::new(|| TokenTrendTile(ui, chart_w)) as Part),
+            (4.0, Box::new(|| StatusTile(&d.counts, ui, if l.wide { (content_w - GAP_CARD) * 4.0 / 12.0 } else { content_w }, l.compact))),
+        ]);
         let usage_w = if l.wide { (content_w - GAP_CARD) * 7.0 / 12.0 - 2.0 * PAD_CARD_H } else { content_w - 2.0 * PAD_CARD_H }.max(200.0);
-        if skip.show(EST_USAGE) {
-            Weighted(stacked, GAP_CARD, vec![
-                (7.0, Box::new(|| HarnessTile(&d.harness, &week, ui, usage_w))),
-                (5.0, Box::new(|| CrewTile(&d.crew, d.online, d.computers, ui, content_w * 5.0 / 12.0))),
-            ]);
-        }
-        if skip.show(EST_EFF) {
-            Unavailable(ICON_ZAP, "팀원별 효율");
-        }
+        Weighted(stacked, GAP_CARD, vec![
+            (7.0, Box::new(|| HarnessTile(&d.harness, &week, ui, usage_w))),
+            (5.0, Box::new(|| CrewTile(&d.crew, d.online, d.computers, ui, content_w * 5.0 / 12.0))),
+        ]);
+        Unavailable(ICON_ZAP, "팀원별 효율");
         // Three small tiles: in a row when wide, success beside wait up to 900, else stacked.
-        if !skip.show(EST_SMALL) {
-        } else if l.wide {
-            Weighted(false, GAP_CARD, vec![
-                (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
-                (1.0, Box::new(|| UnavailableH(ICON_CLOCK, "승인 대기 시간", Some(ROW_TILE_H)))),
-                (1.0, Box::new(|| UnavailableH(shell::ICON_CPU_SVG, "컴퓨터 부하", Some(ROW_TILE_H)))),
+        if l.wide {
+            EqualRow(GAP_CARD, vec![
+                Box::new(|| SuccessTile(&d.counts)) as Part,
+                Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
+                Box::new(|| UnavailableFill(shell::ICON_CPU_SVG, "컴퓨터 부하", true)),
             ]);
+        } else if l.pair_mid {
+            EqualRow(GAP_CARD, vec![
+                Box::new(|| SuccessTile(&d.counts)) as Part,
+                Box::new(|| UnavailableFill(ICON_CLOCK, "승인 대기 시간", true)),
+            ]);
+            Unavailable(shell::ICON_CPU_SVG, "컴퓨터 부하");
         } else {
-            Weighted(!l.pair_mid, GAP_CARD, vec![
+            Weighted(true, GAP_CARD, vec![
                 (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
-                (1.0, Box::new(|| UnavailableH(ICON_CLOCK, "승인 대기 시간", if l.pair_mid { Some(ROW_TILE_H) } else { None }))),
+                (1.0, Box::new(|| Unavailable(ICON_CLOCK, "승인 대기 시간"))),
             ]);
             Unavailable(shell::ICON_CPU_SVG, "컴퓨터 부하");
         }
@@ -1767,7 +1766,7 @@ fn IntegrationsArea() {
     let il = integrations_layout(crate::app::ui::window_size::current_window_size().width_dp);
     let github = || Tile(|| {
             { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(30.0, 30.0).border(1.0, paint(p.line)).corner_radius(CORNER_SM), content = || Label("G", Fs::Md, Weight::Semibold, None, Some(1))) };
+                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(30.0, 30.0).border(1.0, paint(p.line)).squircle(CORNER_SM), content = || Label("G", Fs::Md, Weight::Semibold, None, Some(1))) };
                 Label(GITHUB_NAME, Fs::Lg, Weight::Semibold, None, Some(1));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                 let tone = match card.tone {
@@ -1854,7 +1853,7 @@ fn IntegrationsArea() {
 /// server (never in demo mode or while offline).
 fn CiRuleRow(ui: &SharedUi) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).corner_radius(CORNER_SM).padding(SP[2]), {
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).squircle(CORNER_SM).padding(SP[2]), {
             { use ::compose_rust::ui::Row; Row!(spacing = 6.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 Label(CI_RULE_WHEN, Fs::Xs, Weight::Semibold, None, Some(1));
                 Label("\u{2192}", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
@@ -1939,12 +1938,12 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
 /// A tile for what the server does not report yet: the title and "준비 중입니다".
 /// TODO(server, FR-U7, FR-X7): approval wait, per-member efficiency and computer load.
 fn Unavailable(icon: &'static str, title: &str) {
-    UnavailableH(icon, title, None);
+    UnavailableFill(icon, title, false);
 }
 
-fn UnavailableH(icon: &'static str, title: &str, height: Option<f32>) {
+fn UnavailableFill(icon: &'static str, title: &str, fill: bool) {
     let p = ember_theme().palette;
-    TileH(height, || {
+    TileFill(fill, || {
         CardHead(icon, title, || {});
         Label(UNAVAILABLE, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
     });
@@ -2134,10 +2133,10 @@ fn StatusTile(c: &StatusCounts, ui: &SharedUi, tile_w: f32, compact: bool) {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
             }) };
         // `.hm-blocks`: coloured blocks sized by count, each with the 18 % white stripes. The
-        // stripes are a canvas at the block's estimated width (the card's inner width shared by
-        // the weights, less 8 dp so an estimate that is a little high stops short rather than
-        // spilling past the block). v0.0.7: #388 fixed (`Canvas::view_box` and `fractional`);
-        // workaround kept until checked on a display (the stripes must follow the weighted box).
+        // stripes are drawn in a box of the block's estimated width (the card's inner width
+        // shared by the weights) and the canvas scales that box to the block's laid-out size
+        // (`DrawList::view_box`, compose-rust#388), so they reach every edge of the weighted
+        // block; strokes stay 1 dp.
         let bh = if compact { 88.0 } else { 116.0 };
         let weights: Vec<f32> = parts.iter().map(|(_, n, _)| (*n as f32).max(0.6)).collect();
         let sum: f32 = weights.iter().sum();
@@ -2145,13 +2144,14 @@ fn StatusTile(c: &StatusCounts, ui: &SharedUi, tile_w: f32, compact: bool) {
         { use ::compose_rust::ui::Row; Row!(spacing = 6.0, modifier = Modifier::new().fill_max_width().height(bh), {
             for ((_, _, color), wt) in parts.iter().zip(weights.iter()) {
                 let w = inner * wt / sum;
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(*wt).height(bh).background(paint(*color)).corner_radius(CORNER_MD), {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(*wt).height(bh).background(paint(*color)).squircle(CORNER_MD), {
                         let stripe = paint(compose_rust::Color::argb(0x2eff_ffff));
-                        let mut list = DrawList::builder();
-                        for (x1, y1, x2, y2) in crate::app::ui::home::hatch_lines(0.0, 0.0, (w - 8.0).max(1.0), bh, 7.0) {
+                        let w = w.max(1.0);
+                        let mut list = DrawList::builder().view_box(w, bh);
+                        for (x1, y1, x2, y2) in crate::app::ui::home::hatch_lines(0.0, 0.0, w, bh, 7.0) {
                             list = list.line(stripe, x1, y1, x2, y2, 1.0);
                         }
-                        { use ::compose_rust::ui::Canvas; Canvas!(list.build(), modifier = Modifier::new().size((w - 8.0).max(1.0), bh)) };
+                        { use ::compose_rust::ui::Canvas; Canvas!(list.build(), modifier = Modifier::new().fill_max_width().height(bh)) };
                     }) };
             }
         }) };
@@ -2443,7 +2443,7 @@ fn ProjectsTile(tiles: &[ProjectTile], ui: &SharedUi, l: Layout) {
                 // `.ptile`: a `surface-2` row, a 40 px ring with the member count, the name and
                 // the counts; the container's `on_click` (compose-rust#372).
                 Clickable(
-                    Modifier::new().fill_max_width().background(paint(p.surface_2)).corner_radius(CORNER_MD).padding(10.0),
+                    Modifier::new().fill_max_width().background(paint(p.surface_2)).squircle(CORNER_MD).padding(10.0),
                     Alignment::CenterStart,
                     move || {
                         u.set_selected_project(Some(name.clone()));
@@ -2647,11 +2647,18 @@ mod tests {
     }
 
     #[test]
-    fn capture_scroll_skips_whole_blocks() {
-        let s = Skip(std::cell::Cell::new(600.0));
-        assert!(!s.show(560.0));
-        assert!(s.show(190.0));
-        assert!(s.show(380.0));
+    fn capture_scroll_names_a_start_and_composes_every_block() {
+        // compose-rust#385: the review start scrolls the page; no block is left out.
+        assert_eq!(capture_scroll(None), None);
+        assert_eq!(capture_scroll(Some("bottom")), Some(CaptureScroll::End));
+        assert_eq!(capture_scroll(Some("status")), Some(CaptureScroll::To(EST_HERO + EST_HEAD)));
+        assert_eq!(capture_scroll(Some("small")), Some(CaptureScroll::To(EST_HERO + EST_HEAD + EST_TREND + EST_USAGE + EST_EFF)));
+        assert_eq!(capture_scroll(Some("600")), Some(CaptureScroll::To(600.0)));
+        assert_eq!(capture_scroll(Some("0")), None);
+        assert_eq!(capture_scroll(Some("junk")), None);
+        let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("skip", ".show(")));
+        assert!(production.contains("ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(),"));
     }
 
     #[test]
@@ -3407,6 +3414,37 @@ mod design_review_tests {
     fn design_b8_greeting_is_32_500() {
         assert_eq!(GREETING_WEIGHT, Weight::Medium);
         assert!(source().contains("Label(&greeting, if l.compact { Fs::Xl2 } else { Fs::Xl3 }, GREETING_WEIGHT, None, Some(2));"));
+    }
+
+    #[test]
+    fn fr_u7_small_tiles_share_a_height_and_block_stripes_fill_their_block() {
+        // compose-rust#389: the small tiles stand in one `intrinsic_size` row and fill its
+        // height, so no fixed tile height copies the success tile's. compose-rust#388: the
+        // status blocks' stripes are drawn in a view box the canvas scales to the block.
+        let production = source().split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("ROW_TILE_H"));
+        let row = production.split("fn EqualRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(row.contains("intrinsic_size = true") && row.contains(".weight(1.0).fill_max_height()"), "{row}");
+        assert!(production.contains("Box::new(|| UnavailableFill(ICON_CLOCK, \"승인 대기 시간\", true))"));
+        assert!(production.contains("DrawList::builder().view_box(w, bh)"));
+        assert!(production.contains("Canvas!(list.build(), modifier = Modifier::new().fill_max_width().height(bh))"));
+        assert!(!production.contains("(w - 8.0).max(1.0)"));
+    }
+
+    #[test]
+    fn fr_l3_a_suggestion_goes_into_the_composer_field() {
+        // `home.js` `qt.value=a.dataset.suggest; qt.focus()`: the chip's text is put in the field
+        // through its handle (compose-rust#1075), not shown as the placeholder, and the caret goes
+        // with it. The model search is cleared in place the same way.
+        let production = source().split("#[cfg(test)]").next().unwrap();
+        let chips = production.split("fn Suggestions(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(chips.contains("field.set_text(&t)") && chips.contains("typed.set(t.clone())") && chips.contains("focus.request()"), "{chips}");
+        assert!(production.contains("text_handle: Some(c.field.clone())"));
+        assert!(production.contains("let placeholder = COMPOSER_PLACEHOLDER.to_string();"));
+        assert!(!production.contains("제안을 고르셨습니다"));
+        assert!(production.contains("self.model_field.set_text(\"\")"));
+        assert!(!production.contains("model_field_gen"));
+        assert!(!production.contains(concat!("workaround kept", " until")));
     }
 
     #[test]

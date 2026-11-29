@@ -60,7 +60,6 @@ use super::components::{
 };
 use super::conversation::{
     ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG, TranscriptDisplayRow,
-    tail_display_start_index,
 };
 use super::notice;
 use super::shell::{
@@ -80,6 +79,8 @@ pub const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg"
 pub const ICON_CHEVRON_RIGHT_SVG: &str = include_str!("../../../../assets/nav/chevron-right.svg");
 pub const ICON_GRIP_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>"#;
 pub const ICON_SIDEBAR_CLOSE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5"/></svg>"#;
+/// The name of the 싱글 header's panel button (`.rp-btn`, `aria-label` in `session.js`).
+pub const PANEL_TOGGLE_NAME: &str = "환경과 변경 사항 패널";
 pub const ICON_SIDEBAR_OPEN_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5.25 4.5 7.5 7.5-7.5 7.5m6-15 7.5 7.5-7.5 7.5"/></svg>"#;
 pub const ICON_CODE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"/></svg>"#;
 pub const ICON_CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>"#;
@@ -909,7 +910,7 @@ pub fn SideList(
                         Clickable(
                             Modifier::new()
                                 .size(32.0, 32.0)
-                                .corner_radius(CORNER_SM),
+                                .squircle(CORNER_SM),
                             Alignment::Center,
                             move || collapse_cb(),
                             || NavIcon(ICON_SIDEBAR_CLOSE_SVG, p.muted.to_argb(), 16.0),
@@ -1026,7 +1027,7 @@ pub fn SideList(
                                                             Modifier::new()
                                                                 .fill_max_width()
                                                                 .background(bg)
-                                                                .corner_radius(CORNER_SM)
+                                                                .squircle(CORNER_SM)
                                                                 .padding(SP[1]),
                                                             Alignment::CenterStart,
                                                             move || cb(proj_click.clone(), id_click.clone()),
@@ -1093,7 +1094,7 @@ pub fn SideListRail(
                 .background(paint(p.surface_2)), content = move || {
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().height(SHEET_HEADER_H), content = move || {
                     Clickable(
-                        Modifier::new().size(36.0, 36.0).corner_radius(CORNER_SM),
+                        Modifier::new().size(36.0, 36.0).squircle(CORNER_SM),
                         Alignment::Center,
                         on_expand,
                         || NavIcon(ICON_SIDEBAR_OPEN_SVG, p.muted.to_argb(), 16.0),
@@ -1130,7 +1131,7 @@ pub fn SideListRail(
                                         Modifier::new()
                                             .size(44.0, 44.0)
                                             .background(bg)
-                                            .corner_radius(CORNER_MD),
+                                            .squircle(CORNER_MD),
                                         Alignment::Center,
                                         move || cb(proj_click.clone(), id_click.clone()),
                                         move || {
@@ -1181,7 +1182,7 @@ pub fn follow_newest(max_offset: f32, prev_max: f32, prev_offset: f32) -> Option
 /// Applies [`follow_newest`] to `scroll`. It draws nothing; it is a composable of its own so
 /// that reading the offset runs only this function again while the user scrolls.
 #[compose_rust::runtime::Composable]
-fn FollowNewest(scroll: cu::ScrollState, key: String) {
+pub(super) fn FollowNewest(scroll: cu::ScrollState, key: String) {
     let offset = scroll.offset();
     let max_offset = scroll.max_offset();
     // (distance, offset) as of the last pass.
@@ -1199,7 +1200,6 @@ fn FollowNewest(scroll: cu::ScrollState, key: String) {
 /// The transcript of one pane, with approvals (reuses `ConversationView`'s `TranscriptRow`).
 pub fn PaneTranscript(session: &str, agent: &str) {
     let ui = shared_ui().clone();
-    let window = current_window_size();
     let p = ember_theme().palette;
     let sid = session.to_string();
     let agent_name = agent.to_string();
@@ -1240,17 +1240,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                         );
                     }) };
             } else {
-                let avail_h = window.height_dp
-                    - 28.0
-                    - 60.0
-                    - 44.0
-                    - 48.0
-                    - 56.0
-                    - (if window.width_dp <= 560.0 { 164.0 } else { 0.0 });
-                let exp_set = expanded.get();
-                let display_items = crate::app::ui::conversation::group_shell_calls(&items);
-                let start_idx = tail_display_start_index(&display_items, &exp_set, avail_h);
-                let items_c = display_items[start_idx..].to_vec();
+                let items_c = crate::app::ui::conversation::group_shell_calls(&items);
                 let sid_c = sid.clone();
                 let agent_c = agent_name.clone();
                 let exp_c = expanded.clone();
@@ -1271,8 +1261,8 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// The Terminal side of a pane: the member's terminal, read-only, in the mockup's `.term` colours
 /// (FR-L18). Outside the demo the client has no stream to attach to for a member, so it says so.
 ///
-/// v0.0.7: #5 fixed (`SelectionContainer`); workaround kept until checked on a display (the
-/// terminal rows are a styled grid, and a selection over them must be tried before wrapping it).
+/// The rows are one selection (`SelectionContainer`, compose-rust#5): the reader can select
+/// across lines and copy them, as in a terminal.
 /// New output is followed with the toolkit's scroll state, as the transcript is
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
@@ -1359,8 +1349,9 @@ pub fn PaneTerminal(member: &Member, project: &str) {
                         .weight(1.0)
                         .background(paint(p.surface_2))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_SM), content = move || {
+                        .squircle(CORNER_SM), content = move || {
                     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+                        { use ::compose_rust::ui::SelectionContainer; SelectionContainer!(modifier = Modifier::new().fill_max_width(), content = move || {
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[2]), content = move || {
                                     for (role, line) in rows.iter() {
                                         let (color, weight) = match role {
@@ -1382,6 +1373,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
                                     }
                                 }) };
                         }) };
+                        }) };
                 }) };
         }
     }
@@ -1394,14 +1386,15 @@ pub fn PaneComposer(session: &str, busy: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let draft = remember_with_key(sid.clone(), || mutable_state_of(String::new()));
-    let generation = remember_with_key(sid.clone(), || mutable_state_of(0_u64));
+    // The field is uncontrolled; a send clears it through this handle (compose-rust#1075).
+    let field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
     let hide_chips = window.width_dp < 1150.0;
     let short_model = window.width_dp < 1560.0;
 
     let send = {
         let sid = sid.clone();
         let draft = draft.clone();
-        let generation = generation.clone();
+        let field = field.clone();
         move |text: String| {
             let text = text.trim().to_string();
             if text.is_empty() {
@@ -1412,7 +1405,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
             s.bump_outbox();
             s.drive_outbox(&sid);
             draft.set(String::new());
-            generation.update(|g| *g += 1);
+            field.set_text("");
         }
     };
 
@@ -1421,7 +1414,6 @@ pub fn PaneComposer(session: &str, busy: bool) {
         services().outbox.lock().unwrap().queued(&sid)
     };
 
-    let _gen = generation.get();
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), content = move || {
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
             if queued > 0 {
@@ -1445,6 +1437,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
                         border_width: Some(1.0),
                         border_color: Some(paint(p.line)),
                         corner_radius: Some(17.0),
+                        text_handle: Some(field.clone()),
                         placeholder: if busy {
                             "대기열에 넣기".to_string()
                         } else {
@@ -1604,7 +1597,7 @@ pub fn Pane(
                         .fill_max_height()
                         .background(paint(p.surface))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_LG)
+                        .squircle(CORNER_LG)
                         .padding(SP[1]), {
                     // Header row (.pane-h)
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), {
@@ -1658,7 +1651,7 @@ pub fn Pane(
                                     Modifier::new()
                                         .size(28.0, 28.0)
                                         .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                        .corner_radius(CORNER_SM),
+                                        .squircle(CORNER_SM),
                                     Alignment::Center,
                                     move || tg_seg.set(to),
                                     move || {
@@ -1679,7 +1672,7 @@ pub fn Pane(
                                 Modifier::new()
                                     .size(28.0, 28.0)
                                     .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .corner_radius(CORNER_SM),
+                                    .squircle(CORNER_SM),
                                 Alignment::Center,
                                 move || enl(id_enl.clone()),
                                 || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
@@ -1693,7 +1686,7 @@ pub fn Pane(
                                 Modifier::new()
                                     .size(28.0, 28.0)
                                     .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .corner_radius(CORNER_SM),
+                                    .squircle(CORNER_SM),
                                 Alignment::Center,
                                 move || {
                                     let (all_c, id_c) = (all_close.clone(), id_close.clone());
@@ -1781,7 +1774,7 @@ fn PaneTabChip(
     } else {
         (paint(Color::argb(0)), p.text_2, Weight::Medium)
     };
-    let mut tab_mod = Modifier::new().height(34.0).background(bg).corner_radius(CORNER_MD);
+    let mut tab_mod = Modifier::new().height(34.0).background(bg).squircle(CORNER_MD);
     if selected {
         tab_mod = tab_mod.border(1.0, paint(p.line));
     }
@@ -2435,7 +2428,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                     super::conversation::ConversationActionsMenu(&sid_actions);
                                     let io = info_btn.clone();
                                     let pv = pv_btn.clone();
-                                    IconButton(IconRole::Sidebar, true, move || {
+                                    // `.rp-btn`: the `sidebar-open` icon button (`session.js`).
+                                    IconButton(ICON_SIDEBAR_OPEN_SVG, PANEL_TOGGLE_NAME, true, move || {
                                         if wide {
                                             pv.update(|v| *v = !*v);
                                         } else {
@@ -2489,7 +2483,7 @@ fn KpiCard(title: &str, value: &str, sub: &str, tone: Option<Color>) {
                 .height(100.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_LG)
+                .squircle(CORNER_LG)
                 .padding(SP[2]), content = move || {
             { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().fill_max_width(), content = move || {
                     Label(&t, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
@@ -2511,7 +2505,7 @@ fn KanbanColView(
     let mut m = Modifier::new()
         .background(paint(p.surface_2))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_LG)
+        .squircle(CORNER_LG)
         .padding(SP[2]);
     if let Some(w) = width_opt {
         m = m.width(w);
@@ -2893,7 +2887,7 @@ fn TimelineCard(project: &str) {
                 .fill_max_width()
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_LG), content = move || {
+                .squircle(CORNER_LG), content = move || {
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
                     // 1. Header (.tl-head: ~73dp high)
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().height(72.0).padding(SP[3]), {
@@ -3301,7 +3295,7 @@ fn PrRowView(row: PrRow, first: bool) {
                         .size(36.0, 36.0)
                         .background(paint(p.surface_2))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.text_2.to_argb(), 18.0)) };
+                        .squircle(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.text_2.to_argb(), 18.0)) };
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                 Label(&row.headline(), Fs::Md, Weight::Medium, None, Some(1));
                 Label(&row.sub_line(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
@@ -3515,13 +3509,27 @@ fn StatusCardsGrid(width_dp: f32, d: StatusCardsData) {
     }
 }
 
-/// Whether the stat tiles, the timeline card and the kanban card are drawn above the status cards.
-/// `EMBER_CR_SCROLL=cards` hides them for review captures: the toolkit cannot scroll a column from
-/// code before v0.0.5 (v0.0.7: #385 fixed with `ScrollState::scroll_to`; workaround kept until
-/// checked on a display, because the capture script relies on it), so the blocks that would have scrolled out are left out and the
-/// cards (PR과 CI, 서브 에이전트 스레드, 부하) start at the top at 390 dp.
-fn status_blocks_above_cards(scroll: Option<&str>) -> bool {
-    scroll != Some("cards")
+/// Whether `EMBER_CR_SCROLL=cards` asks the status page to start at the status cards (PR과 CI,
+/// 서브 에이전트 스레드, 부하) for review captures, as they start at the top at 390 dp.
+fn status_capture_at_cards(scroll: Option<&str>) -> bool {
+    scroll.map(str::trim) == Some("cards")
+}
+
+/// How far down the status cards start, less the page padding kept above them: the content's
+/// height (the scrollable distance and the viewport) less the padding below and the cards' block.
+/// `None` until the page and the cards have been measured.
+fn status_cards_offset(max_offset: f32, viewport: f32, cards_h: f32, pad: f32) -> Option<f32> {
+    (viewport > 0.0 && cards_h > 0.0).then(|| (max_offset + viewport - cards_h - 2.0 * pad).max(0.0))
+}
+
+/// Scrolls the status page to [`status_cards_offset`] with the toolkit's scroll state
+/// (compose-rust#385); every block above stays composed. It draws nothing, and it is a
+/// composable of its own so the measurements it reads run only this function again.
+#[compose_rust::runtime::Composable]
+fn ScrollToStatusCards(scroll: cu::ScrollState, cards: compose_rust::NodeSize, pad: f32) {
+    if let Some(dp) = status_cards_offset(scroll.max_offset(), scroll.viewport_size(), cards.measured().height_dp, pad) {
+        super::project::ScrollToOnce(scroll, dp);
+    }
 }
 
 /// The kanban of member status, with the cards fed by the view-model (#324).
@@ -3605,98 +3613,103 @@ pub fn StatusView(
     };
     let wide_kanban = window.width_dp >= 1280.0;
 
-    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+    let page_scroll = cu::remember_scroll_state();
+    let cards_size = compose_rust::runtime::remember_node_size();
+    if status_capture_at_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+        ScrollToStatusCards(page_scroll.clone(), cards_size, status_page_pad(window.width_dp));
+    }
+    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new()
                         .fill_max_width()
                         .padding(status_page_pad(window.width_dp)), content = move || {
-                    // Review captures: `EMBER_CR_SCROLL=cards` leaves out the blocks above the cards.
-                    if status_blocks_above_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
-                        // 1. 6 KPI cards grid (.skpis)
-                        let kpi_rows: Vec<Vec<(String, String, String, Option<Color>)>> = kpis
-                            .chunks(kpi_per_row)
-                            .map(|c| c.to_vec())
-                            .collect();
-                        for row in kpi_rows {
-                            { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                    for (t, v, s, tone) in row {
-                                        KpiCard(&t, &v, &s, tone);
-                                    }
-                                }) };
-                        }
-
-                        // 2. Agent-to-agent communication timeline card (.tlcard)
-                        TimelineCard(&proj_owned);
-
-                        // 3. Outer Kanban card (.skan) with 5 columns
-                        let cols_c = columns.clone();
-                        let proj_k = proj_owned.clone();
-                        let open_k = on_open.clone();
-                        EmberCard(false, true, None, None, None, move || {
-                            { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
-                                            NavIcon(ICON_GRID_SVG, p.text_2.to_argb(), 16.0);
-                                            Label("칸반", Fs::Md, Weight::Semibold, None, Some(1));
-                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                            Label(
-                                                &format!("팀원 {total_cnt}"),
-                                                Fs::Xs,
-                                                Weight::Regular,
-                                                Some(paint(p.muted)),
-                                                Some(1),
-                                            );
-                                        }) };
-
-                                    if wide_kanban {
-                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                                for (col, ms) in cols_c.iter() {
-                                                    KanbanColView(
-                                                        col.label(),
-                                                        ms.clone(),
-                                                        proj_k.clone(),
-                                                        None,
-                                                        Some(1.0),
-                                                        open_k.clone(),
-                                                    );
-                                                }
-                                            }) };
-                                    } else {
-                                        { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), content = move || {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, content = move || {
-                                                        for (col, ms) in cols_c.iter() {
-                                                            KanbanColView(
-                                                                col.label(),
-                                                                ms.clone(),
-                                                                proj_k.clone(),
-                                                                Some(220.0),
-                                                                None,
-                                                                open_k.clone(),
-                                                            );
-                                                        }
-                                                    }) };
-                                            }) };
-                                    }
-                                }) };
-                        });
+                    // 1. 6 KPI cards grid (.skpis)
+                    let kpi_rows: Vec<Vec<(String, String, String, Option<Color>)>> = kpis
+                        .chunks(kpi_per_row)
+                        .map(|c| c.to_vec())
+                        .collect();
+                    for row in kpi_rows {
+                        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
+                                for (t, v, s, tone) in row {
+                                    KpiCard(&t, &v, &s, tone);
+                                }
+                            }) };
                     }
+
+                    // 2. Agent-to-agent communication timeline card (.tlcard)
+                    TimelineCard(&proj_owned);
+
+                    // 3. Outer Kanban card (.skan) with 5 columns
+                    let cols_c = columns.clone();
+                    let proj_k = proj_owned.clone();
+                    let open_k = on_open.clone();
+                    EmberCard(false, true, None, None, None, move || {
+                        { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
+                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
+                                        NavIcon(ICON_GRID_SVG, p.text_2.to_argb(), 16.0);
+                                        Label("칸반", Fs::Md, Weight::Semibold, None, Some(1));
+                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                        Label(
+                                            &format!("팀원 {total_cnt}"),
+                                            Fs::Xs,
+                                            Weight::Regular,
+                                            Some(paint(p.muted)),
+                                            Some(1),
+                                        );
+                                    }) };
+
+                                if wide_kanban {
+                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
+                                            for (col, ms) in cols_c.iter() {
+                                                KanbanColView(
+                                                    col.label(),
+                                                    ms.clone(),
+                                                    proj_k.clone(),
+                                                    None,
+                                                    Some(1.0),
+                                                    open_k.clone(),
+                                                );
+                                            }
+                                        }) };
+                                } else {
+                                    { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), content = move || {
+                                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, content = move || {
+                                                    for (col, ms) in cols_c.iter() {
+                                                        KanbanColView(
+                                                            col.label(),
+                                                            ms.clone(),
+                                                            proj_k.clone(),
+                                                            Some(220.0),
+                                                            None,
+                                                            open_k.clone(),
+                                                        );
+                                                    }
+                                                }) };
+                                        }) };
+                                }
+                            }) };
+                    });
 
                     // 4. Bottom 3-column grid (.sgrid): PR과 CI, 서브 에이전트 스레드, 부하
                     // Rows come from the pure view-model; no data shows an honest empty state (#324).
-                    let demo_cards = services().demo.is_some();
-                    let computers = services().client.read(|st| st.computers().to_vec());
-                    StatusCardsGrid(
-                        window.width_dp,
-                        StatusCardsData {
-                            project: proj_owned.clone(),
-                            prs: pr_rows(demo_cards),
-                            tree: subagent_tree(demo_cards, &members_for_cards),
-                            tokens: token_rows(demo_cards, &members_for_cards),
-                            computers: computer_rows(&computers, &proj_owned, demo_cards),
-                            counts: session_count_rows(&members_for_cards),
-                            compact: window.width_dp <= 560.0,
-                        },
-                    );
+                    // The cards and the room under them, measured for `EMBER_CR_SCROLL=cards`.
+                    { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().observe_size_every_dp(cards_size.token()), content = move || {
+                        let demo_cards = services().demo.is_some();
+                        let computers = services().client.read(|st| st.computers().to_vec());
+                        StatusCardsGrid(
+                            window.width_dp,
+                            StatusCardsData {
+                                project: proj_owned.clone(),
+                                prs: pr_rows(demo_cards),
+                                tree: subagent_tree(demo_cards, &members_for_cards),
+                                tokens: token_rows(demo_cards, &members_for_cards),
+                                computers: computer_rows(&computers, &proj_owned, demo_cards),
+                                counts: session_count_rows(&members_for_cards),
+                                compact: window.width_dp <= 560.0,
+                            },
+                        );
 
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(24.0)) };
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(24.0)) };
+                    }) };
                 }) };
         }) };
 }
@@ -4178,7 +4191,7 @@ pub(super) fn NewMemberSheet(
     let modifier = with_shadows(Modifier::new(), ember_theme().shadow_sm())
         .background(paint(p.surface))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_XL);
+        .squircle(CORNER_XL);
     let is_compact = current_window_size().is_compact();
     let body = move || {
         let mut cl_h = close_hdr.clone();
@@ -4217,7 +4230,7 @@ pub(super) fn NewMemberSheet(
                                             .height(H_BTN)
                                             .background(paint(p.surface))
                                             .border(1.0, paint(p.line))
-                                            .corner_radius(CORNER_SM)
+                                            .squircle(CORNER_SM)
                                             .padding(SP[2]), content = move || {
                                         if val_r.is_empty() {
                                             Label(
@@ -4254,7 +4267,7 @@ pub(super) fn NewMemberSheet(
                                             .height(118.0)
                                             .background(paint(p.surface))
                                             .border(1.0, paint(p.line))
-                                            .corner_radius(CORNER_SM)
+                                            .squircle(CORNER_SM)
                                             .padding(SP[2]), content = move || {
                                         if val_p.is_empty() {
                                             Label(
@@ -4377,7 +4390,7 @@ pub(super) fn NewMemberSheet(
                                                         .height(H_BTN)
                                                         .background(paint(p.surface_2))
                                                         .border(1.0, paint(p.line))
-                                                        .corner_radius(CORNER_SM)
+                                                        .squircle(CORNER_SM)
                                                         .expanded(mo_expanded),
                                                     Alignment::CenterStart,
                                                     move || {
@@ -4433,7 +4446,7 @@ pub(super) fn NewMemberSheet(
                                                         .height(H_BTN)
                                                         .background(paint(mode_bg))
                                                         .border(1.0, paint(p.line))
-                                                        .corner_radius(CORNER_SM)
+                                                        .squircle(CORNER_SM)
                                                         .expanded(md_expanded),
                                                     Alignment::CenterStart,
                                                     move || {
@@ -5549,10 +5562,20 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_status_capture_scroll_cards_hides_the_blocks_above() {
-        assert!(super::status_blocks_above_cards(None));
-        assert!(!super::status_blocks_above_cards(Some("cards")));
-        assert!(super::status_blocks_above_cards(Some("other")));
+    fn fr_l18_status_capture_scroll_cards_scrolls_to_the_cards() {
+        // compose-rust#385: `cards` scrolls the page; the blocks above stay composed.
+        assert!(!super::status_capture_at_cards(None));
+        assert!(super::status_capture_at_cards(Some("cards")));
+        assert!(!super::status_capture_at_cards(Some("other")));
+        assert_eq!(super::status_cards_offset(0.0, 0.0, 900.0, 12.0), None, "not measured yet");
+        assert_eq!(super::status_cards_offset(1000.0, 0.0, 0.0, 12.0), None);
+        // Content 1000 + 800 high, cards block 600, padding 12: the cards start at 1188, and
+        // 12 of padding stays above them.
+        assert_eq!(super::status_cards_offset(1000.0, 800.0, 600.0, 12.0), Some(1176.0));
+        assert_eq!(super::status_cards_offset(0.0, 800.0, 900.0, 12.0), Some(0.0));
+        let src = include_str!("session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!src.contains(concat!("status_blocks_", "above_cards")));
+        assert!(src.contains("observe_size_every_dp(cards_size.token())"));
     }
 
     use super::*;
@@ -5570,6 +5593,9 @@ mod tests {
         assert!(term.contains("let scroll = cu::remember_scroll_state();"));
         assert!(term.contains("FollowNewest(scroll.clone(), format!(\"{sid}:terminal\"));"));
         assert!(term.contains("ScrollColumn!(scroll_state = &scroll,"));
+        // compose-rust#5: the rows are one selection the reader can copy.
+        assert!(term.contains("SelectionContainer!(modifier = Modifier::new().fill_max_width(),"));
+        assert!(!doc.contains(concat!("workaround kept", " until")));
 
     }
 

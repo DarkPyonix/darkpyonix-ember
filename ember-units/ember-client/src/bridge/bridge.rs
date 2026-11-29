@@ -1,10 +1,10 @@
 //! The one trait every platform bridge implements (ARCHITECTURE.md §3, INTENT.md D11).
 //!
-//! Payloads are the JSON strings produced by [`crate::encode`]. Platform mapping:
+//! Payloads are the JSON strings produced by [`crate::bridge::encode`]. Platform mapping:
 //!
 //! | Direction            | macOS / iOS (WKWebView)                               | Windows (WebView2)                    |
 //! |----------------------|-------------------------------------------------------|---------------------------------------|
-//! | webview → native     | `WKScriptMessageHandler` named [`crate::HANDLER_NAME`] | `WebMessageReceived` (`TryGetWebMessageAsString`) |
+//! | webview → native     | `WKScriptMessageHandler` named [`crate::bridge::HANDLER_NAME`] | `WebMessageReceived` (`TryGetWebMessageAsString`) |
 //! | native → webview     | `evaluateJavaScript("window.__emberBridge.receive(<json>)")` | `PostWebMessageAsString` (detach.js listens on `chrome.webview`) |
 //!
 //! `send_to_native` exists on the trait (not only in JS) so a non-webview editor surface
@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use crate::messages::{encode, BridgeMessage};
+use crate::bridge::messages::{encode, BridgeMessage};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
@@ -86,7 +86,7 @@ impl WebviewBridge for LoopbackBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::{decode, Inbound, SiblingWindowClosed};
+    use crate::bridge::messages::{decode, Inbound, SiblingWindowClosed};
 
     #[test]
     fn loopback_records_each_direction_separately() {

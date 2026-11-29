@@ -11,10 +11,10 @@
 
 use std::time::Duration;
 
-use ember_client::wire::DailyUsage;
-use ember_client::state::{LauncherStatus, Reachability, State};
+use crate::core::wire::DailyUsage;
+use crate::core::state::{LauncherStatus, Reachability, State};
 
-use crate::model;
+use crate::app::model;
 
 /// What a tile shows while the server does not provide its data.
 pub const UNAVAILABLE: &str = "준비 중입니다";
@@ -312,8 +312,8 @@ pub fn clean_text(s: &str, max: usize) -> String {
 }
 
 /// Map the client's `GET /api/integrations/github` body to the card's state. Nulls stay null.
-pub fn github_state_from(s: &ember_client::api::GithubSummary) -> GithubState {
-    use ember_client::api::GithubState as Conn;
+pub fn github_state_from(s: &crate::core::api::GithubSummary) -> GithubState {
+    use crate::core::api::GithubState as Conn;
     let n = |v: Option<u64>| v.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
     GithubState {
         state: match s.state {
@@ -709,7 +709,7 @@ pub fn mode_tap(current: PermMode, pending: ModePending, tapped: PermMode, now: 
     }
     match pending {
         Some((m, at)) if m == tapped => {
-            if now - at >= crate::ui::vcs::AMEND_CONFIRM_DELAY_MS {
+            if now - at >= crate::app::ui::vcs::AMEND_CONFIRM_DELAY_MS {
                 (None, Some(tapped))
             } else {
                 (pending, None)
@@ -726,11 +726,11 @@ pub fn mode_hover(pending: ModePending, hovered: PermMode) -> ModePending {
 
 /// Width of the shell's navigation at a window width, by the layout that width asks for.
 pub fn nav_width_for(window_dp: f32) -> f32 {
-    use crate::ui::shell::{nav_mode, ShellMode};
+    use crate::app::ui::shell::{nav_mode, ShellMode};
     match nav_mode(window_dp, false) {
         ShellMode::BottomTabs => 0.0,
-        ShellMode::Rail => crate::ui::theme::RAIL_W,
-        ShellMode::Sidebar => crate::ui::theme::SIDE_W,
+        ShellMode::Rail => crate::app::ui::theme::RAIL_W,
+        ShellMode::Sidebar => crate::app::ui::theme::SIDE_W,
     }
 }
 
@@ -890,7 +890,7 @@ pub fn composer_chip_line(texts: &[String; CHIP_COUNT], composer_w: f32) -> Chip
 /// The chips (by index) per line, `widths` being each chip's full width: a line breaks when the
 /// next chip would not fit, so a narrow card shows two lines of chips instead of dropping any.
 pub fn composer_chip_rows(widths: &[f32], composer_w: f32) -> Vec<Vec<usize>> {
-    crate::ui::files::chip_rows(widths, CHIP_GAP, composer_chips_avail(composer_w))
+    crate::app::ui::files::chip_rows(widths, CHIP_GAP, composer_chips_avail(composer_w))
 }
 
 /// Chip `i`'s full width for `text` (its frame and the text).
@@ -1196,7 +1196,7 @@ pub fn model_sheet_height(window_h_dp: f32) -> f32 {
 /// (review r8, mockup `core.js` `place()`: `ar.bottom+8` of the enclosing `.bigcomposer`): the 8,
 /// the card's bottom padding and the 2 dp a 32 dp chip ends above the bottom of its 36 dp row.
 pub fn composer_pop_offset(card_pad: f32) -> f32 {
-    8.0 + card_pad + (36.0 - crate::ui::theme::H_CTL) / 2.0
+    8.0 + card_pad + (36.0 - crate::app::ui::theme::H_CTL) / 2.0
 }
 
 /// The second line of a model row (mockup `.mp-h`): the harness, then the reason the row cannot
@@ -1234,7 +1234,7 @@ impl Selection {
     }
 
     /// Like [`Selection::initial`], applying any global new-member defaults (`새 팀원 기본값`, FR-L20, #481, #670).
-    pub fn initial_with_defaults(defaults: &crate::server::AgentDefaults) -> Selection {
+    pub fn initial_with_defaults(defaults: &crate::app::server::AgentDefaults) -> Selection {
         let mut sel = Selection::initial();
         let harness = defaults
             .agent
@@ -1952,8 +1952,8 @@ mod tests {
         assert_eq!(GithubCard::from_state(Some(&g)).more_repos, None);
     }
 
-    fn summary() -> ember_client::api::GithubSummary {
-        use ember_client::api as a;
+    fn summary() -> crate::core::api::GithubSummary {
+        use crate::core::api as a;
         a::GithubSummary {
             state: a::GithubState::Warn,
             reason: Some("재로그인".into()),
@@ -2001,7 +2001,7 @@ mod tests {
     #[test]
     fn fr_l35_github_mapping_off_keeps_no_information() {
         let mut s = summary();
-        s.state = ember_client::api::GithubState::Off;
+        s.state = crate::core::api::GithubState::Off;
         s.repos.clear();
         s.totals = Default::default();
         let c = GithubCard::from_state(Some(&github_state_from(&s)));
@@ -2044,7 +2044,7 @@ mod tests {
 
     #[test]
     fn fr_l35_github_account_default_branch_and_error_are_cleaned_and_capped() {
-        use ember_client::api as a;
+        use crate::core::api as a;
         let dirty_account = "  octo\u{202E}user\t \n name  ";
         let long_account = "a".repeat(100);
         let dirty_branch = "  feature/\u{0007}branch\n ";
@@ -2337,7 +2337,7 @@ mod tests {
         let armed = Some((PermMode::Bypass, T0));
         let (pending, applied) = mode_tap(PermMode::Ask, armed, PermMode::Bypass, T0 + 100);
         assert_eq!((pending, applied), (armed, None));
-        let last = crate::ui::vcs::AMEND_CONFIRM_DELAY_MS - 1;
+        let last = crate::app::ui::vcs::AMEND_CONFIRM_DELAY_MS - 1;
         assert_eq!(mode_tap(PermMode::Ask, armed, PermMode::Bypass, T0 + last).1, None);
     }
 
@@ -2346,7 +2346,7 @@ mod tests {
         let armed = Some((PermMode::Bypass, T0));
         assert_eq!(mode_tap(PermMode::Ask, armed, PermMode::Bypass, T0 + 700), (None, Some(PermMode::Bypass)));
         assert_eq!(
-            mode_tap(PermMode::Ask, armed, PermMode::Bypass, T0 + crate::ui::vcs::AMEND_CONFIRM_DELAY_MS).1,
+            mode_tap(PermMode::Ask, armed, PermMode::Bypass, T0 + crate::app::ui::vcs::AMEND_CONFIRM_DELAY_MS).1,
             Some(PermMode::Bypass)
         );
     }
@@ -2425,7 +2425,7 @@ mod tests {
         let w = composer_text_px("Claude Code \u{b7} Opus 5.5 \u{b7} 높음");
         assert!((180.0..=200.0).contains(&w), "{w}");
         // The send sheet's pessimistic estimate is a different, larger function.
-        assert!(crate::ui::files::chip_text_px("가나다") > composer_text_px("가나다"));
+        assert!(crate::app::ui::files::chip_text_px("가나다") > composer_text_px("가나다"));
     }
 
     #[test]
@@ -3112,8 +3112,8 @@ mod tests {
 
     #[test]
     fn fr_l26_dashboard_excludes_archived_projects() {
-        use ember_client::state::Input;
-        use ember_client::wire::{Project, SessionRecord, SessionStatus};
+        use crate::core::state::Input;
+        use crate::core::wire::{Project, SessionRecord, SessionStatus};
 
         let mk = |id: &str, project: &str, agent: &str, status: SessionStatus, at: i64| SessionRecord {
             id: id.into(),

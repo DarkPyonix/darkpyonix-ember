@@ -50,7 +50,7 @@ fn unresolved(s: &str) -> bool {
 
 /// The id of a description: `identifier.value`, else `publisher.name` from the manifest.
 fn description_id(desc: &Value) -> Option<String> {
-    if let Some(id) = ember_editor_conn::management::extension_id(desc).filter(|s| !s.trim().is_empty()) {
+    if let Some(id) = crate::editor_conn::management::extension_id(desc).filter(|s| !s.trim().is_empty()) {
         return Some(id.trim().to_string());
     }
     let (publisher, name) = (text(desc, "publisher"), text(desc, "name"));

@@ -28,11 +28,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use ember_client::api::{Api, ApiError};
-use ember_client::fs_watch::FsWatchMessage;
+use crate::core::api::{Api, ApiError};
+use crate::core::fs_watch::FsWatchMessage;
 use tokio::sync::mpsc;
 
-use crate::owner_claim::Backoff;
+use crate::app::owner_claim::Backoff;
 
 /// At most one refresh per view in this window.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -404,7 +404,7 @@ struct Hub {
 fn hub() -> Option<&'static Hub> {
     static HUB: OnceLock<Option<Hub>> = OnceLock::new();
     HUB.get_or_init(|| {
-        let s = crate::services::try_services()?;
+        let s = crate::app::services::try_services()?;
         if s.demo.is_some() {
             return None;
         }
@@ -627,14 +627,14 @@ pub(crate) fn tests_live(now: Instant, tag: &str) -> Core {
 /// One change under `/r` on the watch of [`tests_live`].
 #[cfg(test)]
 pub(crate) fn tests_change(c: &mut Core, now: Instant) {
-    let events = vec![ember_client::fs_watch::FsChange { kind: ember_client::fs_watch::FsChangeKind::Changed, path: "/r/a".into(), to: None }];
+    let events = vec![crate::core::fs_watch::FsChange { kind: crate::core::fs_watch::FsChangeKind::Changed, path: "/r/a".into(), to: None }];
     c.on_message("c1", FsWatchMessage::Change { id: 1, events }, now);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::fs_watch::{FsChange, FsChangeKind};
+    use crate::core::fs_watch::{FsChange, FsChangeKind};
 
     fn key(c: &str, f: &str) -> WatchKey {
         WatchKey { computer: c.into(), folder: f.into(), recursive: true }

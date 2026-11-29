@@ -16,10 +16,10 @@ use std::time::Duration;
 use super::components::{copy_notice, AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, Pill, SheetFooter, COPY_LABEL};
 use super::notice;
 use super::theme::*;
-use crate::model::now_ms;
-use crate::services::{run_shared, services};
-use crate::ui::add_computer::*;
-use crate::ui::enrol_flow::{self as flow, CommandView, ConfirmRows, EnrolView, RunGuard, Stage};
+use crate::app::model::now_ms;
+use crate::app::services::{run_shared, services};
+use crate::app::ui::add_computer::*;
+use crate::app::ui::enrol_flow::{self as flow, CommandView, ConfirmRows, EnrolView, RunGuard, Stage};
 
 /// What the sheet keeps about the code it minted. No `Debug`: it holds the code.
 #[derive(Clone)]
@@ -275,18 +275,18 @@ fn mint(ui: AddUi, name: String) {
 }
 
 /// One status poll, on the runtime (the HTTP client needs it).
-async fn fetch_status(id: String) -> Result<ember_client::api::EnrolStatus, ember_client::api::EnrolCallError> {
+async fn fetch_status(id: String) -> Result<crate::core::api::EnrolStatus, crate::core::api::EnrolCallError> {
     let s = services();
     let job = s.rt.spawn(async move { services().client.api().enrol_status(&id).await });
     match job.await {
         Ok(r) => r,
-        Err(_) => Err(ember_client::api::EnrolCallError::Off),
+        Err(_) => Err(crate::core::api::EnrolCallError::Off),
     }
 }
 
 /// Puts a poll answer into the sheet. A new confirm card arms the 600 ms delay; a join refreshes
 /// the computer list.
-fn apply_poll(ui: &AddUi, run: &Run, r: Result<ember_client::api::EnrolStatus, ember_client::api::EnrolCallError>) {
+fn apply_poll(ui: &AddUi, run: &Run, r: Result<crate::core::api::EnrolStatus, crate::core::api::EnrolCallError>) {
     if !ui.is_current(&run.id) {
         return;
     }
@@ -304,8 +304,8 @@ fn refresh_computers() {
     run_shared(
         async move {
             if let Ok(list) = services().server.computers(false).await {
-                let merged = services().client.read(|st| crate::model::merge_computers(st.computers(), &list));
-                services().client.apply(ember_client::state::Input::ComputersLoaded(merged));
+                let merged = services().client.read(|st| crate::app::model::merge_computers(st.computers(), &list));
+                services().client.apply(crate::core::state::Input::ComputersLoaded(merged));
             }
         },
         |_| {},
@@ -413,7 +413,7 @@ pub fn AddComputerSheet(ui: &AddUi) {
             }
         });
     }
-    let w = crate::ui::window_size::current_window_size();
+    let w = crate::app::ui::window_size::current_window_size();
     let chrome = super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, chrome).min(700.0);
     // FR-L32.1 (#876, #878, compose-rust#778, v0.0.11): the body is capped at the room left by
@@ -528,7 +528,7 @@ fn WaitingBody(ui: &AddUi, code: &str, expires_ms: i64, sample: bool) {
     }
     // The code, large and in the mono face, and a 복사 button that puts it on the clipboard
     // through the toolkit (compose-rust v0.0.7, #471).
-    let w = crate::ui::window_size::current_window_size();
+    let w = crate::app::ui::window_size::current_window_size();
     let avail = w.width_dp.min(760.0) - 2.0 * SP[4];
     super::components::MonoLabel(code, flow::code_font_size(code.chars().count(), avail), Weight::Semibold, Some(paint(p.text)));
     {

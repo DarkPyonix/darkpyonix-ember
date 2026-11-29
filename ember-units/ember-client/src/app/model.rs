@@ -5,12 +5,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use ember_client::state::{Computer, ConnectionState, Reachability, State};
-use ember_client::transcript::{Transcript, TranscriptItem};
-use ember_client::wire::{ForkInfo, ForkOrigin, MentionCandidate, TurnOutcome, SearchHit, SessionStatus, TaskStatus, TeamRole, TeamTask, TeamView};
-use ember_client::LauncherStatus;
+use crate::core::state::{Computer, ConnectionState, Reachability, State};
+use crate::core::transcript::{Transcript, TranscriptItem};
+use crate::core::wire::{ForkInfo, ForkOrigin, MentionCandidate, TurnOutcome, SearchHit, SessionStatus, TaskStatus, TeamRole, TeamTask, TeamView};
+use crate::core::LauncherStatus;
 
-use crate::server::{Account, ChatGptAccount, ComputerStatus};
+use crate::app::server::{Account, ChatGptAccount, ComputerStatus};
 
 // ---- status ------------------------------------------------------------------------------------
 
@@ -711,8 +711,8 @@ pub fn task_line(t: &TeamTask) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::state::Input;
-    use ember_client::wire::{AgentEvent, Project, Push, SessionRecord, SessionStatus, StoredEvent, TurnOutcome};
+    use crate::core::state::Input;
+    use crate::core::wire::{AgentEvent, Project, Push, SessionRecord, SessionStatus, StoredEvent, TurnOutcome};
     use serde_json::json;
 
     fn rec(id: &str, project: &str, status: SessionStatus, at: i64) -> SessionRecord {
@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn fr_u4_usage_line_shows_the_weekly_cap() {
-        use crate::server::WeeklyCap;
+        use crate::app::server::WeeklyCap;
         let mut a = ChatGptAccount {
             id: "g".into(),
             label: "me".into(),
@@ -1009,7 +1009,7 @@ mod tests {
 
     #[test]
     fn team_rows_put_the_leader_first_and_count_open_tasks() {
-        use ember_client::wire::{TeamMember, TeamTask};
+        use crate::core::wire::{TeamMember, TeamTask};
         let m = |sid: &str, name: &str, role: TeamRole, ended: Option<i64>| TeamMember {
             session_id: sid.into(),
             name: name.into(),

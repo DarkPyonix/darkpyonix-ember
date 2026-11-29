@@ -4,9 +4,9 @@
 
 use std::time::Instant;
 
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate};
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate};
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
 use serde_json::{json, Value};
 
 fn core(t0: Instant) -> SessionCore {
@@ -16,7 +16,7 @@ fn core(t0: Instant) -> SessionCore {
 fn request(req: u32, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of(proxy).unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
         proxy: Some(proxy),
         method: method.into(),
         args: args.into_iter().map(Arg::Json).collect(),
@@ -36,7 +36,7 @@ fn gaps(fx: &[Effect]) -> Vec<(String, String, Option<String>, u32)> {
 }
 
 fn no_provider() -> Value {
-    ember_editor_conn::rpc::js_error("Error", "No authentication provider is currently registered.")
+    ember_client::editor_conn::rpc::js_error("Error", "No authentication provider is currently registered.")
 }
 
 fn key(proxy: &str, method: &str) -> (String, String) {

@@ -2,15 +2,15 @@
 //! is only meaningful in a release build):
 //!
 //! ```sh
-//! cargo test --release -p ember-editor --test fr_e6_textmate_perf -- --ignored --nocapture
+//! cargo test --release -p ember_client::editor --test fr_e6_textmate_perf -- --ignored --nocapture
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use ember_editor::coords::{WidgetPos, WidgetRange};
-use ember_editor::textmate::{parse_grammar, DocumentTokens, Grammar, GrammarSet};
+use ember_client::editor::coords::{WidgetPos, WidgetRange};
+use ember_client::editor::textmate::{parse_grammar, DocumentTokens, Grammar, GrammarSet};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/textmate")

@@ -17,14 +17,14 @@ use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ColorRole, IconRole, Paint, SpaceRole, TextOverflow, TypeRole};
 
-use ember_client::wire::SearchHit;
+use crate::core::wire::SearchHit;
 
 use super::components::{AppButton, ButtonKind, Label, SearchField, Txt};
 use super::theme::*;
 use super::launcher::{ConnectionBanner, SessionRowView};
-use crate::model::{self, SearchResult};
-use crate::services::{run_shared, services};
-use crate::ui::coexist::shared_ui;
+use crate::app::model::{self, SearchResult};
+use crate::app::services::{run_shared, services};
+use crate::app::ui::coexist::shared_ui;
 
 /// Typing pause before the server is asked.
 const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -143,7 +143,7 @@ pub fn SearchScreen() {
                         true,
                         true,
                         false,
-                        move || back_ui.go(crate::ui::Route::Projects),
+                        move || back_ui.go(crate::app::ui::Route::Projects),
                     );
                     Label("전체 검색", Fs::Lg, Weight::Semibold, None, Some(1));
                 }) };
@@ -188,8 +188,8 @@ mod tests {
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
     use compose_rust::{Host, Recomposer};
 
-    fn row(id: &str) -> crate::model::SessionRow {
-        crate::model::SessionRow {
+    fn row(id: &str) -> crate::app::model::SessionRow {
+        crate::app::model::SessionRow {
             id: id.into(),
             project: "p".into(),
             title: "t".into(),
@@ -199,7 +199,7 @@ mod tests {
             cwd: String::new(),
             updated_at: 0,
             preview: None,
-            status: ember_client::LauncherStatus::Running,
+            status: crate::core::LauncherStatus::Running,
             pinned: false,
             archived: false,
         }
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn fr_l9_search_screen_shows_the_field_and_the_hint() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(SearchScreen)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let has = |want: &str| {

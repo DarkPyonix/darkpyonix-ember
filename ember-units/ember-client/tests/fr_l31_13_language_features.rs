@@ -4,13 +4,13 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::language::{Feature, LanguageRequest, LanguageUpdate};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetCommand, WidgetPos, WidgetRange};
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::language::{Feature, LanguageRequest, LanguageUpdate};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetCommand, WidgetPos, WidgetRange};
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -60,7 +60,7 @@ fn register(core: &mut SessionCore, now: Instant, method: &str, handle: i64, res
         now,
         Input::ExtHostRequest(IncomingRequest {
             req: handle as u32,
-            rpc_id: ember_editor_conn::rpc_ids::id_of(FEATURES).unwrap(),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of(FEATURES).unwrap(),
             proxy: Some(FEATURES),
             method: method.into(),
             args: args.into_iter().map(Arg::Json).collect(),
@@ -539,7 +539,7 @@ fn fr_l31_13_an_extension_apply_edit_is_applied_and_answered_true() {
         now,
         Input::ExtHostRequest(IncomingRequest {
             req: 77,
-            rpc_id: ember_editor_conn::rpc_ids::id_of("MainThreadBulkEdits").unwrap(),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of("MainThreadBulkEdits").unwrap(),
             proxy: Some("MainThreadBulkEdits"),
             method: "$tryApplyWorkspaceEdit".into(),
             args: vec![Arg::Json(dto), Arg::Undefined, Arg::Json(json!(false))],
@@ -626,7 +626,7 @@ fn fr_l31_13_document_symbols_come_back_with_the_version_asked_for() {
     match language_updates(&fx)[..] {
         [LanguageUpdate::DocumentSymbols { version, symbols, .. }] => {
             assert_eq!(*version, 0);
-            let path = ember_editor::language::navigation::symbol_path(symbols, p(2, 6));
+            let path = ember_client::editor::language::navigation::symbol_path(symbols, p(2, 6));
             assert_eq!(path.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         }
         ref other => panic!("{other:#?}"),

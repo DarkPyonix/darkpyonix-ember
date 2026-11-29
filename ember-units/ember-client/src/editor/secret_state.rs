@@ -19,7 +19,7 @@ pub fn account_key(extension_id: &str, key: &str) -> String {
     format!("editor-secret:{}:{extension_id}:{key}", extension_id.len())
 }
 
-/// One secret-state operation issued by [`crate::SessionCore`] to be executed by the session
+/// One secret-state operation issued by [`crate::editor::SessionCore`] to be executed by the session
 /// driver against the configured [`SecretStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretOp {

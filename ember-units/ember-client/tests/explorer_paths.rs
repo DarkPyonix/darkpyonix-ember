@@ -2,7 +2,7 @@
 //! mistakes inside the project folder; they are a safeguard, not a security boundary (the OSE
 //! channel writes with the server user's rights).
 
-use ember_editor::paths::{child_path, normalize, paste_destination, renamed_path, target_path, PathError};
+use ember_client::editor::paths::{child_path, normalize, paste_destination, renamed_path, target_path, PathError};
 
 const FOLDER: &str = "/w/p";
 

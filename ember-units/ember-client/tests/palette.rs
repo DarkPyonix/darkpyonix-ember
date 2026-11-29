@@ -1,8 +1,8 @@
 //! The command palette's model (D38, #447): fuzzy ranking of commands and files, and the list of
 //! the editor's own actions it starts with. No renderer.
 
-use ember_app::ui::keymap::{Action, Keymap, Os};
-use ember_app::ui::palette::{
+use ember_client::app::ui::keymap::{Action, Keymap, Os};
+use ember_client::app::ui::palette::{
     action_items, apply_line_suffix, choseong_of, effective_mode, empty_text, extension_command_items,
     file_items, goto_line_item, highlight_segments, items_for, items_for_workbench, mode_for,
     move_selection, normalize_hangul, parse_contributed_commands, parse_goto_line, parse_path_line_suffix,
@@ -17,7 +17,7 @@ fn items(titles: &[&str]) -> Vec<Item> {
         .collect()
 }
 
-fn titles(list: &[Item], ranked: &[ember_app::ui::palette::Ranked]) -> Vec<String> {
+fn titles(list: &[Item], ranked: &[ember_client::app::ui::palette::Ranked]) -> Vec<String> {
     ranked.iter().map(|r| list[r.index].title.clone()).collect()
 }
 

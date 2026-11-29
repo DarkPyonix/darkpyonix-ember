@@ -5,12 +5,12 @@
 //! Only the entry, the paths and back are platform code. The Activity sets `EMBER_DATA_DIR`
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
-//! settings below are read exactly as the desktop reads them ([`crate::config::AppConfig`],
-//! [`crate::demo`], `EMBER_CR_SHELL`, `EMBER_CR_ROUTE`). The screens are the desktop's.
+//! settings below are read exactly as the desktop reads them ([`crate::app::config::AppConfig`],
+//! [`crate::app::demo`], `EMBER_CR_SHELL`, `EMBER_CR_ROUTE`). The screens are the desktop's.
 
 use std::path::PathBuf;
 
-use crate::config::AppConfig;
+use crate::app::config::AppConfig;
 
 /// The string extras a debuggable build accepts from the launching intent, each under the
 /// name of the environment variable it becomes. The Activity carries the same list.
@@ -28,8 +28,8 @@ pub fn config_for(files_dir: &str, server_url: Option<String>) -> AppConfig {
 mod entry {
     use std::sync::OnceLock;
 
-    use crate::services::services;
-    use crate::ui::cr::shell;
+    use crate::app::services::services;
+    use crate::app::ui::cr::shell;
 
     /// The root chosen at start (`EMBER_CR_ROUTE` can pick a preview root in a debug build).
     static CONTENT: OnceLock<fn()> = OnceLock::new();
@@ -37,8 +37,8 @@ mod entry {
     /// Services first, then the shell's own builder: the theme, fonts and root are the ones
     /// the desktop binary opens with.
     pub fn builder() -> compose_rust::LaunchBuilder {
-        crate::prepare();
-        crate::bridge::start_shared();
+        crate::app::prepare();
+        crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         let (builder, content) = shell::launch_parts(pref);
         let _ = CONTENT.set(content);
@@ -62,14 +62,14 @@ mod entry {
         _env: *mut std::ffi::c_void,
         _this: *mut std::ffi::c_void,
     ) -> u8 {
-        match crate::services::try_services() {
-            Some(s) => u8::from(crate::ui::back::back(&s.ui)),
+        match crate::app::services::try_services() {
+            Some(s) => u8::from(crate::app::ui::back::back(&s.ui)),
             None => 0,
         }
     }
 }
 
-compose_rust::android_application!({ crate::android::entry::builder() }, crate::android::entry::root);
+compose_rust::android_application!({ crate::app::android::entry::builder() }, crate::app::android::entry::root);
 
 #[cfg(test)]
 mod tests {
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn fr_l36_android_files_dir_is_the_data_dir_and_the_server_url_resolves_as_on_desktop() {
         let c = config_for("/data/user/0/dev.darkpyonix.ember/files", None);
-        assert_eq!(c.server_url, crate::config::DEFAULT_SERVER_URL);
+        assert_eq!(c.server_url, crate::app::config::DEFAULT_SERVER_URL);
         assert_eq!(c.prefs_path(), Some(PathBuf::from("/data/user/0/dev.darkpyonix.ember/files/prefs.json")));
         assert_eq!(
             c.cache_path(),
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn fr_l36_the_activity_passes_exactly_the_listed_intent_settings() {
-        let activity = include_str!("../android/MainActivity.kt");
+        let activity = include_str!("../../android/MainActivity.kt");
         for name in INTENT_SETTINGS {
             assert!(activity.contains(&format!("\"{name}\"")), "{name} is missing from MainActivity.kt");
         }

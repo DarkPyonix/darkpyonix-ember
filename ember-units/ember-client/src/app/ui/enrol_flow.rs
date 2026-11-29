@@ -11,10 +11,10 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use ember_client::api::{EnrolCallError, EnrolMinted, EnrolNodeInfo, EnrolState, EnrolStatus};
+use crate::core::api::{EnrolCallError, EnrolMinted, EnrolNodeInfo, EnrolState, EnrolStatus};
 
-use crate::ui::add_computer::{sanitize_device_text, MAX_ADDRESS_CHARS, MAX_NAME_CHARS};
-use crate::ui::channel_owner::confirm_tap;
+use crate::app::ui::add_computer::{sanitize_device_text, MAX_ADDRESS_CHARS, MAX_NAME_CHARS};
+use crate::app::ui::channel_owner::confirm_tap;
 
 /// The status poll cadence: the node polls at the same pace and the server limits polls.
 pub const POLL_EVERY_MS: u64 = 2_000;
@@ -472,8 +472,8 @@ pub fn demo_view(stage: Stage, now_ms: i64) -> EnrolView {
 
 /// The largest code size (Xl3, Xl2, Xl, Lg) whose whole code fits one line in `avail` dp. A mono
 /// glyph is about 0.62 of the size wide. The code never breaks inside a group.
-pub fn code_font_size(len: usize, avail: f32) -> crate::ui::cr::theme::Fs {
-    use crate::ui::cr::theme::Fs;
+pub fn code_font_size(len: usize, avail: f32) -> crate::app::ui::cr::theme::Fs {
+    use crate::app::ui::cr::theme::Fs;
     for fs in [Fs::Xl3, Fs::Xl2, Fs::Xl] {
         if len as f32 * fs.size() * 0.62 <= avail {
             return fs;
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn fr_c2_enrol_code_size_fits_one_line() {
-        use crate::ui::cr::theme::Fs;
+        use crate::app::ui::cr::theme::Fs;
         assert_eq!(code_font_size(17, 320.0), Fs::Xl2);
         assert_eq!(code_font_size(10, 320.0), Fs::Xl3);
         assert_eq!(code_font_size(17, 200.0), Fs::Xl);

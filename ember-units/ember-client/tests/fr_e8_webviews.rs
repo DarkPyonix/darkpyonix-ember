@@ -5,17 +5,17 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::ReadPurpose;
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::webview::host::{FakeHost, HostCall, HostEvent, PaneStatus, WebviewDriver, WebviewPanes, WAITING_TEXT};
-use ember_editor::webview::resource::{self, Decision, ResourceResponse};
-use ember_editor::webview::theme::{self, Fonts, ThemeKind};
-use ember_editor::webview::{shim, Out, Pending, WebviewEvent, WebviewKind, WebviewUpdate, Webviews};
-use ember_editor::{BridgeAction, CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetBridge};
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::webview::{
+use ember_client::editor::engine::ReadPurpose;
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::webview::host::{FakeHost, HostCall, HostEvent, PaneStatus, WebviewDriver, WebviewPanes, WAITING_TEXT};
+use ember_client::editor::webview::resource::{self, Decision, ResourceResponse};
+use ember_client::editor::webview::theme::{self, Fonts, ThemeKind};
+use ember_client::editor::webview::{shim, Out, Pending, WebviewEvent, WebviewKind, WebviewUpdate, Webviews};
+use ember_client::editor::{BridgeAction, CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetBridge};
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
+use ember_client::editor_conn::webview::{
     CommandUris, ContentOptions, ExtensionDescription, PanelOptions, ShowOptions, WebviewCall, WebviewMessage,
 };
 use serde_json::{json, Value};
@@ -495,7 +495,7 @@ fn fr_e8_fake_host_flow_from_create_to_dispose() {
 fn request(req: u32, proxy: &'static str, method: &str, args: Vec<Arg>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of(proxy).unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
         proxy: Some(proxy),
         method: method.into(),
         args,
@@ -638,7 +638,7 @@ fn fr_e8_driver_uses_the_hosts_origin_and_resource_form() {
 
 #[test]
 fn fr_e8_find_devtools_and_app_chords_go_through_the_host() {
-    use ember_editor::webview::host::{FindOptions, WindowEvent};
+    use ember_client::editor::webview::host::{FindOptions, WindowEvent};
     let mut w = Webviews::new();
     let mut d = WebviewDriver::new(FakeHost::new(), ThemeKind::Light, Fonts::default());
     for o in w.on_call(1, create("p-1", false)) {

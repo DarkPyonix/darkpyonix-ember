@@ -13,7 +13,7 @@
 //! asks for the watch the workbench asks for, and asks for no per-file watch below the folder
 //! ([`covered_by_workspace_watch`]).
 
-use ember_editor_conn::remote_fs::WatchOptions;
+use crate::editor_conn::remote_fs::WatchOptions;
 
 /// The default of Code-OSS's `files.watcherExclude` at 1.139.1 (`files.contribution.ts`):
 /// version-control object stores, which change in bulk and hold nothing an editor shows.

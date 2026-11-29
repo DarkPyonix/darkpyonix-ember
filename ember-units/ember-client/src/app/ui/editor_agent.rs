@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use dioxus_compose::prelude::*;
-use ember_client::LauncherStatus;
+use crate::core::LauncherStatus;
 
 fn one_line_preview(text: &str, max_chars: usize) -> String {
     let clean = text.replace('\n', " ").replace('\r', " ");
@@ -277,14 +277,14 @@ pub fn sample_sessions_for(project: &str) -> Vec<AgentSession> {
 /// The project's sessions from the server client, or `None` in a detached window (no services, or
 /// the app serving its own demo data), which shows the samples instead.
 pub fn load_project_sessions(project: &str) -> Option<Vec<AgentSession>> {
-    let services = crate::services::try_services().filter(|s| s.demo.is_none())?;
+    let services = crate::app::services::try_services().filter(|s| s.demo.is_none())?;
     {
         let loaded: Vec<AgentSession> = services.client.read(|st| {
             let empty_labels = std::collections::HashMap::new();
-            let cx = crate::model::RowContext {
+            let cx = crate::app::model::RowContext {
                 account_labels: &empty_labels,
             };
-            crate::model::project_sessions(st, project, &cx, false)
+            crate::app::model::project_sessions(st, project, &cx, false)
                 .into_iter()
                 .map(|r| {
                     let (status, badge) = match r.status {
@@ -374,12 +374,12 @@ impl AgentTool {
         };
         self.bump();
 
-        if let Some(services) = crate::services::try_services() {
+        if let Some(services) = crate::app::services::try_services() {
             let sid = session_id.clone();
             let msg = full_prompt.clone();
             let tool = self.clone();
             services.spawn(async move {
-                let s = crate::services::services();
+                let s = crate::app::services::services();
                 let result = s.client.send_message(&sid, &msg).await.map_err(|e| e.to_string());
                 tool.state.lock().unwrap_or_else(|e| e.into_inner()).finish_send(result);
                 tool.bump();
@@ -399,11 +399,11 @@ impl AgentTool {
                 .unwrap_or_else(|| id.to_string())
         };
 
-        if let Some(s) = crate::services::try_services() {
+        if let Some(s) = crate::app::services::try_services() {
             s.open_session(id);
             s.ui.open_conversation(id);
         }
-        crate::ui::cr::notice::post(format!("{name} 세션을 엽니다"));
+        crate::app::ui::cr::notice::post(format!("{name} 세션을 엽니다"));
     }
 
     pub fn refresh(&self) {
@@ -431,8 +431,8 @@ pub mod view {
     use dioxus_compose::html::prelude::*;
 
     use super::{AgentSession, AgentTurn};
-    use crate::ui::editor_workbench::page::icon;
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::ui::editor_workbench::page::icon;
+    use crate::app::ui::editor_workbench::Shared;
 
     const PANEL_STYLE: &str =
         "display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; overflow:hidden; background:var(--surface);";
@@ -543,7 +543,7 @@ pub mod view {
                         class: "ed-ib",
                         title: "숨기기",
                         "aria-label": "에이전트 창 숨기기",
-                        onclick: move |_| stripes.write().hide(crate::ui::editor::Side::Left),
+                        onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left),
                         {icon("close")}
                     }
                 }

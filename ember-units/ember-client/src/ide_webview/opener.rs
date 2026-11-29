@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use ember_bridge::{
+use crate::bridge::{
     notify_sibling_closed, BridgeError, OpenWindow, ScreenPoint, WebviewBridge, WindowOpener,
     HANDLER_NAME,
 };
 
-use crate::cli::{resolve_detached_url, ChromeMode, DARKPYONIX_BG_HEX};
+use crate::ide_webview::cli::{resolve_detached_url, ChromeMode, DARKPYONIX_BG_HEX};
 
 /// A validated request to create a sibling native window in the event loop.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,7 +179,7 @@ pub fn bridge_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
 /// Tab detach (SPEC FR-B1, FR-B2, FR-B4), a copy of `ember/proxy/static/detach.js`. The desktop
 /// VS Code target has no proxy in front of the workbench (INTENT D55), so the window injects it.
 /// The proxy keeps its own copy for `--url` pages; a test keeps the two the same.
-pub const DETACH_JS: &str = include_str!("../assets/detach.js");
+pub const DETACH_JS: &str = include_str!("../../assets/ide-webview/detach.js");
 
 /// The workbench settings defaults the `--vscode` window adds: VS Code's own drag-a-tab-out-of-the-window
 /// gesture would open a second window for the same gesture as tab detach (the proxy's
@@ -262,7 +262,7 @@ pub fn receive_eval_script(payload: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_bridge::{
+    use crate::bridge::{
         decode, encode, BridgeHost, BridgeMessage, HostOutcome, Inbound, LoopbackBridge, Position,
         ScreenPoint, SiblingWindowClosed, TabDetach, Workspace,
     };
@@ -374,7 +374,7 @@ mod tests {
     /// proxy's overlay; without the flag (behind the proxy) it injects neither.
     #[test]
     fn fr_l7_vscode_flag_injects_detach_and_the_drag_default() {
-        let crate::cli::CliAction::Run(cfg) = crate::cli::parse_args_with_env(
+        let crate::ide_webview::cli::CliAction::Run(cfg) = crate::ide_webview::cli::parse_args_with_env(
             ["ember-ide-webview", "--url", "http://127.0.0.1:41234/?folder=%2Fw&egw=t", "--vscode"],
             None,
             None,

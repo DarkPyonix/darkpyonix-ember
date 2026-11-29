@@ -206,7 +206,7 @@ impl BlameState {
     }
 }
 
-/// The blame handle the editor window shares through [`crate::ui::editor_scm::Scm`].
+/// The blame handle the editor window shares through [`crate::app::ui::editor_scm::Scm`].
 #[derive(Clone)]
 pub struct Blame {
     state: Arc<Mutex<BlameState>>,
@@ -247,14 +247,14 @@ impl Blame {
                 }
                 let (state, revision, project) = (self.state.clone(), self.revision, self.project.clone());
                 let asked = key.clone();
-                crate::services::run_shared(
+                crate::app::services::run_shared(
                     async move {
                         tokio::time::sleep(std::time::Duration::from_millis(DEBOUNCE_MS)).await;
                         let wanted = state.lock().unwrap_or_else(|e| e.into_inner()).still_wanted(epoch, &asked);
                         if !wanted {
                             return (state, None);
                         }
-                        let answer = crate::ui::vcs::git_call::<BlameLine>(&project, "blame", body).await;
+                        let answer = crate::app::ui::vcs::git_call::<BlameLine>(&project, "blame", body).await;
                         (state, Some(answer.ok()))
                     },
                     move |(state, answer)| {

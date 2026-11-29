@@ -1,6 +1,6 @@
 //! SPEC FR-N9.1 (#879): the editor window's byte stream to the OSE through the server's relay
 //! route (`GET /api/computers/{computer}/ide/relay/{launch_id}`, `FR-W4`). The app's own dial
-//! (`ember_app::editor_reach`) against an in-process server whose OSE launch is a fake OSE that
+//! (`ember_client::app::editor_reach`) against an in-process server whose OSE launch is a fake OSE that
 //! records what it receives and echoes it: over the transport (an allowed device's
 //! [`TermReach::Peer`]) and over plain HTTP with the server token. The editor server sits behind
 //! the DarkPyonix manager with no connection token (`FR-W4c` (1), INTENT D55): the relay carries
@@ -11,10 +11,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_app::device_link::{DeviceLink, NOT_ALLOWED, UNREACHABLE};
-use ember_app::editor_reach::{self, RelayStream};
-use ember_app::terminal_stream::TermReach;
-use ember_app::ui::device_scope::SCOPE_DENIED;
+use ember_client::app::device_link::{DeviceLink, NOT_ALLOWED, UNREACHABLE};
+use ember_client::app::editor_reach::{self, RelayStream};
+use ember_client::app::terminal_stream::TermReach;
+use ember_client::app::ui::device_scope::SCOPE_DENIED;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::api::ide::{self, IdeConfig};
@@ -23,8 +23,8 @@ use ember_server::devices::{Devices, Scope};
 use ember_node::editor_manager::{EditorRelays, ManagerEndpoint, ManagerSource};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{PeerAddr, Transport};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{PeerAddr, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -93,14 +93,14 @@ async fn launch() -> Launch {
 }
 
 /// What the editor's first socket writes: its upgrade request below the manager's path with the
-/// ticket cookie (as `ember-editor-conn` builds it), then an `auth` message with no token.
+/// ticket cookie (as `ember_client::editor_conn` builds it), then an `auth` message with no token.
 fn first_writes() -> (Vec<u8>, Vec<u8>) {
-    let mut opts = ember_editor_conn::handshake::ConnectOptions::new("localhost");
+    let mut opts = ember_client::editor_conn::handshake::ConnectOptions::new("localhost");
     opts.path = "/ide/ose/".into();
-    opts.ticket = ember_editor_conn::handshake::Ticket::new(TICKET);
-    let upgrade = ember_editor_conn::handshake::upgrade_request(&opts, false);
+    opts.ticket = ember_client::editor_conn::handshake::Ticket::new(TICKET);
+    let upgrade = ember_client::editor_conn::handshake::upgrade_request(&opts, false);
     assert!(upgrade.starts_with("GET /ide/ose/?reconnectionToken="), "{upgrade}");
-    let no_token = ember_editor_conn::handshake::NO_CONNECTION_TOKEN;
+    let no_token = ember_client::editor_conn::handshake::NO_CONNECTION_TOKEN;
     (upgrade.into_bytes(), format!("{{\"type\":\"auth\",\"auth\":\"{no_token}\",\"data\":\"d\"}}").into_bytes())
 }
 
@@ -227,7 +227,7 @@ async fn fr_l7_vscode_window_works_on_a_peer_server() {
     assert!(api.base_url().starts_with("peer:"), "{}", api.base_url());
     let reach = TermReach::select(api.base_url(), &api);
     assert!(reach.is_peer(), "{reach:?}");
-    let gateway = ember_gateway::Gateway::start_with(editor_reach::ReachDial::new(reach, l.relay.clone())).await.unwrap();
+    let gateway = ember_client::gateway::Gateway::start_with(editor_reach::ReachDial::new(reach, l.relay.clone())).await.unwrap();
     let token = gateway.token().to_owned();
 
     // No token: 403, and the OSE sees nothing.
@@ -239,7 +239,7 @@ async fn fr_l7_vscode_window_works_on_a_peer_server() {
     assert!(l.log.lock().unwrap().is_empty());
 
     // The first-load URL under the manager's path: 302 with the cookie, keeping the ticket.
-    let page = ember_gateway::page_url_at(gateway.addr(), &token, "/ide/ose/", &[("folder", "/work/repo"), ("dpx-ticket", TICKET)]);
+    let page = ember_client::gateway::page_url_at(gateway.addr(), &token, "/ide/ose/", &[("folder", "/work/repo"), ("dpx-ticket", TICKET)]);
     let path = page.strip_prefix(&gateway.origin()).unwrap().to_owned();
     let mut tcp = tokio::net::TcpStream::connect(gateway.addr()).await.unwrap();
     tcp.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).await.unwrap();
@@ -247,7 +247,7 @@ async fn fr_l7_vscode_window_works_on_a_peer_server() {
     tokio::time::timeout(WAIT, tcp.read_to_end(&mut answer)).await.unwrap().unwrap();
     let answer = String::from_utf8_lossy(&answer).into_owned();
     assert!(answer.starts_with("HTTP/1.1 302"), "{answer}");
-    assert!(answer.contains(&ember_gateway::set_cookie(&token)), "{answer}");
+    assert!(answer.contains(&ember_client::gateway::set_cookie(&token)), "{answer}");
     assert!(answer.contains(&format!("\r\nLocation: /ide/ose/?folder=%2Fwork%2Frepo&dpx-ticket={TICKET}\r\n")), "{answer}");
 
     // With the cookie the request goes through the relay to the manager (the fake echoes it),

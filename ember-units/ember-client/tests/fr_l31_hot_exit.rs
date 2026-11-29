@@ -4,20 +4,20 @@
 
 use std::path::{Path, PathBuf};
 
-use ember_app::editor_backup::{
+use ember_client::app::editor_backup::{
     backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, touch_marker, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice, write_atomic,
     BackupEntry, BackupError, BackupFile, BackupKey, BaseMark, DocView, Flush, Loaded, Tracker, WriteSchedule, BACKUP_DEBOUNCE_MS, BACKUP_QUIET_MS, BACKUP_VERSION,
     DEFAULT_BACKUP_DAYS,
 };
-use ember_app::prefs::{self, Prefs};
-use ember_app::ui::editor_states::Reopen;
+use ember_client::app::prefs::{self, Prefs};
+use ember_client::app::ui::editor_states::Reopen;
 
 const DAY_MS: u64 = 86_400_000;
 const NOW: u64 = 1_800_000_000_000;
 
 /// A folder under the repository's `.scratch/` (nothing a test makes goes outside the repository).
 fn scratch() -> tempfile::TempDir {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
     std::fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(root).unwrap()
 }

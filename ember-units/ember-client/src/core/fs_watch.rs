@@ -1,6 +1,6 @@
 //! File watching of a computer through the server (SPEC `FR-W4d`, #460).
 //!
-//! [`crate::api::Api::watch_fs`] opens `GET /api/computers/{id}/fs/watch`, over plain HTTP with
+//! [`crate::core::api::Api::watch_fs`] opens `GET /api/computers/{id}/fs/watch`, over plain HTTP with
 //! the server token or over the transport (the device key is the credential, and only a `full`
 //! device passes). The frames are the node's, relayed unchanged:
 //! [`FsWatch::watch`] and [`FsWatch::unwatch`] send requests, [`FsWatch::next`] reads the
@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::api::{ApiError, ApiResult, PushSocket};
+use crate::core::api::{ApiError, ApiResult, PushSocket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

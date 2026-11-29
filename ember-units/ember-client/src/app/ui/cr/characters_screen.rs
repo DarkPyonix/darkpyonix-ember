@@ -21,20 +21,20 @@ use super::components::{
     AppButton, ButtonKind, Choice, ChoiceButton, EmberField, FieldOptions, Label, NamedSelect, Pill, PillTone,
 };
 use super::theme::*;
-use crate::services::{run_shared, services};
-use crate::ui::characters::{
+use crate::app::services::{run_shared, services};
+use crate::app::ui::characters::{
     apply_character_override, build_character_override, characters_project, editor_fields_from_override, editor_save_needed,
     effective_character_overrides, harness_label, page_width, state_label, style_apply_needed, supports_pin, team_cols,
     team_preview, updated_character_overrides, with_topic, EDITOR_HARNESSES, EDITOR_ROLES, LEAD_MAX_W, PAGE_MAX_W, SILHOUETTES,
 };
-use crate::ui::coexist::shared_ui;
-use crate::ui::project::{effective_style, patch_error_message};
+use crate::app::ui::coexist::shared_ui;
+use crate::app::ui::project::{effective_style, patch_error_message};
 
 /// Sends the style to the project (FR-L26).
 fn apply_style(project: String, style: CharStyle, saving: MutableState<bool>, message: MutableState<Option<String>>) {
     saving.set(true);
     message.set(None);
-    let patch = ember_client::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
+    let patch = crate::core::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
     let sent = patch.clone();
     let ui = shared_ui().clone();
     let for_prefs = project.clone();
@@ -57,19 +57,19 @@ fn apply_style(project: String, style: CharStyle, saving: MutableState<bool>, me
 fn save_character_override(
     project: String,
     member_name: String,
-    override_entry: Option<ember_client::wire::CharacterOverride>,
-    current_overrides: std::collections::BTreeMap<String, ember_client::wire::CharacterOverride>,
+    override_entry: Option<crate::core::wire::CharacterOverride>,
+    current_overrides: std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>,
     saving: MutableState<bool>,
     message: MutableState<Option<String>>,
 ) {
     saving.set(true);
     message.set(None);
     let patch_map = updated_character_overrides(&current_overrides, &member_name, override_entry.clone());
-    let prefs_map: std::collections::BTreeMap<String, ember_client::wire::CharacterOverride> = patch_map
+    let prefs_map: std::collections::BTreeMap<String, crate::core::wire::CharacterOverride> = patch_map
         .iter()
         .filter_map(|(k, v)| v.clone().map(|o| (k.clone(), o)))
         .collect();
-    let patch = ember_client::wire::ProjectPatch {
+    let patch = crate::core::wire::ProjectPatch {
         character_overrides: Some(patch_map),
         ..Default::default()
     };
@@ -213,7 +213,7 @@ pub fn capture_member_index(character: Option<&str>) -> Option<usize> {
 
 /// The member the editor opens with for a capture: the `EMBER_CR_CHARACTER`-th cell of the team
 /// preview (0 is the first), or `None` when the index is missing or past the team.
-pub fn capture_member(character: Option<&str>, team: &[crate::ui::characters::TeamCell]) -> Option<String> {
+pub fn capture_member(character: Option<&str>, team: &[crate::app::ui::characters::TeamCell]) -> Option<String> {
     team.get(capture_member_index(character)?).map(|c| c.name.clone())
 }
 
@@ -229,12 +229,12 @@ fn capture_env(name: &str) -> Option<String> {
 pub fn CharactersScreen() {
     let ui = shared_ui().clone();
     let p = ember_theme().palette;
-    let width = crate::ui::window_size::current_window_size().width_dp;
+    let width = crate::app::ui::window_size::current_window_size().width_dp;
     let compact = width <= 560.0;
     let wide = width > 1000.0;
     let cols = team_cols(width);
     let asked = ui.characters.get().unwrap_or_default();
-    let svc = crate::services::try_services();
+    let svc = crate::app::services::try_services();
     let names: Vec<String> = svc
         .as_ref()
         .map(|s| {
@@ -270,7 +270,7 @@ pub fn CharactersScreen() {
         .as_ref()
         .map(|s| {
             s.client.read(|st| {
-                crate::ui::project::project_boxes(st)
+                crate::app::ui::project::project_boxes(st)
                     .into_iter()
                     .find(|b| b.id == project_name)
                     .map(|b| b.members)
@@ -301,7 +301,7 @@ pub fn CharactersScreen() {
     let ed_style = remember(|| mutable_state_of(None::<CharStyle>));
     let ed_state = remember(|| mutable_state_of(CharState::Idle));
     let ed_pin = remember(|| mutable_state_of(None::<usize>));
-    let ed_loaded_key = remember(|| mutable_state_of(None::<(String, Option<ember_client::wire::CharacterOverride>)>));
+    let ed_loaded_key = remember(|| mutable_state_of(None::<(String, Option<crate::core::wire::CharacterOverride>)>));
     let trimmed_ed_name = ed_name.get().trim().to_string();
     let saved_for_member = current_overrides.get(&trimmed_ed_name).cloned();
     let load_key = Some((format!("{project_name}|{trimmed_ed_name}"), saved_for_member.clone()));
@@ -673,8 +673,8 @@ mod tests {
 
     #[test]
     fn fr_l22_the_characters_screen_lists_the_catalog_and_marks_previews() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
         let text = rendered();
         for s in CharStyle::ALL {
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn fr_l22_the_catalog_is_six_numbered_sections_of_nine_cells() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let text = rendered();
         for (i, s) in CharStyle::ALL.iter().enumerate() {
             let heading = format!("{}. {}", i + 1, s.label());
@@ -705,8 +705,8 @@ mod tests {
 
     #[test]
     fn fr_l22_team_cells_draw_the_project_members_or_the_labelled_sample() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::try_services().expect("test services");
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::try_services().expect("test services");
         let ui = shared_ui();
         let names: Vec<String> = svc.client.read(|st| {
             st.projects()
@@ -718,7 +718,7 @@ mod tests {
         let asked = ui.characters.get_untracked().unwrap_or_default();
         let project = characters_project(&asked, ui.selected_project.get_untracked().as_deref(), &names).unwrap_or_default();
         let members = svc.client.read(|st| {
-            crate::ui::project::project_boxes(st).into_iter().find(|b| b.id == project).map(|b| b.members).unwrap_or_default()
+            crate::app::ui::project::project_boxes(st).into_iter().find(|b| b.id == project).map(|b| b.members).unwrap_or_default()
         });
         let text = rendered();
         if members.is_empty() {
@@ -747,7 +747,7 @@ mod tests {
     fn fr_l22_every_button_on_the_screen_has_a_name() {
         use compose_rust::protocol::Mutation;
         use compose_rust::WidgetKind;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let texts = texts_of(&batch);
@@ -819,7 +819,7 @@ mod tests {
     fn fr_l22_the_team_style_switch_redraws_the_editor_style() {
         use compose_rust::protocol::HostEvent;
         use compose_rust::EventPayload;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
         let mut nodes = Nodes::default();
         nodes.take(&compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -849,7 +849,7 @@ mod tests {
 
         assert!(src.contains("Modifier::new().width(LEAD_MAX_W.min(page_w))"));
         // The screen still composes with the cap in place.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         assert!(rendered().contains("팀 캐릭터"));
     }
 
@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn fr_l22_opening_and_closing_the_screen_is_not_a_menu() {
-        let ui = crate::ui::coexist::SharedUi::new(crate::prefs::Prefs::default());
+        let ui = crate::app::ui::coexist::SharedUi::new(crate::app::prefs::Prefs::default());
         let menu = ui.menu.get_untracked();
         ui.open_characters("ember");
         assert_eq!(ui.characters.get_untracked().as_deref(), Some("ember"));
@@ -886,8 +886,8 @@ mod tests {
     fn fr_l22_editor_save_button_persists_character_override_to_project() {
         use compose_rust::protocol::HostEvent;
         use compose_rust::EventPayload;
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
         shared_ui().open_characters("demo-project");
 
@@ -924,8 +924,8 @@ mod tests {
     fn fr_l22_editor_renders_save_and_reset_without_preview_pill_for_real_project() {
         use compose_rust::protocol::HostEvent;
         use compose_rust::EventPayload;
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
         shared_ui().update_prefs(|p| p.set_character_overrides("demo-project", std::collections::BTreeMap::new()));
         shared_ui().open_characters("demo-project");

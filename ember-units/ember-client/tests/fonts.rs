@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use compose_rust::{ColorScheme, TypeRole};
-use ember_app::ui::fonts::{
+use ember_client::app::ui::fonts::{
     app_font, app_theme, editor_theme, mono_font, mono_registered, text_role, Face, INTER, JETBRAINS_MONO, LICENSES,
     PRETENDARD,
 };

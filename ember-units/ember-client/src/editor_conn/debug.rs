@@ -5,14 +5,14 @@
 //! side (`mainThreadDebugService.ts`) resolves a configuration through the providers the
 //! extensions registered, asks the extension host to create the adapter
 //! (`$startDASession`) and relays every DAP message as an RPC call. Line numbers below are
-//! `extHost.protocol.ts` at [`crate::PINNED_COMMIT`].
+//! `extHost.protocol.ts` at [`crate::editor_conn::PINNED_COMMIT`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::exthost::{j, Call};
-use crate::rpc::Arg;
-use crate::uri::UriComponents;
+use crate::editor_conn::exthost::{j, Call};
+use crate::editor_conn::rpc::Arg;
+use crate::editor_conn::uri::UriComponents;
 
 /// The proxy these calls go to (`ExtHostDebugService`, rpc id 92).
 pub const PROXY: &str = "ExtHostDebugService";
@@ -448,7 +448,7 @@ mod tests {
             (sent.proxy, sent.method, sent.cancellable),
             ("ExtHostDebugService", "$sendDAMessage", false)
         );
-        assert!(crate::rpc_ids::id_of(PROXY).is_some());
+        assert!(crate::editor_conn::rpc_ids::id_of(PROXY).is_some());
         let resolve = resolve_debug_configuration(2, None, &json!({"type": "x"}));
         assert!(resolve.cancellable);
         assert_eq!(

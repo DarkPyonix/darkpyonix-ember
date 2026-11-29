@@ -3,7 +3,7 @@
 //! [`Webviews`] keeps one [`WebviewRecord`] per webview handle (panels, webview views, custom
 //! editors), turns the extension host's calls ([`WebviewCall`]) into [`WebviewUpdate`]s for the
 //! window and the window's [`WebviewEvent`]s into calls back to the extension host. It does no I/O:
-//! [`crate::SessionCore`] executes what it returns ([`Out`]), like every other `MainThread*` feature.
+//! [`crate::editor::SessionCore`] executes what it returns ([`Out`]), like every other `MainThread*` feature.
 //!
 //! Rules kept here, each as Code-OSS keeps it:
 //!
@@ -32,14 +32,14 @@ pub mod theme;
 
 use std::collections::{HashMap, VecDeque};
 
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::Reply;
-use ember_editor_conn::uri::UriComponents;
-pub use ember_editor_conn::webview::{
+use crate::editor_conn::exthost::Call;
+use crate::editor_conn::rpc::Reply;
+use crate::editor_conn::uri::UriComponents;
+pub use crate::editor_conn::webview::{
     ContentOptions, CustomEditorCapabilities, IconPath, PanelOptions, PanelViewState, ShowOptions, ViewBadge, WebviewCall,
     WebviewHandle, WebviewMessage, SIDE_GROUP,
 };
-use ember_editor_conn::webview as wire;
+use crate::editor_conn::webview as wire;
 use serde_json::Value;
 
 pub use host::{PaneStatus, WebviewPane, WebviewPanes, WAITING_TEXT};

@@ -11,7 +11,7 @@
 //!   output through the matchers.
 //!
 //! The regular expressions are JavaScript ones in Code-OSS; Oniguruma compiles them here, as the
-//! search does ([`crate::search`]). Nothing here does I/O: a collector returns what Code-OSS tells
+//! search does ([`crate::editor::search`]). Nothing here does I/O: a collector returns what Code-OSS tells
 //! the marker service ([`CollectorEvent`]), and the window hands that to the session's problems.
 //!
 //! `fileLocation` `search` (`searchForFileLocation`) looks through a list of the workspace's files
@@ -29,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use ember_editor_conn::exthost::MarkerData;
+use crate::editor_conn::exthost::MarkerData;
 use onig::{Regex, RegexOptions, Syntax};
 use serde_json::{Map, Value};
 

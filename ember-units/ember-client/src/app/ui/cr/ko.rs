@@ -1,6 +1,6 @@
-//! Korean user-facing strings for the main screens, re-exported from [`crate::model`] (NFR-L4).
+//! Korean user-facing strings for the main screens, re-exported from [`crate::app::model`] (NFR-L4).
 
-pub use crate::model::{
+pub use crate::app::model::{
     approve_all_banner, approve_all_menu_label, connection_banner, fork_origin_label,
     reachability_label, relative_time, status_label, task_line, task_status_label,
     team_member_rows, FORK_MENU_LABEL, FORK_TURN_LABEL,
@@ -9,10 +9,10 @@ pub use crate::model::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Tone;
-    use ember_client::state::{ConnectionState, Reachability};
-    use ember_client::wire::{ForkOrigin, TaskStatus, TeamTask};
-    use ember_client::LauncherStatus;
+    use crate::app::model::Tone;
+    use crate::core::state::{ConnectionState, Reachability};
+    use crate::core::wire::{ForkOrigin, TaskStatus, TeamTask};
+    use crate::core::LauncherStatus;
 
     #[test]
     fn fr_l2_relative_time_is_korean() {

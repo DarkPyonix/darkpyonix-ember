@@ -26,7 +26,7 @@
 //! Ember reads the same file through the remote filesystem channel instead, so the allowed URI is
 //! the file itself.
 
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 
 /// `webviewRootResourceAuthority`.
 pub const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";

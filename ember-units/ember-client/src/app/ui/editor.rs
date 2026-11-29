@@ -1,7 +1,7 @@
 //! Editor target and tab state.
 
 use dioxus_compose::prelude::*;
-use crate::ui::keymap::{Action, Chord};
+use crate::app::ui::keymap::{Action, Chord};
 
 
 /// What the editor was opened for.
@@ -31,7 +31,7 @@ pub struct EditorTarget {
     pub vscode_url: String,
     /// The VS Code target's relay path (`launch.ose.relay`, FR-W4c, INTENT D55), which the
     /// fallback opens in the `--vscode-window` helper on [`Self::server_url`]
-    /// (`crate::ide::VsCodeFallback`). Empty when the server sent no relay launch.
+    /// (`crate::app::ide::VsCodeFallback`). Empty when the server sent no relay launch.
     pub vscode_relay: String,
     /// The manager's path of the VS Code target's relay launch (`launch.ose.path`).
     pub vscode_path: String,
@@ -69,8 +69,8 @@ impl std::fmt::Debug for EditorTarget {
 /// The one sentence the window shows instead of the editor when the server is not a supported
 /// Code-OSS commit (SPEC FR-E10, Q-E2: a sentence and a button, never an automatic switch).
 /// `has_vscode` says whether a VS Code target exists for the button.
-pub fn fallback_sentence(fallback: &ember_editor::Fallback, has_vscode: bool) -> String {
-    let ember_editor::Fallback::OpenInVsCode { server_commit } = fallback;
+pub fn fallback_sentence(fallback: &crate::editor::Fallback, has_vscode: bool) -> String {
+    let crate::editor::Fallback::OpenInVsCode { server_commit } = fallback;
     let what = match server_commit {
         Some(c) => format!(
             "이 컴퓨터의 편집기 서버(Code-OSS {})는 Ember 에디터가 지원하지 않는 버전입니다.",
@@ -96,7 +96,7 @@ pub struct HoverCard {
 
 /// The card for `hover`, or `None` when it has no diagnostic and no non-empty content. Each
 /// content block is the provider's Markdown source; [`markdown_blocks`] turns it into what is drawn.
-pub fn hover_card(hover: &ember_editor::hover::HoverPopup) -> Option<HoverCard> {
+pub fn hover_card(hover: &crate::editor::hover::HoverPopup) -> Option<HoverCard> {
     let diagnostics: Vec<String> = hover.diagnostics.iter().map(|d| d.message.clone()).filter(|m| !m.trim().is_empty()).collect();
     let contents: Vec<String> = hover.contents.iter().map(|m| m.value.trim().to_string()).filter(|v| !v.is_empty()).collect();
     (!diagnostics.is_empty() || !contents.is_empty()).then_some(HoverCard { diagnostics, contents })
@@ -104,7 +104,7 @@ pub fn hover_card(hover: &ember_editor::hover::HoverPopup) -> Option<HoverCard> 
 
 /// Which position the card is anchored to: the start of the hovered range when a provider gave
 /// one (the word), else where the pointer rests; with the document generation.
-pub fn hover_key(generation: u64, hover: &ember_editor::hover::HoverPopup) -> (u64, u32, u32) {
+pub fn hover_key(generation: u64, hover: &crate::editor::hover::HoverPopup) -> (u64, u32, u32) {
     let at = hover.range.map(|r| r.start).unwrap_or(hover.pos);
     (generation, at.line, at.col)
 }
@@ -416,10 +416,10 @@ pub fn file_failure_reason(error: &str) -> &'static str {
     }
 }
 
-/// What the window says about a [`ember_editor::FileNoticeKind`] the session reported, in Korean and
+/// What the window says about a [`crate::editor::FileNoticeKind`] the session reported, in Korean and
 /// naming the file when the notice has one. The server's own words are logged, never shown.
-pub fn file_notice_text(kind: ember_editor::FileNoticeKind, name: Option<&str>) -> String {
-    use ember_editor::FileNoticeKind::{EditRejected, ReloadFailed, WatchRefused, WatcherError};
+pub fn file_notice_text(kind: crate::editor::FileNoticeKind, name: Option<&str>) -> String {
+    use crate::editor::FileNoticeKind::{EditRejected, ReloadFailed, WatchRefused, WatcherError};
     let file = name.map(display_name);
     match (kind, file) {
         (ReloadFailed, file) => format!(
@@ -475,9 +475,9 @@ pub fn blur_closes_prompt(typed: &str) -> bool {
 }
 
 /// The widget's colour role for a syntax role: the design system resolves it, light and dark.
-pub fn colour_role(role: ember_editor::textmate::SyntaxRole) -> compose_rust::ColorRole {
+pub fn colour_role(role: crate::editor::textmate::SyntaxRole) -> compose_rust::ColorRole {
     use compose_rust::ColorRole as C;
-    use ember_editor::textmate::SyntaxRole as R;
+    use crate::editor::textmate::SyntaxRole as R;
     match role {
         R::Keyword => C::SyntaxKeyword,
         R::String => C::SyntaxString,
@@ -498,13 +498,13 @@ pub fn colour_role(role: ember_editor::textmate::SyntaxRole) -> compose_rust::Co
 }
 
 /// The `syntax_spans` prop for the coloured runs the session reported.
-pub fn syntax_spans(syntax: &ember_editor::SyntaxRuns) -> compose_rust::code::SyntaxSpans {
+pub fn syntax_spans(syntax: &crate::editor::SyntaxRuns) -> compose_rust::code::SyntaxSpans {
     syntax_spans_at(syntax, syntax.version)
 }
 
 /// [`syntax_spans`] with the runs written against `version`, the widget's numbering of the session's
 /// `syntax.version` (`DocumentWidgetState::widget_version_of`).
-pub fn syntax_spans_at(syntax: &ember_editor::SyntaxRuns, version: u32) -> compose_rust::code::SyntaxSpans {
+pub fn syntax_spans_at(syntax: &crate::editor::SyntaxRuns, version: u32) -> compose_rust::code::SyntaxSpans {
     use compose_rust::code::{CodeRange, SyntaxSpan, SyntaxSpans};
     SyntaxSpans::new(
         // Comments italic and types at weight 500, as the editor mockup draws them (#477): the
@@ -518,13 +518,13 @@ pub fn syntax_spans_at(syntax: &ember_editor::SyntaxRuns, version: u32) -> compo
 }
 
 /// The `folds` prop for the foldable regions the session reported (FR-E6, #441).
-pub fn folds(regions: &[ember_editor::FoldRegion]) -> compose_rust::code::Folds {
+pub fn folds(regions: &[crate::editor::FoldRegion]) -> compose_rust::code::Folds {
     folds_from(regions, 0)
 }
 
 /// [`folds`] with each version in the widget's numbering: the session's version minus the document's
 /// `widget_base`.
-pub fn folds_from(regions: &[ember_editor::FoldRegion], widget_base: u32) -> compose_rust::code::Folds {
+pub fn folds_from(regions: &[crate::editor::FoldRegion], widget_base: u32) -> compose_rust::code::Folds {
     use compose_rust::code::{Fold, Folds};
     Folds::new(regions.iter().map(|f| Fold {
         version: f.version.saturating_sub(widget_base),
@@ -1081,8 +1081,8 @@ pub fn ancestor_dirs_to_expand(root: &str, file_path: &str) -> Vec<String> {
 /// The two shortcut hint pairs `(hint, label)` shown inside `.ed-empty` when no file is open:
 /// `(find_hint, find_label)` and `(project_hint, "프로젝트 창")`.
 pub fn empty_state_hints(
-    keymap: crate::ui::keymap::Keymap,
-    os: crate::ui::keymap::Os,
+    keymap: crate::app::ui::keymap::Keymap,
+    os: crate::app::ui::keymap::Os,
 ) -> ((String, &'static str), (String, &'static str)) {
     (
         (keymap.hint(Action::Find, os), keymap.find_label()),
@@ -1155,7 +1155,7 @@ pub fn tree_rows(
         rows: &mut Vec<TreeRow>,
     ) {
         let Some(entries) = listings.get(dir) else { return };
-        let is_dir = |kind: u32| kind & ember_editor_conn::remote_fs::file_type::DIRECTORY != 0;
+        let is_dir = |kind: u32| kind & crate::editor_conn::remote_fs::file_type::DIRECTORY != 0;
         let mut sorted: Vec<&(String, u32)> = entries.iter().collect();
         sorted.sort_by_key(|(name, kind)| (!is_dir(*kind), name.to_lowercase()));
         for (name, kind) in sorted {
@@ -1914,8 +1914,8 @@ pub fn chord_from_key(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool)
 /// The action a pressed key triggers under a keymap, if any. `key` is the key's name as the
 /// keymap table writes it.
 pub fn action_for_key(
-    keymap: crate::ui::keymap::Keymap,
-    os: crate::ui::keymap::Os,
+    keymap: crate::app::ui::keymap::Keymap,
+    os: crate::app::ui::keymap::Os,
     key: &str,
     ctrl: bool,
     shift: bool,
@@ -2530,17 +2530,17 @@ pub fn first_diff_line(old_text: &str, new_text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
 
-    fn hover(range: Option<ember_editor::WidgetRange>, diag: &[&str], contents: &[&str]) -> ember_editor::hover::HoverPopup {
-        ember_editor::hover::HoverPopup {
+    fn hover(range: Option<crate::editor::WidgetRange>, diag: &[&str], contents: &[&str]) -> crate::editor::hover::HoverPopup {
+        crate::editor::hover::HoverPopup {
             doc: "d".into(),
             generation: 3,
-            pos: ember_editor::WidgetPos::new(1, 9),
+            pos: crate::editor::WidgetPos::new(1, 9),
             range,
             diagnostics: diag
                 .iter()
-                .map(|m| ember_editor::diagnostics::HoverDiagnostic { owner: "o".into(), severity: ember_editor::Severity::Error, message: (*m).into(), source: None, code: None })
+                .map(|m| crate::editor::diagnostics::HoverDiagnostic { owner: "o".into(), severity: crate::editor::Severity::Error, message: (*m).into(), source: None, code: None })
                 .collect(),
-            contents: contents.iter().map(|v| ember_editor::hover::MarkdownString { value: (*v).into(), is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }).collect(),
+            contents: contents.iter().map(|v| crate::editor::hover::MarkdownString { value: (*v).into(), is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }).collect(),
             complete: true,
         }
     }
@@ -2551,7 +2551,7 @@ mod tests {
     #[test]
     fn fr_e3_hover_card_text_anchor_and_placement() {
         assert_eq!(hover_card(&hover(None, &[], &["  ", ""])), None, "nothing to show");
-        let h = hover(Some(ember_editor::WidgetRange::new(ember_editor::WidgetPos::new(1, 6), ember_editor::WidgetPos::new(1, 11))), &["expected ','"], &["**probe**", ""]);
+        let h = hover(Some(crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(1, 6), crate::editor::WidgetPos::new(1, 11))), &["expected ','"], &["**probe**", ""]);
         assert_eq!(hover_card(&h), Some(HoverCard { diagnostics: vec!["expected ','".into()], contents: vec!["**probe**".into()] }));
         assert_eq!(hover_key(3, &h), (3, 1, 6));
         assert_eq!(hover_key(3, &hover(None, &[], &["x"])), (3, 1, 9));
@@ -2617,7 +2617,7 @@ mod tests {
     /// short commit or saying it is unknown, and offering VS Code only when a target exists.
     #[test]
     fn fr_e10_fallback_sentence_names_the_commit_and_the_way_out() {
-        use ember_editor::Fallback;
+        use crate::editor::Fallback;
         let known = Fallback::OpenInVsCode { server_commit: Some("0123456789abcdef0123".into()) };
         assert_eq!(
             fallback_sentence(&known, true),
@@ -2635,7 +2635,7 @@ mod tests {
 
     #[test]
     fn fr_e6_every_syntax_role_has_its_own_widget_colour_role() {
-        use ember_editor::textmate::SyntaxRole as R;
+        use crate::editor::textmate::SyntaxRole as R;
         let roles = [
             R::Keyword, R::String, R::Comment, R::Number, R::Constant, R::Type, R::Function, R::Variable, R::Property, R::Operator,
             R::Punctuation, R::Tag, R::Attribute, R::Escape, R::Macro,
@@ -2649,24 +2649,24 @@ mod tests {
 
     #[test]
     fn fr_e6_the_syntax_spans_prop_carries_each_run_with_the_version_it_was_written_against() {
-        use ember_editor::textmate::{DocRun, SyntaxRole};
-        let syntax = ember_editor::SyntaxRuns {
+        use crate::editor::textmate::{DocRun, SyntaxRole};
+        let syntax = crate::editor::SyntaxRuns {
             version: 7,
             runs: vec![DocRun { line: 2, start: 1, end: 5, role: SyntaxRole::Keyword }, DocRun { line: 3, start: 0, end: 2, role: SyntaxRole::Comment }],
         };
         let spans = syntax_spans(&syntax).spans();
         assert_eq!(spans.len(), 2);
         assert!(spans.iter().all(|s| s.version == 7));
-        assert!(syntax_spans(&ember_editor::SyntaxRuns::default()).is_empty());
+        assert!(syntax_spans(&crate::editor::SyntaxRuns::default()).is_empty());
     }
 
     #[test]
     fn fr_l31_editor_comments_are_italic_and_types_weight_500() {
         // #477: the mockup's `.tok-c` is italic and `.tok-t` is 500; other runs keep the body style.
         use compose_rust::code::SyntaxFontStyle;
-        use ember_editor::textmate::{DocRun, SyntaxRole};
+        use crate::editor::textmate::{DocRun, SyntaxRole};
         let run = |role| DocRun { line: 0, start: 0, end: 3, role };
-        let syntax = ember_editor::SyntaxRuns {
+        let syntax = crate::editor::SyntaxRuns {
             version: 1,
             runs: vec![run(SyntaxRole::Comment), run(SyntaxRole::Type), run(SyntaxRole::Keyword)],
         };
@@ -2678,11 +2678,11 @@ mod tests {
 
     #[test]
     fn fr_l31_6_a3_window_syntax_runs_and_folds_are_written_in_the_widget_numbering() {
-        use ember_editor::textmate::{DocRun, SyntaxRole};
-        let syntax = ember_editor::SyntaxRuns { version: 12, runs: vec![DocRun { line: 0, start: 0, end: 2, role: SyntaxRole::Keyword }] };
+        use crate::editor::textmate::{DocRun, SyntaxRole};
+        let syntax = crate::editor::SyntaxRuns { version: 12, runs: vec![DocRun { line: 0, start: 0, end: 2, role: SyntaxRole::Keyword }] };
         // The session is at 12 and the widget was mounted again at 10: it knows this text as version 2.
         assert!(syntax_spans_at(&syntax, 2).spans().iter().all(|s| s.version == 2));
-        let regions = [ember_editor::FoldRegion { version: 12, start_line: 1, end_line: 4, collapsed: false }];
+        let regions = [crate::editor::FoldRegion { version: 12, start_line: 1, end_line: 4, collapsed: false }];
         assert_eq!(folds_from(&regions, 10).folds()[0].version, 2);
         assert_eq!(folds_from(&regions, 0).folds()[0].version, 12, "a widget that never restarted keeps the session's numbers");
     }
@@ -2735,7 +2735,7 @@ mod tests {
         assert!(!blur_closes_prompt("notes.md"));
         assert!(!blur_closes_prompt(" a "));
     }
-    use crate::ui::keymap::{Keymap, Os};
+    use crate::app::ui::keymap::{Keymap, Os};
 
     #[test]
     fn fr_l31_is_implemented_matches_what_apply_action_does() {
@@ -2794,8 +2794,8 @@ mod tests {
     #[test]
     fn fr_l31_41_the_window_opens_its_stripes_for_its_width() {
         let page = include_str!("editor_workbench.rs");
-        assert!(page.contains("Stripes::opening(crate::ui::window_size::window_size_untracked().width_dp)"));
-        let lib = include_str!("../lib.rs");
+        assert!(page.contains("Stripes::opening(crate::app::ui::window_size::window_size_untracked().width_dp)"));
+        let lib = include_str!("../mod.rs");
         let editor = &lib[lib.find("Separate IDE window (FR-L31)").unwrap()..lib.find("ui::cr::gallery::requested()").unwrap()];
         assert!(editor.contains("ui::window_size::record_opened(f32::from(w), f32::from(h));"));
     }
@@ -2837,7 +2837,7 @@ mod tests {
     fn fr_l31_tooltip_and_base_name() {
         assert_eq!(tooltip_text("저장", ""), "저장");
         assert_eq!(tooltip_text("저장", "Ctrl+S"), "저장  Ctrl+S");
-        assert_eq!(base_name("ember-units/ember-client/app/src/lib.rs"), "lib.rs");
+        assert_eq!(base_name("ember-units/ember-client/src/lib.rs"), "lib.rs");
         assert_eq!(base_name("lib.rs"), "lib.rs");
     }
 

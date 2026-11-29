@@ -6,7 +6,7 @@
 //! terminals again and reattaches to them instead of starting a fresh shell. The model is pure,
 //! so the list, kill and reattach rules are testable without a server.
 
-use crate::terminal_stream::{
+use crate::app::terminal_stream::{
     below_api, check_relay, peer_call, peer_json, server_token, session_key, terms_list_url, terms_url, ClientError,
     PtySize, TermCreateRequest, TermCreateResponse, TermInfo, TermOrigin, TermReach,
 };

@@ -8,8 +8,8 @@
 //! Android Activity (`android/MainActivity.kt`) calls [`back`] itself, and a sheet a screen
 //! keeps in its own composable state (settings, project settings) is not closed by back.
 
-use crate::ui::coexist::SharedUi;
-use crate::ui::shell::NavMenu;
+use crate::app::ui::coexist::SharedUi;
+use crate::app::ui::shell::NavMenu;
 
 /// What one back press does. Pure, so the order is tested without a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub fn back(ui: &SharedUi) -> bool {
         BackStep::CloseNewSession => ui.close_new_session(),
         BackStep::CloseCharacters => ui.close_characters(),
         BackStep::CloseDetail => ui.detail_open.set(false),
-        BackStep::Home => crate::ui::cr::shell::choose(ui, NavMenu::Home),
+        BackStep::Home => crate::app::ui::cr::shell::choose(ui, NavMenu::Home),
         BackStep::Leave => return false,
     }
     true
@@ -62,8 +62,8 @@ pub fn back(ui: &SharedUi) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prefs::Prefs;
-    use crate::ui::Route;
+    use crate::app::prefs::Prefs;
+    use crate::app::ui::Route;
 
     #[test]
     fn fr_l36_back_order_is_sheet_then_detail_then_home_then_leave() {

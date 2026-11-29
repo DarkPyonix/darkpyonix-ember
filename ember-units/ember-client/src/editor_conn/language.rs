@@ -2,7 +2,7 @@
 //! the provider registrations the extension host makes and the `ExtHostLanguageFeatures` calls
 //! that ask those providers.
 //!
-//! Signatures are `extHost.protocol.ts` at [`crate::PINNED_COMMIT`]: the registrations are in
+//! Signatures are `extHost.protocol.ts` at [`crate::editor_conn::PINNED_COMMIT`]: the registrations are in
 //! `MainThreadLanguageFeaturesShape` (L528-594) and the calls in `ExtHostLanguageFeaturesShape`
 //! (L2954-3029). Every `$provide…` and `$resolve…` call takes a cancellation token as its last
 //! argument, which the RPC layer adds for a cancellable [`Call`]. The `$release…` calls free a
@@ -10,9 +10,9 @@
 
 use serde_json::{json, Value};
 
-use crate::exthost::{j, proxy, Call, Position, Range};
-use crate::rpc::Arg;
-use crate::uri::UriComponents;
+use crate::editor_conn::exthost::{j, proxy, Call, Position, Range};
+use crate::editor_conn::rpc::Arg;
+use crate::editor_conn::uri::UriComponents;
 
 /// What a `$register…` call of this module registered, with the arguments Ember acts on. The
 /// session builds it from the generated `MainThreadLanguageFeatures` argument structs.

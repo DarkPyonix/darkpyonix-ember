@@ -23,7 +23,7 @@
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use ember_client::state::{Computer, Reachability};
+use crate::core::state::{Computer, Reachability};
 
 
 /// What a number or section shows while the transfer feature has no data.
@@ -796,7 +796,7 @@ impl DemoTransferService {
                 from: "iPad Pro".into(),
             },
         ];
-        let now = crate::demo::now_ms();
+        let now = crate::app::demo::now_ms();
         let history = vec![
             HistoryEntry {
                 name: "release-notes.md".into(),
@@ -913,7 +913,7 @@ impl TransferService for DemoTransferService {
                             size: o.total,
                             result: HistoryResult::Declined,
                             when: "오늘 방금".into(),
-                            timestamp_ms: Some(crate::demo::now_ms()),
+                            timestamp_ms: Some(crate::app::demo::now_ms()),
                         },
                     );
                 }
@@ -938,7 +938,7 @@ impl TransferService for DemoTransferService {
                             size: t_clone.total,
                             result: HistoryResult::Cancelled,
                             when: "오늘 방금".into(),
-                            timestamp_ms: Some(crate::demo::now_ms()),
+                            timestamp_ms: Some(crate::app::demo::now_ms()),
                         },
                     );
                 }
@@ -997,7 +997,7 @@ impl TransferService for DemoTransferService {
 pub fn is_demo() -> bool {
     (cfg!(debug_assertions) && std::env::var("EMBER_CR_FILES_SAMPLE").as_deref() == Ok("1"))
         || std::env::var("EMBER_DEMO_DATA").as_deref() == Ok("1")
-        || crate::demo::active_from_env()
+        || crate::app::demo::active_from_env()
 }
 
 static DEMO_SERVICE: OnceLock<DemoTransferService> = OnceLock::new();
@@ -1011,7 +1011,7 @@ pub fn demo_transfer_service() -> &'static DemoTransferService {
 pub fn transfer_service() -> &'static dyn TransferService {
     if is_demo() {
         demo_transfer_service()
-    } else if let Some(svc) = crate::ui::files_service::server_service() {
+    } else if let Some(svc) = crate::app::ui::files_service::server_service() {
         svc
     } else {
         &NO_SERVICE
@@ -1146,14 +1146,14 @@ impl FilesModel {
 
     /// Completed send bytes within the last 7 days, or `None` while not ready.
     pub fn sent_week_bytes(&self) -> Option<u64> {
-        self.sent_week_bytes_at(crate::demo::now_ms())
+        self.sent_week_bytes_at(crate::app::demo::now_ms())
     }
 }
 
 /// Connected devices, transfers in progress, sent this week, direct connection ratio.
 /// Only the first is known without the service; the others say [`UNAVAILABLE`].
 pub fn kpis(m: &FilesModel) -> [FilesKpi; 4] {
-    kpis_at(m, crate::demo::now_ms())
+    kpis_at(m, crate::app::demo::now_ms())
 }
 
 /// [`kpis`] evaluated at `now_ms` (for deterministic testing of the 7-day window).
@@ -2659,7 +2659,7 @@ mod tests {
             assert!(!t.contains('\u{2014}'), "em-dash: {t}");
         }
         assert_ne!(SEND_SERVER_LOST, UNAVAILABLE);
-        assert_eq!(crate::ui::files_service::NOT_CONNECTED, SEND_SERVER_LOST);
+        assert_eq!(crate::app::ui::files_service::NOT_CONNECTED, SEND_SERVER_LOST);
     }
 
     #[test]

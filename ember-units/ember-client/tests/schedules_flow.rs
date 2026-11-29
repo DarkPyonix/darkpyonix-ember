@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use ember_client::api::Api;
-use ember_client::wire::{NewSchedule, RunStatus, ScheduleKind, SchedulePatch, ScheduleTarget};
+use ember_client::core::api::Api;
+use ember_client::core::wire::{NewSchedule, RunStatus, ScheduleKind, SchedulePatch, ScheduleTarget};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::schedules::{ManualClock, Scheduler};
@@ -123,7 +123,7 @@ async fn errors_carry_the_server_status_and_delete_removes() {
 
 #[tokio::test]
 async fn fr_l23_event_routine_round_trips() {
-    use ember_client::wire::EventOn;
+    use ember_client::core::wire::EventOn;
     let api = start().await;
     let mut new = daily("acme", "fix the build");
     new.kind = ScheduleKind::Event { on: EventOn::CiFailed, repository: "o/r".into(), branch: Some("main".into()) };

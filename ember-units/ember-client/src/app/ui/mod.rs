@@ -68,7 +68,7 @@ pub mod window_size;
 pub mod workbench;
 pub mod workspace_trust;
 
-use crate::ui::shell::NavMenu;
+use crate::app::ui::shell::NavMenu;
 
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq)]

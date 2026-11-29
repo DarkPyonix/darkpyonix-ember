@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use super::interpreter::{Grammar, StateStack};
 use super::roles::{role_for_scopes, SyntaxRole};
-use crate::coords::{utf16_len, utf16_to_byte, WidgetPos, WidgetRange};
+use crate::editor::coords::{utf16_len, utf16_to_byte, WidgetPos, WidgetRange};
 
 /// The largest document that is tokenized. Larger files are shown without colours, as VS Code does for
 /// its "large file" mode.
@@ -210,6 +210,6 @@ impl DocumentTokens {
 
     /// The position after `text` inserted at `at`; for callers that track the caret.
     pub fn end_of_insert(at: WidgetPos, text: &str) -> WidgetPos {
-        crate::coords::end_of_insert(at, text)
+        crate::editor::coords::end_of_insert(at, text)
     }
 }

@@ -5,12 +5,12 @@
 //! server's unix socket `<data dir>/owner.sock`, or on Windows its named pipe
 //! `\\.\pipe\ember-owner-<hash>` ([`OwnerEndpoint`], [`OwnerLink`]), and sent as `X-Ember-Owner`.
 //! Without it the server answers 403 `{"code": "owner_required"}`
-//! ([`crate::api::ApiError::is_owner_required`]).
+//! ([`crate::core::api::ApiError::is_owner_required`]).
 //!
 //! The key lives in memory only, and only while the claim connection stays open. It has no
 //! environment variable and no file: a child process the app starts would inherit a variable,
-//! and an agent can read a file. An [`crate::api::Api`] given the key
-//! ([`crate::api::Api::set_owner_key`]) sends it on owner routes over plain HTTP only. Over the
+//! and an agent can read a file. An [`crate::core::api::Api`] given the key
+//! ([`crate::core::api::Api::set_owner_key`]) sends it on owner routes over plain HTTP only. Over the
 //! transport there is no owner key: the device key is the credential, and an owner route needs
 //! a device with scope `full`.
 
@@ -115,7 +115,7 @@ pub fn owner_route(method: &Method, path: &str) -> bool {
 }
 
 /// The server's data folder: `data_dir`, else `<home>/.ember` (`EMBER_DATA_DIR` of the server,
-/// else `~/.ember`), found the way [`crate::token::server_token`] finds the token file, not the
+/// else `~/.ember`), found the way [`crate::core::token::server_token`] finds the token file, not the
 /// app's own folder.
 fn server_dir(data_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
     match (data_dir, home) {
@@ -138,7 +138,7 @@ pub fn socket_path_from_env() -> Option<PathBuf> {
 
 /// `EMBER_DATA_DIR` and the home folder over the variables `var` returns (an empty value counts
 /// as unset): `HOME`, or `USERPROFILE` when `HOME` is unset or empty, because a Windows program
-/// started from the Start menu has no `HOME`. The token lookup (`crate::token::TokenLookup`)
+/// started from the Start menu has no `HOME`. The token lookup (`crate::core::token::TokenLookup`)
 /// and the server's own data folder use the same rule (FR-S11, FR-S12).
 pub fn dirs_from_vars(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> (Option<PathBuf>, Option<PathBuf>) {
     let path = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);

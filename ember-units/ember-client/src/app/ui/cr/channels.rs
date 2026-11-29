@@ -19,7 +19,7 @@ use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, SpaceRole};
 
-pub use crate::ui::channels::{
+pub use crate::app::ui::channels::{
     bubble_side, compact_shows_room, draft_after_send, empty_text, SendState, feed, filter_chips, group_rooms, last_seq,
     me_id, merge_messages, message_from, room_from, rooms_from, rooms_snapshot, split_view,
     time_label, BubbleView, FeedItem, ListFilter, Load, Member, Message, Room, RoomRow, Section,
@@ -31,11 +31,11 @@ use super::components::{
 };
 use super::theme::*;
 use super::notice;
-use crate::ui::project::{display_name, harness_tone};
+use crate::app::ui::project::{display_name, harness_tone};
 
 /// The shell's "a detail view is open" flag; `None` in unit tests without services.
 fn detail_state() -> Option<MutableState<bool>> {
-    crate::services::try_services().map(|s| s.ui.detail_open.clone())
+    crate::app::services::try_services().map(|s| s.ui.detail_open.clone())
 }
 
 /// Whether an open room closes because the detail flag was cleared: only on a phone, where the
@@ -87,7 +87,7 @@ where
     F: std::future::Future<Output = T> + Send + 'static,
 {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    crate::services::services().rt.spawn(async move {
+    crate::app::services::services().rt.spawn(async move {
         let _ = tx.send(work.await);
     });
     rx.await.ok()
@@ -96,7 +96,7 @@ where
 impl Feed {
     /// Reads every channel. A failure keeps the rooms already shown and records the reason.
     async fn refresh(&self) {
-        let answer = on_runtime(async { crate::services::services().client.api().channels(None).await }).await;
+        let answer = on_runtime(async { crate::app::services::services().client.api().channels(None).await }).await;
         match answer {
             Some(Ok(list)) => {
                 let old = self.rooms.get_untracked();
@@ -129,7 +129,7 @@ impl Feed {
     async fn follow(&self, id: String) {
         let first = {
             let id = id.clone();
-            on_runtime(async move { crate::services::services().client.api().channel(&id).await }).await
+            on_runtime(async move { crate::app::services::services().client.api().channel(&id).await }).await
         };
         match first {
             Some(Ok(c)) => self.merge(&id, c.messages.iter().map(message_from).collect()),
@@ -150,7 +150,7 @@ impl Feed {
         let after = self.after(&id);
         let answer = {
             let id = id.clone();
-            on_runtime(async move { crate::services::services().client.api().channel_messages(&id, &ember_client::channels::MessagesQuery { after: Some(after), ..Default::default() }).await }).await
+            on_runtime(async move { crate::app::services::services().client.api().channel_messages(&id, &crate::core::channels::MessagesQuery { after: Some(after), ..Default::default() }).await }).await
         };
         match answer {
             Some(Ok(list)) if !list.is_empty() => {
@@ -173,8 +173,8 @@ impl Feed {
             }
         });
         let id = id.to_string();
-        crate::services::run_shared(
-            async move { crate::services::services().client.api().mark_channel_read(&id, None).await },
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().client.api().mark_channel_read(&id, None).await },
             |r| {
                 if let Err(e) = r {
                     tracing::warn!("channel mark read failed: {e}");
@@ -190,10 +190,10 @@ impl Feed {
             return;
         }
         let (feed, id) = (self.clone(), id.to_string());
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             {
                 let (id, text) = (id.clone(), text);
-                async move { crate::services::services().client.api().post_channel_message(&id, &ember_client::channels::NewChannelMessage { text, from: None }).await }
+                async move { crate::app::services::services().client.api().post_channel_message(&id, &crate::core::channels::NewChannelMessage { text, from: None }).await }
             },
             move |r| match r {
                 Ok(m) => {
@@ -214,9 +214,9 @@ impl Feed {
 /// (`EMBER_CR_ROUTE=channels`).
 pub fn ChannelsScreen() {
     let sample = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("channels");
-    let live = crate::services::try_services().filter(|s| s.demo.is_none() && !sample);
+    let live = crate::app::services::try_services().filter(|s| s.demo.is_none() && !sample);
     if live.is_none() {
-        let rooms = if sample || crate::services::try_services().is_some() { sample_rooms() } else { rooms_snapshot() };
+        let rooms = if sample || crate::app::services::try_services().is_some() { sample_rooms() } else { rooms_snapshot() };
         ChannelsView(rooms, Load::Ready, None);
         return;
     }
@@ -247,7 +247,7 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
         }
         mutable_state_of(id)
     });
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let split = split_view(window.class);
     // The system back clears the shell's detail flag (`BackStep::CloseDetail`); on a phone the
     // open room closes with it, so the list and the tab bar come back together (FR-L28, #885).
@@ -257,7 +257,7 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
     // Side by side with nothing open, the first listed room is shown (FR-L12, #509); the
     // compact layout keeps the list first.
     let order: Vec<String> = Vec::new();
-    let cur = open.get().or_else(|| crate::ui::channels::initial_room(&rooms, &order, &filter.get(), split));
+    let cur = open.get().or_else(|| crate::app::ui::channels::initial_room(&rooms, &order, &filter.get(), split));
     let show_room = compact_shows_room(&cur);
 
     // Nothing to draw yet (loading) or nothing could be read (failed): say so, plainly. An empty
@@ -284,7 +284,7 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
         // A pushed channel message (or a reconnect) since this screen opened: read again
         // (PR-1, #1049). The count at the first composition is the baseline, so opening the
         // screen does not read twice.
-        let pushed = crate::services::try_services().map(|s| s.ui.live.channels.get()).unwrap_or(0);
+        let pushed = crate::app::services::try_services().map(|s| s.ui.live.channels.get()).unwrap_or(0);
         let baseline = remember(|| pushed);
         let open_room = cur.clone();
         launched_effect(pushed, move || async move {
@@ -454,21 +454,21 @@ pub fn SegChip(text: &str, selected: bool, on_click: impl FnMut() + 'static) {
     );
 }
 
-const ROOM_PULSE_SVG: &str = include_str!("../../../assets/nav/room-pulse.svg");
-const ROOM_BARS_SVG: &str = include_str!("../../../assets/nav/room-bars.svg");
-const ROOM_RADAR_SVG: &str = include_str!("../../../assets/nav/room-radar.svg");
-const ROOM_ORBIT_SVG: &str = include_str!("../../../assets/nav/room-orbit.svg");
-const ROOM_WAVE_SVG: &str = include_str!("../../../assets/nav/room-wave.svg");
-const ROOM_SPARK_SVG: &str = include_str!("../../../assets/nav/room-spark.svg");
+const ROOM_PULSE_SVG: &str = include_str!("../../../../assets/nav/room-pulse.svg");
+const ROOM_BARS_SVG: &str = include_str!("../../../../assets/nav/room-bars.svg");
+const ROOM_RADAR_SVG: &str = include_str!("../../../../assets/nav/room-radar.svg");
+const ROOM_ORBIT_SVG: &str = include_str!("../../../../assets/nav/room-orbit.svg");
+const ROOM_WAVE_SVG: &str = include_str!("../../../../assets/nav/room-wave.svg");
+const ROOM_SPARK_SVG: &str = include_str!("../../../../assets/nav/room-spark.svg");
 
 /// The room's mark (`channels.js` roomIcon): a rounded tile in the project's colour with the
 /// room's own motif, chosen from the room id (`room_motif`). The motifs are drawn still; the
 /// mockup's animation is not built (TODO(channel icons)).
 fn RoomIcon(room_id: &str, project: &str, size: f32) {
-    use crate::ui::channels::{room_motif, RoomMotif};
+    use crate::app::ui::channels::{room_motif, RoomMotif};
     let p = ember_theme().palette;
     let tones = [p.blue, p.orange, p.green, p.sky, p.red];
-    let a = tones[(crate::ui::characters::seed_hash(project) as usize) % tones.len()];
+    let a = tones[(crate::app::ui::characters::seed_hash(project) as usize) % tones.len()];
     let svg = match room_motif(room_id) {
         RoomMotif::Pulse => ROOM_PULSE_SVG,
         RoomMotif::Bars => ROOM_BARS_SVG,
@@ -546,7 +546,7 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
         // `.topbar` on one line (review CH7): 20 in, the 30 dp room mark, the name at 14/600, the
         // member count, "• project" 12/500 `text-2` (not at 560 dp and below, `.hide-sm`), then
         // the round buttons right after the title (`.topbar > * { flex: none }`), 8 apart.
-        let width = crate::ui::window_size::current_window_size().width_dp;
+        let width = crate::app::ui::window_size::current_window_size().width_dp;
         let title = super::home::fit_label(&room.name, room_title_max(width), Fs::Md.size());
         { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(ROOM_HEAD_H), {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ROOM_HEAD_PAD - SP[1])) };
@@ -559,7 +559,7 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
                 Label(&room.members.len().to_string(), Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
                 if room_head_shows_project(width) {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[0], {
-                        super::compat::Dot(crate::model::Tone::Neutral);
+                        super::compat::Dot(crate::app::model::Tone::Neutral);
                         let project = super::home::fit_label(&display_name(&room.project), 160.0, Fs::Xs.size());
                         Label(&project, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
                     }) };
@@ -654,7 +654,7 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
     let p = ember_theme().palette;
     // The room's own width is not known here, so it is the window less the sidebar's rail share,
     // the list panel and the margins, kept to 740 at most.
-    let window = crate::ui::window_size::current_window_size().width_dp;
+    let window = crate::app::ui::window_size::current_window_size().width_dp;
     let room_w = if window > 900.0 { window - list_width(window) - 1.0 - 234.0 } else { window };
     let width = (room_w - 32.0).clamp(240.0, 740.0);
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[3]), {
@@ -729,12 +729,12 @@ fn BubbleRow(bubble: &BubbleView, harness: &str, project: &str) {
         { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
                 if bubble.show_avatar {
                     let name = bubble.name.clone().unwrap_or_default();
-                    match crate::ui::channels::avatar_kind(bubble.is_agent, harness) {
+                    match crate::app::ui::channels::avatar_kind(bubble.is_agent, harness) {
                         // The agent's team character, like the session list (FR-L22).
-                        crate::ui::channels::AvatarKind::Character => {
+                        crate::app::ui::channels::AvatarKind::Character => {
                             super::characters::Character(harness, false, 36.0, &name, project, super::characters::CharState::Idle, None)
                         }
-                        crate::ui::channels::AvatarKind::Letter => Avatar(&name, harness, 36.0),
+                        crate::app::ui::channels::AvatarKind::Letter => Avatar(&name, harness, 36.0),
                     }
                 } else {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(36.0)) };
@@ -764,7 +764,7 @@ fn BubbleRow(bubble: &BubbleView, harness: &str, project: &str) {
 /// Sample rooms for the preview window: two projects, an agent member, unread counts and two
 /// days of messages.
 pub fn sample_rooms() -> Vec<Room> {
-    let now = crate::model::now_ms() / 1000;
+    let now = crate::app::model::now_ms() / 1000;
     let member = |id: &str, name: &str, is_agent: bool, harness: &str| Member {
         id: id.into(),
         name: name.into(),
@@ -960,10 +960,10 @@ mod tests {
     fn fr_l12_opening_and_closing_channels_and_switching_rooms_repeatedly_does_not_touch_released_owner_state() {
         use compose_rust::protocol::{decode_batch, HostEvent};
         use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        let ui = crate::services::test_services().ui.clone();
-        ui.set_menu(crate::ui::NavMenu::Projects);
+        let ui = crate::app::services::test_services().ui.clone();
+        ui.set_menu(crate::app::ui::NavMenu::Projects);
 
         let mut host = Host::new(|| Box::new(Recomposer::new(super::super::shell::shell)));
         let _ = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -986,12 +986,12 @@ mod tests {
         // `OwnerState`, which previously panicked at `channel_owner.rs:158` inside `MembersSheet`'s
         // `on_dispose` cleanup.
         for round in 0..5 {
-            ui.set_menu(crate::ui::NavMenu::Channels);
+            ui.set_menu(crate::app::ui::NavMenu::Channels);
             let bytes = host.render_frame((round * 2 + 1) * 16_000_000).expect("render channels");
             let text: String = decode_batch(bytes).expect("decode channels").iter().map(|m| format!("{m:?}")).collect();
             assert!(text.contains("배포 논의"), "round {round} should render channels: {text}");
 
-            ui.set_menu(crate::ui::NavMenu::Projects);
+            ui.set_menu(crate::app::ui::NavMenu::Projects);
             let bytes = host.render_frame((round * 2 + 2) * 16_000_000).expect("render projects");
             let _ = decode_batch(bytes).expect("decode projects");
         }
@@ -1109,7 +1109,7 @@ mod review_tests {
     /// 10 + 6 = 16 in, the list title's inset.
     #[test]
     fn ch4_selected_row_is_full_bleed_with_the_icon_16_in() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = nodes_of(selected_row);
         let p = ember_theme().palette;
         let row = nodes.iter().find(|n| n.mods.contains(&bg(p.sel))).expect("the sel row");
@@ -1132,7 +1132,7 @@ mod review_tests {
     /// CH5: a filter segment is `surface` on a 1 dp `line` border, 32 high, 13/500 `text-2`.
     #[test]
     fn ch5_filter_segments_are_bordered() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = nodes_of(one_chip);
         let p = ember_theme().palette;
         let border = format!("{:?}", compose_rust::schema::Modifier::Border { width: 1.0, paint: paint(p.line) });
@@ -1154,7 +1154,7 @@ mod review_tests {
     /// CH3: the list pane is on `surface-2`, around the title.
     #[test]
     fn ch3_list_pane_is_on_surface_2() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let nodes = nodes_of(sample_screen);
         let p = ember_theme().palette;
@@ -1179,7 +1179,7 @@ mod review_tests {
     /// buttons right after them and the leftover width at the end.
     #[test]
     fn ch7_room_header_is_one_line_with_the_buttons_after_the_title() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let nodes = nodes_of(sample_room);
         let rooms = sample_rooms();

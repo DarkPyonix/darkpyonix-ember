@@ -9,12 +9,12 @@ use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, TypeRole};
 
-use ember_client::api::{DeviceRecord, DeviceScope};
+use crate::core::api::{DeviceRecord, DeviceScope};
 
 use super::components::{AppButton, ButtonKind, FilterChip, InsetPanel, Label, Pill, PillTone, Txt};
 use super::theme::*;
-use crate::services::{run_shared, try_services};
-use crate::ui::device_scope::*;
+use crate::app::services::{run_shared, try_services};
+use crate::app::ui::device_scope::*;
 
 #[derive(Debug, Clone, PartialEq)]
 enum ListState {
@@ -32,11 +32,11 @@ struct Pending {
 
 /// Asks whoami once (cached in `Services`) and stores the answer; `None` on the local door's
 /// demo or a failed call means no self row.
-fn load_who(who: MutableState<Option<ember_client::api::Whoami>>) {
+fn load_who(who: MutableState<Option<crate::core::api::Whoami>>) {
     if try_services().is_none() {
         return;
     }
-    run_shared(async move { crate::services::services().whoami().await }, move |w| who.set(w));
+    run_shared(async move { crate::app::services::services().whoami().await }, move |w| who.set(w));
 }
 
 fn load(state: MutableState<ListState>) {
@@ -44,7 +44,7 @@ fn load(state: MutableState<ListState>) {
         state.set(ListState::Ready(demo_devices()));
         return;
     }
-    run_shared(async move { crate::services::services().devices().await }, move |r| {
+    run_shared(async move { crate::app::services::services().devices().await }, move |r| {
         state.set(match r {
             Ok(v) => ListState::Ready(v),
             Err(e) => ListState::Failed(failure_text(&e.to_string())),
@@ -57,7 +57,7 @@ fn set(state: MutableState<ListState>, error: MutableState<Option<String>>, peer
     if try_services().is_none() {
         return;
     }
-    run_shared(async move { crate::services::services().set_device_scope(&peer_id, scope).await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().set_device_scope(&peer_id, scope).await }, move |r| match r {
         Ok(answer) => {
             if let ListState::Ready(mut v) = state.get_untracked() {
                 apply_answer(&mut v, answer);
@@ -73,7 +73,7 @@ pub fn DeviceScopeSection() {
     let state = remember(|| mutable_state_of(ListState::Loading));
     let error = remember(|| mutable_state_of(None::<String>));
     let pending = remember(|| mutable_state_of(None::<Pending>));
-    let who = remember(|| mutable_state_of(None::<ember_client::api::Whoami>));
+    let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
     // The self row comes from whoami (FR-N8a): local door none, transport door its peer id.
     let self_row = self_peer(who.get().as_ref());
     let own_line = own_scope_line(who.get().as_ref());

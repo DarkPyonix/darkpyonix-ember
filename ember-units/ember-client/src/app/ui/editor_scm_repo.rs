@@ -121,7 +121,7 @@ pub fn abs_path(folder: &str, prefix: &str, repo_path: &str) -> String {
 /// the same tab; one outside is [`abs_path`].
 pub fn editor_path(folder: &str, prefix: &str, repo_path: &str) -> String {
     match to_folder(prefix, repo_path) {
-        Some(rel) => crate::ui::editor_workbench::join_path(folder, &rel),
+        Some(rel) => crate::app::ui::editor_workbench::join_path(folder, &rel),
         None => abs_path(folder, prefix, repo_path),
     }
 }
@@ -241,7 +241,7 @@ mod tests {
     /// the diff of a file outside the folder keeps the repository path git gave it: no rewrite.
     #[test]
     fn fr_l31_9_a_staging_patch_keeps_the_repository_path() {
-        use crate::ui::vcs::{build_patch, parse_unified, FileStaging};
+        use crate::app::ui::vcs::{build_patch, parse_unified, FileStaging};
         let diff = "diff --git a/other/g.txt b/other/g.txt\nindex b77b4eb..7061c57 100644\n--- a/other/g.txt\n+++ b/other/g.txt\n@@ -1,2 +1,2 @@\n x\n-y\n+Y\n";
         let fd = parse_unified(diff).into_iter().next().unwrap();
         assert_eq!(fd.path, "other/g.txt");

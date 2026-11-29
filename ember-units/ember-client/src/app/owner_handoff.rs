@@ -32,7 +32,7 @@ pub fn new_token() -> String {
 pub fn claim_name(token: Option<&str>) -> String {
     match token.filter(|t| !t.is_empty()) {
         Some(t) => format!("{EDITOR_CLAIM_PREFIX}{t}"),
-        None => crate::owner_claim::CLAIMANT_NAME.to_string(),
+        None => crate::app::owner_claim::CLAIMANT_NAME.to_string(),
     }
 }
 
@@ -96,8 +96,8 @@ mod tests {
         assert_ne!(a, b);
         // The door keeps 64 characters of a name.
         assert!(claim_name(Some(&a)).len() <= 64);
-        assert_eq!(claim_name(None), crate::owner_claim::CLAIMANT_NAME);
-        assert_eq!(claim_name(Some("")), crate::owner_claim::CLAIMANT_NAME);
+        assert_eq!(claim_name(None), crate::app::owner_claim::CLAIMANT_NAME);
+        assert_eq!(claim_name(Some("")), crate::app::owner_claim::CLAIMANT_NAME);
     }
 
     #[test]

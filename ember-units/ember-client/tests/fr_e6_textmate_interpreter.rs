@@ -1,7 +1,7 @@
 //! FR-E6: the interpreter's rules on small grammars, one behaviour at a time (the golden tests cover the
 //! real grammars).
 
-use ember_editor::textmate::{parse_grammar, Grammar, GrammarSet, StateStack, Token, MAX_LINE_BYTES, MAX_SEARCH_BUDGET, MAX_STACK_DEPTH};
+use ember_client::editor::textmate::{parse_grammar, Grammar, GrammarSet, StateStack, Token, MAX_LINE_BYTES, MAX_SEARCH_BUDGET, MAX_STACK_DEPTH};
 
 fn grammar(json: &str) -> Grammar {
     let mut set = GrammarSet::new();

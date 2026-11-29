@@ -4,15 +4,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_client::api::Api;
-use ember_client::fs_watch::{FsChangeKind, FsWatch, FsWatchMessage};
+use ember_client::core::api::Api;
+use ember_client::core::fs_watch::{FsChangeKind, FsWatch, FsWatchMessage};
 use ember_node::api::{self, Node};
 use ember_node::config::NodeConfig;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::Devices;
 use ember_server::store::Store;
-use ember_transport::mem::MemNetwork;
-use ember_transport::Dialer;
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::Dialer;
 
 const TOKEN: &str = "node-token";
 const BOUND: Duration = Duration::from_secs(20);
@@ -82,7 +82,7 @@ async fn fr_w4d_client_watches_over_http() {
     exercise(&api, &f).await;
     // An unknown computer keeps the server's 404.
     let err = api.watch_fs("nope").await.err().expect("refused");
-    assert!(matches!(err, ember_client::api::ApiError::Status { status: 404, .. }), "{err:?}");
+    assert!(matches!(err, ember_client::core::api::ApiError::Status { status: 404, .. }), "{err:?}");
 }
 
 #[tokio::test]

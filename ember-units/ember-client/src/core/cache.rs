@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::state::{CacheSnapshot, CACHE_FORMAT};
+use crate::core::state::{CacheSnapshot, CACHE_FORMAT};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {

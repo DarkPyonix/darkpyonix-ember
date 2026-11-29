@@ -1,14 +1,14 @@
 //! `.vscode/launch.json`: the configurations and compounds it lists, and the substitution of the
 //! variables a configuration may use.
 //!
-//! The file is JSONC (comments and trailing commas), read with [`crate::settings::parse_jsonc`].
+//! The file is JSONC (comments and trailing commas), read with [`crate::editor::settings::parse_jsonc`].
 //! Only the variables Ember can answer are replaced; `${env:X}`, `${config:x}`, `${command:x}`
 //! and `${input:x}` stay as written, because the server's environment and the workbench's
 //! settings and pickers are not known here.
 
 use serde_json::{Map, Value};
 
-use crate::settings::parse_jsonc;
+use crate::editor::settings::parse_jsonc;
 
 /// The workspace-relative path of the file.
 pub const LAUNCH_JSON: &str = ".vscode/launch.json";

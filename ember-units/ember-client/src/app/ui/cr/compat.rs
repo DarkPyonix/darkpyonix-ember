@@ -14,12 +14,12 @@
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, TextOverflow, TypeRole};
-use ember_client::LauncherStatus;
+use crate::core::LauncherStatus;
 
 use super::components::{resolve_paint, Label, Txt};
 use super::theme::*;
 use super::theme::Palette;
-use crate::model::Tone;
+use crate::app::model::Tone;
 
 /// `(fill, ink)` of a tone: the strong colour on its soft pair, from the palette.
 pub fn tone_colors(tone: Tone, p: &Palette) -> (Color, Color) {
@@ -419,7 +419,7 @@ mod tests {
             }))
         });
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        let want = crate::ui::cr::ko::status_label(LauncherStatus::WaitingForApproval);
+        let want = crate::app::ui::cr::ko::status_label(LauncherStatus::WaitingForApproval);
         let has = |s: &str| {
             batch.iter().any(|m| {
                 matches!(m, Mutation::SetProp { value: PropertyValue::String(t), .. } if *t == s)

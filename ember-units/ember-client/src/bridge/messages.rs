@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::url::encode_uri_component;
+use crate::bridge::url::encode_uri_component;
 
 /// The name the native shell registers its message handler under
 /// (`window.webkit.messageHandlers.emberBridge`).

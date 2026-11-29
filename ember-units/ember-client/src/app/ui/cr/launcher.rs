@@ -13,7 +13,7 @@ use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ButtonVariant, SpaceRole};
 
-use ember_client::wire::SessionPatch;
+use crate::core::wire::SessionPatch;
 
 use super::compat::{Badge, StatusDot, StatusPill};
 use super::components::{
@@ -22,9 +22,9 @@ use super::components::{
 };
 use super::notice;
 use super::theme::*;
-use crate::model::{self, SessionRow, Tone};
-use crate::services::{run_shared, services};
-use crate::ui::coexist::shared_ui;
+use crate::app::model::{self, SessionRow, Tone};
+use crate::app::services::{run_shared, services};
+use crate::app::ui::coexist::shared_ui;
 
 /// The push connection's state, when it is not simply "connected" (PR-1): an info icon, the
 /// message, and a retry button.
@@ -273,7 +273,7 @@ pub fn export(id: String, title: String) {
     }
     let dir = services().config.export_dir();
     run_shared(
-        async move { crate::export::export_session(&services().client, dir, &id, &title).await },
+        async move { crate::app::export::export_session(&services().client, dir, &id, &title).await },
         |r| match r {
             Ok(path) => notice::post(format!("내보냈습니다: {}", path.display())),
             Err(e) => notice::post(format!("내보내지 못했습니다: {e}")),
@@ -288,7 +288,7 @@ mod tests {
     use super::*;
     use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
     use compose_rust::{EventPayload, Host, PropertyKind, Recomposer, WidgetKind};
-    use ember_client::LauncherStatus;
+    use crate::core::LauncherStatus;
 
     struct TestNode {
         widget: WidgetKind,
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn fr_l2_session_row_composes_title_meta_preview_and_menu_items() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| SessionRowWith(&row(), true))));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let all: Vec<String> = batch
@@ -459,8 +459,8 @@ mod tests {
 
     #[test]
     fn fr_l9_fr_l10_4_session_row_menu_uses_anchored_popover_not_option_sheet() {
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let tree = TestTree::new(|| SessionRowWith(&row(), true));
         assert!(
             tree.nodes.values().any(|n| matches!(n.widget, WidgetKind::Popover) && n.open),
@@ -475,7 +475,7 @@ mod tests {
             assert!(texts.contains(&want), "missing row action {want}: {texts:?}");
         }
 
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let phone = TestTree::new(|| SessionRowWith(&row(), true));
         assert!(
             phone.nodes.values().any(|n| matches!(n.widget, WidgetKind::Sheet) && n.open),
@@ -485,7 +485,7 @@ mod tests {
             !phone.nodes.values().any(|n| matches!(n.widget, WidgetKind::Popover)),
             "compact phone width uses a bottom Sheet rather than a Popover"
         );
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
 
         let prod = include_str!("launcher.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!prod.contains("OptionSheet("), "no centred OptionSheet left in launcher");
@@ -493,8 +493,8 @@ mod tests {
 
     #[test]
     fn fr_l9_opening_rename_prefills_text_field_with_current_title() {
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut tree = TestTree::new(|| SessionRowWith(&row(), true));
         tree.click_text("이름 변경");
         assert!(
@@ -515,6 +515,6 @@ mod tests {
             field_texts.contains(&"Fix the sidebar"),
             "expected rename TextField pre-filled with current title, got {field_texts:?}"
         );
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 }

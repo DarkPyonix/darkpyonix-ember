@@ -6,8 +6,8 @@
 //! (verified, the line it moved to, its own id) is kept next to it and cleared when no session
 //! is left, so a breakpoint outside a session reads as not verified.
 
-use ember_editor_conn::debug::{BreakpointDto, RegisteredBreakpoint};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::debug::{BreakpointDto, RegisteredBreakpoint};
+use crate::editor_conn::uri::UriComponents;
 use serde_json::{json, Map, Value};
 
 /// A source breakpoint. `line` and `column` are the user's, 1-based; `adapter_line` is where the

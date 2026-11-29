@@ -22,36 +22,36 @@ use compose_rust::runtime::{
 };
 // Ember's reading: a desktop window that has not reported its size yet reads its opened size
 // (FR-L10.3).
-use crate::ui::window_size::current_window_size;
+use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
     Alignment, ColorRole, IconRole, Paint, ShapeRole, SpaceRole, TextAlign, TextOverflow, TypeRole,
 };
 
-use ember_client::api::{QuestionCallError, QuestionReply};
-use ember_client::transcript::{ApprovalState, QuestionState, TranscriptItem};
+use crate::core::api::{QuestionCallError, QuestionReply};
+use crate::core::transcript::{ApprovalState, QuestionState, TranscriptItem};
 use compose_rust::runtime::delay;
 use std::time::Duration;
-use ember_client::wire::{ApprovalDecision, MentionCandidate, Question, SessionPatch, TurnOutcome};
-use ember_client::LauncherStatus;
+use crate::core::wire::{ApprovalDecision, MentionCandidate, Question, SessionPatch, TurnOutcome};
+use crate::core::LauncherStatus;
 
-use crate::ui::conversation::{
+use crate::app::ui::conversation::{
     ConversationDisplayItem, group_shell_calls, shell_group_key, shell_group_label,
 };
 
 pub fn item_key(item: &TranscriptItem) -> String {
-    crate::ui::conversation::item_key(item)
+    crate::app::ui::conversation::item_key(item)
 }
 
-use crate::ide::IdeKind;
-use crate::model::{self, Tone};
-use crate::server::{CurrentComputer, IdeLaunch};
-use crate::services::{run_shared, services};
-use crate::ui::coexist::{SharedUi, shared_ui};
-use crate::ui::question::{self as qv, QuestionDraft};
-use crate::ui::tool_card;
-use crate::ui::Route;
+use crate::app::ide::IdeKind;
+use crate::app::model::{self, Tone};
+use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::app::services::{run_shared, services};
+use crate::app::ui::coexist::{SharedUi, shared_ui};
+use crate::app::ui::question::{self as qv, QuestionDraft};
+use crate::app::ui::tool_card;
+use crate::app::ui::Route;
 
 use super::compat::{Badge, Banner, CodeText, MessageText, Spinner, StatusIndicator};
 use super::components::{
@@ -65,15 +65,15 @@ use super::notice;
 use super::shell::{ICON_PLUS_SVG, NavIcon};
 use super::theme::*;
 
-pub const ICON_SHIELD_SVG: &str = include_str!("../../../assets/nav/shield.svg");
-pub const ICON_TERMINAL_SVG: &str = include_str!("../../../assets/nav/terminal.svg");
-pub const ICON_SEND_SVG: &str = include_str!("../../../assets/nav/send.svg");
+pub const ICON_SHIELD_SVG: &str = include_str!("../../../../assets/nav/shield.svg");
+pub const ICON_TERMINAL_SVG: &str = include_str!("../../../../assets/nav/terminal.svg");
+pub const ICON_SEND_SVG: &str = include_str!("../../../../assets/nav/send.svg");
 /// The More menu's row icons, from the mockup's icon set (`icons.js` `star`, `arrow-up-tray`,
 /// `zap`; the fork row uses the nav `git` icon).
 const ICON_STAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.563.563 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z"/></svg>"#;
 const ICON_EXPORT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"/></svg>"#;
 const ICON_ZAP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z"/></svg>"#;
-const ICON_FORK_SVG: &str = include_str!("../../../assets/nav/git.svg");
+const ICON_FORK_SVG: &str = include_str!("../../../../assets/nav/git.svg");
 
 /// The rows of the conversation's More menu (대화 메뉴, #888): each has an icon and a line that
 /// says what it does, as the computer and IDE menus' rows do, so the rows are the menu's 55 dp
@@ -411,7 +411,7 @@ pub fn tail_display_start_index(
 }
 
 fn demo_blocked_cr() -> bool {
-    match crate::demo::unavailable(services().demo.is_some()) {
+    match crate::app::demo::unavailable(services().demo.is_some()) {
         Some(m) => {
             notice::post(m);
             true
@@ -527,7 +527,7 @@ pub fn ConversationActionsMenu(id: &str) {
 /// The computer menu's rows. The session's current computer is checked, as the IDE menu checks
 /// its current IDE. Before the session's computer is known (and in the demo, which never asks),
 /// the current one is the local computer, the same fallback the trigger label uses.
-pub(crate) fn computer_pop_rows(computers: &[ember_client::state::Computer], current_id: Option<&str>) -> Vec<PopRow> {
+pub(crate) fn computer_pop_rows(computers: &[crate::core::state::Computer], current_id: Option<&str>) -> Vec<PopRow> {
     if computers.is_empty() {
         return vec![PopRow { title: "등록된 컴퓨터가 없습니다".into(), ..Default::default() }];
     }
@@ -819,7 +819,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                             .map(|v| (v.record.project.clone(), v.record.cwd.clone()))
                     })
                     .unwrap_or_default();
-                ide.set(Some(Ok(crate::demo::ide_launch(&sid, &proj, &cwd))));
+                ide.set(Some(Ok(crate::app::demo::ide_launch(&sid, &proj, &cwd))));
                 return;
             }
             let a = sid.clone();
@@ -1025,15 +1025,15 @@ pub fn ConversationView(id: &str, embedded: bool) {
     let ide_project = super::session::session_project(&sid);
     let ide_prefs = ui.prefs.get();
     let ide_now = ide.get();
-    let remembered = ide_prefs.ide_for(&ide_project, crate::ide::effective_default_ide(ide_now.as_ref()));
-    let ide_choices = crate::ui::session::ide_choices(remembered);
+    let remembered = ide_prefs.ide_for(&ide_project, crate::app::ide::effective_default_ide(ide_now.as_ref()));
+    let ide_choices = crate::app::ui::session::ide_choices(remembered);
     let ide_rows = super::session::with_ember_notice(
         super::session::ide_pop_rows(&ide_choices, remembered),
         &ide_choices,
         ide_now.as_ref(),
     );
     let current_computer = computer.get();
-    let ide_sub = crate::ui::session::ide_menu_subtitle(
+    let ide_sub = crate::app::ui::session::ide_menu_subtitle(
         current_computer.as_ref().map(|c| c.computer.name.as_str()),
         &record.cwd,
     );
@@ -1160,7 +1160,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     PopMenu {
                                         name: super::a11y::IDE_PICKER,
                                         kind: PopKind::Drop,
-                                        head: crate::ui::session::IDE_MENU_HEAD,
+                                        head: crate::app::ui::session::IDE_MENU_HEAD,
                                         sub: ide_sub.as_deref(),
                                         rows: &ide_rows,
                                         align: compose_rust::PopoverAlign::End,
@@ -1383,14 +1383,14 @@ pub fn ConversationView(id: &str, embedded: bool) {
                             0.0
                         };
                         let side_w = if window.width_dp >= 900.0 {
-                            crate::ui::session::SIDE_LIST_W
+                            crate::app::ui::session::SIDE_LIST_W
                         } else if window.width_dp > 560.0 {
                             64.0
                         } else {
                             0.0
                         };
                         let rpanel_w = if window.width_dp >= 840.0 {
-                            crate::ui::session::INFO_PANEL_W
+                            crate::app::ui::session::INFO_PANEL_W
                         } else {
                             0.0
                         };
@@ -2329,7 +2329,7 @@ pub fn TeamPanel(session: &str) {
         .filter(|t| {
             !matches!(
                 t.status,
-                ember_client::wire::TaskStatus::Done | ember_client::wire::TaskStatus::Cancelled
+                crate::core::wire::TaskStatus::Done | crate::core::wire::TaskStatus::Cancelled
             )
         })
         .count();
@@ -2565,7 +2565,7 @@ mod tests {
 
     #[test]
     fn fr_l5_conversation_view_renders_demo_transcript_and_approval_in_compose_rust() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         services().open_session("demo-s1");
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(host_conversation_s1)));
@@ -2685,7 +2685,7 @@ mod tests {
             call_id: "c1".into(),
             name: "Edit".into(),
             input: serde_json::json!({"file_path": "/work/src/config.rs"}),
-            result: Some(ember_client::transcript::ToolOutput {
+            result: Some(crate::core::transcript::ToolOutput {
                 output: "--- a/src/config.rs\n+++ b/src/config.rs\n@@ -1,3 +1,4 @@\n fn keep() {}\n+fn added() {}\n+fn more() {}\n fn tail() {}\n".into(),
                 is_error: false,
             }),
@@ -2700,7 +2700,7 @@ mod tests {
     fn fr_l5_file_change_is_an_unframed_summary_row_over_the_changed_lines() {
         // #535, mockup `session.js` `m.k==="edit"`: `<details open><summary class="cmd">`, no
         // card. The app drew a bordered card, the context lines and a `-0` pill.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = emitted(edit_row);
         assert!(!nodes.iter().any(|n| n.mods.iter().any(|m| m.starts_with("Border"))), "no frame around a file change");
         for t in ["config.rs", "+2", "+fn added() {}", "+fn more() {}"] {
@@ -2761,7 +2761,7 @@ mod tests {
     fn fr_l5_resolved_approval_folds_into_one_row() {
         // #536, mockup: `<div class="cmd">` with the shield, the command and the pill. The app
         // kept the whole card with its title.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = emitted(resolved_row);
         assert!(!nodes.iter().any(|n| n.mods.iter().any(|m| m.starts_with("Border"))), "no card");
         assert!(has_text(&nodes, "cargo test --locked") && has_text(&nodes, "허용함"));
@@ -2778,7 +2778,7 @@ mod tests {
         // command; the app pushed it to the row's end. The command is now the name of
         // `NameThenPill`: a measuring copy and the visible text, both in the mono face, and the
         // pill in the measured box after it.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = emitted(resolved_row);
         let want = format!("Text=String({:?})", "cargo test --locked");
         let copies: Vec<&Emitted> = nodes.iter().filter(|n| n.props.contains(&want)).collect();
@@ -2807,7 +2807,7 @@ mod tests {
     fn fr_l5_pending_approval_card_has_the_line_border_and_the_mockup_buttons() {
         // Review SE6, `session.css` `.approve{border:1px solid var(--line);border-radius:var(--r);
         // padding:14px var(--sp4)}`; buttons `.btn.sm` (32 high, 13 px).
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let nodes = emitted(pending_row);
         let line = format!("{:?}", compose_rust::schema::Modifier::Border { width: 1.0, paint: paint(p.line) });
@@ -2857,7 +2857,7 @@ mod tests {
     fn fr_t12_card_without_allow_always_sends_once_and_deny_only() {
         // FR-T12 (#380) on this branch's card (FR-L5): `allow_always: false` draws 허용 and
         // 거부 in the FlowRow and no 항상 허용; the server note is the body.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = emitted(pending_once_only_row);
         assert!(nodes.iter().any(|n| n.widget == "FlowRow"));
         assert!(has_text(&nodes, tool_card::ALLOW_ONCE) && has_text(&nodes, tool_card::DENY));
@@ -2877,7 +2877,7 @@ mod tests {
         // Review SE9: the mockup's conversation (`.detail{background:var(--surface)}`) is white
         // (`#ffffff`, dark `#292927`); the app left it on the window `bg`, so the cards and the
         // composer floated on grey. The view's root box sends the surface fill itself.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         services().open_session("demo-s1");
         for content in [host_conversation_s1 as fn(), host_conversation_s1_embedded as fn()] {
             let mut host = Host::new(move || Box::new(Recomposer::new(content)));
@@ -2904,7 +2904,7 @@ mod tests {
 
     #[test]
     fn fr_l10_4_computer_menu_checks_only_the_current_computer() {
-        let cs = crate::demo::computers();
+        let cs = crate::app::demo::computers();
         let chosen = |rows: &[PopRow]| rows.iter().map(|r| r.chosen).collect::<Vec<_>>();
         assert_eq!(chosen(&computer_pop_rows(&cs, Some("studio"))), [false, true]);
         assert_eq!(chosen(&computer_pop_rows(&cs, Some("local"))), [true, false]);
@@ -2930,12 +2930,12 @@ mod tests {
 
     #[test]
     fn fr_l10_4_conversation_menus_are_anchored_popovers_not_option_sheets() {
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         services().open_session("demo-s1");
         let mut host = Host::new(|| Box::new(Recomposer::new(host_conversation_s1)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
 
         let popover_ids: Vec<u32> = batch
             .iter()
@@ -2997,7 +2997,7 @@ mod tests {
     fn fr_l6_embedded_composer_shows_send_beside_stop_when_busy() {
         // FR-L6: while the agent is busy, the embedded composer renders both StopCircleButton and
         // SendCircleButton in the same row so the user can queue a follow-up by tap as well as Enter.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let stop_bg = format!("{:?}", compose_rust::schema::Modifier::Background(paint(p.red.strong)));
         let send_bg = format!("{:?}", compose_rust::schema::Modifier::Background(paint(p.ink)));
@@ -3012,8 +3012,8 @@ mod tests {
                 && n.mods.iter().any(|m| m == "Width(32.0)")
                 && n.mods.iter().any(|m| m == "Height(32.0)")
                 && n.props.iter().any(|prop| prop.starts_with("OnClick="))
-                && (n.mods.iter().any(|m| m.contains(crate::ui::cr::a11y::SEND))
-                    || n.props.iter().any(|prop| prop.contains(crate::ui::cr::a11y::SEND)))
+                && (n.mods.iter().any(|m| m.contains(crate::app::ui::cr::a11y::SEND))
+                    || n.props.iter().any(|prop| prop.contains(crate::app::ui::cr::a11y::SEND)))
         };
 
         // Busy session (SessionStatus::Running): both stop and send sit in the composer row.
@@ -3036,7 +3036,7 @@ mod tests {
             call_id: call_id.into(),
             name: "Bash".into(),
             input: serde_json::json!({ "command": cmd }),
-            result: Some(ember_client::transcript::ToolOutput {
+            result: Some(crate::core::transcript::ToolOutput {
                 output: String::new(),
                 is_error: false,
             }),
@@ -3064,7 +3064,7 @@ mod tests {
         use compose_rust::PropertyKind;
         use std::collections::HashMap;
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(consecutive_shell_rows)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let initial_texts = texts(&batch);

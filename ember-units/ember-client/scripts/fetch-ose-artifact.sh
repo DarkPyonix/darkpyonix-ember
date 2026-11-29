@@ -3,8 +3,8 @@
 # unpack it. Prints the server launcher path (…/bin/dpx-ose-server, on Windows
 # …/bin/dpx-ose-server.cmd) on stdout, nothing else, so:
 #
-#   export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"
-#   cargo test --manifest-path ember-units/ember-client/editor-conn/Cargo.toml --test live_ose -- --ignored --nocapture
+#   export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
+#   cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture
 #
 # Picks the most recent *successful* run of .github/workflows/test-ose.yml that still has an
 # unexpired artifact named dpx-ose-<target> (pull-request runs and dispatches limited to other
@@ -13,7 +13,7 @@
 #
 # Release mode (SPEC FR-W4 acceptance step 5, the Pi and Mac release check):
 #
-#   OSE_RELEASE=ose-v1.139.1 ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh
+#   OSE_RELEASE=ose-v1.139.1 ember-units/ember-client/scripts/fetch-ose-artifact.sh
 #
 # downloads dpx-ose-<tag>-<target>.tar.gz and SHA256SUMS from that GitHub release instead of a
 # workflow run. The archive must be listed in SHA256SUMS and match it, or nothing is unpacked.

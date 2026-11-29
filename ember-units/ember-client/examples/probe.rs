@@ -10,10 +10,10 @@
 
 use std::time::Duration;
 
-use ember_editor_conn::handshake::{self, ConnectOptions, ConnectionType};
-use ember_editor_conn::ipc::IpcClient;
-use ember_editor_conn::management::{self, RemoteAgentConnectionContext};
-use ember_editor_conn::PINNED_COMMIT;
+use ember_client::editor_conn::handshake::{self, ConnectOptions, ConnectionType};
+use ember_client::editor_conn::ipc::IpcClient;
+use ember_client::editor_conn::management::{self, RemoteAgentConnectionContext};
+use ember_client::editor_conn::PINNED_COMMIT;
 use tokio::net::TcpStream;
 
 async fn within<T>(step: &str, secs: u64, fut: impl std::future::Future<Output = T>) -> T {

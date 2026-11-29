@@ -6,9 +6,9 @@
 use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use ember_client::api::Api;
-use ember_client::owner::{self, OwnerKey};
-use ember_client::wire::ApprovalDecision;
+use ember_client::core::api::Api;
+use ember_client::core::owner::{self, OwnerKey};
+use ember_client::core::wire::ApprovalDecision;
 use ember_server::owner::{RouteClass, ROUTES};
 
 fn sample(template: &str) -> String {
@@ -21,7 +21,7 @@ fn sample(template: &str) -> String {
 fn fr_s12_client_owner_routes_match_the_server() {
     let server: Vec<(&str, &str)> =
         ROUTES.iter().filter(|(_, _, c)| *c == RouteClass::Owner).map(|(m, t, _)| (*m, *t)).collect();
-    assert_eq!(owner::OWNER_ROUTES, server.as_slice(), "ember-units/ember-client/core/src/owner.rs OWNER_ROUTES is out of date");
+    assert_eq!(owner::OWNER_ROUTES, server.as_slice(), "ember-units/ember-client/src/core/owner.rs OWNER_ROUTES is out of date");
     for (m, template, class) in ROUTES {
         let method = Method::from_bytes(m.as_bytes()).unwrap();
         let path = sample(template);
@@ -138,7 +138,7 @@ fn fr_s12_the_key_is_not_kept_for_a_remote_host() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn fr_s12_client_claims_a_key_the_server_accepts() {
-    use ember_client::owner::{OwnerLink, OwnerMessage};
+    use ember_client::core::owner::{OwnerLink, OwnerMessage};
     use ember_server::agents::scripted::ScriptedAdapter;
     use ember_server::agents::AgentAdapter;
     use ember_server::auth::{self, ServerAuth};
@@ -202,7 +202,7 @@ async fn fr_s12_client_claims_a_key_the_server_accepts() {
     // The owner layer lets the call through: the handler answers that the session is unknown.
     let err = api.set_approve_all("nope", true).await.unwrap_err();
     assert!(!err.is_owner_required(), "{err:?}");
-    assert!(matches!(err, ember_client::api::ApiError::Status { status: 404, .. }), "{err:?}");
+    assert!(matches!(err, ember_client::core::api::ApiError::Status { status: 404, .. }), "{err:?}");
 
     // The key dies with the link.
     drop(link);

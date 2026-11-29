@@ -9,17 +9,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_editor::{EditorSession, InMemorySecretStore, SecretStore, SessionConfig};
-use ember_editor_conn::actors::generated::main_thread_secret_state;
-use ember_editor_conn::exthost::{MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
-use ember_editor_conn::frame::{Frame, FrameDecoder, MessageType};
-use ember_editor_conn::ipc::{
+use ember_client::editor::{EditorSession, InMemorySecretStore, SecretStore, SessionConfig};
+use ember_client::editor_conn::actors::generated::main_thread_secret_state;
+use ember_client::editor_conn::exthost::{MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
+use ember_client::editor_conn::frame::{Frame, FrameDecoder, MessageType};
+use ember_client::editor_conn::ipc::{
     decode_message, deserialize, encode_message, request_type, response_type, IpcValue,
 };
-use ember_editor_conn::rpc::{Arg, Reply, RpcMessage};
-use ember_editor_conn::rpc_ids;
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::PINNED_COMMIT;
+use ember_client::editor_conn::rpc::{Arg, Reply, RpcMessage};
+use ember_client::editor_conn::rpc_ids;
+use ember_client::editor_conn::uri::UriComponents;
+use ember_client::editor_conn::PINNED_COMMIT;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, oneshot};

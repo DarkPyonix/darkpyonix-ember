@@ -5,7 +5,7 @@
 //! belongs to, which layout a window size gets) are plain functions and enums at the top of
 //! this file, tested without a renderer. The components below draw them.
 
-use crate::ui::Route;
+use crate::app::ui::Route;
 
 
 // ---------------------------------------------------------------------------------------------
@@ -55,22 +55,22 @@ impl NavMenu {
     /// these itself.
     pub fn svg(self) -> &'static str {
         match self {
-            NavMenu::Home => include_str!("../../assets/nav/home.svg"),
-            NavMenu::Projects => include_str!("../../assets/nav/folder.svg"),
-            NavMenu::Sessions => include_str!("../../assets/nav/grid.svg"),
-            NavMenu::Channels => include_str!("../../assets/nav/hash.svg"),
-            NavMenu::Routines => include_str!("../../assets/nav/repeat.svg"),
-            NavMenu::VersionControl => include_str!("../../assets/nav/git.svg"),
-            NavMenu::Agents => include_str!("../../assets/nav/cpu.svg"),
-            NavMenu::Files => include_str!("../../assets/nav/arrows-right-left.svg"),
+            NavMenu::Home => include_str!("../../../assets/nav/home.svg"),
+            NavMenu::Projects => include_str!("../../../assets/nav/folder.svg"),
+            NavMenu::Sessions => include_str!("../../../assets/nav/grid.svg"),
+            NavMenu::Channels => include_str!("../../../assets/nav/hash.svg"),
+            NavMenu::Routines => include_str!("../../../assets/nav/repeat.svg"),
+            NavMenu::VersionControl => include_str!("../../../assets/nav/git.svg"),
+            NavMenu::Agents => include_str!("../../../assets/nav/cpu.svg"),
+            NavMenu::Files => include_str!("../../../assets/nav/arrows-right-left.svg"),
         }
     }
 }
 
-pub const ICON_MORE_SVG: &str = include_str!("../../assets/nav/more.svg");
-pub const ICON_SUN_SVG: &str = include_str!("../../assets/nav/sun.svg");
-pub const ICON_MOON_SVG: &str = include_str!("../../assets/nav/moon.svg");
-pub const ICON_GEAR_SVG: &str = include_str!("../../assets/nav/gear.svg");
+pub const ICON_MORE_SVG: &str = include_str!("../../../assets/nav/more.svg");
+pub const ICON_SUN_SVG: &str = include_str!("../../../assets/nav/sun.svg");
+pub const ICON_MOON_SVG: &str = include_str!("../../../assets/nav/moon.svg");
+pub const ICON_GEAR_SVG: &str = include_str!("../../../assets/nav/gear.svg");
 
 /// `svg` with its `currentColor` stroke set to `argb` (alpha dropped), drawn to fill its box.
 /// The root takes width/height 100% (with the icon's viewBox) because SVG root sizes are pixels:
@@ -306,10 +306,10 @@ pub fn caption_reserved_width(windows: bool) -> f32 {
 }
 
 /// The temporary Ember logo (logo B, phoenix fold; D35, rework pending).
-pub const MARK_SVG: &str = include_str!("../../assets/brand/mark.svg");
-pub const MARK_SM_SVG: &str = include_str!("../../assets/brand/mark-sm.svg");
-pub const APP_ICON_SVG: &str = include_str!("../../assets/brand/app-icon.svg");
-pub const FAVICON_SVG: &str = include_str!("../../assets/brand/favicon.svg");
+pub const MARK_SVG: &str = include_str!("../../../assets/brand/mark.svg");
+pub const MARK_SM_SVG: &str = include_str!("../../../assets/brand/mark-sm.svg");
+pub const APP_ICON_SVG: &str = include_str!("../../../assets/brand/app-icon.svg");
+pub const FAVICON_SVG: &str = include_str!("../../../assets/brand/favicon.svg");
 
 /// Up to this size (dp) the small mark is used, above it the full one.
 pub const MARK_SM_MAX: f32 = 32.0;

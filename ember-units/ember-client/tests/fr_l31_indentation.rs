@@ -3,14 +3,14 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::ReadPurpose;
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{
+use ember_client::editor::engine::ReadPurpose;
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{
     CoreOptions, Effect, Indentation, IndentationAction, Input, SessionCore, SessionUpdate,
     WidgetCommand, WidgetEvent, WidgetPos, WidgetRange,
 };
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 fn core(t0: Instant) -> SessionCore {

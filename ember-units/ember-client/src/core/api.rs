@@ -8,11 +8,11 @@
 //!   devices on its allow-list (`FR-N3`). Each request runs on a fresh stream of one cached
 //!   connection; the push socket ([`Api::open_push`]) gets its own stream.
 
-use crate::transfers::TransferTarget;
+use crate::core::transfers::TransferTarget;
 use std::fmt;
 use std::sync::Arc;
 
-use ember_transport::{Dialer, PeerAddr, PowerState};
+use ember_network::transport::{Dialer, PeerAddr, PowerState};
 use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -22,12 +22,12 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::WebSocketStream;
 
-use crate::wire::{
+use crate::core::wire::{
     ApprovalDecision, DailyUsage, DetectedAgent, MentionCandidate, NewSession, Project, SearchHit, SessionDetail, SessionPatch,
     QuestionAnswer, SessionRecord, StoredEvent, TeamMail, TeamMember, TeamView,
 };
-use crate::channels::{Allowance, AllowanceBody, Channel, ChannelMessage, CreatedInvite, Guest, Invite, FeedAnswer, FeedDecision, FeedItem, MentionPreview, MentionPreviewRequest, MessagesQuery, NewChannel, NewChannelMessage, ReadBody};
-use crate::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
+use crate::core::channels::{Allowance, AllowanceBody, Channel, ChannelMessage, CreatedInvite, Guest, Invite, FeedAnswer, FeedDecision, FeedItem, MentionPreview, MentionPreviewRequest, MessagesQuery, NewChannel, NewChannelMessage, ReadBody};
+use crate::core::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
 
 /// Transport service name of the server API (matches `ember_server::transport::SERVER_SERVICE`).
 pub const SERVER_SERVICE: &str = "ember-server";
@@ -727,7 +727,7 @@ pub struct Api {
     source: TokenSource,
     /// The owner key as the `X-Ember-Owner` value (`FR-S12`, #784), sent on owner routes on the
     /// plain HTTP reach only. In memory only, marked sensitive, shared by clones. It has no
-    /// environment or file source: it comes from a live claim ([`crate::owner::OwnerLink`]).
+    /// environment or file source: it comes from a live claim ([`crate::core::owner::OwnerLink`]).
     owner: Arc<std::sync::RwLock<Option<header::HeaderValue>>>,
 }
 
@@ -736,7 +736,7 @@ pub struct Api {
 enum TokenSource {
     /// Given by the caller, or no HTTP reach: never re-read.
     Fixed,
-    /// The environment or the token file, as [`crate::token::server_token_from_env`] finds it.
+    /// The environment or the token file, as [`crate::core::token::server_token_from_env`] finds it.
     Env,
     /// This token file (its first line).
     File(std::path::PathBuf),
@@ -752,9 +752,9 @@ struct Raw {
 impl Api {
     pub fn new(base_url: &str) -> ApiResult<Api> {
         // A server that is not local gets no token and none is read (FR-S11).
-        let token = crate::token::token_allowed_for(base_url).then(crate::token::server_token_from_env).flatten();
+        let token = crate::core::token::token_allowed_for(base_url).then(crate::core::token::server_token_from_env).flatten();
         let mut api = Api::with_token(base_url, token)?;
-        if crate::token::token_allowed_for(base_url) {
+        if crate::core::token::token_allowed_for(base_url) {
             api.source = TokenSource::Env;
         }
         Ok(api)
@@ -785,9 +785,9 @@ impl Api {
         }
         // The token goes only to a loopback or listed host (FR-S11).
         let auth = token
-            .filter(|_| crate::token::token_allowed_for(&base))
+            .filter(|_| crate::core::token::token_allowed_for(&base))
             .as_deref()
-            .and_then(crate::token::auth_headers);
+            .and_then(crate::core::token::auth_headers);
         // The header is added per request from `auth`, so a re-read token replaces it (#369).
         let builder = reqwest::Client::builder();
         Ok(Api {
@@ -872,7 +872,7 @@ impl Api {
             Reach::Peer { dialer, addr } => {
                 let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
                 let mut sender =
-                    ember_transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
+                    ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
                 let mut req = hyper::Request::builder()
                     .method(method)
                     .uri(format!("http://{PEER_HOST}/api{path}"))
@@ -906,7 +906,7 @@ impl Api {
             req = req.headers(headers);
         }
         if let Some(key) = owner {
-            req = req.header(crate::owner::OWNER_HEADER, key);
+            req = req.header(crate::core::owner::OWNER_HEADER, key);
         }
         if let Some(body) = json {
             req = req.json(body);
@@ -921,16 +921,16 @@ impl Api {
     }
 
     /// Sets or clears the owner key (`FR-S12`, #784), for this `Api` and its clones. Set it when
-    /// a claim is granted ([`crate::owner::OwnerMessage::Granted`]) and clear it when the claim
+    /// a claim is granted ([`crate::core::owner::OwnerMessage::Granted`]) and clear it when the claim
     /// link closes. The key is sent as `X-Ember-Owner` on owner routes
-    /// ([`crate::owner::owner_route`]) and only where the server token is sent: a loopback or
+    /// ([`crate::core::owner::owner_route`]) and only where the server token is sent: a loopback or
     /// listed host over plain HTTP, never over the transport. False when the key cannot be a
     /// header value, or this `Api` has nowhere to send it; nothing is stored then.
-    pub fn set_owner_key(&self, key: Option<&crate::owner::OwnerKey>) -> bool {
+    pub fn set_owner_key(&self, key: Option<&crate::core::owner::OwnerKey>) -> bool {
         let value = match key {
             None => None,
             Some(k) => {
-                if !matches!(self.reach, Reach::Http(_)) || !crate::token::token_allowed_for(&self.base) {
+                if !matches!(self.reach, Reach::Http(_)) || !crate::core::token::token_allowed_for(&self.base) {
                     return false;
                 }
                 let Ok(mut v) = header::HeaderValue::from_str(k.expose()) else { return false };
@@ -951,7 +951,7 @@ impl Api {
     /// when one is set and the route is an owner route.
     fn owner_header(&self, method: &Method, path: &str) -> Option<header::HeaderValue> {
         let key = self.owner.read().unwrap_or_else(|e| e.into_inner()).clone()?;
-        crate::owner::owner_route(method, &format!("/api{path}")).then_some(key)
+        crate::core::owner::owner_route(method, &format!("/api{path}")).then_some(key)
     }
 
     /// Re-reads the server token from the environment or the token file (FR-S11) when this `Api`
@@ -959,15 +959,15 @@ impl Api {
     /// differs from the one in use, so the caller retries; the server rotated it
     /// (`POST /api/server-token/rotate`, #369). The token goes only to a loopback or listed host.
     pub fn reload_token(&self) -> bool {
-        if !crate::token::token_allowed_for(&self.base) {
+        if !crate::core::token::token_allowed_for(&self.base) {
             return false;
         }
         let token = match &self.source {
             TokenSource::Fixed => return false,
-            TokenSource::Env => crate::token::server_token_from_env(),
+            TokenSource::Env => crate::core::token::server_token_from_env(),
             TokenSource::File(path) => Self::read_first_line(path),
         };
-        let Some(fresh) = token.as_deref().and_then(crate::token::auth_headers) else {
+        let Some(fresh) = token.as_deref().and_then(crate::core::token::auth_headers) else {
             return false;
         };
         let mut cur = self.auth.write().unwrap_or_else(|e| e.into_inner());
@@ -980,7 +980,7 @@ impl Api {
     }
 
     /// Where this `Api` looked for its server token, for a message after a 401 (FR-S11, #982):
-    /// `EMBER_SERVER_TOKEN` and the token files in lookup order ([`crate::token::TokenLookup`]),
+    /// `EMBER_SERVER_TOKEN` and the token files in lookup order ([`crate::core::token::TokenLookup`]),
     /// or the one token file of [`Api::with_token_file`]. Empty when the token was given by the
     /// caller or is not sent at all (over the transport). Never holds the token itself.
     pub fn token_lookup(&self) -> Vec<String> {
@@ -989,7 +989,7 @@ impl Api {
         }
         match &self.source {
             TokenSource::Fixed => Vec::new(),
-            TokenSource::Env => crate::token::TokenLookup::from_process().describe(),
+            TokenSource::Env => crate::core::token::TokenLookup::from_process().describe(),
             TokenSource::File(path) => vec![path.display().to_string()],
         }
     }
@@ -1045,7 +1045,7 @@ impl Api {
 
     /// One request below `/api` (`path` may carry a query string), answered with the status and
     /// the body as they came, whatever the status. For the app's calls this crate does not wrap
-    /// yet (`ember-units/ember-client/app/src/server.rs`), so they take the same reach, over plain HTTP with the
+    /// yet (`ember-units/ember-client/src/app/server.rs`), so they take the same reach, over plain HTTP with the
     /// token and owner key rules of every other call, or over the transport (SPEC `FR-N9`).
     pub async fn raw_request(
         &self,
@@ -1088,13 +1088,13 @@ impl Api {
 
     /// Opens the file watch socket of `computer` (`GET /api/computers/{id}/fs/watch`, SPEC
     /// `FR-W4d`, #460), over plain HTTP with the server token or over the transport.
-    pub async fn watch_fs(&self, computer: &str) -> ApiResult<crate::fs_watch::FsWatch> {
+    pub async fn watch_fs(&self, computer: &str) -> ApiResult<crate::core::fs_watch::FsWatch> {
         let path = format!("/computers/{}/fs/watch", seg(computer));
         let socket = match &self.reach {
             Reach::Peer { .. } => self.open_peer_socket(&path).await?,
             Reach::Http(_) => self.open_http_socket(&path).await?,
         };
-        Ok(crate::fs_watch::FsWatch::new(socket))
+        Ok(crate::core::fs_watch::FsWatch::new(socket))
     }
 
     /// A WebSocket at `path` (below `/api`) over plain HTTP (`ws://`) or TLS (`wss://` for an
@@ -1434,7 +1434,7 @@ impl Api {
 
     /// Every channel, or one project's. Entries carry `last_message` and `unread`, no `messages`.
     pub async fn channels(&self, project: Option<&str>) -> ApiResult<Vec<Channel>> {
-        let path = crate::channels::list_path(project).map_err(|e| ApiError::Decode(e.to_string()))?;
+        let path = crate::core::channels::list_path(project).map_err(|e| ApiError::Decode(e.to_string()))?;
         self.get(&path).await
     }
 
@@ -1450,7 +1450,7 @@ impl Api {
 
     /// Messages with `seq > after`, oldest first.
     pub async fn channel_messages(&self, id: &str, q: &MessagesQuery) -> ApiResult<Vec<ChannelMessage>> {
-        self.get(&crate::channels::messages_path(id, q)).await
+        self.get(&crate::core::channels::messages_path(id, q)).await
     }
 
     pub async fn post_channel_message(&self, id: &str, new: &NewChannelMessage) -> ApiResult<ChannelMessage> {
@@ -1461,7 +1461,7 @@ impl Api {
     /// Which member agents `text` would reach and which `@names` are not members (FR-T12, FR-T13).
     pub async fn preview_channel_mentions(&self, id: &str, text: &str) -> ApiResult<MentionPreview> {
         let body = serde_json::to_value(MentionPreviewRequest { text: text.to_string() }).expect("MentionPreviewRequest serialises");
-        Self::decode(self.post(&crate::channels::mentions_preview_path(id), body).await?)
+        Self::decode(self.post(&crate::core::channels::mentions_preview_path(id), body).await?)
     }
 
     /// Mark everything up to `upto` (default the latest) as read; the cursor only moves forward.
@@ -1472,20 +1472,20 @@ impl Api {
 
     /// The state of the guest door (FR-T14): on or off, its listen address and public URL, and
     /// whether the link needs a reachability check. Known before the first invite is made.
-    pub async fn guest_door(&self) -> ApiResult<crate::channels::GuestDoorState> {
-        self.get(crate::channels::GUEST_DOOR_PATH).await
+    pub async fn guest_door(&self) -> ApiResult<crate::core::channels::GuestDoorState> {
+        self.get(crate::core::channels::GUEST_DOOR_PATH).await
     }
 
     /// The feed of a channel (FR-T11): pending approvals and last-turn reports of its agents,
     /// newest first.
     pub async fn channel_feed(&self, id: &str) -> ApiResult<Vec<FeedItem>> {
-        self.get(&crate::channels::feed_path(id)).await
+        self.get(&crate::core::channels::feed_path(id)).await
     }
 
     /// Answer a pending approval from the feed; the server answers 204.
     pub async fn answer_channel_feed(&self, id: &str, approval_id: &str, decision: FeedDecision) -> ApiResult<()> {
         let body = serde_json::to_value(FeedAnswer { decision }).expect("FeedAnswer serialises");
-        self.post(&crate::channels::feed_answer_path(id, approval_id), body).await?;
+        self.post(&crate::core::channels::feed_answer_path(id, approval_id), body).await?;
         Ok(())
     }
 
@@ -1494,42 +1494,42 @@ impl Api {
     /// Create a single-use invite. The token and link are in this answer only. `None` lets the
     /// server pick its default TTL; the body is `{}` then, never empty.
     pub async fn create_invite(&self, channel: &str, ttl_hours: Option<u32>) -> ApiResult<CreatedInvite> {
-        let body = crate::channels::new_invite_body(ttl_hours);
-        Self::decode(self.post(&crate::channels::invites_path(channel), body).await?)
+        let body = crate::core::channels::new_invite_body(ttl_hours);
+        Self::decode(self.post(&crate::core::channels::invites_path(channel), body).await?)
     }
 
     /// Invites of a channel, newest first (no token, no link).
     pub async fn invites(&self, channel: &str) -> ApiResult<Vec<Invite>> {
-        self.get(&crate::channels::invites_path(channel)).await
+        self.get(&crate::core::channels::invites_path(channel)).await
     }
 
     /// Revoke an invite (204); also ends the guest made from it.
     pub async fn revoke_invite(&self, channel: &str, invite_id: &str) -> ApiResult<()> {
-        Self::check(self.send(Method::DELETE, &crate::channels::invite_path(channel, invite_id), None).await?)?;
+        Self::check(self.send(Method::DELETE, &crate::core::channels::invite_path(channel, invite_id), None).await?)?;
         Ok(())
     }
 
     /// Guests of a channel, newest first, revoked and expired ones included.
     pub async fn guests(&self, channel: &str) -> ApiResult<Vec<Guest>> {
-        self.get(&crate::channels::guests_path(channel)).await
+        self.get(&crate::core::channels::guests_path(channel)).await
     }
 
     /// Remove a guest (204): the credential and allowance end at once.
     pub async fn remove_guest(&self, channel: &str, guest_id: &str) -> ApiResult<()> {
-        Self::check(self.send(Method::DELETE, &crate::channels::guest_path(channel, guest_id), None).await?)?;
+        Self::check(self.send(Method::DELETE, &crate::core::channels::guest_path(channel, guest_id), None).await?)?;
         Ok(())
     }
 
     /// Allow the guest's mentions to reach agents for `hours` (1..=168); replaces any end time.
     pub async fn set_allowance(&self, channel: &str, guest_id: &str, hours: u32) -> ApiResult<Allowance> {
         let body = serde_json::to_value(AllowanceBody { hours }).expect("AllowanceBody serialises");
-        let path = crate::channels::guest_allow_path(channel, guest_id);
+        let path = crate::core::channels::guest_allow_path(channel, guest_id);
         Self::decode(self.send(Method::PUT, &path, Some(body)).await?)
     }
 
     /// Stop delivering the guest's mentions (204).
     pub async fn clear_allowance(&self, channel: &str, guest_id: &str) -> ApiResult<()> {
-        Self::check(self.send(Method::DELETE, &crate::channels::guest_allow_path(channel, guest_id), None).await?)?;
+        Self::check(self.send(Method::DELETE, &crate::core::channels::guest_allow_path(channel, guest_id), None).await?)?;
         Ok(())
     }
 
@@ -1741,12 +1741,12 @@ async fn tls_io(host: &str, _tcp: tokio::net::TcpStream) -> ApiResult<Box<dyn Pu
 impl Api {
     /// Everything the receiving computer holds: devices, transfers, offers, received files,
     /// history and settings.
-    pub async fn transfers(&self) -> ApiResult<crate::transfers::TransfersSnapshot> {
+    pub async fn transfers(&self) -> ApiResult<crate::core::transfers::TransfersSnapshot> {
         self.transfers_at(&TransferTarget::Server).await
     }
 
     /// [`Api::transfers`] of `target`.
-    pub async fn transfers_at(&self, target: &TransferTarget) -> ApiResult<crate::transfers::TransfersSnapshot> {
+    pub async fn transfers_at(&self, target: &TransferTarget) -> ApiResult<crate::core::transfers::TransfersSnapshot> {
         self.get(&target.prefix()).await
     }
 
@@ -1755,8 +1755,8 @@ impl Api {
         &self,
         from: &str,
         peer_id: Option<&str>,
-        files: &[crate::transfers::DeclaredFile],
-    ) -> ApiResult<crate::transfers::OfferCreated> {
+        files: &[crate::core::transfers::DeclaredFile],
+    ) -> ApiResult<crate::core::transfers::OfferCreated> {
         self.offer_transfer_at(&TransferTarget::Server, from, peer_id, files).await
     }
 
@@ -1766,25 +1766,25 @@ impl Api {
         target: &TransferTarget,
         from: &str,
         peer_id: Option<&str>,
-        files: &[crate::transfers::DeclaredFile],
-    ) -> ApiResult<crate::transfers::OfferCreated> {
+        files: &[crate::core::transfers::DeclaredFile],
+    ) -> ApiResult<crate::core::transfers::OfferCreated> {
         let body = json!({ "from": from, "peer_id": peer_id, "files": files });
         Self::decode(self.post(&format!("{}/offers", target.prefix()), body).await?)
     }
 
-    pub async fn accept_transfer_offer(&self, id: &str) -> ApiResult<crate::transfers::TransferItem> {
+    pub async fn accept_transfer_offer(&self, id: &str) -> ApiResult<crate::core::transfers::TransferItem> {
         self.accept_transfer_offer_at(&TransferTarget::Server, id).await
     }
 
-    pub async fn accept_transfer_offer_at(&self, target: &TransferTarget, id: &str) -> ApiResult<crate::transfers::TransferItem> {
+    pub async fn accept_transfer_offer_at(&self, target: &TransferTarget, id: &str) -> ApiResult<crate::core::transfers::TransferItem> {
         Self::decode(self.post(&format!("{}/offers/{}/accept", target.prefix(), seg(id)), json!({})).await?)
     }
 
-    pub async fn decline_transfer_offer(&self, id: &str) -> ApiResult<crate::transfers::HistoryRecord> {
+    pub async fn decline_transfer_offer(&self, id: &str) -> ApiResult<crate::core::transfers::HistoryRecord> {
         self.decline_transfer_offer_at(&TransferTarget::Server, id).await
     }
 
-    pub async fn decline_transfer_offer_at(&self, target: &TransferTarget, id: &str) -> ApiResult<crate::transfers::HistoryRecord> {
+    pub async fn decline_transfer_offer_at(&self, target: &TransferTarget, id: &str) -> ApiResult<crate::core::transfers::HistoryRecord> {
         Self::decode(self.post(&format!("{}/offers/{}/decline", target.prefix(), seg(id)), json!({})).await?)
     }
 
@@ -1797,7 +1797,7 @@ impl Api {
         offset: u64,
         data: &[u8],
         sha256: Option<&str>,
-    ) -> ApiResult<crate::transfers::TransferItem> {
+    ) -> ApiResult<crate::core::transfers::TransferItem> {
         self.transfer_chunk_at(&TransferTarget::Server, id, file, offset, data, sha256).await
     }
 
@@ -1810,7 +1810,7 @@ impl Api {
         offset: u64,
         data: &[u8],
         sha256: Option<&str>,
-    ) -> ApiResult<crate::transfers::TransferItem> {
+    ) -> ApiResult<crate::core::transfers::TransferItem> {
         use base64::Engine;
         let body = json!({
             "file": file,
@@ -1828,13 +1828,13 @@ impl Api {
 
     /// [`Api::transfer_resume_offset`] at `target`.
     pub async fn transfer_resume_offset_at(&self, target: &TransferTarget, id: &str, file: usize) -> ApiResult<u64> {
-        let r: crate::transfers::ResumeOffset =
+        let r: crate::core::transfers::ResumeOffset =
             self.get(&format!("{}/{}/resume-offset/{file}", target.prefix(), seg(id))).await?;
         Ok(r.offset)
     }
 
     /// Asks the receiver to verify and store the files of transfer `id`.
-    pub async fn complete_transfer(&self, id: &str) -> ApiResult<Vec<crate::transfers::StoredFile>> {
+    pub async fn complete_transfer(&self, id: &str) -> ApiResult<Vec<crate::core::transfers::StoredFile>> {
         self.complete_transfer_at(&TransferTarget::Server, id).await
     }
 
@@ -1843,17 +1843,17 @@ impl Api {
         &self,
         target: &TransferTarget,
         id: &str,
-    ) -> ApiResult<Vec<crate::transfers::StoredFile>> {
-        let r: crate::transfers::Completed =
+    ) -> ApiResult<Vec<crate::core::transfers::StoredFile>> {
+        let r: crate::core::transfers::Completed =
             Self::decode(self.post(&format!("{}/{}/complete", target.prefix(), seg(id)), json!({})).await?)?;
         Ok(r.stored)
     }
 
-    pub async fn pause_transfer(&self, id: &str) -> ApiResult<crate::transfers::TransferItem> {
+    pub async fn pause_transfer(&self, id: &str) -> ApiResult<crate::core::transfers::TransferItem> {
         self.transfer_control_at(&TransferTarget::Server, id, "pause").await
     }
 
-    pub async fn resume_transfer(&self, id: &str) -> ApiResult<crate::transfers::TransferItem> {
+    pub async fn resume_transfer(&self, id: &str) -> ApiResult<crate::core::transfers::TransferItem> {
         self.transfer_control_at(&TransferTarget::Server, id, "resume").await
     }
 
@@ -1863,12 +1863,12 @@ impl Api {
         target: &TransferTarget,
         id: &str,
         op: &str,
-    ) -> ApiResult<crate::transfers::TransferItem> {
+    ) -> ApiResult<crate::core::transfers::TransferItem> {
         Self::decode(self.post(&format!("{}/{}/{}", target.prefix(), seg(id), seg(op)), json!({})).await?)
     }
 
     /// Cancels an offer or a transfer; the receiver removes the partial files (`FR-F4`).
-    pub async fn cancel_transfer(&self, id: &str) -> ApiResult<crate::transfers::HistoryRecord> {
+    pub async fn cancel_transfer(&self, id: &str) -> ApiResult<crate::core::transfers::HistoryRecord> {
         self.cancel_transfer_at(&TransferTarget::Server, id).await
     }
 
@@ -1877,11 +1877,11 @@ impl Api {
         &self,
         target: &TransferTarget,
         id: &str,
-    ) -> ApiResult<crate::transfers::HistoryRecord> {
+    ) -> ApiResult<crate::core::transfers::HistoryRecord> {
         Self::decode(self.post(&format!("{}/{}/cancel", target.prefix(), seg(id)), json!({})).await?)
     }
 
-    pub async fn transfer_history(&self) -> ApiResult<Vec<crate::transfers::HistoryRecord>> {
+    pub async fn transfer_history(&self) -> ApiResult<Vec<crate::core::transfers::HistoryRecord>> {
         self.get("/transfers/history").await
     }
 
@@ -2508,7 +2508,7 @@ mod tests {
         let e = ApiError::NotAMember { message: "m".into(), unknown: vec![] };
         assert_eq!(e.code(), Some("not_a_member"));
         assert_eq!(ApiError::Unauthorized("x".into()).code(), None);
-        assert_eq!(crate::channels::new_invite_body(None), json!({}));
+        assert_eq!(crate::core::channels::new_invite_body(None), json!({}));
     }
 
     #[test]
@@ -2565,7 +2565,7 @@ mod tests {
             "fork_of": {"parent_id": "q", "turn_seq": 2, "forked_at": 9}
         }))
         .unwrap();
-        let info = crate::wire::ForkInfo::from(&d);
+        let info = crate::core::wire::ForkInfo::from(&d);
         assert!(info.can_fork);
         assert_eq!(info.turns, vec![2, 5]);
         assert_eq!(info.origin.unwrap().parent_id, "q");
@@ -2576,7 +2576,7 @@ mod tests {
             "live": false
         }))
         .unwrap();
-        assert!(!crate::wire::ForkInfo::from(&d).can_fork);
+        assert!(!crate::core::wire::ForkInfo::from(&d).can_fork);
     }
 
     #[test]
@@ -2614,7 +2614,7 @@ mod tests {
         let api = Api::new("http://h:1/").unwrap();
         assert_eq!(api.socket_url("/push"), api.push_url());
         assert_eq!(api.socket_url("/computers/c/terms/t/attach"), "ws://h:1/api/computers/c/terms/t/attach");
-        let net = ember_transport::mem::MemNetwork::new();
+        let net = ember_network::transport::mem::MemNetwork::new();
         let (device, server) = (net.transport(), net.transport());
         let peer = Api::over_transport(Dialer::new(device), PeerAddr::new(server.peer_id()));
         assert_eq!(peer.socket_url("/computers/c/terms/t/attach"), format!("ws://{PEER_HOST}/api/computers/c/terms/t/attach"));
@@ -2777,7 +2777,7 @@ impl ProjectPatchError {
 impl Api {
     /// `PATCH /projects/{name}` (FR-L26): only the fields set in `patch` are sent. Answers the
     /// updated project; a rename answers under the new name.
-    pub async fn patch_project(&self, name: &str, patch: &crate::wire::ProjectPatch) -> Result<Project, ProjectPatchError> {
+    pub async fn patch_project(&self, name: &str, patch: &crate::core::wire::ProjectPatch) -> Result<Project, ProjectPatchError> {
         let body = serde_json::to_value(patch).expect("ProjectPatch serialises");
         let raw = self.send(Method::PATCH, &format!("/projects/{}", seg(name)), Some(body)).await?;
         if !raw.status.is_success() {
@@ -2801,7 +2801,7 @@ impl Api {
 #[cfg(test)]
 mod project_patch_tests {
     use super::*;
-    use crate::wire::{MemberDefaults, ProjectPatch};
+    use crate::core::wire::{MemberDefaults, ProjectPatch};
 
     #[test]
     fn fr_l26_a_patch_sends_only_its_set_fields() {

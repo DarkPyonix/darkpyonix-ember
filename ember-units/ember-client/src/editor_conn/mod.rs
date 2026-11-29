@@ -1,4 +1,4 @@
-//! ember-editor-conn: the connection layer of Ember's editor core (M8, SPEC §E).
+//! ember_client::editor_conn: the connection layer of Ember's editor core (M8, SPEC §E).
 //!
 //! Ember's IDE window draws the Code-OSS workbench natively (dioxus-compose, no webview, no JS
 //! engine). Everything the workbench's JavaScript used to do to talk to a Code-OSS server is done
@@ -28,7 +28,7 @@
 //! | [`coverage`]  | the protocol coverage ledger `coverage.toml` (FR-E9)              |
 //!
 //! Everything is generic over `AsyncRead + AsyncWrite`, so the same code rides a plain TCP socket,
-//! a TLS stream, or an `ember-transport` stream later.
+//! a TLS stream, or an `ember-network` transport stream later.
 //!
 //! **Version pinning.** The wire format is not a public contract. All facts here were read at
 //! Code-OSS commit [`PINNED_COMMIT`] (release tag [`PINNED_VERSION`]), the release OSE is built
@@ -193,13 +193,13 @@ mod tests {
     /// crate must be pinned to the same tag.
     #[test]
     fn pin_matches_ose_version() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/scripts/ose/VERSION");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/ose/VERSION");
         let version = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         assert_eq!(
             version.trim(),
             PINNED_VERSION,
-            ".github/scripts/ose/VERSION and ember_editor_conn::PINNED_VERSION differ: regenerate src/rpc_ids.rs with \
-             ember-units/ember-client/editor-conn/scripts/gen_rpc_ids.sh at the new tag and update PINNED_VERSION / PINNED_COMMIT"
+            ".github/scripts/ose/VERSION and crate::editor_conn::PINNED_VERSION differ: regenerate src/rpc_ids.rs with \
+             ember-units/ember-client/scripts/gen_rpc_ids.sh at the new tag and update PINNED_VERSION / PINNED_COMMIT"
         );
     }
 

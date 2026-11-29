@@ -9,7 +9,7 @@
 //! | TYPE u8 | ID u32be | ACK u32be | DATA_LENGTH u32be | DATA ... |
 //! ```
 
-use crate::{Error, Result};
+use crate::editor_conn::{Error, Result};
 
 /// `ProtocolConstants.HeaderLength`.
 pub const HEADER_LEN: usize = 13;

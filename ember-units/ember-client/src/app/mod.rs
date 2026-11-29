@@ -7,7 +7,7 @@
 //! - [`config`]: server URL and data paths.
 //! - [`device_link`]: the app as a device of a server over the transport (FR-N9, #856).
 //! - [`demo`]: the data served inside the app when no server is given (demo only, #199).
-//! - [`services`]: tokio runtime, `ember_client::Client`, extra server API, outbox.
+//! - [`services`]: tokio runtime, `crate::core::Client`, extra server API, outbox.
 //! - [`bridge`]: client changes → UI signals.
 //! - [`model`]: pure view models (tested).
 //! - [`owner_claim`]: the owner-presence claim at start (FR-S12, #842).
@@ -43,12 +43,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use dioxus_compose::prelude::*;
 
-use ember_client::Client;
+use crate::core::Client;
 
-use crate::config::AppConfig;
-use crate::model::Outbox;
-use crate::server::ServerApi;
-use crate::services::{Services, install, services};
+use crate::app::config::AppConfig;
+use crate::app::model::Outbox;
+use crate::app::server::ServerApi;
+use crate::app::services::{Services, install, services};
 
 /// Build the services, start the client, open the window. Returns when the window closes.
 pub fn launch() {
@@ -82,7 +82,7 @@ pub(crate) fn prepare() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("EMBER_LOG").unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("warn,ember_app=info,ember_client=info")
+                tracing_subscriber::EnvFilter::new("warn,ember_client::app=info,ember_client::core=info")
             }),
         )
         .try_init();
@@ -92,7 +92,7 @@ pub(crate) fn prepare() {
     // on Windows a program started from the Start menu has no HOME, and a server in WSL writes
     // its token where the Windows app cannot see it.
     if let Some(dir) = config.data_dir.as_deref() {
-        ember_client::token::set_app_data_dir(dir);
+        crate::core::token::set_app_data_dir(dir);
     }
     // Prefs first: the server address saved in 설정 decides the reach (FR-N9).
     let initial_prefs = config
@@ -223,7 +223,7 @@ fn server_choice_from_env(prefs: &prefs::Prefs) -> Result<Option<device_link::Pe
     config::server_choice(
         set(device_link::SERVER_PEER_ENV).as_deref(),
         set("EMBER_SERVER_URL").is_some(),
-        set(ember_transport::RELAY_URL_ENV).is_some(),
+        set(ember_network::transport::RELAY_URL_ENV).is_some(),
         prefs.server_peer.as_deref(),
         prefs.server_relay.as_deref(),
     )
@@ -302,7 +302,7 @@ fn claims_owner(launch: Launch) -> bool {
 fn start_owner_claim(name: String) {
     let s = services();
     let api = s.client.api();
-    let endpoint = ember_client::owner::OwnerEndpoint::from_env();
+    let endpoint = crate::core::owner::OwnerEndpoint::from_env();
     if !owner_claim::applicable(s.demo.is_some(), api.base_url(), api.peer().is_some(), endpoint.as_ref()) {
         return;
     }
@@ -327,12 +327,12 @@ fn start_self_update() {
 
 /// The claim's key goes to both HTTP clients of the app; its state goes to the screens.
 struct AppClaimHooks {
-    api: ember_client::api::Api,
+    api: crate::core::api::Api,
     server: ServerApi,
 }
 
 impl owner_claim::ClaimHooks for AppClaimHooks {
-    fn set_key(&self, key: Option<&ember_client::owner::OwnerKey>) -> bool {
+    fn set_key(&self, key: Option<&crate::core::owner::OwnerKey>) -> bool {
         let client = self.api.set_owner_key(key);
         let server = self.server.set_owner_key(key);
         client && server
@@ -358,7 +358,7 @@ pub(crate) fn shutdown() -> i32 {
     editor_backup::flush_on_exit();
     let s = services();
     // A save still on the wire finishes (bounded) before the process ends and cuts it off.
-    if !s.rt.block_on(ember_editor::writes::wait_settled(ember_editor::session::SHUTDOWN_WRITE_WAIT)) {
+    if !s.rt.block_on(crate::editor::writes::wait_settled(crate::editor::session::SHUTDOWN_WRITE_WAIT)) {
         tracing::warn!("a file save was still unfinished at exit");
     }
     let _guard = services::prefs_write_lock();
@@ -415,25 +415,25 @@ mod shutdown_tests {
     fn fr_l31_1_child_closes_the_editor() {
         let Ok(dir) = std::env::var(CHILD_DIR) else { return };
         let data = std::path::PathBuf::from(dir);
-        let config = crate::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data), None);
+        let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data), None);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let client = rt.block_on(ember_client::Client::new(config.client_config())).unwrap();
-        let server = crate::server::ServerApi::new(&config.server_url).unwrap();
-        let initial_prefs = crate::prefs::Prefs::default();
-        let s = crate::services::install(crate::services::Services {
+        let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
+        let server = crate::app::server::ServerApi::new(&config.server_url).unwrap();
+        let initial_prefs = crate::app::prefs::Prefs::default();
+        let s = crate::app::services::install(crate::app::services::Services {
             config,
             rt,
             client,
             server,
             demo: None,
-            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::model::Outbox::default())),
-            ui: crate::ui::coexist::SharedUi::new(initial_prefs.clone()),
+            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
+            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
             initial_prefs,
         });
         s.ui.standalone_editor.set(true);
         // In memory only (`update_prefs` would save at once): only the exit path writes it.
         let mut prefs = s.ui.prefs.get_untracked();
-        prefs.keymap = crate::ui::keymap::Keymap::JetBrains;
+        prefs.keymap = crate::app::ui::keymap::Keymap::JetBrains;
         s.ui.prefs.set(prefs);
         s.ui.close_editor();
         unreachable!("closing a standalone editor exits the process");
@@ -441,7 +441,7 @@ mod shutdown_tests {
 
     #[test]
     fn fr_l31_1_closing_the_editor_runs_shutdown_and_exits() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -452,27 +452,27 @@ mod shutdown_tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
         assert!(!stderr.contains("unreachable"), "{stderr}");
-        let saved = crate::prefs::load(&dir.path().join("prefs.json"));
-        assert_eq!(saved.keymap, crate::ui::keymap::Keymap::JetBrains, "prefs were not flushed on close");
+        let saved = crate::app::prefs::load(&dir.path().join("prefs.json"));
+        assert_eq!(saved.keymap, crate::app::ui::keymap::Keymap::JetBrains, "prefs were not flushed on close");
     }
 
     #[test]
     fn fr_l31_1_editor_close_flushes_prefs_and_cache_before_exit() {
-        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let path = dir.path().join("prefs.json");
-        let mut prefs = crate::prefs::Prefs::default();
-        prefs.keymap = crate::ui::keymap::Keymap::JetBrains;
-        prefs.set_ide_target("ember", crate::ide::IdeKind::VsCode);
+        let mut prefs = crate::app::prefs::Prefs::default();
+        prefs.keymap = crate::app::ui::keymap::Keymap::JetBrains;
+        prefs.set_ide_target("ember", crate::app::ide::IdeKind::VsCode);
         let mut cache_flushed = false;
         let code = super::flush_before_exit(Some(&path), &prefs, || {
-            assert_eq!(crate::prefs::load(&path), prefs);
+            assert_eq!(crate::app::prefs::load(&path), prefs);
             cache_flushed = true;
         });
         assert_eq!(code, 0);
         assert!(cache_flushed);
-        assert_eq!(crate::prefs::load(&path), prefs);
+        assert_eq!(crate::app::prefs::load(&path), prefs);
     }
 }
 

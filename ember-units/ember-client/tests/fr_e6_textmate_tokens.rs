@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ember_editor::coords::{WidgetPos, WidgetRange};
-use ember_editor::textmate::{parse_grammar, role_for_scopes, DocumentTokens, EditError, Grammar, GrammarSet, SyntaxRole, TooLarge, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_LINES};
+use ember_client::editor::coords::{WidgetPos, WidgetRange};
+use ember_client::editor::textmate::{parse_grammar, role_for_scopes, DocumentTokens, EditError, Grammar, GrammarSet, SyntaxRole, TooLarge, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_LINES};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/textmate")

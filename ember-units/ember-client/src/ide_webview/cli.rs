@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ember_bridge::OpenWindow;
+use crate::bridge::OpenWindow;
 
 pub const DEFAULT_TITLE: &str = "Ember IDE";
 pub const SMOKE_ENV: &str = "EMBER_IDE_WEBVIEW_SMOKE";
@@ -292,7 +292,9 @@ pub fn resolve_detached_url(origin: &str, request: &OpenWindow) -> Option<String
 pub fn take_url_env() -> Option<String> {
     let value = std::env::var(URL_ENV).ok();
     if value.is_some() {
-        std::env::remove_var(URL_ENV);
+        // SAFETY: called once at the start of `main`, before any thread or child process
+        // exists, so nothing reads or writes the environment at the same time.
+        unsafe { std::env::remove_var(URL_ENV) };
     }
     value
 }
@@ -470,7 +472,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_bridge::{Position, Workspace};
+    use crate::bridge::{Position, Workspace};
 
     #[test]
     fn fr_l7_cli_parses_required_and_optional_flags() {
@@ -654,7 +656,7 @@ mod tests {
         assert_eq!(URL_ENV, "EMBER_IDE_WEBVIEW_URL");
         assert!(usage().contains(URL_ENV));
         // `main` takes it before anything else and removes it from the environment.
-        let main_src = include_str!("main.rs");
+        let main_src = include_str!("mod.rs");
         let main_body = main_src.split("fn main()").nth(1).unwrap();
         assert!(main_body.find("cli::take_url_env()").unwrap() < main_body.find("tracing_subscriber").unwrap());
         let take = include_str!("cli.rs").split("pub fn take_url_env()").nth(1).unwrap();

@@ -7,8 +7,8 @@
 //! waits for this app's yes or no ([`Prompt::Pending`]).
 //!
 //! This module has no UI. [`on_message`], [`on_command`] and [`after_close`] are the pure
-//! transitions; [`drive`] owns the [`ember_client::owner::OwnerLink`] and runs them; [`ClaimHooks`] is how the
-//! driver hands the key to the [`ember_client::api::Api`] and the view to the screens.
+//! transitions; [`drive`] owns the [`crate::core::owner::OwnerLink`] and runs them; [`ClaimHooks`] is how the
+//! driver hands the key to the [`crate::core::api::Api`] and the view to the screens.
 //!
 //! The key is handed to [`ClaimHooks::set_key`] and to nothing else: it is never logged, never
 //! written to a file, and never part of [`ClaimState`], [`ClaimView`] or any `Debug` output.
@@ -17,7 +17,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use ember_client::owner::{OwnerEndpoint, OwnerKey, OwnerMessage};
+use crate::core::owner::{OwnerEndpoint, OwnerKey, OwnerMessage};
 use tokio::sync::mpsc;
 
 /// The name the server shows for this claimant.
@@ -158,7 +158,7 @@ pub fn applicable(demo: bool, base_url: &str, over_transport: bool, endpoint: Op
     let web = base_url.starts_with("http://") || base_url.starts_with("https://");
     // Loopback only: an empty host list leaves `EMBER_TOKEN_HOSTS` out. The claim door is on
     // this computer, so a server elsewhere is never claimed from here.
-    web && ember_client::token::token_allowed_for_hosts(base_url, "")
+    web && crate::core::token::token_allowed_for_hosts(base_url, "")
 }
 
 /// A refusal after which the driver claims again by itself (with the backoff).
@@ -335,8 +335,8 @@ pub fn sheet_open(view: &ClaimView, dismissed: Option<&str>) -> bool {
 }
 
 /// True for error text that carries a 403 `owner_required`: the code itself (as
-/// [`crate::server::ServerError`] prints it), or the server's message behind a 403 (as
-/// [`ember_client::api::ApiError`] prints it).
+/// [`crate::app::server::ServerError`] prints it), or the server's message behind a 403 (as
+/// [`crate::core::api::ApiError`] prints it).
 pub fn text_is_owner_required(text: &str) -> bool {
     text.contains("owner_required") || (text.contains("403") && text.contains("needs owner presence"))
 }
@@ -404,7 +404,7 @@ pub async fn drive(
     backoff: Backoff,
     mut cmds: mpsc::UnboundedReceiver<Command>,
 ) {
-    use ember_client::owner::OwnerLink;
+    use crate::core::owner::OwnerLink;
 
     let mut generation = 0u64;
     let mut attempt = 0u32;
@@ -737,7 +737,7 @@ mod tests {
 
     #[cfg(unix)]
     struct TestHooks {
-        api: ember_client::api::Api,
+        api: crate::core::api::Api,
         seen: Arc<Seen>,
     }
 
@@ -774,8 +774,8 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         // A relative path keeps the socket inside the repository and under the length limit
-        // of a unix socket path (the tests run in `ember-units/ember-client/app`).
-        let dir = std::path::Path::new("../../../.scratch/owner-claim-test");
+        // of a unix socket path (the tests run in `ember-units/ember-client`).
+        let dir = std::path::Path::new("../../.scratch/owner-claim-test");
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(format!("{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -815,7 +815,7 @@ mod tests {
             drop(lines);
         });
 
-        let api = ember_client::api::Api::with_token("http://127.0.0.1:1", None).unwrap();
+        let api = crate::core::api::Api::with_token("http://127.0.0.1:1", None).unwrap();
         let seen = Arc::new(Seen::default());
         let hooks = Arc::new(TestHooks { api: api.clone(), seen: seen.clone() });
         let (tx, rx) = mpsc::unbounded_channel();
@@ -870,7 +870,7 @@ mod tests {
 
         struct HandoffHooks {
             inner: TestHooks,
-            handoffs: std::sync::Mutex<crate::owner_handoff::Handoffs>,
+            handoffs: std::sync::Mutex<crate::app::owner_handoff::Handoffs>,
         }
         impl ClaimHooks for HandoffHooks {
             fn set_key(&self, key: Option<&OwnerKey>) -> bool {
@@ -887,12 +887,12 @@ mod tests {
             }
         }
 
-        let dir = std::path::Path::new("../../../.scratch/owner-claim-test");
+        let dir = std::path::Path::new("../../.scratch/owner-claim-test");
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(format!("{}-handoff.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let editor_name = crate::owner_handoff::claim_name(Some("tok1"));
+        let editor_name = crate::app::owner_handoff::claim_name(Some("tok1"));
         let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<serde_json::Value>();
         let door_name = editor_name.clone();
         let door = tokio::spawn(async move {
@@ -913,9 +913,9 @@ mod tests {
             let _ = lines.next_line().await;
         });
 
-        let api = ember_client::api::Api::with_token("http://127.0.0.1:1", None).unwrap();
+        let api = crate::core::api::Api::with_token("http://127.0.0.1:1", None).unwrap();
         let seen = Arc::new(Seen::default());
-        let mut handoffs = crate::owner_handoff::Handoffs::default();
+        let mut handoffs = crate::app::owner_handoff::Handoffs::default();
         handoffs.record("tok1".into(), 501, std::time::Instant::now());
         let hooks = Arc::new(HandoffHooks {
             inner: TestHooks { api: api.clone(), seen: seen.clone() },
@@ -944,13 +944,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn fr_s12_driver_without_a_door_backs_off_without_a_prompt() {
-        let api = ember_client::api::Api::with_token("http://127.0.0.1:1", None).unwrap();
+        let api = crate::core::api::Api::with_token("http://127.0.0.1:1", None).unwrap();
         let seen = Arc::new(Seen::default());
         let hooks = Arc::new(TestHooks { api: api.clone(), seen: seen.clone() });
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = ClaimHandle { tx };
         let backoff = Backoff { first_ms: 20, max_ms: 40 };
-        let missing = std::path::PathBuf::from("../../../.scratch/owner-claim-test/missing.sock");
+        let missing = std::path::PathBuf::from("../../.scratch/owner-claim-test/missing.sock");
         let driver = tokio::spawn(drive(OwnerEndpoint::Socket(missing), CLAIMANT_NAME.into(), hooks, backoff, rx));
         let lost = || seen.views.lock().unwrap().iter().filter(|x| matches!(x.state, ClaimState::Lost { .. })).count();
         for _ in 0..500 {

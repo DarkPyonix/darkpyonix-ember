@@ -2,13 +2,13 @@
 //! `EMBER_OSE_EXTENSIONS`, the `extensions` folder of an unpacked OSE server:
 //!
 //! ```sh
-//! export EMBER_OSE_EXTENSIONS="$(dirname "$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)")/../extensions"
-//! cargo test -p ember-editor --test textmate_real_grammars -- --ignored --nocapture
+//! export EMBER_OSE_EXTENSIONS="$(dirname "$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)")/../extensions"
+//! cargo test -p ember_client::editor --test textmate_real_grammars -- --ignored --nocapture
 //! ```
 
 use std::path::PathBuf;
 
-use ember_editor::textmate::{read_grammar, GrammarCatalog};
+use ember_client::editor::textmate::{read_grammar, GrammarCatalog};
 use serde_json::{json, Value};
 
 #[test]
@@ -46,7 +46,7 @@ fn fr_e6_every_grammar_the_real_extensions_contribute_loads_and_parses() {
                 assert_eq!(g.scope_name, scope_name, "{}", entry.path);
                 parsed += 1;
             }
-            Err(ember_editor::textmate::GrammarError::UnsupportedFormat(p)) => other_format.push(p),
+            Err(ember_client::editor::textmate::GrammarError::UnsupportedFormat(p)) => other_format.push(p),
             Err(e) => panic!("{}: {e}", entry.path),
         }
     }

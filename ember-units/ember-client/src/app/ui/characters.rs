@@ -13,10 +13,10 @@
 
 use std::fmt::Write as _;
 
-use ember_client::LauncherStatus;
+use crate::core::LauncherStatus;
 use serde::{Deserialize, Serialize};
 
-use crate::ui::project::is_default_project;
+use crate::app::ui::project::is_default_project;
 
 // ---------------------------------------------------------------------------------------------
 // Vocabulary
@@ -974,7 +974,7 @@ pub struct TeamPreview {
 
 /// The team preview of a project from its members (FR-L22): the real members in their own
 /// order, up to [`TEAM_PREVIEW_CAP`]; without any, the 18 sample members.
-pub fn team_preview(project_id: &str, members: &[crate::ui::project::Member]) -> TeamPreview {
+pub fn team_preview(project_id: &str, members: &[crate::app::ui::project::Member]) -> TeamPreview {
     if members.is_empty() {
         let cells = preview_team()
             .into_iter()
@@ -1021,20 +1021,20 @@ pub fn style_apply_needed(current: CharStyle, chosen: CharStyle) -> bool {
 /// Effective per-member character overrides for a project: the server's map when non-empty, else
 /// this device's saved map, else empty (FR-L22, #489).
 pub fn effective_character_overrides(
-    server: Option<&std::collections::BTreeMap<String, ember_client::wire::CharacterOverride>>,
-    device: Option<&std::collections::BTreeMap<String, ember_client::wire::CharacterOverride>>,
-) -> std::collections::BTreeMap<String, ember_client::wire::CharacterOverride> {
+    server: Option<&std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>>,
+    device: Option<&std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>>,
+) -> std::collections::BTreeMap<String, crate::core::wire::CharacterOverride> {
     if let Some(m) = server.filter(|m| !m.is_empty()) {
         return m.clone();
     }
     device.cloned().unwrap_or_default()
 }
 
-/// Apply a saved [`ember_client::wire::CharacterOverride`] to a base [`CharSpec`] (FR-L22, #489).
+/// Apply a saved [`crate::core::wire::CharacterOverride`] to a base [`CharSpec`] (FR-L22, #489).
 pub fn apply_character_override(
     base: CharSpec,
     project_id: &str,
-    ov: Option<&ember_client::wire::CharacterOverride>,
+    ov: Option<&crate::core::wire::CharacterOverride>,
 ) -> CharSpec {
     let Some(ov) = ov else { return base };
     let style = ov.style.as_deref().and_then(CharStyle::from_id).unwrap_or(base.style);
@@ -1079,8 +1079,8 @@ impl Default for EditorFields {
 /// Derive the editor's initial fields for a member from its saved override (if any) and live
 /// member record (if any), resetting unset fields to the member's defaults (FR-L22, #489).
 pub fn editor_fields_from_override(
-    ov: Option<&ember_client::wire::CharacterOverride>,
-    member: Option<&crate::ui::project::Member>,
+    ov: Option<&crate::core::wire::CharacterOverride>,
+    member: Option<&crate::app::ui::project::Member>,
     team_style: CharStyle,
 ) -> EditorFields {
     let default_harness = member
@@ -1138,7 +1138,7 @@ pub fn editor_fields_from_override(
     }
 }
 
-/// Build the [`ember_client::wire::CharacterOverride`] for the editor's current selection
+/// Build the [`crate::core::wire::CharacterOverride`] for the editor's current selection
 /// (FR-L22, #489).
 pub fn build_character_override(
     harness_idx: usize,
@@ -1147,7 +1147,7 @@ pub fn build_character_override(
     state: CharState,
     silhouette: Option<usize>,
     team_style: CharStyle,
-) -> ember_client::wire::CharacterOverride {
+) -> crate::core::wire::CharacterOverride {
     let (agent_id, _) = EDITOR_HARNESSES[harness_idx.min(EDITOR_HARNESSES.len() - 1)];
     let role = EDITOR_ROLES[role_idx.min(EDITOR_ROLES.len() - 1)];
     let effective_style = style.unwrap_or(team_style);
@@ -1156,7 +1156,7 @@ pub fn build_character_override(
     } else {
         None
     };
-    ember_client::wire::CharacterOverride {
+    crate::core::wire::CharacterOverride {
         harness: Some(agent_id.to_string()),
         role: Some(role.to_string()),
         style: style.map(|s| s.id().to_string()),
@@ -1169,11 +1169,11 @@ pub fn build_character_override(
 /// `overrides` (FR-L22, #489).
 pub fn editor_save_needed(
     member_name: &str,
-    candidate: &ember_client::wire::CharacterOverride,
-    overrides: &std::collections::BTreeMap<String, ember_client::wire::CharacterOverride>,
+    candidate: &crate::core::wire::CharacterOverride,
+    overrides: &std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>,
 ) -> bool {
     let trimmed = member_name.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > crate::ui::project::NAME_MAX_CHARS || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || trimmed.chars().count() > crate::app::ui::project::NAME_MAX_CHARS || trimmed.chars().any(char::is_control) {
         return false;
     }
     overrides.get(trimmed) != Some(candidate)
@@ -1181,12 +1181,12 @@ pub fn editor_save_needed(
 
 /// Build the `character_overrides` patch map after saving or resetting `member_name` (FR-L22, #489).
 pub fn updated_character_overrides(
-    current: &std::collections::BTreeMap<String, ember_client::wire::CharacterOverride>,
+    current: &std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>,
     member_name: &str,
-    next: Option<ember_client::wire::CharacterOverride>,
-) -> std::collections::BTreeMap<String, Option<ember_client::wire::CharacterOverride>> {
+    next: Option<crate::core::wire::CharacterOverride>,
+) -> std::collections::BTreeMap<String, Option<crate::core::wire::CharacterOverride>> {
     let trimmed = member_name.trim();
-    let mut map: std::collections::BTreeMap<String, Option<ember_client::wire::CharacterOverride>> =
+    let mut map: std::collections::BTreeMap<String, Option<crate::core::wire::CharacterOverride>> =
         current.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
     match next {
         Some(ov) if !ov.is_empty() => {
@@ -1202,7 +1202,7 @@ pub fn updated_character_overrides(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::project::DEFAULT_PROJECT_ID;
+    use crate::app::ui::project::DEFAULT_PROJECT_ID;
 
     fn spec(style: CharStyle, name: &str, agent: &str) -> CharSpec {
         CharSpec {
@@ -1444,7 +1444,7 @@ mod tests {
 
     #[test]
     fn launcher_status_maps_to_a_state() {
-        use ember_client::LauncherStatus as S;
+        use crate::core::LauncherStatus as S;
         assert_eq!(CharState::from_status(S::Running), CharState::Run);
         assert_eq!(
             CharState::from_status(S::WaitingForApproval),
@@ -1575,8 +1575,8 @@ mod tests {
             assert!(!state_label(s).is_empty());
         }
     }
-    fn real_member(name: &str, leader: bool, status: LauncherStatus) -> crate::ui::project::Member {
-        crate::ui::project::Member {
+    fn real_member(name: &str, leader: bool, status: LauncherStatus) -> crate::app::ui::project::Member {
+        crate::app::ui::project::Member {
             session_id: format!("s-{name}"),
             name: name.into(),
             task: String::new(),
@@ -1661,7 +1661,7 @@ mod tests {
         for s in [CharStyle::Mongle, CharStyle::Crew, CharStyle::Pocket, CharStyle::Cream] {
             let built = build_character_override(0, 1, Some(s), CharState::Idle, Some(2), CharStyle::Malang);
             assert_eq!(built.silhouette, None, "{s:?} must not emit a silhouette pin");
-            let raw = ember_client::wire::CharacterOverride {
+            let raw = crate::core::wire::CharacterOverride {
                 style: Some(s.id().to_string()),
                 silhouette: Some(2),
                 ..Default::default()

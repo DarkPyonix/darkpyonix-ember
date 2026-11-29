@@ -10,10 +10,10 @@
 
 use serde_json::Value;
 
-use crate::codelens::CommandDto;
-use crate::coords::{utf16_len, WidgetRange};
-use crate::hover::MarkdownString;
-use crate::language::edits::{parse_range, parse_text_edits, TextEdit};
+use crate::editor::codelens::CommandDto;
+use crate::editor::coords::{utf16_len, WidgetRange};
+use crate::editor::hover::MarkdownString;
+use crate::editor::language::edits::{parse_range, parse_text_edits, TextEdit};
 
 /// `CompletionItemKind.Property` (`languages.ts`), the kind of an item that names none.
 pub const KIND_PROPERTY: u32 = 9;
@@ -284,7 +284,7 @@ fn expand_dollar(chars: &[char], at: &mut usize, out: &mut String, stops: &mut V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coords::WidgetPos;
+    use crate::editor::coords::WidgetPos;
     use serde_json::json;
 
     fn range(sl: u32, sc: u32, el: u32, ec: u32) -> WidgetRange {

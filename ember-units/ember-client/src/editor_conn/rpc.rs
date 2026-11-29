@@ -33,9 +33,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::connection::{ConnEvent, ConnectionHandle, LostReason};
-use crate::rpc_ids;
-use crate::{Error, RemoteError, Result};
+use crate::editor_conn::connection::{ConnEvent, ConnectionHandle, LostReason};
+use crate::editor_conn::rpc_ids;
+use crate::editor_conn::{Error, RemoteError, Result};
 
 mod msg_type {
     pub const REQUEST_JSON_ARGS: u8 = 1;
@@ -441,8 +441,8 @@ impl RpcPeer {
         (peer, rx)
     }
 
-    /// The extension-host connection under this peer, e.g. for [`crate::exthost::terminate`]
-    /// (mirrors [`crate::ipc::IpcClient::connection`]).
+    /// The extension-host connection under this peer, e.g. for [`crate::editor_conn::exthost::terminate`]
+    /// (mirrors [`crate::editor_conn::ipc::IpcClient::connection`]).
     pub fn connection(&self) -> &ConnectionHandle {
         &self.handle
     }

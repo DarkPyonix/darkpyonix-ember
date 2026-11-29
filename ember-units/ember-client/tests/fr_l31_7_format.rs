@@ -3,14 +3,14 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::ReadPurpose;
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{
+use ember_client::editor::engine::ReadPurpose;
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{
     CoreOptions, DocumentFormat, Effect, Encoding, EncodingMode, Eol, Input, SessionCore, SessionUpdate, WidgetEvent,
 };
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 fn core(t0: Instant) -> SessionCore {
@@ -123,7 +123,7 @@ fn fr_l31_7_changing_the_eol_is_an_edit_that_makes_the_document_dirty() {
         Input::Widget {
             uri: u.clone(),
             generation: g,
-            event: WidgetEvent::CodeChanged { version: 1, range: ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 1)), text: " ".into() },
+            event: WidgetEvent::CodeChanged { version: 1, range: ember_client::editor::WidgetRange::empty(ember_client::editor::WidgetPos::new(0, 1)), text: " ".into() },
         },
     );
     assert_eq!(arg(call(&fx, "$acceptModelChanged"), 1)["versionId"], 3);
@@ -154,7 +154,7 @@ fn fr_l31_7_reopen_with_encoding_reads_the_file_again_in_it() {
     let fx = c.handle(t0, Input::SetEncoding { uri: u.clone(), encoding: Encoding::Utf16Le, mode: EncodingMode::Reopen });
     assert_eq!(fx, vec![Effect::ReadFile { uri: u.clone(), purpose: ReadPurpose::ForceReload }]);
     let fx = c.handle(t0, Input::FileRead { uri: u.clone(), purpose: ReadPurpose::ForceReload, result: Ok(b"h\x00i\x00".to_vec()) });
-    assert!(updates(&fx).iter().any(|x| matches!(x, SessionUpdate::Command { command: ember_editor::WidgetCommand::SetText { text, .. }, .. } if text == "hi")));
+    assert!(updates(&fx).iter().any(|x| matches!(x, SessionUpdate::Command { command: ember_client::editor::WidgetCommand::SetText { text, .. }, .. } if text == "hi")));
     let delta = calls(&fx).into_iter().filter(|c| c.method == "$acceptDocumentsAndEditorsDelta").map(|c| arg(c, 0)).next_back().unwrap();
     assert_eq!(delta["addedDocuments"][0]["encoding"], "utf16le");
     assert_eq!(format(&fx).encoding, Encoding::Utf16Le);
@@ -198,7 +198,7 @@ fn fr_l31_7_extensions_set_the_language_with_change_language() {
     let req = |req: u32, id: &str| {
         Input::ExtHostRequest(IncomingRequest {
             req,
-            rpc_id: ember_editor_conn::rpc_ids::id_of("MainThreadLanguages").unwrap(),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of("MainThreadLanguages").unwrap(),
             proxy: Some("MainThreadLanguages"),
             method: "$changeLanguage".into(),
             args: vec![Arg::Json(serde_json::to_value(&u).unwrap()), Arg::Json(json!(id))],

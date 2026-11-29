@@ -17,15 +17,15 @@
 //! encoding ([`Encoding`]: UTF-8, UTF-8 with BOM, UTF-16 LE or BE, detected by the BOM) is kept per
 //! document and used on save; files in no supported encoding are refused (no guessing, FR-L31.7).
 
-use ember_editor_conn::document::{DocumentMirror, EditReason, EditorChange, TextEdit};
-use ember_editor_conn::exthost::{
+use crate::editor_conn::document::{DocumentMirror, EditReason, EditorChange, TextEdit};
+use crate::editor_conn::exthost::{
     self, Call, DocumentsAndEditorsDelta, Selection, TextEditorAddData,
 };
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 
-use crate::coords::{end_of_insert, WidgetPos, WidgetRange};
-use crate::indentation::Indentation;
-use crate::text_format::{decode_as, decode_reload, encode_as, Encoding, Eol};
+use crate::editor::coords::{end_of_insert, WidgetPos, WidgetRange};
+use crate::editor::indentation::Indentation;
+use crate::editor::text_format::{decode_as, decode_reload, encode_as, Encoding, Eol};
 
 const BOM: &str = "\u{feff}";
 
@@ -383,7 +383,7 @@ impl OpenDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_editor_conn::rpc::Arg;
+    use crate::editor_conn::rpc::Arg;
     use serde_json::json;
 
     fn p(line: u32, col: u32) -> WidgetPos {

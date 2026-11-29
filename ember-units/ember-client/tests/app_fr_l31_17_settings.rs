@@ -2,23 +2,23 @@
 //! machine, one row of the settings view, typed values, `files.exclude` in the explorer, the
 //! user's `keybindings.json` against the keymap, and the shortcut of the settings view. No renderer.
 
-use ember_app::config::AppConfig;
-use ember_app::editor_host::HostState;
-use ember_app::ui::editor::{action_for_key, chord_from_key, is_implemented, tree_rows, TreeRow};
-use ember_app::ui::editor_settings::{
+use ember_client::app::config::AppConfig;
+use ember_client::app::editor_host::HostState;
+use ember_client::app::ui::editor::{action_for_key, chord_from_key, is_implemented, tree_rows, TreeRow};
+use ember_client::app::ui::editor_settings::{
     action_of, chord_of_binding, command_of, file_tab_path, is_settings_tab, parse_input, read_keybindings, read_user_layer,
     resolve_key, row_value, saved_settings_file, scope_label, value_text, visible_tree_rows, KeyResolution, SettingsFile,
     SettingsState, UserFiles, KEYBINDINGS_TEMPLATE, SETTINGS_TAB, SETTINGS_TEMPLATE,
 };
-use ember_app::ui::keymap::{Action, Chord, Keymap, Os};
-use ember_app::ui::palette::{action_items, Payload};
-use ember_editor::settings::{
+use ember_client::app::ui::keymap::{Action, Chord, Keymap, Os};
+use ember_client::app::ui::palette::{action_items, Payload};
+use ember_client::editor::settings::{
     ember_settings, parse_keybindings, parse_layer, user_data_uri, ExcludeMatcher, SettingKind, SettingsLayer, SettingsScope,
     SettingsScopes,
 };
-use ember_editor::SessionUpdate;
-use ember_editor_conn::remote_fs::file_type::{DIRECTORY, FILE};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::SessionUpdate;
+use ember_client::editor_conn::remote_fs::file_type::{DIRECTORY, FILE};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::json;
 
 fn scopes(user: &str, workspace: &str) -> SettingsScopes {
@@ -30,7 +30,7 @@ fn scopes(user: &str, workspace: &str) -> SettingsScopes {
     }
 }
 
-fn schema(key: &str) -> ember_editor::settings::SettingSchema {
+fn schema(key: &str) -> ember_client::editor::settings::SettingSchema {
     ember_settings().into_iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is one of Ember's settings"))
 }
 
@@ -148,7 +148,7 @@ fn fr_l31_17_a_row_shows_the_value_in_effect_and_where_it_is_set() {
     assert!(!save.set_in_target);
     assert_eq!(save.overridden_by, None);
     // A setting no scope knows shows its registered default.
-    let unknown = ember_editor::settings::SettingSchema { key: "x.y".into(), default: json!("d"), ..schema("editor.wordWrap") };
+    let unknown = ember_client::editor::settings::SettingSchema { key: "x.y".into(), default: json!("d"), ..schema("editor.wordWrap") };
     assert_eq!(row_value(&SettingsScopes::default(), &unknown, SettingsScope::User).value, json!("d"));
 }
 

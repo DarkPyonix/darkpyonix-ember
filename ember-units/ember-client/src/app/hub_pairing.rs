@@ -20,13 +20,13 @@
 
 use std::path::Path;
 
-use ember_hub::{
+use ember_network::hub::{
     AddressRecord, DeviceLink as HubLink, HubClient, HubConfig, HubError, LinkError, Registration, RegistrationFile,
     Role,
 };
-use ember_transport::{PeerId, SecretKey};
+use ember_network::transport::{PeerId, SecretKey};
 
-use crate::prefs::Prefs;
+use crate::app::prefs::Prefs;
 
 /// The name this device registers under on the hub (1 to 64 characters).
 pub const DEVICE_NAME: &str = "Ember app";
@@ -244,7 +244,7 @@ mod tests {
         Pairing { peer: peer.clone(), relay: relay.clone() }.apply(&mut prefs);
         assert_eq!((prefs.server_peer.as_deref(), prefs.server_relay.as_deref()), (Some(peer.as_str()), Some(relay.as_str())));
         // The saved values parse as the typed ones do.
-        let setting = crate::device_link::PeerSetting::parse(&peer, Some(&relay)).unwrap();
+        let setting = crate::app::device_link::PeerSetting::parse(&peer, Some(&relay)).unwrap();
         assert_eq!(setting.addr.peer.to_string(), peer);
     }
 }

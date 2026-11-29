@@ -3,9 +3,9 @@
 //! returned, and the fixed Korean sentence for each failure. The sheet takes no secret: a new
 //! computer joins with a one-time enrol code (D39), and that screen is later.
 
-use ember_client::api::{HubCallError, HubDevice};
+use crate::core::api::{HubCallError, HubDevice};
 
-use crate::ui::components::PillTone;
+use crate::app::ui::components::PillTone;
 
 /// Where the sheet is in loading the devices.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,7 +186,7 @@ pub fn review_mode(sheet: Option<&str>, debug: bool) -> ReviewMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::api::HubDeviceApp;
+    use crate::core::api::HubDeviceApp;
 
     fn dev(id: &str) -> HubDevice {
         HubDevice { endpoint_id: id.into(), name: id.into(), ..Default::default() }
@@ -267,7 +267,7 @@ mod tests {
     fn fr_c2_add_computer_list_states_are_honest() {
         assert_eq!(devices_state(Err(HubCallError::Off)), DevicesState::HubOff);
         assert_eq!(devices_state(Ok(vec![])), DevicesState::Ready(vec![]));
-        match devices_state(Err(HubCallError::Api(ember_client::api::ApiError::Peer("raw text".into())))) {
+        match devices_state(Err(HubCallError::Api(crate::core::api::ApiError::Peer("raw text".into())))) {
             DevicesState::Failed(m) => assert!(!m.contains("raw text")),
             other => panic!("{other:?}"),
         }

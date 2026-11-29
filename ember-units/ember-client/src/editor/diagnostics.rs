@@ -16,13 +16,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ember_editor_conn::exthost::MarkerData;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::MarkerData;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
-use crate::coords::{clamp_range, transform_range, utf16_len, WidgetPos, WidgetRange};
-use crate::ids::{DecorationIds, IdSpace};
-use crate::widget::{Decoration, DecorationKind, Severity};
+use crate::editor::coords::{clamp_range, transform_range, utf16_len, WidgetPos, WidgetRange};
+use crate::editor::ids::{DecorationIds, IdSpace};
+use crate::editor::widget::{Decoration, DecorationKind, Severity};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackedMarker {
@@ -90,7 +90,7 @@ impl Diagnostics {
                     let tracked = ms
                         .into_iter()
                         .map(|m| {
-                            let range = WidgetRange::from_exthost(ember_editor_conn::exthost::Range {
+                            let range = WidgetRange::from_exthost(crate::editor_conn::exthost::Range {
                                 start_line_number: m.start_line_number,
                                 start_column: m.start_column,
                                 end_line_number: m.end_line_number,
@@ -229,13 +229,13 @@ impl Diagnostics {
                     let len = utf16_len(line);
                     if range.start.col < len {
                         // Widen to cover the next character (2 units for a surrogate pair).
-                        let width = crate::coords::utf16_to_byte(line, range.start.col)
+                        let width = crate::editor::coords::utf16_to_byte(line, range.start.col)
                             .and_then(|b| line[b..].chars().next())
                             .map_or(1, |c| c.len_utf16() as u32);
                         range.end = WidgetPos { line: range.start.line, col: (range.start.col + width).min(len) };
                     } else if range.start.col > 0 {
                         // At the end of a line: cover the last character instead.
-                        range.start.col = crate::coords::clamp_col(line, range.start.col - 1);
+                        range.start.col = crate::editor::coords::clamp_col(line, range.start.col - 1);
                     }
                 }
             }

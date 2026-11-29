@@ -12,7 +12,7 @@
 //!
 //! **Version gate.** Before the first [`connect`], call [`verify_server`] on a fresh stream: it
 //! reads `GET /version` (agent server L145-148, served without a connection token) and returns
-//! [`Error::UnsupportedServerVersion`] unless the server is [`crate::PINNED_COMMIT`]. Put the
+//! [`Error::UnsupportedServerVersion`] unless the server is [`crate::editor_conn::PINNED_COMMIT`]. Put the
 //! returned commit in [`ConnectOptions::commit`]; the server then repeats the check itself
 //! (L351-357) and [`connect`] refuses any other value before touching the stream.
 
@@ -23,9 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::connection::{Connection, ConnectionHandle};
-use crate::protocol::RECONNECT_BACKOFF_SECS;
-use crate::{Error, Result};
+use crate::editor_conn::connection::{Connection, ConnectionHandle};
+use crate::editor_conn::protocol::RECONNECT_BACKOFF_SECS;
+use crate::editor_conn::{Error, Result};
 
 /// `ConnectionType` (remoteAgentConnection.ts L26-30).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,7 @@ pub struct ConnectOptions {
     pub reconnection_token: String,
     /// Our idea of the server commit. When both sides set it, the server refuses a mismatch
     /// ("Client refused: version mismatch"). Use the value returned by [`verify_server`]; any
-    /// value other than [`crate::PINNED_COMMIT`] makes [`connect`] fail with
+    /// value other than [`crate::editor_conn::PINNED_COMMIT`] makes [`connect`] fail with
     /// [`Error::UnsupportedServerVersion`].
     pub commit: Option<String>,
     /// Timeout for the whole handshake.
@@ -346,14 +346,14 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// The connect-time version gate: read `GET /version` over `stream` and accept only
-/// [`crate::PINNED_COMMIT`]. Returns the commit to put in [`ConnectOptions::commit`]; otherwise
+/// [`crate::editor_conn::PINNED_COMMIT`]. Returns the commit to put in [`ConnectOptions::commit`]; otherwise
 /// [`Error::UnsupportedServerVersion`].
 pub async fn verify_server<S>(stream: S, opts: &ConnectOptions) -> Result<String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let commit = server_commit(stream, opts).await?;
-    crate::check_server_commit(&commit)?;
+    crate::editor_conn::check_server_commit(&commit)?;
     Ok(commit)
 }
 
@@ -366,7 +366,7 @@ where
 /// without a connection token (`--without-connection-token`, `FR-W4a`, INTENT D55), whose
 /// `validate` accepts any `auth`; the request is authorised by the manager's ticket cookie
 /// instead. We never validate the server's signature (that needs `vsda`); authenticity of the
-/// server is the transport's job (TLS / ember-transport).
+/// server is the transport's job (TLS / the ember-network transport).
 pub async fn handshake(
     handle: &ConnectionHandle,
     opts: &ConnectOptions,
@@ -414,7 +414,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     if let Some(commit) = &opts.commit {
-        crate::check_server_commit(commit)?;
+        crate::editor_conn::check_server_commit(commit)?;
     }
     let leftover = upgrade(&mut stream, opts, false).await?;
     let conn = Connection::new(stream, leftover);
@@ -505,7 +505,7 @@ fn base64_16(bytes: &[u8; 16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::{Frame, FrameDecoder, MessageType};
+    use crate::editor_conn::frame::{Frame, FrameDecoder, MessageType};
 
     #[test]
     fn handshake_messages_match_upstream_json() {
@@ -734,20 +734,20 @@ mod tests {
             version_request(&opts),
             "GET /version HTTP/1.0\r\nHost: 127.0.0.1:8000\r\nConnection: close\r\n\r\n"
         );
-        let plain = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{}", crate::PINNED_COMMIT);
-        assert_eq!(parse_version_response(plain.as_bytes()).unwrap(), crate::PINNED_COMMIT);
+        let plain = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{}", crate::editor_conn::PINNED_COMMIT);
+        assert_eq!(parse_version_response(plain.as_bytes()).unwrap(), crate::editor_conn::PINNED_COMMIT);
         let chunked = format!(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n{}\r\n0\r\n\r\n",
-            crate::PINNED_COMMIT
+            crate::editor_conn::PINNED_COMMIT
         );
-        assert_eq!(parse_version_response(chunked.as_bytes()).unwrap(), crate::PINNED_COMMIT);
+        assert_eq!(parse_version_response(chunked.as_bytes()).unwrap(), crate::editor_conn::PINNED_COMMIT);
         assert!(matches!(
             parse_version_response(b"HTTP/1.1 404 Not Found\r\n\r\n"),
             Err(Error::UnsupportedServerVersion { server: None })
         ));
         // empty body: dev build without a commit
         let empty = parse_version_response(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
-        assert!(matches!(crate::check_server_commit(&empty), Err(Error::UnsupportedServerVersion { .. })));
+        assert!(matches!(crate::editor_conn::check_server_commit(&empty), Err(Error::UnsupportedServerVersion { .. })));
     }
 
     #[test]

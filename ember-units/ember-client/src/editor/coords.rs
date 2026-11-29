@@ -4,17 +4,17 @@
 //!
 //! * **Widget** (dioxus-compose `CodeEditor`, FR-38 §38.2): lines and columns **0-based**, columns
 //!   in **UTF-16 code units**.
-//! * **Extension host** (`IRange` / `IPosition`, `ember_editor_conn::exthost`): lines and columns
+//! * **Extension host** (`IRange` / `IPosition`, `crate::editor_conn::exthost`): lines and columns
 //!   **1-based**, columns in UTF-16 code units.
 //!
 //! Both count UTF-16, so converting between them is `±1` on both axes; nothing is re-counted. The
 //! helpers for byte / `char` indices exist for the places that touch Rust strings (ghost-text prefix
 //! checks, clamping).
 //!
-//! Line splitting is Monaco's (`\r\n`, `\r`, `\n`), the same as `ember_editor_conn::document::split_lines`.
+//! Line splitting is Monaco's (`\r\n`, `\r`, `\n`), the same as `crate::editor_conn::document::split_lines`.
 //! The session hands the widget text joined with `\n` only, so the widget never sees a `\r`.
 
-use ember_editor_conn::exthost::{Position, Range};
+use crate::editor_conn::exthost::{Position, Range};
 
 /// A widget position: 0-based line, 0-based UTF-16 column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -171,7 +171,7 @@ pub fn clamp_range(lines: &[String], r: WidgetRange) -> WidgetRange {
 
 /// Position just after `text` when it is inserted at `start` (line breaks: `\r\n`, `\r`, `\n`).
 pub fn end_of_insert(start: WidgetPos, text: &str) -> WidgetPos {
-    let lines = ember_editor_conn::document::split_lines(text);
+    let lines = crate::editor_conn::document::split_lines(text);
     let last = lines.last().map(String::as_str).unwrap_or("");
     if lines.len() <= 1 {
         WidgetPos { line: start.line, col: start.col + utf16_len(last) }

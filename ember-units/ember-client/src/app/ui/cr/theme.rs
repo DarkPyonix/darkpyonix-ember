@@ -19,7 +19,7 @@ use compose_rust::ui::{Modifier, Shadow};
 
 // `Scheme` and `ThemePref` are plain enums that `SharedUi` and `Prefs` already hold, so the
 // Dioxus module's definitions are the single source until phase 8 moves them here.
-pub use crate::ui::theme::{Scheme, ThemePref};
+pub use crate::app::ui::theme::{Scheme, ThemePref};
 
 /// The scheme the OS reports (`compose_rust::system_color_scheme`, compose-rust#97, v0.0.11), and
 /// light before the renderer's first report. The read is not a subscription: a change of the
@@ -406,10 +406,10 @@ pub fn with_shadows(modifier: Modifier, layers: Vec<Shadow>) -> Modifier {
 // ---------------------------------------------------------------------------------------------
 
 /// The theme to draw with now. Reading it inside a composable subscribes the caller to the
-/// preference, because [`crate::ui::coexist::SharedUi::theme_pref`] is a `MutableState`.
+/// preference, because [`crate::app::ui::coexist::SharedUi::theme_pref`] is a `MutableState`.
 pub fn ember_theme() -> EmberTheme {
     // Unit tests run without installed services; they draw the default (System) theme.
-    let pref = crate::services::try_services()
+    let pref = crate::app::services::try_services()
         .map(|s| s.ui.theme_pref.get())
         .unwrap_or_default();
     EmberTheme::select(pref, system_scheme())

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::coords::WidgetRange;
+use crate::editor::coords::WidgetRange;
 
 /// Maximum number of fold regions kept for a single document (Code-OSS default `foldingMaximumRegions` is 5000).
 pub const MAX_FOLD_REGIONS: usize = 5000;
@@ -218,7 +218,7 @@ pub fn shift_collapsed_on_edit(collapsed: &mut HashSet<u32>, range: WidgetRange,
     }
 }
 
-/// Per-document folding state held by [`crate::SessionCore`].
+/// Per-document folding state held by [`crate::editor::SessionCore`].
 #[derive(Debug, Default, Clone)]
 pub struct DocFolds {
     /// Provider handle → ranges returned by `$provideFoldingRanges`.
@@ -256,7 +256,7 @@ impl DocFolds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coords::WidgetPos;
+    use crate::editor::coords::WidgetPos;
     use serde_json::json;
 
     #[test]

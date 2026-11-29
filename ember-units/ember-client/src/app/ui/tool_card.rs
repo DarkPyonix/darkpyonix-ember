@@ -269,7 +269,7 @@ pub fn approval_text(computer: Option<&str>, tool: &str, input: &Value) -> Appro
     // A server note (FR-T12: the server name is unverified) is what the person needs to read.
     let body = match input.get("note") {
         Some(Value::String(note)) if !note.trim().is_empty() => note.clone(),
-        _ => crate::model::json_summary(input, 200),
+        _ => crate::app::model::json_summary(input, 200),
     };
     ApprovalText {
         kind: ApprovalKind::Other,
@@ -279,8 +279,8 @@ pub fn approval_text(computer: Option<&str>, tool: &str, input: &Value) -> Appro
 }
 
 /// The resolved approval's pill (mockup: 허용함 / 항상 허용 green, 거부함 red).
-pub fn resolved_label(d: ember_client::wire::ApprovalDecision) -> (&'static str, bool) {
-    use ember_client::wire::ApprovalDecision as D;
+pub fn resolved_label(d: crate::core::wire::ApprovalDecision) -> (&'static str, bool) {
+    use crate::core::wire::ApprovalDecision as D;
     match d {
         D::AllowOnce => ("허용함", true),
         D::AllowAlways => ("항상 허용", true),

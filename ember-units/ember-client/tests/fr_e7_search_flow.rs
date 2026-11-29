@@ -3,13 +3,13 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::search::{ReplaceRequest, SearchEnd, SearchOptions, SearchRequest, Target};
-use ember_editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetCommand, WidgetEvent, WidgetPos, WidgetRange};
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::search::{ReplaceRequest, SearchEnd, SearchOptions, SearchRequest, Target};
+use ember_client::editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetCommand, WidgetEvent, WidgetPos, WidgetRange};
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -26,7 +26,7 @@ fn uri(path: &str) -> UriComponents {
 fn request(req: u32, method: &str, args: Vec<Value>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of("MainThreadSearch").unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of("MainThreadSearch").unwrap(),
         proxy: Some("MainThreadSearch"),
         method: method.into(),
         args: args.into_iter().map(Arg::Json).collect(),

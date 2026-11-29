@@ -9,7 +9,7 @@
 //! notification: it is kept apart and never enters the center.
 //! The model is pure (time is passed in) so the UI only draws it.
 
-use crate::output::{ExtensionMessage, MessageSeverity};
+use crate::editor::output::{ExtensionMessage, MessageSeverity};
 
 /// Toasts shown at once (Code-OSS `NotificationsToasts.MAX_NOTIFICATIONS`).
 pub const MAX_TOASTS: usize = 3;
@@ -178,7 +178,7 @@ pub fn center_title(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::MessageAction;
+    use crate::editor::output::MessageAction;
 
     fn msg(id: u64, severity: MessageSeverity, actions: &[(&str, i64, bool)], modal: bool) -> ExtensionMessage {
         ExtensionMessage {

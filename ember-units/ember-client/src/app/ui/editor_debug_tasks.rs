@@ -41,14 +41,14 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_signals::{ReadableExt, WritableExt};
 use dioxus_core::EventHandler;
-use ember_editor::debugger::{DebugRequest, DebugUpdate, TaskChoice, TaskOutcome};
+use crate::editor::debugger::{DebugRequest, DebugUpdate, TaskChoice, TaskOutcome};
 
 use super::editor::ToolWindow;
 use super::editor_task_problems::TrackStatus;
 use super::editor_tasks::{TaskDef, TasksLoad};
 use super::editor_workbench::Shared;
-use crate::editor_host::HostCommand;
-use crate::terminal_stream::{TerminalHandle, TerminalState};
+use crate::app::editor_host::HostCommand;
+use crate::app::terminal_stream::{TerminalHandle, TerminalState};
 
 /// How long a background task may run before it counts as untracked (`debugTaskRunner`: 5000 ms
 /// for a background task without a problem matcher).
@@ -85,7 +85,7 @@ pub(crate) fn waiting_outcome(choice: TaskChoice) -> TaskOutcome {
 /// The setting "Remember my choice in user settings" writes for the warning's answer `choice`:
 /// the key and its value.
 pub(crate) fn remembered_setting(choice: TaskChoice) -> (&'static str, &'static str) {
-    ("debug.onTaskErrors", ember_editor::debugger::OnTaskErrors::remembered(choice).as_str())
+    ("debug.onTaskErrors", crate::editor::debugger::OnTaskErrors::remembered(choice).as_str())
 }
 
 /// The number `debugTaskRunner` stores for an answer of the error dialog (`DebugChoice`: 0 Debug
@@ -211,7 +211,7 @@ thread_local! {
 
 fn wake_after(s: &Shared, after: Duration) {
     let revision = s.revision;
-    crate::services::services().rt.spawn(async move {
+    crate::app::services::services().rt.spawn(async move {
         tokio::time::sleep(after).await;
         let mut revision = revision;
         *revision.write() += 1;
@@ -235,7 +235,7 @@ pub(crate) fn on_debug(s: &Shared, update: &DebugUpdate) -> bool {
         DebugUpdate::TaskFailed { start, message, choices, error } => {
             // The error dialog is not asked again for a message whose answer was remembered.
             let remembered = if *error {
-                let store = crate::services::services().ui.prefs.get_untracked().debug_store(&s.computer, &s.folder);
+                let store = crate::app::services::services().ui.prefs.get_untracked().debug_store(&s.computer, &s.folder);
                 remembered_task_choice(&store.task_error_choices, message).filter(|c| choices.contains(c))
             } else {
                 None
@@ -275,7 +275,7 @@ fn report(s: &Shared, start: Option<u64>, label: &str, outcome: TaskOutcome) {
         // `postDebugTask`: only a failure to run it is shown.
         None => {
             if let TaskOutcome::Failed { message } = outcome {
-                crate::ui::cr::notice::post(format!("postDebugTask '{label}': {message}"));
+                crate::app::ui::cr::notice::post(format!("postDebugTask '{label}': {message}"));
             }
         }
     }
@@ -331,7 +331,7 @@ pub(crate) fn poll(s: &Shared) {
     // A background task is checked again after the wait even if its terminal says nothing.
     if keep.iter().any(|w| matches!(w, Waiting::Running { background: true, .. })) {
         let revision = s.revision;
-        crate::services::services().rt.spawn(async move {
+        crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let mut revision = revision;
             *revision.write() += 1;
@@ -353,7 +353,7 @@ pub(crate) fn answer(s: &Shared, choice: TaskChoice, remember: bool) {
     if remember && !prompt.error {
         let (key, value) = remembered_setting(choice);
         s.host.send(HostCommand::WriteSetting {
-            scope: ember_editor::SettingsScope::User,
+            scope: crate::editor::SettingsScope::User,
             key: key.to_owned(),
             value: Some(serde_json::Value::String(value.to_owned())),
         });

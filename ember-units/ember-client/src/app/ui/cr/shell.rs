@@ -22,7 +22,7 @@ use compose_rust::{
     Alignment, AssetKind, DesignSystem, Paint, SpaceRole, Theme,
 };
 
-pub use crate::ui::shell::{
+pub use crate::app::ui::shell::{
     active_menu, avatar_initial, badge_text, caption_reserved_width, nav_badge, nav_mode,
     screen_for, tab_badge, tab_for_menu, toggled_collapse, tinted_svg, BottomTab, NavBadge,
     NavCounts, NavMenu, Screen, ShellMode, BOTTOM_TABS, DEMO_USER, ICON_GEAR_SVG, ICON_MOON_SVG,
@@ -31,28 +31,28 @@ pub use crate::ui::shell::{
 use super::components::{Clickable, EmberSheet, Label, NamedClickable};
 use super::theme::*;
 pub const ICON_SEARCH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z\"/></svg>";
-pub const ICON_MENU_SVG: &str = include_str!("../../../assets/nav/menu.svg");
-pub const ICON_HASH_SVG: &str = include_str!("../../../assets/nav/hash.svg");
-pub const ICON_USERS_SVG: &str = include_str!("../../../assets/nav/users.svg");
-pub const ICON_SMILE_SVG: &str = include_str!("../../../assets/nav/smile.svg");
-pub const ICON_PLUS_SVG: &str = include_str!("../../../assets/nav/plus.svg");
-pub const ICON_CPU_SVG: &str = include_str!("../../../assets/nav/cpu.svg");
-pub const ICON_GPU_SVG: &str = include_str!("../../../assets/nav/gpu.svg");
-pub const ICON_MEMORY_SVG: &str = include_str!("../../../assets/nav/memory.svg");
-pub const ICON_THERMO_SVG: &str = include_str!("../../../assets/nav/thermo.svg");
-pub const ICON_DISK_SVG: &str = include_str!("../../../assets/nav/disk.svg");
-pub const ICON_NETWORK_SVG: &str = include_str!("../../../assets/nav/network.svg");
-pub const ICON_FAN_SVG: &str = include_str!("../../../assets/nav/fan.svg");
-pub const ICON_GAUGE_SVG: &str = include_str!("../../../assets/nav/gauge.svg");
-pub const ICON_CLOSE_SVG: &str = include_str!("../../../assets/nav/close.svg");
-pub const ICON_INFO_SVG: &str = include_str!("../../../assets/nav/info.svg");
-pub const ICON_CHEVRON_DOWN_SVG: &str = include_str!("../../../assets/nav/chevron-down.svg");
+pub const ICON_MENU_SVG: &str = include_str!("../../../../assets/nav/menu.svg");
+pub const ICON_HASH_SVG: &str = include_str!("../../../../assets/nav/hash.svg");
+pub const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
+pub const ICON_SMILE_SVG: &str = include_str!("../../../../assets/nav/smile.svg");
+pub const ICON_PLUS_SVG: &str = include_str!("../../../../assets/nav/plus.svg");
+pub const ICON_CPU_SVG: &str = include_str!("../../../../assets/nav/cpu.svg");
+pub const ICON_GPU_SVG: &str = include_str!("../../../../assets/nav/gpu.svg");
+pub const ICON_MEMORY_SVG: &str = include_str!("../../../../assets/nav/memory.svg");
+pub const ICON_THERMO_SVG: &str = include_str!("../../../../assets/nav/thermo.svg");
+pub const ICON_DISK_SVG: &str = include_str!("../../../../assets/nav/disk.svg");
+pub const ICON_NETWORK_SVG: &str = include_str!("../../../../assets/nav/network.svg");
+pub const ICON_FAN_SVG: &str = include_str!("../../../../assets/nav/fan.svg");
+pub const ICON_GAUGE_SVG: &str = include_str!("../../../../assets/nav/gauge.svg");
+pub const ICON_CLOSE_SVG: &str = include_str!("../../../../assets/nav/close.svg");
+pub const ICON_INFO_SVG: &str = include_str!("../../../../assets/nav/info.svg");
+pub const ICON_CHEVRON_DOWN_SVG: &str = include_str!("../../../../assets/nav/chevron-down.svg");
 /// The mockup's `back` (Heroicons arrow-left, `icons.js`).
-pub const ICON_BACK_SVG: &str = include_str!("../../../assets/nav/back.svg");
+pub const ICON_BACK_SVG: &str = include_str!("../../../../assets/nav/back.svg");
 
-use crate::model;
-use crate::ui::coexist::{shared_ui, SharedUi};
-use crate::ui::Route;
+use crate::app::model;
+use crate::app::ui::coexist::{shared_ui, SharedUi};
+use crate::app::ui::Route;
 
 fn transparent() -> Paint {
     Paint::Literal(compose_rust::Color::argb(0))
@@ -71,7 +71,7 @@ pub fn choose(ui: &SharedUi, menu: NavMenu) {
         && menu != NavMenu::Routines
         && ui.routine_form_dirty.get_untracked()
     {
-        ui.routine_pending_leave.set(Some(crate::ui::routines::Leave::NavMenu(menu)));
+        ui.routine_pending_leave.set(Some(crate::app::ui::routines::Leave::NavMenu(menu)));
         return;
     }
     let in_conversation = matches!(route, Route::Conversation(_));
@@ -101,7 +101,7 @@ pub fn open_search(ui: &SharedUi) {
     if active_menu(&ui.route.get_untracked(), ui.menu.get_untracked()) == NavMenu::Routines
         && ui.routine_form_dirty.get_untracked()
     {
-        ui.routine_pending_leave.set(Some(crate::ui::routines::Leave::Search));
+        ui.routine_pending_leave.set(Some(crate::app::ui::routines::Leave::Search));
         return;
     }
     ui.go(Route::Search);
@@ -288,7 +288,7 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
 pub fn Brand(compact: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let size = 32.0;
-    let mark = crate::ui::shell::mark_svg_for(size).as_bytes();
+    let mark = crate::app::ui::shell::mark_svg_for(size).as_bytes();
     let m = Modifier::new().fill_max_width_if(!compact);
     if compact {
         let tip = super::a11y::SIDEBAR_TOGGLE.to_string();
@@ -359,7 +359,7 @@ pub fn UserRow(rail: bool) {
 
 /// Whether the demo-only sidebar/phone-menu rows (`플랫폼: 기타`, `데모 초기화`) are shown.
 pub fn show_demo_tools() -> bool {
-    crate::demo::active_from_env()
+    crate::app::demo::active_from_env()
 }
 
 /// The sidebar, or the rail when `rail`. `.side`: 20 12 padding (16 0 in the rail), 2 gap.
@@ -374,7 +374,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     // Spacers include the column's 2 px gap on either side.
     let top = if rail { 14.0 } else { SP[4] };
     // macOS: the traffic lights float over the sidebar's top-left, so the first row starts below them.
-    let top = top + crate::ui::safe_area::sidebar_top_inset(crate::ui::safe_area::safe_area());
+    let top = top + crate::app::ui::safe_area::sidebar_top_inset(crate::app::ui::safe_area::safe_area());
     let below_brand = if rail { 10.0 } else { 20.0 };
     let bottom = if rail { 26.0 } else { 30.0 };
     let demo_tools = show_demo_tools();
@@ -417,7 +417,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                                     pl.set(!pl.get_untracked());
                                 });
                                 ToolRow(NavMenu::Routines.svg(), "데모 초기화", rail, || {
-                                    if let Some(s) = crate::services::try_services() {
+                                    if let Some(s) = crate::app::services::try_services() {
                                         if s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
@@ -562,7 +562,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                                 let o = open.clone();
                                 menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
                                     o.set(false);
-                                    if let Some(s) = crate::services::try_services() {
+                                    if let Some(s) = crate::app::services::try_services() {
                                         if s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
@@ -604,7 +604,7 @@ fn menu_item(svg: &'static str, label: &str, on_click: impl FnMut() + 'static) {
 /// class. Before the first report a desktop window reads the size it was opened with, not
 /// zero, so it never starts in the bottom tabs (FR-L10.3).
 pub fn current_mode(collapsed: bool) -> ShellMode {
-    nav_mode(crate::ui::window_size::current_window_size().width_dp, collapsed)
+    nav_mode(crate::app::ui::window_size::current_window_size().width_dp, collapsed)
 }
 
 /// The root layout: navigation around the content area.
@@ -622,7 +622,7 @@ pub fn shell() {
     let active = active_menu(&route, ui.menu.get());
     let screen = screen_for(&route, active);
     let mode = current_mode(collapsed.get());
-    let strip = crate::ui::safe_area::top_reservation(crate::ui::safe_area::safe_area(), mode);
+    let strip = crate::app::ui::safe_area::top_reservation(crate::app::ui::safe_area::safe_area(), mode);
     let counts = ui.with_rows_no_previews(|st, _| {
         let cards = model::project_cards(st);
         NavCounts {
@@ -694,7 +694,7 @@ pub fn shell() {
                         mode == ShellMode::Rail,
                         active,
                         counts,
-                        move || c.set(toggled_collapse(crate::ui::window_size::window_size_untracked().width_dp, c.get_untracked())),
+                        move || c.set(toggled_collapse(crate::app::ui::window_size::window_size_untracked().width_dp, c.get_untracked())),
                         move || s.set(true),
                     );
                     content();
@@ -768,7 +768,7 @@ fn requested_size() -> (u16, u16) {
 /// `width_dp` and `height_dp`, not only from the size class.
 pub fn window_chrome(window: Window) -> Window {
     let window = window.with_report_size(true);
-    match crate::ui::safe_area::chrome_for(crate::ui::safe_area::current_platform()) {
+    match crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform()) {
         Some(chrome) => window.with_chrome(chrome),
         None => window,
     }
@@ -790,7 +790,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     // Until the renderer reports the window's size, a desktop window lays out at this size, not
     // at the phone layout (FR-L10.3). Android's window is the screen, so it records nothing.
     if !cfg!(target_os = "android") {
-        crate::ui::window_size::record_opened(f32::from(w), f32::from(h));
+        crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
     // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
     let ui = shared_ui();
@@ -853,19 +853,19 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         _ => shell,
     };
     let builder = compose_rust::LaunchBuilder::new()
-        .with_theme(crate::ui::fonts::app_theme(scheme))
-        .with_window(crate::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
+        .with_theme(crate::app::ui::fonts::app_theme(scheme))
+        .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
     (builder, content)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::cr::a11y;
+    use crate::app::ui::cr::a11y;
 
     #[test]
     fn fr_l10_choosing_a_menu_changes_the_menu_and_leaves_a_conversation() {
-        let ui = SharedUi::new(crate::prefs::Prefs::default());
+        let ui = SharedUi::new(crate::app::prefs::Prefs::default());
         ui.open_conversation("s1");
         assert_eq!(ui.menu.get_untracked(), NavMenu::Sessions);
         choose(&ui, NavMenu::Routines);
@@ -931,7 +931,7 @@ mod tests {
         use compose_rust::{EventPayload, Host, Recomposer, WindowHeightClass, WindowSizeClass};
         compose_rust::window::reset_window_size();
         // What `launch_parts` records for `EMBER_CR_SIZE=1440x900`.
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut host = Host::new(|| Box::new(Recomposer::new(mode_probe)));
         let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         // Nothing reported yet: the sidebar of the opened 1440 window, not the phone layout.
@@ -956,7 +956,7 @@ mod tests {
         assert!(report(1440.0, 900.0, WindowSizeClass::Expanded).contains("Sidebar"));
         // A 0 x 0 report after a real one keeps the last real size.
         assert!(!report(0.0, 0.0, WindowSizeClass::Compact).contains("BottomTabs"));
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
     }
 
@@ -965,7 +965,7 @@ mod tests {
     /// named so the macOS table is checked on every system the tests run on.
     #[Composable]
     fn reservation_probe() {
-        use crate::ui::safe_area::{safe_area_for, toolkit_safe_area, top_reservation, Platform};
+        use crate::app::ui::safe_area::{safe_area_for, toolkit_safe_area, top_reservation, Platform};
         let r = top_reservation(safe_area_for(Platform::MacOs, toolkit_safe_area()), current_mode(false));
         Label(&format!("inset {} strip {}", r.sidebar_inset, r.content_strip), Fs::Md, Weight::Regular, None, None);
     }
@@ -977,7 +977,7 @@ mod tests {
         use compose_rust::protocol::{decode_batch, HostEvent};
         use compose_rust::{EventPayload, Host, Recomposer, WindowHeightClass, WindowSizeClass};
         compose_rust::window::reset_window_size();
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let mut host = Host::new(|| Box::new(Recomposer::new(reservation_probe)));
         let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         assert!(has_text(&first, "inset 0 strip 0"), "nothing reported yet");
@@ -1043,7 +1043,7 @@ mod tests {
         use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
         use std::collections::HashMap;
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // Locate the labelled sidebar row, then use its position among the sidebar click
         // handlers for the icon-only rail, whose search icon has no text node.
         let mut sidebar = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
@@ -1150,7 +1150,7 @@ mod tests {
         use compose_rust::protocol::{decode_batch, HostEvent};
         use compose_rust::{EventPayload, Host, Recomposer};
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         let menu_before = ui.menu.get_untracked();
         for menu in NavMenu::ALL {
@@ -1204,7 +1204,7 @@ mod tests {
         use compose_rust::protocol::{decode_batch, HostEvent};
         use compose_rust::{EventPayload, Host, Recomposer};
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         let mut host = Host::new(|| Box::new(Recomposer::new(phone_menu_probe)));
         let (handlers, index) = {
@@ -1235,7 +1235,7 @@ mod tests {
     fn fr_l10_sidebar_has_a_search_row() {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         assert!(has_text(&batch, "검색"));
@@ -1249,10 +1249,10 @@ mod tests {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // Outside demo mode (when EMBER_DEMO_DATA is not "1"), neither Sidebar nor PhoneMenu
         // renders the demo-only rows ("플랫폼: 기타", "데모 초기화").
-        if std::env::var(crate::demo::DEMO_ENV).ok().as_deref() != Some("1") {
+        if std::env::var(crate::app::demo::DEMO_ENV).ok().as_deref() != Some("1") {
             assert!(!show_demo_tools());
             let mut host_s = Host::new(|| Box::new(Recomposer::new(sidebar_probe)));
             let batch_s = decode_batch(host_s.rebuild().expect("rebuild")).expect("decode");
@@ -1268,7 +1268,7 @@ mod tests {
         }
 
         // Verify `services().reset_demo()` genuinely restores demo state after a mutation.
-        let s = crate::services::services();
+        let s = crate::app::services::services();
         let d = s.demo.as_ref().expect("test_services installs DemoSource");
         let initial = d.events_for("demo-s1").len();
         d.send_message(&s.client, "demo-s1", "mutated message");
@@ -1298,9 +1298,9 @@ mod tests {
         // Flip 4 review 3.1: five fixed 70 dp pills (350) plus the 4 dp insides and the 12 dp
         // sides (32) asked for 382 dp in a 360 window, so the card ran to the right edge. The
         // mockup's tab is `flex:1 1 0; min-width:0` (`style.css`), so the pill takes its cell.
-        crate::ui::window_size::set_opened_for_test(Some((360.0, 880.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((360.0, 880.0)));
         let mods = sent_modifiers(|| BottomBar(NavMenu::Home, NavCounts::default(), |_| {}));
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let fixed: f32 = mods
             .iter()
             .filter_map(|m| m.strip_prefix("Width(").and_then(|r| r.strip_suffix(')')).and_then(|v| v.parse::<f32>().ok()))
@@ -1326,9 +1326,9 @@ mod tests {
         use compose_rust::{Host, Recomposer};
         assert!(bottom_bar_shown(false));
         assert!(!bottom_bar_shown(true));
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let ui = shared_ui();
         let tab_labels = |detail: bool| {
             ui.detail_open.set(detail);
@@ -1350,7 +1350,7 @@ mod tests {
         use compose_rust::protocol::decode_batch;
         use compose_rust::{Host, Recomposer};
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(shell)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         // The shell mounts SettingsSheet (with theme, keymap and archived toggle) instead of the
@@ -1384,7 +1384,7 @@ mod tests {
         use compose_rust::{Host, PropertyKind, Recomposer};
         use std::collections::HashMap;
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
 
         let extract_buttons = |content: fn()| {
             let mut host = Host::new(move || Box::new(Recomposer::new(content)));

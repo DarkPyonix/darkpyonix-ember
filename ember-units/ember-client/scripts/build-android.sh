@@ -56,6 +56,7 @@ if [[ "$profile" == release ]]; then
     cp android/lint.xml "$project/app/lint.xml"
 fi
 
-dx build --platform android --target aarch64-linux-android ${args[@]+"${args[@]}"}
+# The crate has two binaries (INTENT D58); the Android library is built from the GUI endpoint.
+dx build --bin ember-app --platform android --target aarch64-linux-android ${args[@]+"${args[@]}"}
 
 find "$project/app/build/outputs/apk" -name '*.apk' -print

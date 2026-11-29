@@ -4,22 +4,22 @@ use std::collections::HashMap;
 use std::process::Command;
 use std::time::Duration;
 
-use ember_bridge::{BridgeError, BridgeHost, HostOutcome, WebviewBridge};
+use crate::bridge::{BridgeError, BridgeHost, HostOutcome, WebviewBridge};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Theme, Window, WindowBuilder, WindowId};
 use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
-use crate::cli::{
+use crate::ide_webview::cli::{
     classify_navigation, window_title_for_page, ChromeMode, Config, NavigationDecision,
     DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 };
-use crate::opener::{
+use crate::ide_webview::opener::{
     init_script, receive_eval_script, OpenWindowCommand, QueuedWindowOpener, WindowRegistry,
 };
-use crate::parent;
+use crate::ide_webview::parent;
 
 #[derive(Debug)]
 pub enum UserEvent {

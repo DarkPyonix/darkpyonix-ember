@@ -2,8 +2,8 @@
 //! `.github/scripts/ose/VERSION`). Ignored by default and gated on `EMBER_OSE_SERVER`:
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember-units/ember-client/editor-conn/Cargo.toml --test live_ose -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture
 //! ```
 //!
 //! Optional: `EMBER_OSE_VERBOSE=1` prints every extension-host → Ember call (and extension
@@ -51,20 +51,20 @@ use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use ember_editor_conn::actors::generated::main_thread_diagnostics::ChangeManyArgs;
-use ember_editor_conn::document::{DocumentBridge, EditorChange, TextEdit};
-use ember_editor_conn::exthost::{
+use ember_client::editor_conn::actors::generated::main_thread_diagnostics::ChangeManyArgs;
+use ember_client::editor_conn::document::{DocumentBridge, EditorChange, TextEdit};
+use ember_client::editor_conn::exthost::{
     self, InitDataParams, MarkerData, Range, WorkspaceData, WorkspaceFolder,
 };
-use ember_editor_conn::handshake::{self, ConnectOptions, ConnectionType, ExtensionHostStartParams};
-use ember_editor_conn::ipc::IpcClient;
-use ember_editor_conn::management::{self, RemoteAgentConnectionContext};
-use ember_editor_conn::remote_fs::{
+use ember_client::editor_conn::handshake::{self, ConnectOptions, ConnectionType, ExtensionHostStartParams};
+use ember_client::editor_conn::ipc::IpcClient;
+use ember_client::editor_conn::management::{self, RemoteAgentConnectionContext};
+use ember_client::editor_conn::remote_fs::{
     self, DeleteOptions, FileChange, FileChangeType, RemoteFs, WatchEvent, WatchOptions, WriteOptions,
 };
-use ember_editor_conn::rpc::{Arg, Reply, RpcEvent, RpcPeer};
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::{Error, PINNED_COMMIT, PINNED_VERSION};
+use ember_client::editor_conn::rpc::{Arg, Reply, RpcEvent, RpcPeer};
+use ember_client::editor_conn::uri::UriComponents;
+use ember_client::editor_conn::{Error, PINNED_COMMIT, PINNED_VERSION};
 
 const JSON_EXTENSION: &str = "vscode.json-language-features";
 /// Valid JSON; line 3 is `  "ok": true` (`true` spans columns 9..13).
@@ -363,8 +363,8 @@ async fn respond_loop(
                         _ => {}
                     }
                 }
-                if r.proxy == Some(ember_editor_conn::actors::generated::main_thread_storage::PROXY) {
-                    use ember_editor_conn::actors::generated::main_thread_storage::{InitializeExtensionStorageArgs, SetValueArgs};
+                if r.proxy == Some(ember_client::editor_conn::actors::generated::main_thread_storage::PROXY) {
+                    use ember_client::editor_conn::actors::generated::main_thread_storage::{InitializeExtensionStorageArgs, SetValueArgs};
                     match r.method.as_str() {
                         "$initializeExtensionStorage" => {
                             if let Err(e) = InitializeExtensionStorageArgs::decode(&r.args) {
@@ -387,7 +387,7 @@ async fn respond_loop(
                         _ => eprintln!("[live-ose] cannot parse the resource of {name}; args {}", args_preview(&r.args)),
                     }
                 }
-                if r.proxy == Some(ember_editor_conn::actors::generated::main_thread_diagnostics::PROXY) && r.method == "$changeMany" {
+                if r.proxy == Some(ember_client::editor_conn::actors::generated::main_thread_diagnostics::PROXY) && r.method == "$changeMany" {
                     match ChangeManyArgs::decode(&r.args)
                         .and_then(|a| Ok((a.owner, serde_json::from_value(Value::Array(a.entries))?)))
                     {
@@ -435,7 +435,7 @@ impl Drop for Census {
 #[ignore = "needs a real OSE server: EMBER_OSE_SERVER=<unpacked build>/bin/dpx-ose-server"]
 async fn live_ose_end_to_end() {
     let Some(bin) = std::env::var_os("EMBER_OSE_SERVER").map(PathBuf::from) else {
-        eprintln!("[live-ose] EMBER_OSE_SERVER not set; skipping (ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh prints it)");
+        eprintln!("[live-ose] EMBER_OSE_SERVER not set; skipping (ember-units/ember-client/scripts/fetch-ose-artifact.sh prints it)");
         return;
     };
     assert!(bin.is_file(), "EMBER_OSE_SERVER={} is not a file", bin.display());

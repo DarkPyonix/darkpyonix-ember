@@ -1,8 +1,8 @@
 //! FR-L31.16, #448: extension notifications in the Ember 에디터 window, drawn from
-//! [`ember_editor::notifications::Notifications`] (Code-OSS decides the behaviour; the mockup has
+//! [`crate::editor::notifications::Notifications`] (Code-OSS decides the behaviour; the mockup has
 //! no notification screen, so the cards follow the island tool window's tokens).
 
-use ember_editor::MessageSeverity;
+use crate::editor::MessageSeverity;
 
 /// The dot class of a severity (the problems list's dots).
 pub fn severity_class(severity: MessageSeverity) -> &'static str {
@@ -39,13 +39,13 @@ pub fn card_label(severity: MessageSeverity, source: Option<&str>) -> String {
 pub mod view {
     use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
     use dioxus_compose::html::prelude::*;
-    use ember_editor::notifications::{center_title, Notifications};
-    use ember_editor::ExtensionMessage;
+    use crate::editor::notifications::{center_title, Notifications};
+    use crate::editor::ExtensionMessage;
 
     use super::{card_label, overlay_bottom, severity_class};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::page::icon;
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::page::icon;
+    use crate::app::ui::editor_workbench::Shared;
 
     fn bump(s: &Shared) {
         let mut rev = s.revision;
@@ -68,10 +68,10 @@ pub mod view {
 
     /// A message arrived: keep it and wake the window when its toast is due to hide.
     pub fn push(s: &Shared, message: ExtensionMessage) {
-        let wait = ember_editor::notifications::purge_timeout_ms(message.severity);
-        s.notifications.borrow_mut().push(message, crate::ui::editor_workbench::now_ms());
+        let wait = crate::editor::notifications::purge_timeout_ms(message.severity);
+        s.notifications.borrow_mut().push(message, crate::app::ui::editor_workbench::now_ms());
         let revision = s.revision;
-        crate::services::services().rt.spawn(async move {
+        crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(wait + 50)).await;
             let mut revision = revision;
             *revision.write() += 1;
@@ -168,7 +168,7 @@ pub mod view {
 
     /// The toasts, the center when open, and a modal dialog when one waits. Composed once in the page.
     pub fn layer(s: &Shared) -> Element {
-        s.notifications.borrow_mut().tick(crate::ui::editor_workbench::now_ms());
+        s.notifications.borrow_mut().tick(crate::app::ui::editor_workbench::now_ms());
         let n = s.notifications.borrow();
         let bottom = overlay_bottom();
         let anchor = format!("position:fixed; z-index:35; right:calc(var(--stw) + 12px); bottom:{bottom}; width:min(420px, calc(100vw - 32px)); display:flex; flex-direction:column; gap:var(--sp2);");
@@ -238,7 +238,7 @@ mod tests {
         let production = &src[..src.find("#[cfg(test)]").expect("tests")];
         assert!(production.contains("div { class: \"modal\", role: \"presentation\","), "the modal message lost the shared scrim");
         assert!(!production.contains("rgba(") && !production.contains("background:#"), "a hard-coded colour in the notifications");
-        let css = include_str!("../../assets/editor/style.css");
+        let css = include_str!("../../../assets/editor/style.css");
         assert!(css.contains(".modal{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.3);display:grid;place-items:center;padding:var(--sp4)}"), "style.css no longer has the .modal scrim");
     }
 
@@ -250,8 +250,8 @@ mod tests {
     fn fr_l31_16_the_scrim_and_muted_tone_are_the_mockups_values() {
         let mock_style = include_str!("../../../../../docs/design/mockup/style.css");
         let mock_editor = include_str!("../../../../../docs/design/mockup/editor.css");
-        let style = include_str!("../../assets/editor/style.css");
-        let editor = include_str!("../../assets/editor/editor.css");
+        let style = include_str!("../../../assets/editor/style.css");
+        let editor = include_str!("../../../assets/editor/editor.css");
         for rule in [
             // The scrim: black at .3 over the whole window.
             ".modal{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.3);display:grid;place-items:center;padding:var(--sp4)}",
@@ -278,8 +278,8 @@ mod tests {
             assert!(editor.contains(rule), "the window's editor.css has the mockup's `{rule}`");
         }
         // The muted icon tone strokes in exactly the `--muted` value of each palette.
-        assert_eq!(crate::ui::editor_icons::token("--muted", false), Some("#8f8b83"));
-        assert_eq!(crate::ui::editor_icons::token("--muted", true), Some("#8b877f"));
-        assert_eq!(crate::ui::editor_icons::icon_stroke("folder.muted"), ("folder", "--muted"));
+        assert_eq!(crate::app::ui::editor_icons::token("--muted", false), Some("#8f8b83"));
+        assert_eq!(crate::app::ui::editor_icons::token("--muted", true), Some("#8b877f"));
+        assert_eq!(crate::app::ui::editor_icons::icon_stroke("folder.muted"), ("folder", "--muted"));
     }
 }

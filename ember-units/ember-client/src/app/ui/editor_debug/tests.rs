@@ -408,7 +408,7 @@ fn fr_l31_42_the_gutter_marks_the_stopped_line_and_unverified_breakpoints() {
     assert_eq!(glyphs(&view)[1], '○', "a session the adapter did not verify it for");
     view.breakpoints[0].verified = true;
     assert_eq!(glyphs(&view)[1], '●');
-    view.stopped_at = Some(ember_editor::StoppedLocation {
+    view.stopped_at = Some(crate::editor::StoppedLocation {
         session: "session".into(),
         thread_id: 7,
         frame_id: 1,
@@ -585,7 +585,7 @@ fn fr_l31_42_ctrl_f5_runs_the_chosen_configuration_without_debugging() {
 // tint and an arrow apart from the top frame's, which keeps its own.
 #[test]
 fn fr_l31_42_a_focused_lower_frame_is_tinted_apart_from_the_top_frame() {
-    use ember_editor::debugger::FrameInfo;
+    use crate::editor::debugger::FrameInfo;
     let frame = |id: i64, line: u32| FrameInfo {
         id,
         name: format!("f{id}"),

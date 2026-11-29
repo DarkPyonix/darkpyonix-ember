@@ -8,7 +8,7 @@
 //! as the string the adapter wrote. A frame is matched to an open document by
 //! [`same_resource`], never by `==`, so two spellings of one file name the same document.
 
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
 /// The workspace file a DAP `source` names, on the workspace's server: `None` for a source the

@@ -9,15 +9,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use ember_editor::debugger::{
+use ember_client::editor::debugger::{
     ConfigSelector, DebugRequest, DebugUpdate, EvalContext, EvalResult, SessionInfo, SessionState,
     OnTaskErrors, TaskChoice, TaskOutcome,
 };
-use ember_editor::{SettingsLayer, SettingsScopes};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{BridgeAction, CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetBridge};
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::{SettingsLayer, SettingsScopes};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{BridgeAction, CoreOptions, Effect, Input, SessionCore, SessionUpdate, WidgetBridge};
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -226,7 +226,7 @@ impl Rig {
         self.next_req += 1;
         Input::ExtHostRequest(IncomingRequest {
             req: self.next_req,
-            rpc_id: ember_editor_conn::rpc_ids::id_of(PROXY).unwrap(),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of(PROXY).unwrap(),
             proxy: Some(PROXY),
             method: method.into(),
             args: args.into_iter().map(Arg::Json).collect(),
@@ -807,7 +807,7 @@ fn fr_l31_42_a_frame_given_by_path_marks_and_opens_the_remote_document() {
 
         // A lower frame given the same way is the focused frame, marked in the same document.
         let frames = vec![
-            ember_editor::debugger::FrameInfo {
+            ember_client::editor::debugger::FrameInfo {
                 id: 10,
                 name: "greet".into(),
                 uri: Some(at.uri.clone()),
@@ -816,10 +816,10 @@ fn fr_l31_42_a_frame_given_by_path_marks_and_opens_the_remote_document() {
                 column: 1,
                 hint: None,
             },
-            ember_editor::debugger::FrameInfo {
+            ember_client::editor::debugger::FrameInfo {
                 id: 11,
                 name: "<module>".into(),
-                uri: ember_editor::debugger::source::source_uri(&source, Some(&uri("/w"))),
+                uri: ember_client::editor::debugger::source::source_uri(&source, Some(&uri("/w"))),
                 source_name: Some("main.py".into()),
                 line: 3,
                 column: 1,
@@ -1798,7 +1798,7 @@ fn fr_l31_42_debug_hover_without_evaluate_for_hovers_looks_the_name_up_in_the_sc
 /// registry in the workspace's files, the extension host hears of them, and a session gets them.
 #[test]
 fn fr_l31_42_restored_breakpoints_join_the_registry_and_reach_the_adapter() {
-    use ember_editor::debugger::storage::{StoredBreakpoint, StoredBreakpoints, StoredFunctionBreakpoint};
+    use ember_client::editor::debugger::storage::{StoredBreakpoint, StoredBreakpoints, StoredFunctionBreakpoint};
     let mut rig = Rig::fixture();
     let stored = StoredBreakpoints {
         breakpoints: vec![StoredBreakpoint {

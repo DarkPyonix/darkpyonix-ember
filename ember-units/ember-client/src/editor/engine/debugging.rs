@@ -1,14 +1,14 @@
-//! Debugging in the session core: [`crate::debugger::DebugState`] decides, this module executes
+//! Debugging in the session core: [`crate::editor::debugger::DebugState`] decides, this module executes
 //! what it returns and routes the requests of the extension host's `MainThreadDebugService`.
 
-use ember_editor_conn::actors::generated::main_thread_debug_service as actor;
-use ember_editor_conn::actors::{Ctx, Outcome};
-use ember_editor_conn::debug::DapMessage;
-use ember_editor_conn::rpc::Reply;
+use crate::editor_conn::actors::generated::main_thread_debug_service as actor;
+use crate::editor_conn::actors::{Ctx, Outcome};
+use crate::editor_conn::debug::DapMessage;
+use crate::editor_conn::rpc::Reply;
 use serde_json::Value;
 
 use super::{is_missing_file, Effect, Pending, ReadPurpose, SessionCore, SessionUpdate, Token};
-use crate::debugger::{DebugRequest, DebugState, Env, Out, Provider};
+use crate::editor::debugger::{DebugRequest, DebugState, Env, Out, Provider};
 
 fn empty() -> Outcome {
     Outcome::Reply(Reply::Empty)
@@ -22,7 +22,7 @@ impl SessionCore {
             .as_ref()
             .and_then(|key| self.docs.get(key))
             .map(|doc| doc.uri.path.clone());
-        let on_task_errors = crate::debugger::OnTaskErrors::from_setting(
+        let on_task_errors = crate::editor::debugger::OnTaskErrors::from_setting(
             self.settings.as_ref().and_then(|s| s.value("debug.onTaskErrors", None)).as_ref(),
         );
         let error_markers = self.diagnostics.error_count(2);
@@ -31,7 +31,7 @@ impl SessionCore {
 
     /// The problems a task's problem matchers found (FR-L31.42): `$changeMany` of `owner`, from the
     /// window instead of the extension host, as Code-OSS's task system writes the marker service.
-    pub(super) fn on_task_markers(&mut self, owner: &str, entries: Vec<(ember_editor_conn::uri::UriComponents, Option<Vec<ember_editor_conn::exthost::MarkerData>>)>) {
+    pub(super) fn on_task_markers(&mut self, owner: &str, entries: Vec<(crate::editor_conn::uri::UriComponents, Option<Vec<crate::editor_conn::exthost::MarkerData>>)>) {
         let keys = self.diagnostics.change_many(owner, entries);
         self.touched.extend(keys);
         self.ui(SessionUpdate::Problems { problems: self.diagnostics.problems() });
@@ -68,7 +68,7 @@ impl SessionCore {
 
     pub(super) fn on_debug_reply(
         &mut self,
-        pending: crate::debugger::Pending,
+        pending: crate::editor::debugger::Pending,
         result: Result<Value, String>,
     ) {
         self.with_debug(|d| d.on_reply(pending, result));

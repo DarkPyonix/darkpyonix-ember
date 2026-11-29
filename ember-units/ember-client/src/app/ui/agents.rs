@@ -10,12 +10,12 @@
 //! store ([`LOCAL_STORE_NOTE`]) and every missing figure says "준비 중입니다". No number or
 //! account is invented.
 
-use ember_client::state::Reachability;
-use ember_client::wire::DetectedAgent;
+use crate::core::state::Reachability;
+use crate::core::wire::DetectedAgent;
 
 use super::components::PillTone;
 use super::home::{self, Harness, PermMode, UNAVAILABLE};
-use crate::server::ChatGptAccount;
+use crate::app::server::ChatGptAccount;
 
 /// Said on every screen part whose settings are kept on this device only.
 pub const LOCAL_STORE_NOTE: &str =
@@ -697,7 +697,7 @@ pub fn rescan_failure(status: Option<u16>, code: Option<&str>) -> RescanFailure 
 }
 
 /// The detect answer as agent entries (path and probe time kept as reported).
-pub fn detect_to_agents(got: &[ember_client::api::DetectedHarness]) -> Vec<DetectedAgent> {
+pub fn detect_to_agents(got: &[crate::core::api::DetectedHarness]) -> Vec<DetectedAgent> {
     got.iter()
         .map(|h| DetectedAgent {
             kind: h.harness.clone(),
@@ -897,7 +897,7 @@ impl LocalStore {
     }
 
     /// Apply the server's global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
-    pub fn apply_server_defaults(&mut self, defaults: &crate::server::AgentDefaults) {
+    pub fn apply_server_defaults(&mut self, defaults: &crate::app::server::AgentDefaults) {
         let harness = defaults.agent.as_deref().and_then(AgentHarness::of_kind);
         self.default_harness = harness;
         self.default_model = harness.and_then(|_| defaults.model.clone());
@@ -915,7 +915,7 @@ impl LocalStore {
     }
 
     /// Apply the server's per-harness settings (`GET /api/agents/settings`, FR-L20, FR-S8).
-    pub fn apply_server_settings(&mut self, settings: &crate::server::AgentSettingsResponse) {
+    pub fn apply_server_settings(&mut self, settings: &crate::app::server::AgentSettingsResponse) {
         for h in AgentHarness::ALL {
             if let Some(kind) = h.kind() {
                 self.settings_mut(h).mem_limit_mb = settings
@@ -928,12 +928,12 @@ impl LocalStore {
     }
 
     /// Build the `PUT /api/agents/defaults` payload for the current default harness (`FR-L20`, #481, #670).
-    pub fn to_server_defaults(&self) -> crate::server::AgentDefaults {
+    pub fn to_server_defaults(&self) -> crate::app::server::AgentDefaults {
         let Some(h) = self.default_harness else {
-            return crate::server::AgentDefaults::default();
+            return crate::app::server::AgentDefaults::default();
         };
         let s = self.settings(h);
-        crate::server::AgentDefaults {
+        crate::app::server::AgentDefaults {
             agent: h.kind().map(str::to_string),
             model: self.default_model.clone().or_else(|| s.model.clone()),
             effort: s.effort.clone(),
@@ -949,7 +949,7 @@ impl Default for LocalStore {
 }
 
 /// What the client knows about one computer beyond its name and reachability. The client holds
-/// no OS, IP or per-computer session counts (`ember_client::state::Computer`), so a live
+/// no OS, IP or per-computer session counts (`crate::core::state::Computer`), so a live
 /// computer has every field `None` (FR-L20); only a sample capture fills them, marked 예시.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComputerFacts {
@@ -1058,10 +1058,10 @@ pub fn account_error_ko(status: Option<u16>) -> &'static str {
 }
 
 /// The HTTP status of a server error, if the server answered at all.
-pub fn server_error_status(e: &crate::server::ServerError) -> Option<u16> {
+pub fn server_error_status(e: &crate::app::server::ServerError) -> Option<u16> {
     match e {
-        crate::server::ServerError::Status { status, .. } => Some(*status),
-        crate::server::ServerError::Unauthorized(_) => Some(401),
+        crate::app::server::ServerError::Status { status, .. } => Some(*status),
+        crate::app::server::ServerError::Unauthorized(_) => Some(401),
         _ => None,
     }
 }
@@ -1320,7 +1320,7 @@ impl AddAccount {
 }
 
 /// The created phase from the server's answer.
-pub fn created_phase(a: &crate::server::AccountWithLogin) -> AddPhase {
+pub fn created_phase(a: &crate::app::server::AccountWithLogin) -> AddPhase {
     AddPhase::Created(CreatedLogin {
         id: a.account.id.clone(),
         command: a.login.login.clone(),
@@ -2007,7 +2007,7 @@ mod tests {
     #[test]
     fn fr_l20_detect_answer_replaces_entries_and_keeps_gemini() {
         let before = vec![det("gemini", false, None), det("codex", false, None)];
-        let got = vec![ember_client::api::DetectedHarness {
+        let got = vec![crate::core::api::DetectedHarness {
             harness: "codex".into(),
             installed: true,
             version: None,
@@ -2157,7 +2157,7 @@ mod tests {
         assert_eq!(picked.account.as_deref(), Some("Claude Max"));
         assert_eq!(account_chip_text(&picked, 5, true), format!("Claude Max ({EXAMPLE_MARK})"));
         let src = include_str!("cr/agents.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(src.contains("crate::ui::agents::with_local_account(chips, local_account.get())"));
+        assert!(src.contains("crate::app::ui::agents::with_local_account(chips, local_account.get())"));
         assert!(src.contains("picked.set(labels.get(i).cloned());"));
     }
 
@@ -2251,7 +2251,7 @@ mod tests {
 
     #[test]
     fn fr_u1_add_account_shows_the_returned_login_command_and_check_status() {
-        let made: crate::server::AccountWithLogin = serde_json::from_value(serde_json::json!({
+        let made: crate::app::server::AccountWithLogin = serde_json::from_value(serde_json::json!({
             "id": "a1", "agent": "claude-code", "label": "work", "status": "logged_out",
             "login": { "login": "CLAUDE_CONFIG_DIR=/d claude auth login", "note": "Run on the server." }
         }))
@@ -2283,7 +2283,7 @@ mod tests {
         let mut store = LocalStore::new();
         assert_eq!(store.default_harness, None);
         assert_eq!(store.default_model, None);
-        let d = crate::server::AgentDefaults {
+        let d = crate::app::server::AgentDefaults {
             agent: Some("codex".into()),
             model: Some("gpt-5-codex".into()),
             effort: Some("High".into()),
@@ -2300,9 +2300,9 @@ mod tests {
         let mut settings = std::collections::HashMap::new();
         settings.insert(
             "claude-code".to_string(),
-            crate::server::AgentHarnessSettings { mem_limit_mb: Some(2048) },
+            crate::app::server::AgentHarnessSettings { mem_limit_mb: Some(2048) },
         );
-        store.apply_server_settings(&crate::server::AgentSettingsResponse { settings });
+        store.apply_server_settings(&crate::app::server::AgentSettingsResponse { settings });
         assert_eq!(store.settings(AgentHarness::ClaudeCode).mem_limit_mb, Some(2048));
         assert_eq!(store.settings(AgentHarness::Codex).mem_limit_mb, None);
 
@@ -2323,7 +2323,7 @@ mod tests {
         assert_eq!(account_error_ko(Some(409)), "이미 있는 이름입니다");
         assert_eq!(account_error_ko(Some(503)), "서버가 처리하지 못했습니다");
         assert_eq!(account_error_ko(None), "서버에 연결하지 못했습니다");
-        let e = crate::server::ServerError::Status { status: 409, message: "dup http://x".into() };
+        let e = crate::app::server::ServerError::Status { status: 409, message: "dup http://x".into() };
         assert_eq!(server_error_status(&e), Some(409));
         let source = include_str!("cr/agents.rs");
         let production = source.split("#[cfg(test)]").next().unwrap();

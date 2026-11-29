@@ -19,15 +19,15 @@
 
 use dioxus_compose::prelude::WindowSizeClass;
 
-use ember_client::state::Reachability;
+use crate::core::state::Reachability;
 use std::collections::BTreeMap;
-use ember_client::wire::{MemberDefaults, Project, ProjectPatch, TeamView};
-use ember_client::{LauncherStatus, State};
+use crate::core::wire::{MemberDefaults, Project, ProjectPatch, TeamView};
+use crate::core::{LauncherStatus, State};
 
-use crate::model::status_rank;
-use crate::ui::characters::CharStyle;
-use crate::ui::components::PillTone;
-use crate::ui::routines::{format_next, last_run_text, next_run, schedule_to_entry, Entry, Minutes, RunStatus, Trigger};
+use crate::app::model::status_rank;
+use crate::app::ui::characters::CharStyle;
+use crate::app::ui::components::PillTone;
+use crate::app::ui::routines::{format_next, last_run_text, next_run, schedule_to_entry, Entry, Minutes, RunStatus, Trigger};
 
 
 // ---------------------------------------------------------------------------------------------
@@ -637,7 +637,7 @@ pub enum DeleteStep {
 
 /// `armed_at` is the time (ms) of the tap that armed the button, `None` when it is not armed.
 pub fn delete_step(armed_at: Option<i64>, now: i64) -> DeleteStep {
-    use crate::ui::vcs::{delete_tap, DeleteTap};
+    use crate::app::ui::vcs::{delete_tap, DeleteTap};
     match delete_tap(armed_at.map(|at| (0, at)), 0, now) {
         DeleteTap::Arm | DeleteTap::Expired => DeleteStep::Arm,
         DeleteTap::Wait => DeleteStep::Wait,
@@ -647,7 +647,7 @@ pub fn delete_step(armed_at: Option<i64>, now: i64) -> DeleteStep {
 
 /// Whether the delete button shows its question at `now`.
 pub fn delete_armed(armed_at: Option<i64>, now: i64) -> bool {
-    crate::ui::vcs::armed_label_visible(armed_at.map(|at| (0, at)), 0, now)
+    crate::app::ui::vcs::armed_label_visible(armed_at.map(|at| (0, at)), 0, now)
 }
 
 /// The sentence a failed delete shows. Never the server's raw text.
@@ -903,7 +903,7 @@ pub fn agent_options() -> Vec<(&'static str, &'static str)> {
 
 /// The permission mode choices of the new member defaults: server id and label.
 pub fn mode_options() -> Vec<(&'static str, &'static str)> {
-    use crate::ui::home::PermMode;
+    use crate::app::ui::home::PermMode;
     vec![
         ("", "기본값 없음"),
         ("ask", PermMode::Ask.label()),
@@ -930,7 +930,7 @@ pub struct MemberDefaultModelChoice {
 }
 
 /// Model/harness choices for the `새 팀원 기본값` picker chip: `"기본(설정 없음)"` followed by
-/// one entry per `(harness, model)` from [`crate::ui::home::model_catalog`] for harnesses the
+/// one entry per `(harness, model)` from [`crate::app::ui::home::model_catalog`] for harnesses the
 /// server supports (`claude-code`, `codex`).
 pub fn member_default_model_choices() -> Vec<MemberDefaultModelChoice> {
     let supported = agent_options();
@@ -941,7 +941,7 @@ pub fn member_default_model_choices() -> Vec<MemberDefaultModelChoice> {
         description: Some("새 팀원이 앱 기본값을 따릅니다"),
     }];
     let mut seen: Vec<(&'static str, &'static str)> = Vec::new();
-    for opt in crate::ui::home::model_catalog() {
+    for opt in crate::app::ui::home::model_catalog() {
         let kind = opt.harness.kind();
         if !supported.iter().any(|(k, _)| *k == kind) {
             continue;
@@ -971,7 +971,7 @@ pub fn member_default_model_label(agent: &str, model: &str) -> String {
     if let Some(found) = choices.iter().find(|c| c.agent == agent && c.model == model) {
         return found.label.clone();
     }
-    let harness_label = crate::ui::home::Harness::from_kind(agent)
+    let harness_label = crate::app::ui::home::Harness::from_kind(agent)
         .map(|h| h.label())
         .unwrap_or(agent);
     if model.is_empty() {
@@ -986,7 +986,7 @@ pub fn member_default_model_label(agent: &str, model: &str) -> String {
 /// Permission mode choices for the `새 팀원 기본값` compact mode picker chip: `"기본(설정 없음)"`
 /// followed by the server's four permission modes.
 pub fn member_default_mode_choices() -> Vec<(&'static str, &'static str)> {
-    use crate::ui::home::PermMode;
+    use crate::app::ui::home::PermMode;
     vec![
         ("", DEFAULT_UNSET_LABEL),
         ("ask", PermMode::Ask.label()),
@@ -1305,7 +1305,7 @@ pub fn project_routine_tile(load: &TileLoad, project: &str, now: Minutes) -> Pro
 
 /// One project's schedules, each with its newest run, for the tile. A failed list is
 /// [`TileLoad::Failed`]; a failed run list leaves that routine without a last result.
-pub async fn load_project_tile(api: &ember_client::api::Api, project: &str) -> TileLoad {
+pub async fn load_project_tile(api: &crate::core::api::Api, project: &str) -> TileLoad {
     let list = match api.schedules(Some(project)).await {
         Ok(list) => list,
         Err(e) => {
@@ -1337,7 +1337,7 @@ pub enum ChannelTileLoad {
     /// The list call failed.
     Failed,
     /// The server's channels of the project.
-    Loaded(Vec<crate::ui::channels::Room>),
+    Loaded(Vec<crate::app::ui::channels::Room>),
 }
 
 /// One channel row of the project page's 채널 tile.
@@ -1379,7 +1379,7 @@ impl ProjectChannelTile {
 /// member count and unread count.
 pub fn project_channel_tile(load: &ChannelTileLoad, project: &str) -> ProjectChannelTile {
     let sentence = |text: &str| ProjectChannelTile { summary: text.to_string(), rows: Vec::new(), more: None };
-    let rooms: Vec<&crate::ui::channels::Room> = match load {
+    let rooms: Vec<&crate::app::ui::channels::Room> = match load {
         ChannelTileLoad::Loading => return sentence(CHANNEL_TILE_LOADING),
         ChannelTileLoad::Failed => return sentence(CHANNEL_TILE_FAILED),
         ChannelTileLoad::Loaded(all) => all.iter().filter(|r| same_project(&r.project, project)).collect(),
@@ -1403,9 +1403,9 @@ pub fn project_channel_tile(load: &ChannelTileLoad, project: &str) -> ProjectCha
 }
 
 /// One project's channels for the project page's 채널 tile (FR-L26, #327).
-pub async fn load_project_channels(api: &ember_client::api::Api, project: &str) -> ChannelTileLoad {
+pub async fn load_project_channels(api: &crate::core::api::Api, project: &str) -> ChannelTileLoad {
     match api.channels(Some(project)).await {
-        Ok(list) => ChannelTileLoad::Loaded(crate::ui::channels::rooms_from(&list, &[])),
+        Ok(list) => ChannelTileLoad::Loaded(crate::app::ui::channels::rooms_from(&list, &[])),
         Err(e) => {
             tracing::warn!("loading the project's channels failed: {e}");
             ChannelTileLoad::Failed
@@ -1481,7 +1481,7 @@ fn link_count_text(name: &str, load: LinkCountLoad) -> String {
 }
 
 /// Counts for a project from already-loaded sample or cached entries and rooms (demo mode, tests).
-pub fn project_links_from(project: &str, routines: &[Entry], rooms: &[crate::ui::channels::Room]) -> ProjectLinks {
+pub fn project_links_from(project: &str, routines: &[Entry], rooms: &[crate::app::ui::channels::Room]) -> ProjectLinks {
     ProjectLinks {
         routines: LinkCountLoad::Loaded(
             routines.iter().filter(|e| same_project(&e.routine.sel.project, project)).count(),
@@ -1493,7 +1493,7 @@ pub fn project_links_from(project: &str, routines: &[Entry], rooms: &[crate::ui:
 }
 
 /// Loads the project's routine and channel counts for the settings sheet `연결` section (FR-L26, #327).
-pub async fn load_project_links(api: &ember_client::api::Api, project: &str) -> ProjectLinks {
+pub async fn load_project_links(api: &crate::core::api::Api, project: &str) -> ProjectLinks {
     let routines = match api.schedules(Some(project)).await {
         Ok(list) => LinkCountLoad::Loaded(list.len()),
         Err(e) => {
@@ -2066,10 +2066,10 @@ mod tests {
     fn fr_l26_pickers_offer_only_ids_the_server_accepts() {
         assert_eq!(mode_options().iter().map(|m| m.0).collect::<Vec<_>>(), ["", "ask", "edits", "plan", "bypass"]);
         assert_eq!(agent_options().iter().map(|m| m.0).collect::<Vec<_>>(), ["", "claude-code", "codex"]);
-        for st in crate::ui::characters::CharStyle::ALL {
-            assert_eq!(crate::ui::characters::CharStyle::from_id(st.id()), Some(st));
+        for st in crate::app::ui::characters::CharStyle::ALL {
+            assert_eq!(crate::app::ui::characters::CharStyle::from_id(st.id()), Some(st));
         }
-        assert_eq!(crate::ui::characters::CharStyle::from_id("x"), None);
+        assert_eq!(crate::app::ui::characters::CharStyle::from_id("x"), None);
     }
 
     #[test]
@@ -2334,8 +2334,8 @@ mod tests {
 
     #[test]
     fn fr_l26_leader_session_draft_patch_and_badge() {
-        use ember_client::wire::{Push, SessionRecord, SessionStatus, TeamMember, TeamRole};
-        use ember_client::Input;
+        use crate::core::wire::{Push, SessionRecord, SessionStatus, TeamMember, TeamRole};
+        use crate::core::Input;
 
         let mut p = server_project();
         let mut d = SettingsDraft::from_project(&p);
@@ -2477,7 +2477,7 @@ mod tests {
 
     #[test]
     fn fr_l26_an_archived_project_is_hidden_until_archived_items_are_shown() {
-        use ember_client::Input;
+        use crate::core::Input;
         let mut state = State::default();
         state.apply(Input::ProjectsLoaded(vec![
             Project { name: "live".into(), ..Default::default() },
@@ -2504,10 +2504,10 @@ mod tests {
 
     // ---- the project page's 루틴 tile (FR-L26, #327) ------------------------------------------
 
-    use crate::ui::routines::{Routine, Run};
+    use crate::app::ui::routines::{Routine, Run};
 
     fn at(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> Minutes {
-        crate::ui::routines::minutes_at(y, mo, d, h, mi)
+        crate::app::ui::routines::minutes_at(y, mo, d, h, mi)
     }
 
     fn routine(id: &str, name: &str, project: &str, cron: &str) -> Routine {
@@ -2519,7 +2519,7 @@ mod tests {
             time_zone: Some("UTC".into()),
             prompt: "CI 실패를 요약합니다".into(),
             enabled: true,
-            sel: crate::ui::home::Selection { project: project.into(), ..crate::ui::home::Selection::initial() },
+            sel: crate::app::ui::home::Selection { project: project.into(), ..crate::app::ui::home::Selection::initial() },
             continue_session: None,
         }
     }
@@ -2599,20 +2599,20 @@ mod tests {
     #[test]
     fn fr_l26_routine_tile_matches_the_default_project_by_id_or_name() {
         let now = at(2026, 10, 25, 8, 0);
-        let one = entry(routine("1", "요약", crate::ui::home::DEFAULT_PROJECT, "0 9 * * *"), Vec::new());
+        let one = entry(routine("1", "요약", crate::app::ui::home::DEFAULT_PROJECT, "0 9 * * *"), Vec::new());
         let tile = project_routine_tile(&TileLoad::Loaded(vec![one]), DEFAULT_PROJECT_ID, now);
         assert_eq!(tile.rows.len(), 1);
     }
 
     // ---- the project page's 채널 tile and settings 연결 section (FR-L26, #327) ----------------
 
-    fn room(id: &str, name: &str, project: &str, members: usize, unread: u32) -> crate::ui::channels::Room {
-        crate::ui::channels::Room {
+    fn room(id: &str, name: &str, project: &str, members: usize, unread: u32) -> crate::app::ui::channels::Room {
+        crate::app::ui::channels::Room {
             id: id.into(),
             name: name.into(),
             project: project.into(),
             members: (0..members)
-                .map(|i| crate::ui::channels::Member {
+                .map(|i| crate::app::ui::channels::Member {
                     id: format!("m{i}"),
                     name: format!("멤버{i}"),
                     is_agent: false,
@@ -2655,7 +2655,7 @@ mod tests {
         assert_eq!(lines[3], "#질문 \u{00b7} 멤버 1명");
         assert_eq!(lines[4], "외 1개");
         // Matches default project by id or display name.
-        let default_room = room("r0", "기본", crate::ui::home::DEFAULT_PROJECT, 1, 0);
+        let default_room = room("r0", "기본", crate::app::ui::home::DEFAULT_PROJECT, 1, 0);
         let tile = project_channel_tile(&ChannelTileLoad::Loaded(vec![default_room]), DEFAULT_PROJECT_ID);
         assert_eq!(tile.rows.len(), 1);
     }
@@ -2719,9 +2719,9 @@ mod tests {
         let modes = super::member_default_mode_choices();
         assert_eq!(modes[0], ("", super::DEFAULT_UNSET_LABEL));
         assert_eq!(super::member_default_mode_label(""), super::DEFAULT_UNSET_LABEL);
-        assert_eq!(super::member_default_mode_label("ask"), crate::ui::home::PermMode::Ask.label());
-        assert_eq!(super::member_default_mode_label("edits"), crate::ui::home::PermMode::Edits.label());
-        assert_eq!(super::member_default_mode_label("plan"), crate::ui::home::PermMode::Plan.label());
-        assert_eq!(super::member_default_mode_label("bypass"), crate::ui::home::PermMode::Bypass.label());
+        assert_eq!(super::member_default_mode_label("ask"), crate::app::ui::home::PermMode::Ask.label());
+        assert_eq!(super::member_default_mode_label("edits"), crate::app::ui::home::PermMode::Edits.label());
+        assert_eq!(super::member_default_mode_label("plan"), crate::app::ui::home::PermMode::Plan.label());
+        assert_eq!(super::member_default_mode_label("bypass"), crate::app::ui::home::PermMode::Bypass.label());
     }
 }

@@ -1,9 +1,9 @@
-//! The protocol coverage ledger (`ember-units/ember-client/editor-conn/coverage.toml`, SPEC FR-E9).
+//! The protocol coverage ledger (`ember-units/ember-client/coverage.toml`, SPEC FR-E9).
 //!
 //! The ledger says, for every `MainThread*` method of the pinned protocol, whether Ember bridges
 //! it, acknowledges it with an empty answer on purpose, leaves it out of scope, or has not built it
 //! yet. The session asks [`status`] when a request reaches the fallback reply, and a unit test keeps
-//! the file and [`crate::actors::generated`] in step, so a pin bump cannot slip a new method in as a
+//! the file and [`crate::editor_conn::actors::generated`] in step, so a pin bump cannot slip a new method in as a
 //! silent empty answer.
 //!
 //! The fallback reply itself is chosen per method ([`answer`], Q-E8 (c)): the ledger may give a
@@ -21,8 +21,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::actors::ActorInfo;
-use crate::rpc::Arg;
+use crate::editor_conn::actors::ActorInfo;
+use crate::editor_conn::rpc::Arg;
 
 /// What Ember does with one `MainThread*` method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,7 +97,7 @@ pub struct Ledger {
 }
 
 /// The ledger text, as checked in.
-pub const LEDGER_TOML: &str = include_str!("../coverage.toml");
+pub const LEDGER_TOML: &str = include_str!("../../coverage.toml");
 
 /// The checked-in ledger. It is parsed once; the unit tests guarantee that it parses.
 pub fn ledger() -> &'static Ledger {
@@ -295,7 +295,7 @@ fn split_fields(table: &str) -> Result<Vec<&str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actors::generated::ACTORS;
+    use crate::editor_conn::actors::generated::ACTORS;
 
     #[test]
     fn fr_e9_ledger_covers_generated_protocol() {

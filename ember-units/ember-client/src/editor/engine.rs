@@ -3,7 +3,7 @@
 //! Everything the editor session decides is decided here, from [`Input`]s, as a list of
 //! [`Effect`]s: RPC calls to the extension host (with a [`Token`] when the reply matters), RPC
 //! cancellations, replies to extension-host requests, remote-filesystem reads / writes / watches,
-//! and [`SessionUpdate`]s for the UI. [`crate::session`] owns the sockets and executes the effects;
+//! and [`SessionUpdate`]s for the UI. [`crate::editor::session`] owns the sockets and executes the effects;
 //! the replies come back as inputs. This split is what lets every bridge be tested without a
 //! server, and keeps one ordering for all RPC traffic (effects are executed in order, so
 //! `$acceptModelChanged` for version n always precedes a request made at version n).
@@ -14,28 +14,28 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use ember_editor_conn::document::DocumentMirror;
-use ember_editor_conn::exthost::{self, Call, DocumentsAndEditorsDelta};
-use ember_editor_conn::remote_fs::{FileChange, FileChangeType};
-use ember_editor_conn::rpc::{js_error, Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::document::DocumentMirror;
+use crate::editor_conn::exthost::{self, Call, DocumentsAndEditorsDelta};
+use crate::editor_conn::remote_fs::{FileChange, FileChangeType};
+use crate::editor_conn::rpc::{js_error, Arg, IncomingRequest, Reply};
+use crate::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
-use crate::codelens::{CodeLenses, CommandDto};
-use crate::coords::{WidgetPos, WidgetRange};
-use crate::diagnostics::Diagnostics;
-use crate::document::{decode, DiskBase, OpenDocument};
-use crate::folding::{parse_provider_folds, DocFolds, FoldRegion};
-use crate::highlight::{Action as HighlightAction, HighlightJob, HighlightOutput, Highlights, Problem};
-use crate::hover::{HoverPopup, HoverState};
-use crate::ids::{DecorationIds, IdSpace};
-use crate::inline::{self, EndReason, Ghost, InlineDoc, ReplyOutcome, TypeThrough};
-use crate::languages::{LanguageInfo, LanguageRegistry};
-use crate::text_format::{decode_as, decode_detect, decode_reload, DocumentFormat, Encoding, EncodingMode, Eol};
-use crate::registry::{KindTag, ProviderKind, Registry, RegistryChange};
-use crate::search::{FileHits, ReplaceReport, ReplaceRequest, SearchEnd, SearchRequest, Target};
-use crate::semantic::{decode_semantic_tokens, overlay_semantic_runs, DocSemanticTokens};
-use crate::widget::{Decoration, DecorationKind, WidgetCommand, WidgetEvent};
+use crate::editor::codelens::{CodeLenses, CommandDto};
+use crate::editor::coords::{WidgetPos, WidgetRange};
+use crate::editor::diagnostics::Diagnostics;
+use crate::editor::document::{decode, DiskBase, OpenDocument};
+use crate::editor::folding::{parse_provider_folds, DocFolds, FoldRegion};
+use crate::editor::highlight::{Action as HighlightAction, HighlightJob, HighlightOutput, Highlights, Problem};
+use crate::editor::hover::{HoverPopup, HoverState};
+use crate::editor::ids::{DecorationIds, IdSpace};
+use crate::editor::inline::{self, EndReason, Ghost, InlineDoc, ReplyOutcome, TypeThrough};
+use crate::editor::languages::{LanguageInfo, LanguageRegistry};
+use crate::editor::text_format::{decode_as, decode_detect, decode_reload, DocumentFormat, Encoding, EncodingMode, Eol};
+use crate::editor::registry::{KindTag, ProviderKind, Registry, RegistryChange};
+use crate::editor::search::{FileHits, ReplaceReport, ReplaceRequest, SearchEnd, SearchRequest, Target};
+use crate::editor::semantic::{decode_semantic_tokens, overlay_semantic_runs, DocSemanticTokens};
+use crate::editor::widget::{Decoration, DecorationKind, WidgetCommand, WidgetEvent};
 
 mod actors;
 mod debugging;
@@ -140,7 +140,7 @@ pub enum Input {
     SetEncoding { uri: UriComponents, encoding: Encoding, mode: EncodingMode },
     /// Change the indentation options of an open document, or its leading whitespace: one choice of
     /// the status bar's indentation pick. Options belong to the document, not to the settings.
-    SetIndentation { uri: UriComponents, action: crate::indentation::IndentationAction },
+    SetIndentation { uri: UriComponents, action: crate::editor::indentation::IndentationAction },
     /// Put an open document under a language id; `None` detects it from the path again (FR-L31.7).
     SetLanguage { uri: UriComponents, language_id: Option<String> },
     /// The user's answer to the workspace trust prompt (FR-L31.18): `true` grants trust.
@@ -151,16 +151,16 @@ pub enum Input {
     /// The window shows output channel `id`; a log channel is read again only while it is shown.
     ActiveOutputChannel { id: Option<String> },
     /// A language feature the window asks for (FR-L31.13); answered with [`SessionUpdate::Language`].
-    Language(crate::language::LanguageRequest),
+    Language(crate::editor::language::LanguageRequest),
     /// An event of an extension webview or its host (FR-E8).
-    Webview(crate::webview::WebviewEvent),
+    Webview(crate::editor::webview::WebviewEvent),
     /// Outcome of a `MainThreadSecretState` operation (`$getPassword`, `$setPassword`, `$deletePassword`).
-    SecretState { req: u32, result: Result<crate::secret_state::SecretReply, String> },
+    SecretState { req: u32, result: Result<crate::editor::secret_state::SecretReply, String> },
     /// A request of the debugging window; answered with [`SessionUpdate::Debug`].
-    Debug(crate::debugger::DebugRequest),
+    Debug(crate::editor::debugger::DebugRequest),
     /// What the problem matchers of a task found (FR-L31.42): the markers of `owner` per file,
     /// `None` removing them, as `MainThreadDiagnostics.$changeMany` gives them.
-    TaskMarkers { owner: String, entries: Vec<(UriComponents, Option<Vec<ember_editor_conn::exthost::MarkerData>>)> },
+    TaskMarkers { owner: String, entries: Vec<(UriComponents, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
     /// Result of reading one persisted extension storage file (`MainThreadStorage`).
     StorageRead { shared: bool, extension_id: String, result: Result<Option<Vec<u8>>, String> },
     /// Result of moving a corrupt extension storage file aside to `*.corrupt.<millis>-<seq>`.
@@ -201,14 +201,14 @@ pub enum Effect {
     QuarantineStorage { from: UriComponents, to: UriComponents, shared: bool, extension_id: String },
     /// Atomically write (`Some`) or delete (`None`) one extension storage file; answered with [`Input::StorageWritten`].
     WriteStorage { uri: UriComponents, bytes: Option<Vec<u8>>, token: Token },
-    /// Broadcast a `shared = true` (`globalState`) update to peer sessions on the same [`crate::storage::StorageHub`].
+    /// Broadcast a `shared = true` (`globalState`) update to peer sessions on the same [`crate::editor::storage::StorageHub`].
     BroadcastStorage { extension_id: String, value: Option<String> },
     Watch { uri: UriComponents },
     Unwatch { uri: UriComponents },
     /// Work for the highlighting thread; its answer comes back as [`Input::Highlighted`].
     Highlight(HighlightJob),
     /// Run a `MainThreadSecretState` operation against the secret store; answered with [`Input::SecretState`].
-    SecretState { req: u32, op: crate::secret_state::SecretOp },
+    SecretState { req: u32, op: crate::editor::secret_state::SecretOp },
     Ui(SessionUpdate),
 }
 
@@ -252,7 +252,7 @@ pub enum ExternalChange {
 pub enum SessionUpdate {
     /// The coloured runs of the lines in `window` (first, last inclusive) of the node with key `generation`,
     /// written against document `version`; lines outside the window carry none. Replaces the earlier list.
-    Syntax { uri: UriComponents, generation: u64, version: u32, window: (u32, u32), runs: Vec<crate::textmate::DocRun> },
+    Syntax { uri: UriComponents, generation: u64, version: u32, window: (u32, u32), runs: Vec<crate::editor::textmate::DocRun> },
     /// The foldable regions of the node with key `generation`, written against document `version` (FR-E6).
     Folds { uri: UriComponents, generation: u64, version: u32, folds: Vec<FoldRegion> },
     /// Render a `CodeEditor` with key `generation`, `Text = text`, `TabWidth = tab_width`.
@@ -283,14 +283,14 @@ pub enum SessionUpdate {
     /// restricted mode: the window shows the trust prompt (FR-L31.18).
     WorkspaceTrustRequested,
     /// The problems list changed: every marker of every file, errors first.
-    Problems { problems: Vec<crate::diagnostics::Problem> },
+    Problems { problems: Vec<crate::editor::diagnostics::Problem> },
     /// Output channels changed (channels list, or an append/clear).
-    OutputChannels { channels: Vec<crate::output::OutputChannel>, active_id: Option<String> },
+    OutputChannels { channels: Vec<crate::editor::output::OutputChannel>, active_id: Option<String> },
     /// An extension surfaced a notification message ($showMessage). The call stays open until
     /// [`Input::AnswerMessage`] names its id (FR-L31.16).
-    ExtensionMessage(crate::output::ExtensionMessage),
+    ExtensionMessage(crate::editor::output::ExtensionMessage),
     /// Commands contributed by extensions or registered at runtime.
-    Commands { commands: Vec<crate::commands::ContributedCommand> },
+    Commands { commands: Vec<crate::editor::commands::ContributedCommand> },
     /// More matches of search `id` (FR-E7), in arrival order.
     SearchHits { id: u64, files: Vec<FileHits> },
     /// Search `id` ended; no hits for it follow.
@@ -302,7 +302,7 @@ pub enum SessionUpdate {
     Format { uri: UriComponents, format: DocumentFormat },
     /// The indentation options of an open document: after it opens, or the person changes them. The
     /// widget's tab width follows `tab_size`.
-    Indentation { uri: UriComponents, indentation: crate::indentation::Indentation },
+    Indentation { uri: UriComponents, indentation: crate::editor::indentation::Indentation },
     /// Reopening with an encoding failed; the document is unchanged (FR-L31.7).
     FormatFailed { uri: UriComponents, error: String },
     /// Something about a file went wrong that no user action caused: the window shows it.
@@ -310,11 +310,11 @@ pub enum SessionUpdate {
     /// Every language the extensions contribute, for the language mode picker (FR-L31.7).
     Languages { languages: Vec<LanguageInfo> },
     /// The answer to a language feature request (FR-L31.13).
-    Language(crate::language::LanguageUpdate),
+    Language(crate::editor::language::LanguageUpdate),
     /// An extension webview changed (FR-E8): the window applies it to its webview host and panes.
-    Webview(crate::webview::WebviewUpdate),
+    Webview(crate::editor::webview::WebviewUpdate),
     /// Debug sessions, call stacks, variables, console lines and breakpoints.
-    Debug(crate::debugger::DebugUpdate),
+    Debug(crate::editor::debugger::DebugUpdate),
     /// A call to a `todo` method of the coverage ledger that returns a value got the fallback
     /// reply (FR-E9). `count` is the number of such calls to `proxy.method` in this session so
     /// far; `extension` is set only when an argument of this call names the extension.
@@ -339,9 +339,9 @@ enum Pending {
     /// A call of the language features (FR-L31.13).
     Language(language::PendingLang),
     /// A call of the webview model (FR-E8).
-    Webview(crate::webview::Pending),
+    Webview(crate::editor::webview::Pending),
     /// A call of the debug session layer.
-    Debug(crate::debugger::Pending),
+    Debug(crate::editor::debugger::Pending),
 }
 
 /// The running search: the window's id, the provider session, its call, and the open documents whose
@@ -375,12 +375,12 @@ struct ReplaceWrite {
 }
 
 /// TextMate runs of one document: the version they were made for, the line window, and the runs.
-type TextmateRuns = (u32, (u32, u32), Vec<crate::textmate::DocRun>);
+type TextmateRuns = (u32, (u32, u32), Vec<crate::editor::textmate::DocRun>);
 
 pub struct SessionCore {
     opts: CoreOptions,
     /// The window's settings (FR-L31.17); `None` until the session has read them.
-    settings: Option<crate::settings::SettingsScopes>,
+    settings: Option<crate::editor::settings::SettingsScopes>,
     languages: LanguageRegistry,
     language_ids: Vec<String>,
     docs: HashMap<String, OpenDocument>,
@@ -430,23 +430,23 @@ pub struct SessionCore {
     replace_writes: HashMap<Token, ReplaceWrite>,
     lang: language::LangState,
     /// Extension webviews (FR-E8).
-    webviews: crate::webview::Webviews,
+    webviews: crate::editor::webview::Webviews,
     /// Debug configurations, sessions and breakpoints.
-    debug: crate::debugger::DebugState,
+    debug: crate::editor::debugger::DebugState,
     /// Persistent extension storage (`MainThreadStorage`).
-    storage: crate::storage::ExtensionStorage,
+    storage: crate::editor::storage::ExtensionStorage,
     next_token: Token,
     next_editor: u64,
     next_edit_request: u32,
     reply_seq: u64,
     /// Workspace trust and the trust requests waiting for the user (FR-L31.18).
-    trust: crate::trust::WorkspaceTrust,
+    trust: crate::editor::trust::WorkspaceTrust,
     output_seq: u64,
-    output_channels: Vec<crate::output::OutputChannel>,
+    output_channels: Vec<crate::editor::output::OutputChannel>,
     /// The output channel the window shows, as [`Input::ActiveOutputChannel`] last said.
     active_output: Option<String>,
     /// When the log channels are read again (one second apart while any is visible).
-    log_poll: crate::inline::Debouncer,
+    log_poll: crate::editor::inline::Debouncer,
     /// Open `$showMessage` calls by Ember message id (FR-L31.16).
     pending_messages: HashMap<u64, u32>,
     next_message_id: u64,
@@ -511,14 +511,14 @@ impl SessionCore {
             replaces: HashMap::new(),
             replace_writes: HashMap::new(),
             lang: language::LangState::default(),
-            webviews: crate::webview::Webviews::new(),
-            debug: crate::debugger::DebugState::new(now),
-            storage: crate::storage::ExtensionStorage::default(),
+            webviews: crate::editor::webview::Webviews::new(),
+            debug: crate::editor::debugger::DebugState::new(now),
+            storage: crate::editor::storage::ExtensionStorage::default(),
             next_token: 0,
             next_editor: 0,
             next_edit_request: 0,
             reply_seq: 0,
-            trust: crate::trust::WorkspaceTrust::default(),
+            trust: crate::editor::trust::WorkspaceTrust::default(),
             output_seq: 0,
             output_channels: Vec::new(),
             active_output: None,
@@ -534,7 +534,7 @@ impl SessionCore {
 
     /// Take the window's settings (FR-L31.17). `editor.tabSize` and `editor.insertSpaces` apply to
     /// documents opened from now on; an open document keeps what it was opened with.
-    pub fn set_settings(&mut self, scopes: crate::settings::SettingsScopes) {
+    pub fn set_settings(&mut self, scopes: crate::editor::settings::SettingsScopes) {
         self.settings = Some(scopes);
     }
 
@@ -543,7 +543,7 @@ impl SessionCore {
     fn indent_for(&self, language: &str) -> (u32, bool) {
         match &self.settings {
             Some(scopes) => {
-                let resolved = crate::settings::EditorSettings::resolve(scopes, Some(language));
+                let resolved = crate::editor::settings::EditorSettings::resolve(scopes, Some(language));
                 (resolved.tab_size, resolved.insert_spaces)
             }
             None => (self.opts.tab_width, self.opts.insert_spaces),
@@ -634,12 +634,12 @@ impl SessionCore {
             Input::SharedStorageChanged { extension_id, value } => {
                 self.storage.on_external_shared_change(&extension_id, value.clone());
                 let raw = value.as_deref().unwrap_or("{}");
-                self.rpc(ember_editor_conn::exthost::accept_storage_value(true, &extension_id, raw));
+                self.rpc(crate::editor_conn::exthost::accept_storage_value(true, &extension_id, raw));
             }
             Input::SharedStorageReloaded { extension_id, generation, result } => {
                 if let Some(value) = self.storage.on_shared_reload_done(&extension_id, generation, result) {
                     let raw = value.as_deref().unwrap_or("{}");
-                    self.rpc(ember_editor_conn::exthost::accept_storage_value(true, &extension_id, raw));
+                    self.rpc(crate::editor_conn::exthost::accept_storage_value(true, &extension_id, raw));
                 }
             }
             Input::ResyncSharedStorage => {
@@ -656,7 +656,7 @@ impl SessionCore {
 
     /// The grammars the installed extensions contribute (`contributes.grammars`); documents opened after this
     /// are highlighted when their language has one.
-    pub fn set_grammar_catalog(&mut self, catalog: crate::textmate::GrammarCatalog) {
+    pub fn set_grammar_catalog(&mut self, catalog: crate::editor::textmate::GrammarCatalog) {
         for why in catalog.skipped() {
             tracing::debug!("ember-editor: grammar skipped: {why}");
         }
@@ -746,13 +746,13 @@ impl SessionCore {
 
     /// The trust state the extension host was started with (FR-L31.18); set once, before the
     /// first input.
-    pub fn set_workspace_trust(&mut self, trust: crate::trust::WorkspaceTrust) {
+    pub fn set_workspace_trust(&mut self, trust: crate::editor::trust::WorkspaceTrust) {
         self.trust = trust;
     }
 
     /// Configure persistent storage roots for `MainThreadStorage`; without roots, storage stays
     /// in memory for the lifetime of this core.
-    pub fn set_storage_roots(&mut self, roots: crate::storage::StorageRoots) {
+    pub fn set_storage_roots(&mut self, roots: crate::editor::storage::StorageRoots) {
         self.storage.set_roots(roots);
     }
 
@@ -764,7 +764,7 @@ impl SessionCore {
     }
 
     /// The extension storage state of this session.
-    pub fn storage(&self) -> &crate::storage::ExtensionStorage {
+    pub fn storage(&self) -> &crate::editor::storage::ExtensionStorage {
         &self.storage
     }
 
@@ -788,8 +788,8 @@ impl SessionCore {
         })
     }
 
-    fn on_secret_state_result(&mut self, req: u32, result: Result<crate::secret_state::SecretReply, String>) {
-        use crate::secret_state::SecretReply;
+    fn on_secret_state_result(&mut self, req: u32, result: Result<crate::editor::secret_state::SecretReply, String>) {
+        use crate::editor::secret_state::SecretReply;
         let write = self.secret_writes.remove(&req);
         match result {
             Ok(SecretReply::Value(Some(value))) => {
@@ -867,7 +867,7 @@ impl SessionCore {
         let default_window = self
             .highlights
             .window(key)
-            .unwrap_or((0, crate::highlight::WINDOW_MARGIN * 2));
+            .unwrap_or((0, crate::editor::highlight::WINDOW_MARGIN * 2));
         let (tm_version, window, tm_runs) = self
             .textmate_runs
             .get(key)
@@ -1169,8 +1169,8 @@ impl SessionCore {
                 self.ui(SessionUpdate::FileNotice { uri: Some(uri.clone()), kind: FileNoticeKind::EditRejected, detail });
             }
             WidgetEvent::CodeHovered { decoration, pos, phase } => match phase {
-                crate::widget::HoverPhase::Rest => self.on_hover_rest(&key, decoration, pos),
-                crate::widget::HoverPhase::Leave => self.end_hover(),
+                crate::editor::widget::HoverPhase::Rest => self.on_hover_rest(&key, decoration, pos),
+                crate::editor::widget::HoverPhase::Leave => self.end_hover(),
             },
             WidgetEvent::CodeSaveRequested { .. } => self.on_save(&key),
             WidgetEvent::DecorationActivated { decoration } => self.on_activated(&key, decoration),
@@ -1331,8 +1331,8 @@ impl SessionCore {
     /// One choice of the indentation pick (Code-OSS `indentation.ts`): the document's options change,
     /// the extension host is told, and a conversion edits the widget's text like any other edit (the
     /// widget answers with `CodeChanged`, which makes the document dirty and undoable).
-    fn on_set_indentation(&mut self, uri: &UriComponents, action: crate::indentation::IndentationAction) {
-        use crate::indentation::{convert_indentation_edits, guess_indentation, trim_trailing_whitespace_edits, Indentation, IndentationAction};
+    fn on_set_indentation(&mut self, uri: &UriComponents, action: crate::editor::indentation::IndentationAction) {
+        use crate::editor::indentation::{convert_indentation_edits, guess_indentation, trim_trailing_whitespace_edits, Indentation, IndentationAction};
         let key = uri.key();
         let Some(doc) = self.docs.get(&key) else { return };
         let current = doc.indentation();
@@ -1577,7 +1577,7 @@ impl SessionCore {
         let ms = providers
             .iter()
             .filter_map(|p| match &p.kind {
-                crate::registry::ProviderKind::InlineCompletions(m) => m.debounce_ms,
+                crate::editor::registry::ProviderKind::InlineCompletions(m) => m.debounce_ms,
                 _ => None,
             })
             .max();
@@ -1673,7 +1673,7 @@ impl SessionCore {
         let mut frees: Vec<(i64, i64, &'static str)> = Vec::new();
         for (handle, v) in replies {
             let supports = match self.registry.get(handle).map(|p| &p.kind) {
-                Some(crate::registry::ProviderKind::InlineCompletions(m)) => m.supports_handle_events,
+                Some(crate::editor::registry::ProviderKind::InlineCompletions(m)) => m.supports_handle_events,
                 _ => false,
             };
             let Some((pid, items)) = inline::parse_list(&v, handle, supports) else { continue };
@@ -1904,8 +1904,8 @@ impl SessionCore {
 
     fn on_exthost_request(&mut self, r: IncomingRequest) {
         self.reply_seq += 1;
-        if ember_editor_conn::webview::WebviewCall::is_webview_proxy(r.proxy) {
-            match ember_editor_conn::webview::WebviewCall::parse(&r) {
+        if crate::editor_conn::webview::WebviewCall::is_webview_proxy(r.proxy) {
+            match crate::editor_conn::webview::WebviewCall::parse(&r) {
                 Ok(Some(call)) => {
                     let out = self.webviews.on_call(r.req, call);
                     self.apply_webview(out);
@@ -2072,12 +2072,12 @@ impl SessionCore {
     // ---- extension webviews (FR-E8) -----------------------------------------------------------
 
     /// The webview model of this session.
-    pub fn webviews(&self) -> &crate::webview::Webviews {
+    pub fn webviews(&self) -> &crate::editor::webview::Webviews {
         &self.webviews
     }
 
-    fn apply_webview(&mut self, out: Vec<crate::webview::Out>) {
-        use crate::webview::Out;
+    fn apply_webview(&mut self, out: Vec<crate::editor::webview::Out>) {
+        use crate::editor::webview::Out;
         for o in out {
             match o {
                 Out::Rpc(call) => self.rpc(call),
@@ -2206,7 +2206,7 @@ impl SessionCore {
         // Open documents with unsaved edits are searched in their buffer, as Code-OSS does.
         let mut overlaid = HashSet::new();
         let mut local: Vec<FileHits> = Vec::new();
-        if let Ok(matcher) = crate::search::Matcher::new(&request.options) {
+        if let Ok(matcher) = crate::editor::search::Matcher::new(&request.options) {
             let excludes = query.effective_excludes();
             let mut keys: Vec<&String> = self.docs.keys().collect();
             keys.sort();
@@ -2215,8 +2215,8 @@ impl SessionCore {
                 if !doc.is_dirty() {
                     continue;
                 }
-                let Some(relative) = crate::search::relative_to(&folder.path, &doc.uri.path) else { continue };
-                if !crate::search::path_included(relative, &query.include, &excludes) {
+                let Some(relative) = crate::editor::search::relative_to(&folder.path, &doc.uri.path) else { continue };
+                if !crate::editor::search::path_included(relative, &query.include, &excludes) {
                     continue;
                 }
                 overlaid.insert(key.clone());
@@ -2228,7 +2228,7 @@ impl SessionCore {
         }
         self.search_session += 1;
         let session = self.search_session;
-        let token = self.rpc_with(ember_editor_conn::search::provide_text_search_results(handle, session, &query), Pending::Search { id });
+        let token = self.rpc_with(crate::editor_conn::search::provide_text_search_results(handle, session, &query), Pending::Search { id });
         self.search = Some(ActiveSearch { id, session, token, overlaid });
         if !local.is_empty() {
             self.ui(SessionUpdate::SearchHits { id, files: local });
@@ -2244,11 +2244,11 @@ impl SessionCore {
         }
     }
 
-    fn on_text_matches(&mut self, session: i64, matches: Vec<ember_editor_conn::search::FileMatch>) {
+    fn on_text_matches(&mut self, session: i64, matches: Vec<crate::editor_conn::search::FileMatch>) {
         let Some(active) = self.search.as_ref().filter(|s| s.session == session) else { return };
         let id = active.id;
         let kept: Vec<_> = matches.into_iter().filter(|m| !active.overlaid.contains(&m.resource.key())).collect();
-        let files = crate::search::hits_from_matches(kept);
+        let files = crate::editor::search::hits_from_matches(kept);
         if !files.is_empty() {
             self.ui(SessionUpdate::SearchHits { id, files });
         }
@@ -2259,7 +2259,7 @@ impl SessionCore {
             self.search = None;
         }
         let end = match result {
-            Ok(v) => SearchEnd::Complete { limit_hit: ember_editor_conn::search::SearchComplete::from_json(&v).limit_hit },
+            Ok(v) => SearchEnd::Complete { limit_hit: crate::editor_conn::search::SearchComplete::from_json(&v).limit_hit },
             Err(e) if e.contains("Canceled") => SearchEnd::Cancelled,
             Err(e) => SearchEnd::Failed(e),
         };
@@ -2271,7 +2271,7 @@ impl SessionCore {
     /// other failure rejects the request, as Code-OSS passes the search error on.
     fn on_check_exists_reply(&mut self, req: u32, result: Result<Value, String>) {
         let reply = match result {
-            Ok(v) => Ok(Reply::Json(Value::Bool(ember_editor_conn::search::SearchComplete::from_json(&v).limit_hit))),
+            Ok(v) => Ok(Reply::Json(Value::Bool(crate::editor_conn::search::SearchComplete::from_json(&v).limit_hit))),
             Err(e) if e.contains("Canceled") => Ok(Reply::Json(Value::Bool(false))),
             Err(e) => Err(Some(js_error("Error", &e))),
         };
@@ -2333,7 +2333,7 @@ impl SessionCore {
         let key = uri.key();
         let Some(job) = self.replaces.get(&id) else { return };
         let targets = job.targets.get(&key).cloned().unwrap_or_default();
-        match crate::search::replace_in_text(text, &job.request.options, &job.request.replacement, &targets) {
+        match crate::editor::search::replace_in_text(text, &job.request.options, &job.request.replacement, &targets) {
             Ok(r) if r.replaced == 0 => {
                 if let Some(job) = self.replaces.get_mut(&id) {
                     job.report.skipped += r.skipped;
@@ -2451,7 +2451,7 @@ impl SessionCore {
 
     fn on_grammar_read(&mut self, scope: &str, uri: &UriComponents, result: Result<Vec<u8>, String>) {
         let result = result.and_then(|bytes| {
-            if bytes.len() as u64 > crate::textmate::MAX_GRAMMAR_BYTES {
+            if bytes.len() as u64 > crate::editor::textmate::MAX_GRAMMAR_BYTES {
                 return Err("the grammar file is too large".to_owned());
             }
             String::from_utf8(bytes).map_err(|_| "not UTF-8".to_owned())
@@ -2634,7 +2634,7 @@ impl SessionCore {
             decorations.extend(self.lenses.decorations(&key, version, doc.lines(), &mut self.ids));
             let mut live_hover = HashSet::new();
             if let Some(range) = self.hover.active_range(&key) {
-                let clamped = crate::coords::clamp_range(doc.lines(), range);
+                let clamped = crate::editor::coords::clamp_range(doc.lines(), range);
                 let id = self.ids.id(
                     IdSpace::HoverAnchor,
                     &key,

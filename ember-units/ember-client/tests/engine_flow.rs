@@ -4,16 +4,16 @@
 
 use std::time::{Duration, Instant};
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::{
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::{
     CoreOptions, DecorationKind, Effect, ExternalChange, HoverPhase, Input, SessionCore, SessionUpdate, Severity, WidgetCommand,
     WidgetEvent, WidgetPos, WidgetRange,
 };
-use ember_editor::languages::LanguageRegistry;
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::remote_fs::{FileChange, FileChangeType};
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::remote_fs::{FileChange, FileChangeType};
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -34,7 +34,7 @@ fn p(line: u32, col: u32) -> WidgetPos {
 fn request(req: u32, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of(proxy).unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
         proxy: Some(proxy),
         method: method.into(),
         args: args.into_iter().map(Arg::Json).collect(),
@@ -74,7 +74,7 @@ fn updates(effects: &[Effect]) -> Vec<&SessionUpdate> {
         .collect()
 }
 
-fn decorations(effects: &[Effect]) -> Vec<ember_editor::Decoration> {
+fn decorations(effects: &[Effect]) -> Vec<ember_client::editor::Decoration> {
     updates(effects)
         .into_iter()
         .rev()
@@ -508,7 +508,7 @@ fn exthost_open_document_and_other_requests() {
     assert_eq!(fx, vec![Effect::Respond { req: 9, result: Ok(Reply::Empty) }]);
 }
 
-fn problems(effects: &[Effect]) -> Option<&Vec<ember_editor::diagnostics::Problem>> {
+fn problems(effects: &[Effect]) -> Option<&Vec<ember_client::editor::diagnostics::Problem>> {
     updates(effects).into_iter().rev().find_map(|u| match u {
         SessionUpdate::Problems { problems } => Some(problems),
         _ => None,
@@ -603,7 +603,7 @@ fn channel_reads(fx: &[Effect]) -> Vec<(UriComponents, ReadPurpose)> {
 }
 
 /// Serve one log-file read with `text` and return what the channel list says afterwards.
-fn serve_channel_read(c: &mut SessionCore, t0: Instant, read: (UriComponents, ReadPurpose), text: &str) -> (Vec<Effect>, Option<Vec<ember_editor::OutputChannel>>) {
+fn serve_channel_read(c: &mut SessionCore, t0: Instant, read: (UriComponents, ReadPurpose), text: &str) -> (Vec<Effect>, Option<Vec<ember_client::editor::OutputChannel>>) {
     let fx = c.handle(t0, Input::FileRead { uri: read.0, purpose: read.1, result: Ok(text.as_bytes().to_vec()) });
     let channels = updates(&fx).into_iter().find_map(|u| match u {
         SessionUpdate::OutputChannels { channels, .. } => Some(channels.clone()),
@@ -693,7 +693,7 @@ fn output_service_and_message_service_flow() {
         SessionUpdate::ExtensionMessage(m) => Some(m.clone()),
         _ => None,
     }).expect("ExtensionMessage update");
-    assert_eq!(msg.severity, ember_editor::MessageSeverity::Error);
+    assert_eq!(msg.severity, ember_client::editor::MessageSeverity::Error);
     assert_eq!(msg.message, "Rust analyzer crashed");
     assert_eq!(msg.source.as_deref(), Some("rust-analyzer"));
     assert_eq!(msg.actions.len(), 1);
@@ -922,7 +922,7 @@ fn register_logger(c: &mut SessionCore, t0: Instant, req: u32, id: &str, name: &
     c.handle(t0, request(req, "MainThreadLogger", "$registerLogger", vec![logger]))
 }
 
-fn channel_list(fx: &[Effect]) -> Option<Vec<ember_editor::OutputChannel>> {
+fn channel_list(fx: &[Effect]) -> Option<Vec<ember_client::editor::OutputChannel>> {
     updates(fx).into_iter().rev().find_map(|u| match u {
         SessionUpdate::OutputChannels { channels, .. } => Some(channels.clone()),
         _ => None,

@@ -4,8 +4,8 @@
 //! `EMBER_OSE_SERVER`, like `live_session.rs`:
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember-units/ember-client/editor/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
 //! ```
 //!
 //! Not covered here: an install or an uninstall through the server CLI while this OSE runs
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ember_editor::{EditorSession, SessionConfig};
+use ember_client::editor::{EditorSession, SessionConfig};
 
 /// A built-in extension every OSE build carries (the one `live_session.rs` gets diagnostics from).
 const BUILTIN: &str = "vscode.json-language-features";

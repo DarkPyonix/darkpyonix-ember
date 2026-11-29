@@ -15,18 +15,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_editor::{
+use ember_client::editor::{
     ConnectOutcome, DecorationKind, EditorSession, Error, Fallback, FallbackTarget, SessionConfig,
     SessionUpdate, Severity, WidgetEvent, WidgetPos, WidgetRange,
 };
-use ember_editor_conn::exthost::{proxy, MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
-use ember_editor_conn::frame::{Frame, FrameDecoder, MessageType};
-use ember_editor_conn::ipc::{decode_message, deserialize, encode_message, request_type, response_type, IpcValue};
-use ember_editor_conn::remote_fs::file_type;
-use ember_editor_conn::rpc::{Arg, Reply, RpcMessage};
-use ember_editor_conn::rpc_ids;
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::PINNED_COMMIT;
+use ember_client::editor_conn::exthost::{proxy, MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
+use ember_client::editor_conn::frame::{Frame, FrameDecoder, MessageType};
+use ember_client::editor_conn::ipc::{decode_message, deserialize, encode_message, request_type, response_type, IpcValue};
+use ember_client::editor_conn::remote_fs::file_type;
+use ember_client::editor_conn::rpc::{Arg, Reply, RpcMessage};
+use ember_client::editor_conn::rpc_ids;
+use ember_client::editor_conn::uri::UriComponents;
+use ember_client::editor_conn::PINNED_COMMIT;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
@@ -163,7 +163,7 @@ async fn fr_w4c_session_sends_every_request_under_the_manager_path_with_the_tick
     let dials = Arc::new(AtomicUsize::new(0));
     let mut config = SessionConfig::new("localhost", "/workspace/project");
     config.path = "/ide/ose/".into();
-    config.ticket = ember_editor_conn::handshake::Ticket::new("tk-session");
+    config.ticket = ember_client::editor_conn::handshake::Ticket::new("tk-session");
     assert!(!format!("{config:?}").contains("tk-session"), "the ticket never reaches a log");
 
     let (heads_cb, dials_cb) = (Arc::clone(&heads), Arc::clone(&dials));
@@ -330,7 +330,7 @@ async fn network_or_auth_errors_do_not_fall_back() {
     .await
     .expect_err("auth failure must not fall back to VS Code");
 
-    assert!(matches!(err, Error::Conn(ember_editor_conn::Error::Refused(ref r)) if r.contains("auth mismatch")));
+    assert!(matches!(err, Error::Conn(ember_client::editor_conn::Error::Refused(ref r)) if r.contains("auth mismatch")));
 }
 
 /// Drive the fake management connection (`remoteextensionsenvironment`, `remoteExtensionsScanner`,
@@ -720,14 +720,14 @@ async fn pinned_commit_connects_lists_workspace_opens_edits_shows_diagnostics_an
     // Rename of an open dirty file must be refused with PathError::Dirty
     let dirty_rename = session.rename_path("/workspace/project/data.json", "renamed.json").await;
     assert!(
-        matches!(dirty_rename, Err(ember_editor::Error::Path(ember_editor::paths::PathError::Dirty))),
+        matches!(dirty_rename, Err(ember_client::editor::Error::Path(ember_client::editor::paths::PathError::Dirty))),
         "rename of dirty document must be refused"
     );
 
     // Symlink in path middle escape rejection
     let sym_err = session.create_file("/workspace/project/symlink_dir/nested", "x.txt").await;
     assert!(
-        matches!(sym_err, Err(ember_editor::Error::Path(ember_editor::paths::PathError::Symlink))),
+        matches!(sym_err, Err(ember_client::editor::Error::Path(ember_client::editor::paths::PathError::Symlink))),
         "intermediate symlink must be refused"
     );
 

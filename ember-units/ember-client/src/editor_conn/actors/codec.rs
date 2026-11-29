@@ -8,10 +8,10 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value as JsonValue;
 
-use crate::rpc::Arg;
-use crate::{Error, Result};
+use crate::editor_conn::rpc::Arg;
+use crate::editor_conn::{Error, Result};
 
-pub use crate::uri::UriComponents;
+pub use crate::editor_conn::uri::UriComponents;
 pub use serde_json::Value;
 
 /// A `VSBuffer` argument: raw bytes, sent as a buffer in the mixed encoding.

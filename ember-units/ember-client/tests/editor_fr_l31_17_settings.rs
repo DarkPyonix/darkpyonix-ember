@@ -5,17 +5,17 @@
 use std::path::Path;
 use std::time::Instant;
 
-use ember_editor::engine::ReadPurpose;
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::settings::{
+use ember_client::editor::engine::ReadPurpose;
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::settings::{
     contributed_settings, ember_settings, override_identifiers, parse_jsonc, parse_keybindings, parse_layer, search_settings,
     set_setting, setting_catalogue, strip_jsonc, user_data_path, user_data_uri, AutoSave, EditorSettings, ExcludeMatcher,
     SettingKind, SettingsLayer, SettingsScope, SettingsScopes, WordWrap, EMBER_SOURCE, SCHEME_USER_DATA,
 };
-use ember_editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate};
-use ember_editor_conn::exthost::accept_configuration_changed;
-use ember_editor_conn::rpc::Arg;
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate};
+use ember_client::editor_conn::exthost::accept_configuration_changed;
+use ember_client::editor_conn::rpc::Arg;
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 fn layer(text: &str) -> SettingsLayer {
@@ -482,7 +482,7 @@ fn fr_l31_17_search_matches_every_word_and_puts_key_matches_first() {
     assert!(by_source.iter().all(|k| k.starts_with("json.")));
     assert!(keys("no such setting").is_empty());
     // A key match comes before a description match, whatever the catalogue's order.
-    let row = |key: &str, description: &str| ember_editor::settings::SettingSchema {
+    let row = |key: &str, description: &str| ember_client::editor::settings::SettingSchema {
         key: key.to_owned(),
         kind: SettingKind::Boolean,
         default: json!(false),
@@ -542,8 +542,8 @@ fn fr_l31_17_user_files_get_the_user_data_scheme() {
 #[test]
 fn fr_l31_17_server_settings_file_that_does_not_parse_reports_why() {
     // #790: a broken .vscode/settings.json read at connect gave an empty scope and no reason.
-    let (_, error) = ember_editor::session::server_layer_from_bytes(b"{ \"editor.tabSize\": 2 }");
+    let (_, error) = ember_client::editor::session::server_layer_from_bytes(b"{ \"editor.tabSize\": 2 }");
     assert!(error.is_none(), "a file that parses has no error");
-    let (_, error) = ember_editor::session::server_layer_from_bytes(b"{ \"editor.tabSize\": ");
+    let (_, error) = ember_client::editor::session::server_layer_from_bytes(b"{ \"editor.tabSize\": ");
     assert!(error.is_some(), "a parse error must come back");
 }

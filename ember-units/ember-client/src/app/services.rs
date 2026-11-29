@@ -1,5 +1,5 @@
 //! Everything below the UI that the app owns: the tokio runtime, the [`Client`], the extra
-//! server API, and the message outbox. Built once in [`crate::launch`] before the window
+//! server API, and the message outbox. Built once in [`crate::app::launch`] before the window
 //! opens, then reachable from any component through [`services`].
 //!
 //! Threads (dioxus-compose PR-3): the VirtualDom runs on the renderer's UI thread, which must
@@ -8,7 +8,7 @@
 //!
 //! - **Sync signals** (`use_signal_sync`) written from a worker: the write marks the reading
 //!   scopes dirty and the host requests a frame (the chat sample's streaming reply). The
-//!   [`crate::bridge`] does this for client state changes.
+//!   [`crate::app::bridge`] does this for client state changes.
 //! - **A UI task awaiting the worker** ([`run`]): `dioxus_core::spawn` on the UI thread awaits
 //!   the tokio `JoinHandle` and applies the result there (the notepad sample's file worker).
 //!   Used for user actions whose answer the UI shows (create session, open IDE, …).
@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use dioxus_compose::prelude::*;
 use tokio::runtime::Runtime;
 
-use ember_client::Client;
+use crate::core::Client;
 
-use crate::config::AppConfig;
-use crate::model::Outbox;
-use crate::server::ServerApi;
+use crate::app::config::AppConfig;
+use crate::app::model::Outbox;
+use crate::app::server::ServerApi;
 
 pub struct Services {
     pub config: AppConfig,
@@ -32,12 +32,12 @@ pub struct Services {
     pub server: ServerApi,
     /// Demo only (#199): `Some` when the app serves itself (no server). The one place the
     /// app decides between the demo source and the server.
-    pub demo: Option<crate::demo::DemoSource>,
+    pub demo: Option<crate::app::demo::DemoSource>,
     pub outbox: Arc<Mutex<Outbox>>,
     /// Prefs as read from disk at start-up; the UI owns them from then on.
-    pub initial_prefs: crate::prefs::Prefs,
+    pub initial_prefs: crate::app::prefs::Prefs,
     /// Shared UI and live state for `compose-rust` composables (#220).
-    pub ui: crate::ui::coexist::SharedUi,
+    pub ui: crate::app::ui::coexist::SharedUi,
 }
 
 static SERVICES: OnceLock<Services> = OnceLock::new();
@@ -86,7 +86,7 @@ impl Services {
 
     pub fn close_session(&self, id: &str) {
         if self.demo.is_some() {
-            self.client.apply(ember_client::Input::Closed(id.to_string()));
+            self.client.apply(crate::core::Input::Closed(id.to_string()));
             return;
         }
         self.enter(|| self.client.close_session(id));
@@ -96,7 +96,7 @@ impl Services {
     /// and as often as wanted: the outbox decides whether anything goes out.
     pub fn drive_outbox(&'static self, id: &str) {
         let (busy, last_seq) = self.client.read(|s| match s.session(id) {
-            Some(v) => (crate::model::is_busy(v.status), v.record.last_seq),
+            Some(v) => (crate::app::model::is_busy(v.status), v.record.last_seq),
             None => (false, 0),
         });
         let next = self.outbox.lock().unwrap().next(id, busy, last_seq);
@@ -123,9 +123,9 @@ impl Services {
 
 impl Services {
     /// The admitted devices with their scope (FR-N8, #817): the server, or the demo list.
-    pub async fn devices(&self) -> Result<Vec<ember_client::api::DeviceRecord>, ember_client::api::ApiError> {
+    pub async fn devices(&self) -> Result<Vec<crate::core::api::DeviceRecord>, crate::core::api::ApiError> {
         if self.demo.is_some() {
-            return Ok(crate::ui::device_scope::demo_devices());
+            return Ok(crate::app::ui::device_scope::demo_devices());
         }
         self.client.api().devices().await
     }
@@ -134,23 +134,23 @@ impl Services {
     pub async fn set_device_scope(
         &self,
         peer_id: &str,
-        scope: ember_client::api::DeviceScope,
-    ) -> Result<ember_client::api::DeviceRecord, ember_client::api::ApiError> {
+        scope: crate::core::api::DeviceScope,
+    ) -> Result<crate::core::api::DeviceRecord, crate::core::api::ApiError> {
         if self.demo.is_some() {
-            return crate::ui::device_scope::demo_set_scope(peer_id, scope)
-                .ok_or_else(|| ember_client::api::ApiError::Decode(format!("unknown device {peer_id}")));
+            return crate::app::ui::device_scope::demo_set_scope(peer_id, scope)
+                .ok_or_else(|| crate::core::api::ApiError::Decode(format!("unknown device {peer_id}")));
         }
         self.client.api().set_device_scope(peer_id, scope).await
     }
 
     /// What the server says this app is (`Api::whoami`, FR-N8a), asked once and cached. The
     /// demo is the local door. `None` when the call failed: no self row then.
-    pub async fn whoami(&self) -> Option<ember_client::api::Whoami> {
-        static CACHE: tokio::sync::OnceCell<Option<ember_client::api::Whoami>> = tokio::sync::OnceCell::const_new();
+    pub async fn whoami(&self) -> Option<crate::core::api::Whoami> {
+        static CACHE: tokio::sync::OnceCell<Option<crate::core::api::Whoami>> = tokio::sync::OnceCell::const_new();
         CACHE
             .get_or_init(|| async {
                 if self.demo.is_some() {
-                    return Some(crate::ui::device_scope::demo_whoami());
+                    return Some(crate::app::ui::device_scope::demo_whoami());
                 }
                 match self.client.api().whoami().await {
                     Ok(w) => Some(w),
@@ -171,7 +171,7 @@ impl Services {
         &self,
         sid: &str,
         approval_id: &str,
-        decision: ember_client::wire::ApprovalDecision,
+        decision: crate::core::wire::ApprovalDecision,
     ) -> Result<(), String> {
         if let Some(d) = &self.demo {
             d.answer(&self.client, sid, approval_id, decision);
@@ -187,8 +187,8 @@ impl Services {
         &self,
         sid: &str,
         question_id: &str,
-        reply: &ember_client::api::QuestionReply,
-    ) -> Result<(), ember_client::api::QuestionCallError> {
+        reply: &crate::core::api::QuestionReply,
+    ) -> Result<(), crate::core::api::QuestionCallError> {
         if let Some(d) = &self.demo {
             d.answer_question(&self.client, sid, question_id, reply);
             return Ok(());
@@ -196,21 +196,21 @@ impl Services {
         self.client
             .answer_question(sid, question_id, reply)
             .await
-            .map_err(|e| ember_client::api::QuestionCallError::from_error(&e))
+            .map_err(|e| crate::core::api::QuestionCallError::from_error(&e))
     }
 
     /// Create a session: on the server, or in the demo state (#199).
-    pub async fn create_session(&self, body: &crate::server::CreateSession) -> Result<ember_client::wire::SessionRecord, String> {
+    pub async fn create_session(&self, body: &crate::app::server::CreateSession) -> Result<crate::core::wire::SessionRecord, String> {
         if let Some(d) = &self.demo {
             return Ok(d.create_session(&self.client, body));
         }
         let rec = self.server.create_session(body).await.map_err(|e| e.to_string())?;
-        self.client.apply(ember_client::Input::SessionLoaded(rec.clone()));
+        self.client.apply(crate::core::Input::SessionLoaded(rec.clone()));
         Ok(rec)
     }
 
     /// Rename, pin or archive: on the server, or in the demo state (#199).
-    pub async fn patch_session(&self, id: &str, patch: &ember_client::wire::SessionPatch) -> Result<(), String> {
+    pub async fn patch_session(&self, id: &str, patch: &crate::core::wire::SessionPatch) -> Result<(), String> {
         if let Some(d) = &self.demo {
             d.patch_session(&self.client, id, patch);
             return Ok(());
@@ -222,8 +222,8 @@ impl Services {
     pub async fn patch_project(
         &self,
         name: &str,
-        patch: &ember_client::wire::ProjectPatch,
-    ) -> Result<ember_client::wire::Project, ember_client::api::ProjectPatchError> {
+        patch: &crate::core::wire::ProjectPatch,
+    ) -> Result<crate::core::wire::Project, crate::core::api::ProjectPatchError> {
         if let Some(d) = &self.demo {
             return d.patch_project(&self.client, name, patch);
         }
@@ -233,7 +233,7 @@ impl Services {
     /// Switch approve-everything: on the server, or in the demo state (#199).
     pub async fn set_approve_all(&self, id: &str, enabled: bool) -> Result<(), String> {
         if self.demo.is_some() {
-            self.client.apply(ember_client::Input::ApproveAllLoaded { session_id: id.to_string(), enabled });
+            self.client.apply(crate::core::Input::ApproveAllLoaded { session_id: id.to_string(), enabled });
             return Ok(());
         }
         self.client.set_approve_all(id, enabled).await.map_err(|e| e.to_string())
@@ -242,7 +242,7 @@ impl Services {
     /// In the demo, say the action is not available and return true; the caller then returns
     /// without calling the server (#202).
     pub fn demo_blocked(&self) -> bool {
-        match crate::demo::unavailable(self.demo.is_some()) {
+        match crate::app::demo::unavailable(self.demo.is_some()) {
             Some(m) => {
                 show_message(m);
                 true
@@ -257,8 +257,8 @@ impl Services {
         let Some(d) = &self.demo else {
             return false;
         };
-        d.reset(&self.client, crate::demo::now_ms());
-        crate::ui::cr::routines::clear_local_store();
+        d.reset(&self.client, crate::app::demo::now_ms());
+        crate::app::ui::cr::routines::clear_local_store();
         self.ui.routine_form_dirty.set(false);
         self.ui.routine_pending_leave.set(None);
         *self.outbox.lock().unwrap() = Outbox::default();
@@ -271,12 +271,12 @@ impl Services {
 
     /// Tell the UI the outbox changed (queued-message indicator).
     pub fn bump_outbox(&self) {
-        crate::ui::coexist::SharedLive::bump(&self.ui.live.outbox);
+        crate::app::ui::coexist::SharedLive::bump(&self.ui.live.outbox);
     }
 }
 
 /// Run `work` on the runtime, then `then` with its result on the tokio worker (#220).
-/// `then` may write [`compose_rust::MutableState`]s or [`crate::ui::coexist::SharedUi`] fields,
+/// `then` may write [`compose_rust::MutableState`]s or [`crate::app::ui::coexist::SharedUi`] fields,
 /// which automatically request a frame.
 pub fn run_shared<T, F>(work: F, then: impl FnOnce(T) + Send + 'static)
 where
@@ -289,12 +289,12 @@ where
 }
 
 /// Persist the latest prefs, serializing writes so an older snapshot cannot overwrite a newer one.
-pub fn save_prefs(_prefs: crate::prefs::Prefs) {
+pub fn save_prefs(_prefs: crate::app::prefs::Prefs) {
     let _guard = prefs_write_lock();
     let s = services();
     if let Some(path) = s.config.prefs_path() {
         let prefs = s.ui.prefs.get_untracked();
-        if let Err(e) = crate::prefs::save(&path, &prefs) {
+        if let Err(e) = crate::app::prefs::save(&path, &prefs) {
             tracing::warn!("could not save prefs to {}: {e}", path.display());
         }
     }
@@ -313,8 +313,8 @@ pub fn test_services() -> &'static Services {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/test-data");
-        let config = crate::config::AppConfig::from_values(
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/test-data");
+        let config = crate::app::config::AppConfig::from_values(
             Some("http://127.0.0.1:9".to_string()),
             Some(data.clone()),
             None,
@@ -324,22 +324,22 @@ pub fn test_services() -> &'static Services {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let client = rt.block_on(ember_client::Client::new(config.client_config())).expect("client");
-        let now = crate::demo::now_ms();
-        let source = crate::demo::DemoSource::new(now, data);
+        let client = rt.block_on(crate::core::Client::new(config.client_config())).expect("client");
+        let now = crate::app::demo::now_ms();
+        let source = crate::app::demo::DemoSource::new(now, data);
         for input in source.inputs(now) {
             client.apply(input);
         }
-        let initial_prefs = crate::prefs::Prefs::default();
-        let server = crate::server::ServerApi::new(&config.server_url).expect("server api");
+        let initial_prefs = crate::app::prefs::Prefs::default();
+        let server = crate::app::server::ServerApi::new(&config.server_url).expect("server api");
         install(Services {
             config,
             rt,
             client,
             server,
             demo: Some(source),
-            outbox: Arc::new(Mutex::new(crate::model::Outbox::default())),
-            ui: crate::ui::coexist::SharedUi::new(initial_prefs.clone()),
+            outbox: Arc::new(Mutex::new(crate::app::model::Outbox::default())),
+            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
             initial_prefs,
         });
     });
@@ -354,6 +354,6 @@ pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     let ui = &test_services().ui;
     ui.new_session.set(None);
     ui.notice.set(None);
-    ui.route.set(crate::ui::Route::Projects);
+    ui.route.set(crate::app::ui::Route::Projects);
     guard
 }

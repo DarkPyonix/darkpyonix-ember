@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ui::editor::EditorTabs;
+use crate::app::ui::editor::EditorTabs;
 
 /// Distance (in dp) past the tab strip bounds required to trigger a tab detach.
 pub const DETACH_THRESHOLD_DP: f64 = 48.0;

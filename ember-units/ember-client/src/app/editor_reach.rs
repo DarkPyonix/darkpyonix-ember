@@ -5,12 +5,12 @@
 //! with the DarkPyonix manager's `ose.path` and `ose.ticket` (`FR-W4c` (1), INTENT D55). The relay
 //! is a WebSocket that carries the bytes to the manager as binary messages, unchanged; the manager
 //! serves the editor server under its path and authorises each request by the ticket, which
-//! `ember-editor-conn` sends as `Cookie: dpx-editor=<ticket>`. There is no connection token.
+//! `ember_client::editor_conn` sends as `Cookie: dpx-editor=<ticket>`. There is no connection token.
 //! [`RelayStream`] is the editor's `AsyncRead + AsyncWrite` over that socket: every `poll_write`
 //! buffer goes out as exactly one binary message, never split or merged.
 //!
 //! The route is reached the way the terminal relay is ([`TermReach`]): over the transport
-//! through [`Api::open_peer_socket`](ember_client::api::Api::open_peer_socket), with the device
+//! through [`Api::open_peer_socket`](crate::core::api::Api::open_peer_socket), with the device
 //! key as the credential, or over HTTP as `ws(s)://<server><relay>` with the server token under
 //! the terminal relay's rules (`FR-S11`, `FR-L31.19`).
 
@@ -24,12 +24,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use crate::terminal_stream::{ClientError, TermReach};
+use crate::app::terminal_stream::{ClientError, TermReach};
 
 /// A WebSocket the relay stream runs on: the plain HTTP socket or the one over the transport. The
 /// gateway's trait (the same bounds), so a socket this module opens is also a stream of the VS
 /// Code window's gateway ([`ReachDial`], SPEC `FR-W5b`, INTENT D55).
-pub use ember_gateway::RelaySocket;
+pub use crate::gateway::RelaySocket;
 
 /// The OSE's byte stream over the relay WebSocket.
 pub struct RelayStream {
@@ -140,7 +140,7 @@ pub fn relay_url(base: &str, relay: &str) -> io::Result<String> {
     Ok(format!("{ws}{relay}"))
 }
 
-/// The relay path below `/api`, as [`Api::open_peer_socket`](ember_client::api::Api::open_peer_socket) takes it.
+/// The relay path below `/api`, as [`Api::open_peer_socket`](crate::core::api::Api::open_peer_socket) takes it.
 pub fn peer_path(relay: &str) -> io::Result<String> {
     let relay = checked_relay(relay)?;
     Ok(relay.strip_prefix("/api").unwrap_or(relay).to_owned())
@@ -163,12 +163,12 @@ pub async fn dial_http(base: &str, relay: &str, token: Option<&str>) -> io::Resu
 
 /// [`dial_http`] before the byte stream: the relay WebSocket itself.
 pub async fn dial_http_socket(base: &str, relay: &str, token: Option<&str>) -> io::Result<Box<dyn RelaySocket>> {
-    crate::terminal_stream::refuse_peer_base(base).map_err(client_io)?;
-    crate::terminal_stream::check_relay(base).map_err(client_io)?;
-    crate::terminal_stream::ensure_tls_provider();
+    crate::app::terminal_stream::refuse_peer_base(base).map_err(client_io)?;
+    crate::app::terminal_stream::check_relay(base).map_err(client_io)?;
+    crate::app::terminal_stream::ensure_tls_provider();
     let mut upgrade = relay_url(base, relay)?.into_client_request().map_err(ws_io)?;
     if let Some(token) = token {
-        let value = HeaderValue::from_str(&ember_client::token::bearer_header(token))
+        let value = HeaderValue::from_str(&crate::core::token::bearer_header(token))
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the server token is not a valid header value"))?;
         upgrade.headers_mut().insert("Authorization", value);
     }
@@ -190,16 +190,16 @@ pub async fn dial_http_socket(base: &str, relay: &str, token: Option<&str>) -> i
 
 /// Opens the relay over the transport through `api`, on its own stream. A refused device reads
 /// as the device sentence (`FR-N9`), a 403 `scope_denied` as the `FR-N8` sentence.
-pub async fn dial_peer(api: &ember_client::api::Api, relay: &str) -> io::Result<RelayStream> {
+pub async fn dial_peer(api: &crate::core::api::Api, relay: &str) -> io::Result<RelayStream> {
     Ok(RelayStream { ws: dial_peer_socket(api, relay).await?, pending: Vec::new(), pos: 0, eof: false })
 }
 
 /// [`dial_peer`] before the byte stream: the relay WebSocket itself.
-pub async fn dial_peer_socket(api: &ember_client::api::Api, relay: &str) -> io::Result<Box<dyn RelaySocket>> {
+pub async fn dial_peer_socket(api: &crate::core::api::Api, relay: &str) -> io::Result<Box<dyn RelaySocket>> {
     let path = peer_path(relay)?;
     match api.open_peer_socket(&path).await {
         Ok(ws) => Ok(Box::new(ws)),
-        Err(e) => match crate::device_link::refusal_text(&e) {
+        Err(e) => match crate::app::device_link::refusal_text(&e) {
             Some(sentence) => {
                 tracing::warn!("the OSE relay over the transport was refused: {e}");
                 Err(io::Error::new(io::ErrorKind::PermissionDenied, sentence))
@@ -221,7 +221,7 @@ pub async fn dial(reach: &TermReach, relay: &str) -> io::Result<RelayStream> {
 pub async fn dial_socket(reach: &TermReach, relay: &str) -> io::Result<Box<dyn RelaySocket>> {
     match reach {
         TermReach::Http(base) => {
-            let token = crate::terminal_stream::server_token(base);
+            let token = crate::app::terminal_stream::server_token(base);
             dial_http_socket(base, relay, token.as_deref()).await
         }
         TermReach::Peer(api) => dial_peer_socket(api, relay).await,
@@ -244,8 +244,8 @@ impl ReachDial {
     }
 }
 
-impl ember_gateway::Dial for ReachDial {
-    fn dial(&self) -> ember_gateway::DialFuture {
+impl crate::gateway::Dial for ReachDial {
+    fn dial(&self) -> crate::gateway::DialFuture {
         let (reach, relay) = (self.reach.clone(), self.relay.clone());
         Box::pin(async move { dial_socket(&reach, &relay).await })
     }
@@ -254,7 +254,7 @@ impl ember_gateway::Dial for ReachDial {
 /// The app's reach for the editor window: over the transport when the app's `Api` has a peer,
 /// else `server_url` (the target's, or the app's own when the target has none) over HTTP.
 pub fn reach_for(server_url: &str) -> TermReach {
-    let s = crate::services::services();
+    let s = crate::app::services::services();
     let url = if server_url.trim().is_empty() { s.config.server_url.as_str() } else { server_url };
     TermReach::select(url, s.client.api())
 }
@@ -371,6 +371,6 @@ mod tests {
     #[tokio::test]
     async fn fr_n9_a_peer_base_is_never_dialed_as_a_url() {
         let e = dial(&TermReach::Http("peer:abc".into()), "/api/computers/local/ide/relay/abc").await.err().unwrap();
-        assert_eq!(e.to_string(), crate::device_link::UNREACHABLE);
+        assert_eq!(e.to_string(), crate::app::device_link::UNREACHABLE);
     }
 }

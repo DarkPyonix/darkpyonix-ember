@@ -8,11 +8,11 @@
 
 use std::path::PathBuf;
 
-use ember_client::transcript::Transcript;
-use ember_client::wire::StoredEvent;
-use ember_client::Client;
+use crate::core::transcript::Transcript;
+use crate::core::wire::StoredEvent;
+use crate::core::Client;
 
-use crate::config::{ensure_dir, safe_file_stem};
+use crate::app::config::{ensure_dir, safe_file_stem};
 
 /// Add the reduced transcript to the server's export file and serialise it.
 pub fn build(mut export: serde_json::Value) -> Result<Vec<u8>, String> {

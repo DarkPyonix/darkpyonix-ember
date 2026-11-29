@@ -8,10 +8,10 @@
 //! window. The temperature meter shows the hottest sensor on a fixed 0 to 100 degree Celsius
 //! scale (memory and disk meters use their percent).
 
-use ember_client::api::{MemoryMetrics, MetricsSample, SessionProcess};
-use ember_client::state::Reachability;
+use crate::core::api::{MemoryMetrics, MetricsSample, SessionProcess};
+use crate::core::state::Reachability;
 
-use crate::ui::project::{Member, ProjectBox};
+use crate::app::ui::project::{Member, ProjectBox};
 
 /// The metric cards of the monitor, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,7 +484,7 @@ impl ComputerMetrics for MonitorFeed {
     }
 }
 
-fn hottest(s: &MetricsSample) -> Option<&ember_client::api::TempMetrics> {
+fn hottest(s: &MetricsSample) -> Option<&crate::core::api::TempMetrics> {
     s.temperatures
         .iter()
         .filter(|t| t.celsius.is_finite())
@@ -788,8 +788,8 @@ pub fn demo_varied_sample(mut base: MetricsSample) -> MetricsSample {
     }
     if base.gpu.devices.is_empty() {
         let util = (34.0 + 18.0 * (t / 6.0 + 0.7).sin() + 8.0 * (t / 2.7).cos()).clamp(4.0, 92.0) as f32;
-        base.gpu = ember_client::api::GpuReport {
-            devices: vec![ember_client::api::GpuMetrics {
+        base.gpu = crate::core::api::GpuReport {
+            devices: vec![crate::core::api::GpuMetrics {
                 name: base.chip.clone().unwrap_or_else(|| "내장 GPU".to_string()),
                 utilization_percent: Some(util),
                 memory_total_bytes: None,
@@ -844,7 +844,7 @@ pub fn bar_max(metric: Metric, bars: &[f32]) -> f32 {
 // ---------------------------------------------------------------------------------------------
 
 /// The main disk: the `/` mount, else the largest one. `None` without disks.
-pub fn main_disk(s: &MetricsSample) -> Option<&ember_client::api::DiskMetrics> {
+pub fn main_disk(s: &MetricsSample) -> Option<&crate::core::api::DiskMetrics> {
     s.disks
         .iter()
         .find(|d| d.mount == "/")
@@ -886,8 +886,8 @@ pub fn score_word(n: u8) -> &'static str {
 }
 
 /// The ring's tone: green from 70, orange from 50, red below.
-pub fn score_tone(n: u8) -> crate::ui::components::PillTone {
-    use crate::ui::components::PillTone;
+pub fn score_tone(n: u8) -> crate::app::ui::components::PillTone {
+    use crate::app::ui::components::PillTone;
     match n {
         70.. => PillTone::Green,
         50..=69 => PillTone::Orange,
@@ -909,8 +909,8 @@ pub fn storage_line(s: &MetricsSample) -> Option<String> {
 /// - Temperature: `정상입니다` (< 70 °C), `따뜻합니다` (< 85 °C), or `높습니다` (>= 85 °C);
 /// - Disk: total capacity of the largest disk (`2 TB`, etc.);
 /// - Network: the primary interface name (`en0`, `eth0`, etc.).
-pub fn metric_badge(metric: Metric, s: &MetricsSample) -> Option<(String, crate::ui::components::PillTone)> {
-    use crate::ui::components::PillTone;
+pub fn metric_badge(metric: Metric, s: &MetricsSample) -> Option<(String, crate::app::ui::components::PillTone)> {
+    use crate::app::ui::components::PillTone;
     match metric {
         Metric::Cpu => {
             let t = s
@@ -1062,11 +1062,11 @@ pub const GRAPH_HEIGHT: f32 = 44.0;
 pub struct TempReading {
     pub label: String,
     pub celsius: f32,
-    pub tone: crate::ui::components::PillTone,
+    pub tone: crate::app::ui::components::PillTone,
 }
 
-fn temp_tone(celsius: f32) -> crate::ui::components::PillTone {
-    use crate::ui::components::PillTone;
+fn temp_tone(celsius: f32) -> crate::app::ui::components::PillTone {
+    use crate::app::ui::components::PillTone;
     if celsius >= 85.0 {
         PillTone::Red
     } else if celsius >= 70.0 {
@@ -1079,7 +1079,7 @@ fn temp_tone(celsius: f32) -> crate::ui::components::PillTone {
 /// Up to two sensor readings for the temperature card: CPU and GPU side by side when reported,
 /// otherwise the hottest reported sensors. Never invents a sensor that was not reported.
 pub fn temperature_readings(s: &MetricsSample) -> Vec<TempReading> {
-    let finite: Vec<(usize, &ember_client::api::TempMetrics)> = s
+    let finite: Vec<(usize, &crate::core::api::TempMetrics)> = s
         .temperatures
         .iter()
         .enumerate()
@@ -1105,7 +1105,7 @@ pub fn temperature_readings(s: &MetricsSample) -> Vec<TempReading> {
         picked.push((idx, "GPU".to_string(), t.celsius));
     }
     if picked.len() < 2 {
-        let mut rest: Vec<(usize, &ember_client::api::TempMetrics)> = finite
+        let mut rest: Vec<(usize, &crate::core::api::TempMetrics)> = finite
             .into_iter()
             .filter(|(idx, _)| !picked.iter().any(|(i, _, _)| i == idx))
             .collect();
@@ -1259,12 +1259,12 @@ pub fn max_process_cpu(rows: &[ProcessRow]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::LauncherStatus;
+    use crate::core::LauncherStatus;
 
     #[test]
     fn fr_l21_metric_badges_and_gpu_series_follow_the_sample() {
-        use crate::ui::components::PillTone;
-        use ember_client::api::{DiskMetrics, GpuMetrics, GpuReport, NetMetrics, TempMetrics};
+        use crate::app::ui::components::PillTone;
+        use crate::core::api::{DiskMetrics, GpuMetrics, GpuReport, NetMetrics, TempMetrics};
         let mut s1 = MetricsSample {
             at_ms: 1000,
             memory: Some(MemoryMetrics {
@@ -1519,7 +1519,7 @@ mod tests {
 
     // ---- FR-X7 / FR-L21 live feed ----
 
-    use ember_client::api::{CpuMetrics, DiskMetrics, GpuReport, NetMetrics, ProcessMetrics, TempMetrics};
+    use crate::core::api::{CpuMetrics, DiskMetrics, GpuReport, NetMetrics, ProcessMetrics, TempMetrics};
 
     fn sample(at_ms: u64, rx: u64, tx: u64) -> MetricsSample {
         MetricsSample {
@@ -1756,7 +1756,7 @@ mod tests {
 
     #[test]
     fn fr_l21_health_words_and_tones_by_band() {
-        use crate::ui::components::PillTone;
+        use crate::app::ui::components::PillTone;
         assert_eq!(score_word(100), "아주 좋습니다");
         assert_eq!(score_word(85), "아주 좋습니다");
         assert_eq!(score_word(84), "좋습니다");
@@ -1792,8 +1792,8 @@ mod tests {
 
     // ---- #389: chip, OS, power and member rows (FR-L21, FR-X7) ----
 
-    fn sp(pid: u32, session: &str) -> ember_client::api::SessionProcess {
-        ember_client::api::SessionProcess { pid, session: session.into() }
+    fn sp(pid: u32, session: &str) -> crate::core::api::SessionProcess {
+        crate::core::api::SessionProcess { pid, session: session.into() }
     }
 
     #[test]
@@ -1939,7 +1939,7 @@ mod tests {
 
     #[test]
     fn fr_l21_temperature_readings_pair_cpu_and_gpu_with_tones() {
-        use crate::ui::components::PillTone;
+        use crate::app::ui::components::PillTone;
         let mut s = sample(1000, 0, 0);
         s.temperatures = vec![
             TempMetrics { label: "CPU die".into(), celsius: 74.0 },
@@ -1975,8 +1975,8 @@ mod tests {
     fn fr_l21_demo_seed_produces_non_flat_memory_gpu_and_network_series() {
         let mut feed = MonitorFeed::default();
         let now = 1_700_000_000_000u64;
-        seed_demo_feed(&mut feed, now, crate::demo::metrics_sample);
-        feed.push(demo_varied_sample(crate::demo::metrics_sample(now)));
+        seed_demo_feed(&mut feed, now, crate::app::demo::metrics_sample);
+        feed.push(demo_varied_sample(crate::app::demo::metrics_sample(now)));
 
         let span = |vals: &[f32]| -> f32 {
             let min = vals.iter().copied().fold(f32::INFINITY, f32::min);
@@ -2032,7 +2032,7 @@ mod tests {
 
     #[test]
     fn fr_l21_fan_badge_shows_cpu_load_with_tone() {
-        use crate::ui::components::PillTone;
+        use crate::app::ui::components::PillTone;
         let mut s = sample(1000, 0, 0);
         s.cpu.total_percent = Some(34.2);
         assert_eq!(metric_badge(Metric::Fans, &s), Some(("부하 34%".into(), PillTone::Grey)));

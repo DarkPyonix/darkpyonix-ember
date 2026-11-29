@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 
-use ember_editor_conn::webview::{ContentOptions, PanelOptions, WebviewHandle, WebviewMessage};
+use crate::editor_conn::webview::{ContentOptions, PanelOptions, WebviewHandle, WebviewMessage};
 
 use super::resource::{self, ResourceBase, ResourceResponse};
 use super::shim;

@@ -3,14 +3,14 @@
 //! [`State::apply`] takes one [`Input`] (something the network said or the user did) and
 //! returns the [`Changes`] it caused: which projects/sessions/transcripts a UI must redraw, and
 //! which transcripts the sync layer must refetch. No I/O happens here; the connection layer
-//! ([`crate::client`]) feeds inputs in and acts on the requested resyncs.
+//! ([`crate::core::client`]) feeds inputs in and acts on the requested resyncs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::transcript::{Applied, Transcript};
-use crate::wire::{AgentEvent, ForkInfo, Project, Push, SessionRecord, SessionStatus, StoredEvent, TeamView};
+use crate::core::transcript::{Applied, Transcript};
+use crate::core::wire::{AgentEvent, ForkInfo, Project, Push, SessionRecord, SessionStatus, StoredEvent, TeamView};
 
 /// Session status as the launcher shows it (FR-L2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,8 +697,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::ForkOrigin;
-    use crate::wire::{ApprovalDecision, TurnOutcome};
+    use crate::core::wire::ForkOrigin;
+    use crate::core::wire::{ApprovalDecision, TurnOutcome};
     use serde_json::json;
 
     fn rec(id: &str, project: &str, status: SessionStatus, last_seq: i64) -> SessionRecord {
@@ -867,7 +867,7 @@ mod tests {
     #[test]
     fn pr_1_channel_and_schedule_pushes_reach_the_changes() {
         let mut s = State::default();
-        let message: crate::channels::ChannelMessage =
+        let message: crate::core::channels::ChannelMessage =
             serde_json::from_str(r#"{"id":"2","seq":2,"from":"s1","text":"hi","at":5}"#).unwrap();
         let ch = s.apply(Input::Push(Push::ChannelMessage { channel_id: "c1".into(), message }));
         assert_eq!(ch.channels, BTreeSet::from(["c1".to_string()]));
@@ -1006,8 +1006,8 @@ mod tests {
         assert_eq!(s.project("alpha").and_then(|p| p.character_style.clone()).as_deref(), Some("cream"));
     }
 
-    fn member(sid: &str, name: &str, role: crate::wire::TeamRole, ended: Option<i64>) -> crate::wire::TeamMember {
-        crate::wire::TeamMember {
+    fn member(sid: &str, name: &str, role: crate::core::wire::TeamRole, ended: Option<i64>) -> crate::core::wire::TeamMember {
+        crate::core::wire::TeamMember {
             session_id: sid.into(),
             name: name.into(),
             role,
@@ -1019,12 +1019,12 @@ mod tests {
         }
     }
 
-    fn team(id: &str, members: Vec<crate::wire::TeamMember>, tasks: Vec<crate::wire::TeamTask>) -> TeamView {
+    fn team(id: &str, members: Vec<crate::core::wire::TeamMember>, tasks: Vec<crate::core::wire::TeamTask>) -> TeamView {
         TeamView { id: id.into(), project: "p".into(), leader: members[0].session_id.clone(), created_at: 0, members, tasks }
     }
 
-    fn task(n: i64, status: crate::wire::TaskStatus, assignee: Option<&str>) -> crate::wire::TeamTask {
-        crate::wire::TeamTask {
+    fn task(n: i64, status: crate::core::wire::TaskStatus, assignee: Option<&str>) -> crate::core::wire::TeamTask {
+        crate::core::wire::TeamTask {
             id: format!("task_{n}"),
             team_id: "t1".into(),
             number: n,
@@ -1041,7 +1041,7 @@ mod tests {
 
     #[test]
     fn team_pushes_index_members_and_tasks() {
-        use crate::wire::{TaskStatus, TeamRole};
+        use crate::core::wire::{TaskStatus, TeamRole};
         let mut s = State::new();
         assert!(s.team_for_session("lead").is_none());
 
@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn team_loads_link_and_unlink_sessions() {
-        use crate::wire::TeamRole;
+        use crate::core::wire::TeamRole;
         let mut s = State::new();
         let t = team("t1", vec![member("lead", "lead", TeamRole::Leader, None), member("b", "bob", TeamRole::Teammate, None)], vec![]);
         let ch = s.apply(Input::TeamLoaded { session_id: "b".into(), team: Some(t.clone()) });

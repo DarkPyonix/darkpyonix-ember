@@ -2,17 +2,17 @@
 //!
 //! The 커밋 and Git tool windows read and change the project's repository through the git relay
 //! the 버전 관리 screen already uses (`/api/projects/{name}/git/{op}`, FR-G4, via
-//! [`crate::ui::vcs::git_call`]). This module holds the state and the rules as plain functions,
+//! [`crate::app::ui::vcs::git_call`]). This module holds the state and the rules as plain functions,
 //! and the island views in [`view`].
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
-use ember_client::api::{ApiError, GitCommitted, GitDiff, GitFile, GitStatus};
+use crate::core::api::{ApiError, GitCommitted, GitDiff, GitFile, GitStatus};
 use serde_json::{json, Value};
 
-use crate::ui::editor_scm_repo::{self as repo, Toplevel};
-use crate::ui::vcs::{
+use crate::app::ui::editor_scm_repo::{self as repo, Toplevel};
+use crate::app::ui::vcs::{
     commit_body, commit_done_text, failure_text, git_call, parse_unified, CommitRequest, ConflictChoice,
     ConflictFile, ConflictLoad, ConflictSegment, ConflictStep, DeleteTap, FileDiff, FileStaging, Hunk,
     LineKind, RemoteAction,
@@ -71,8 +71,8 @@ where
 }
 
 /// Compute line markers directly from a FileDiff.
-pub fn markers_from_file_diff(diff: &FileDiff, new_line_count: usize) -> Vec<crate::ui::editor::DiffLineMarker> {
-    use crate::ui::editor::{DiffLineKind, DiffLineMarker};
+pub fn markers_from_file_diff(diff: &FileDiff, new_line_count: usize) -> Vec<crate::app::ui::editor::DiffLineMarker> {
+    use crate::app::ui::editor::{DiffLineKind, DiffLineMarker};
     let mut markers = Vec::new();
     for hunk in &diff.hunks {
         let mut i = 0;
@@ -216,9 +216,9 @@ fn text_lines(text: &str) -> Vec<String> {
 }
 
 /// Lays the base out against the working text (FR-L31.10). The edit script is the one
-/// [`crate::ui::editor::compute_line_diffs`] walks for the gutter (common prefix and suffix, then the
+/// [`crate::app::ui::editor::compute_line_diffs`] walks for the gutter (common prefix and suffix, then the
 /// longest common subsequence of the middle with the same tie-break, paired by position above
-/// [`crate::ui::editor::MAX_DIFF_MATRIX_CELLS`]), so the rows and the gutter marks agree. In a block of
+/// [`crate::app::ui::editor::MAX_DIFF_MATRIX_CELLS`]), so the rows and the gutter marks agree. In a block of
 /// changes the first removed lines pair with the first added ones as changed rows; the rest of the
 /// added lines are added rows, and the rest of the removed lines sit above the next row.
 pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
@@ -240,7 +240,7 @@ pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
     }
     let (m, n) = (old.len() - prefix - suffix, new.len() - prefix - suffix);
     let mut edits: Vec<Edit> = (0..prefix).map(|i| Edit::Equal(i, i)).collect();
-    if m.saturating_mul(n) > crate::ui::editor::MAX_DIFF_MATRIX_CELLS || m == 0 || n == 0 {
+    if m.saturating_mul(n) > crate::app::ui::editor::MAX_DIFF_MATRIX_CELLS || m == 0 || n == 0 {
         edits.extend((0..m).map(|i| Edit::Delete(prefix + i)));
         edits.extend((0..n).map(|j| Edit::Insert(prefix + j)));
     } else {
@@ -308,11 +308,11 @@ pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiffEditorModel {
     pub alignment: WorkingAlignment,
-    pub markers: Vec<crate::ui::editor::DiffLineMarker>,
+    pub markers: Vec<crate::app::ui::editor::DiffLineMarker>,
 }
 
 pub fn diff_editor_model(base: &str, working: &str) -> DiffEditorModel {
-    DiffEditorModel { alignment: align_working_rows(base, working), markers: crate::ui::editor::compute_line_diffs(base, working) }
+    DiffEditorModel { alignment: align_working_rows(base, working), markers: crate::app::ui::editor::compute_line_diffs(base, working) }
 }
 
 /// One row of the editable diff's read-only base side, in the order the editor beside it draws its
@@ -422,7 +422,7 @@ pub fn save_target(current_tab: Option<&str>, editable_diff: Option<String>) -> 
 
 /// Build a full patch representing all changes in diff to discard.
 pub fn discard_patch(diff: &FileDiff) -> Option<String> {
-    crate::ui::vcs::build_patch(diff, &crate::ui::vcs::FileStaging::all(diff))
+    crate::app::ui::vcs::build_patch(diff, &crate::app::ui::vcs::FileStaging::all(diff))
 }
 
 /// Confirm discard with a 600ms to 4000ms confirmation window.
@@ -871,7 +871,7 @@ impl DiffState {
     /// "이름 (스테이지됨)" or "이름 (작업 트리)", as Code-OSS titles a diff "(Index)" or "(Working Tree)".
     pub fn title(&self) -> String {
         let side = if self.staged { "스테이지됨" } else { "작업 트리" };
-        format!("{} ({side})", crate::ui::editor::base_name(&self.path))
+        format!("{} ({side})", crate::app::ui::editor::base_name(&self.path))
     }
 }
 
@@ -1004,13 +1004,13 @@ pub struct Scm {
     revision: dioxus_compose::prelude::SyncSignal<u64>,
     project: String,
     /// The cursor line's blame in the status bar (FR-L31.8); dropped on every status read.
-    pub blame: crate::ui::editor_blame::Blame,
+    pub blame: crate::app::ui::editor_blame::Blame,
 }
 
 impl Scm {
     pub fn new(project: &str, revision: dioxus_compose::prelude::SyncSignal<u64>) -> Scm {
         let project = project.trim().to_string();
-        let blame = crate::ui::editor_blame::Blame::new(&project, revision);
+        let blame = crate::app::ui::editor_blame::Blame::new(&project, revision);
         Scm { state: Arc::new(Mutex::new(ScmState::new(!project.is_empty()))), revision, project, blame }
     }
 
@@ -1115,7 +1115,7 @@ impl Scm {
         // The repository root is asked once (FR-L31.9); a failed answer is asked again next time.
         let need_top = self.with(|s| s.toplevel.is_none());
         let (state, revision, project) = (self.state.clone(), self.revision, self.project.clone());
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
                 let top = if need_top { git_call::<Toplevel>(&project, "toplevel", json!({})).await.ok() } else { None };
                 (top, git_call::<GitStatus>(&project, "status", json!({})).await)
@@ -1160,7 +1160,7 @@ impl Scm {
         }
         let (state, revision, project, path) = (self.state.clone(), self.revision, self.project.clone(), rel_path.to_string());
         let path_for_call = path.clone();
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
                 let d: Result<GitDiff, ApiError> = git_call(&project, "diff", json!({ "path": path_for_call, "staged": staged, "include_untracked": false })).await;
                 d.map(|d| d.patch)
@@ -1192,15 +1192,15 @@ impl Scm {
         };
         if f.index == '?' && f.worktree == '?' {
             let line_count = if current_text.is_empty() { 0 } else { current_text.lines().count() };
-            let markers: Vec<crate::ui::editor::DiffLineMarker> = (0..line_count as u32)
-                .map(|line| crate::ui::editor::DiffLineMarker { line, kind: crate::ui::editor::DiffLineKind::Added })
+            let markers: Vec<crate::app::ui::editor::DiffLineMarker> = (0..line_count as u32)
+                .map(|line| crate::app::ui::editor::DiffLineMarker { line, kind: crate::app::ui::editor::DiffLineKind::Added })
                 .collect();
-            return crate::ui::editor::diff_gutter_decorations(version, &markers);
+            return crate::app::ui::editor::diff_gutter_decorations(version, &markers);
         }
         if let Some(d) = snapshot.gutter_diffs.get(rel_path) {
             let base = reconstruct_base_text(current_text, d);
-            let markers = crate::ui::editor::compute_line_diffs(&base, current_text);
-            crate::ui::editor::diff_gutter_decorations(version, &markers)
+            let markers = crate::app::ui::editor::compute_line_diffs(&base, current_text);
+            crate::app::ui::editor::diff_gutter_decorations(version, &markers)
         } else {
             self.ensure_gutter_diff(rel_path);
             compose_rust::code::GutterDecorations::default()
@@ -1243,7 +1243,7 @@ impl Scm {
         let (patch, staged) = self.with(|s| {
             if let Some(d) = &s.diff {
                 if let DiffView::Ready(fd) = &d.view {
-                    (crate::ui::vcs::build_patch(fd, &d.staging), d.staged)
+                    (crate::app::ui::vcs::build_patch(fd, &d.staging), d.staged)
                 } else {
                     (None, false)
                 }
@@ -1281,8 +1281,8 @@ impl Scm {
 
     pub fn create_branch(&self, name: &str) {
         let name = name.trim().to_string();
-        if !crate::ui::vcs::valid_branch_name(&name) {
-            crate::ui::cr::notice::post("올바른 브랜치 이름을 입력하세요.");
+        if !crate::app::ui::vcs::valid_branch_name(&name) {
+            crate::app::ui::cr::notice::post("올바른 브랜치 이름을 입력하세요.");
             return;
         }
         self.change("새 브랜치", "branch", json!({ "name": name }), Some(format!("브랜치 {name}을 만들었습니다.")));
@@ -1301,20 +1301,20 @@ impl Scm {
             }
         });
         if !started {
-            crate::ui::cr::notice::post(BUSY);
+            crate::app::ui::cr::notice::post(BUSY);
             return;
         }
         Self::redraw(self.revision);
         let (this, project, state, revision) = (self.clone(), self.project.clone(), self.state.clone(), self.revision);
-        crate::services::run_shared(
-            async move { crate::ui::vcs::run_remote(&project, action).await },
+        crate::app::services::run_shared(
+            async move { crate::app::ui::vcs::run_remote(&project, action).await },
             move |result| {
                 state.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
                 match result {
                     Ok(output) => {
-                        crate::ui::cr::notice::post(crate::ui::vcs::remote_done_text(action, &output));
+                        crate::app::ui::cr::notice::post(crate::app::ui::vcs::remote_done_text(action, &output));
                     }
-                    Err(e) => crate::ui::cr::notice::post(failure_text(&action.label(), &e)),
+                    Err(e) => crate::app::ui::cr::notice::post(failure_text(&action.label(), &e)),
                 }
                 Self::redraw(revision);
                 this.refresh();
@@ -1338,8 +1338,8 @@ impl Scm {
         Self::redraw(self.revision);
         let (state, revision, project, path_owned) = (self.state.clone(), self.revision, self.project.clone(), path_str);
         let path_for_call = path_owned.clone();
-        crate::services::run_shared(
-            async move { crate::ui::vcs::fetch_conflict(&project, &path_for_call).await },
+        crate::app::services::run_shared(
+            async move { crate::app::ui::vcs::fetch_conflict(&project, &path_for_call).await },
             move |load| {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((p, _, step)) = &mut s.conflict {
@@ -1402,22 +1402,22 @@ impl Scm {
             }
         });
         if !started {
-            crate::ui::cr::notice::post(BUSY);
+            crate::app::ui::cr::notice::post(BUSY);
             return;
         }
         Self::redraw(self.revision);
         let (this, project, state, revision, content_owned, path_owned) =
             (self.clone(), self.project.clone(), self.state.clone(), self.revision, content.to_string(), path.to_string());
-        crate::services::run_shared(
-            async move { crate::ui::vcs::run_resolve(&project, &path_owned, &content_owned).await },
+        crate::app::services::run_shared(
+            async move { crate::app::ui::vcs::run_resolve(&project, &path_owned, &content_owned).await },
             move |result| {
                 state.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
                 match result {
                     Ok(_) => {
-                        crate::ui::cr::notice::post("충돌을 해결하고 스테이지했습니다.");
+                        crate::app::ui::cr::notice::post("충돌을 해결하고 스테이지했습니다.");
                         state.lock().unwrap_or_else(|e| e.into_inner()).conflict = None;
                     }
-                    Err(e) => crate::ui::cr::notice::post(e),
+                    Err(e) => crate::app::ui::cr::notice::post(e),
                 }
                 Self::redraw(revision);
                 this.refresh();
@@ -1427,7 +1427,7 @@ impl Scm {
 
     /// `unsaved` is whether the file is open with unsaved edits; the discard then asks first instead
     /// of arming, and nothing is discarded until the dialog is answered.
-    pub fn discard_file(&self, path: &str, abs_path: &str, host: &crate::editor_host::EditorHost, unsaved: bool) {
+    pub fn discard_file(&self, path: &str, abs_path: &str, host: &crate::app::editor_host::EditorHost, unsaved: bool) {
         if discard_route(unsaved) == DiscardRoute::AskUnsaved {
             self.with(|s| {
                 s.armed_discard = None;
@@ -1465,7 +1465,7 @@ impl Scm {
     }
 
     /// The dialog's answer for a file with unsaved edits: discard (the edits go too) or keep everything.
-    pub fn answer_dirty_discard(&self, discard: bool, host: &crate::editor_host::EditorHost) {
+    pub fn answer_dirty_discard(&self, discard: bool, host: &crate::app::editor_host::EditorHost) {
         let pending = self.with(|s| s.dirty_discard.take());
         Self::redraw(self.revision);
         if let (true, Some((path, abs))) = (discard, pending) {
@@ -1473,10 +1473,10 @@ impl Scm {
         }
     }
 
-    fn run_discard(&self, path: &str, abs_path: &str, host: &crate::editor_host::EditorHost) {
+    fn run_discard(&self, path: &str, abs_path: &str, host: &crate::app::editor_host::EditorHost) {
         let (this, project, path_str, abs_str, host_clone) =
             (self.clone(), self.project.clone(), path.to_string(), abs_path.to_string(), host.clone());
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
                 let d: Result<GitDiff, ApiError> = git_call(&project, "diff", json!({ "path": path_str, "staged": false, "include_untracked": false })).await;
                 d.map(|d| d.patch)
@@ -1485,15 +1485,15 @@ impl Scm {
                 match result {
                     Ok(patch) => match parse_unified(&patch).into_iter().next() {
                         Some(fd) if !fd.hunks.is_empty() => {
-                            host_clone.send(crate::editor_host::HostCommand::DiscardFile { path: abs_str, diff: fd });
+                            host_clone.send(crate::app::editor_host::HostCommand::DiscardFile { path: abs_str, diff: fd });
                             this.refresh();
                         }
                         _ => {
-                            crate::ui::cr::notice::post("되돌릴 변경 사항을 찾지 못했습니다.");
+                            crate::app::ui::cr::notice::post("되돌릴 변경 사항을 찾지 못했습니다.");
                         }
                     },
                     Err(e) => {
-                        crate::ui::cr::notice::post(failure_text("변경 사항 취소", &e));
+                        crate::app::ui::cr::notice::post(failure_text("변경 사항 취소", &e));
                     }
                 }
             },
@@ -1512,7 +1512,7 @@ impl Scm {
     fn load_diff(&self, path: &str, staged: bool, over: Option<String>) {
         let seq = self.with(|s| s.begin_diff(path, staged, over));
         let (state, revision, project, path) = (self.state.clone(), self.revision, self.project.clone(), path.to_string());
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
                 let d: Result<GitDiff, ApiError> = git_call(&project, "diff", json!({ "path": path, "staged": staged, "include_untracked": false })).await;
                 d.map(|d| d.patch)
@@ -1538,22 +1538,22 @@ impl Scm {
             }
         });
         if !started {
-            crate::ui::cr::notice::post(BUSY);
+            crate::app::ui::cr::notice::post(BUSY);
             return;
         }
         Self::redraw(self.revision);
         let (this, project) = (self.clone(), self.project.clone());
         let state = self.state.clone();
         let revision = self.revision;
-        crate::services::run_shared(async move { git_call::<Value>(&project, op, body).await }, move |result| {
+        crate::app::services::run_shared(async move { git_call::<Value>(&project, op, body).await }, move |result| {
             state.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
             match result {
                 Ok(_) => {
                     if let Some(text) = done {
-                        crate::ui::cr::notice::post(text);
+                        crate::app::ui::cr::notice::post(text);
                     }
                 }
-                Err(e) => crate::ui::cr::notice::post(failure_text(what, &e)),
+                Err(e) => crate::app::ui::cr::notice::post(failure_text(what, &e)),
             }
             Self::redraw(revision);
             this.refresh();
@@ -1585,14 +1585,14 @@ impl Scm {
         let req = match gate {
             Ok(req) => req,
             Err(line) => {
-                crate::ui::cr::notice::post(line);
+                crate::app::ui::cr::notice::post(line);
                 return;
             }
         };
         Self::redraw(self.revision);
         let (this, project, state, revision) = (self.clone(), self.project.clone(), self.state.clone(), self.revision);
         let submitted = format!("{}\n{}", req.summary, req.description);
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move { git_call::<GitCommitted>(&project, "commit", commit_body(&req)).await },
             move |result| {
                 {
@@ -1606,7 +1606,7 @@ impl Scm {
                         }
                     }
                 }
-                crate::ui::cr::notice::post(match result {
+                crate::app::ui::cr::notice::post(match result {
                     Ok(done) => commit_done_text(&done.sha),
                     Err(e) => failure_text("커밋", &e),
                 });
@@ -1639,11 +1639,11 @@ pub mod view {
         branch_name, groups, letter_label, letter_tone, side_by_side_rows, upstream_text, Entry, Group,
         DIFF_LINE_CAP, DiffView,
     };
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor::{base_name, Side, ToolWindow};
-    use crate::ui::editor_workbench::page::{icon, icon_px, icon_tone};
-    use crate::ui::editor_workbench::Shared;
-    use crate::ui::vcs::{ConflictChoice, ConflictLoad, ConflictStep, LineKind, RemoteAction};
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor::{base_name, Side, ToolWindow};
+    use crate::app::ui::editor_workbench::page::{icon, icon_px, icon_tone};
+    use crate::app::ui::editor_workbench::Shared;
+    use crate::app::ui::vcs::{ConflictChoice, ConflictLoad, ConflictStep, LineKind, RemoteAction};
 
     /// The folder part of a repository path, for the muted text after the name.
     fn dir_of(path: &str) -> &str {
@@ -1662,7 +1662,7 @@ pub mod view {
     fn open_file(s: &Shared, rel: &str) {
         let path = s.scm.editor_path(&s.folder, rel);
         if s.host.state.lock().unwrap_or_else(|e| e.into_inner()).lost.is_some() {
-            crate::ui::cr::notice::post(super::open_offline_text(&crate::ui::editor::display_name(base_name(&path))));
+            crate::app::ui::cr::notice::post(super::open_offline_text(&crate::app::ui::editor::display_name(base_name(&path))));
             return;
         }
         s.scm.close_diff();
@@ -1687,7 +1687,7 @@ pub mod view {
     /// the reason (FR-L31.9, #781); the editor area shows the reason as for any other open.
     pub fn open_failed(path: &str, reason: &str) {
         if OPEN_ASKED.with(|asked| asked.borrow_mut().remove(path)) {
-            crate::ui::cr::notice::post(super::open_failed_text(&crate::ui::editor::display_name(base_name(path)), reason));
+            crate::app::ui::cr::notice::post(super::open_failed_text(&crate::app::ui::editor::display_name(base_name(path)), reason));
         }
     }
 
@@ -1909,7 +1909,7 @@ pub mod view {
 
     /// The question for a discard of a file with unsaved edits. 취소 is the default and Escape answers it.
     fn dirty_discard_sheet(s: &Shared, abs: &str) -> Element {
-        let name = crate::ui::editor::display_name(base_name(abs));
+        let name = crate::app::ui::editor::display_name(base_name(abs));
         let (title, detail) = super::dirty_discard_text(&name);
         let (yes_s, no_s, scrim_s, key_s) = (s.clone(), s.clone(), s.clone(), s.clone());
         rsx! {
@@ -2086,12 +2086,12 @@ pub mod view {
                                 {note(&upstream_text(&status))}
                                 div { style: "display:flex; gap:var(--sp1); padding:var(--sp1) var(--sp3);",
                                     button { class: "ed-pj", style: "flex:1; justify-content:center; border:1px solid var(--line); height:26px; font-size:var(--fs-xs);",
-                                        disabled: busy, onclick: move |_| fetch_s.scm.remote(crate::ui::vcs::RemoteAction::Fetch), "Fetch" }
+                                        disabled: busy, onclick: move |_| fetch_s.scm.remote(crate::app::ui::vcs::RemoteAction::Fetch), "Fetch" }
                                     button { class: "ed-pj", style: "flex:1; justify-content:center; border:1px solid var(--line); height:26px; font-size:var(--fs-xs);",
-                                        disabled: busy, onclick: move |_| pull_s.scm.remote(crate::ui::vcs::RemoteAction::Pull(status.behind)),
+                                        disabled: busy, onclick: move |_| pull_s.scm.remote(crate::app::ui::vcs::RemoteAction::Pull(status.behind)),
                                         "{pull_label}" }
                                     button { class: "ed-pj", style: "flex:1; justify-content:center; border:1px solid var(--line); height:26px; font-size:var(--fs-xs);",
-                                        disabled: busy, onclick: move |_| push_s.scm.remote(crate::ui::vcs::RemoteAction::Push(status.ahead)),
+                                        disabled: busy, onclick: move |_| push_s.scm.remote(crate::app::ui::vcs::RemoteAction::Push(status.ahead)),
                                         "{push_label}" }
                                 }
                                 div { style: "display:flex; gap:var(--sp1); padding:var(--sp1) var(--sp3);",
@@ -2343,10 +2343,10 @@ pub mod view {
                                 div { style: "flex:1; min-height:0; overflow:auto; font-family:var(--mono); font-size:var(--fs-sm); padding:var(--sp2) 0;",
                                     for (si, seg) in file.segments.iter().enumerate() {
                                         match seg {
-                                            crate::ui::vcs::ConflictSegment::Common(text) => rsx! {
+                                            crate::app::ui::vcs::ConflictSegment::Common(text) => rsx! {
                                                 div { key: "c-{si}", style: "white-space:pre; padding:0 var(--sp3); min-height:20px; line-height:20px;", "{text}" }
                                             },
-                                            crate::ui::vcs::ConflictSegment::Block { ours_label, theirs_label, ours, theirs, choice } => {
+                                            crate::app::ui::vcs::ConflictSegment::Block { ours_label, theirs_label, ours, theirs, choice } => {
                                                 let b_i = block_idx;
                                                 block_idx += 1;
                                                 let ours_choice_s = s.clone();
@@ -2389,11 +2389,11 @@ pub mod view {
 /// every change. It is its own tree (a `WidgetView`), like the tab's editor pane.
 pub mod diff_editor_view {
     use dioxus_compose::prelude::*;
-    use ember_editor::widget::HoverPhase as EditorHoverPhase;
-    use ember_editor::{WidgetPos, WidgetRange};
+    use crate::editor::widget::HoverPhase as EditorHoverPhase;
+    use crate::editor::{WidgetPos, WidgetRange};
 
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::{forget_view_mount, report_view_mount, shared, MountGuard, Shared};
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::{forget_view_mount, report_view_mount, shared, MountGuard, Shared};
 
     /// This view's name in the mount record it shares with the tab's pane.
     const DIFF_VIEW: &str = "diff";
@@ -2402,7 +2402,7 @@ pub mod diff_editor_view {
         WidgetPos::new(p.line, p.column)
     }
 
-    fn send(s: &Shared, event: Option<(ember_editor_conn::uri::UriComponents, u64, ember_editor::WidgetEvent)>) {
+    fn send(s: &Shared, event: Option<(crate::editor_conn::uri::UriComponents, u64, crate::editor::WidgetEvent)>) {
         if let Some((uri, generation, event)) = event {
             s.host.send(HostCommand::Widget(uri, generation, event));
         }
@@ -2450,11 +2450,11 @@ pub mod diff_editor_view {
         let gutter_decorations = if markers.is_empty() {
             compose_rust::code::GutterDecorations::default()
         } else {
-            crate::ui::editor::diff_gutter_decorations(version, &markers)
+            crate::app::ui::editor::diff_gutter_decorations(version, &markers)
         };
         // Before `doc.decoration_bytes` and `doc.text` move out of `doc`.
-        let syntax_spans = crate::ui::editor::syntax_spans_at(&doc.syntax, doc.widget_version_of(doc.syntax.version));
-        let decorations = crate::ui::editor::with_diff_line_tints(compose_rust::code::Decorations::from_bytes(doc.decoration_bytes), version, &markers);
+        let syntax_spans = crate::app::ui::editor::syntax_spans_at(&doc.syntax, doc.widget_version_of(doc.syntax.version));
+        let decorations = crate::app::ui::editor::with_diff_line_tints(compose_rust::code::Decorations::from_bytes(doc.decoration_bytes), version, &markers);
         let change_s = s.clone();
         let change_uri = uri.clone();
         let save_s = s.clone();
@@ -2472,13 +2472,13 @@ pub mod diff_editor_view {
             text: doc.text, decorations, syntax_spans, tab_width: Some(doc.tab_width),
             gutter_decorations, view_zones,
             // FR-L31.27: the same code type, row pitch and line number column as the file's editor.
-            font_size: Some(crate::ui::fonts::CODE_FONT_SIZE), line_height: Some(crate::ui::fonts::CODE_LINE_HEIGHT),
-            gutter_min_width: Some(crate::ui::fonts::CODE_GUTTER_MIN_WIDTH), gutter_padding: Some(crate::ui::fonts::CODE_GUTTER_PADDING), text_inset: Some(crate::ui::fonts::CODE_TEXT_INSET),
-            colors: crate::ui::fonts::CODE_EDITOR_COLORS,
+            font_size: Some(crate::app::ui::fonts::CODE_FONT_SIZE), line_height: Some(crate::app::ui::fonts::CODE_LINE_HEIGHT),
+            gutter_min_width: Some(crate::app::ui::fonts::CODE_GUTTER_MIN_WIDTH), gutter_padding: Some(crate::app::ui::fonts::CODE_GUTTER_PADDING), text_inset: Some(crate::app::ui::fonts::CODE_TEXT_INSET),
+            colors: crate::app::ui::fonts::CODE_EDITOR_COLORS,
             on_change: move |e: compose_rust::code::CodeChange| {
                 let event = change_s.bridge.borrow_mut().on_code_changed(&change_uri, e.version, WidgetRange::new(pos(e.range.start), pos(e.range.end)), e.text);
                 // The map keeps session versions, as the pane does.
-                if let Some((_, _, ember_editor::WidgetEvent::CodeChanged { version, .. })) = &event {
+                if let Some((_, _, crate::editor::WidgetEvent::CodeChanged { version, .. })) = &event {
                     change_s.editor_versions.borrow_mut().insert(generation, *version);
                 }
                 send(&change_s, event);
@@ -2706,7 +2706,7 @@ mod tests {
         let empty_diff = FileDiff {
             path: String::new(),
             old_path: None,
-            status: crate::ui::vcs::FileStatus::Modified,
+            status: crate::app::ui::vcs::FileStatus::Modified,
             mode: None,
             binary: false,
             hunks: Vec::new(),
@@ -2728,7 +2728,7 @@ mod tests {
 
     #[test]
     fn fr_l31_2_markers_from_file_diff_identifies_added_modified_deleted() {
-        use crate::ui::editor::{DiffLineKind, DiffLineMarker};
+        use crate::app::ui::editor::{DiffLineKind, DiffLineMarker};
 
         let patch = "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -1,4 +1,5 @@\n c1\n-d2\n+m2\n c3\n+a4\n";
         let diff = parse_unified(patch).into_iter().next().unwrap();
@@ -2913,7 +2913,7 @@ mod tests {
         }
         // The rows and the gutter marks come from the same edit script.
         let m = diff_editor_model("a\nb\nc\nd", "a\nX\nd");
-        use crate::ui::editor::{DiffLineKind, DiffLineMarker};
+        use crate::app::ui::editor::{DiffLineKind, DiffLineMarker};
         assert_eq!(m.markers, vec![DiffLineMarker { line: 1, kind: DiffLineKind::Modified }]);
     }
 
@@ -2962,8 +2962,8 @@ mod tests {
 
     #[test]
     fn fr_l31_10_an_edit_recomputes_the_diff_against_the_same_base() {
-        use ember_editor::{SessionUpdate, WidgetBridge, WidgetPos, WidgetRange};
-        use ember_editor_conn::uri::UriComponents;
+        use crate::editor::{SessionUpdate, WidgetBridge, WidgetPos, WidgetRange};
+        use crate::editor_conn::uri::UriComponents;
         let uri = UriComponents::file("/w/a.rs");
         let mut bridge = WidgetBridge::new();
         bridge.apply(SessionUpdate::Opened { uri: uri.clone(), generation: 7, text: "one\n2\nthree".into(), language_id: "rust".into(), tab_width: 4 });
@@ -2988,7 +2988,7 @@ mod tests {
         assert_eq!(after.alignment.rows.len(), 4);
         assert_eq!(after.alignment.rows[3], base_row(RowKind::Added, None, &[]));
         assert_eq!((after.alignment.added(), after.alignment.removed()), (2, 1));
-        use crate::ui::editor::{DiffLineKind, DiffLineMarker};
+        use crate::app::ui::editor::{DiffLineKind, DiffLineMarker};
         assert_eq!(
             after.markers,
             vec![DiffLineMarker { line: 1, kind: DiffLineKind::Modified }, DiffLineMarker { line: 3, kind: DiffLineKind::Added }]
@@ -3005,8 +3005,8 @@ mod tests {
 
     #[test]
     fn fr_l31_10_the_tab_and_the_diff_edit_one_document() {
-        use ember_editor::{SessionUpdate, WidgetBridge, WidgetPos, WidgetRange};
-        use ember_editor_conn::uri::UriComponents;
+        use crate::editor::{SessionUpdate, WidgetBridge, WidgetPos, WidgetRange};
+        use crate::editor_conn::uri::UriComponents;
         let uri = UriComponents::file("/w/a.rs");
         let mut bridge = WidgetBridge::new();
         bridge.apply(SessionUpdate::Opened { uri: uri.clone(), generation: 3, text: "one\n2\nthree".into(), language_id: "rust".into(), tab_width: 4 });
@@ -3034,8 +3034,8 @@ mod tests {
 
     #[test]
     fn fr_l31_10_save_from_the_diff_saves_the_working_tree_document() {
-        use ember_editor::{SessionUpdate, WidgetBridge, WidgetEvent};
-        use ember_editor_conn::uri::UriComponents;
+        use crate::editor::{SessionUpdate, WidgetBridge, WidgetEvent};
+        use crate::editor_conn::uri::UriComponents;
         assert_eq!(save_target(Some("/w/b.rs"), Some("/w/a.rs".into())), Some("/w/a.rs".into()));
         assert_eq!(save_target(Some("/w/b.rs"), None), Some("/w/b.rs".into()));
         assert_eq!(save_target(None, None), None);

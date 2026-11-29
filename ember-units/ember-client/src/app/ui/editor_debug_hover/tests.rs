@@ -1,7 +1,7 @@
 use super::*;
 use dioxus_compose::html::HtmlDom;
-use ember_editor::StoppedLocation;
-use ember_editor::debugger::{SessionInfo, SessionState};
+use crate::editor::StoppedLocation;
+use crate::editor::debugger::{SessionInfo, SessionState};
 use std::cell::RefCell;
 
 fn uri() -> UriComponents {

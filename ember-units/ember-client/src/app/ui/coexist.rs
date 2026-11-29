@@ -5,17 +5,17 @@
 //! composables.
 
 use compose_rust::runtime::{mutable_state_of, MutableState};
-use ember_client::api::UsageSummary;
-use ember_client::wire::{DailyUsage, DetectedAgent};
+use crate::core::api::UsageSummary;
+use crate::core::wire::{DailyUsage, DetectedAgent};
 
-use crate::model::{self, RowContext};
-use crate::prefs::Prefs;
-use crate::server::{Account, ChatGptAccount};
-use crate::services::{save_prefs, services, try_services};
-use crate::ui::editor::EditorTarget;
-use crate::ui::shell::NavMenu;
-use crate::ui::theme::ThemePref;
-use crate::ui::{initial_menu, Route};
+use crate::app::model::{self, RowContext};
+use crate::app::prefs::Prefs;
+use crate::app::server::{Account, ChatGptAccount};
+use crate::app::services::{save_prefs, services, try_services};
+use crate::app::ui::editor::EditorTarget;
+use crate::app::ui::shell::NavMenu;
+use crate::app::ui::theme::ThemePref;
+use crate::app::ui::{initial_menu, Route};
 
 // ---------------------------------------------------------------------------------------------
 // Shared live and UI state (`compose-rust` MutableState)
@@ -24,7 +24,7 @@ use crate::ui::{initial_menu, Route};
 /// Live client and server state observed by `compose-rust` composables (#220).
 ///
 /// Every field is a [`MutableState`], so it is `Clone + Send + Sync + 'static` and can be
-/// written from `tokio` worker threads in [`crate::bridge`] or read inside any
+/// written from `tokio` worker threads in [`crate::app::bridge`] or read inside any
 /// `#[Composable]` function.
 #[derive(Clone)]
 pub struct SharedLive {
@@ -47,21 +47,21 @@ pub struct SharedLive {
     pub chatgpt: MutableState<Vec<ChatGptAccount>>,
     pub agents: MutableState<Vec<DetectedAgent>>,
     /// The 다시 찾기 state of the 에이전트 screen (FR-L21).
-    pub agents_rescan: MutableState<crate::ui::agents::Rescan>,
+    pub agents_rescan: MutableState<crate::app::ui::agents::Rescan>,
     /// When the agent detection last answered (ms since epoch); `None` before the first answer.
     pub agents_checked_ms: MutableState<Option<u64>>,
     /// Global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
-    pub agent_defaults: MutableState<crate::server::AgentDefaults>,
+    pub agent_defaults: MutableState<crate::app::server::AgentDefaults>,
     /// Revision counter incremented when server-stored agent defaults or settings change.
     pub agent_store_rev: MutableState<u64>,
     /// Tokens per account per UTC day, last 14 days (FR-U7); empty until loaded.
     pub usage: MutableState<Vec<DailyUsage>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
-    pub usage_summary: MutableState<crate::ui::usage::Load<UsageSummary>>,
+    pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
     /// The Home GitHub card's last answer (FR-L35).
-    pub github: MutableState<crate::ui::home::GithubFetch>,
+    pub github: MutableState<crate::app::ui::home::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
-    pub project_day: MutableState<std::collections::HashMap<String, crate::ui::usage::Load<UsageSummary>>>,
+    pub project_day: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<UsageSummary>>>,
 }
 
 impl Default for SharedLive {
@@ -137,18 +137,18 @@ pub struct SharedUi {
     /// closing the editor exits the process instead of leaving a blank window.
     pub standalone_editor: MutableState<bool>,
     /// The owner claim (FR-S12, #842), written by the claim driver from a worker. Holds no key.
-    pub owner_claim: MutableState<crate::owner_claim::ClaimView>,
+    pub owner_claim: MutableState<crate::app::owner_claim::ClaimView>,
     /// The claim prompt the user dismissed (`owner_claim::prompt_key`); a new attempt, a new
     /// pending claim or a 403 `owner_required` opens the sheet again.
     pub owner_claim_dismissed: MutableState<Option<String>>,
     /// The update check (NFR-R2, #880), written by `self_update` from a worker.
-    pub self_update: MutableState<crate::self_update::UpdateState>,
+    pub self_update: MutableState<crate::app::self_update::UpdateState>,
     /// `true` while the 루틴 screen's create or edit form is open and holds unsaved changes
     /// (FR-L25, #596), so a shell navigation away from 루틴 asks the discard question first.
     pub routine_form_dirty: MutableState<bool>,
     /// A shell navigation (another menu or global search) intercepted while [`routine_form_dirty`]
     /// is true; the 루틴 screen shows the discard confirmation sheet for it (FR-L25, #596).
-    pub routine_pending_leave: MutableState<Option<crate::ui::routines::Leave>>,
+    pub routine_pending_leave: MutableState<Option<crate::app::ui::routines::Leave>>,
 }
 
 impl SharedUi {
@@ -171,7 +171,7 @@ impl SharedUi {
             standalone_editor: mutable_state_of(false),
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
-            self_update: mutable_state_of(crate::self_update::UpdateState::NotInstalled),
+            self_update: mutable_state_of(crate::app::self_update::UpdateState::NotInstalled),
             routine_form_dirty: mutable_state_of(false),
             routine_pending_leave: mutable_state_of(None),
         }
@@ -214,7 +214,7 @@ impl SharedUi {
         let prev = self.menu.get_untracked();
         self.menu.set(menu);
         if menu == NavMenu::Home && prev != NavMenu::Home && try_services().is_some() {
-            crate::bridge::request_github_summary();
+            crate::app::bridge::request_github_summary();
         }
     }
 
@@ -247,12 +247,12 @@ impl SharedUi {
     /// shell is a Compose root and the editor an HTML page, and a Compose root does not yet deliver
     /// events to the editor's `WidgetView`s inside an `HtmlView` (#161; see `open_window` in lib.rs).
     pub fn open_editor(&self, project: String, folder: String) {
-        self.open_editor_connection(crate::server::EditorConnection { project, folder, ..Default::default() });
+        self.open_editor_connection(crate::app::server::EditorConnection { project, folder, ..Default::default() });
     }
 
     /// Open an editor with the remote connection when one is available: the relay route, the
     /// DarkPyonix manager's path and ticket (FR-W4c (1), INTENT D55), or the demo's endpoint.
-    pub fn open_editor_connection(&self, c: crate::server::EditorConnection) {
+    pub fn open_editor_connection(&self, c: crate::app::server::EditorConnection) {
         // The VS Code target travels as its relay launch (route, manager's path and ticket, and
         // folder; the server is the editor's own), an old server's URL, or the session whose
         // launch the button asks for (SPEC FR-E10, FR-W4c (1c)).
@@ -268,29 +268,29 @@ impl SharedUi {
             ..Default::default()
         };
         match c.vscode {
-            Some(crate::ide::VsCodeFallback::Relay(r)) => {
+            Some(crate::app::ide::VsCodeFallback::Relay(r)) => {
                 target.vscode_relay = r.relay;
                 target.vscode_path = r.path;
                 target.vscode_ticket = r.ticket;
                 target.vscode_folder = r.folder;
             }
-            Some(crate::ide::VsCodeFallback::Url(u)) => target.vscode_url = u,
-            Some(crate::ide::VsCodeFallback::Start { session }) => target.vscode_session = session,
+            Some(crate::app::ide::VsCodeFallback::Url(u)) => target.vscode_url = u,
+            Some(crate::app::ide::VsCodeFallback::Start { session }) => target.vscode_session = session,
             None => {}
         }
         let (project, folder) = (c.project, c.folder);
         #[cfg(not(test))]
         let spawn_target = target.clone();
         self.editor.set(Some(target));
-        if crate::services::try_services().is_some() {
+        if crate::app::services::try_services().is_some() {
             #[cfg(not(test))]
-            let notice = crate::ide::spawn_editor_notice(&project, &folder, move |_, _| {
+            let notice = crate::app::ide::spawn_editor_notice(&project, &folder, move |_, _| {
                 let exe = std::env::current_exe()?;
-                crate::ide::spawn_editor_target(&exe, &spawn_target).map(|_| ())
+                crate::app::ide::spawn_editor_target(&exe, &spawn_target).map(|_| ())
             });
             #[cfg(test)]
-            let notice = crate::ide::spawn_editor_notice(&project, &folder, |_, _| Ok(()));
-            crate::ui::cr::notice::post(notice);
+            let notice = crate::app::ide::spawn_editor_notice(&project, &folder, |_, _| Ok(()));
+            crate::app::ui::cr::notice::post(notice);
         }
     }
 
@@ -309,9 +309,9 @@ impl SharedUi {
             ..Default::default()
         });
         self.editor.set(target);
-        if crate::services::try_services().is_some() {
-            let notice = crate::ide::spawn_editor_notice(&project, &folder, spawner);
-            crate::ui::cr::notice::post(notice.clone());
+        if crate::app::services::try_services().is_some() {
+            let notice = crate::app::ide::spawn_editor_notice(&project, &folder, spawner);
+            crate::app::ui::cr::notice::post(notice.clone());
             // The text that was posted: the shared notice signal is written by worker threads too, so a
             // reader of the signal can see someone else's message instead.
             return Some(notice);
@@ -320,7 +320,7 @@ impl SharedUi {
     }
 
     pub fn close_editor(&self) {
-        self.close_editor_with(|| std::process::exit(crate::shutdown()));
+        self.close_editor_with(|| std::process::exit(crate::app::shutdown()));
     }
 
     /// Close the Ember 에디터 screen; when this process was launched directly with
@@ -352,7 +352,7 @@ impl SharedUi {
 
     /// Read the live data a session row needs (subscribing the calling composable to it,
     /// previews included) and build rows with `f`.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&ember_client::State, &RowContext<'_>) -> R) -> R {
+    pub fn with_rows<R>(&self, f: impl FnOnce(&crate::core::State, &RowContext<'_>) -> R) -> R {
         let _ = self.live.transcripts.get();
         self.with_rows_no_previews(f)
     }
@@ -360,7 +360,7 @@ impl SharedUi {
     /// Like [`SharedUi::with_rows`], without redrawing on transcript changes.
     pub fn with_rows_no_previews<R>(
         &self,
-        f: impl FnOnce(&ember_client::State, &RowContext<'_>) -> R,
+        f: impl FnOnce(&crate::core::State, &RowContext<'_>) -> R,
     ) -> R {
         let _ = self.live.launcher.get();
         let accounts = self.live.accounts.get();
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn editor_connection_is_retained_in_target() {
         let ui = SharedUi::new(Prefs::default());
-        ui.open_editor_connection(crate::server::EditorConnection {
+        ui.open_editor_connection(crate::app::server::EditorConnection {
             project: "project".into(),
             folder: "/work".into(),
             endpoint: None,
@@ -397,7 +397,7 @@ mod tests {
             server_url: Some("http://srv:1".into()),
             computer: Some("node-a".into()),
             relay: Some("/api/computers/node-a/ide/relay/l1".into()),
-            vscode: Some(crate::ide::VsCodeFallback::Relay(crate::ide::IdeRelay {
+            vscode: Some(crate::app::ide::VsCodeFallback::Relay(crate::app::ide::IdeRelay {
                 relay: "/api/computers/node-a/ide/relay/v1".into(),
                 path: "/ide/ose/".into(),
                 ticket: "tk-v1".into(),
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn fr_l31_open_editor_with_spawns_and_posts_success_or_error_notice() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         let mut spawned: Option<(String, String)> = None;
         let posted = ui.open_editor_with("demo-project".into(), "/work/demo".into(), |p, f| {

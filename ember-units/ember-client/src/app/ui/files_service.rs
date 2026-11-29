@@ -29,19 +29,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ember_client::api::Api;
-use ember_client::transfers::{
+use crate::core::api::Api;
+use crate::core::transfers::{
     self as wire, LocalFile, RateMeter, TransferError, TransferResult, TransferStatus, TransferTarget,
     TransfersSnapshot, UploadEnd, UploadOptions,
 };
 
-use crate::ui::files::{
+use crate::app::ui::files::{
     next_state, Answer, Device, Direction, HistoryEntry, HistoryResult, Offer, ReceivedFile, Transfer,
     TransferAction, TransferService, TransferState,
 };
 
 /// The id of the server computer in the computers list (`ember_server::computers::LOCAL`).
-pub const SERVER_DEVICE: &str = crate::ui::files::SERVER_COMPUTER_ID;
+pub const SERVER_DEVICE: &str = crate::app::ui::files::SERVER_COMPUTER_ID;
 
 /// Why a phone or another device that is not a registered computer cannot receive yet.
 pub const SEND_OTHER_DEVICE: &str = "휴대폰이나 다른 기기로는 아직 파일을 보낼 수 없습니다. 컴퓨터를 골라 주세요.";
@@ -50,9 +50,9 @@ pub const SEND_PLAIN_HTTP: &str = "이 컴퓨터는 암호화되지 않은 연�
 /// Why a computer that is not online cannot receive.
 pub const SEND_OFFLINE: &str = "이 컴퓨터가 온라인이 아니어서 파일을 보낼 수 없습니다.";
 /// Why nothing can be sent while the server does not answer (the screen says the same, FR-L27.9).
-pub const NOT_CONNECTED: &str = crate::ui::files::SEND_SERVER_LOST;
+pub const NOT_CONNECTED: &str = crate::app::ui::files::SEND_SERVER_LOST;
 /// The server computer's name when the computers list does not have it.
-pub const SERVER_NAME_FALLBACK: &str = crate::ui::files::SERVER_COMPUTER_NAME;
+pub const SERVER_NAME_FALLBACK: &str = crate::app::ui::files::SERVER_COMPUTER_NAME;
 
 const ACTION_FAILED: &str = "요청을 서버에 전하지 못했습니다. 연결을 확인하고 다시 시도해 주세요.";
 
@@ -93,7 +93,7 @@ static PEERS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
 
 /// Records which registered computers are reached over the transport. Called with every
 /// computers list the app reads.
-pub fn note_computers(list: &[crate::server::ComputerStatus]) {
+pub fn note_computers(list: &[crate::app::server::ComputerStatus]) {
     let map = list.iter().map(|c| (c.id.clone(), c.local || c.peer.as_deref().is_some_and(|p| !p.is_empty()))).collect();
     *PEERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) = map;
 }
@@ -202,7 +202,7 @@ pub const DAY_EARLIER: &str = "이전";
 
 /// "최근 방금", "최근 10분 전", "이전 3일 전": the group, a space, then how long ago.
 pub fn when_text(now_ms: i64, at_ms: i64) -> String {
-    let r = crate::ui::cr::ko::relative_time(now_ms, at_ms);
+    let r = crate::app::ui::cr::ko::relative_time(now_ms, at_ms);
     if r.is_empty() {
         return r;
     }
@@ -494,7 +494,7 @@ impl Book {
 
     /// The send ended: done, declined and cancelled leave the list, a failure stays for a retry.
     pub fn finish_send(&mut self, local_id: &str, end: &Result<UploadEnd, TransferError>) {
-        self.finish_send_at(local_id, end, crate::demo::now_ms())
+        self.finish_send_at(local_id, end, crate::app::demo::now_ms())
     }
 
     /// [`Book::finish_send`] at `now_ms`. A send to another computer that ended becomes a history
@@ -586,14 +586,14 @@ fn lock(book: &Mutex<Book>) -> std::sync::MutexGuard<'_, Book> {
 
 /// Redraws the 파일 screen (it reads the launcher revision; the service has no signal of its own).
 fn redraw() {
-    if let Some(s) = crate::services::try_services() {
-        crate::ui::coexist::SharedLive::bump(&s.ui.live.launcher);
+    if let Some(s) = crate::app::services::try_services() {
+        crate::app::ui::coexist::SharedLive::bump(&s.ui.live.launcher);
     }
 }
 
 fn notify(text: impl Into<String>) {
-    if crate::services::try_services().is_some() {
-        crate::ui::cr::notice::post(text);
+    if crate::app::services::try_services().is_some() {
+        crate::app::ui::cr::notice::post(text);
     }
 }
 
@@ -602,12 +602,12 @@ async fn refresh(book: &Mutex<Book>, api: &Api) -> Result<(), TransferError> {
     for target in targets {
         // A computer that does not answer leaves its rows as they are; the upload reports it.
         if let Ok(snapshot) = api.transfers_at(&target).await {
-            lock(book).apply_relay_snapshot(&target, &snapshot, crate::demo::now_ms());
+            lock(book).apply_relay_snapshot(&target, &snapshot, crate::app::demo::now_ms());
         }
     }
     match api.transfers().await {
         Ok(snapshot) => {
-            if lock(book).apply_snapshot(snapshot, crate::demo::now_ms()) {
+            if lock(book).apply_snapshot(snapshot, crate::app::demo::now_ms()) {
                 redraw();
             }
             Ok(())
@@ -768,7 +768,7 @@ impl ServerTransferService {
     }
 
     fn spawn(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
-        if let Some(s) = crate::services::try_services() {
+        if let Some(s) = crate::app::services::try_services() {
             s.spawn(work);
         }
     }
@@ -795,7 +795,7 @@ impl ServerTransferService {
     }
 
     fn start_send(&self, local_id: String) {
-        let from = crate::terminal_stream::device_name();
+        let from = crate::app::terminal_stream::device_name();
         self.spawn(run_send(self.book.clone(), self.api.clone(), local_id, from));
     }
 }
@@ -820,7 +820,7 @@ impl TransferService for ServerTransferService {
     }
 
     fn history(&self) -> Vec<HistoryEntry> {
-        lock(&self.book).history(crate::demo::now_ms())
+        lock(&self.book).history(crate::app::demo::now_ms())
     }
 
     fn pending_offers(&self) -> Vec<Offer> {
@@ -864,14 +864,14 @@ impl TransferService for ServerTransferService {
     }
 
     fn send(&self, device_id: &str, files: Vec<String>) -> Result<(), String> {
-        let computer = crate::services::try_services().and_then(|s| {
+        let computer = crate::app::services::try_services().and_then(|s| {
             s.client.read(|st| {
                 st.computers().iter().find(|c| c.id == device_id).map(|c| (c.name.clone(), c.reachability))
             })
         });
         let device_name = computer
             .as_ref()
-            .map(|(name, _)| crate::ui::files::computer_display_name(device_id, name))
+            .map(|(name, _)| crate::app::ui::files::computer_display_name(device_id, name))
             .unwrap_or_else(|| {
                 if device_id == SERVER_DEVICE { SERVER_NAME_FALLBACK.to_string() } else { device_id.to_string() }
             });
@@ -881,7 +881,7 @@ impl TransferService for ServerTransferService {
             // Before the first computers list is read, a computer counts as plain HTTP: the
             // server would refuse it anyway (`InsecureTarget`).
             peer: has_peer(device_id).unwrap_or(false),
-            online: computer.as_ref().is_some_and(|(_, r)| *r == ember_client::state::Reachability::Online),
+            online: computer.as_ref().is_some_and(|(_, r)| *r == crate::core::state::Reachability::Online),
         };
         let local_id = lock(&self.book).queue_send_to(&receiver, &device_name, &files)?;
         self.start_send(local_id);
@@ -903,7 +903,7 @@ static SERVICE: OnceLock<ServerTransferService> = OnceLock::new();
 /// The real service, once the app's services exist and it is not serving demo data. The first
 /// call starts the poll task.
 pub fn server_service() -> Option<&'static ServerTransferService> {
-    let s = crate::services::try_services()?;
+    let s = crate::app::services::try_services()?;
     if s.demo.is_some() {
         return None;
     }
@@ -1066,7 +1066,7 @@ mod tests {
         b.apply_snapshot(snapshot(json!([receiving("tr-3", 600, "sending")]), json!([])), NOW + 1000);
         let t = &b.transfers()[0];
         assert_eq!((t.done, t.bytes_per_sec), (600, Some(500)));
-        assert_eq!(crate::ui::files::percent(t), 60);
+        assert_eq!(crate::app::ui::files::percent(t), 60);
         // Paused: no rate is shown, and the row follows the receiver's state.
         b.apply_snapshot(snapshot(json!([receiving("tr-3", 600, "paused")]), json!([])), NOW + 2000);
         let t = &b.transfers()[0];
@@ -1180,7 +1180,7 @@ mod tests {
         // an empty label would leave the label column blank beside the rows.
         for at in [NOW - 1000, NOW - 600_000, NOW - 5 * 3_600_000, NOW - 2 * 86_400_000, NOW - 30 * 86_400_000] {
             let when = when_text(NOW, at);
-            let (day, time) = crate::ui::cr::files::split_when(&when);
+            let (day, time) = crate::app::ui::cr::files::split_when(&when);
             assert!(day == DAY_RECENT || day == DAY_EARLIER, "{when}");
             assert!(!time.is_empty(), "{when}");
         }
@@ -1270,7 +1270,7 @@ mod tests {
         assert_eq!(h.len(), 3, "the relayed send, then the server's own two rows");
         assert_eq!((h[0].name.as_str(), h[0].device.as_str()), ("a.bin", "lab-pc"));
         assert_eq!((h[0].direction, h[0].result, h[0].size), (Direction::Send, HistoryResult::Done, 1000));
-        assert_eq!(crate::ui::files::history_peer_label(h[0].direction), "받는 곳");
+        assert_eq!(crate::app::ui::files::history_peer_label(h[0].direction), "받는 곳");
         // The server's history row with the same id is not taken for it.
         assert_eq!(h[1].direction, Direction::Receive);
 
@@ -1329,6 +1329,6 @@ mod tests {
         assert_eq!(h[0].timestamp_ms, Some(NOW - 60_000));
         assert_eq!(h[1].timestamp_ms, Some(NOW - 600_000));
         assert_eq!(h[2].timestamp_ms, Some(NOW - 10_000));
-        assert_eq!(crate::ui::files::sent_week_bytes_at(&h, NOW), 1000);
+        assert_eq!(crate::app::ui::files::sent_week_bytes_at(&h, NOW), 1000);
     }
 }

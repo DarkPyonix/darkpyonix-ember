@@ -20,8 +20,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use ember_editor_conn::exthost::{self, ConfigModel, ConfigOverride};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::{self, ConfigModel, ConfigOverride};
+use crate::editor_conn::uri::UriComponents;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 

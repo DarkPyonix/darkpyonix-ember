@@ -12,7 +12,7 @@
 //! Code-OSS's `SUPPORTED_ENCODINGS` keys (`utf8`, `utf8bom`, `utf16le`, `utf16be`), which the
 //! extension host gets in `IModelAddedData.encoding` and `$acceptEncodingChanged`.
 
-use crate::document::DocError;
+use crate::editor::document::DocError;
 
 /// A document's line ending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,7 +51,7 @@ impl Eol {
 
 /// The EOL of `text`: CRLF when the first line break is `\r\n`, else LF.
 pub fn detect_eol(text: &str) -> Eol {
-    Eol::from_sequence(ember_editor_conn::document::detect_eol(text))
+    Eol::from_sequence(crate::editor_conn::document::detect_eol(text))
 }
 
 /// A supported file encoding.

@@ -2,8 +2,8 @@
 //! runs them (`terminalTaskSystem._executeInTerminal`).
 //!
 //! Every task the 실행 runner starts, from the 실행 window or as a `preLaunchTask`, is tracked
-//! here when its `problemMatcher` gives matchers ([`ember_editor::problem_matcher`]). The lines of
-//! its output ([`crate::terminal_stream::OutputLines`]) go through a start-stop collector, or the
+//! here when its `problemMatcher` gives matchers ([`crate::editor::problem_matcher`]). The lines of
+//! its output ([`crate::app::terminal_stream::OutputLines`]) go through a start-stop collector, or the
 //! watching one for an `isBackground` task, and what the collectors report goes to the session as
 //! the problems of the matcher's owner ([`HostCommand::TaskMarkers`]): the 문제 window and the
 //! squiggles show them like an extension's.
@@ -27,14 +27,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ember_editor::problem_matcher::{CollectorEvent, ProblemCollector, ProblemMatcher, Registry};
+use crate::editor::problem_matcher::{CollectorEvent, ProblemCollector, ProblemMatcher, Registry};
 use dioxus_compose::html::prelude::dioxus_signals::ReadableExt;
-use ember_editor_conn::exthost::MarkerData;
+use crate::editor_conn::exthost::MarkerData;
 
 use super::editor_tasks::{resolve_vars, TaskDef, VarContext};
 use super::editor_workbench::Shared;
-use crate::editor_host::HostCommand;
-use crate::terminal_stream::{TerminalHandle, TerminalState};
+use crate::app::editor_host::HostCommand;
+use crate::app::terminal_stream::{TerminalHandle, TerminalState};
 
 /// What a run's background passes say about it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -133,14 +133,14 @@ struct Tracked {
 }
 
 /// The quick open index as the host keeps it.
-type FileIndex = Arc<Vec<crate::ui::palette::Item>>;
+type FileIndex = Arc<Vec<crate::app::ui::palette::Item>>;
 
 /// The paths of the quick open index's files, for `fileLocation` `search`.
-pub(crate) fn index_paths(items: &[crate::ui::palette::Item]) -> Vec<String> {
+pub(crate) fn index_paths(items: &[crate::app::ui::palette::Item]) -> Vec<String> {
     items
         .iter()
         .filter_map(|item| match &item.payload {
-            crate::ui::palette::Payload::File(path) => Some(path.clone()),
+            crate::app::ui::palette::Payload::File(path) => Some(path.clone()),
             _ => None,
         })
         .collect()
@@ -179,7 +179,7 @@ pub(crate) fn track(s: &Shared, task: &TaskDef, handle: &TerminalHandle, cwd: &s
     let ctx = VarContext { folder: s.folder.clone(), file: s.tabs.read().current_path().map(str::to_owned) };
     let (matchers, errors) = matchers_for(&registry, task, &ctx, cwd);
     for e in errors {
-        crate::ui::cr::notice::post(format!("{}: {}", task.label, e.trim_end()));
+        crate::app::ui::cr::notice::post(format!("{}: {}", task.label, e.trim_end()));
     }
     if matchers.is_empty() {
         return;
@@ -187,7 +187,7 @@ pub(crate) fn track(s: &Shared, task: &TaskDef, handle: &TerminalHandle, cwd: &s
     let known = KNOWN.with_borrow(Clone::clone);
     let mut collector = ProblemCollector::new(matchers, task.is_background, known);
     if task.is_background && !collector.is_watching() {
-        crate::ui::cr::notice::post(format!(
+        crate::app::ui::cr::notice::post(format!(
             "Task {} is a background task but uses a problem matcher without a background pattern",
             task.label
         ));

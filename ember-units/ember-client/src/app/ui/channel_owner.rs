@@ -6,7 +6,7 @@
 //! the label of a guest's messages and the Korean sentence of a server error code. Nothing here
 //! invents a time or a state: a text is drawn only from a value the server sent.
 
-use ember_client::channels::{Guest, GuestDoorState, Invite};
+use crate::core::channels::{Guest, GuestDoorState, Invite};
 
 /// The lifetimes the owner can pick for a new invite, in hours (FR-T14 allows 1 to 168).
 pub const TTL_CHOICES: [u32; 4] = [1, 24, 72, 168];

@@ -7,11 +7,11 @@
 //! notebook cell edits. Ember applies the text edits. File and cell edits are counted as
 //! unsupported so the UI can say they were left out.
 
-use ember_editor_conn::exthost::Range;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::Range;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
-use crate::coords::{utf16_to_byte, WidgetPos, WidgetRange};
+use crate::editor::coords::{utf16_to_byte, WidgetPos, WidgetRange};
 
 /// An `IRange` as a widget range, `None` when the value is not one.
 pub fn parse_range(v: &Value) -> Option<WidgetRange> {
@@ -52,7 +52,7 @@ fn offset_of(text: &str, line_starts: &[usize], pos: WidgetPos) -> usize {
     // A `\r` before the `\n` belongs to the line break, not to the line.
     let end = if end > start && text.as_bytes()[end - 1] == b'\r' { end - 1 } else { end };
     let line = &text[start..end];
-    start + utf16_to_byte(line, crate::coords::clamp_col(line, pos.col)).unwrap_or(line.len())
+    start + utf16_to_byte(line, crate::editor::coords::clamp_col(line, pos.col)).unwrap_or(line.len())
 }
 
 /// Apply `edits`, all written against `text`, and return the new text. Edits that overlap are

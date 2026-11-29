@@ -1,12 +1,12 @@
 //! Find and replace in the open file (D38, #440, #628, FR-L31.12): the pure model. The matching is a
 //! literal or regular-expression search with case and whole-word options over the lines of the document,
 //! optionally limited to a scope (찾기 범위: 선택 영역); columns are UTF-16 code units, the widget's own.
-//! The regex engine is the one search across files uses (`ember_editor::search::Matcher`, Oniguruma), so
+//! The regex engine is the one search across files uses (`crate::editor::search::Matcher`, Oniguruma), so
 //! a pattern means the same in both. A match never spans lines (Code-OSS can match `\n` in a regex; the
 //! bar here cannot yet). The find bar in `editor_workbench` shows the result and moves the reader with
 //! the editor handle.
 
-use ember_editor::search::{expand_replacement, utf16_col, Matcher, SearchOptions};
+use crate::editor::search::{expand_replacement, utf16_col, Matcher, SearchOptions};
 
 /// What 선택 영역에서 찾기 limits the search to: from `start` to `end`, each (line, UTF-16 column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

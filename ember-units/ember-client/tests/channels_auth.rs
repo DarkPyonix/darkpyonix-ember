@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, StatusCode};
-use ember_client::api::Api;
+use ember_client::core::api::Api;
 
 type Seen = Arc<Mutex<Vec<Option<String>>>>;
 
@@ -28,8 +28,8 @@ async fn call_all(api: &Api) {
     // The recorder answers 404, so the results are errors; only the request headers matter.
     let _ = api.channels(None).await;
     let _ = api.channel("c1").await;
-    let _ = api.channel_messages("c1", &ember_client::channels::MessagesQuery::default()).await;
-    let _ = api.post_channel_message("c1", &ember_client::channels::NewChannelMessage { text: "hi".into(), from: None }).await;
+    let _ = api.channel_messages("c1", &ember_client::core::channels::MessagesQuery::default()).await;
+    let _ = api.post_channel_message("c1", &ember_client::core::channels::NewChannelMessage { text: "hi".into(), from: None }).await;
 }
 
 #[tokio::test]

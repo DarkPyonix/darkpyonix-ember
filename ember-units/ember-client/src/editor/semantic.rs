@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use ember_editor_conn::exthost::SemanticTokensLegend;
+use crate::editor_conn::exthost::SemanticTokensLegend;
 
-use crate::coords::utf16_len;
-use crate::textmate::{DocRun, SyntaxRole};
+use crate::editor::coords::utf16_len;
+use crate::editor::textmate::{DocRun, SyntaxRole};
 
 /// Maximum number of semantic token 5-tuples decoded from a single reply.
 pub const MAX_SEMANTIC_TOKENS: usize = 200_000;
@@ -248,7 +248,7 @@ pub fn overlay_semantic_runs(
     out
 }
 
-/// Per-document semantic tokens state held by [`crate::SessionCore`].
+/// Per-document semantic tokens state held by [`crate::editor::SessionCore`].
 #[derive(Debug, Default, Clone)]
 pub struct DocSemanticTokens {
     pub version: u32,

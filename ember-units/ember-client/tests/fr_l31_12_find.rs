@@ -1,7 +1,7 @@
 //! FR-L31.12 (#440): the find bar's 정규식, 선택 영역에서 찾기 and 대소문자 보존 options, as Code-OSS's find
 //! widget has them. Pure model, no renderer. Columns are UTF-16 code units.
 
-use ember_app::ui::find::{
+use ember_client::app::ui::find::{
     find_matches, find_nav_match, preserve_case, regex_error, replacement_edits, FindOptions, Match, Scope,
 };
 
@@ -122,8 +122,8 @@ fn fr_l31_12_find_in_selection_keeps_only_matches_inside_the_scope() {
 
 #[test]
 fn fr_l31_12_find_option_chords_follow_code_oss() {
-    use ember_app::ui::editor::chord_from_key;
-    use ember_app::ui::keymap::{FindOption, Os};
+    use ember_client::app::ui::editor::chord_from_key;
+    use ember_client::app::ui::keymap::{FindOption, Os};
     assert_eq!(FindOption::Regex.hint(Os::Mac), FindOption::Regex.chord(Os::Mac).unwrap().display(Os::Mac));
     let mac = |k: &str| FindOption::for_chord(&chord_from_key(k, false, false, true, true), Os::Mac);
     let other = |k: &str| FindOption::for_chord(&chord_from_key(k, false, false, true, false), Os::Other);

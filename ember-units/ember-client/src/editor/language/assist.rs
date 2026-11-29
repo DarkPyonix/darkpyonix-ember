@@ -7,10 +7,10 @@
 
 use serde_json::Value;
 
-use crate::codelens::CommandDto;
-use crate::coords::{byte_to_utf16, utf16_to_byte, WidgetPos, WidgetRange};
-use crate::hover::MarkdownString;
-use crate::language::edits::{parse_range, reject_reason, WorkspaceEdit};
+use crate::editor::codelens::CommandDto;
+use crate::editor::coords::{byte_to_utf16, utf16_to_byte, WidgetPos, WidgetRange};
+use crate::editor::hover::MarkdownString;
+use crate::editor::language::edits::{parse_range, reject_reason, WorkspaceEdit};
 
 /// One entry of the quick fix menu.
 #[derive(Debug, Clone, PartialEq)]
@@ -174,7 +174,7 @@ fn is_word_char(c: char) -> bool {
 /// The word at or just before UTF-16 column `pos.col` of `line` (Monaco's `getWordAtPosition`
 /// with the default word pattern, near enough): its range and text.
 pub fn word_at(line: &str, pos: WidgetPos) -> Option<RenameLocation> {
-    let at = utf16_to_byte(line, crate::coords::clamp_col(line, pos.col))?;
+    let at = utf16_to_byte(line, crate::editor::coords::clamp_col(line, pos.col))?;
     let start = line[..at].char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(at, |(i, _)| i);
     let end = at + line[at..].char_indices().find(|(_, c)| !is_word_char(*c)).map_or(line.len() - at, |(i, _)| i);
     if start == end {

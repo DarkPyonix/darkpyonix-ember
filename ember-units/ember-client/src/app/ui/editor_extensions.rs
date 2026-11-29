@@ -16,9 +16,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use dioxus_compose::prelude::*;
-use ember_editor::extensions::{group, id_key, InstalledExtension};
+use crate::editor::extensions::{group, id_key, InstalledExtension};
 
-use crate::server::{GalleryExtension, GallerySearch, ServerError};
+use crate::app::server::{GalleryExtension, GallerySearch, ServerError};
 
 /// The pause in typing before a search is sent.
 pub const SEARCH_DEBOUNCE_MS: u64 = 300;
@@ -538,14 +538,14 @@ impl Extensions {
 
     /// The ids disabled on this computer, from this device's prefs.
     pub fn disabled(&self) -> Vec<String> {
-        crate::services::services().ui.prefs.get_untracked().disabled_extensions_for(&self.computer)
+        crate::app::services::services().ui.prefs.get_untracked().disabled_extensions_for(&self.computer)
     }
 
     /// Enables or disables one extension for the next start of the extension host.
     pub fn set_enabled(&self, id: &str, enabled: bool) {
         let computer = self.computer.clone();
         let id = id.to_string();
-        crate::services::services().ui.update_prefs(move |p| p.set_extension_enabled(&computer, &id, enabled));
+        crate::app::services::services().ui.update_prefs(move |p| p.set_extension_enabled(&computer, &id, enabled));
         Self::redraw(self.revision);
     }
 
@@ -557,7 +557,7 @@ impl Extensions {
         let Some(seq) = seq else { return };
         let (state, revision, q) = (self.state.clone(), self.revision, query.trim().to_string());
         let wait_state = state.clone();
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
                 if debounce {
                     tokio::time::sleep(std::time::Duration::from_millis(SEARCH_DEBOUNCE_MS)).await;
@@ -565,7 +565,7 @@ impl Extensions {
                         return None;
                     }
                 }
-                Some(crate::services::services().server.ide_extension_search(&q, 0).await.map_err(|e| search_failure_text(&e)))
+                Some(crate::app::services::services().server.ide_extension_search(&q, 0).await.map_err(|e| search_failure_text(&e)))
             },
             move |result| {
                 let Some(result) = result else { return };
@@ -581,8 +581,8 @@ impl Extensions {
         let Some((seq, q, offset)) = self.with(ExtState::begin_more) else { return };
         Self::redraw(self.revision);
         let (state, revision) = (self.state.clone(), self.revision);
-        crate::services::run_shared(
-            async move { crate::services::services().server.ide_extension_search(&q, offset).await.map_err(|e| search_failure_text(&e)) },
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().server.ide_extension_search(&q, offset).await.map_err(|e| search_failure_text(&e)) },
             move |result| {
                 if state.lock().unwrap_or_else(|e| e.into_inner()).finish_more(seq, result) {
                     Self::redraw(revision);
@@ -592,21 +592,21 @@ impl Extensions {
     }
 
     /// Install or uninstall `id` on the window's computer, then have the host read the scan again.
-    pub fn run(&self, op: Op, id: &str, name: &str, host: &crate::editor_host::EditorHost) {
+    pub fn run(&self, op: Op, id: &str, name: &str, host: &crate::app::editor_host::EditorHost) {
         if !self.can_manage() {
-            crate::ui::cr::notice::post(NO_COMPUTER_NOTE);
+            crate::app::ui::cr::notice::post(NO_COMPUTER_NOTE);
             return;
         }
         if !self.with(|s| s.begin_op(id, op)) {
-            crate::ui::cr::notice::post(BUSY_NOTE);
+            crate::app::ui::cr::notice::post(BUSY_NOTE);
             return;
         }
         Self::redraw(self.revision);
         let (state, revision, host) = (self.state.clone(), self.revision, host.clone());
         let (computer, id, name) = (self.computer.clone(), id.to_string(), name.to_string());
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
-                let server = &crate::services::services().server;
+                let server = &crate::app::services::services().server;
                 match op {
                     Op::Install => server.ide_extension_install(&computer, &id).await,
                     Op::Uninstall => server.ide_extension_uninstall(&computer, &id).await,
@@ -620,8 +620,8 @@ impl Extensions {
                 let done = outcome.is_ok();
                 state.lock().unwrap_or_else(|e| e.into_inner()).finish_op(outcome);
                 if done {
-                    crate::ui::cr::notice::post(op.done_text(&name));
-                    host.send(crate::editor_host::HostCommand::RescanExtensions);
+                    crate::app::ui::cr::notice::post(op.done_text(&name));
+                    host.send(crate::app::editor_host::HostCommand::RescanExtensions);
                 }
                 Self::redraw(revision);
             },
@@ -641,9 +641,9 @@ pub mod view {
     use dioxus_compose::html::prelude::*;
 
     use super::{installed_rows, needs_restart, result_rows, InstalledRow, Op, ResultRow, NO_COMPUTER_NOTE, RESTART_NOTE};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::page::{icon, icon_px, icon_tone};
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::page::{icon, icon_px, icon_tone};
+    use crate::app::ui::editor_workbench::Shared;
 
     #[derive(Clone, Copy)]
     struct Ui {
@@ -792,7 +792,7 @@ pub mod view {
                     div { class: "spacer" }
                     button { class: "ed-ib", title: "새로 고침", "aria-label": "설치된 확장 새로 고침", disabled: scan.rescanning || !connected,
                         onclick: move |_| { refresh_host.send(HostCommand::RescanExtensions); }, {icon("refresh")} }
-                    button { class: "ed-ib", title: "숨기기", "aria-label": "확장 창 숨기기", onclick: move |_| stripes.write().hide(crate::ui::editor::Side::Left), {icon("close")} }
+                    button { class: "ed-ib", title: "숨기기", "aria-label": "확장 창 숨기기", onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left), {icon("close")} }
                 }
                 div { role: "search", "aria-label": "확장 검색", style: "display:flex; flex-direction:column; gap:var(--sp1); padding:var(--sp2) var(--sp2) var(--sp1); flex:none;",
                     div { class: "ed-find", style: "{BOX}",

@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use crate::terminal_stream::{TerminalState, TerminalStatus};
+use crate::app::terminal_stream::{TerminalState, TerminalStatus};
 
 /// Scrollback kept for one pane (FR-P2 asks for at least 10,000 lines).
 pub const SCROLLBACK_LINES: usize = 10_000;
@@ -184,7 +184,7 @@ pub fn view_from_state(state: &TerminalState) -> TermView {
     if let Some(e) = &state.error {
         // A device refusal over the transport (FR-N8, FR-N9) says what to do; anything else is
         // the fixed sentence.
-        return TermView::Failed(crate::terminal_stream::known_refusal(e).unwrap_or(FAILED));
+        return TermView::Failed(crate::app::terminal_stream::known_refusal(e).unwrap_or(FAILED));
     }
     match state.status {
         TerminalStatus::Connecting if state.lines.is_empty() => TermView::Connecting,
@@ -228,8 +228,8 @@ pub fn view_for_member(
 
 /// The view of a member's terminal attached through the relay: why there is none when the project has no
 /// running agent terminal or several, else the stream's state (connecting until it reports).
-pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::terminal_stream::TermPick>) -> TermView {
-    use crate::terminal_stream::TermPick;
+pub fn view_for_attached(state: Option<&TerminalState>, pick: Option<&crate::app::terminal_stream::TermPick>) -> TermView {
+    use crate::app::terminal_stream::TermPick;
     match pick {
         Some(TermPick::None) => TermView::Note(NO_AGENT_TERMINAL),
         Some(TermPick::Ambiguous) => TermView::Note(AMBIGUOUS_TERMINAL),
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn fr_l18_an_attached_view_says_why_there_is_no_terminal_and_never_guesses() {
-        use crate::terminal_stream::TermPick;
+        use crate::app::terminal_stream::TermPick;
         assert_eq!(view_for_attached(None, Some(&TermPick::None)), TermView::Note(NO_AGENT_TERMINAL));
         assert_eq!(view_for_attached(None, Some(&TermPick::Ambiguous)), TermView::Note(AMBIGUOUS_TERMINAL));
         assert_eq!(view_for_attached(None, None), TermView::Connecting);

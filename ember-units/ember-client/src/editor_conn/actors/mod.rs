@@ -1,5 +1,5 @@
 //! The `MainThread*` actors: every RPC target the extension host can call on the renderer side,
-//! generated from Code-OSS's `extHost.protocol.ts` at [`crate::PINNED_COMMIT`].
+//! generated from Code-OSS's `extHost.protocol.ts` at [`crate::editor_conn::PINNED_COMMIT`].
 //!
 //! [`generated`] holds, per actor, its proxy name and nid, a `Method` enum with the wire names, an
 //! argument struct with `decode` and `encode` for each method, a trait whose methods all default to
@@ -20,8 +20,8 @@ pub mod generated;
 
 use serde_json::Value;
 
-use crate::rpc::{IncomingRequest, Reply};
-use crate::Result;
+use crate::editor_conn::rpc::{IncomingRequest, Reply};
+use crate::editor_conn::Result;
 
 pub use codec::{ObjectWithBuffers, UriComponents, VsBuffer};
 
@@ -38,9 +38,9 @@ pub struct Ctx {
 pub enum Outcome {
     /// Answer now.
     Reply(Reply),
-    /// Fail now, with the JSON of a JS error (see [`crate::rpc::js_error`]) or no error body.
+    /// Fail now, with the JSON of a JS error (see [`crate::editor_conn::rpc::js_error`]) or no error body.
     Fail(Option<Value>),
-    /// The implementation answers later with [`crate::rpc::RpcPeer::respond`] for [`Ctx::req`].
+    /// The implementation answers later with [`crate::editor_conn::rpc::RpcPeer::respond`] for [`Ctx::req`].
     Deferred,
     /// Ember does not implement this method yet.
     Unimplemented,
@@ -100,13 +100,13 @@ pub fn dispatch(actors: &mut generated::Actors<'_>, r: &IncomingRequest) -> Resu
 mod tests {
     use super::generated::*;
     use super::*;
-    use crate::rpc::Arg;
-    use crate::rpc_ids::PROXY_IDS;
+    use crate::editor_conn::rpc::Arg;
+    use crate::editor_conn::rpc_ids::PROXY_IDS;
     use serde_json::json;
 
     #[test]
     fn fr_e1_generated_actors_are_the_pinned_main_thread_ids() {
-        assert_eq!(GENERATED_FROM, crate::PINNED_COMMIT, "generated.rs is from another Code-OSS commit; regenerate it");
+        assert_eq!(GENERATED_FROM, crate::editor_conn::PINNED_COMMIT, "generated.rs is from another Code-OSS commit; regenerate it");
         let main_thread: Vec<(u8, &str)> = PROXY_IDS
             .iter()
             .enumerate()

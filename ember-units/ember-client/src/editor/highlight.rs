@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::coords::WidgetRange;
-use crate::textmate::{parse_grammar, DocRun, DocumentTokens, EditError, Grammar, GrammarCatalog, GrammarSet};
+use crate::editor::coords::WidgetRange;
+use crate::editor::textmate::{parse_grammar, DocRun, DocumentTokens, EditError, Grammar, GrammarCatalog, GrammarSet};
 
 /// How many lines around the visible ones carry colours.
 pub const WINDOW_MARGIN: u32 = 150;

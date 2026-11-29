@@ -11,13 +11,13 @@ use dioxus_compose::html::prelude::dioxus_elements::{Code, Key, Modifiers};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlDom, NodeId, PointerInput};
 use dioxus_compose::prelude::ReadableExt;
-use ember_editor::{SessionUpdate, WidgetEvent};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor::{SessionUpdate, WidgetEvent};
+use crate::editor_conn::uri::UriComponents;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::editor_host::{EditorHost, HostCommand};
-use crate::ui::editor::{file_failure_reason, EditorTarget};
-use crate::ui::keymap::{Action, Chord, Os};
+use crate::app::editor_host::{EditorHost, HostCommand};
+use crate::app::ui::editor::{file_failure_reason, EditorTarget};
+use crate::app::ui::keymap::{Action, Chord, Os};
 
 const ROOT: &str = "/w";
 const FILE: &str = "/w/a.rs";
@@ -79,14 +79,14 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::Rename { path, new_name } => format!("rename {path} {new_name}"),
         HostCommand::MovePaths { sources, dest_dir } => format!("move {} -> {dest_dir}", sources.join(",")),
         HostCommand::Webview(event) => match event {
-            ember_editor::webview::WebviewEvent::Ready { handle } => format!("webview ready {handle}"),
-            ember_editor::webview::WebviewEvent::Message { handle, message } => format!("webview message {handle} {}", message.json),
-            ember_editor::webview::WebviewEvent::State { handle, state } => format!("webview state {handle} {state}"),
-            ember_editor::webview::WebviewEvent::ViewState { handle, visible, active, position } => {
+            crate::editor::webview::WebviewEvent::Ready { handle } => format!("webview ready {handle}"),
+            crate::editor::webview::WebviewEvent::Message { handle, message } => format!("webview message {handle} {}", message.json),
+            crate::editor::webview::WebviewEvent::State { handle, state } => format!("webview state {handle} {state}"),
+            crate::editor::webview::WebviewEvent::ViewState { handle, visible, active, position } => {
                 format!("webview view_state {handle} visible={visible} active={active} pos={position}")
             }
-            ember_editor::webview::WebviewEvent::Closed { handle } => format!("webview closed {handle}"),
-            ember_editor::webview::WebviewEvent::Focus { handle, focused } => format!("webview focus {handle} {focused}"),
+            crate::editor::webview::WebviewEvent::Closed { handle } => format!("webview closed {handle}"),
+            crate::editor::webview::WebviewEvent::Focus { handle, focused } => format!("webview focus {handle} {focused}"),
             _ => "webview other".to_string(),
         },
         _ => "other".to_string(),
@@ -122,7 +122,7 @@ impl Page {
             state.connected = true;
             state.listings.insert(
                 folder.to_string(),
-                vec![("a.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE)],
+                vec![("a.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE)],
             );
         }
         FAKE.with(|f| *f.borrow_mut() = Some(host));
@@ -224,7 +224,7 @@ impl Page {
 
     /// Presses the active keymap's save chord on the page itself (not in the code editor).
     fn press_save(&mut self) {
-        let keymap = crate::services::services().ui.prefs.get_untracked().keymap;
+        let keymap = crate::app::services::services().ui.prefs.get_untracked().keymap;
         let Some(Chord::Keys { ctrl, shift, alt, meta, key }) = keymap.chord(Action::Save, Os::current()) else {
             panic!("{keymap:?} binds save to a key chord");
         };
@@ -247,12 +247,12 @@ fn opened(generation: u64) -> SessionUpdate {
 // same request the code editor sends for its own Cmd+S; with nothing open it says so and sends nothing.
 #[test]
 fn fr_l31_the_save_chord_on_the_page_asks_the_session_to_save_the_active_document() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
 
     page.press_save();
     assert!(page.sent().iter().all(|c| !c.starts_with("save")), "nothing to save yet");
-    let notice = crate::ui::coexist::shared_ui().notice.get_untracked().map(|(_, text)| text);
+    let notice = crate::app::ui::coexist::shared_ui().notice.get_untracked().map(|(_, text)| text);
     assert_eq!(notice.as_deref(), Some("저장할 파일이 열려 있지 않습니다"));
 
     page.click_row();
@@ -267,7 +267,7 @@ fn fr_l31_the_save_chord_on_the_page_asks_the_session_to_save_the_active_documen
 // row again clears the reason and asks again; Opened clears it and shows the editor.
 #[test]
 fn fr_l31_an_open_failure_shows_its_reason_a_new_click_retries_and_opened_clears_it() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     let headline = "a.rs 파일을 열 수 없습니다";
 
@@ -295,12 +295,12 @@ fn fr_l31_an_open_failure_shows_its_reason_a_new_click_retries_and_opened_clears
 // name stays, and nothing is created either way.
 #[test]
 fn fr_l31_leaving_an_empty_new_name_field_closes_it_and_a_typed_name_stays() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     let field_label = "새 파일 이름";
 
     // 새 파일 is in the header "+" menu (owner placement rule 2026-11-13, rule 1).
-    crate::ui::editor_tree_menu::close();
+    crate::app::ui::editor_tree_menu::close();
     page.click("aria-label", "추가");
     page.click("aria-label", "새 파일");
     let field = page.find("aria-label", field_label).expect("the new-name field");
@@ -326,9 +326,9 @@ fn fr_l31_leaving_an_empty_new_name_field_closes_it_and_a_typed_name_stays() {
 // real run reaching this handler is not yet checked on a display.
 #[test]
 fn fr_l31_shift_f10_and_the_context_menu_key_on_a_tree_row_open_its_context_menu() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
-    crate::ui::editor_tree_menu::close();
+    crate::app::ui::editor_tree_menu::close();
     page.click_row();
     let row_of = |page: &Page| {
         page.find_where("the a.rs tree row", |id| {
@@ -341,15 +341,15 @@ fn fr_l31_shift_f10_and_the_context_menu_key_on_a_tree_row_open_its_context_menu
         (Key::F10, Code::F10, Modifiers::SHIFT),
         (Key::ContextMenu, Code::ContextMenu, Modifiers::empty()),
     ] {
-        crate::ui::editor_tree_menu::close();
+        crate::app::ui::editor_tree_menu::close();
         page.redraw();
         assert!(page.find("aria-label", "프로젝트 메뉴").is_none(), "no menu before {key:?}");
         let row = row_of(&page);
         page.dom.key_down(row, key.clone(), code, modifiers);
         page.dom.render();
         assert_eq!(
-            crate::ui::editor_tree_menu::open_menu(),
-            Some(crate::ui::editor_tree_menu::TreeMenuAt::Keyboard),
+            crate::app::ui::editor_tree_menu::open_menu(),
+            Some(crate::app::ui::editor_tree_menu::TreeMenuAt::Keyboard),
             "{key:?} opens the keyboard context menu"
         );
         assert!(page.find("aria-label", "프로젝트 메뉴").is_some(), "{key:?} shows the menu");
@@ -358,12 +358,12 @@ fn fr_l31_shift_f10_and_the_context_menu_key_on_a_tree_row_open_its_context_menu
     }
 
     // F10 alone is not the menu key.
-    crate::ui::editor_tree_menu::close();
+    crate::app::ui::editor_tree_menu::close();
     page.redraw();
     let row = row_of(&page);
     page.dom.key_down(row, Key::F10, Code::F10, Modifiers::empty());
     page.dom.render();
-    assert_eq!(crate::ui::editor_tree_menu::open_menu(), None);
+    assert_eq!(crate::app::ui::editor_tree_menu::open_menu(), None);
 }
 
 // FR-L31.5 (compose-rust#417, #673): the tree row and the tab keep a preview on the real
@@ -390,22 +390,22 @@ fn fr_l31_5_double_click_and_right_click_are_the_real_events() {
 // root are put in the source control state directly (the page has no project, so nothing is read from
 // a server), and the window is shown with its stripe button.
 
-fn change(path: &str) -> ember_client::api::GitFile {
-    ember_client::api::GitFile { path: path.into(), old_path: None, index: '.', worktree: 'M' }
+fn change(path: &str) -> crate::core::api::GitFile {
+    crate::core::api::GitFile { path: path.into(), old_path: None, index: '.', worktree: 'M' }
 }
 
 impl Page {
     /// Shows the 커밋 window with `files` as the work tree changes of the repository at `toplevel`,
     /// the folder being `prefix` below it.
-    fn show_changes(&mut self, toplevel: &str, prefix: &str, files: Vec<ember_client::api::GitFile>) {
+    fn show_changes(&mut self, toplevel: &str, prefix: &str, files: Vec<crate::core::api::GitFile>) {
         {
             let s = super::shared();
             let mut st = s.scm.state.lock().unwrap();
-            st.toplevel = Some(crate::ui::editor_scm_repo::Toplevel { toplevel: toplevel.into(), prefix: prefix.into() });
-            st.load = crate::ui::editor_scm::ScmLoad::Ready(ember_client::api::GitStatus {
+            st.toplevel = Some(crate::app::ui::editor_scm_repo::Toplevel { toplevel: toplevel.into(), prefix: prefix.into() });
+            st.load = crate::app::ui::editor_scm::ScmLoad::Ready(crate::core::api::GitStatus {
                 branch: "main".into(),
                 files,
-                ..ember_client::api::GitStatus::default()
+                ..crate::core::api::GitStatus::default()
             });
         }
         let stripe = self
@@ -447,7 +447,7 @@ impl Page {
     }
 
     fn notice(&self) -> Option<String> {
-        crate::ui::coexist::shared_ui().notice.get_untracked().map(|(_, text)| text)
+        crate::app::ui::coexist::shared_ui().notice.get_untracked().map(|(_, text)| text)
     }
 
     fn diff_open(&self) -> bool {
@@ -473,7 +473,7 @@ fn assert_icon_opens(page: &mut Page, name: &str, path: &str) {
 // well. The row's file icon and name still open the diff (a target beside the icon, not around it).
 #[test]
 fn fr_l31_9_the_open_icon_is_not_inside_the_rows_click_target() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_at("/w/r/app");
     page.show_changes("/w/r", "app", vec![change("app/src/main.rs"), change("docs/GUIDE.md")]);
 
@@ -497,7 +497,7 @@ fn fr_l31_9_the_open_icon_is_not_inside_the_rows_click_target() {
 // Inside the folder: the folder path, the same tab the explorer opens.
 #[test]
 fn fr_l31_9_the_open_icon_opens_a_change_inside_the_folder() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_at("/w/r/app");
     page.show_changes("/w/r", "app", vec![change("app/src/main.rs"), change("docs/GUIDE.md")]);
     assert_icon_opens(&mut page, "main.rs", "/w/r/app/src/main.rs");
@@ -506,7 +506,7 @@ fn fr_l31_9_the_open_icon_opens_a_change_inside_the_folder() {
 // Outside the folder: the absolute path below the repository root.
 #[test]
 fn fr_l31_9_the_open_icon_opens_a_change_outside_the_folder() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_at("/w/r/app");
     page.show_changes("/w/r", "app", vec![change("app/src/main.rs"), change("docs/GUIDE.md")]);
     assert_icon_opens(&mut page, "GUIDE.md", "/w/r/docs/GUIDE.md");
@@ -515,7 +515,7 @@ fn fr_l31_9_the_open_icon_opens_a_change_outside_the_folder() {
 // The folder is the repository root.
 #[test]
 fn fr_l31_9_the_open_icon_opens_a_change_when_the_folder_is_the_root() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_at("/w/r");
     page.show_changes("/w/r", "", vec![change("src/main.rs"), change("README.md")]);
     assert_icon_opens(&mut page, "main.rs", "/w/r/src/main.rs");
@@ -526,14 +526,14 @@ fn fr_l31_9_the_open_icon_opens_a_change_when_the_folder_is_the_root() {
 // the connection is lost (the host drops commands then, so nothing is asked).
 #[test]
 fn fr_l31_9_a_failed_open_from_the_icon_says_so_in_a_notice() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_at("/w/r/app");
     page.show_changes("/w/r", "app", vec![change("app/src/main.rs"), change("docs/GUIDE.md")]);
 
     assert_icon_opens(&mut page, "GUIDE.md", "/w/r/docs/GUIDE.md");
     page.deliver(SessionUpdate::OpenFailed { uri: UriComponents::remote("test", "/w/r/docs/GUIDE.md"), error: NOT_FOUND.into() });
     let notice = page.notice().unwrap_or_default();
-    assert_eq!(notice, crate::ui::editor_scm::open_failed_text("GUIDE.md", file_failure_reason(NOT_FOUND)));
+    assert_eq!(notice, crate::app::ui::editor_scm::open_failed_text("GUIDE.md", file_failure_reason(NOT_FOUND)));
 
     page.host().state.lock().unwrap().lost = Some("connection closed".into());
     page.sent();
@@ -541,13 +541,13 @@ fn fr_l31_9_a_failed_open_from_the_icon_says_so_in_a_notice() {
     page.dom.click_node(icon);
     page.dom.render();
     assert!(page.sent().iter().all(|c| !c.starts_with("open")), "nothing is asked while the connection is lost");
-    assert_eq!(page.notice().unwrap_or_default(), crate::ui::editor_scm::open_offline_text("main.rs"));
+    assert_eq!(page.notice().unwrap_or_default(), crate::app::ui::editor_scm::open_offline_text("main.rs"));
 }
 
 #[test]
 fn fr_e8_extension_webview_panel_lifecycle_and_messaging() {
-    use ember_editor::webview::{ContentOptions, PanelOptions, ShowOptions, WebviewKind, WebviewUpdate};
-    use ember_editor_conn::webview::WebviewMessage;
+    use crate::editor::webview::{ContentOptions, PanelOptions, ShowOptions, WebviewKind, WebviewUpdate};
+    use crate::editor_conn::webview::WebviewMessage;
 
     let mut page = Page::open();
     let _ = page.sent(); // Clear initial commands
@@ -578,14 +578,14 @@ fn fr_e8_extension_webview_panel_lifecycle_and_messaging() {
         page.attr(id, "role").as_deref() == Some("region") && page.attr(id, "aria-label").as_deref() == Some("Markdown Preview")
     }).expect("webview region rendered in editor pane");
     assert!(page.text().contains("Markdown Preview"));
-    assert!(page.text().contains(ember_editor::webview::WAITING_TEXT));
+    assert!(page.text().contains(crate::editor::webview::WAITING_TEXT));
 
     // 2. Deliver Ready: placeholder updates (WAITING_TEXT is cleared)
     page.deliver(SessionUpdate::Webview(WebviewUpdate::Ready { handle: "wv-md".into() }));
     assert!(page.find_where("the webview region after ready", |id| {
         page.attr(id, "role").as_deref() == Some("region") && page.attr(id, "aria-label").as_deref() == Some("Markdown Preview")
     }).is_some());
-    assert!(!page.text().contains(ember_editor::webview::WAITING_TEXT));
+    assert!(!page.text().contains(crate::editor::webview::WAITING_TEXT));
 
     // 3. Post message from webview to session
     let s = super::shared();
@@ -620,7 +620,7 @@ fn fr_e8_extension_webview_panel_lifecycle_and_messaging() {
 // 16 px shorter than the window, which is the renderer's or dioxus-compose's island size.
 #[test]
 fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.click_row();
     page.deliver(opened(3));
@@ -672,7 +672,7 @@ fn fr_l31_26_the_status_bar_is_32_high_and_flush_with_the_page_bottom() {
         ed_rect.y + ed_rect.height,
     );
     assert!(close(ed_rect.y + ed_rect.height, 900.0), "the page fills the viewport: {ed_rect:?}");
-    let page_css = include_str!("../../assets/editor/page.css");
+    let page_css = include_str!("../../../assets/editor/page.css");
     let wb = include_str!("editor_workbench.rs");
     assert!(!page_css.contains(&[".ed", "-none"].concat()), "dioxus-compose#266: .ed-none stand-in is gone");
     assert!(!page_css.contains(concat!("TODO(dioxus-compose#", "266")));
@@ -702,7 +702,7 @@ fn page_box(page: &Page, node: NodeId) -> (f32, f32, f32, f32) {
 // 1054x448 at 1440x900); this keeps the stylesheet and the pane's inline sizes from drifting.
 #[test]
 fn fr_l31_40_the_code_editor_box_is_the_pane_under_the_breadcrumb() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.click_row();
     page.deliver(opened(3));
@@ -741,7 +741,7 @@ fn page_and_bar_boxes(page: &mut Page, ed: NodeId, bar: NodeId, width: f32, heig
 // the viewport the HTML runtime takes from the window's content box.
 #[test]
 fn fr_l31_37_the_page_follows_the_viewport_when_it_grows_and_when_it_shrinks() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.click_row();
     page.deliver(opened(3));
@@ -789,7 +789,7 @@ fn near(a: f32, b: f32) -> bool {
 // right edge, and its query row is a row of the popover, not a second framed field.
 #[test]
 fn fr_l31_29_quick_open_hangs_under_the_find_pill_in_one_frame() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     let pill = page.find("class", "ed-find").expect("the find pill");
     page.dom.click_node(pill);
@@ -821,8 +821,8 @@ impl Page {
     }
 }
 
-fn file_change(path: &str, index: char, worktree: char) -> ember_client::api::GitFile {
-    ember_client::api::GitFile { path: path.into(), old_path: None, index, worktree }
+fn file_change(path: &str, index: char, worktree: char) -> crate::core::api::GitFile {
+    crate::core::api::GitFile { path: path.into(), old_path: None, index, worktree }
 }
 
 // FR-L31.32 (#895, design review E7): a row of the 커밋 window is as wide as the window, the status
@@ -830,7 +830,7 @@ fn file_change(path: &str, index: char, worktree: char) -> ember_client::api::Gi
 // row has one, two or three of them. The group's action sits over the rows' stage column.
 #[test]
 fn fr_l31_32_commit_rows_fill_the_window_and_their_columns_line_up() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.show_changes(
         ROOT,
@@ -880,8 +880,8 @@ fn fr_l31_32_commit_rows_fill_the_window_and_their_columns_line_up() {
 // FR-L31.32: a badge's tone is the soft pair of the letter's colour, and each tone has its rule.
 #[test]
 fn fr_l31_32_status_badges_take_the_soft_pair_of_the_letters_colour() {
-    use crate::ui::editor_scm::{letter_color, letter_tone};
-    let css = include_str!("../../assets/editor/page.css");
+    use crate::app::ui::editor_scm::{letter_color, letter_tone};
+    let css = include_str!("../../../assets/editor/page.css");
     for letter in ['M', 'A', 'D', 'R', 'C', 'T', 'U', '!'] {
         let tone = letter_tone(letter);
         if tone == "grey" {
@@ -904,7 +904,7 @@ fn fr_l31_32_status_badges_take_the_soft_pair_of_the_letters_colour() {
 // D red, R blue; untracked (U, git's `?`) joins A, C joins R, a conflict joins M.
 #[test]
 fn fr_l31_39_status_badges_follow_the_mockups_map() {
-    use crate::ui::editor_scm::{letter_color, letter_tone};
+    use crate::app::ui::editor_scm::{letter_color, letter_tone};
     for (letter, tone) in [('M', "orange"), ('A', "green"), ('D', "red"), ('R', "blue"), ('C', "blue"), ('U', "green"), ('!', "orange")] {
         assert_eq!(letter_tone(letter), tone, "{letter}");
         assert_eq!(letter_color(letter), format!("var(--c-{tone})"), "{letter}");
@@ -915,20 +915,20 @@ fn fr_l31_39_status_badges_follow_the_mockups_map() {
 // the window, 14/500 with the branch in mono, and its icon in the fill's text colour.
 #[test]
 fn fr_l31_33_the_commit_button_is_40_high_and_names_the_branch() {
-    use crate::ui::editor_scm::commit_button_label;
-    let status = |branch: &str| ember_client::api::GitStatus { branch: branch.into(), ..ember_client::api::GitStatus::default() };
+    use crate::app::ui::editor_scm::commit_button_label;
+    let status = |branch: &str| crate::core::api::GitStatus { branch: branch.into(), ..crate::core::api::GitStatus::default() };
     assert_eq!(commit_button_label(false, false, Some(&status("feat/git-api"))), (Some("feat/git-api".to_string()), "에 커밋"));
     assert_eq!(commit_button_label(false, false, Some(&status("(detached)"))), (None, "커밋"));
     assert_eq!(commit_button_label(false, false, None), (None, "커밋"));
     assert_eq!(commit_button_label(false, true, Some(&status("main"))), (None, "이전 커밋 수정"));
     assert_eq!(commit_button_label(true, true, Some(&status("main"))), (None, "작업하는 중…"));
 
-    let css = include_str!("../../assets/editor/page.css");
+    let css = include_str!("../../../assets/editor/page.css");
     assert!(css.contains("min-height:var(--h-btn);padding:8px 16px;background:var(--ink);color:var(--ink-text);font-size:var(--fs-md);font-weight:var(--fw-medium);"));
     assert!(css.contains(".ed-scm-commit b{font-family:var(--mono);font-size:var(--fs-sm);font-weight:var(--fw-medium)}"));
-    assert!(include_str!("../../assets/editor/style.css").contains("--h-btn:40px"));
+    assert!(include_str!("../../../assets/editor/style.css").contains("--h-btn:40px"));
 
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.show_changes(ROOT, "", vec![change("a.rs")]);
     let button = page
@@ -972,16 +972,16 @@ impl Page {
 // face (`.ed-note`), all four the same; the mono terminal body is for output only.
 #[test]
 fn fr_l31_34_tool_window_notices_are_prose_not_terminal_text() {
-    let css = include_str!("../../assets/editor/page.css");
+    let css = include_str!("../../../assets/editor/page.css");
     assert!(css.contains(".ed-note{flex:1;overflow:auto;min-height:0;padding:var(--sp3) var(--sp4);font:var(--fw-regular) var(--fs-sm)/var(--lh-sm) var(--font);color:var(--muted)}"));
-    assert!(include_str!("../../assets/editor/editor.css").contains(".ed-term{flex:1;overflow:auto;padding:var(--sp3) var(--sp4);font:var(--code-fs)/var(--code-lh) var(--mono);"));
+    assert!(include_str!("../../../assets/editor/editor.css").contains(".ed-term{flex:1;overflow:auto;padding:var(--sp3) var(--sp4);font:var(--code-fs)/var(--code-lh) var(--mono);"));
     for (file, source) in [("editor_workbench.rs", include_str!("editor_workbench.rs")), ("editor_tasks.rs", include_str!("editor_tasks.rs"))] {
         assert!(!source.contains(r#"class: "ed-term", style: "color:var(--muted);""#), "{file}: a muted note in the terminal class");
         assert!(!source.contains(r#"class: "ed-term", style: "flex:1; color:var(--muted);""#), "{file}: a muted note in the terminal class");
         assert!(!source.contains("font-family:var(--font-mono)"), "{file}: a font token that does not exist");
     }
 
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     // No server address in this window: the terminal says so.
     assert!(page.bottom_note().starts_with("터미널은 서버에 연결했을 때만"));
@@ -995,11 +995,11 @@ fn fr_l31_34_tool_window_notices_are_prose_not_terminal_text() {
 // mockup's bottom-tab rule.
 #[test]
 fn fr_l31_35_output_channels_are_30px_pills() {
-    let css = include_str!("../../assets/editor/editor.css");
+    let css = include_str!("../../../assets/editor/editor.css");
     assert!(css.contains(".ed-btabs button{height:30px;padding:0 var(--sp3);border:0;border-radius:var(--pill);background:none;"));
     assert!(css.contains(".ed-btabs button.on{background:var(--ink);color:var(--ink-text)}"));
 
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.show_bottom_tab("출력");
     let group = page.find("aria-label", "출력 채널").expect("the channel switch");
@@ -1021,10 +1021,10 @@ fn fr_l31_35_output_channels_are_30px_pills() {
 // first tab.
 #[test]
 fn fr_l31_36_the_editor_has_no_tab_strip_while_no_tab_is_open() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     // A trusted folder, so no restricted-mode banner sits above the empty state.
-    page.host().state.lock().unwrap().trust = crate::ui::workspace_trust::TrustState { trusted: true, prompt: false, banner_dismissed: false };
+    page.host().state.lock().unwrap().trust = crate::app::ui::workspace_trust::TrustState { trusted: true, prompt: false, banner_dismissed: false };
     page.redraw();
     assert!(page.find("aria-label", "열린 파일").is_none(), "no tab strip");
     assert!(page.find("title", "탭 메뉴").is_none(), "no ⋯ button");
@@ -1056,18 +1056,18 @@ fn toolkit_probe() {
 fn fr_l33_1_the_safe_area_arriving_after_the_first_render_moves_the_top_bar() {
     use compose_rust::protocol::HostEvent;
     use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-    use crate::ui::safe_area::SafeArea;
-    let _guard = crate::services::test_guard();
+    use crate::app::ui::safe_area::SafeArea;
+    let _guard = crate::app::services::test_guard();
     // A toolkit Host resets the window's measurement when it is made, so it comes first.
     let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
     toolkit.rebuild().expect("rebuild");
     let mut page = Page::open();
-    page.host().state.lock().unwrap().trust = crate::ui::workspace_trust::TrustState { trusted: false, prompt: true, banner_dismissed: false };
+    page.host().state.lock().unwrap().trust = crate::app::ui::workspace_trust::TrustState { trusted: false, prompt: true, banner_dismissed: false };
     page.redraw();
-    assert!(page.find("aria-label", crate::ui::workspace_trust::PROMPT_TITLE).is_some(), "the trust prompt is up");
+    assert!(page.find("aria-label", crate::app::ui::workspace_trust::PROMPT_TITLE).is_some(), "the trust prompt is up");
     let top = page.find("class", "ed-top").expect("the top bar");
     let before = page.attr(top, "style").unwrap_or_default();
-    assert_eq!(before, crate::ui::editor::editor_strip_padding(0.0, 0.0), "nothing reported yet");
+    assert_eq!(before, crate::app::ui::editor::editor_strip_padding(0.0, 0.0), "nothing reported yet");
 
     let lights = SafeArea { top: 28.0, leading: 78.0, trailing: 0.0 };
     toolkit
@@ -1087,9 +1087,9 @@ fn fr_l33_1_the_safe_area_arriving_after_the_first_render_moves_the_top_bar() {
     page.dom.render();
     let top = page.find("class", "ed-top").expect("the top bar");
     let after = page.attr(top, "style").unwrap_or_default();
-    let expected = crate::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
+    let expected = crate::app::ui::editor::editor_strip_padding(lights.leading, lights.trailing);
     assert_eq!(after, expected, "the top bar follows the reported safe area with the prompt up");
-    assert!(page.find("aria-label", crate::ui::workspace_trust::PROMPT_TITLE).is_some(), "the prompt is still up");
+    assert!(page.find("aria-label", crate::app::ui::workspace_trust::PROMPT_TITLE).is_some(), "the prompt is still up");
     compose_rust::window::reset_window_size();
 }
 
@@ -1103,13 +1103,13 @@ fn compose_root() -> Element {
 // window is a display check.
 #[test]
 fn fr_l31_the_editor_page_mounts_inside_a_compose_root() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     FOLDER.with(|f| *f.borrow_mut() = ROOT.to_string());
     let (host, _commands) = EditorHost::fake();
     {
         let mut state = host.state.lock().unwrap();
         state.connected = true;
-        state.listings.insert(ROOT.to_string(), vec![("a.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE)]);
+        state.listings.insert(ROOT.to_string(), vec![("a.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE)]);
     }
     FAKE.with(|f| *f.borrow_mut() = Some(host));
     let mut root = dioxus_compose::Host::new(compose_root);
@@ -1124,18 +1124,18 @@ fn fr_l31_the_editor_page_mounts_inside_a_compose_root() {
 // none, draws nothing.
 #[test]
 fn fr_e3_a_hover_draws_the_card_where_the_editor_says_the_word_is() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
-    let word = ember_editor::WidgetRange::new(ember_editor::WidgetPos::new(0, 3), ember_editor::WidgetPos::new(0, 7));
-    let popup = ember_editor::hover::HoverPopup {
+    let word = crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(0, 3), crate::editor::WidgetPos::new(0, 7));
+    let popup = crate::editor::hover::HoverPopup {
         doc: uri().key(),
         generation: 7,
-        pos: ember_editor::WidgetPos::new(0, 5),
+        pos: crate::editor::WidgetPos::new(0, 5),
         range: Some(word),
         diagnostics: Vec::new(),
-        contents: vec![ember_editor::hover::MarkdownString { value: "fn main()".into(), is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }],
+        contents: vec![crate::editor::hover::MarkdownString { value: "fn main()".into(), is_trusted: false, support_theme_icons: false, support_html: false, raw: serde_json::Value::Null }],
         complete: true,
     };
     page.deliver(SessionUpdate::Hover(popup));
@@ -1160,8 +1160,8 @@ impl Page {
         page.host().state.lock().unwrap().listings.insert(
             ROOT.to_string(),
             vec![
-                ("a.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-                ("b.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
+                ("a.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+                ("b.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
             ],
         );
         page.redraw();
@@ -1193,7 +1193,7 @@ impl Page {
 // a.rs, the row that had focus before it.
 #[test]
 fn fr_l31_tree_enter_opens_the_row_the_arrow_keys_selected() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_two_files();
     page.click_row();
     page.sent();
@@ -1214,7 +1214,7 @@ fn fr_l31_tree_enter_opens_the_row_the_arrow_keys_selected() {
 // the row with `tabindex="0"`, the selected row and the focused row are one.
 #[test]
 fn fr_l31_tree_focus_follows_the_arrow_selection() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_two_files();
     page.click_row();
 
@@ -1232,7 +1232,7 @@ fn fr_l31_tree_focus_follows_the_arrow_selection() {
 // in the tree.
 #[test]
 fn fr_l31_tabs_arrow_keys_move_focus_with_the_selection() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_two_files();
     {
         use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
@@ -1258,7 +1258,7 @@ fn fr_l31_tabs_arrow_keys_move_focus_with_the_selection() {
 // language are; it opens the indentation pick.
 #[test]
 fn fr_l31_status_tab_width_is_a_button_with_a_name() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(1));
@@ -1323,7 +1323,7 @@ impl Page {
 // rows of `showIndentationPicker` in its order, as Code-OSS's Korean pack words them.
 #[test]
 fn fr_l31_status_indentation_opens_the_select_indentation_pick() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let page = Page::open_indentation_pick();
     assert_eq!(
         page.pick_rows(),
@@ -1343,7 +1343,7 @@ fn fr_l31_status_indentation_opens_the_select_indentation_pick() {
 // the session as that document's options, and the setting is not touched.
 #[test]
 fn fr_l31_indent_using_spaces_then_size_sets_the_document_options() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_indentation_pick();
     page.click_pick_row("공백을 사용한 들여쓰기");
     assert!(page.find("aria-label", "탭 크기 검색").is_some(), "the size list is open");
@@ -1357,9 +1357,9 @@ fn fr_l31_indent_using_spaces_then_size_sets_the_document_options() {
     assert!(sent[0].starts_with("set indentation ") && sent[0].ends_with("IndentUsing { insert_spaces: true, size: 2 }"), "{sent:?}");
 
     // The session answers with the document's options: the item shows them.
-    page.deliver(SessionUpdate::Indentation { uri: uri(), indentation: ember_editor::Indentation::new(2, true) });
+    page.deliver(SessionUpdate::Indentation { uri: uri(), indentation: crate::editor::Indentation::new(2, true) });
     assert!(page.find("aria-label", "들여쓰기 선택: 2칸").is_some());
-    page.deliver(SessionUpdate::Indentation { uri: uri(), indentation: ember_editor::Indentation::new(4, false) });
+    page.deliver(SessionUpdate::Indentation { uri: uri(), indentation: crate::editor::Indentation::new(4, false) });
     assert!(page.find("aria-label", "들여쓰기 선택: 탭 크기: 4").is_some());
     // The user setting is what it was: the document's choice is not a setting.
     assert_eq!(page.host().state.lock().unwrap().settings.editor(None).tab_size, 4);
@@ -1367,7 +1367,7 @@ fn fr_l31_indent_using_spaces_then_size_sets_the_document_options() {
 
 #[test]
 fn fr_l31_change_tab_display_size_keeps_insert_spaces() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_indentation_pick();
     page.click_pick_row("탭 표시 크기 변경");
     page.click_pick_row("8");
@@ -1376,32 +1376,32 @@ fn fr_l31_change_tab_display_size_keeps_insert_spaces() {
     assert!(sent[0].ends_with("DisplaySize(8)"), "only the tab's width changes: {sent:?}");
     page.deliver(SessionUpdate::Indentation {
         uri: uri(),
-        indentation: ember_editor::Indentation { tab_size: 8, indent_size: 4, insert_spaces: true },
+        indentation: crate::editor::Indentation { tab_size: 8, indent_size: 4, insert_spaces: true },
     });
     assert!(page.find("aria-label", "들여쓰기 선택: 4칸 (탭 크기: 8)").is_some());
 }
 
 #[test]
 fn fr_l31_detect_and_convert_indentation_go_to_the_session() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     sends_indentation_action("콘텐츠에서 들여쓰기 감지", "Detect");
 }
 
 #[test]
 fn fr_l31_convert_indentation_to_spaces_goes_to_the_session() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     sends_indentation_action("들여쓰기를 공백으로 변환", "Convert { to_spaces: true }");
 }
 
 #[test]
 fn fr_l31_convert_indentation_to_tabs_goes_to_the_session() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     sends_indentation_action("들여쓰기를 탭으로 변환", "Convert { to_spaces: false }");
 }
 
 #[test]
 fn fr_l31_trim_trailing_whitespace_goes_to_the_session() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     sends_indentation_action("후행 공백 자르기", "TrimTrailingWhitespace");
 }
 
@@ -1417,19 +1417,19 @@ fn sends_indentation_action(row: &str, ends_with: &str) {
 
 #[test]
 fn fr_e3_hover_renders_markdown_instead_of_raw_syntax() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
-    let word = ember_editor::WidgetRange::new(ember_editor::WidgetPos::new(0, 3), ember_editor::WidgetPos::new(0, 7));
+    let word = crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(0, 3), crate::editor::WidgetPos::new(0, 7));
     let markdown = "## Heading\n\nUse **bold**, *italic*, `inline_code()`, and [docs](https://example.com).\n\n- first item\n- second item\n\n```rust\nlet x = 1;\n```";
-    let popup = ember_editor::hover::HoverPopup {
+    let popup = crate::editor::hover::HoverPopup {
         doc: uri().key(),
         generation: 7,
-        pos: ember_editor::WidgetPos::new(0, 5),
+        pos: crate::editor::WidgetPos::new(0, 5),
         range: Some(word),
         diagnostics: Vec::new(),
-        contents: vec![ember_editor::hover::MarkdownString {
+        contents: vec![crate::editor::hover::MarkdownString {
             value: markdown.into(),
             is_trusted: false,
             support_theme_icons: false,
@@ -1461,20 +1461,20 @@ fn fr_e3_hover_renders_markdown_instead_of_raw_syntax() {
 fn fr_e3_hover_positioning_uses_window_height() {
     use compose_rust::protocol::HostEvent;
     use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut toolkit = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(toolkit_probe)));
     toolkit.rebuild().expect("rebuild");
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
-    let word = ember_editor::WidgetRange::new(ember_editor::WidgetPos::new(0, 3), ember_editor::WidgetPos::new(0, 7));
-    let popup = ember_editor::hover::HoverPopup {
+    let word = crate::editor::WidgetRange::new(crate::editor::WidgetPos::new(0, 3), crate::editor::WidgetPos::new(0, 7));
+    let popup = crate::editor::hover::HoverPopup {
         doc: uri().key(),
         generation: 7,
-        pos: ember_editor::WidgetPos::new(0, 5),
+        pos: crate::editor::WidgetPos::new(0, 5),
         range: Some(word),
         diagnostics: Vec::new(),
-        contents: vec![ember_editor::hover::MarkdownString {
+        contents: vec![crate::editor::hover::MarkdownString {
             value: "fn main()".into(),
             is_trusted: false,
             support_theme_icons: false,
@@ -1529,15 +1529,15 @@ fn fr_e3_hover_positioning_uses_window_height() {
 
 #[test]
 fn double_click_pins_preview_tab_from_tree_and_tab_strip() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.host().state.lock().unwrap().listings.insert(
         ROOT.to_string(),
         vec![
-            ("a.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-            ("b.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-            ("c.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-            ("d.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
+            ("a.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+            ("b.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+            ("c.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+            ("d.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
         ],
     );
     page.redraw();
@@ -1606,14 +1606,14 @@ fn double_click_pins_preview_tab_from_tree_and_tab_strip() {
 
 #[test]
 fn ctrl_tab_and_ctrl_shift_tab_switch_open_tabs() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.host().state.lock().unwrap().listings.insert(
         ROOT.to_string(),
         vec![
-            ("a.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-            ("b.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-            ("c.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
+            ("a.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+            ("b.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+            ("c.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
         ],
     );
     super::page::open_tab_file(&super::shared(), "/w/a.rs");
@@ -1644,13 +1644,13 @@ fn ctrl_tab_and_ctrl_shift_tab_switch_open_tabs() {
 
 #[test]
 fn tree_self_drop_and_unchanged_rename_do_not_send_noop_commands() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_styled();
     page.host().state.lock().unwrap().listings.insert(
         ROOT.to_string(),
         vec![
-            ("a.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
-            ("b.rs".to_string(), ember_editor_conn::remote_fs::file_type::FILE),
+            ("a.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
+            ("b.rs".to_string(), crate::editor_conn::remote_fs::file_type::FILE),
         ],
     );
     page.redraw();
@@ -1721,7 +1721,7 @@ fn tree_self_drop_and_unchanged_rename_do_not_send_noop_commands() {
 // so an edit the session queued for the widget is written against the widget's own numbering.
 #[test]
 fn fr_l31_6_a3_window_a_remount_is_reported_once_and_queued_edits_use_the_widget_numbering() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
@@ -1731,7 +1731,7 @@ fn fr_l31_6_a3_window_a_remount_is_reported_once_and_queued_edits_use_the_widget
 
     // First mount, then one character typed: the widget is at version 1, and so is the session.
     assert!(super::report_mount(&shared, &uri(), 7), "the first mount is reported");
-    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 0)), "x".into());
+    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, crate::editor::WidgetRange::empty(crate::editor::WidgetPos::new(0, 0)), "x".into());
     assert!(matches!(typed, Some((_, 7, WidgetEvent::CodeChanged { version: 1, .. }))));
     // A render without a remount does not report again.
     assert!(!super::report_mount(&shared, &uri(), 7), "a re-render is not a mount");
@@ -1744,13 +1744,13 @@ fn fr_l31_6_a3_window_a_remount_is_reported_once_and_queued_edits_use_the_widget
     // An edit the session wrote against its version 1 reaches the widget as version 0.
     page.deliver(SessionUpdate::Command {
         uri: uri(),
-        command: ember_editor::WidgetCommand::EditCode { request_id: 9, base_version: 1, range: ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 0)), text: "y".into() },
+        command: crate::editor::WidgetCommand::EditCode { request_id: 9, base_version: 1, range: crate::editor::WidgetRange::empty(crate::editor::WidgetPos::new(0, 0)), text: "y".into() },
     });
     let queued = shared.bridge.borrow_mut().take_pending_edits(&uri());
-    assert!(matches!(queued.as_slice(), [ember_editor::WidgetCommand::EditCode { base_version: 0, .. }]), "{queued:?}");
+    assert!(matches!(queued.as_slice(), [crate::editor::WidgetCommand::EditCode { base_version: 0, .. }]), "{queued:?}");
 
     // The next character typed in the widget (its version 1) is the session's version 2: no gap.
-    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 1)), "z".into());
+    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, crate::editor::WidgetRange::empty(crate::editor::WidgetPos::new(0, 1)), "z".into());
     assert!(matches!(typed, Some((_, 7, WidgetEvent::CodeChanged { version: 2, .. }))));
     assert_eq!(shared.bridge.borrow().document(&uri()).unwrap().text, "xzfn main() {}\n");
     super::forget_mount();
@@ -1762,7 +1762,7 @@ fn fr_l31_6_a3_window_a_remount_is_reported_once_and_queued_edits_use_the_widget
 // reset the version count under a widget that kept its own.
 #[test]
 fn fr_l31_6_a3_window_the_compare_view_editor_is_its_own_mount() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
@@ -1771,14 +1771,14 @@ fn fr_l31_6_a3_window_the_compare_view_editor_is_its_own_mount() {
     super::forget_view_mount("diff");
 
     assert!(super::report_mount(&shared, &uri(), 7), "the pane's first mount is reported");
-    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 0)), "x".into());
+    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, crate::editor::WidgetRange::empty(crate::editor::WidgetPos::new(0, 0)), "x".into());
     assert!(matches!(typed, Some((_, 7, WidgetEvent::CodeChanged { version: 1, .. }))));
 
     // The compare view opens over the same document and generation: a new widget, counted from 0.
     assert!(super::report_view_mount(&shared, &uri(), 7, "diff"), "the compare view's editor is a mount");
     assert!(!super::report_view_mount(&shared, &uri(), 7, "diff"), "a re-render of it is not");
     assert_eq!(shared.bridge.borrow().document(&uri()).unwrap().widget_version_of(1), 0);
-    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 1)), "y".into());
+    let typed = shared.bridge.borrow_mut().on_code_changed(&uri(), 1, crate::editor::WidgetRange::empty(crate::editor::WidgetPos::new(0, 1)), "y".into());
     assert!(matches!(typed, Some((_, 7, WidgetEvent::CodeChanged { version: 2, .. }))), "{typed:?}");
 
     // Back to the tab: the pane's editor is built again, so that is a mount too.
@@ -1815,7 +1815,7 @@ impl Page {
         { let mut tabs = shared.tabs; let mut tabs = dioxus_compose::prelude::WritableExt::write(&mut tabs); tabs.open(FILE); tabs.open(OTHER); tabs.activate(FILE); }
         page.deliver(opened(7));
         page.deliver(other_opened(8, "fn other() {}\n"));
-        shared.bridge.borrow_mut().on_code_changed(&uri(), 1, ember_editor::WidgetRange::empty(ember_editor::WidgetPos::new(0, 0)), "x".into()).expect("a.rs is open");
+        shared.bridge.borrow_mut().on_code_changed(&uri(), 1, crate::editor::WidgetRange::empty(crate::editor::WidgetPos::new(0, 0)), "x".into()).expect("a.rs is open");
         page.sent();
         page
     }
@@ -1831,7 +1831,7 @@ impl Page {
 // text it was based on, and the tab without is only opened again, so it shows the file as it is now.
 #[test]
 fn fr_l31_6_a2_window_a_reconnect_restores_only_the_dirty_tab_and_passes_its_disk_base() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_dirty_a_clean_b();
     page.reconnect();
     let sent = page.sent();
@@ -1844,12 +1844,12 @@ fn fr_l31_6_a2_window_a_reconnect_restores_only_the_dirty_tab_and_passes_its_dis
 // the conflict bar, and a clean tab shows the new file text.
 #[test]
 fn fr_l31_6_a2_window_after_a_reconnect_a_dirty_tab_shows_the_conflict_and_a_clean_tab_the_new_disk_text() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open_dirty_a_clean_b();
     page.reconnect();
     // The new session answers: b.rs as the file is now, and a.rs raised as changed under its edits.
     page.deliver(other_opened(9, "fn other_new() {}\n"));
-    page.deliver(SessionUpdate::ExternalChange { uri: uri(), change: ember_editor::ExternalChange::ChangedWhileDirty });
+    page.deliver(SessionUpdate::ExternalChange { uri: uri(), change: crate::editor::ExternalChange::ChangedWhileDirty });
     let shared = super::shared();
     let b = shared.bridge.borrow().document(&UriComponents::remote("test", OTHER)).cloned().expect("b.rs is open");
     assert_eq!(b.text, "fn other_new() {}\n");
@@ -1858,15 +1858,15 @@ fn fr_l31_6_a2_window_after_a_reconnect_a_dirty_tab_shows_the_conflict_and_a_cle
 }
 
 fn posted_notice() -> Option<String> {
-    crate::ui::coexist::shared_ui().notice.get_untracked().map(|(_, text)| text)
+    crate::app::ui::coexist::shared_ui().notice.get_untracked().map(|(_, text)| text)
 }
 
 // FR-L31.6 (B3, window half): a file notice from the session (a reload that failed, a watch the server
 // refused, a watcher error, an edit the editor did not apply) is shown, in Korean, naming the file.
 #[test]
 fn fr_l31_6_b3_window_each_file_notice_kind_is_shown_with_the_file_name() {
-    use ember_editor::FileNoticeKind::{EditRejected, ReloadFailed, WatchRefused, WatcherError};
-    let _guard = crate::services::test_guard();
+    use crate::editor::FileNoticeKind::{EditRejected, ReloadFailed, WatchRefused, WatcherError};
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
@@ -1891,11 +1891,11 @@ fn fr_l31_6_b3_window_each_file_notice_kind_is_shown_with_the_file_name() {
 // Korean, not in the session's English.
 #[test]
 fn fr_l31_6_b3_window_a_stale_save_is_shown_in_korean() {
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(7));
-    page.deliver(SessionUpdate::ExternalChange { uri: uri(), change: ember_editor::ExternalChange::ChangedWhileDirty });
+    page.deliver(SessionUpdate::ExternalChange { uri: uri(), change: crate::editor::ExternalChange::ChangedWhileDirty });
     page.deliver(SessionUpdate::SaveFailed {
         uri: uri(),
         error: "the file changed on disk after it was opened or last saved, so nothing was written".into(),
@@ -1923,9 +1923,9 @@ fn chord_event(chord: &Chord) -> (Key, Modifiers) {
 // their page actions: 최근 파일 (JetBrains ⌘E / Ctrl+E, VS Code ⌃R / Ctrl+R) opens its list from the page.
 #[test]
 fn fr_l31_21_terminal_keys_still_run_their_actions_from_the_code_editor() {
-    use crate::ui::keymap::Keymap;
+    use crate::app::ui::keymap::Keymap;
     use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     for keymap in Keymap::ALL {
         let (mut keymap_sig, mut palette_open) = (super::shared().keymap, super::shared().palette_open);
@@ -1938,7 +1938,7 @@ fn fr_l31_21_terminal_keys_still_run_their_actions_from_the_code_editor() {
         page.dom.key_down(root, key, Code::Unidentified, modifiers);
         page.dom.render();
         assert!(*super::shared().palette_open.read(), "{keymap:?}: {chord:?} opens 최근 파일 from the code editor");
-        assert_eq!(*super::shared().palette_mode.read(), crate::ui::palette::Mode::Recent, "{keymap:?}");
+        assert_eq!(*super::shared().palette_mode.read(), crate::app::ui::palette::Mode::Recent, "{keymap:?}");
     }
 }
 
@@ -1947,9 +1947,9 @@ fn fr_l31_21_terminal_keys_still_run_their_actions_from_the_code_editor() {
 // open and Shift+F5 (중지, Code-OSS debug.stop) go on to the page.
 #[test]
 fn fr_l31_21_the_terminal_keeps_shell_keys_and_passes_the_palette() {
-    use crate::ui::keymap::{terminal_keeps_key, Keymap, PageKey};
+    use crate::app::ui::keymap::{terminal_keeps_key, Keymap, PageKey};
     use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let _page = Page::open();
     let s = super::shared();
     for keymap in Keymap::ALL {
@@ -1992,7 +1992,7 @@ fn fr_l31_21_terminal_key_handler_consults_the_one_rule() {
     let term = &src[src.find("fn terminal_body(").expect("terminal_body")..src.find("fn problems_body(").expect("problems_body")];
     let keys = &term[term.find("let bytes = terminal_input(").expect("terminal key bytes")..term.find("oncompositionstart").expect("ime")];
     assert!(keys.contains("terminal_page_key(&term_key_s, &name, m)"), "the terminal asks what the page would run");
-    let rule = keys.find("crate::ui::keymap::terminal_keeps_key(").expect("the terminal consults the rule");
+    let rule = keys.find("crate::app::ui::keymap::terminal_keeps_key(").expect("the terminal consults the rule");
     let stop = keys.find("event.stop_propagation();").expect("the terminal stops the keys it keeps");
     let send = keys.find("send_input(").expect("the terminal sends the shell its bytes");
     assert!(rule < stop && stop < send, "the rule is asked before the key is stopped or sent");
@@ -2001,29 +2001,29 @@ fn fr_l31_21_terminal_key_handler_consults_the_one_rule() {
 
 #[test]
 fn fr_l31_7_language_picker_shows_every_row_and_moves_the_highlight() {
-    use crate::ui::palette::{Mode, search_label};
+    use crate::app::ui::palette::{Mode, search_label};
 
-    let _guard = crate::services::test_guard();
+    let _guard = crate::app::services::test_guard();
     let mut page = Page::open();
     page.click_row();
     page.deliver(opened(1));
     page.deliver(SessionUpdate::Format {
         uri: uri(),
-        format: ember_editor::DocumentFormat {
-            eol: ember_editor::Eol::Lf,
-            encoding: ember_editor::Encoding::Utf8,
+        format: crate::editor::DocumentFormat {
+            eol: crate::editor::Eol::Lf,
+            encoding: crate::editor::Encoding::Utf8,
             language_id: "rust".into(),
             language_name: "Rust".into(),
         },
     });
     let languages: Vec<_> = (0..40)
-        .map(|i| ember_editor::LanguageInfo {
+        .map(|i| crate::editor::LanguageInfo {
             id: format!("language-{i:02}"),
             name: format!("Alpha {i:02}"),
         })
         .chain([
-            ember_editor::LanguageInfo { id: "rust".into(), name: "Rust".into() },
-            ember_editor::LanguageInfo { id: "zeta".into(), name: "Zeta".into() },
+            crate::editor::LanguageInfo { id: "rust".into(), name: "Rust".into() },
+            crate::editor::LanguageInfo { id: "zeta".into(), name: "Zeta".into() },
         ])
         .collect();
     let option_count = languages.len() + 1;

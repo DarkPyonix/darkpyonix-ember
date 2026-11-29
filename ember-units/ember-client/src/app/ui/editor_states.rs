@@ -5,13 +5,13 @@
 //! auto-save (Code-OSS `files.autoSave`: off, afterDelay with `files.autoSaveDelay` 1000 ms, and
 //! onFocusChange).
 //!
-//! The pure parts are here and tested in `ember-units/ember-client/app/tests/fr_l31_save_states.rs`; [`view`] draws them and is
+//! The pure parts are here and tested in `ember-units/ember-client/tests/app_fr_l31_save_states.rs`; [`view`] draws them and is
 //! called from the window (`editor_workbench.rs`) at a few points only, so the window's own code
 //! changes little.
 
 use std::collections::HashMap;
 
-use ember_editor::ExternalChange;
+use crate::editor::ExternalChange;
 use serde::{Deserialize, Serialize};
 
 /// Code-OSS `files.autoSave`. Stored per device with the keymap (`Prefs::auto_save`).
@@ -170,9 +170,9 @@ pub struct DocBar {
 /// disk); a change on disk under unsaved edits asks how to go on. A deleted file shows no bar, only the
 /// tab mark ([`tab_label`]), as in Code-OSS.
 pub fn doc_bar(name: &str, external: Option<ExternalChange>, save_error: Option<&str>) -> Option<DocBar> {
-    let name = crate::ui::editor::display_name(name);
+    let name = crate::app::ui::editor::display_name(name);
     if let Some(error) = save_error {
-        let reason = crate::ui::editor::file_failure_reason(error);
+        let reason = crate::app::ui::editor::file_failure_reason(error);
         let mut actions = vec![DocAction::Retry];
         if external == Some(ExternalChange::ChangedWhileDirty) {
             actions.extend([DocAction::Compare, DocAction::Revert]);
@@ -340,7 +340,7 @@ pub fn compare_rows(disk: &str, mine: &str) -> Vec<CompareRow> {
     let disk_row = |i: usize, text: &str| CompareRow { kind: CompareKind::Disk, disk_line: Some(i as u32 + 1), mine_line: None, text: text.to_owned() };
     let mine_row = |j: usize, text: &str| CompareRow { kind: CompareKind::Mine, disk_line: None, mine_line: Some(j as u32 + 1), text: text.to_owned() };
     let (m, n) = (am.len(), bm.len());
-    if m.saturating_mul(n) > crate::ui::editor::MAX_DIFF_MATRIX_CELLS {
+    if m.saturating_mul(n) > crate::app::ui::editor::MAX_DIFF_MATRIX_CELLS {
         rows.extend(am.iter().enumerate().map(|(k, t)| disk_row(prefix + k, t)));
         rows.extend(bm.iter().enumerate().map(|(k, t)| mine_row(prefix + k, t)));
     } else {
@@ -426,7 +426,7 @@ impl CompareView {
 
 /// The compare view's title.
 pub fn compare_title(name: &str) -> String {
-    format!("{} (디스크 버전 \u{2194} 내 변경 사항)", crate::ui::editor::display_name(name))
+    format!("{} (디스크 버전 \u{2194} 내 변경 사항)", crate::app::ui::editor::display_name(name))
 }
 
 pub mod view {
@@ -443,10 +443,10 @@ pub mod view {
         compare_rows, compare_title, connection_banner, doc_bar, manual_save_gate, reconnect_plan, should_auto_save, visible_compare_rows,
         AutoSave, AutoSaveTimer, BarTone, CompareKind, CompareView, DocAction, Reconnect, SaveTrigger, TabBuffer, AUTO_SAVE_DELAY_MS, LOST_SAVE_NOTICE,
     };
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor::base_name;
-    use crate::ui::editor_workbench::page::{icon, icon_px, icon_tone};
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor::base_name;
+    use crate::app::ui::editor_workbench::page::{icon, icon_px, icon_tone};
+    use crate::app::ui::editor_workbench::Shared;
 
     #[derive(Clone, Copy)]
     struct Ui {
@@ -470,7 +470,7 @@ pub mod view {
             }
             let root = ScopeId::ROOT;
             let ui = Ui {
-                auto_save: Signal::new_in_scope(crate::services::services().ui.prefs.get_untracked().auto_save, root),
+                auto_save: Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().auto_save, root),
                 compare: Signal::new_in_scope(None, root),
             };
             cell.set(Some(ui));
@@ -479,14 +479,14 @@ pub mod view {
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     fn connection_lost(s: &Shared) -> bool {
         s.host.state.lock().unwrap().lost.is_some()
     }
 
-    fn doc_state(s: &Shared, path: &str) -> Option<(ember_editor_conn::uri::UriComponents, u64, bool, Option<ember_editor::ExternalChange>)> {
+    fn doc_state(s: &Shared, path: &str) -> Option<(crate::editor_conn::uri::UriComponents, u64, bool, Option<crate::editor::ExternalChange>)> {
         let uri = s.uris.borrow().get(path).cloned()?;
         let bridge = s.bridge.borrow();
         let doc = bridge.document(&uri)?;
@@ -528,7 +528,7 @@ pub mod view {
         }
         let seq = TIMER.with(|t| t.borrow_mut().edited(path));
         let (state, mut revision, path) = (s.host.state.clone(), s.revision, path.to_owned());
-        crate::services::services().rt.spawn(async move {
+        crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(AUTO_SAVE_DELAY_MS)).await;
             state.lock().unwrap().autosave_due.push((path, seq));
             *revision.write() += 1;
@@ -595,7 +595,7 @@ pub mod view {
                     (Ok(_), None) => CompareView::Failed { path, reason: "파일이 열려 있지 않습니다".into() },
                     (Err(error), _) => {
                         tracing::warn!(%error, "reading the disk version for compare failed");
-                        CompareView::Failed { path, reason: crate::ui::editor::file_failure_reason(&error).into() }
+                        CompareView::Failed { path, reason: crate::app::ui::editor::file_failure_reason(&error).into() }
                     }
                 };
                 sig.set(Some(view));
@@ -605,7 +605,7 @@ pub mod view {
         let open = ui().compare.read().clone();
         if let Some(view) = open {
             let loading = matches!(view, CompareView::Loading { .. });
-            let in_conflict = doc_state(s, view.path()).is_some_and(|d| d.3 == Some(ember_editor::ExternalChange::ChangedWhileDirty));
+            let in_conflict = doc_state(s, view.path()).is_some_and(|d| d.3 == Some(crate::editor::ExternalChange::ChangedWhileDirty));
             if !loading && !in_conflict {
                 let mut sig = ui().compare;
                 sig.set(None);
@@ -781,7 +781,7 @@ pub mod view {
     pub fn set_auto_save(mode: AutoSave) {
         let mut sig = ui().auto_save;
         sig.set(mode);
-        crate::services::services().ui.update_prefs(|p| p.auto_save = mode);
+        crate::app::services::services().ui.update_prefs(|p| p.auto_save = mode);
     }
 
     /// The 자동 저장 submenu of the ⋯ menu (#795), saved per device like the keymap.

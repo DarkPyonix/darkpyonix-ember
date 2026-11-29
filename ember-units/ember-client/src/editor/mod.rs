@@ -1,7 +1,7 @@
-//! ember-editor: the session layer of Ember's editor core (M8, SPEC FR-E1..E4,
+//! ember_client::editor: the session layer of Ember's editor core (M8, SPEC FR-E1..E4,
 //! `docs/design/EDITOR-SESSION.md`).
 //!
-//! It sits between [`ember_editor_conn`] (the Code-OSS server's management and extension-host
+//! It sits between [`ember_client::editor_conn`] (the Code-OSS server's management and extension-host
 //! connections) and the dioxus-compose `CodeEditor` widget (compose-rust SPEC FR-38). It does not
 //! depend on dioxus-compose: the widget's events and props are modelled as plain data in
 //! [`widget`], and the UI layer translates between those and the real widget.
@@ -77,28 +77,28 @@ pub mod webview;
 pub mod widget;
 pub mod writes;
 
-pub use crate::bridge::{
+pub use crate::editor::bridge::{
     apply_text_change, BridgeAction, DebugView, DocumentWidgetState, StoppedLocation, SyntaxRuns, WidgetBridge,
 };
-pub use crate::folding::{compute_indent_folds, merge_folds, parse_provider_folds, FoldRange, FoldRegion};
-pub use crate::semantic::{decode_semantic_tokens, encode_semantic_tokens_dto, overlay_semantic_runs, role_for_semantic_token};
-pub use crate::commands::{parse_contributed_commands, ContributedCommand};
-pub use crate::fallback::{fallback_for, vscode_fallback_url, ConnectOutcome, Fallback, FallbackTarget};
-pub use crate::extensions::InstalledExtension;
-pub use crate::document::DiskBase;
-pub use crate::engine::{CoreOptions, Effect, ExternalChange, FileNoticeKind, Input, SessionCore, SessionUpdate};
-pub use crate::languages::LanguageInfo;
-pub use crate::text_format::{DocumentFormat, Encoding, EncodingMode, Eol};
-pub use crate::indentation::{convert_indentation, guess_indentation, Indentation, IndentationAction};
-pub use crate::coords::{WidgetPos, WidgetRange};
-pub use crate::debugger::{ConfigSelector, DebugRequest, DebugUpdate};
-pub use crate::language::{LanguageRequest, LanguageUpdate};
-pub use crate::session::{DirLister, EditorSession, ServerSettingsFile, SessionConfig};
-pub use crate::secret_state::{InMemorySecretStore, SecretStore};
-pub use crate::settings::{EditorSettings, SettingsLayer, SettingsScope, SettingsScopes};
-pub use crate::storage::{SharedStorageChange, StorageHub, StorageRoots};
-pub use crate::output::{ExtensionMessage, MessageAction, MessageSeverity, OutputChannel, MAX_OUTPUT_CHANNEL_BYTES};
-pub use crate::widget::{
+pub use crate::editor::folding::{compute_indent_folds, merge_folds, parse_provider_folds, FoldRange, FoldRegion};
+pub use crate::editor::semantic::{decode_semantic_tokens, encode_semantic_tokens_dto, overlay_semantic_runs, role_for_semantic_token};
+pub use crate::editor::commands::{parse_contributed_commands, ContributedCommand};
+pub use crate::editor::fallback::{fallback_for, vscode_fallback_url, ConnectOutcome, Fallback, FallbackTarget};
+pub use crate::editor::extensions::InstalledExtension;
+pub use crate::editor::document::DiskBase;
+pub use crate::editor::engine::{CoreOptions, Effect, ExternalChange, FileNoticeKind, Input, SessionCore, SessionUpdate};
+pub use crate::editor::languages::LanguageInfo;
+pub use crate::editor::text_format::{DocumentFormat, Encoding, EncodingMode, Eol};
+pub use crate::editor::indentation::{convert_indentation, guess_indentation, Indentation, IndentationAction};
+pub use crate::editor::coords::{WidgetPos, WidgetRange};
+pub use crate::editor::debugger::{ConfigSelector, DebugRequest, DebugUpdate};
+pub use crate::editor::language::{LanguageRequest, LanguageUpdate};
+pub use crate::editor::session::{DirLister, EditorSession, ServerSettingsFile, SessionConfig};
+pub use crate::editor::secret_state::{InMemorySecretStore, SecretStore};
+pub use crate::editor::settings::{EditorSettings, SettingsLayer, SettingsScope, SettingsScopes};
+pub use crate::editor::storage::{SharedStorageChange, StorageHub, StorageRoots};
+pub use crate::editor::output::{ExtensionMessage, MessageAction, MessageSeverity, OutputChannel, MAX_OUTPUT_CHANNEL_BYTES};
+pub use crate::editor::widget::{
     Decoration, DecorationId, DecorationKind, HoverPhase, Severity, WidgetCommand, WidgetEvent,
     DECORATION_RECORD_LEN,
 };
@@ -107,7 +107,7 @@ pub use crate::widget::{
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Conn(#[from] ember_editor_conn::Error),
+    Conn(#[from] crate::editor_conn::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("json: {0}")]
@@ -120,5 +120,5 @@ pub enum Error {
     Closed,
     /// An explorer edit named a path or a name that is not allowed.
     #[error("{0}")]
-    Path(crate::paths::PathError),
+    Path(crate::editor::paths::PathError),
 }

@@ -17,9 +17,9 @@ use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, IconRole, ShapeRole};
 
-use ember_client::state::Computer;
+use crate::core::state::Computer;
 
-pub use crate::ui::files::{
+pub use crate::app::ui::files::{
     answer_offer, build_model, share_agents, share_devices, share_file_card, share_tap, ShareTap, SHARE_ACTIONS, SHARE_AGENTS_LABEL, SHARE_NAME_LINES, ShareDot, SHARE_NOTE, connected_count, empty_text, format_bytes, grid, kpis, offer_line,
     path_label, percent, progress_line, send_blocker, sendable_devices, transfer_service,
     offer_card_shown, user_actions, visible_offers, Answer, Device, DeviceKind, Direction, FilesKpi, FilesModel,
@@ -27,9 +27,9 @@ pub use crate::ui::files::{
     Transfer, TransferAction, TransferService, action_button_name, TransferState, FILE_DIALOG_TITLE, FILE_PICKER_AVAILABLE, FILE_PICK_REASON, PickOutcome, pick_outcome,
     FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name, demo_files, is_demo,
 };
-use crate::ui::files::{choose_target, chip_avail, chip_label, chip_rows, chip_text_max_for, chip_width_est, files_line, fit_chip_text, send_state_at, server_status, share_tap_at, tile_tap_notice};
+use crate::app::ui::files::{choose_target, chip_avail, chip_label, chip_rows, chip_text_max_for, chip_width_est, files_line, fit_chip_text, send_state_at, server_status, share_tap_at, tile_tap_notice};
 use super::compat::Banner;
-use crate::model::Tone;
+use crate::app::model::Tone;
 use super::characters::{CharState, Character};
 use super::components::{EmberSheetSized, AppButton, ButtonKind, Clickable, EmberCard, EmberSheet, FilterChip, InkIconButton, Label, NamedClickable, NamedDisabled, Pill, PillTone};
 use super::home::{fit_label, text_px, Cols, Part};
@@ -37,9 +37,9 @@ use super::notice;
 use super::project::{HeaderGap, ThemeButton};
 use super::shell::NavIcon;
 use super::theme::*;
-use crate::services::services;
-use crate::ui::coexist::{shared_ui, SharedUi};
-use crate::ui::home::{crew, CrewMember};
+use crate::app::services::services;
+use crate::app::ui::coexist::{shared_ui, SharedUi};
+use crate::app::ui::home::{crew, CrewMember};
 
 macro_rules! line_icon {
     ($d:literal) => {
@@ -62,10 +62,10 @@ const ICON_UP: &str = line_icon!("M12 19.5v-15m0 0l-6 6m6-6l6 6");
 const ICON_DOWN: &str = line_icon!("M12 4.5v15m0 0l6-6m-6 6l-6-6");
 const ICON_LOCK: &str = line_icon!("M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z");
 const ICON_CLOCK: &str = line_icon!("M12 7v5l3 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z");
-const ICON_FOLDER: &str = include_str!("../../../assets/nav/folder.svg");
-const ICON_CHAT: &str = include_str!("../../../assets/nav/chat.svg");
+const ICON_FOLDER: &str = include_str!("../../../../assets/nav/folder.svg");
+const ICON_CHAT: &str = include_str!("../../../../assets/nav/chat.svg");
 const ICON_SHARE: &str = line_icon!("M9 8.25H7.5a2.25 2.25 0 0 0-2.25 2.25v9a2.25 2.25 0 0 0 2.25 2.25h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25H15m0-3-3-3m0 0-3 3m3-3V15");
-const ICON_SWAP: &str = include_str!("../../../assets/nav/arrows-right-left.svg");
+const ICON_SWAP: &str = include_str!("../../../../assets/nav/arrows-right-left.svg");
 
 // ---------------------------------------------------------------------------------------------
 // Layout decisions and pure helpers
@@ -315,7 +315,7 @@ pub fn sample_model() -> (FilesModel, Vec<Offer>) {
         ReceivedFile { name: "screenshot-0925.png".into(), size: 2 << 20, from: "BREW의 iPhone".into() },
         ReceivedFile { name: "notes.pdf".into(), size: 640 << 10, from: "iPad Pro".into() },
     ];
-    let now = crate::demo::now_ms();
+    let now = crate::app::demo::now_ms();
     let history = vec![
         HistoryEntry { name: "release-notes.md".into(), device: "ws-linux-01".into(), direction: Direction::Send, size: 12 << 10, result: HistoryResult::Done, when: "오늘 09:41".into(), timestamp_ms: Some(now - 3 * 3_600_000) },
         HistoryEntry { name: "dump.sql".into(), device: "iPad Pro".into(), direction: Direction::Receive, size: 48 << 20, result: HistoryResult::Failed, when: "어제 22:10".into(), timestamp_ms: Some(now - 86_400_000) },
@@ -399,7 +399,7 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
     };
     // `EMBER_CR_FILES_SHEET=share` opens the share sheet at the start, for review captures.
     let share_open = remember(|| mutable_state_of(std::env::var("EMBER_CR_FILES_SHEET").as_deref() == Ok("share")));
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let w = window.width_dp;
     let compact = w <= 560.0;
     let pad = page_pad(w);
@@ -559,12 +559,12 @@ pub struct KpiCell {
 
 /// The four KPIs as the mockup draws them. What the service cannot say is "준비 중입니다".
 pub fn kpi_cells(m: &FilesModel) -> [KpiCell; 4] {
-    kpi_cells_at(m, crate::demo::now_ms())
+    kpi_cells_at(m, crate::app::demo::now_ms())
 }
 
 /// [`kpi_cells`] evaluated at `now_ms`.
 pub fn kpi_cells_at(m: &FilesModel, now_ms: i64) -> [KpiCell; 4] {
-    let base = crate::ui::files::kpis_at(m, now_ms);
+    let base = crate::app::ui::files::kpis_at(m, now_ms);
     let unavailable = |label| KpiCell { label, value: UNAVAILABLE.to_string(), unit: "", pill: None, meter: None, available: false };
     let running = m.transfers.iter().filter(|t| matches!(t.state, TransferState::Sending | TransferState::Queued)).count();
     let stopped = m.transfers.iter().filter(|t| matches!(t.state, TransferState::Paused | TransferState::Failed)).count();
@@ -718,7 +718,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
             let avail = super::home::content_width(w, page_pad(w)) - 2.0 * PAD_CARD_H;
             if devices {
                 let demo = is_demo();
-                let sender = if demo { "mac-mini".to_string() } else { crate::terminal_stream::device_name() };
+                let sender = if demo { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     NavIcon(ICON_DESKTOP, p.text_2.to_argb(), 28.0);
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
@@ -733,7 +733,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                     }
                 }) };
                 if model.devices.is_empty() {
-                    Label(empty_text(crate::ui::files::Section::Devices, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+                    Label(empty_text(crate::app::ui::files::Section::Devices, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
                 }
                 TileGrid(
                     cols,
@@ -784,7 +784,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                     Label("팀원이 일하는 컴퓨터의 작업 폴더로 보내고 그 대화에 첨부합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 }
                 if members.is_empty() {
-                    Label(empty_text(crate::ui::files::Section::Agents, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+                    Label(empty_text(crate::app::ui::files::Section::Agents, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
                 }
                 let a_cols = cols;
                 let text_w = tile_width(avail, a_cols, SP[2]) - 2.0 * SP[2] - 2.0;
@@ -906,7 +906,7 @@ fn DeviceTile(d: &Device, info: Option<&DeviceInfo>, on_send: impl FnMut(String)
 pub fn agent_host(project: &str) -> String {
     services().client.read(|s| {
         let id = s.project_computers(project).first().cloned()?;
-        s.computers().iter().find(|c| c.id == id).map(|c| crate::ui::files::computer_display_name(&c.id, &c.name))
+        s.computers().iter().find(|c| c.id == id).map(|c| crate::app::ui::files::computer_display_name(&c.id, &c.name))
     })
     .unwrap_or_else(|| format!("컴퓨터 정보는 {UNAVAILABLE}"))
 }
@@ -1060,7 +1060,7 @@ fn TransfersCard(model: &FilesModel, st: &State, ready: bool) {
                 Pill(&model.transfers.len().to_string(), PillTone::Grey, false);
             });
             if model.transfers.is_empty() {
-                Label(empty_text(crate::ui::files::Section::Transfers, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+                Label(empty_text(crate::app::ui::files::Section::Transfers, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
             }
             for (i, t) in model.transfers.iter().enumerate() {
                 if i > 0 {
@@ -1085,7 +1085,7 @@ pub fn route_line(path: Option<PathKind>) -> String {
 fn TransferRow(t: &Transfer, devices: &[Device], st: &State) {
     let p = ember_theme().palette;
     let svc = transfer_service();
-    let dir = crate::ui::files::row_subtitle(t.direction, t.state);
+    let dir = crate::app::ui::files::row_subtitle(t.direction, t.state);
     let path = devices.iter().find(|d| d.name == t.device).and_then(|d| d.path);
     let fill = match t.state {
         TransferState::Sending | TransferState::Done => p.blue.strong,
@@ -1148,7 +1148,7 @@ fn ReceivedCard(model: &FilesModel, extras: &Extras, ready: bool, w: f32) {
                 Label(&inbox_label(), Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
             });
             if model.received.is_empty() {
-                Label(empty_text(crate::ui::files::Section::Received, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+                Label(empty_text(crate::app::ui::files::Section::Received, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
             }
             Cols(
                 cols,
@@ -1226,7 +1226,7 @@ fn HistoryCard(model: &FilesModel, st: &State, ready: bool, w: f32) {
                 }
             }) };
             if rows.is_empty() {
-                let text = if model.history.is_empty() { empty_text(crate::ui::files::Section::History, ready) } else { "조건에 맞는 전송 기록이 없습니다" };
+                let text = if model.history.is_empty() { empty_text(crate::app::ui::files::Section::History, ready) } else { "조건에 맞는 전송 기록이 없습니다" };
                 Label(text, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
             }
             for (i, (day, entries)) in days.iter().enumerate() {
@@ -1268,7 +1268,7 @@ fn HistoryRow(h: &HistoryEntry) {
         (HistoryResult::Declined | HistoryResult::Expired | HistoryResult::Cancelled, _) => (h.result.label(), PillTone::Orange),
         (HistoryResult::Failed, _) => (h.result.label(), PillTone::Red),
     };
-    let who = crate::ui::files::history_peer_label(h.direction);
+    let who = crate::app::ui::files::history_peer_label(h.direction);
     let time = split_when(&h.when).1;
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
         FileChip(if h.direction == Direction::Send { ICON_UP } else { ICON_DOWN }, tone);
@@ -1323,7 +1323,7 @@ fn TargetChip(label: &str, name: &str, icon: TargetIcon, selected: bool, disable
         }) };
     };
     if disabled {
-        let name = format!("{name} {}", crate::ui::files::OFFLINE_TAG);
+        let name = format!("{name} {}", crate::app::ui::files::OFFLINE_TAG);
         NamedDisabled(&name, m.alpha(0.5), Alignment::CenterStart, content);
     } else {
         NamedClickable(name, m, Alignment::CenterStart, on_click, content);
@@ -1577,7 +1577,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
         let o = open.clone();
         move || o.set(false)
     };
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let bottom = super::components::sheet_wraps_content(window.width_dp);
     // FR-L32.1 (#878, compose-rust#778, v0.0.11): with no title bar the room is the whole sheet.
     // The body is capped at the room (`Modifier::max_height`), so it takes its content height
@@ -1777,7 +1777,7 @@ mod tests {
     /// The share sheet's nodes at `size`, open, with the sample devices and no agents.
     fn share_nodes(size: (f32, f32)) -> Vec<(String, Vec<String>, Vec<String>)> {
         use compose_rust::runtime::{mutable_state_of, remember};
-        crate::ui::window_size::set_opened_for_test(Some(size));
+        crate::app::ui::window_size::set_opened_for_test(Some(size));
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let open = remember(|| mutable_state_of(true));
@@ -1803,14 +1803,14 @@ mod tests {
                 _ => {}
             }
         }
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
         nodes.into_iter().map(|(_, w, p, m)| (w, p, m)).collect()
     }
 
     #[test]
     fn fr_l27_7_share_sheet_has_no_title_bar_and_scrolls_receivers_sideways() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for size in [(1440.0, 900.0), (390.0, 844.0)] {
             let nodes = share_nodes(size);
             let texts: Vec<&String> = nodes.iter().flat_map(|n| n.1.iter()).filter(|p| p.starts_with("Text=")).collect();
@@ -1882,7 +1882,7 @@ mod tests {
 
     /// The inner width of the stage card at `w`, as the screen computes it.
     fn stage_avail(w: f32) -> f32 {
-        use crate::ui::shell::{nav_mode, ShellMode};
+        use crate::app::ui::shell::{nav_mode, ShellMode};
         let nav = match nav_mode(w, false) {
             ShellMode::BottomTabs => 0.0,
             ShellMode::Rail => RAIL_W,
@@ -1994,7 +1994,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn fr_l27_5_a_real_send_sheet_offers_the_native_picker() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let st = remember(|| State {
@@ -2030,7 +2030,7 @@ mod tests {
     #[test]
     fn fr_l27_the_files_screen_shows_the_sections_and_says_what_is_not_ready() {
         use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(FilesScreen)));
         let mut all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -2056,9 +2056,9 @@ mod tests {
     #[test]
     fn fr_l27_agent_tile_opens_conversation_on_card_click_without_buttons() {
         use compose_rust::{EventPayload, PropertyKind};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
-        ui.go(crate::ui::Route::Projects);
+        ui.go(crate::app::ui::Route::Projects);
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let member = CrewMember {
@@ -2095,7 +2095,7 @@ mod tests {
             .expect("dispatch card click");
         assert_eq!(
             ui.route.get_untracked(),
-            crate::ui::Route::Conversation("demo-s1".into())
+            crate::app::ui::Route::Conversation("demo-s1".into())
         );
     }
 
@@ -2112,9 +2112,9 @@ mod tests {
 
     #[test]
     fn fr_l27_2_the_devices_card_names_the_sending_device() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (model, _) = sample_model();
-        let sender = if is_demo() { "mac-mini".to_string() } else { crate::terminal_stream::device_name() };
+        let sender = if is_demo() { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
         let all = screen_texts(model);
         assert!(all.iter().any(|t| t == "보내는 장비"), "sending-device label: {all:?}");
         assert!(all.contains(&sender), "missing sending device {sender}: {all:?}");
@@ -2123,13 +2123,13 @@ mod tests {
     // FR-L27.9 (#786)
     #[test]
     fn fr_l27_9_the_screen_shows_a_lost_server_without_the_send_sheet() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let (model, _) = sample_model();
-        let line = format!("{}. {}", crate::ui::files::SERVER_LOST, crate::ui::files::SERVER_LOST_KEPT);
+        let line = format!("{}. {}", crate::app::ui::files::SERVER_LOST, crate::app::ui::files::SERVER_LOST_KEPT);
 
         let lost = FilesModel { lost: true, ..model.clone() };
-        assert_eq!(crate::ui::files::server_status(&lost).as_deref(), Some(line.as_str()));
+        assert_eq!(crate::app::ui::files::server_status(&lost).as_deref(), Some(line.as_str()));
         let all = screen_texts(lost);
         assert!(all.iter().any(|t| t == &line), "missing the status line: {all:?}");
         // The kept lists are still drawn under it (FR-L27.8).
@@ -2138,7 +2138,7 @@ mod tests {
         // The server answers again: the line is gone.
         let up = FilesModel { lost: false, ..model };
         let all = screen_texts(up);
-        assert!(!all.iter().any(|t| t.contains(crate::ui::files::SERVER_LOST)), "a stale status line: {all:?}");
+        assert!(!all.iter().any(|t| t.contains(crate::app::ui::files::SERVER_LOST)), "a stale status line: {all:?}");
         compose_rust::window::reset_window_size();
     }
 
@@ -2173,7 +2173,7 @@ mod tests {
 
     #[test]
     fn fr_l27_7_share_sheet_file_card_opens_file_dialog_when_available() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
         let sheet = &production[production.find("fn ShareSheet(").unwrap()..];
         assert!(sheet.contains("share_file_card(&files, FILE_PICKER_AVAILABLE)"));
@@ -2209,8 +2209,8 @@ mod tests {
 
     #[test]
     fn fr_l27_5_demo_mode_allows_picking_demo_files_and_sending_updates_transfers_and_kpis() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::ui::files::DemoTransferService::new();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::ui::files::DemoTransferService::new();
         let initial_transfers = svc.transfers().len();
         let (model_before, _) = sample_model();
         let kpis_before = kpi_cells(&model_before);
@@ -2242,8 +2242,8 @@ mod tests {
 
     #[test]
     fn fr_l27_4_demo_mode_offers_accept_and_decline_interactively() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::ui::files::DemoTransferService::new();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::ui::files::DemoTransferService::new();
         let pending = svc.pending_offers();
         assert!(!pending.is_empty());
         let target_id = pending[0].id.clone();
@@ -2313,7 +2313,7 @@ mod tests {
     /// Review F5: a KPI value is 18 on a phone (`.kpi .v` at 560 px and below), 28 above.
     #[test]
     fn f5_phone_kpi_values_are_18() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         assert_eq!(value_size(phone_kpi), 18.0);
         assert_eq!(value_size(wide_kpi), 28.0);
     }

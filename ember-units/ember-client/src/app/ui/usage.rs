@@ -10,7 +10,7 @@
 //!   no screen shows a dollar figure;
 //! - **a day is a UTC day**: wherever one is named the text says "UTC 기준".
 
-use ember_client::api::{SessionUsage, UsageDayRow, UsageSummary};
+use crate::core::api::{SessionUsage, UsageDayRow, UsageSummary};
 
 pub const UNKNOWN: &str = "알 수 없음";
 pub const UTC_NOTE: &str = "UTC 기준";
@@ -488,7 +488,7 @@ pub fn weekday_name(day: &str) -> &'static str {
     ["일", "월", "화", "수", "목", "금", "토"][(days + 4).rem_euclid(7) as usize]
 }
 
-fn reported(a: &ember_client::api::AgentUsageRow) -> bool {
+fn reported(a: &crate::core::api::AgentUsageRow) -> bool {
     a.turns > 0 || a.total_tokens > 0
 }
 
@@ -566,7 +566,7 @@ pub fn home_stack(load: &Load<UsageSummary>, window: usize) -> HomeStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::api::AgentUsageRow;
+    use crate::core::api::AgentUsageRow;
 
     fn day(d: &str, claude: u64, codex: u64, turns: u64) -> UsageDayRow {
         let row = |k: &str, t: u64| AgentUsageRow { agent: k.into(), input_tokens: t * 3 / 4, output_tokens: t / 4, total_tokens: t, turns, cost_usd: None };

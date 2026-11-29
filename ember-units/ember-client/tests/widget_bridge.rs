@@ -1,18 +1,18 @@
-//! End-to-end FR-38 `CodeEditor` widget decoration & event bridge tests (`ember_editor::bridge`,
+//! End-to-end FR-38 `CodeEditor` widget decoration & event bridge tests (`ember_client::editor::bridge`,
 //! `Decoration::encode_records` / `decode_records`).
 
 use std::time::{Duration, Instant};
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{
     apply_text_change, BridgeAction, CoreOptions, Decoration, DecorationId, DecorationKind, Effect, HoverPhase, Input,
     SessionCore, SessionUpdate, Severity, WidgetBridge, WidgetCommand, WidgetEvent, WidgetPos, WidgetRange,
     DECORATION_RECORD_LEN,
 };
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::{Arg, IncomingRequest};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -32,7 +32,7 @@ fn uri(path: &str) -> UriComponents {
 fn request(req: u32, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of(proxy).unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
         proxy: Some(proxy),
         method: method.into(),
         args: args.into_iter().map(Arg::Json).collect(),
@@ -492,7 +492,7 @@ fn end_to_end_session_core_and_widget_bridge_flow() {
 fn remount_or_reopen_preserves_document_version_in_widget_bridge() {
     let mut bridge = WidgetBridge::new();
     let u = uri("/src/main.rs");
-    let fx = vec![Effect::Ui(ember_editor::SessionUpdate::Opened {
+    let fx = vec![Effect::Ui(ember_client::editor::SessionUpdate::Opened {
         uri: u.clone(),
         generation: 42,
         text: "hello world".to_string(),
@@ -522,7 +522,7 @@ fn remount_or_reopen_preserves_document_version_in_widget_bridge() {
     assert_eq!(remounted_doc.version, 5, "remount sees current version, not 0");
 
     // Syntax update with version 9 advances version.
-    let fx_syntax = vec![Effect::Ui(ember_editor::SessionUpdate::Syntax {
+    let fx_syntax = vec![Effect::Ui(ember_client::editor::SessionUpdate::Syntax {
         uri: u.clone(),
         generation: 42,
         version: 9,
@@ -583,9 +583,9 @@ fn bridge_handles_output_channels_and_extension_notifications() {
     assert!(bridge.output_channels().is_empty());
 
     // Output channels update
-    let ch1 = ember_editor::OutputChannel::new("c1", "Git");
-    let ch2 = ember_editor::OutputChannel::new("c2", "Tasks");
-    bridge.apply(ember_editor::SessionUpdate::OutputChannels {
+    let ch1 = ember_client::editor::OutputChannel::new("c1", "Git");
+    let ch2 = ember_client::editor::OutputChannel::new("c2", "Tasks");
+    bridge.apply(ember_client::editor::SessionUpdate::OutputChannels {
         channels: vec![ch1, ch2],
         active_id: Some("c1".into()),
     });
@@ -596,16 +596,16 @@ fn bridge_handles_output_channels_and_extension_notifications() {
     bridge.clear_output_channel("c1");
 
     // Extension message update: forwarded whole, the workbench keeps the notifications (FR-L31.16).
-    let message = ember_editor::ExtensionMessage {
+    let message = ember_client::editor::ExtensionMessage {
         id: 1,
-        severity: ember_editor::MessageSeverity::Warning,
+        severity: ember_client::editor::MessageSeverity::Warning,
         message: "Extension warning".into(),
         source: Some("Rust Analyzer".into()),
-        actions: vec![ember_editor::MessageAction { title: "Retry".into(), handle: 0, is_close_affordance: false }],
+        actions: vec![ember_client::editor::MessageAction { title: "Retry".into(), handle: 0, is_close_affordance: false }],
         modal: false,
         detail: None,
     };
-    let action = bridge.apply(ember_editor::SessionUpdate::ExtensionMessage(message.clone()));
+    let action = bridge.apply(ember_client::editor::SessionUpdate::ExtensionMessage(message.clone()));
     assert_eq!(action, BridgeAction::ExtensionNotice(message));
 }
 
@@ -614,14 +614,14 @@ fn bridge_closed_clears_markers_for_that_file() {
     let mut bridge = WidgetBridge::new();
     let u1 = uri("/w/a.rs");
     let u2 = uri("/w/b.rs");
-    bridge.apply(ember_editor::SessionUpdate::Opened {
+    bridge.apply(ember_client::editor::SessionUpdate::Opened {
         uri: u1.clone(),
         generation: 1,
         text: "fn main() {}".into(),
         language_id: "rust".into(),
         tab_width: 4,
     });
-    bridge.apply(ember_editor::SessionUpdate::Opened {
+    bridge.apply(ember_client::editor::SessionUpdate::Opened {
         uri: u2.clone(),
         generation: 2,
         text: "fn test() {}".into(),
@@ -630,9 +630,9 @@ fn bridge_closed_clears_markers_for_that_file() {
     });
 
     // Populate problems for both files
-    bridge.apply(ember_editor::SessionUpdate::Problems {
+    bridge.apply(ember_client::editor::SessionUpdate::Problems {
         problems: vec![
-            ember_editor::diagnostics::Problem {
+            ember_client::editor::diagnostics::Problem {
                 uri: u1.clone(),
                 owner: "rustc".into(),
                 severity: Severity::Error,
@@ -641,7 +641,7 @@ fn bridge_closed_clears_markers_for_that_file() {
                 code: None,
                 range: r(0, 0, 0, 2),
             },
-            ember_editor::diagnostics::Problem {
+            ember_client::editor::diagnostics::Problem {
                 uri: u2.clone(),
                 owner: "rustc".into(),
                 severity: Severity::Warning,
@@ -655,7 +655,7 @@ fn bridge_closed_clears_markers_for_that_file() {
     assert_eq!(bridge.problems().len(), 2);
 
     // Close u1: markers for u1 are cleared, u2 remains
-    bridge.apply(ember_editor::SessionUpdate::Closed { uri: u1 });
+    bridge.apply(ember_client::editor::SessionUpdate::Closed { uri: u1 });
     assert_eq!(bridge.problems().len(), 1);
     assert_eq!(bridge.problems()[0].uri.path, "/w/b.rs");
 }
@@ -735,7 +735,7 @@ fn fr_l31_6_bridge_keeps_document_state_on_a_repeated_opened() {
 // and keeps the shown session, where it is stopped and the threads a pause goes to.
 #[test]
 fn fr_l31_42_bridge_passes_debug_updates_and_follows_the_shown_session() {
-    use ember_editor::debugger::{DebugUpdate, FrameInfo, SessionInfo, SessionState, ThreadInfo};
+    use ember_client::editor::debugger::{DebugUpdate, FrameInfo, SessionInfo, SessionState, ThreadInfo};
 
     let session = |id: &str, state: SessionState, thread_id: Option<i64>| SessionInfo {
         id: id.into(),
@@ -804,7 +804,7 @@ fn fr_l31_42_bridge_passes_debug_updates_and_follows_the_shown_session() {
 
     // A lost connection ends every session with it.
     bridge.apply(SessionUpdate::ConnectionLost { reason: "gone".into() });
-    assert_eq!(*bridge.debug(), ember_editor::DebugView::default());
+    assert_eq!(*bridge.debug(), ember_client::editor::DebugView::default());
 }
 
 // FR-L31.42: a frame selected below the top one is the focused frame, marked apart from the top
@@ -812,7 +812,7 @@ fn fr_l31_42_bridge_passes_debug_updates_and_follows_the_shown_session() {
 // running on, takes it away.
 #[test]
 fn fr_l31_42_bridge_keeps_a_focused_lower_frame_apart_from_the_top_frame() {
-    use ember_editor::debugger::{DebugUpdate, FrameInfo, SessionInfo, SessionState};
+    use ember_client::editor::debugger::{DebugUpdate, FrameInfo, SessionInfo, SessionState};
 
     let main = uri("/w/main.py");
     let util = uri("/w/util.py");

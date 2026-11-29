@@ -5,18 +5,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_client::api::Api;
-use ember_client::transcript::TranscriptItem;
-use ember_client::wire::{self, ApprovalDecision, NewSession};
-use ember_client::{Client, ClientConfig, ConnectionState};
+use ember_client::core::api::Api;
+use ember_client::core::transcript::TranscriptItem;
+use ember_client::core::wire::{self, ApprovalDecision, NewSession};
+use ember_client::core::{Client, ClientConfig, ConnectionState};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::devices::Devices;
 use ember_server::events::SessionStatus;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_transport::mem::MemNetwork;
-use ember_transport::Dialer;
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::Dialer;
 
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
     for _ in 0..500 {

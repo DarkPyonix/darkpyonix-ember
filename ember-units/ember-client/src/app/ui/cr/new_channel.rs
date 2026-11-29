@@ -17,10 +17,10 @@ use super::channels::Feed;
 use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, FilterChip, Label, NamedClickable, SheetFooter};
 use super::notice;
 use super::theme::*;
-use crate::ui::channels::{
+use crate::app::ui::channels::{
     agent_choices, create_error_text, default_new_project, AgentChoice, NewChannelDraft, Room, DEMO_NO_CREATE,
 };
-use crate::ui::project::{display_name, CloseAction, SettingsGuard, DISCARD_QUESTION};
+use crate::app::ui::project::{display_name, CloseAction, SettingsGuard, DISCARD_QUESTION};
 
 /// What the sheet holds between recompositions.
 #[derive(Clone)]
@@ -75,7 +75,7 @@ impl NewChannelState {
 
 /// The review hook (debug builds only): `EMBER_CR_NEWCHANNEL=1` with `EMBER_CR_ROUTE=channels`.
 fn review_hook() -> bool {
-    crate::ui::channels::new_channel_review_hook(
+    crate::app::ui::channels::new_channel_review_hook(
         std::env::var("EMBER_CR_NEWCHANNEL").ok().as_deref(),
         std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
         cfg!(debug_assertions),
@@ -100,7 +100,7 @@ fn review_sources() -> (Vec<String>, Vec<AgentChoice>) {
 }
 
 fn project_names() -> Vec<String> {
-    crate::services::try_services()
+    crate::app::services::try_services()
         .map(|s| {
             s.client.read(|st| {
                 st.projects()
@@ -114,8 +114,8 @@ fn project_names() -> Vec<String> {
 }
 
 /// The sessions of every project, for the member chips.
-fn all_sessions() -> Vec<ember_client::wire::SessionRecord> {
-    crate::services::try_services()
+fn all_sessions() -> Vec<crate::core::wire::SessionRecord> {
+    crate::app::services::try_services()
         .map(|s| {
             s.client.read(|st| {
                 st.projects()
@@ -176,13 +176,13 @@ fn create(st: &NewChannelState, feed: &Feed, open: &MutableState<Option<String>>
     st.busy.set(true);
     st.failure.set(None);
     let (st, feed, open) = (st.clone(), feed.clone(), open.clone());
-    crate::services::run_shared(
+    crate::app::services::run_shared(
         async move {
-            let api = crate::services::services().client.api();
+            let api = crate::app::services::services().client.api();
             let made = api.create_channel(&body).await?;
             // A failed re-read does not undo the create; the new room is added by hand then.
             let list = api.channels(None).await.ok();
-            Ok::<_, ember_client::api::ApiError>((made, list))
+            Ok::<_, crate::core::api::ApiError>((made, list))
         },
         move |r| {
             st.busy.set(false);
@@ -190,10 +190,10 @@ fn create(st: &NewChannelState, feed: &Feed, open: &MutableState<Option<String>>
                 Ok((made, list)) => {
                     let old = feed.rooms.get_untracked();
                     match list {
-                        Some(list) => feed.rooms.set(crate::ui::channels::rooms_from(&list, &old)),
-                        None => feed.rooms.update(|v| v.push(crate::ui::channels::room_from(&made))),
+                        Some(list) => feed.rooms.set(crate::app::ui::channels::rooms_from(&list, &old)),
+                        None => feed.rooms.update(|v| v.push(crate::app::ui::channels::room_from(&made))),
                     }
-                    if let Some(d) = crate::services::try_services().map(|s| s.ui.detail_open.clone()) {
+                    if let Some(d) = crate::app::services::try_services().map(|s| s.ui.detail_open.clone()) {
                         d.set(true);
                     }
                     open.set(Some(made.id));
@@ -366,7 +366,7 @@ mod review_tests {
 
     #[test]
     fn fr_l12_new_channel_button_keeps_full_opacity_in_demo_mode() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for live in [false, true] {
             let (mods, _) = sent(live);
             assert!(!mods.is_empty(), "the button sends its ring");
@@ -386,7 +386,7 @@ mod review_tests {
 
     #[test]
     fn fr_l12_new_channel_button_says_why_in_demo_mode() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_, demo) = sent(false);
         let name = format!("AccessibleName=String({:?})", format!("새 채널, {DEMO_NO_CREATE}"));
         assert!(demo.contains(&name), "the demo name carries the reason: {demo:?}");
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn fr_t10_new_channel_name_field_emits_controlled_text() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let st = NewChannelState::new();

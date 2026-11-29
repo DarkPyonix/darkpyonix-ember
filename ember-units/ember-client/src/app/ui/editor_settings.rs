@@ -1,6 +1,6 @@
 //! Settings of the Ember 에디터 window (SPEC FR-L31.17, `docs/INTENT.md` D47).
 //!
-//! The pure part of the settings lives in `ember_editor::settings`. This module is what the window
+//! The pure part of the settings lives in `crate::editor::settings`. This module is what the window
 //! adds: where the user's files are on this machine, the state the host keeps, writing one setting
 //! into `settings.json`, the user's `keybindings.json` against Ember's actions, and the settings
 //! view (a tab in the editor area, as in Code-OSS).
@@ -8,15 +8,15 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ember_editor::settings::{
+use crate::editor::settings::{
     parse_keybindings, parse_layer, set_setting, user_data_uri, ExcludeMatcher, KeybindingRule, SettingKind, SettingSchema,
     SettingsLayer, SettingsScope, SettingsScopes,
 };
-use ember_editor::{EditorSession, EditorSettings, ServerSettingsFile, SessionUpdate};
+use crate::editor::{EditorSession, EditorSettings, ServerSettingsFile, SessionUpdate};
 use serde_json::Value;
 
-use crate::editor_host::HostState;
-use crate::ui::keymap::{Action, Chord};
+use crate::app::editor_host::HostState;
+use crate::app::ui::keymap::{Action, Chord};
 
 /// The tab of the settings view. It is not a file: the host never opens, focuses or closes it.
 pub const SETTINGS_TAB: &str = "ember-settings:/설정";
@@ -279,7 +279,7 @@ pub fn file_tab_path(settings: &SettingsState, file: SettingsFile) -> Option<Str
 /// the same path by their scheme.
 pub fn saved_settings_file(settings: &SettingsState, update: &SessionUpdate) -> Option<SettingsFile> {
     let SessionUpdate::Saved { uri } = update else { return None };
-    let local = uri.scheme == ember_editor::settings::SCHEME_USER_DATA;
+    let local = uri.scheme == crate::editor::settings::SCHEME_USER_DATA;
     let is = |path: &Option<String>| path.as_deref() == Some(uri.path.as_str());
     if local && is(&settings.user_path) {
         Some(SettingsFile::User)
@@ -387,7 +387,7 @@ pub const SETTINGS_PAGE: usize = 100;
 
 /// The explorer rows `files.exclude` leaves: a row is dropped when a pattern matches it or a folder
 /// above it. Paths are taken relative to `root`.
-pub fn visible_tree_rows(rows: Vec<crate::ui::editor::TreeRow>, root: &str, matcher: &ExcludeMatcher) -> Vec<crate::ui::editor::TreeRow> {
+pub fn visible_tree_rows(rows: Vec<crate::app::ui::editor::TreeRow>, root: &str, matcher: &ExcludeMatcher) -> Vec<crate::app::ui::editor::TreeRow> {
     if matcher.is_empty() {
         return rows;
     }
@@ -545,13 +545,13 @@ pub mod view {
     use dioxus_compose::html::prelude::dioxus_elements::Key;
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, Signal, WritableExt};
     use dioxus_compose::html::prelude::*;
-    use ember_editor::settings::{search_settings, SettingKind, SettingSchema, SettingsScope};
+    use crate::editor::settings::{search_settings, SettingKind, SettingSchema, SettingsScope};
     use serde_json::Value;
 
     use super::{file_tab_path, parse_input, row_value, scope_error_banners, scope_label, value_text, SettingsFile, SETTINGS_PAGE, SETTINGS_TAB};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::page::{icon_px, icon_tone};
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::page::{icon_px, icon_tone};
+    use crate::app::ui::editor_workbench::Shared;
 
     #[derive(Clone, Copy)]
     struct Ui {
@@ -604,7 +604,7 @@ pub mod view {
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     /// Show the settings view and put the cursor in its search field.
@@ -907,6 +907,6 @@ mod tests {
     fn fr_l31_17_the_settings_tab_is_not_a_file() {
         assert!(is_settings_tab(SETTINGS_TAB));
         assert!(!is_settings_tab("/w/settings.json"));
-        assert_eq!(crate::ui::editor::base_name(SETTINGS_TAB), "설정");
+        assert_eq!(crate::app::ui::editor::base_name(SETTINGS_TAB), "설정");
     }
 }

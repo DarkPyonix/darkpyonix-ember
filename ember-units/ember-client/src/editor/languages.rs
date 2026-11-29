@@ -98,7 +98,7 @@ impl LanguageRegistry {
         }
         for (pat, id) in &self.by_pattern {
             let target = if pat.contains('/') { path } else { name };
-            if crate::selector::glob_match(pat, target) {
+            if crate::editor::selector::glob_match(pat, target) {
                 return id.clone();
             }
         }

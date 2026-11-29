@@ -1,5 +1,5 @@
 use super::*;
-use crate::terminal_stream::TerminalStatus;
+use crate::app::terminal_stream::TerminalStatus;
 use dioxus_compose::html::HtmlDom;
 use dioxus_core::use_hook;
 use std::cell::RefCell;
@@ -60,7 +60,7 @@ fn fr_l31_42_the_task_terminal_gives_the_outcome() {
 
     let failed = TerminalState { error: Some("refused".into()), status: TerminalStatus::Disconnected, ..Default::default() };
     assert!(matches!(outcome_of("build", &failed, false, short, IDLE), Some(TaskOutcome::Failed { message }) if message.starts_with("The task 'build' could not run")));
-    let retrying = TerminalState { reconnect: Some(crate::terminal_stream::ReconnectLine::Reconnecting), ..failed.clone() };
+    let retrying = TerminalState { reconnect: Some(crate::app::terminal_stream::ReconnectLine::Reconnecting), ..failed.clone() };
     assert_eq!(outcome_of("build", &retrying, false, short, IDLE), None, "an automatic reconnect is waited for");
 
     assert_eq!(outcome_of("watch", &running(), true, short, IDLE), None);

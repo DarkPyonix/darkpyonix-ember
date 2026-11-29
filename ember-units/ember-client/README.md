@@ -1,14 +1,21 @@
-# ember-app: Ember's native client (M3, SPEC §L)
+# ember-client: Ember's native client (M3, SPEC §L)
+
+One crate (INTENT D58): the modules under `src/` are the client core (`core`), the launcher and
+conversation UI (`app`), the editor core (`editor`, `editor_conn`), the OSE gateway (`gateway`),
+the IDE window bridge (`bridge`) and, behind the `ide-webview` feature, the standalone IDE
+window host (`ide_webview`). The binaries are `ember-app` (the GUI endpoint, this page) and
+`ember-ide-webview` (`cargo build --features ide-webview --bin ember-ide-webview`). The CLI
+endpoint is not built yet.
 
 The launcher and conversation UI, written in Rust on
 [dioxus-compose](https://github.com/DarkPyonix/dioxus-compose): `rsx!` components drawn by a
-Compose renderer, with **no webview** (E1, NFR-L2). All data comes from `ember-client`
-(`../core`): sync engine, state reducer, transcripts, cache.
+Compose renderer, with **no webview** (E1, NFR-L2). All data comes from the core module
+(`src/core/`): sync engine, state reducer, transcripts, cache.
 
 ## Run
 
 ```sh
-cd ember-units/ember-client/app
+cd ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # the main server (default shown)
 ```
 
@@ -19,7 +26,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run      # the main server (default
 | `EMBER_RELAY_URL` | (backend default) | The relay for that reach, `letify://<server peer id>@host:7443`. Beats the relay saved in 설정 |
 | `EMBER_DEMO_DATA` | off | `1` with no `EMBER_SERVER_URL`: the app serves demo data itself and contacts no server (demo only) |
 | `EMBER_DATA_DIR` | `<OS data dir>/ember` | Cache (`client-cache.json`), prefs (`prefs.json`), `exports/` |
-| `EMBER_LOG` | `warn,ember_app=info,ember_client=info` | `tracing` filter |
+| `EMBER_LOG` | `warn,ember_client::app=info,ember_client::core=info` | `tracing` filter |
 | `DIOXUS_COMPOSE_RENDERER_DIR` | (download) | Use a renderer you built instead of the released one (absolute path) |
 
 The OS data dir is `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` (or
@@ -37,7 +44,7 @@ cargo run --config 'patch."https://github.com/DarkPyonix/dioxus-compose".dioxus-
 ## Android
 
 The same screens run on Android as one APK (FR-L36, #770), built the way the compose-rust
-samples are: this crate is also a `cdylib`, `src/android.rs` declares the entry with
+samples are: this crate is also a `cdylib`, `src/app/android.rs` declares the entry with
 `compose_rust::android_application!`, and dx (dioxus-cli 0.7, the packager only) generates the
 Gradle project into which compose-rust's build script puts the renderer's Kotlin.
 
@@ -47,7 +54,7 @@ target (`rustup target add aarch64-linux-android`) and a JDK no newer than 21 in
 (the Android Gradle plugin's `jlink` step fails above 21).
 
 ```sh
-cd ember-units/ember-client/app
+cd ember-units/ember-client
 JAVA_HOME=$(/usr/libexec/java_home -v 21) ./scripts/build-android.sh     # debug APK, arm64-v8a
 adb install -r target/dx/ember-app/debug/android/app/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
@@ -56,7 +63,7 @@ adb shell am start -n dev.darkpyonix.ember/dev.dioxus.main.MainActivity \
     --es EMBER_SERVER_URL http://192.168.0.10:8740                       # a main server
 ```
 
-The script is `dx build --platform android --target aarch64-linux-android` with
+The script is `dx build --bin ember-app --platform android --target aarch64-linux-android` with
 `COMPOSE_RUST_ANDROID_KOTLIN_DIR` set to the generated project's Kotlin source root, so that
 compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 (`GRADLE_OPTS=-Dorg.gradle.daemon=false`: dx generates the Gradle project, so there is no
@@ -65,8 +72,8 @@ compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 | Piece | What |
 |---|---|
 | `android/MainActivity.kt` | The Activity (named by `android_main_activity` in `Dioxus.toml`). It sets `EMBER_DATA_DIR` to the application's files directory, passes the launch settings, and sends the system back to the app. Its package (`dev.dioxus.main`) and the library name (`libmain.so`) are dx's; the application id is `dev.darkpyonix.ember` |
-| `src/android.rs` | The entry point and the JNI function behind back |
-| `src/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
+| `src/app/android.rs` | The entry point and the JNI function behind back |
+| `src/app/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
 
 The launch settings are the string extras `EMBER_DEMO_DATA`, `EMBER_SERVER_URL`,
 `EMBER_CR_SHELL` and `EMBER_CR_ROUTE`, read as the variables of the same names. Only a
@@ -156,28 +163,28 @@ crate version as `versionName`.
 `cargo test` runs the view-model, prefs, config, IDE, export and server-shape unit tests, and
 `tests/no_webview.rs` (NFR-L2): no webview crate in the resolved dependency graph on any
 target, no webview API named in the app's or `ember-client`'s sources.
-`../../../.github/scripts/checks/check-no-webview.sh` does the same without compiling (CI job `no-webview`).
+`../../.github/scripts/checks/check-no-webview.sh` does the same without compiling (CI job `no-webview`).
 
 ## Structure
 
 | File | What |
 |---|---|
-| `src/main.rs` | One line: `ember_app::launch()` |
-| `src/lib.rs` | `launch()`: runtime, `Client::new` (loads cache) + `start`, services, window |
-| `src/config.rs` | `EMBER_SERVER_URL`, data paths |
-| `src/services.rs` | Global services; `run()` = tokio work then a UI-thread continuation |
-| `src/bridge.rs` | `Client::subscribe` / `watch_revision` → sync signals; refresh of accounts, agents, computers |
-| `src/server.rs` | Endpoints `ember-client` does not wrap yet: accounts, computers, session computer, IDE targets, create-with-account |
-| `src/model.rs` | Pure view models: project badges, rows, search, time, outbox (FR-L6) |
-| `src/prefs.rs` | Per-device choices: last-used per project (FR-L8), last project, IDE target (FR-L7) |
-| `src/ide.rs` | "Open IDE": URL safety check and OS URL handler |
-| `src/export.rs` | Session export (FR-L9): the server's export file plus the reduced transcript |
-| `src/ui/mod.rs` | Root: `Scaffold` + adaptive `Navigation` (bar / rail / sidebar), routes |
-| `src/ui/launcher.rs` | Main screen (FR-L1–L4) |
-| `src/ui/conversation.rs` | Conversation view (FR-L5–L7) |
-| `src/ui/new_session.rs` | New session dialog (FR-L8) |
-| `src/ui/search.rs` | Search (FR-L9): server full-text hits (FR-S4), then title/detail matches |
-| `src/ui/compat.rs` | Stand-ins for widgets dioxus-compose does not have yet |
+| `src/bin/ember-app.rs` | One line: `ember_client::app::launch()` |
+| `src/app/mod.rs` | `launch()`: runtime, `Client::new` (loads cache) + `start`, services, window |
+| `src/app/config.rs` | `EMBER_SERVER_URL`, data paths |
+| `src/app/services.rs` | Global services; `run()` = tokio work then a UI-thread continuation |
+| `src/app/bridge.rs` | `Client::subscribe` / `watch_revision` → sync signals; refresh of accounts, agents, computers |
+| `src/app/server.rs` | Endpoints the core does not wrap yet: accounts, computers, session computer, IDE targets, create-with-account |
+| `src/app/model.rs` | Pure view models: project badges, rows, search, time, outbox (FR-L6) |
+| `src/app/prefs.rs` | Per-device choices: last-used per project (FR-L8), last project, IDE target (FR-L7) |
+| `src/app/ide.rs` | "Open IDE": URL safety check and OS URL handler |
+| `src/app/export.rs` | Session export (FR-L9): the server's export file plus the reduced transcript |
+| `src/app/ui/mod.rs` | Root: `Scaffold` + adaptive `Navigation` (bar / rail / sidebar), routes |
+| `src/app/ui/launcher.rs` | Main screen (FR-L1–L4) |
+| `src/app/ui/conversation.rs` | Conversation view (FR-L5–L7) |
+| `src/app/ui/new_session.rs` | New session dialog (FR-L8) |
+| `src/app/ui/search.rs` | Search (FR-L9): server full-text hits (FR-S4), then title/detail matches |
+| `src/app/ui/compat.rs` | Stand-ins for widgets dioxus-compose does not have yet |
 
 ### Reactivity
 
@@ -191,7 +198,7 @@ pattern).
 
 ## Stand-ins (swap when the widget lands)
 
-| Stand-in (`src/ui/compat.rs`) | Replaced by |
+| Stand-in (`src/app/ui/compat.rs`) | Replaced by |
 |---|---|
 | `Badge`, `Dot`, bullet in nav titles | Chip/badge widget (dioxus-compose M9, ~10-08) |
 | `MessageText` (plain `Text`) | `dioxus-compose-markdown` `Markdown` / `MarkdownStream` (~10-14), text selection (M9) |

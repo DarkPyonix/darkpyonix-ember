@@ -1,7 +1,7 @@
 //! Find and replace in the open file (D38, #440, #628): the pure model. Columns are UTF-16 code units, as
 //! the widget counts them. No renderer.
 
-use ember_app::ui::find::{
+use ember_client::app::ui::find::{
     cached_doc_matches, cached_matches, count_text, find_matches, find_matches_capped,
     find_nav_match, next_match, replace_edits, FindBarState, FindOptions, Match,
     MAX_FIND_MATCHES, MAX_MATCHES,

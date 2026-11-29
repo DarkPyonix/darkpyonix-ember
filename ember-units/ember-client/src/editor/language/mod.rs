@@ -1,7 +1,7 @@
 //! FR-L31.13: language features beyond diagnostics, hover data, CodeLens and inline completions.
 //!
 //! The extension host registers a provider per feature and document selector
-//! ([`ember_editor_conn::language`], kept in [`crate::registry`]). The window asks for a feature
+//! ([`crate::editor_conn::language`], kept in [`crate::editor::registry`]). The window asks for a feature
 //! with a [`LanguageRequest`]; the session core asks the matching providers and answers with
 //! [`LanguageUpdate`]s. Edits (an accepted completion, formatting, a rename, a code action) reach an
 //! open document as `EditCode` commands for its widget, so they join the reader's undo history and
@@ -21,9 +21,9 @@ pub mod completion;
 pub mod edits;
 pub mod navigation;
 
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 
-use crate::coords::{WidgetPos, WidgetRange};
+use crate::editor::coords::{WidgetPos, WidgetRange};
 
 pub use assist::{CodeAction, Parameter, RenameLocation, Signature, SignatureHelp};
 pub use completion::{CompletionItem, CompletionList};

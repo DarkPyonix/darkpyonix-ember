@@ -11,7 +11,7 @@ fn manifest_dir() -> &'static Path {
 #[test]
 fn fr_e6_the_crate_is_not_published_and_excludes_the_fixture_folder() {
     let manifest = std::fs::read_to_string(manifest_dir().join("Cargo.toml")).unwrap();
-    assert!(manifest.lines().any(|l| l.trim() == "publish = false"), "ember-editor must stay unpublished");
+    assert!(manifest.lines().any(|l| l.trim() == "publish = false"), "ember-client must stay unpublished");
     let exclude = manifest.lines().find(|l| l.trim_start().starts_with("exclude")).expect("an exclude list");
     assert!(exclude.contains("tests/fixtures/**"), "{exclude}");
 }

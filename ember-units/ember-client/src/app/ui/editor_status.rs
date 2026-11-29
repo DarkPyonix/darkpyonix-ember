@@ -3,7 +3,7 @@
 //! `ChangeEncodingAction`, `ChangeLanguageAction`). Pure; the window draws the items in the status
 //! bar and the pickers in the palette sheet (`editor_workbench`).
 
-use ember_editor::{DocumentFormat, Encoding, EncodingMode, Eol, Indentation, IndentationAction, LanguageInfo};
+use crate::editor::{DocumentFormat, Encoding, EncodingMode, Eol, Indentation, IndentationAction, LanguageInfo};
 
 use super::palette::{IndentationSizeFor, Item, Mode, Payload};
 

@@ -25,7 +25,7 @@
 //! gives every document a `generation` that the UI uses as the node key and passes back with
 //! every event; events from an older generation are dropped.
 
-use crate::coords::{WidgetPos, WidgetRange};
+use crate::editor::coords::{WidgetPos, WidgetRange};
 
 /// Bytes of one FR-38 `DecorationRecord` (`DECORATION_LEN` in `compose-rust`).
 pub const DECORATION_RECORD_LEN: usize = 44;
@@ -93,7 +93,7 @@ impl DecorationKind {
 }
 
 /// A decoration id (record `id: u64`). Never 0 (0 means "not clickable, not reported").
-/// See [`crate::ids`] for how ids are made stable.
+/// See [`crate::editor::ids`] for how ids are made stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DecorationId(pub u64);
 

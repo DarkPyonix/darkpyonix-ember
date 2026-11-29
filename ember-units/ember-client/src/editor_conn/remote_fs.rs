@@ -15,9 +15,9 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::ipc::{IpcClient, IpcSubscription, IpcValue};
-use crate::uri::UriComponents;
-use crate::{Error, Result};
+use crate::editor_conn::ipc::{IpcClient, IpcSubscription, IpcValue};
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::{Error, Result};
 
 pub const CHANNEL: &str = "remoteFilesystem";
 

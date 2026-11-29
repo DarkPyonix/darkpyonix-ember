@@ -1,15 +1,15 @@
 //! State classes for the workbench chrome (FR-L14, INTENT D23, #143).
 //!
-//! The renderer's stylo does not parse `:has()`, so `ember-units/ember-client/app/assets/code-oss/workbench-has.patch`
+//! The renderer's stylo does not parse `:has()`, so `ember-units/ember-client/assets/code-oss/workbench-has.patch`
 //! turns each `:has()` rule into a class on the element that owned the rule. These functions
 //! decide which classes an element carries. They are plain, so each class has a unit test without
 //! rendering. [`chrome`] is the HTML page that calls them (dioxus-compose FR-34), and
 //! [`view::WorkbenchChrome`] places it in a Compose tree with the vendored stylesheets.
 
 /// Vendored Code-OSS CSS, with Ember's `:has()` rewrites applied.
-pub const VIEWS_CSS: &str = include_str!("../../assets/code-oss/views.css");
-pub const TITLEBAR_CSS: &str = include_str!("../../assets/code-oss/titlebarpart.css");
-pub const ACTION_WIDGET_CSS: &str = include_str!("../../assets/code-oss/actionWidget.css");
+pub const VIEWS_CSS: &str = include_str!("../../../assets/code-oss/views.css");
+pub const TITLEBAR_CSS: &str = include_str!("../../../assets/code-oss/titlebarpart.css");
+pub const ACTION_WIDGET_CSS: &str = include_str!("../../../assets/code-oss/actionWidget.css");
 
 fn join(base: &str, extra: &[(bool, &str)]) -> String {
     let mut out = String::from(base);

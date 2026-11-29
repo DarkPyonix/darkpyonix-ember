@@ -26,7 +26,7 @@
 //! `Set-Cookie` and every other header pass both ways unchanged. The gateway names no transport
 //! backend type (`FR-N5`): a relay stream is whatever [`Dial`] opens, and [`RelayTarget`] dials
 //! `ws(s)://<server><relay>` with the server token, as the Ember editor does over HTTP
-//! (`ember-units/ember-client/app/src/editor_reach.rs`).
+//! (`ember-units/ember-client/src/app/editor_reach.rs`).
 
 use std::fmt;
 use std::future::Future;

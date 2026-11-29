@@ -1,9 +1,9 @@
 //! `EditorSession` against a real OSE server. Ignored by default and gated on `EMBER_OSE_SERVER`
-//! (the same server binary `ember-units/ember-client/editor-conn/tests/live_ose.rs` uses):
+//! (the same server binary `ember-units/ember-client/tests/live_ose.rs` uses):
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --manifest-path ember-units/ember-client/editor/Cargo.toml --test live_session -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture
 //! ```
 //!
 //! Flow: start the server on a free port (flags as `ember/proxy/dpx`), `EditorSession::connect_tcp` on
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ember_editor::{
+use ember_client::editor::{
     DecorationKind, EditorSession, HoverPhase, SessionConfig, SessionUpdate, Severity, WidgetCommand, WidgetEvent, WidgetPos,
     WidgetRange,
 };
@@ -394,7 +394,7 @@ async fn live_session_explorer_create_rename_delete() {
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     let link_str = link.to_str().unwrap().to_string();
     assert!(
-        matches!(session.create_file(&link_str, "x.txt").await, Err(ember_editor::Error::Path(ember_editor::paths::PathError::Symlink))),
+        matches!(session.create_file(&link_str, "x.txt").await, Err(ember_client::editor::Error::Path(ember_client::editor::paths::PathError::Symlink))),
         "nothing is created inside a symlinked directory"
     );
     assert!(!outside.join("x.txt").exists());
@@ -412,7 +412,7 @@ async fn live_session_explorer_create_rename_delete() {
     std::os::unix::fs::symlink(&outside, &mid_link).unwrap();
     let mid_path = format!("{ws_str}/mid_parent/mid_link/nested");
     assert!(
-        matches!(session.create_file(&mid_path, "escape.txt").await, Err(ember_editor::Error::Path(ember_editor::paths::PathError::Symlink))),
+        matches!(session.create_file(&mid_path, "escape.txt").await, Err(ember_client::editor::Error::Path(ember_client::editor::paths::PathError::Symlink))),
         "symlink in the middle of a path is refused"
     );
 
@@ -430,7 +430,7 @@ async fn live_session_explorer_create_rename_delete() {
         text: "dirty text".into(),
     }).unwrap();
     assert!(
-        matches!(session.rename_path(&open_file, "open2.txt").await, Err(ember_editor::Error::Path(ember_editor::paths::PathError::Dirty))),
+        matches!(session.rename_path(&open_file, "open2.txt").await, Err(ember_client::editor::Error::Path(ember_client::editor::paths::PathError::Dirty))),
         "rename of an open dirty file is refused"
     );
     session.widget_event(open_uri.clone(), generation, WidgetEvent::CodeSaveRequested { version: 1 }).unwrap();
@@ -444,12 +444,12 @@ async fn live_session_explorer_create_rename_delete() {
     session.close(open_uri).unwrap();
 
     // Paths the explorer must not touch are refused before anything is sent.
-    use ember_editor::paths::PathError;
-    let refused = |r: Result<String, ember_editor::Error>| matches!(r, Err(ember_editor::Error::Path(_)));
+    use ember_client::editor::paths::PathError;
+    let refused = |r: Result<String, ember_client::editor::Error>| matches!(r, Err(ember_client::editor::Error::Path(_)));
     assert!(refused(session.create_file(&ws_str, "../escape.txt").await));
     assert!(refused(session.create_file(root.to_str().unwrap(), "x.txt").await));
     assert!(refused(session.rename_path(&ws_str, "x").await));
-    assert!(matches!(session.delete_path(&ws_str, true).await, Err(ember_editor::Error::Path(PathError::FolderRoot))));
+    assert!(matches!(session.delete_path(&ws_str, true).await, Err(ember_client::editor::Error::Path(PathError::FolderRoot))));
     assert!(ws.is_dir());
     assert!(!root.join("escape.txt").exists());
     session.shutdown().await;
@@ -475,7 +475,7 @@ async fn live_session_probe_hover_codelens_inline() {
 
     // Pack and install the probe the way the regression harness installs extensions.
     let vsix = root.join("ember-probe.vsix");
-    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/scripts/ose/regression/probe/pack.py");
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/ose/regression/probe/pack.py");
     let st = Command::new("python3").arg("-I").arg(&pack).arg(&vsix).status().expect("python3");
     assert!(st.success(), "pack.py failed");
     let ext = root.join("ext");

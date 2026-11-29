@@ -1,5 +1,5 @@
 //! FR-L31.13 in the session core: [`LanguageRequest`]s in, provider calls out, replies back as
-//! [`LanguageUpdate`]s and widget edits. See [`crate::language`] for the data and what each
+//! [`LanguageUpdate`]s and widget edits. See [`crate::editor::language`] for the data and what each
 //! feature does.
 //!
 //! One request per feature is alive at a time: a new one cancels the calls of the one before it
@@ -8,22 +8,22 @@
 
 use std::collections::HashMap;
 
-use ember_editor_conn::exthost;
-use ember_editor_conn::language::{self as calls, CodeActionTrigger, CompletionTrigger, LanguageFeature, SignatureTrigger};
-use ember_editor_conn::rpc::Reply;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost;
+use crate::editor_conn::language::{self as calls, CodeActionTrigger, CompletionTrigger, LanguageFeature, SignatureTrigger};
+use crate::editor_conn::rpc::Reply;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
 use super::{Effect, Pending, ReadPurpose, SessionCore, SessionUpdate, Token};
-use crate::coords::{WidgetPos, WidgetRange};
-use crate::document::decode;
-use crate::language::assist::{parse_code_actions, parse_rename_location, parse_signature_help, word_at};
-use crate::language::completion::{inflate_item, parse_suggest_result};
-use crate::language::edits::{apply_text_edits, parse_text_edits, reject_reason, widget_order};
-use crate::language::navigation::{merge_locations, parse_document_symbols, parse_locations};
-use crate::language::{CodeAction, CompletionItem, EditSummary, Feature, LanguageRequest, LanguageUpdate, Location, TextEdit, WorkspaceEdit};
-use crate::registry::{KindTag, ProviderKind};
-use crate::widget::WidgetCommand;
+use crate::editor::coords::{WidgetPos, WidgetRange};
+use crate::editor::document::decode;
+use crate::editor::language::assist::{parse_code_actions, parse_rename_location, parse_signature_help, word_at};
+use crate::editor::language::completion::{inflate_item, parse_suggest_result};
+use crate::editor::language::edits::{apply_text_edits, parse_text_edits, reject_reason, widget_order};
+use crate::editor::language::navigation::{merge_locations, parse_document_symbols, parse_locations};
+use crate::editor::language::{CodeAction, CompletionItem, EditSummary, Feature, LanguageRequest, LanguageUpdate, Location, TextEdit, WorkspaceEdit};
+use crate::editor::registry::{KindTag, ProviderKind};
+use crate::editor::widget::WidgetCommand;
 
 /// What an outstanding call of this module is for.
 #[derive(Debug, Clone)]
@@ -462,7 +462,7 @@ impl SessionCore {
             (None, None, Some(handle)) => {
                 let lines = self.docs.get(&ctx.key).map(|d| d.lines()).unwrap_or_default();
                 let last = lines.len().saturating_sub(1);
-                let end = WidgetPos::new(last as u32, lines.get(last).map_or(0, |l| crate::coords::utf16_len(l)));
+                let end = WidgetPos::new(last as u32, lines.get(last).map_or(0, |l| crate::editor::coords::utf16_len(l)));
                 let full = WidgetRange::new(WidgetPos::default(), end);
                 calls::provide_document_range_formatting_edits(handle, &ctx.uri, full.to_exthost(), tab, spaces)
             }
@@ -491,11 +491,11 @@ impl SessionCore {
 
     // ---- rename ---------------------------------------------------------------------------------
 
-    fn lang_word(&self, key: &str, pos: WidgetPos) -> Option<crate::language::RenameLocation> {
+    fn lang_word(&self, key: &str, pos: WidgetPos) -> Option<crate::editor::language::RenameLocation> {
         self.docs.get(key).and_then(|d| d.line(pos.line)).and_then(|line| word_at(line, pos))
     }
 
-    fn lang_rename_ready(&mut self, uri: UriComponents, key: &str, pos: WidgetPos, location: Option<crate::language::RenameLocation>) {
+    fn lang_rename_ready(&mut self, uri: UriComponents, key: &str, pos: WidgetPos, location: Option<crate::editor::language::RenameLocation>) {
         match location.or_else(|| self.lang_word(key, pos)) {
             Some(l) => self.lang_ui(LanguageUpdate::RenameReady { uri, pos, range: l.range, placeholder: l.text }),
             None => self.lang_ui(LanguageUpdate::RenameRejected { uri, reason: None }),
@@ -727,7 +727,7 @@ impl SessionCore {
         let Some(mut action) = self.lang.actions.as_ref().and_then(|s| s.actions.get(index).cloned()) else { return };
         if let Some(v) = &resolved {
             action.edit = v.get("edit").and_then(WorkspaceEdit::from_json).or(action.edit);
-            action.command = v.get("command").and_then(crate::codelens::CommandDto::from_json).or(action.command);
+            action.command = v.get("command").and_then(crate::editor::codelens::CommandDto::from_json).or(action.command);
         }
         self.lang_end_actions(None);
         if let Some(edit) = action.edit.filter(|e| !e.is_empty()) {

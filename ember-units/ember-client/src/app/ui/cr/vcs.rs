@@ -1,7 +1,7 @@
 //! compose-rust version of the 버전 관리 (VCS) screen (FR-L19, INTENT D34, `docs/DESIGN.md` section 6.6).
 //!
 //! Pure decisions (sections, tabs, ahead/behind text, diff parsing, line/hunk/file staging,
-//! file tree, commit validation, merge gate) are re-exported from `crate::ui::vcs`.
+//! file tree, commit validation, merge gate) are re-exported from `crate::app::ui::vcs`.
 //!
 //! The repository view loads the selected project's server or demo data asynchronously.
 //! When `std::env::var("EMBER_CR_ROUTE") == Ok("vcs")`, sample data from mockup v8 is used
@@ -13,9 +13,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use compose_rust::runtime::{delay, key, launched_effect, mutable_state_of, remember, remember_with_key, MutableState};
-use crate::ui::window_size::current_window_size;
-use crate::ui::vcs::{can_approve_pr, merge_method_text, pr_created_notice, pr_merge_method_label, pr_review_notice, PR_DELETE_BRANCH_LABEL, PR_DELETE_BRANCH_NOTE, PR_MERGE_METHODS, PR_SELF_APPROVAL_DISALLOWED, copy_sha_to_clipboard, filter_history_entries, HistoryFilter, branch_switch_allowed, branch_matches, branch_bar_text, BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE, commit_action_branch_line, commit_failure_reloads_snapshot, commit_action_gate, commit_action_key, commit_detail_from, commit_detail_view, commit_files_shown, fetch_commit_detail, file_stat_text, run_branch_from, run_commit_cherry_pick, run_commit_revert, snapshot_dirty, CommitAction, CommitDetailLoad, CommitDetailView, choice_label, fetch_conflict, run_resolve, ConflictChoice, ConflictStep, cancel_preview, confirm, ResolveTap, ConflictFile, ConflictLoad, ConflictSegment, fetch_stashes, run_stash_action, run_stash_push, stash_action_notice, stash_from, StashAction, StashEntry, StashLoad, fetch_history, history_append, history_from, fetch_prs, prs_from, PrEntry, PrFilter, PrLoad, section_count_with, section_count_with_branches, fetch_branches, branches_from, split_branches, branch_bar_fractions, worktree_tail, branch_create_body, stash_now_gate, stash_now_error, BranchEntry, BranchLoad, HistoryEntry, HistoryLoad, HistoryRef, Load, fetch_snapshot, load_from, CommitRequest, plan_staging, run_commit, run_remote, git_call, valid_branch_name, failure_text, CONFLICT_PREVIEW_LINES, amend_warning, amend_button_label, amend_tap, AmendTap, armed_label_visible, delete_tap, disarm_if_matches, stash_button_label, stash_button_text, stash_tap, stash_tap_key, DeleteTap, STASH_ARM_TIMEOUT_MS, STASH_DIRTY_WARNING, STASH_POP_NOTE, section_count_with_team, team_rows, team_rows_with_pr_load, resolve_team_pr_load, apply_team_row_snapshot_and_mode, MemberCwd, TeamMember, TeamRow, TeamPrStatus, fetch_pr_detail, pr_detail_from, run_pr_review, run_pr_merge, run_pr_create, review_request_gate, pr_create_gate, review_tap, ReviewTap, pr_action_key, review_button_label, review_draft_key, is_stale_head, clean_body, merge_button_state, merge_button_text, MERGE_METHOD_TEXT, PrDetailLoad, PrDetailView, CheckClass, ReviewerState, banner_sub, banner_title, fetch_merge_state, banner_button_text, merge_tap, merge_tap_key, run_merge_abort, run_merge_commit, MergeAction, MergeLoad, MergeView, MERGE_ABORT_NOTE, MERGE_COMMIT_NOTE, merge_answer_reloads, pick_all_key, pick_all_note, pick_all_text};
-use ember_client::api::{GitPrMergeMethod, GitPrReviewAction};
+use crate::app::ui::window_size::current_window_size;
+use crate::app::ui::vcs::{can_approve_pr, merge_method_text, pr_created_notice, pr_merge_method_label, pr_review_notice, PR_DELETE_BRANCH_LABEL, PR_DELETE_BRANCH_NOTE, PR_MERGE_METHODS, PR_SELF_APPROVAL_DISALLOWED, copy_sha_to_clipboard, filter_history_entries, HistoryFilter, branch_switch_allowed, branch_matches, branch_bar_text, BRANCH_SWITCH_NOTE, BRANCH_CREATE_NOTE, STASH_NOW_NOTE, commit_action_branch_line, commit_failure_reloads_snapshot, commit_action_gate, commit_action_key, commit_detail_from, commit_detail_view, commit_files_shown, fetch_commit_detail, file_stat_text, run_branch_from, run_commit_cherry_pick, run_commit_revert, snapshot_dirty, CommitAction, CommitDetailLoad, CommitDetailView, choice_label, fetch_conflict, run_resolve, ConflictChoice, ConflictStep, cancel_preview, confirm, ResolveTap, ConflictFile, ConflictLoad, ConflictSegment, fetch_stashes, run_stash_action, run_stash_push, stash_action_notice, stash_from, StashAction, StashEntry, StashLoad, fetch_history, history_append, history_from, fetch_prs, prs_from, PrEntry, PrFilter, PrLoad, section_count_with, section_count_with_branches, fetch_branches, branches_from, split_branches, branch_bar_fractions, worktree_tail, branch_create_body, stash_now_gate, stash_now_error, BranchEntry, BranchLoad, HistoryEntry, HistoryLoad, HistoryRef, Load, fetch_snapshot, load_from, CommitRequest, plan_staging, run_commit, run_remote, git_call, valid_branch_name, failure_text, CONFLICT_PREVIEW_LINES, amend_warning, amend_button_label, amend_tap, AmendTap, armed_label_visible, delete_tap, disarm_if_matches, stash_button_label, stash_button_text, stash_tap, stash_tap_key, DeleteTap, STASH_ARM_TIMEOUT_MS, STASH_DIRTY_WARNING, STASH_POP_NOTE, section_count_with_team, team_rows, team_rows_with_pr_load, resolve_team_pr_load, apply_team_row_snapshot_and_mode, MemberCwd, TeamMember, TeamRow, TeamPrStatus, fetch_pr_detail, pr_detail_from, run_pr_review, run_pr_merge, run_pr_create, review_request_gate, pr_create_gate, review_tap, ReviewTap, pr_action_key, review_button_label, review_draft_key, is_stale_head, clean_body, merge_button_state, merge_button_text, MERGE_METHOD_TEXT, PrDetailLoad, PrDetailView, CheckClass, ReviewerState, banner_sub, banner_title, fetch_merge_state, banner_button_text, merge_tap, merge_tap_key, run_merge_abort, run_merge_commit, MergeAction, MergeLoad, MergeView, MERGE_ABORT_NOTE, MERGE_COMMIT_NOTE, merge_answer_reloads, pick_all_key, pick_all_note, pick_all_text};
+use crate::core::api::{GitPrMergeMethod, GitPrReviewAction};
 use serde_json::{json, Value};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
@@ -24,7 +24,7 @@ use compose_rust::{
     WindowSizeClass,
 };
 
-pub use crate::ui::vcs::{
+pub use crate::app::ui::vcs::{
     ahead_behind_text, bar_fractions, build_tree, check_glyph, check_of, commit_enabled,
     commit_label, effective_tab, fetched_text, folder_check, merge_gate, pane_layout, pane_tabs,
     parse_hunk_header, parse_unified, pick_project, remote_action, repo_projects, route_section,
@@ -32,10 +32,10 @@ pub use crate::ui::vcs::{
     CiState, DiffLine, FileDiff, FileStaging, FileStatus, Hunk, LineKind, PaneLayout, PaneTab,
     RemoteAction, RepoSnapshot, ReviewState, Section, SectionNav, Staging, TreeRow, SOON,
 };
-use crate::ui::coexist::SharedUi;
-use crate::ui::project::{display_name, project_boxes, ProjectBox};
-use crate::ui::shell::NavMenu;
-use crate::ui::Route;
+use crate::app::ui::coexist::SharedUi;
+use crate::app::ui::project::{display_name, project_boxes, ProjectBox};
+use crate::app::ui::shell::NavMenu;
+use crate::app::ui::Route;
 
 use super::components::{
     AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, EmberCard, EmberField, EmberSheetSized, FieldOptions, InsetPanel, Label, PopExtra, PopKind, PopMenu, PopRow, PopoverMenuWith,
@@ -59,14 +59,14 @@ pub(super) struct Actions {
 }
 
 impl Actions {
-    fn finish(&self, what: &'static str, task: impl std::future::Future<Output = Result<String, ember_client::api::ApiError>> + Send + 'static) {
+    fn finish(&self, what: &'static str, task: impl std::future::Future<Output = Result<String, crate::core::api::ApiError>> + Send + 'static) {
         self.finish_with(what, task, || {});
     }
 
-    fn finish_with(&self, what: &'static str, task: impl std::future::Future<Output = Result<String, ember_client::api::ApiError>> + Send + 'static, mut on_success: impl FnMut() + Send + 'static) {
+    fn finish_with(&self, what: &'static str, task: impl std::future::Future<Output = Result<String, crate::core::api::ApiError>> + Send + 'static, mut on_success: impl FnMut() + Send + 'static) {
         let reload = self.reload.clone();
         // FR-W4d: no watch refresh while the call runs; a success reloads by itself.
-        crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&self.project, task), move |result| {
+        crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&self.project, task), move |result| {
             notice::post(match result {
                 Ok(text) => {
                     on_success();
@@ -110,7 +110,7 @@ impl Actions {
             return;
         }
         let (project, reload) = (self.project.clone(), self.reload.clone());
-        crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&project.clone(), async move { run_stash_push(&project, "", false).await }), move |result| {
+        crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&project.clone(), async move { run_stash_push(&project, "", false).await }), move |result| {
             match result {
                 Ok(()) => {
                     notice::post("스태시를 만들었습니다".to_string());
@@ -461,11 +461,11 @@ pub fn Unavailable(section: Section) {
     });
 }
 
-const ICON_GIT_SVG: &str = include_str!("../../../assets/nav/git.svg");
-const ICON_USERS_SVG: &str = include_str!("../../../assets/nav/users.svg");
-const ICON_FOLDER_SVG: &str = include_str!("../../../assets/nav/folder.svg");
-const ICON_CHEVRON_DOWN_SVG: &str = include_str!("../../../assets/nav/chevron-down.svg");
-const ICON_CHEVRON_RIGHT_SVG: &str = include_str!("../../../assets/nav/chevron-right.svg");
+const ICON_GIT_SVG: &str = include_str!("../../../../assets/nav/git.svg");
+const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
+const ICON_FOLDER_SVG: &str = include_str!("../../../../assets/nav/folder.svg");
+const ICON_CHEVRON_DOWN_SVG: &str = include_str!("../../../../assets/nav/chevron-down.svg");
+const ICON_CHEVRON_RIGHT_SVG: &str = include_str!("../../../../assets/nav/chevron-right.svg");
 
 const ICON_FILE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5"/></svg>"#;
 const ICON_CLOCK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>"#;
@@ -971,7 +971,7 @@ fn RepoBarWithActions(
 
     let proj_id = project.id.clone();
     let proj_name = display_name(&project.id);
-    let repo_line = crate::ui::vcs::repo_card_line(project, snap);
+    let repo_line = crate::app::ui::vcs::repo_card_line(project, snap);
     let chosen_proj = projects.iter().position(|(id, _)| id == &proj_id);
 
     let p_projects = projects.to_vec();
@@ -1470,7 +1470,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
                                 Label(sign_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                             }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = crate::ui::fonts::text_role(TypeRole::Mono), font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
+                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = crate::app::ui::fonts::text_role(TypeRole::Mono), font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                         }) };
                     }
@@ -1875,9 +1875,9 @@ spacing = SP[1], content = move || {
                 move || {
                     if let Some((actions, snap, staging)) = &commit {
                         let needs_confirm = amend_state.get() && amend_warning(snap).is_some();
-                        match amend_tap(needs_confirm, click_armed.get(), crate::demo::now_ms()) {
+                        match amend_tap(needs_confirm, click_armed.get(), crate::app::demo::now_ms()) {
                             AmendTap::Arm => {
-                                click_armed.set(crate::demo::now_ms().max(1));
+                                click_armed.set(crate::app::demo::now_ms().max(1));
                                 return;
                             }
                             AmendTap::Wait => return,
@@ -2183,7 +2183,7 @@ fn SectionContent(
 
 /// A conflict file for the review captures and a screen without a server.
 fn sample_conflict() -> ConflictFile {
-    use ember_client::api::{GitConflict, GitConflictBlock};
+    use crate::core::api::{GitConflict, GitConflictBlock};
     let block = |ours: &str, theirs: &str| GitConflictBlock::Conflict {
         ours: ours.into(),
         theirs: theirs.into(),
@@ -2244,12 +2244,12 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
         launched_effect((a.project.clone(), a.reload.get(), mlocal.get()), move || async move {
             // A reload of the state disarms 병합 취소 and 병합 커밋.
             armed.set(None);
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if m.get() == MergeLoad::Idle {
                     m.set(MergeLoad::Loading);
                 }
                 let name = a.project.clone();
-                crate::services::run_shared(async move { fetch_merge_state(&name).await }, move |result| m.set(result));
+                crate::app::services::run_shared(async move { fetch_merge_state(&name).await }, move |result| m.set(result));
             } else {
                 m.set(MergeLoad::Ready(None));
             }
@@ -2271,7 +2271,7 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
             if mbusy.get() {
                 return;
             }
-            let now = crate::demo::now_ms();
+            let now = crate::app::demo::now_ms();
             match merge_tap(action, armed.get(), now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((merge_tap_key(action), now))),
                 DeleteTap::Wait => {}
@@ -2281,8 +2281,8 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                     // Busy is set before the request is spawned, so a second quick tap is ignored.
                     mbusy.set(true);
                     let (name, mbusy, mlocal, generation, reload, armed) = (a.project.clone(), mbusy.clone(), mlocal.clone(), generation.clone(), a.reload.clone(), armed.clone());
-                    crate::services::run_shared(
-                        crate::ui::vcs_watch::guarded(&name.clone(), async move {
+                    crate::app::services::run_shared(
+                        crate::app::ui::vcs_watch::guarded(&name.clone(), async move {
                             match action {
                                 MergeAction::Abort => run_merge_abort(&name).await,
                                 MergeAction::Commit => run_merge_commit(&name).await,
@@ -2357,7 +2357,7 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
 /// while `armed_label_visible` holds at composition).
 fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: bool, tap: impl Fn(MergeAction) + Clone + 'static) {
     let p = ember_theme().palette;
-    let now = crate::demo::now_ms();
+    let now = crate::app::demo::now_ms();
     let shows = |action: MergeAction| armed_label_visible(armed.get(), merge_tap_key(action), now);
     let (abort_armed, commit_armed) = (shows(MergeAction::Abort), shows(MergeAction::Commit));
     let (title, sub, can_commit) = (banner_title(v), banner_sub(v.remaining), v.can_commit);
@@ -2389,7 +2389,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
     let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
     // #878: demo services do not answer `git conflict`, and sample mode has `actions == None`, so
     // both open the sample conflict directly instead of staying on "불러오는 중입니다".
-    let use_sample = actions.is_none() || crate::demo::active_from_env();
+    let use_sample = actions.is_none() || crate::app::demo::active_from_env();
     let state = remember(|| {
         mutable_state_of(if use_sample { ConflictLoad::Ready(sample_conflict()) } else { ConflictLoad::Loading })
     });
@@ -2404,10 +2404,10 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
         if let (Some(a), Some(path)) = (actions.clone(), open.get()) {
             let st = state.clone();
             launched_effect((a.project.clone(), path.clone(), local.get()), move || async move {
-                if crate::services::try_services().is_some() {
+                if crate::app::services::try_services().is_some() {
                     st.set(ConflictLoad::Loading);
                     let name = a.project.clone();
-                    crate::services::run_shared(async move { fetch_conflict(&name, &path).await }, move |result| st.set(result));
+                    crate::app::services::run_shared(async move { fetch_conflict(&name, &path).await }, move |result| st.set(result));
                 } else {
                     st.set(ConflictLoad::Failed("서버에 연결되어 있지 않아 충돌 파일을 불러올 수 없습니다.".to_string()));
                 }
@@ -2480,7 +2480,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                         } else {
                             // 모두 현재 것 / 모두 들어오는 것: settle every block of this file in one tap, or in
                             // two when a block already has a choice (it would be replaced).
-                            let now = crate::demo::now_ms();
+                            let now = crate::app::demo::now_ms();
                             let needs_confirm = pick_all_note(&file).is_some();
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = {
                                 let (file, state, pick_armed, busy) = (file.clone(), state.clone(), pick_armed.clone(), busy.clone());
@@ -2495,7 +2495,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                                                 state.set(ConflictLoad::Ready(file.pick_all(pick)));
                                                 return;
                                             }
-                                            let now = crate::demo::now_ms();
+                                            let now = crate::app::demo::now_ms();
                                             match delete_tap(pick_armed.get(), key, now) {
                                                 DeleteTap::Arm | DeleteTap::Expired => pick_armed.set(Some((key, now))),
                                                 DeleteTap::Wait => {}
@@ -2664,7 +2664,7 @@ fn ConflictActions(
             };
             busy.set(true);
             let (name, target, busy, open, step, reload) = (a.project.clone(), path.clone(), busy.clone(), open.clone(), step.clone(), a.reload.clone());
-            crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&name.clone(), async move { run_resolve(&name, &target, &text).await }), move |result| {
+            crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&name.clone(), async move { run_resolve(&name, &target, &text).await }), move |result| {
                 match &result {
                     Ok(()) => {
                         notice::post("충돌을 해결했습니다".to_string());
@@ -2690,7 +2690,7 @@ fn chip_limit(layout: PaneLayout) -> usize {
 
 /// The chip tone of a ref: HEAD and branches blue, remotes grey, tags orange.
 fn ref_tone(r: &HistoryRef) -> PillTone {
-    use ember_client::api::GitLogRefKind::*;
+    use crate::core::api::GitLogRefKind::*;
     match r.kind {
         Head => PillTone::Green,
         Branch => PillTone::Blue,
@@ -2760,7 +2760,7 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
 /// Commits for the review captures (`EMBER_CR_ROUTE=vcs`): the only path that reaches `HistoryPane`
 /// without actions, because a screen without services has no snapshot and shows 준비 중입니다.
 fn sample_history() -> HistoryLoad {
-    let e = |short: &str, subject: &str, author: &str, time: &str, merge: bool, refs: &[(&str, ember_client::api::GitLogRefKind)], unpushed: bool, remote_only: bool| HistoryEntry {
+    let e = |short: &str, subject: &str, author: &str, time: &str, merge: bool, refs: &[(&str, crate::core::api::GitLogRefKind)], unpushed: bool, remote_only: bool| HistoryEntry {
         sha: format!("{short}0000000000000000000000000000000000"),
         short: short.to_string(),
         subject: subject.to_string(),
@@ -2771,7 +2771,7 @@ fn sample_history() -> HistoryLoad {
         unpushed,
         remote_only,
     };
-    use ember_client::api::GitLogRefKind::*;
+    use crate::core::api::GitLogRefKind::*;
     HistoryLoad::Ready {
         entries: vec![
             e("a1b2c3d", "Feat: attach the session shim before routing", "BREW", "12분 전", false, &[("HEAD", Head), ("feat/session-shim", Branch)], true, false),
@@ -2786,7 +2786,7 @@ fn sample_history() -> HistoryLoad {
 
 /// The sample detail of a sample commit (captures and a screen without a server).
 fn sample_commit_detail(sha: &str) -> CommitDetailLoad {
-    use ember_client::api::{GitCommitDetail, GitCommitFile, GitCommitFileStatus as S, GitLogRef};
+    use crate::core::api::{GitCommitDetail, GitCommitFile, GitCommitFileStatus as S, GitLogRef};
     let HistoryLoad::Ready { entries, .. } = sample_history() else { return CommitDetailLoad::Idle };
     let Some(e) = entries.iter().find(|e| e.sha == sha) else {
         return CommitDetailLoad::Failed("커밋을 찾을 수 없습니다".to_string());
@@ -3015,10 +3015,10 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     if let Some(a) = actions.clone() {
         let (st, sel, done) = (state.clone(), selected.clone(), env_done.clone());
         launched_effect((a.project.clone(), a.reload.get(), retry.get()), move || async move {
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 st.set(HistoryLoad::Loading);
-                let (name, now) = (a.project.clone(), crate::demo::now_ms() / 1000);
-                crate::services::run_shared(async move { history_from(fetch_history(&name, 0).await, now) }, move |result| {
+                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                crate::app::services::run_shared(async move { history_from(fetch_history(&name, 0).await, now) }, move |result| {
                     if !done.get() {
                         done.set(true);
                         if let (Some(i), HistoryLoad::Ready { entries, .. }) = (env_index, &result) {
@@ -3055,14 +3055,14 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
                 det.set(CommitDetailLoad::Idle);
                 return;
             };
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if !matches!(det.get(), CommitDetailLoad::Ready(ref v) if v.sha == sha) {
                     det.set(CommitDetailLoad::Loading);
                     form.set(false);
                 }
-                let (name, now) = (a.project.clone(), crate::demo::now_ms() / 1000);
+                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
                 let want = sha.clone();
-                crate::services::run_shared(async move { commit_detail_from(fetch_commit_detail(&name, &sha).await, now) }, move |result| {
+                crate::app::services::run_shared(async move { commit_detail_from(fetch_commit_detail(&name, &sha).await, now) }, move |result| {
                     if wanted.get().as_deref() == Some(want.as_str()) {
                         det.set(result);
                     }
@@ -3082,7 +3082,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
         CommitDetailLoad::Ready(v) => Some((v.sha.clone(), v.is_merge)),
         _ => None,
     };
-    let now_ms = crate::demo::now_ms();
+    let now_ms = crate::app::demo::now_ms();
     let armed_action = ready.as_ref().and_then(|(sha, _)| {
         [CommitAction::Revert, CommitAction::CherryPick]
             .into_iter()
@@ -3103,7 +3103,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
                 notice::post(line.to_string());
                 return;
             }
-            let now = crate::demo::now_ms();
+            let now = crate::app::demo::now_ms();
             match delete_tap(armed.get(), commit_action_key(&sha, action), now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((commit_action_key(&sha, action), now))),
                 DeleteTap::Wait => {}
@@ -3112,8 +3112,8 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
                     let Some(a) = actions.clone() else { return };
                     busy.set(true);
                     let (busy, reload, branch) = (busy.clone(), a.reload.clone(), branch.clone());
-                    crate::services::run_shared(
-                        crate::ui::vcs_watch::guarded(&a.project.clone(), async move {
+                    crate::app::services::run_shared(
+                        crate::app::ui::vcs_watch::guarded(&a.project.clone(), async move {
                             match action {
                                 CommitAction::Revert => run_commit_revert(&a.project, &sha, &branch).await,
                                 CommitAction::CherryPick => run_commit_cherry_pick(&a.project, &sha, &branch).await,
@@ -3170,7 +3170,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
             }
             busy.set(true);
             let (busy, reload, name, name_gen, form_open) = (busy.clone(), a.reload.clone(), name.clone(), name_gen.clone(), form_open.clone());
-            crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&a.project.clone(), async move { run_branch_from(&a.project, &branch, &sha).await }), move |result| {
+            crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&a.project.clone(), async move { run_branch_from(&a.project, &branch, &sha).await }), move |result| {
                 match result {
                     Ok(line) => {
                         notice::post(line);
@@ -3227,8 +3227,8 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
             let skip = entries.len() as u64;
             more_state.set(HistoryLoad::Ready { entries, more: true, loading_more: true });
             let st = more_state.clone();
-            let now = crate::demo::now_ms() / 1000;
-            crate::services::run_shared(async move { fetch_history(&name, skip).await }, move |result| {
+            let now = crate::app::demo::now_ms() / 1000;
+            crate::app::services::run_shared(async move { fetch_history(&name, skip).await }, move |result| {
                 let (next, error) = history_append(st.get(), result, now);
                 st.set(next);
                 if let Some(line) = error {
@@ -3332,13 +3332,13 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
 /// How many pull requests the sample list holds (the header and the tab count follow it).
 fn sample_pr_count() -> usize {
     match sample_prs() {
-        PrLoad::Ready(list) => list.iter().filter(|e| e.state == ember_client::api::GitPrState::Open).count(),
+        PrLoad::Ready(list) => list.iter().filter(|e| e.state == crate::core::api::GitPrState::Open).count(),
         _ => 0,
     }
 }
 
 fn sample_prs() -> PrLoad {
-    use ember_client::api::{GitPrReview::*, GitPrState::*};
+    use crate::core::api::{GitPrReview::*, GitPrState::*};
     let e = |number: u64, title: &str, author: &str, head: &str, time: &str, state, draft: bool, review, checks: (u32, u32, u32), gate: (bool, &str)| PrEntry {
         number,
         title: title.to_string(),
@@ -3347,11 +3347,11 @@ fn sample_prs() -> PrLoad {
         base: "develop".to_string(),
         time_text: time.to_string(),
         state,
-        state_text: crate::ui::vcs::pr_state_text(state),
+        state_text: crate::app::ui::vcs::pr_state_text(state),
         draft,
         review,
-        review_text: crate::ui::vcs::pr_review_text(review),
-        checks_text: crate::ui::vcs::pr_checks_text(checks.0, checks.1, checks.2),
+        review_text: crate::app::ui::vcs::pr_review_text(review),
+        checks_text: crate::app::ui::vcs::pr_checks_text(checks.0, checks.1, checks.2),
         checks_failed: checks.1,
         checks_pending: checks.2,
         can_merge: gate.0,
@@ -3372,7 +3372,7 @@ fn pr_meta(e: &PrEntry) -> String {
 }
 
 fn pr_state_tone(e: &PrEntry) -> PillTone {
-    use ember_client::api::GitPrState::*;
+    use crate::core::api::GitPrState::*;
     match e.state {
         Open => PillTone::Green,
         Merged => PillTone::Blue,
@@ -3381,7 +3381,7 @@ fn pr_state_tone(e: &PrEntry) -> PillTone {
 }
 
 fn pr_review_tone(e: &PrEntry) -> PillTone {
-    use ember_client::api::GitPrReview::*;
+    use crate::core::api::GitPrReview::*;
     match e.review {
         Approved => PillTone::Green,
         ChangesRequested => PillTone::Red,
@@ -3484,7 +3484,7 @@ fn sample_pr_detail(number: u64) -> PrDetailLoad {
         comments: comments.into_iter().map(|(a, t)| (a.to_string(), t.to_string())).collect(),
         can_merge: e.can_merge,
         merge_reason: e.gate_text.clone(),
-        open: e.state == ember_client::api::GitPrState::Open,
+        open: e.state == crate::core::api::GitPrState::Open,
         draft: e.draft,
         head_sha: format!("{number:08x}").repeat(5),
     })
@@ -3499,8 +3499,8 @@ fn reviewer_tone(s: ReviewerState) -> PillTone {
     }
 }
 
-fn detail_review_tone(r: ember_client::api::GitPrReview) -> PillTone {
-    use ember_client::api::GitPrReview::*;
+fn detail_review_tone(r: crate::core::api::GitPrReview) -> PillTone {
+    use crate::core::api::GitPrReview::*;
     match r {
         Approved => PillTone::Green,
         ChangesRequested => PillTone::Red,
@@ -3741,10 +3741,10 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
     if let Some(a) = actions.clone() {
         let (st, cnt, shown, shared) = (state.clone(), count.clone(), filter.get(), shared.clone());
         launched_effect((a.project.clone(), a.reload.get(), retry.get(), shown.arg()), move || async move {
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 st.set(PrLoad::Loading);
-                let (name, now) = (a.project.clone(), crate::demo::now_ms() / 1000);
-                crate::services::run_shared(async move { prs_from(fetch_prs(&name, shown).await, now) }, move |result| {
+                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                crate::app::services::run_shared(async move { prs_from(fetch_prs(&name, shown).await, now) }, move |result| {
                     if shown == PrFilter::Open {
                         cnt.set(if let PrLoad::Ready(list) = &result { Some(list.len()) } else { None });
                         // 팀 작업 shows the open pull requests of the branches (no extra read).
@@ -3791,12 +3791,12 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
                 det.set(PrDetailLoad::Idle);
                 return;
             };
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if !matches!(det.get(), PrDetailLoad::Ready(ref v) if v.number == number) {
                     det.set(PrDetailLoad::Loading);
                 }
                 let name = a.project.clone();
-                crate::services::run_shared(async move { pr_detail_from(fetch_pr_detail(&name, number).await) }, move |result| {
+                crate::app::services::run_shared(async move { pr_detail_from(fetch_pr_detail(&name, number).await) }, move |result| {
                     if wanted.get() == Some(number) {
                         det.set(result);
                     }
@@ -3823,11 +3823,11 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
         _ => None,
     };
 
-    let signed_in_account = if let Some(s) = crate::services::try_services() {
+    let signed_in_account = if let Some(s) = crate::app::services::try_services() {
         if let Some(state) = s.ui.live.github.get().state() {
             state.account.clone()
         } else if s.demo.is_some() {
-            crate::demo::github_state().account
+            crate::app::demo::github_state().account
         } else {
             None
         }
@@ -3857,7 +3857,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
                 return;
             }
             // 승인 and 변경 요청 ask twice; any other tap disarms 병합 and the other review button.
-            let now = crate::demo::now_ms();
+            let now = crate::app::demo::now_ms();
             armed.set(None);
             match review_tap(action, review_armed.get(), number, now) {
                 ReviewTap::Arm | ReviewTap::Expired => {
@@ -3875,7 +3875,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
             };
             busy.set(true);
             let (busy, retry, review_text, review_gen) = (busy.clone(), retry.clone(), review_text.clone(), review_gen.clone());
-            crate::services::run_shared(async move { run_pr_review(&a.project, number, action, &body).await }, move |result| {
+            crate::app::services::run_shared(async move { run_pr_review(&a.project, number, action, &body).await }, move |result| {
                 match result {
                     Ok(line) => {
                         notice::post(line);
@@ -3895,7 +3895,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
             (actions.clone(), busy.clone(), retry.clone(), armed.clone(), head_sha.clone(), review_armed.clone(), merge_method.clone(), delete_branch.clone());
         move || {
             let Some(number) = effective else { return };
-            let now = crate::demo::now_ms();
+            let now = crate::app::demo::now_ms();
             review_armed.set(None);
             match delete_tap(armed.get(), number as usize, now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((number as usize, now))),
@@ -3908,7 +3908,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
                     };
                     busy.set(true);
                     let (busy, retry, head, method, del) = (busy.clone(), retry.clone(), head_sha.clone(), merge_method.get(), delete_branch.get());
-                    crate::services::run_shared(crate::ui::vcs_watch::guarded(&a.project.clone(), async move { run_pr_merge(&a.project, number, method, del, &head).await }, |_| false), move |result| {
+                    crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded(&a.project.clone(), async move { run_pr_merge(&a.project, number, method, del, &head).await }, |_| false), move |result| {
                         match result {
                             Ok(line) => {
                                 notice::post(line);
@@ -3931,9 +3931,9 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
     let armed_review = effective.and_then(|n| {
         [GitPrReviewAction::Approve, GitPrReviewAction::RequestChanges]
             .into_iter()
-            .find(|&act| armed_label_visible(review_armed.get(), pr_action_key(n, act), crate::demo::now_ms()))
+            .find(|&act| armed_label_visible(review_armed.get(), pr_action_key(n, act), crate::app::demo::now_ms()))
     });
-    let merge_armed = effective.is_some_and(|n| armed_label_visible(armed.get(), n as usize, crate::demo::now_ms()));
+    let merge_armed = effective.is_some_and(|n| armed_label_visible(armed.get(), n as usize, crate::app::demo::now_ms()));
 
     let create = {
         let (actions, busy, retry, form_open, f_title, f_body, f_draft, f_gen, branch) =
@@ -3958,7 +3958,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
             busy.set(true);
             let head = branch.clone().unwrap_or_default();
             let (busy, retry, form_open, f_title, f_body, f_gen) = (busy.clone(), retry.clone(), form_open.clone(), f_title.clone(), f_body.clone(), f_gen.clone());
-            crate::services::run_shared(async move { run_pr_create(&a.project, &title, &body, "", &head, draft).await }, move |result| {
+            crate::app::services::run_shared(async move { run_pr_create(&a.project, &title, &body, "", &head, draft).await }, move |result| {
                 match result {
                     Ok(line) => {
                         notice::post(line);
@@ -4307,12 +4307,12 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
     if let Some(a) = actions.clone() {
         let (st, cnt) = (state.clone(), count.clone());
         launched_effect((a.project.clone(), a.reload.get(), retry.get()), move || async move {
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if !matches!(st.get(), BranchLoad::Ready(_)) {
                     st.set(BranchLoad::Loading);
                 }
-                let (project, now) = (a.project.clone(), crate::demo::now_ms() / 1000);
-                crate::services::run_shared(async move { branches_from(fetch_branches(&project).await, now) }, move |result| {
+                let (project, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                crate::app::services::run_shared(async move { branches_from(fetch_branches(&project).await, now) }, move |result| {
                     cnt.set(if let BranchLoad::Ready(list) = &result { Some(list.len()) } else { None });
                     st.set(result);
                 });
@@ -4408,13 +4408,13 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
                         let (a, target) = (switch_actions.clone(), e.name.clone());
                         let (busy, last) = (switch_busy.clone(), switch_last.clone());
                         BranchRow(e, switch_busy.get() || a.is_none(), move || {
-                            let now = crate::demo::now_ms();
+                            let now = crate::app::demo::now_ms();
                             if !branch_switch_allowed(busy.get(), last.get(), now) { return; }
                             if let Some(a) = &a {
                                 busy.set(true);
                                 last.set(Some(now));
                                 let (project, reload, busy, target) = (a.project.clone(), a.reload.clone(), busy.clone(), target.clone());
-                                crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&project.clone(), async move {
+                                crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&project.clone(), async move {
                                     git_call::<Value>(&project, "checkout", json!({"branch": target})).await
                                 }), move |result| {
                                     match result {
@@ -4455,7 +4455,7 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
 
 /// The project's sessions with their folders, for matching to worktrees. The client state holds
 /// each session's `cwd`; the computer a session runs on is not in the record, so it is not shown.
-fn member_cwds(state: &ember_client::State, project: &str) -> Vec<MemberCwd> {
+fn member_cwds(state: &crate::core::State, project: &str) -> Vec<MemberCwd> {
     project_boxes(state)
         .into_iter()
         .find(|b| b.id == project)
@@ -4471,7 +4471,7 @@ fn member_cwds(state: &ember_client::State, project: &str) -> Vec<MemberCwd> {
                         harness: m.agent.clone(),
                         leader: m.leader,
                         cwd,
-                        state_text: crate::ui::project::status_pill(m.status).0.to_string(),
+                        state_text: crate::app::ui::project::status_pill(m.status).0.to_string(),
                         status: m.status,
                         session_id: m.session_id.clone(),
                         title,
@@ -4484,13 +4484,13 @@ fn member_cwds(state: &ember_client::State, project: &str) -> Vec<MemberCwd> {
 
 /// Sessions for the review captures: one in the main checkout, one in the ui worktree.
 fn sample_members() -> Vec<MemberCwd> {
-    use ember_client::LauncherStatus as S;
+    use crate::core::LauncherStatus as S;
     let m = |name: &str, harness: &str, leader: bool, cwd: &str, status: S, session_id: &str, title: &str| MemberCwd {
         name: name.to_string(),
         harness: harness.to_string(),
         leader,
         cwd: cwd.to_string(),
-        state_text: crate::ui::project::status_pill(status).0.to_string(),
+        state_text: crate::app::ui::project::status_pill(status).0.to_string(),
         status,
         session_id: session_id.to_string(),
         title: title.to_string(),
@@ -4585,7 +4585,7 @@ fn TeamRowView(
                             }
                         }) };
                         if let Some(m) = &r.member {
-                            Pill(&m.state_text, crate::ui::project::status_pill(m.status).1.into(), true);
+                            Pill(&m.state_text, crate::app::ui::project::status_pill(m.status).1.into(), true);
                         }
                     }) };
 
@@ -4724,12 +4724,12 @@ fn TeamPane(
         let (st, cnt) = (state.clone(), count.clone());
         let proj_br = a.project.clone();
         launched_effect((a.project.clone(), a.reload.get(), retry.get()), move || async move {
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if !matches!(st.get(), BranchLoad::Ready(_)) {
                     st.set(BranchLoad::Loading);
                 }
-                let (project, now) = (proj_br.clone(), crate::demo::now_ms() / 1000);
-                crate::services::run_shared(
+                let (project, now) = (proj_br.clone(), crate::app::demo::now_ms() / 1000);
+                crate::app::services::run_shared(
                     async move { branches_from(fetch_branches(&project).await, now) },
                     move |result| {
                         cnt.set(if let BranchLoad::Ready(list) = &result {
@@ -4751,12 +4751,12 @@ fn TeamPane(
         let prs_state = prs.clone();
         let proj_pr = a.project.clone();
         launched_effect((a.project.clone(), a.reload.get(), retry.get()), move || async move {
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if !matches!(pr_load_state.get(), PrLoad::Ready(_)) {
                     pr_load_state.set(PrLoad::Loading);
                 }
-                let (project, now) = (proj_pr.clone(), crate::demo::now_ms() / 1000);
-                crate::services::run_shared(
+                let (project, now) = (proj_pr.clone(), crate::app::demo::now_ms() / 1000);
+                crate::app::services::run_shared(
                     async move { prs_from(fetch_prs(&project, PrFilter::All).await, now) },
                     move |result| {
                         if let PrLoad::Ready(ref list) = result {
@@ -4775,12 +4775,12 @@ fn TeamPane(
 
     let project = actions.as_ref().map(|a| a.project.clone()).unwrap_or_default();
     let status = if actions.is_some() { state.get() } else { sample_branches() };
-    let is_demo = crate::services::try_services().is_some_and(|s| s.demo.is_some());
+    let is_demo = crate::app::services::try_services().is_some_and(|s| s.demo.is_some());
     let members = match &actions {
         // Demo sessions run in temporary folders that no demo worktree path can match, so demo
         // mode uses the sample members (the same two as the sample route).
         Some(_) if is_demo => sample_members(),
-        Some(a) => crate::services::try_services().map(|s| s.client.read(|st| member_cwds(st, &a.project))).unwrap_or_default(),
+        Some(a) => crate::app::services::try_services().map(|s| s.client.read(|st| member_cwds(st, &a.project))).unwrap_or_default(),
         None => sample_members(),
     };
 
@@ -4835,7 +4835,7 @@ fn TeamPane(
                             }
                         },
                         move |sid: &str| {
-                            if let Some(s) = crate::services::try_services() {
+                            if let Some(s) = crate::app::services::try_services() {
                                 s.open_session(sid);
                             }
                         },
@@ -4916,12 +4916,12 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
         let (st, cnt, disarm) = (state.clone(), count.clone(), armed.clone());
         launched_effect((a.project.clone(), a.reload.get(), local.get()), move || async move {
             disarm.set(None);
-            if crate::services::try_services().is_some() {
+            if crate::app::services::try_services().is_some() {
                 if !matches!(st.get(), StashLoad::Ready(_)) {
                     st.set(StashLoad::Loading);
                 }
-                let (name, now) = (a.project.clone(), crate::demo::now_ms() / 1000);
-                crate::services::run_shared(async move { stash_from(fetch_stashes(&name).await, now) }, move |result| {
+                let (name, now) = (a.project.clone(), crate::app::demo::now_ms() / 1000);
+                crate::app::services::run_shared(async move { stash_from(fetch_stashes(&name).await, now) }, move |result| {
                     cnt.set(if let StashLoad::Ready(list) = &result { Some(list.len()) } else { None });
                     st.set(result);
                 });
@@ -4940,7 +4940,7 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
             let Some(a) = actions.clone() else { return };
             busy.set(true);
             let (name, busy, armed, local, reload) = (a.project.clone(), busy.clone(), armed.clone(), local.clone(), a.reload.clone());
-            crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&name.clone(), async move { run_stash_action(&name, action, index).await }), move |result| {
+            crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&name.clone(), async move { run_stash_action(&name, action, index).await }), move |result| {
                 notice::post(stash_action_notice(action, &result));
                 if result.is_ok() {
                     local.set(local.get() + 1);
@@ -4959,7 +4959,7 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
             busy.set(true);
             let (name, text, with_untracked) = (a.project.clone(), message.get(), untracked.get());
             let (busy, local, message, generation, reload) = (busy.clone(), local.clone(), message.clone(), generation.clone(), a.reload.clone());
-            crate::services::run_shared(crate::ui::vcs_watch::guarded_ok(&name.clone(), async move { run_stash_push(&name, &text, with_untracked).await }), move |result| {
+            crate::app::services::run_shared(crate::app::ui::vcs_watch::guarded_ok(&name.clone(), async move { run_stash_push(&name, &text, with_untracked).await }), move |result| {
                 match &result {
                     Ok(()) => {
                         notice::post("스태시를 만들었습니다".to_string());
@@ -5056,13 +5056,13 @@ pub fn stash_actions_inline(layout: PaneLayout) -> bool {
 fn StashRow(e: &StashEntry, layout: PaneLayout, busy: bool, dirty: bool, armed: MutableState<Option<(usize, i64)>>, run: impl Fn(StashAction, u32) + Clone + 'static) {
     let p = ember_theme().palette;
     let index = e.index;
-    let now = crate::demo::now_ms();
+    let now = crate::app::demo::now_ms();
     let shows = |action: StashAction| armed_label_visible(armed.get(), stash_tap_key(action, index), now);
     let asking = dirty && (shows(StashAction::Apply) || shows(StashAction::Pop));
     let tap = {
         let (armed, run) = (armed.clone(), run.clone());
         move |action: StashAction| {
-            let now = crate::demo::now_ms();
+            let now = crate::app::demo::now_ms();
             match stash_tap(action, dirty, armed.get(), index, now) {
                 DeleteTap::Arm | DeleteTap::Expired => armed.set(Some((stash_tap_key(action, index), now))),
                 DeleteTap::Wait => {}
@@ -5145,7 +5145,7 @@ pub fn VcsScreen() {
     let is_sample_route = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("vcs");
     let boxes = if is_sample_route {
         sample_projects()
-    } else if let Some(s) = crate::services::try_services() {
+    } else if let Some(s) = crate::app::services::try_services() {
         let _ = s.ui.live.launcher.get();
         s.client.read(project_boxes)
     } else {
@@ -5153,7 +5153,7 @@ pub fn VcsScreen() {
     };
     let selected = if is_sample_route {
         Some("ember".to_string())
-    } else if let Some(s) = crate::services::try_services() {
+    } else if let Some(s) = crate::app::services::try_services() {
         s.ui.selected_project.get()
     } else {
         None
@@ -5170,12 +5170,12 @@ pub fn VcsScreen() {
     let load_effect = load.clone();
     let project_effect = current.clone();
     launched_effect(key, move || async move {
-        if let (Some(project), Some(_)) = (project_effect, crate::services::try_services()) {
+        if let (Some(project), Some(_)) = (project_effect, crate::app::services::try_services()) {
             load_effect.set(Load::Loading);
-            crate::services::run_shared(async move { load_from(fetch_snapshot(&project).await) }, move |result| load_effect.set(result));
+            crate::app::services::run_shared(async move { load_from(fetch_snapshot(&project).await) }, move |result| load_effect.set(result));
         }
     });
-    crate::ui::vcs_watch::watch_and_refresh(current.as_deref(), &load);
+    crate::app::ui::vcs_watch::watch_and_refresh(current.as_deref(), &load);
     let state = load.get();
     VcsScreenWithLoad(state, boxes, current, reload, false, None);
 }
@@ -5252,7 +5252,7 @@ fn VcsScreenWithLoad(
     let sec = section.get();
     let active_tab = effective_tab(sec, tab.get());
     // The commit box's state lives here, so the sheet's footer and the changes card share it.
-    let draft_scope = current.clone().filter(|_| !sample && crate::services::try_services().is_some()).map(|id| (id, reload.get()));
+    let draft_scope = current.clone().filter(|_| !sample && crate::app::services::try_services().is_some()).map(|id| (id, reload.get()));
     let draft = commit_draft(snap.as_ref(), draft_scope);
     let footer = project.is_some() && sheet_commit_footer(sheet, layout, sec, snap.is_some());
     let footer_body_h = match sheet_ctl.as_ref() {
@@ -5260,7 +5260,7 @@ fn VcsScreenWithLoad(
         None => (window.height_dp > 100.0).then(|| page_footer_body_h(window.height_dp)),
     };
     let footer_compact = footer_body_h.is_some_and(|h| sheet_footer_compact(h, pad));
-    let footer_actions = project.as_ref().filter(|_| !sample).and_then(|pr| crate::services::try_services().map(|_| Actions { project: pr.id.clone(), reload: reload.clone() }));
+    let footer_actions = project.as_ref().filter(|_| !sample).and_then(|pr| crate::app::services::try_services().map(|_| Actions { project: pr.id.clone(), reload: reload.clone() }));
 
     let body = || {
         // The sheet's header carries the title and the summary line (FR-L18.1), so the sheet
@@ -5280,7 +5280,7 @@ fn VcsScreenWithLoad(
             // The page header carries the theme toggle like 에이전트 and 파일; the sheet and the
             // phone (where the shell's menu button sits) do not (#495).
             if !sheet && !compact {
-                if let Some(s) = crate::services::try_services() {
+                if let Some(s) = crate::app::services::try_services() {
                     // The icon-only theme button is named `a11y::THEME` (`NamedClickable`, compose-rust#460, #429).
                     super::project::ThemeButton(&s.ui);
                 }
@@ -5291,7 +5291,7 @@ fn VcsScreenWithLoad(
         if let Some(project) = project {
                     let sel_proj = selected_proj.clone();
                     let actions = (!sample)
-                        .then(crate::services::try_services)
+                        .then(crate::app::services::try_services)
                         .flatten()
                         .map(|_| Actions { project: project.id.clone(), reload: reload.clone() });
                     RepoBarWithActions(
@@ -5302,7 +5302,7 @@ fn VcsScreenWithLoad(
                         move |id: String| {
                             sel_proj.set(Some(id.clone()));
                             if !sheet {
-                                if let Some(s) = crate::services::try_services() {
+                                if let Some(s) = crate::app::services::try_services() {
                                     s.ui.set_selected_project(Some(id));
                                 }
                             }
@@ -5348,9 +5348,9 @@ fn VcsScreenWithLoad(
                             // `section_width` leaves in (r12 capture: 충돌 cut at 800, 664 dp row).
                             let nav = if sheet { 0.0 } else {
                                 match super::shell::current_mode(false) {
-                                    crate::ui::shell::ShellMode::BottomTabs => 0.0,
-                                    crate::ui::shell::ShellMode::Rail => super::theme::RAIL_W,
-                                    crate::ui::shell::ShellMode::Sidebar => crate::ui::theme::SIDE_W,
+                                    crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
+                                    crate::app::ui::shell::ShellMode::Rail => super::theme::RAIL_W,
+                                    crate::app::ui::shell::ShellMode::Sidebar => crate::app::ui::theme::SIDE_W,
                                 }
                             };
                             SectionPillsWithCounts(
@@ -5483,7 +5483,7 @@ pub fn vcs_sheet_frame(sheet_w: f32, window_w: f32) -> VcsSheetFrame {
 /// a monitor-presented `EmberSheetSized`, the whole window up to 560 inclusive, so it reserves
 /// the height the macOS traffic lights cover there and none on a wider window, where the sheet
 /// floats in the middle, clear of them.
-pub fn vcs_sheet_top_inset(window_w: f32, area: crate::ui::safe_area::SafeArea) -> f32 {
+pub fn vcs_sheet_top_inset(window_w: f32, area: crate::app::ui::safe_area::SafeArea) -> f32 {
     super::components::full_screen_sheet_top_inset(window_w, true, area)
 }
 
@@ -5524,7 +5524,7 @@ fn VcsSheetHeader(title: &str, subtitle: &str, phone: bool, project: Option<Stri
                 let close = on_close.clone();
                 let project = project.clone();
                 AppButton("전체 화면", None, ButtonKind::Default, true, true, false, move || {
-                    if let (Some(s), Some(id)) = (crate::services::try_services(), project.as_deref()) {
+                    if let (Some(s), Some(id)) = (crate::app::services::try_services(), project.as_deref()) {
                         open_for_project_cr(&s.ui, id);
                     }
                     (&mut *close.borrow_mut())();
@@ -5649,25 +5649,25 @@ pub fn VcsSheet(project_id: &str, open: bool, on_close: impl FnMut() + Clone + '
     if !open {
         return;
     }
-    let boxes = if let Some(s) = crate::services::try_services() {
+    let boxes = if let Some(s) = crate::app::services::try_services() {
         let _ = s.ui.live.launcher.get();
         s.client.read(project_boxes)
     } else {
         Vec::new()
     };
-    let sample = crate::services::try_services().is_none();
+    let sample = crate::app::services::try_services().is_none();
     let current = Some(project_id.to_string());
     let load = remember_with_key(project_id.to_string(), || mutable_state_of(Load::Loading));
     let reload = remember_with_key(project_id.to_string(), || mutable_state_of(0_u64));
     let load_effect = load.clone();
     let project_effect = project_id.to_string();
     launched_effect((project_id.to_string(), reload.get()), move || async move {
-        if crate::services::try_services().is_some() {
+        if crate::app::services::try_services().is_some() {
             load_effect.set(Load::Loading);
-            crate::services::run_shared(async move { load_from(fetch_snapshot(&project_effect).await) }, move |result| load_effect.set(result));
+            crate::app::services::run_shared(async move { load_from(fetch_snapshot(&project_effect).await) }, move |result| load_effect.set(result));
         }
     });
-    crate::ui::vcs_watch::watch_and_refresh(Some(project_id), &load);
+    crate::app::ui::vcs_watch::watch_and_refresh(Some(project_id), &load);
     // Re-read on every composition, so a later frame with a real size corrects the first one.
     let window = current_window_size();
     let (win_w, win_h) = vcs_sheet_window(window.width_dp, window.height_dp);
@@ -5679,7 +5679,7 @@ pub fn VcsSheet(project_id: &str, open: bool, on_close: impl FnMut() + Clone + '
     let ctl = VcsSheetCtl {
         window_w: win_w,
         sheet_w,
-        top_inset: vcs_sheet_top_inset(win_w, crate::ui::safe_area::safe_area()),
+        top_inset: vcs_sheet_top_inset(win_w, crate::app::ui::safe_area::safe_area()),
         body_h: Some(body_height),
         on_close: std::rc::Rc::new(std::cell::RefCell::new(on_close.clone())),
     };
@@ -5751,8 +5751,8 @@ mod tests {
     fn fr_l19_repo_card_uses_loaded_snapshot() {
         let project = ProjectBox { repo: None, ..sample_project_box() };
         let snap = RepoSnapshot { branch: "main".into(), ..Default::default() };
-        assert_eq!(crate::ui::vcs::repo_card_line(&project, Some(&snap)), "git 저장소 · main");
-        assert_eq!(crate::ui::vcs::repo_card_line(&project, None), project.repo_line());
+        assert_eq!(crate::app::ui::vcs::repo_card_line(&project, Some(&snap)), "git 저장소 · main");
+        assert_eq!(crate::app::ui::vcs::repo_card_line(&project, None), project.repo_line());
     }
 
     #[test]
@@ -5774,8 +5774,8 @@ mod tests {
 
     #[test]
     fn fr_l19_load_notes_distinguish_failure_and_missing_repository() {
-        assert!(crate::ui::vcs::Load::NotRepo.note().unwrap().contains("저장소가 아닙니다"));
-        assert_eq!(crate::ui::vcs::Load::Failed("오류입니다".into()).note().as_deref(), Some("오류입니다"));
+        assert!(crate::app::ui::vcs::Load::NotRepo.note().unwrap().contains("저장소가 아닙니다"));
+        assert_eq!(crate::app::ui::vcs::Load::Failed("오류입니다".into()).note().as_deref(), Some("오류입니다"));
     }
 
     use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
@@ -5870,10 +5870,10 @@ mod tests {
 
     /// (widget, modifiers, props) of every node `content` emits.
     fn branch_menu_nodes(content: fn()) -> Vec<(String, Vec<String>, Vec<String>)> {
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut host = Host::new(move || Box::new(Recomposer::new(content)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let mut nodes: Vec<(u32, String, Vec<String>, Vec<String>)> = Vec::new();
         for m in batch.iter() {
             match m {
@@ -5897,7 +5897,7 @@ mod tests {
     #[test]
     fn fr_l10_4_branch_menu_is_a_popover_under_its_control() {
         // Mockup `vcsPopHtml`, `vcs.css` 33-41. It was a centred `Dialog` 248 wide.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = branch_menu_nodes(branch_menu_open);
         assert!(!nodes.iter().any(|n| n.0 == "Dialog" || n.0 == "Sheet"), "no centred dialog");
         let pops: Vec<_> = nodes.iter().filter(|n| n.0 == "Popover").collect();
@@ -5941,7 +5941,7 @@ mod tests {
     #[test]
     fn fr_l10_4_repo_menu_is_the_shared_menu_under_its_control() {
         // The mockup's `#vcsProj` is a native select; it was a centred `OptionSheet`.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = branch_menu_nodes(repo_menu_open);
         assert!(!nodes.iter().any(|n| n.0 == "Dialog" || n.0 == "Sheet"), "no centred dialog at 1440");
         let pops: Vec<_> = nodes.iter().filter(|n| n.0 == "Popover").collect();
@@ -6006,7 +6006,7 @@ mod tests {
     #[test]
     fn fr_l10_4_base_menu_is_the_shared_menu_under_its_button() {
         // The mockup's `#vcsBase` is a native select; it was a centred `OptionSheet`.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = branch_menu_nodes(base_menu_open);
         assert!(!nodes.iter().any(|n| n.0 == "Dialog" || n.0 == "Sheet"), "no centred dialog at 1440");
         let pops: Vec<_> = nodes.iter().filter(|n| n.0 == "Popover").collect();
@@ -6072,7 +6072,7 @@ mod tests {
 
     #[test]
     fn fr_l19_repo_bar_sends_three_columns_two_with_the_remote_below_or_one() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         assert_eq!(bar_lines(RepoBarGrid::Three), (2, 0), "three cells side by side");
         assert_eq!(bar_lines(RepoBarGrid::TwoRemoteBelow), (1, 1), "two side by side, 원격 under a line");
         assert_eq!(bar_lines(RepoBarGrid::One), (0, 2), "three stacked");
@@ -6462,13 +6462,13 @@ mod tests {
 
     #[compose_rust::runtime::Composable]
     fn theme_button_sample() {
-        let ui = remember(|| crate::ui::coexist::SharedUi::new(crate::prefs::Prefs::default()));
+        let ui = remember(|| crate::app::ui::coexist::SharedUi::new(crate::app::prefs::Prefs::default()));
         super::super::project::ThemeButton(&ui);
     }
 
     #[test]
     fn fr_l19_responsive_controls_render_in_the_host() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let pills = text_of(responsive_pills_sample);
         for section in Section::ALL {
@@ -6485,7 +6485,7 @@ mod tests {
 
     #[test]
     fn fr_l19_without_git_data_the_vcs_screen_says_it_is_not_ready() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(VcsScreen);
         assert!(text.contains("버전 관리"));
@@ -6504,7 +6504,7 @@ mod tests {
 
     #[test]
     fn fr_g5_history_list_shows_subject_sha_author_time_chips_and_merge_marker() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [history_sample_wide as fn(), history_sample_compact as fn()] {
             let text = text_of(content);
@@ -6523,7 +6523,7 @@ mod tests {
 
     #[test]
     fn fr_l19_history_detail_shows_message_files_and_the_four_actions() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [history_sample_wide as fn(), history_detail_body_sample as fn()] {
             let text = text_of(content);
@@ -6540,7 +6540,7 @@ mod tests {
 
     #[test]
     fn fr_l19_history_click_filters_and_action_flows() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
@@ -6661,7 +6661,7 @@ mod tests {
         let sha_batch = decode_batch(bytes).expect("decode");
         tracker.scan(&sha_batch);
         let sha_text: String = sha_batch.iter().map(|m| format!("{m:?}")).collect();
-        let notice = crate::ui::coexist::shared_ui().notice.get().map(|(_, t)| t).unwrap_or_default();
+        let notice = crate::app::ui::coexist::shared_ui().notice.get().map(|(_, t)| t).unwrap_or_default();
         let copied = notice.contains("SHA를 클립보드에 복사했습니다.");
         assert!(copied || notice.contains("SHA를 아래에서 복사해 주세요"), "{notice}");
         assert_eq!(sha_text.contains("아래에서 선택해 복사해 주세요"), !copied, "the selectable SHA is only the fallback");
@@ -6669,7 +6669,7 @@ mod tests {
 
     #[test]
     fn fr_l19_history_compact_layout_click_flow() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
@@ -6843,7 +6843,7 @@ mod tests {
 
     #[test]
     fn fr_g8_pull_request_list_shows_title_meta_pills_and_the_gate_at_both_widths() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [prs_sample_wide as fn(), prs_sample_compact as fn()] {
             let text = text_of(content);
@@ -6866,7 +6866,7 @@ mod tests {
 
     #[test]
     fn fr_l19_pr_wide_layout_shows_the_first_pull_request_in_full() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(prs_sample_wide);
         for want in [
@@ -6881,29 +6881,29 @@ mod tests {
 
     #[test]
     fn fr_l19_pr_detail_self_approval_block() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        let s = crate::services::services();
+        let s = crate::app::services::services();
         let orig = s.ui.live.github.get();
 
         // 1. Author of PR 412 is "BREW". When signed in as "BREW", self-approval is blocked.
-        let mut gh = crate::demo::github_state();
+        let mut gh = crate::app::demo::github_state();
         gh.account = Some("BREW".to_string());
-        s.ui.live.github.set(crate::ui::home::GithubFetch::Loaded(gh));
+        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh));
         let text = text_of(prs_sample_wide);
         assert!(text.contains(PR_SELF_APPROVAL_DISALLOWED), "{text}");
 
         // 2. Leading @ and case-insensitive: "@brew" is also blocked.
-        let mut gh2 = crate::demo::github_state();
+        let mut gh2 = crate::app::demo::github_state();
         gh2.account = Some("@brew".to_string());
-        s.ui.live.github.set(crate::ui::home::GithubFetch::Loaded(gh2));
+        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh2));
         let text2 = text_of(prs_sample_wide);
         assert!(text2.contains(PR_SELF_APPROVAL_DISALLOWED), "{text2}");
 
         // 3. Different user: approval is allowed, no error message displayed.
-        let mut gh3 = crate::demo::github_state();
+        let mut gh3 = crate::app::demo::github_state();
         gh3.account = Some("other_user".to_string());
-        s.ui.live.github.set(crate::ui::home::GithubFetch::Loaded(gh3));
+        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh3));
         let text3 = text_of(prs_sample_wide);
         assert!(!text3.contains(PR_SELF_APPROVAL_DISALLOWED), "{text3}");
 
@@ -6973,7 +6973,7 @@ mod tests {
 
     #[test]
     fn fr_l19_host_click_pr_two_step_merge_and_method_chips() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut driver = PrHostDriver::new();
 
@@ -7014,7 +7014,7 @@ mod tests {
 
     #[test]
     fn fr_l19_pr_create_double_submit_guard_and_armed_reset() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut driver = PrHostDriver::new();
 
@@ -7033,7 +7033,7 @@ mod tests {
 
         // Clicking 만들기 with empty title triggers the gate notice
         let _ = driver.click("만들기");
-        let notice = crate::ui::coexist::shared_ui().notice.get();
+        let notice = crate::app::ui::coexist::shared_ui().notice.get();
         assert!(notice.is_some_and(|(_, msg)| msg == "제목을 입력해 주세요"));
 
         // 4. Double-submit guard: when busy is true, calling create returns early without running
@@ -7055,7 +7055,7 @@ mod tests {
 
     #[test]
     fn fr_l19_pr_wide_layout_pins_the_review_box_and_merge_below_the_scroll() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(prs_sample_wide);
         assert!(text.contains("병합"));
@@ -7066,7 +7066,7 @@ mod tests {
 
     #[test]
     fn fr_l19_pr_compact_layout_starts_on_the_list() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(prs_sample_compact);
         assert!(text.contains("#409 Fix: stop egress when a session detaches"));
@@ -7099,7 +7099,7 @@ mod tests {
 
     #[test]
     fn fr_g8_the_filter_chips_and_the_loaded_count_replace_the_placeholder() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(prs_sample_wide);
         for label in ["열림", "닫힘", "병합됨", "전체"] {
@@ -7146,7 +7146,7 @@ mod tests {
 
     #[test]
     fn fr_g7_conflicts_editor_wide_and_compact_show_blocks_and_choices() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [conflicts_sample_wide as fn(), conflicts_sample_compact as fn()] {
             let text = text_of(content);
@@ -7161,7 +7161,7 @@ mod tests {
 
     #[test]
     fn fr_l19_conflict_list_row_shows_the_path_and_is_one_tap_target() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(conflict_file_row_sample as fn());
         assert!(text.contains("docs/SPEC.md"), "the path is shown (and is the row's accessible name)");
@@ -7254,7 +7254,7 @@ mod tests {
 
     #[test]
     fn fr_l19_a_stage_check_keeps_the_toolkit_toggle() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(stage_check_toggle_sample);
         assert!(text.contains("상태 Partial"));
@@ -7465,7 +7465,7 @@ mod tests {
         assert_eq!(tree_cap(VCS_TREE_MAX_H, Some(300.0)), VCS_TREE_MIN_H);
         assert_eq!(VCS_TREE_MIN_H, 118.0);
         // Composed: the summary field and the files header are in one bordered card.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let _ = vcs_sheet_window(1440.0, 900.0);
         let nodes = nodes_of(open_vcs_sheet_sample);
@@ -7531,7 +7531,7 @@ mod tests {
         // #415 (1): the earlier check only found the commit button's text. Since #878 the box is
         // not pinned under a scroll area; it is the last part of the changes card, and only the
         // tree above it scrolls.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let nodes = nodes_of(changes_two_pane_probe);
         let p = ember_theme().palette;
@@ -7587,9 +7587,9 @@ mod tests {
     fn fr_l19_1_every_phone_tab_ends_with_the_floating_bar_clearance() {
         // #415 (2): only 커밋 ended with the clearance, so the last tree row and the last diff
         // line stayed under the floating tab bar.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        let clearance = crate::ui::cr::routines::compact_bottom_clearance();
+        let clearance = crate::app::ui::cr::routines::compact_bottom_clearance();
         assert_eq!(clearance, 90.0);
         let want = format!("{:?}", compose_rust::schema::Modifier::Height(clearance));
         let cases: [(&str, fn(), &str); 3] = [
@@ -7615,7 +7615,7 @@ mod tests {
     fn fr_l19_1_the_icon_buttons_do_not_set_the_row_heights() {
         // #415 (3): the 44 dp box of a round button made the 원격 cell's row 44 beside the 36 dp
         // pickers, and in the files header (48 with 12 all round) it had 24.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         assert_eq!((ICON_TOUCH_TARGET, VCS_SEL_H), (44.0, 36.0));
         assert_eq!((VCS_FILES_HEAD_ROW_H, VCS_FILES_HEAD_PAD_X, VCS_FILES_HEAD_H), (52.0, 16.0, 54.0));
@@ -7689,12 +7689,12 @@ mod tests {
         // #878, review r7: stacked, the detail was taller than its scroll area at 1440 and the
         // 검사 panel ended at the cut edge. `.vcs-prgrid`: two columns, one at 560 and below.
         assert_eq!([1440.0, 1024.0, 561.0, 560.0, 390.0, 0.0].map(pr_grid_columns), [2, 2, 2, 1, 1, 2]);
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let wide = nodes_of(pr_detail_probe);
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let phone = nodes_of(pr_detail_probe);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let grid = shared(&wide, "검사", "리뷰");
         assert_eq!(grid.widget, "Row");
         let cells: Vec<&N> = wide.iter().filter(|n| n.parent == Some(grid.id)).collect();
@@ -7802,7 +7802,7 @@ mod tests {
 
     #[test]
     fn fr_l19_compact_pills_render_in_one_scroll_row() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(compact_pills_sample);
         assert!(text.contains("ScrollRow"), "the pills scroll sideways: {text}");
@@ -7830,7 +7830,7 @@ mod tests {
 
     #[test]
     fn fr_g7_conflicts_preview_shows_the_merged_text_and_both_buttons() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(conflicts_preview_composed);
         assert!(text.contains("해결 결과 미리 보기"));
@@ -7849,7 +7849,7 @@ mod tests {
 
     #[test]
     fn fr_g7_conflicts_pane_lists_the_files_at_both_widths() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [conflicts_sample_wide as fn(), conflicts_sample_compact as fn()] {
             let text = text_of(content);
@@ -7871,7 +7871,7 @@ mod tests {
 
     #[test]
     fn fr_l19_branches_render_search_guidance_default_and_bar_text() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [branches_sample_wide as fn(), branches_sample_compact as fn()] {
             let text = text_of(content);
@@ -7885,7 +7885,7 @@ mod tests {
 
     #[test]
     fn fr_g9_branches_pane_shows_the_creator_the_default_and_the_work_branches_at_both_widths() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [branches_sample_wide as fn(), branches_sample_compact as fn()] {
             let text = text_of(content);
@@ -7907,7 +7907,7 @@ mod tests {
 
     #[test]
     fn fr_g6_stash_section_shows_the_creator_and_the_buttons_of_each_entry() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for content in [stash_sample_wide as fn(), stash_sample_compact as fn()] {
             let text = text_of(content);
@@ -7965,7 +7965,7 @@ mod tests {
 
     #[test]
     fn fr_l18_1_vcs_sheet_draws_the_header_rail_tree_diff_and_commit_box() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let _ = vcs_sheet_window(1440.0, 900.0);
         // The test services are installed, so `VcsSheet` would load a real (empty) project;
@@ -8041,7 +8041,7 @@ mod tests {
 
     #[test]
     fn fr_l18_vcs_sheet_renderer_dismiss_calls_close() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         VCS_DISMISSES.store(0, std::sync::atomic::Ordering::SeqCst);
         let mut host = Host::new(|| Box::new(Recomposer::new(host_vcs_sheet_dismiss)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -8082,7 +8082,7 @@ mod tests {
         assert!(!sheet_commit_footer(true, PaneLayout::Two, Section::Changes, true), "1440 and 1024 keep the card");
         assert!(!sheet_commit_footer(true, PaneLayout::Tabs, Section::Changes, true), "the phone has its 커밋 tab");
         assert!(!sheet_commit_footer(true, PaneLayout::Stacked, Section::History, true));
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let _ = vcs_sheet_window(800.0, 800.0);
         let nodes = nodes_of(open_vcs_sheet_800_sample);
@@ -8133,11 +8133,11 @@ mod tests {
         // would leave the tree no room.
         assert_eq!(page_footer_body_h(800.0), 728.0);
         assert!(sheet_footer_compact(page_footer_body_h(800.0), 32.0), "800 high: the compact box");
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        crate::ui::window_size::set_opened_for_test(Some((800.0, 800.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((800.0, 800.0)));
         let nodes = nodes_of(open_vcs_page_sample);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let summaries: Vec<&N> = nodes.iter().filter(|n| n.props.iter().any(|x| x.contains("요약 (필수) 예: Feat: Wire shim"))).collect();
         assert_eq!(summaries.len(), 1, "one commit box");
         let summary_up = up(&nodes, summaries[0]);
@@ -8169,14 +8169,14 @@ mod tests {
     #[compose_rust::runtime::Composable]
     fn open_vcs_sheet_phone_sample() {
         let reload = remember(|| mutable_state_of(0_u64));
-        let lights = crate::ui::safe_area::SafeArea { top: 28.0, leading: 72.0, trailing: 0.0 };
+        let lights = crate::app::ui::safe_area::SafeArea { top: 28.0, leading: 72.0, trailing: 0.0 };
         let ctl = VcsSheetCtl { window_w: 390.0, sheet_w: 390.0, top_inset: vcs_sheet_top_inset(390.0, lights), body_h: None, on_close: std::rc::Rc::new(std::cell::RefCell::new(|| {})) };
         VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, true, Some(ctl));
     }
 
     #[test]
     fn fr_l18_1_the_phone_sheet_header_starts_below_the_window_buttons() {
-        use crate::ui::safe_area::SafeArea;
+        use crate::app::ui::safe_area::SafeArea;
         let lights = SafeArea { top: 28.0, leading: 72.0, trailing: 0.0 };
         assert_eq!(vcs_sheet_top_inset(390.0, lights), 28.0);
         assert_eq!(vcs_sheet_top_inset(559.0, lights), 28.0);
@@ -8184,7 +8184,7 @@ mod tests {
         assert_eq!(vcs_sheet_top_inset(561.0, lights), 0.0, "the sheet floats from 561");
         assert_eq!(vcs_sheet_top_inset(1440.0, lights), 0.0);
         assert_eq!(vcs_sheet_top_inset(390.0, SafeArea::default()), 0.0, "nothing to clear");
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(open_vcs_sheet_phone_sample);
         let strip = text.find("Height(28.0)").expect("the 28 strip");
@@ -8202,7 +8202,7 @@ mod tests {
 
     #[test]
     fn fr_l18_vcs_sheet_shows_title_and_close_when_open() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(open_vcs_sheet);
         assert!(text.contains("버전 관리"), "{text}");
@@ -8212,7 +8212,7 @@ mod tests {
 
     #[test]
     fn fr_l18_vcs_sheet_draws_nothing_when_closed() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         assert!(!text_of(closed_vcs_sheet).contains("버전 관리"));
     }
@@ -8224,7 +8224,7 @@ mod tests {
 
     #[test]
     fn fr_l19_sample_route_renders_full_mockup_layout_in_compose_rust() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
         let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
@@ -8252,7 +8252,7 @@ mod tests {
 
     #[test]
     fn fr_l19_commit_box_follows_the_tree_at_the_wide_layout() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
         let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
@@ -8356,7 +8356,7 @@ mod tests {
     fn a_small_pill_takes_the_width_of_its_label_and_14_at_each_side() {
         // compose-rust#427 (#673): the `text_px` estimate with its 64 minimum is gone. The pill
         // sends a height and no width, and its label sits between two 14 dp spaces.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         assert_eq!(VCS_PILL_PAD_X, 14.0);
         let nodes = nodes_of(|| StashPill("적용", "스태시 1 적용", ButtonKind::Default, true, || {}));
         assert!(!nodes.iter().any(|n| n.widget == "Button"), "no clear button overlay on pill");
@@ -8377,7 +8377,7 @@ mod tests {
 
     #[test]
     fn fr_l19_sample_route_compact_layout_emits_tabs() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
         let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
@@ -8407,7 +8407,7 @@ mod tests {
         // compose-rust#429, #431 (#673): the three `FocusOverlay` functions are gone. A control
         // whose name is one of a fixed set is the painted box itself; one named from data keeps a
         // clear button that takes its box's bounds (`components::DataNamedOverlay`).
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let named = |nodes: &[N], name: &str| -> usize {
             let want = format!("AccessibleName=String({name:?})");
@@ -8453,7 +8453,7 @@ mod tests {
 
     #[test]
     fn fr_l19_runtime_buttons_have_non_empty_text_and_rows_expose_labels() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
         let mut button_nodes = std::collections::HashSet::new();
@@ -8537,7 +8537,7 @@ mod tests {
 
     #[test]
     fn fr_l19_runtime_buttons_have_non_empty_text_at_compact_390_for_all_tabs() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
         let mut button_nodes = std::collections::HashSet::new();
@@ -8687,7 +8687,7 @@ mod tests {
 
     #[test]
     fn section_row_and_tree_row_expose_their_own_labels() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
@@ -8735,7 +8735,7 @@ mod tests {
 
     #[test]
     fn fr_l19_team_pane_renders_enriched_cards_and_action_buttons() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let count = mutable_state_of(None::<usize>);
         let PrLoad::Ready(sample_pr_list) = sample_prs() else { panic!() };
@@ -8782,7 +8782,7 @@ mod tests {
 
     #[test]
     fn fr_l19_team_card_buttons_draw_their_text_at_the_small_step() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let count = mutable_state_of(None::<usize>);
         let PrLoad::Ready(sample_pr_list) = sample_prs() else { panic!() };
@@ -8820,7 +8820,7 @@ mod tests {
 
     #[test]
     fn fr_l19_team_row_view_renders_all_pr_states() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
 
         // 1. Checking state (and unknown computer & dirty count)
@@ -8967,7 +8967,7 @@ mod tests {
 
     #[test]
     fn fr_l19_team_row_view_conflict_and_extra_members() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
 
         let row = TeamRow {
@@ -8978,7 +8978,7 @@ mod tests {
                 harness: "codex".to_string(),
                 leader: false,
                 state_text: "실행 중".to_string(),
-                status: ember_client::LauncherStatus::Running,
+                status: crate::core::LauncherStatus::Running,
                 session_id: "s1".to_string(),
                 title: "Fix conflict".to_string(),
             }),
@@ -9015,7 +9015,7 @@ mod tests {
 
     #[test]
     fn fr_l19_team_pane_action_buttons_click_dispatch() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let count = mutable_state_of(None::<usize>);
         let prs = mutable_state_of(Some(vec![]));
@@ -9088,12 +9088,12 @@ mod tests {
 
     #[test]
     fn fr_l19_team_pane_compact_adds_bottom_clearance() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(team_compact_probe)));
         let initial = host.rebuild().expect("rebuild");
         let batch = decode_batch(initial).expect("decode");
-        let clearance = crate::ui::cr::routines::compact_bottom_clearance();
+        let clearance = crate::app::ui::cr::routines::compact_bottom_clearance();
         let has_clearance = batch.iter().any(|m| match m {
             Mutation::SetModifier {
                 modifier: compose_rust::Modifier::Height(h),
@@ -9110,7 +9110,7 @@ mod tests {
         let src = include_str!("vcs.rs");
         let start = src.find("fn ConflictsBody(").expect("ConflictsBody");
         let body = &src[start..start + 1800];
-        assert!(body.contains("actions.is_none() || crate::demo::active_from_env()"), "{body}");
+        assert!(body.contains("actions.is_none() || crate::app::demo::active_from_env()"), "{body}");
         assert!(body.contains("ConflictLoad::Ready(sample_conflict())"), "{body}");
     }
 
@@ -9127,7 +9127,7 @@ mod tests {
 
     #[test]
     fn fr_l19_changes_two_pane_row_uses_equal_height() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let (on, off) = (row_equal_height_props(true), row_equal_height_props(false));
         let marks: Vec<&String> = on.iter().filter(|p| !off.contains(p)).collect();

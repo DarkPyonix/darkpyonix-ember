@@ -2,9 +2,9 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use dioxus_compose::html::prelude::dioxus_elements::{MountedData, ScrollBehavior};
 use dioxus_compose::prelude::*;
-use ember_editor::{BridgeAction, WidgetBridge, WidgetEvent, WidgetPos, WidgetRange};
-use ember_editor::widget::HoverPhase as EditorHoverPhase;
-use crate::editor_host::{EditorHost, HostCommand};
+use crate::editor::{BridgeAction, WidgetBridge, WidgetEvent, WidgetPos, WidgetRange};
+use crate::editor::widget::HoverPhase as EditorHoverPhase;
+use crate::app::editor_host::{EditorHost, HostCommand};
 use super::{editor::{EditorTarget, EditorTabs, Stripes, base_name, position_text}, keymap::Keymap, workbench};
 
 /// The find bar's state: whether it is open, what is typed, the options, which match the reader is on,
@@ -19,7 +19,7 @@ pub struct FindState {
     /// 정규식, 대소문자 보존 and 선택 영역에서 찾기 (FR-L31.12).
     pub regex: Signal<bool>,
     pub preserve_case: Signal<bool>,
-    pub scope: Signal<Option<crate::ui::find::Scope>>,
+    pub scope: Signal<Option<crate::app::ui::find::Scope>>,
     pub in_selection: Signal<bool>,
     /// The editor's last selection, anchor and active end, each (line, UTF-16 column).
     pub selection: Signal<((u32, u32), (u32, u32))>,
@@ -34,9 +34,9 @@ pub struct FindState {
 pub struct FindCmd {
     pub id: u64,
     /// The match to select and bring into view.
-    pub goto: Option<crate::ui::find::Match>,
+    pub goto: Option<crate::app::ui::find::Match>,
     /// Replacements, last first, each written against the same document version.
-    pub replacements: Vec<(crate::ui::find::Match, String)>,
+    pub replacements: Vec<(crate::app::ui::find::Match, String)>,
 }
 
 /// A pending cursor / caret move target requested by the problems list or a goto command.
@@ -51,12 +51,12 @@ pub struct PendingGoto {
 #[derive(Default)]
 struct PickerScroll {
     rows: HashMap<usize, Rc<MountedData>>,
-    mode: Option<crate::ui::palette::Mode>,
+    mode: Option<crate::app::ui::palette::Mode>,
     selected: Option<usize>,
 }
 
 impl PickerScroll {
-    fn select(&mut self, mode: crate::ui::palette::Mode, count: usize, row: usize) {
+    fn select(&mut self, mode: crate::app::ui::palette::Mode, count: usize, row: usize) {
         if self.mode != Some(mode) {
             *self = Self { mode: Some(mode), ..Self::default() };
         }
@@ -92,38 +92,38 @@ pub struct Shared {
     pub bottom_max: Signal<bool>,
     pub tree_sel: Signal<Option<(String, bool)>>,
     pub tree_multi_sel: Signal<Vec<(String, bool)>>,
-    pub tree_clipboard: Signal<Option<crate::ui::editor::TreeClipboard>>,
+    pub tree_clipboard: Signal<Option<crate::app::ui::editor::TreeClipboard>>,
     pub tree_drag_src: Signal<Option<String>>,
-    pub prompt: Signal<Option<crate::ui::editor::TreePrompt>>,
+    pub prompt: Signal<Option<crate::app::ui::editor::TreePrompt>>,
     pub prompt_text: Signal<String>,
     pub prompt_at: Signal<u64>,
     pub palette_open: Signal<bool>,
     pub find: FindState,
-    pub palette_mode: Signal<crate::ui::palette::Mode>,
+    pub palette_mode: Signal<crate::app::ui::palette::Mode>,
     pub palette_query: Signal<String>,
     pub palette_sel: Signal<usize>,
     picker_scroll: Rc<RefCell<PickerScroll>>,
     pub recent_files: Signal<Vec<String>>,
-    pub theme: Signal<crate::ui::theme::ThemePref>,
+    pub theme: Signal<crate::app::ui::theme::ThemePref>,
     pub position: Signal<(usize, usize)>,
     pub stripes: Signal<Stripes>,
     pub menu_open: Signal<bool>,
     /// The tab whose context menu is open, and where (client x, y) (FR-L31.5).
     pub tab_menu: Signal<Option<(String, f64, f64)>>,
     /// The unsaved-changes question on a close, while it is open (FR-L31.5).
-    pub close_confirm: Signal<Option<crate::ui::editor::CloseRequest>>,
+    pub close_confirm: Signal<Option<crate::app::ui::editor::CloseRequest>>,
     /// Pending multi-line paste waiting for confirmation in the editor terminal (FR-L31.21).
-    pub term_paste_confirm: Signal<crate::terminal_input::PendingPaste>,
+    pub term_paste_confirm: Signal<crate::app::terminal_input::PendingPaste>,
     pub keymap: Signal<Keymap>,
     pub folder: String,
     pub server_url: String,
     pub computer: String,
     /// What `VS Code에서 열기` opens on a fallback (SPEC FR-E10): the VS Code target's relay
     /// launch, or an old server's URL. `None` when the target offers neither.
-    pub vscode: Option<crate::ide::VsCodeFallback>,
+    pub vscode: Option<crate::app::ide::VsCodeFallback>,
     pub project: String,
     pub project_name: String,
-    pub uris: Rc<RefCell<HashMap<String, ember_editor_conn::uri::UriComponents>>>,
+    pub uris: Rc<RefCell<HashMap<String, crate::editor_conn::uri::UriComponents>>>,
     /// Why a file could not be opened, by path: the pane says so instead of looking like nothing is open.
     pub open_errors: Rc<RefCell<HashMap<String, String>>>,
     pub editor_versions: Rc<RefCell<HashMap<u64, u32>>>,
@@ -135,13 +135,13 @@ pub struct Shared {
     pub selected_output_channel: Signal<String>,
     pub workbench_logs: Signal<Vec<String>>,
     /// Source control of the 커밋 and Git windows (FR-L31.2).
-    pub scm: crate::ui::editor_scm::Scm,
+    pub scm: crate::app::ui::editor_scm::Scm,
     /// Extension notifications: toasts, the center and modal dialogs (FR-L31.16).
-    pub notifications: Rc<RefCell<ember_editor::notifications::Notifications>>,
+    pub notifications: Rc<RefCell<crate::editor::notifications::Notifications>>,
     /// The 확장 window: search, install, uninstall, enable and disable (FR-L31.14).
-    pub extensions: crate::ui::editor_extensions::Extensions,
+    pub extensions: crate::app::ui::editor_extensions::Extensions,
     /// The 에이전트 tool window and 에이전트에게 묻기 (FR-L31.25, #766).
-    pub agent: crate::ui::editor_agent::AgentTool,
+    pub agent: crate::app::ui::editor_agent::AgentTool,
 }
 
 // WidgetView accepts a function without props and owns a separate tree. Share signals between
@@ -171,11 +171,11 @@ const PANE_VIEW: &str = "pane";
 /// The pane drew the code editor of `uri` with node key `generation`. Tells the bridge once per mount:
 /// a new editor counts versions from 0 while the session keeps its own count. A re-render of the same
 /// editor is not a mount. Returns whether it was reported.
-fn report_mount(s: &Shared, uri: &ember_editor_conn::uri::UriComponents, generation: u64) -> bool {
+fn report_mount(s: &Shared, uri: &crate::editor_conn::uri::UriComponents, generation: u64) -> bool {
     report_view_mount(s, uri, generation, PANE_VIEW)
 }
 /// `report_mount` for the editor of `view` (the pane, or the compare view's editable side).
-pub(crate) fn report_view_mount(s: &Shared, uri: &ember_editor_conn::uri::UriComponents, generation: u64, view: &'static str) -> bool {
+pub(crate) fn report_view_mount(s: &Shared, uri: &crate::editor_conn::uri::UriComponents, generation: u64, view: &'static str) -> bool {
     let now = (view, uri.key(), generation);
     if MOUNTED.with(|m| m.borrow().as_ref() == Some(&now)) {
         return false;
@@ -224,18 +224,18 @@ fn init(target: EditorTarget) {
     let debug = use_hook(|| Signal::new_in_scope(super::editor_debug::DebugControls::default(), root));
     // The watch expressions the workspace kept when it last closed (FR-L31.42, Code-OSS `DebugStorage`).
     let debug_view = use_hook(|| {
-        let kept = crate::services::services().ui.prefs.get_untracked().debug_store(&target.computer, &target.folder);
+        let kept = crate::app::services::services().ui.prefs.get_untracked().debug_store(&target.computer, &target.folder);
         Signal::new_in_scope(super::editor_debug_view::DebugView::with_watches(&kept.watch_expressions), root)
     });
     let tabs = use_hook(|| Signal::new_in_scope(EditorTabs::default(), root));
     let directory = use_hook(|| Signal::new_in_scope(target.folder.clone(), root));
     let expanded = use_hook(|| Signal::new_in_scope(std::collections::HashSet::<String>::new(), root));
-    let theme = use_hook(|| Signal::new_in_scope(crate::services::services().ui.prefs.get_untracked().theme, root));
+    let theme = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().theme, root));
     let tree_sel = use_hook(|| Signal::new_in_scope(None::<(String, bool)>, root));
     let tree_multi_sel = use_hook(|| Signal::new_in_scope(Vec::<(String, bool)>::new(), root));
-    let tree_clipboard = use_hook(|| Signal::new_in_scope(None::<crate::ui::editor::TreeClipboard>, root));
+    let tree_clipboard = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::TreeClipboard>, root));
     let tree_drag_src = use_hook(|| Signal::new_in_scope(None::<String>, root));
-    let prompt = use_hook(|| Signal::new_in_scope(None::<crate::ui::editor::TreePrompt>, root));
+    let prompt = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::TreePrompt>, root));
     let palette_open = use_hook(|| Signal::new_in_scope(false, root));
     let find = use_hook(|| FindState {
         open: Signal::new_in_scope(false, root),
@@ -253,7 +253,7 @@ fn init(target: EditorTarget) {
         next_id: Signal::new_in_scope(1, root),
         focus_seq: Signal::new_in_scope(0, root),
     });
-    let palette_mode = use_hook(|| Signal::new_in_scope(crate::ui::palette::Mode::Commands, root));
+    let palette_mode = use_hook(|| Signal::new_in_scope(crate::app::ui::palette::Mode::Commands, root));
     let palette_query = use_hook(|| Signal::new_in_scope(String::new(), root));
     let palette_sel = use_hook(|| Signal::new_in_scope(0usize, root));
     let picker_scroll = use_hook(|| Rc::new(RefCell::new(PickerScroll::default())));
@@ -264,20 +264,20 @@ fn init(target: EditorTarget) {
     let position = use_hook(|| Signal::new_in_scope((1, 1), root));
     let stripes = use_hook(|| {
         // FR-L31.41: a window 900 px wide or less opens with the left tool window closed.
-        let mut initial = Stripes::opening(crate::ui::window_size::window_size_untracked().width_dp);
+        let mut initial = Stripes::opening(crate::app::ui::window_size::window_size_untracked().width_dp);
         // Debug capture hook: start with the 확장 window showing (FR-L31.14).
-        if crate::ui::editor_extensions::capture_hook().is_some() {
-            initial.toggle(crate::ui::editor::ToolWindow::Extensions);
+        if crate::app::ui::editor_extensions::capture_hook().is_some() {
+            initial.toggle(crate::app::ui::editor::ToolWindow::Extensions);
         }
         Signal::new_in_scope(initial, root)
     });
     let menu_open = use_hook(|| Signal::new_in_scope(false, root));
     let tab_menu = use_hook(|| Signal::new_in_scope(None::<(String, f64, f64)>, root));
-    let close_confirm = use_hook(|| Signal::new_in_scope(None::<crate::ui::editor::CloseRequest>, root));
-    let term_paste_confirm = use_hook(|| Signal::new_in_scope(crate::terminal_input::PendingPaste::default(), root));
-    let keymap = use_hook(|| Signal::new_in_scope(crate::services::services().ui.prefs.get_untracked().keymap, root));
+    let close_confirm = use_hook(|| Signal::new_in_scope(None::<crate::app::ui::editor::CloseRequest>, root));
+    let term_paste_confirm = use_hook(|| Signal::new_in_scope(crate::app::terminal_input::PendingPaste::default(), root));
+    let keymap = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().keymap, root));
     // The saved zoom (Code-OSS's window.zoomLevel) applies when the window opens (FR-L31.15).
-    use_hook(|| compose_rust::zoom::set_zoom_level(crate::services::services().ui.prefs.get_untracked().editor_zoom_level));
+    use_hook(|| compose_rust::zoom::set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level));
     let bridge = use_hook(|| Rc::new(RefCell::new(WidgetBridge::new())));
     let uris = use_hook(|| Rc::new(RefCell::new(HashMap::new())));
     let open_errors = use_hook(|| Rc::new(RefCell::new(HashMap::new())));
@@ -286,17 +286,17 @@ fn init(target: EditorTarget) {
     let pending_goto = use_hook(|| Signal::new_in_scope(None::<PendingGoto>, root));
     let next_goto_id = use_hook(|| Signal::new_in_scope(1u64, root));
     let last_goto_id = use_hook(|| Rc::new(RefCell::new(0u64)));
-    let problems_limit = use_hook(|| Signal::new_in_scope(crate::ui::editor::MAX_VISIBLE_PROBLEMS, root));
+    let problems_limit = use_hook(|| Signal::new_in_scope(crate::app::ui::editor::MAX_VISIBLE_PROBLEMS, root));
     let selected_output_channel = use_hook(|| Signal::new_in_scope("ember-workbench".to_string(), root));
     let workbench_logs = use_hook(|| Signal::new_in_scope(Vec::<String>::new(), root));
     // The branch in the bars comes from the first status read, so it starts with the window.
-    let scm = use_hook(|| { let scm = crate::ui::editor_scm::Scm::new(&target.project, revision); scm.refresh(); scm });
+    let scm = use_hook(|| { let scm = crate::app::ui::editor_scm::Scm::new(&target.project, revision); scm.refresh(); scm });
     let notifications = use_hook(|| {
-        let mut n = ember_editor::notifications::Notifications::new();
+        let mut n = crate::editor::notifications::Notifications::new();
         // Debug-only capture hook (FR-L31.16): seeds toasts and a modal so a builder can capture them
         // without an extension that calls `$showMessage`. Ids above 1<<40 never match a real call.
         if cfg!(debug_assertions) && std::env::var("EMBER_EDITOR_DEMO_NOTIFICATIONS").is_ok_and(|v| v == "1") {
-            use ember_editor::{ExtensionMessage, MessageAction, MessageSeverity};
+            use crate::editor::{ExtensionMessage, MessageAction, MessageSeverity};
             let act = |t: &str, h: i64, c: bool| MessageAction { title: t.into(), handle: h, is_close_affordance: c };
             let base = 1u64 << 40;
             let demo = [
@@ -313,10 +313,10 @@ fn init(target: EditorTarget) {
         }
         Rc::new(RefCell::new(n))
     });
-    let extensions = use_hook(|| crate::ui::editor_extensions::Extensions::new(&target.computer, revision));
-    let agent = use_hook(|| crate::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
-    let vscode = crate::ide::VsCodeFallback::for_editor(&target);
-    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
+    let extensions = use_hook(|| crate::app::ui::editor_extensions::Extensions::new(&target.computer, revision));
+    let agent = use_hook(|| crate::app::ui::editor_agent::AgentTool::new(&target.project, &target.folder, revision));
+    let vscode = crate::app::ide::VsCodeFallback::for_editor(&target);
+    SHARED.with(|s| *s.borrow_mut() = Some(Shared { extensions, agent, host, bridge, revision, debug, debug_view, tabs, directory, expanded, bottom_max, tree_sel, tree_multi_sel, tree_clipboard, tree_drag_src, prompt, prompt_text, prompt_at, palette_open, find, palette_mode, palette_query, palette_sel, picker_scroll, recent_files, theme, position, stripes, menu_open, tab_menu, close_confirm, term_paste_confirm, keymap, project_name: crate::app::ui::project::display_name(&target.project), project: target.project, folder: target.folder, vscode, server_url: target.server_url, computer: target.computer, uris, open_errors, editor_versions, last_find_cmd, pending_goto, next_goto_id, last_goto_id, problems_limit, selected_output_channel, workbench_logs, scm, notifications }));
 }
 
 pub(crate) fn join_path(dir: &str, name: &str) -> String {
@@ -363,33 +363,33 @@ pub fn webview_handle_from_tab(path: &str) -> Option<&str> {
     path.strip_prefix(WEBVIEW_TAB_PREFIX)
 }
 
-pub fn webview_pane_for_tab(s: &Shared, path: &str) -> Option<ember_editor::webview::WebviewPane> {
+pub fn webview_pane_for_tab(s: &Shared, path: &str) -> Option<crate::editor::webview::WebviewPane> {
     let handle = webview_handle_from_tab(path)?;
     s.bridge.borrow().webview_panes().get(handle).cloned()
 }
 
-pub fn post_webview_message(s: &Shared, handle: &str, message: ember_editor_conn::webview::WebviewMessage) {
-    s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::Message {
+pub fn post_webview_message(s: &Shared, handle: &str, message: crate::editor_conn::webview::WebviewMessage) {
+    s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::Message {
         handle: handle.to_string(),
         message,
     }));
 }
 
 pub fn set_webview_state(s: &Shared, handle: &str, state: &str) {
-    s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::State {
+    s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::State {
         handle: handle.to_string(),
         state: state.to_string(),
     }));
 }
 
 pub fn set_webview_ready(s: &Shared, handle: &str) {
-    s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::Ready {
+    s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::Ready {
         handle: handle.to_string(),
     }));
 }
 
 fn pos(p: compose_rust::code::Position) -> WidgetPos { WidgetPos::new(p.line, p.column) }
-fn send(s: &Shared, event: Option<(ember_editor_conn::uri::UriComponents, u64, ember_editor::WidgetEvent)>) {
+fn send(s: &Shared, event: Option<(crate::editor_conn::uri::UriComponents, u64, crate::editor::WidgetEvent)>) {
     if let Some((uri, generation, event)) = event { s.host.send(HostCommand::Widget(uri, generation, event)); }
 }
 fn editor_pane() -> Element {
@@ -418,7 +418,7 @@ fn editor_pane() -> Element {
     // SPEC FR-E3 (#32 phase A step 7): a new hover asks the editor where its position is drawn;
     // the answer places the card ([`hover_card`]).
     if let Some(hover) = doc.hover.as_ref() {
-        let key = crate::ui::editor::hover_key(generation, hover);
+        let key = crate::app::ui::editor::hover_key(generation, hover);
         if HOVER_ASKED.with(|cell| cell.get()) != Some(key) {
             HOVER_ASKED.with(|cell| cell.set(Some(key)));
             let revision = s.revision;
@@ -470,22 +470,22 @@ fn editor_pane() -> Element {
     }
     // #895: a completion or code actions list asked for with the caret scrolled away has the
     // editor reveal the caret first (Code-OSS's `revealPosition`), then opens at its new rectangle.
-    if crate::ui::editor_language::view::take_caret_reveal() {
+    if crate::app::ui::editor_language::view::take_caret_reveal() {
         let (line, col) = *s.position.peek();
-        handle.reveal(version, crate::ui::editor_language::caret_reveal_range(line, col), compose_rust::schema::RevealAlign::Nearest);
+        handle.reveal(version, crate::app::ui::editor_language::caret_reveal_range(line, col), compose_rust::schema::RevealAlign::Nearest);
     }
     // Edits the session asks for (an accepted completion, formatting, a rename, a code action) go to
     // the widget, which applies them as the reader's own and reports them back as changes.
     for command in s.bridge.borrow_mut().take_pending_edits(&doc.uri) {
         use compose_rust::code::CodeRange;
         match command {
-            ember_editor::WidgetCommand::EditCode { request_id, base_version, range, text } => {
+            crate::editor::WidgetCommand::EditCode { request_id, base_version, range, text } => {
                 handle.edit(request_id, base_version, CodeRange::of(range.start.line, range.start.col, range.end.line, range.end.col), text);
             }
-            ember_editor::WidgetCommand::InsertSnippet { base_version, range, snippet } => {
+            crate::editor::WidgetCommand::InsertSnippet { base_version, range, snippet } => {
                 handle.insert_snippet(base_version, CodeRange::of(range.start.line, range.start.col, range.end.line, range.end.col), snippet);
             }
-            ember_editor::WidgetCommand::SetText { .. } => {}
+            crate::editor::WidgetCommand::SetText { .. } => {}
         }
     }
     let gutter_decorations = {
@@ -506,27 +506,27 @@ fn editor_pane() -> Element {
     let fold_s = s.clone(); let fold_uri = uri.clone();
     let selection_s = s.clone(); let selection_uri = uri;
     let key_s = s.clone(); let pointer_s = s.clone(); let caret_s = s.clone();
-    let syntax_spans = crate::ui::editor::syntax_spans_at(&doc.syntax, doc.widget_version_of(doc.syntax.version));
+    let syntax_spans = crate::app::ui::editor::syntax_spans_at(&doc.syntax, doc.widget_version_of(doc.syntax.version));
     rsx! { CodeEditor {
         key: "{generation}", width: Some(box_w), height: Some(box_h), handle,
-        text: doc.text, decorations, syntax_spans, folds: crate::ui::editor::folds_from(&doc.folds, doc.widget_base), tab_width: Some(doc.tab_width),
+        text: doc.text, decorations, syntax_spans, folds: crate::app::ui::editor::folds_from(&doc.folds, doc.widget_base), tab_width: Some(doc.tab_width),
         gutter_decorations,
         // FR-L31.27: the mockup's code type, row pitch and line number column (`editor.css:2`, `:71`).
-        font_size: Some(crate::ui::fonts::CODE_FONT_SIZE), line_height: Some(crate::ui::fonts::CODE_LINE_HEIGHT),
-        gutter_min_width: Some(crate::ui::fonts::CODE_GUTTER_MIN_WIDTH), gutter_padding: Some(crate::ui::fonts::CODE_GUTTER_PADDING), text_inset: Some(crate::ui::fonts::CODE_TEXT_INSET),
+        font_size: Some(crate::app::ui::fonts::CODE_FONT_SIZE), line_height: Some(crate::app::ui::fonts::CODE_LINE_HEIGHT),
+        gutter_min_width: Some(crate::app::ui::fonts::CODE_GUTTER_MIN_WIDTH), gutter_padding: Some(crate::app::ui::fonts::CODE_GUTTER_PADDING), text_inset: Some(crate::app::ui::fonts::CODE_TEXT_INSET),
         // FR-L31.27 (#477): the fold and change columns stay on every file, so the text starts at
         // one column, and the mockup's 8px above the first line and below the last scrolls with it.
-        fixed_gutter_columns: crate::ui::fonts::CODE_FIXED_GUTTER_COLUMNS,
-        content_padding_dp: Some(crate::ui::fonts::CODE_CONTENT_PADDING),
-        colors: crate::ui::fonts::CODE_EDITOR_COLORS,
+        fixed_gutter_columns: crate::app::ui::fonts::CODE_FIXED_GUTTER_COLUMNS,
+        content_padding_dp: Some(crate::app::ui::fonts::CODE_CONTENT_PADDING),
+        colors: crate::app::ui::fonts::CODE_EDITOR_COLORS,
         // FR-L31.13: the language chords from the focused code (compose-rust#554), Cmd/Ctrl+click to a
         // definition (compose-rust#555) and the caret a list opens under (compose-rust#553).
-        on_key_preview: move |e: compose_rust::KeyEvent| crate::ui::editor_language::view::code_key(&key_s, &e),
+        on_key_preview: move |e: compose_rust::KeyEvent| crate::app::ui::editor_language::view::code_key(&key_s, &e),
         pointer_kinds: Some(compose_rust::PointerKinds::DOWN),
-        on_code_pointer: move |e: compose_rust::code::CodePointer| crate::ui::editor_language::view::code_pointer(&pointer_s, &e),
-        on_caret_rect: move |e: compose_rust::code::CaretRect| crate::ui::editor_language::view::set_caret_rect(&caret_s, e.rect),
-        on_change: move |e: compose_rust::code::CodeChange| { keep_edited_tab(&change_s, &change_uri.path); let event = change_s.bridge.borrow_mut().on_code_changed(&change_uri, e.version, WidgetRange::new(pos(e.range.start), pos(e.range.end)), e.text); if let Some((_, _, WidgetEvent::CodeChanged { version, .. })) = &event { change_s.editor_versions.borrow_mut().insert(generation, *version); } send(&change_s, event); crate::ui::editor_states::view::edited(&change_s, &change_uri.path); },
-        on_save: move |e: compose_rust::code::SaveRequest| { if !crate::ui::editor_states::view::manual_save_allowed(&save_s, &save_uri.path) { return; } let event = save_s.bridge.borrow().on_save_requested(&save_uri, e.version); send(&save_s, event); save_s.scm.refresh(); },
+        on_code_pointer: move |e: compose_rust::code::CodePointer| crate::app::ui::editor_language::view::code_pointer(&pointer_s, &e),
+        on_caret_rect: move |e: compose_rust::code::CaretRect| crate::app::ui::editor_language::view::set_caret_rect(&caret_s, e.rect),
+        on_change: move |e: compose_rust::code::CodeChange| { keep_edited_tab(&change_s, &change_uri.path); let event = change_s.bridge.borrow_mut().on_code_changed(&change_uri, e.version, WidgetRange::new(pos(e.range.start), pos(e.range.end)), e.text); if let Some((_, _, WidgetEvent::CodeChanged { version, .. })) = &event { change_s.editor_versions.borrow_mut().insert(generation, *version); } send(&change_s, event); crate::app::ui::editor_states::view::edited(&change_s, &change_uri.path); },
+        on_save: move |e: compose_rust::code::SaveRequest| { if !crate::app::ui::editor_states::view::manual_save_allowed(&save_s, &save_uri.path) { return; } let event = save_s.bridge.borrow().on_save_requested(&save_uri, e.version); send(&save_s, event); save_s.scm.refresh(); },
         // FR-L31.42: while a thread is stopped the debug hover takes the rest first (Code-OSS shows it
         // instead of the language hover).
         on_hover: move |e: compose_rust::code::CodeHover| { let phase = match e.phase { compose_rust::schema::HoverPhase::Rest => EditorHoverPhase::Rest, _ => EditorHoverPhase::Leave }; if super::editor_debug_hover::view::code_hover(&hover_s, &hover_uri, e.decoration.unwrap_or(0), pos(e.position), phase) { return; } let event = hover_s.bridge.borrow().on_code_hovered(&hover_uri, e.decoration.unwrap_or(0), pos(e.position), phase); send(&hover_s, event); },
@@ -537,7 +537,7 @@ fn editor_pane() -> Element {
             }
         },
         on_fold_change: move |e: compose_rust::code::FoldChange| { let event = fold_s.bridge.borrow_mut().on_fold_changed(&fold_uri, e.start_line, e.collapsed); send(&fold_s, event); let mut rev = fold_s.revision; *rev.write() += 1; },
-        on_selection_change: move |e: compose_rust::code::SelectionChange| { crate::ui::editor_language::view::caret_moved(); let mut position = selection_s.position; position.set((e.active.line as usize + 1, e.active.column as usize + 1)); let mut find_sel = selection_s.find.selection; find_sel.set(((e.anchor.line, e.anchor.column), (e.active.line, e.active.column))); let event = selection_s.bridge.borrow().on_selection_changed(&selection_uri, e.version, pos(e.anchor), pos(e.active)); send(&selection_s, event); },
+        on_selection_change: move |e: compose_rust::code::SelectionChange| { crate::app::ui::editor_language::view::caret_moved(); let mut position = selection_s.position; position.set((e.active.line as usize + 1, e.active.column as usize + 1)); let mut find_sel = selection_s.find.selection; find_sel.set(((e.anchor.line, e.anchor.column), (e.active.line, e.active.column))); let event = selection_s.bridge.borrow().on_selection_changed(&selection_uri, e.version, pos(e.anchor), pos(e.active)); send(&selection_s, event); },
     } }
 }
 
@@ -566,19 +566,19 @@ pub mod page {
     use dioxus_compose::html::prelude::*;
     use std::collections::HashMap;
     use std::sync::Arc;
-    use crate::terminal_stream::{self, ChangeCallback, TerminalHandle, TerminalState};
-    use crate::ui::editor_terminals as terms;
+    use crate::app::terminal_stream::{self, ChangeCallback, TerminalHandle, TerminalState};
+    use crate::app::ui::editor_terminals as terms;
     use super::{
         base_name, editor_pane, is_webview_tab, join_path, now_ms, position_text, send, shared,
         webview_handle_from_tab, webview_pane_for_tab, webview_tab_path, workbench, BridgeAction,
         HostCommand, PendingGoto, Shared, DOUBLE_SHIFT,
     };
-    use crate::ui::editor::{
+    use crate::app::ui::editor::{
         action_for_key, agent_status_text, apply_action, tooltip_text, Side, Stripes, ToolWindow,
     };
-    use crate::ui::keymap::{Action, Chord, Keymap, Os};
-    use crate::ui::editor::DoubleShift;
-    use crate::ui::project::{project_boxes, status_pill, SOON};
+    use crate::app::ui::keymap::{Action, Chord, Keymap, Os};
+    use crate::app::ui::editor::DoubleShift;
+    use crate::app::ui::project::{project_boxes, status_pill, SOON};
 
     /// The mockup's tokens and editor screen styles.
     pub fn config() -> HtmlConfig {
@@ -586,17 +586,17 @@ pub mod page {
             stylesheets: vec![
                 // The mockup's dark tokens hang on `:root[data-theme=dark]`; here the page's own container
                 // carries the attribute, so the selector is the attribute alone.
-                include_str!("../../assets/editor/style.css").replace(":root[data-theme=dark]", "[data-theme=dark]"),
-                include_str!("../../assets/editor/editor.css").to_string(),
-                include_str!("../../assets/editor/page.css").to_string(),
+                include_str!("../../../assets/editor/style.css").replace(":root[data-theme=dark]", "[data-theme=dark]"),
+                include_str!("../../../assets/editor/editor.css").to_string(),
+                include_str!("../../../assets/editor/page.css").to_string(),
             ],
-            images: Some(Box::new(crate::ui::editor_icons::IconResolver::default())),
+            images: Some(Box::new(crate::app::ui::editor_icons::IconResolver::default())),
             ..HtmlConfig::default()
         }
     }
 
     pub fn app() -> Element {
-        let target = crate::services::services().ui.editor.get_untracked().expect("editor target");
+        let target = crate::app::services::services().ui.editor.get_untracked().expect("editor target");
         super::init(target);
         workbench_page()
     }
@@ -613,16 +613,16 @@ pub mod page {
     /// What a key does on the page: the keymap's action, with the user's `keybindings.json` read on
     /// top of it (FR-L31.17). `Default` here means the key runs nothing. The page's key handler and the
     /// terminal's (which asks whether a key goes on to the page, #1133) both read it.
-    pub(crate) fn page_key_resolution(s: &Shared, keymap: Keymap, name: &str, m: Modifiers) -> crate::ui::editor_settings::KeyResolution {
-        use crate::ui::editor_settings::KeyResolution;
+    pub(crate) fn page_key_resolution(s: &Shared, keymap: Keymap, name: &str, m: Modifiers) -> crate::app::ui::editor_settings::KeyResolution {
+        use crate::app::ui::editor_settings::KeyResolution;
         let (ctrl, shift, alt, meta) = (m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META));
         let default_action = action_for_key(keymap, Os::current(), name, ctrl, shift, alt, meta);
         let user_rules = s.host.state.lock().unwrap().settings.keybindings.clone();
         let resolution = if user_rules.is_empty() {
             KeyResolution::Default
         } else {
-            let chord = crate::ui::editor::chord_from_key(name, ctrl, shift, alt, meta);
-            crate::ui::editor_settings::resolve_key(&user_rules, &chord, default_action)
+            let chord = crate::app::ui::editor::chord_from_key(name, ctrl, shift, alt, meta);
+            crate::app::ui::editor_settings::resolve_key(&user_rules, &chord, default_action)
         };
         match (resolution, default_action) {
             (KeyResolution::Default, Some(action)) => KeyResolution::Action(action),
@@ -631,28 +631,28 @@ pub mod page {
     }
 
     /// What a key pressed in the integrated terminal would do on the page, for
-    /// [`crate::ui::keymap::terminal_keeps_key`] (#1133): the chord, the keymap and what it runs.
-    pub(crate) fn terminal_page_key(s: &Shared, name: &str, m: Modifiers) -> (Keymap, Chord, crate::ui::keymap::PageKey) {
-        use crate::ui::editor_settings::KeyResolution;
-        use crate::ui::keymap::PageKey;
+    /// [`crate::app::ui::keymap::terminal_keeps_key`] (#1133): the chord, the keymap and what it runs.
+    pub(crate) fn terminal_page_key(s: &Shared, name: &str, m: Modifiers) -> (Keymap, Chord, crate::app::ui::keymap::PageKey) {
+        use crate::app::ui::editor_settings::KeyResolution;
+        use crate::app::ui::keymap::PageKey;
         let (ctrl, shift, alt, meta) = (m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META));
         let keymap = *s.keymap.peek();
         let page = match page_key_resolution(s, keymap, name, m) {
             KeyResolution::Action(action) => PageKey::Action(action),
             KeyResolution::Command(id) => PageKey::Command(id),
             KeyResolution::Default | KeyResolution::Unbound => {
-                if crate::ui::editor_language::action_for_key(name, ctrl, shift, alt, meta).is_some() {
+                if crate::app::ui::editor_language::action_for_key(name, ctrl, shift, alt, meta).is_some() {
                     PageKey::Editor
                 } else {
                     PageKey::Nothing
                 }
             }
         };
-        (keymap, crate::ui::editor::chord_from_key(name, ctrl, shift, alt, meta), page)
+        (keymap, crate::app::ui::editor::chord_from_key(name, ctrl, shift, alt, meta), page)
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     /// Open the find bar, or refocus the query field when already open.
@@ -677,7 +677,7 @@ pub mod page {
             return;
         }
         if matches!(action, Action::FindInFiles | Action::ReplaceInFiles) {
-            crate::ui::editor_search::view::open(s, action == Action::ReplaceInFiles);
+            crate::app::ui::editor_search::view::open(s, action == Action::ReplaceInFiles);
             return;
         }
         if action == Action::Save {
@@ -685,21 +685,21 @@ pub mod page {
             return;
         }
         if action == Action::Format {
-            crate::ui::editor_language::view::run(s, crate::ui::editor_language::LangAction::Format);
+            crate::app::ui::editor_language::view::run(s, crate::app::ui::editor_language::LangAction::Format);
             return;
         }
         // FR-L31.42: F5 and Shift+F5 (Code-OSS's debug start/continue and stop).
         if action == Action::Debug {
-            crate::ui::editor_debug::start_or_continue(s);
+            crate::app::ui::editor_debug::start_or_continue(s);
             return;
         }
         if action == Action::Stop {
-            crate::ui::editor_debug::stop(s);
+            crate::app::ui::editor_debug::stop(s);
             return;
         }
         // Ctrl+F5: Run Without Debugging (`workbench.action.debug.run`).
         if action == Action::RunConfig {
-            crate::ui::editor_debug::run_without_debugging(s);
+            crate::app::ui::editor_debug::run_without_debugging(s);
             return;
         }
         if action == Action::Ask {
@@ -712,9 +712,9 @@ pub mod page {
                 let context = if anchor != active {
                     let start = (anchor.0.min(active.0) + 1) as usize;
                     let end = (anchor.0.max(active.0) + 1) as usize;
-                    crate::ui::editor_agent::format_selection_context(&path, &s.folder, start, end)
+                    crate::app::ui::editor_agent::format_selection_context(&path, &s.folder, start, end)
                 } else {
-                    crate::ui::editor_agent::format_file_context(&path, &s.folder)
+                    crate::app::ui::editor_agent::format_file_context(&path, &s.folder)
                 };
                 s.agent.attach_context(context);
             }
@@ -722,19 +722,19 @@ pub mod page {
         }
         // Settings (FR-L31.17): the view is a tab, the two files open as documents.
         match action {
-            Action::Settings => return crate::ui::editor_settings::view::open(s),
-            Action::SettingsJson => return crate::ui::editor_settings::view::open_file(s, crate::ui::editor_settings::SettingsFile::User),
-            Action::KeybindingsJson => return crate::ui::editor_settings::view::open_file(s, crate::ui::editor_settings::SettingsFile::Keybindings),
+            Action::Settings => return crate::app::ui::editor_settings::view::open(s),
+            Action::SettingsJson => return crate::app::ui::editor_settings::view::open_file(s, crate::app::ui::editor_settings::SettingsFile::User),
+            Action::KeybindingsJson => return crate::app::ui::editor_settings::view::open_file(s, crate::app::ui::editor_settings::SettingsFile::Keybindings),
             _ => {}
         }
-        if let Some(mode) = crate::ui::palette::mode_for(action, *s.keymap.read()) {
+        if let Some(mode) = crate::app::ui::palette::mode_for(action, *s.keymap.read()) {
             open_palette(s, mode);
             return;
         }
-        let saved_zoom = crate::services::services().ui.prefs.get_untracked().editor_zoom_level;
-        if let Some(level) = crate::ui::editor_actions::zoom_level_after(action, saved_zoom) {
+        let saved_zoom = crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level;
+        if let Some(level) = crate::app::ui::editor_actions::zoom_level_after(action, saved_zoom) {
             compose_rust::zoom::set_zoom_level(level);
-            crate::services::services().ui.update_prefs(|p| p.editor_zoom_level = level);
+            crate::app::services::services().ui.update_prefs(|p| p.editor_zoom_level = level);
             return;
         }
         if action == Action::NewTerminal {
@@ -746,7 +746,7 @@ pub mod page {
             let mut bottom_max = s.bottom_max;
             let max = *bottom_max.read();
             let mut stripes = s.stripes;
-            let next = crate::ui::editor_actions::toggle_maximized_panel(&mut *stripes.write(), max);
+            let next = crate::app::ui::editor_actions::toggle_maximized_panel(&mut *stripes.write(), max);
             bottom_max.set(next);
             return;
         }
@@ -771,7 +771,7 @@ pub mod page {
                 let mut recent = s.recent_files;
                 record_recent_file(&mut recent, &path);
                 if let Some(handle) = webview_handle_from_tab(&path) {
-                    s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                    s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                         handle: handle.to_string(),
                         visible: true,
                         active: true,
@@ -807,7 +807,7 @@ pub mod page {
             if let Some(next) = next { s.host.send(HostCommand::Focus(next)); }
         }
         if !handled {
-            notice(crate::ui::editor_actions::not_ready_notice(action));
+            notice(crate::app::ui::editor_actions::not_ready_notice(action));
         }
         if handled && matches!(action, Action::Commit | Action::Git) && stripes.read().selected(Side::Left).is_some() {
             s.scm.refresh();
@@ -821,10 +821,10 @@ pub mod page {
         let current = s.tabs.read().current_path().map(str::to_owned);
         // The working tree of a diff being edited is saved instead, while it covers the editor area (FR-L31.10).
         let editing = s.scm.editable_diff_path(current.as_deref()).map(|rel| join_path(&s.folder, &rel));
-        let current = crate::ui::editor_scm::save_target(current.as_deref(), editing);
+        let current = crate::app::ui::editor_scm::save_target(current.as_deref(), editing);
         let uri = current.and_then(|p| s.uris.borrow().get(&p).cloned());
         match uri {
-            Some(uri) if !crate::ui::editor_states::view::manual_save_allowed(s, &uri.path) => {}
+            Some(uri) if !crate::app::ui::editor_states::view::manual_save_allowed(s, &uri.path) => {}
             Some(uri) => send(s, s.bridge.borrow().on_save_requested(&uri, 0)),
             None => notice("저장할 파일이 열려 있지 않습니다"),
         }
@@ -854,7 +854,7 @@ pub mod page {
     }
 
     /// Closes the tabs of `request` at once, or asks first when one of them has unsaved edits (FR-L31.5).
-    pub(crate) fn request_close(s: &Shared, request: crate::ui::editor::CloseRequest) {
+    pub(crate) fn request_close(s: &Shared, request: crate::app::ui::editor::CloseRequest) {
         if request.is_empty() {
             return;
         }
@@ -875,7 +875,7 @@ pub mod page {
         tabs.write().close_many(paths, anchor);
         for p in paths {
             if let Some(handle) = webview_handle_from_tab(p) {
-                s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::Closed {
+                s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::Closed {
                     handle: handle.to_string(),
                 }));
             } else {
@@ -885,7 +885,7 @@ pub mod page {
         let next = tabs.read().current_path().map(str::to_owned);
         if let Some(next) = next {
             if let Some(handle) = webview_handle_from_tab(&next) {
-                s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                     handle: handle.to_string(),
                     visible: true,
                     active: true,
@@ -900,7 +900,7 @@ pub mod page {
     /// The answer to the unsaved-changes question. 저장 sends the saves and closes the clean tabs now; each
     /// dirty tab closes when its save succeeds (`save_result`) and stays open and dirty when it fails, as in
     /// Code-OSS. 저장 안 함 closes them all; 취소 none.
-    fn answer_close(s: &Shared, choice: crate::ui::editor::DirtyChoice) {
+    fn answer_close(s: &Shared, choice: crate::app::ui::editor::DirtyChoice) {
         let mut confirm = s.close_confirm;
         let Some(request) = confirm.read().clone() else { return };
         confirm.set(None);
@@ -911,14 +911,14 @@ pub mod page {
             request.dirty.iter().filter_map(|p| uris.get(p).and_then(|u| bridge.document(u)).map(|d| (p.clone(), d.version))).collect()
         };
         let now = { let mut tabs = s.tabs; tabs.write().begin_close(&request, choice, |p| versions.get(p).copied()) };
-        if choice == crate::ui::editor::DirtyChoice::Save {
+        if choice == crate::app::ui::editor::DirtyChoice::Save {
             for p in &request.dirty {
                 let uri = s.uris.borrow().get(p).cloned();
                 let event = uri.and_then(|uri| s.bridge.borrow().on_save_requested(&uri, 0));
                 match event {
                     Some(event) => send(s, Some(event)),
                     // No document to save: the tab stays open, as after a failed save.
-                    None => { let mut tabs = s.tabs; tabs.write().save_finished(p, crate::ui::editor::SaveOutcome { ok: false, version: None, dirty: true }); }
+                    None => { let mut tabs = s.tabs; tabs.write().save_finished(p, crate::app::ui::editor::SaveOutcome { ok: false, version: None, dirty: true }); }
                 }
             }
         }
@@ -937,7 +937,7 @@ pub mod page {
                 None => (None, true),
             }
         };
-        let outcome = crate::ui::editor::SaveOutcome { ok, version, dirty };
+        let outcome = crate::app::ui::editor::SaveOutcome { ok, version, dirty };
         let close = { let mut tabs = s.tabs; tabs.write().save_finished(path, outcome) };
         if close {
             finish_close(s, &[path.to_string()], None);
@@ -969,17 +969,17 @@ pub mod page {
 
     fn record_recent_file(recent: &mut super::Signal<Vec<String>>, path: &str) {
         let mut list = recent.read().clone();
-        crate::ui::palette::record_recent_path(&mut list, path);
+        crate::app::ui::palette::record_recent_path(&mut list, path);
         recent.set(list);
     }
 
-    fn open_palette(s: &Shared, mode: crate::ui::palette::Mode) {
+    fn open_palette(s: &Shared, mode: crate::app::ui::palette::Mode) {
         let (mut open, mut query, mut sel, mut palette_mode) = (s.palette_open, s.palette_query, s.palette_sel, s.palette_mode);
         palette_mode.set(mode);
-        if mode != crate::ui::palette::Mode::Commands && mode != crate::ui::palette::Mode::GotoLine {
+        if mode != crate::app::ui::palette::Mode::Commands && mode != crate::app::ui::palette::Mode::GotoLine {
             s.host.send(HostCommand::IndexFiles);
         }
-        if mode == crate::ui::palette::Mode::GotoLine {
+        if mode == crate::app::ui::palette::Mode::GotoLine {
             query.set(":".to_string());
         } else {
             query.set(String::new());
@@ -998,63 +998,63 @@ pub mod page {
     }
 
     /// Does what a chosen palette item says: runs the action, or opens the file in a tab.
-    fn choose_palette_item(s: &Shared, payload: crate::ui::palette::Payload) {
+    fn choose_palette_item(s: &Shared, payload: crate::app::ui::palette::Payload) {
         match payload {
-            crate::ui::palette::Payload::Action(action) => run_action(s, action),
-            crate::ui::palette::Payload::File(path) => {
+            crate::app::ui::palette::Payload::Action(action) => run_action(s, action),
+            crate::app::ui::palette::Payload::File(path) => {
                 open_tab_file(s, &path);
             }
-            crate::ui::palette::Payload::FileAt { path, line, column } => {
+            crate::app::ui::palette::Payload::FileAt { path, line, column } => {
                 open_tab_file(s, &path);
                 let line0 = line.saturating_sub(1) as u32;
                 let col0 = column.unwrap_or(1).saturating_sub(1) as u32;
-                let target = crate::ui::find::Match { line: line0, start: col0, end: col0 };
+                let target = crate::app::ui::find::Match { line: line0, start: col0, end: col0 };
                 if s.bridge.borrow().active_document().is_some_and(|d| d.uri.path == path) {
                     find_send(s, Some(target), Vec::new());
                 } else {
-                    crate::ui::editor_search::view::schedule_reveal(&path, target);
+                    crate::app::ui::editor_search::view::schedule_reveal(&path, target);
                 }
                 let mut pos_sig = s.position;
                 pos_sig.set((line, column.unwrap_or(1)));
             }
-            crate::ui::palette::Payload::GotoLine { line, column } => {
+            crate::app::ui::palette::Payload::GotoLine { line, column } => {
                 let line0 = line.saturating_sub(1) as u32;
                 let col0 = column.unwrap_or(1).saturating_sub(1) as u32;
-                find_send(s, Some(crate::ui::find::Match { line: line0, start: col0, end: col0 }), Vec::new());
+                find_send(s, Some(crate::app::ui::find::Match { line: line0, start: col0, end: col0 }), Vec::new());
                 let mut pos_sig = s.position;
                 pos_sig.set((line, column.unwrap_or(1)));
             }
-            crate::ui::palette::Payload::ExtensionCommand(id) => {
+            crate::app::ui::palette::Payload::ExtensionCommand(id) => {
                 s.host.send(HostCommand::ExecuteCommand(id));
             }
             // The ⋯ menu's own rows (FR-L31.38) are the window's, not an extension's.
-            crate::ui::palette::Payload::EditorMenu(cmd) => run_menu_command(s, cmd),
-            payload @ (crate::ui::palette::Payload::SetEol(_)
-            | crate::ui::palette::Payload::EncodingAction(_)
-            | crate::ui::palette::Payload::SetEncoding { .. }
-            | crate::ui::palette::Payload::SetLanguage(_)
-            | crate::ui::palette::Payload::IndentationSize(_)
-            | crate::ui::palette::Payload::SetIndentation(_)
-            | crate::ui::palette::Payload::Cancel) => choose_format_item(s, payload),
+            crate::app::ui::palette::Payload::EditorMenu(cmd) => run_menu_command(s, cmd),
+            payload @ (crate::app::ui::palette::Payload::SetEol(_)
+            | crate::app::ui::palette::Payload::EncodingAction(_)
+            | crate::app::ui::palette::Payload::SetEncoding { .. }
+            | crate::app::ui::palette::Payload::SetLanguage(_)
+            | crate::app::ui::palette::Payload::IndentationSize(_)
+            | crate::app::ui::palette::Payload::SetIndentation(_)
+            | crate::app::ui::palette::Payload::Cancel) => choose_format_item(s, payload),
         }
     }
 
     /// Does a ⋯ menu row chosen in the palette, as the menu's own item does (FR-L31.38).
-    fn run_menu_command(s: &Shared, cmd: crate::ui::editor_menu::MenuCommand) {
-        use crate::ui::editor_menu::MenuCommand;
+    fn run_menu_command(s: &Shared, cmd: crate::app::ui::editor_menu::MenuCommand) {
+        use crate::app::ui::editor_menu::MenuCommand;
         match cmd {
             MenuCommand::Keymap(k) => {
                 let mut keymap_sig = s.keymap;
                 keymap_sig.set(k);
-                crate::services::services().ui.update_prefs(|p| p.keymap = k);
+                crate::app::services::services().ui.update_prefs(|p| p.keymap = k);
             }
-            MenuCommand::AutoSave(mode) => crate::ui::editor_states::view::set_auto_save(mode),
-            MenuCommand::CloseEditor => crate::services::services().ui.close_editor(),
+            MenuCommand::AutoSave(mode) => crate::app::ui::editor_states::view::set_auto_save(mode),
+            MenuCommand::CloseEditor => crate::app::services::services().ui.close_editor(),
         }
     }
 
     /// The active document's path and its status bar state (format, dirty), for the pickers (FR-L31.7).
-    fn active_format(s: &Shared) -> Option<(String, Option<ember_editor::DocumentFormat>, bool)> {
+    fn active_format(s: &Shared) -> Option<(String, Option<crate::editor::DocumentFormat>, bool)> {
         let path = s.tabs.read().current_path().map(str::to_owned)?;
         let uri = s.uris.borrow().get(&path).cloned()?;
         let bridge = s.bridge.borrow();
@@ -1064,7 +1064,7 @@ pub mod page {
 
     /// The active document's own indentation options and the tab size its settings give it, for the
     /// indentation pick.
-    fn active_indentation(s: &Shared) -> Option<(ember_editor::Indentation, u32)> {
+    fn active_indentation(s: &Shared) -> Option<(crate::editor::Indentation, u32)> {
         let path = s.tabs.read().current_path().map(str::to_owned)?;
         let uri = s.uris.borrow().get(&path).cloned()?;
         let current = s.bridge.borrow().document(&uri)?.effective_indentation();
@@ -1074,7 +1074,7 @@ pub mod page {
     }
 
     /// Open one of the status bar's pickers in the palette sheet, on the current item (FR-L31.7).
-    fn open_picker(s: &Shared, mode: crate::ui::palette::Mode) {
+    fn open_picker(s: &Shared, mode: crate::app::ui::palette::Mode) {
         if active_format(s).is_none() {
             notice("열린 파일이 없습니다");
             return;
@@ -1083,20 +1083,20 @@ pub mod page {
         palette_mode.set(mode);
         query.set(String::new());
         // Follow the current entry until the person moves: the rows may still grow (FR-L31.7).
-        sel.set(crate::ui::editor_status::FOLLOW_CURRENT);
+        sel.set(crate::app::ui::editor_status::FOLLOW_CURRENT);
         open.set(true);
     }
 
     /// What a picker row does: the next picker, or the change sent to the session (FR-L31.7).
-    fn choose_format_item(s: &Shared, payload: crate::ui::palette::Payload) {
-        use crate::ui::palette::{Mode, Payload};
+    fn choose_format_item(s: &Shared, payload: crate::app::ui::palette::Payload) {
+        use crate::app::ui::palette::{Mode, Payload};
         let Some((path, format, dirty)) = active_format(s) else { return };
         match payload {
             Payload::SetEol(eol) => { s.host.send(HostCommand::SetEol { path, eol }); }
             Payload::EncodingAction(mode) => open_picker(s, Mode::Encoding(mode)),
-            Payload::SetEncoding { mode: ember_editor::EncodingMode::Reopen, encoding }
+            Payload::SetEncoding { mode: crate::editor::EncodingMode::Reopen, encoding }
                 if *s.palette_mode.read() != Mode::ConfirmReopen(encoding)
-                    && crate::ui::editor_status::reopen_needs_confirmation(dirty, format.as_ref(), encoding) =>
+                    && crate::app::ui::editor_status::reopen_needs_confirmation(dirty, format.as_ref(), encoding) =>
             {
                 open_picker(s, Mode::ConfirmReopen(encoding));
             }
@@ -1112,7 +1112,7 @@ pub mod page {
     /// Enter does the highlighted one, Escape or a click outside closes it. The design follows the
     /// app's sheet rules in the mockup's tokens (the mockup has no palette).
     fn palette_sheet(s: &Shared, keymap: Keymap) -> Element {
-        use crate::ui::palette::{
+        use crate::app::ui::palette::{
             apply_line_suffix, effective_mode, goto_line_item, highlight_segments, items_for_workbench,
             move_selection, parse_path_line_suffix, placeholder, rank, Payload,
         };
@@ -1125,28 +1125,28 @@ pub mod page {
             (state.file_items.clone(), state.index_running, state.index_capped, state.extension_commands.clone())
         };
         let recent = s.recent_files.read().clone();
-        let (items, ranked, line_suffix) = if mode == crate::ui::palette::Mode::GotoLine {
+        let (items, ranked, line_suffix) = if mode == crate::app::ui::palette::Mode::GotoLine {
             let item = goto_line_item(&effective_query);
             let items = vec![item];
-            let ranked = vec![crate::ui::palette::Ranked { index: 0, score: 100, matched: Vec::new() }];
+            let ranked = vec![crate::app::ui::palette::Ranked { index: 0, score: 100, matched: Vec::new() }];
             (std::borrow::Cow::Owned(items), ranked, None)
         } else {
             let (file_q, suffix) = parse_path_line_suffix(&effective_query);
-            if crate::ui::editor_status::is_picker(mode) {
+            if crate::app::ui::editor_status::is_picker(mode) {
                 let format = active_format(s).and_then(|(_, f, _)| f);
                 let languages = s.host.state.lock().unwrap().languages.clone();
                 let items = match active_indentation(s) {
-                    Some((current, configured)) if crate::ui::editor_status::is_indentation_pick(mode) => {
-                        crate::ui::editor_status::indentation_items(mode, current, configured)
+                    Some((current, configured)) if crate::app::ui::editor_status::is_indentation_pick(mode) => {
+                        crate::app::ui::editor_status::indentation_items(mode, current, configured)
                     }
-                    _ => crate::ui::editor_status::picker_items(mode, format.as_ref(), &languages),
+                    _ => crate::app::ui::editor_status::picker_items(mode, format.as_ref(), &languages),
                 };
                 let ranked = rank(&effective_query, &items);
                 (std::borrow::Cow::Owned(items), ranked, None)
             } else {
                 let mut items = items_for_workbench(mode, keymap, Os::current(), &s.folder, &files, &ext_commands, &recent);
-                if matches!(mode, crate::ui::palette::Mode::Commands | crate::ui::palette::Mode::Everything) {
-                    items.to_mut().extend(crate::ui::editor_menu::palette_items(keymap, crate::ui::editor_states::view::auto_save()));
+                if matches!(mode, crate::app::ui::palette::Mode::Commands | crate::app::ui::palette::Mode::Everything) {
+                    items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save()));
                 }
                 let ranked = rank(file_q, &items);
                 (items, ranked, suffix)
@@ -1154,21 +1154,21 @@ pub mod page {
         };
         let hint_text = placeholder(mode, keymap);
         // A picker renders all rows and asks the renderer to reveal the highlighted row.
-        let picker = crate::ui::editor_status::is_picker(mode);
+        let picker = crate::app::ui::editor_status::is_picker(mode);
         let shown: Vec<_> = ranked.iter().take(if picker { usize::MAX } else { 50 }).cloned().collect();
         let chosen = if picker {
             let format = active_format(s).and_then(|(_, f, _)| f);
             let languages = s.host.state.lock().unwrap().languages.clone();
             match active_indentation(s) {
-                Some((current, _)) if crate::ui::editor_status::is_indentation_pick(mode) => {
-                    let row = if *sel.read() == crate::ui::editor_status::FOLLOW_CURRENT {
-                        crate::ui::editor_status::indentation_initial_selection(mode, current)
+                Some((current, _)) if crate::app::ui::editor_status::is_indentation_pick(mode) => {
+                    let row = if *sel.read() == crate::app::ui::editor_status::FOLLOW_CURRENT {
+                        crate::app::ui::editor_status::indentation_initial_selection(mode, current)
                     } else {
                         *sel.read()
                     };
                     row.min(shown.len().saturating_sub(1))
                 }
-                _ => crate::ui::editor_status::resolve_selection(*sel.read(), mode, format.as_ref(), &languages, shown.len()),
+                _ => crate::app::ui::editor_status::resolve_selection(*sel.read(), mode, format.as_ref(), &languages, shown.len()),
             }
         } else {
             (*sel.read()).min(shown.len().saturating_sub(1))
@@ -1191,7 +1191,7 @@ pub mod page {
                 div { class: "ed-palq",
                     {icon_tone("search", 16, "muted")}
                     input {
-                        "aria-label": "{crate::ui::palette::search_label(mode)}", placeholder: "{hint_text}", value: "{raw_text}", autofocus: true,
+                        "aria-label": "{crate::app::ui::palette::search_label(mode)}", placeholder: "{hint_text}", value: "{raw_text}", autofocus: true,
                         oninput: move |event| {
                             // Only a changed query moves the highlight back to the top, so an input event that
                             // repeats the text (focus, mount) keeps a picker on its current row.
@@ -1215,20 +1215,20 @@ pub mod page {
                         },
                     }
                 }
-                if crate::ui::palette::lists_files(mode) && index_running && !shown.is_empty() {
+                if crate::app::ui::palette::lists_files(mode) && index_running && !shown.is_empty() {
                     div { style: "padding:var(--sp1) var(--sp3); color:var(--muted); font-size:var(--fs-xs);", "파일을 더 찾는 중입니다…" }
                 }
-                if crate::ui::palette::lists_files(mode) && index_capped {
+                if crate::app::ui::palette::lists_files(mode) && index_capped {
                     div { style: "padding:var(--sp1) var(--sp3); color:var(--muted); font-size:var(--fs-xs);", "파일이 많아 일부만 표시합니다." }
                 }
                 div { class: "ed-pall", role: "listbox",
-                    if shown.is_empty() { div { style: "padding:var(--sp3); color:var(--muted);", "{crate::ui::palette::empty_text(mode, index_running)}" } }
+                    if shown.is_empty() { div { style: "padding:var(--sp3); color:var(--muted);", "{crate::app::ui::palette::empty_text(mode, index_running)}" } }
                     for (row, r) in shown.iter().enumerate() {
                         {
                             let item = &items[r.index];
                             let segments = highlight_segments(&item.title, &r.matched);
                             let enabled = item.enabled;
-                            let hint = if enabled { item.hint.clone() } else if mode == crate::ui::palette::Mode::GotoLine { String::new() } else if let crate::ui::palette::Payload::Action(a) = &item.payload { crate::ui::editor_actions::not_ready_hint(*a) } else { "준비 중".to_string() };
+                            let hint = if enabled { item.hint.clone() } else if mode == crate::app::ui::palette::Mode::GotoLine { String::new() } else if let crate::app::ui::palette::Payload::Action(a) = &item.payload { crate::app::ui::editor_actions::not_ready_hint(*a) } else { "준비 중".to_string() };
                             let payload = apply_line_suffix(item.payload.clone(), line_suffix);
                             let click_s = s.clone();
                             let picker_scroll = s.picker_scroll.clone();
@@ -1258,8 +1258,8 @@ pub mod page {
         }
     }
 
-    fn find_options(s: &Shared) -> crate::ui::find::FindOptions {
-        crate::ui::find::FindOptions {
+    fn find_options(s: &Shared) -> crate::app::ui::find::FindOptions {
+        crate::app::ui::find::FindOptions {
             case_sensitive: *s.find.case_sensitive.read(),
             whole_word: *s.find.whole_word.read(),
             regex: *s.find.regex.read(),
@@ -1269,7 +1269,7 @@ pub mod page {
     }
 
     /// Asks the editor to do `goto` and `replacements`, once.
-    fn find_send(s: &Shared, goto: Option<crate::ui::find::Match>, replacements: Vec<(crate::ui::find::Match, String)>) {
+    fn find_send(s: &Shared, goto: Option<crate::app::ui::find::Match>, replacements: Vec<(crate::app::ui::find::Match, String)>) {
         let (mut cmd, mut next_id) = (s.find.cmd, s.find.next_id);
         let id = *next_id.read();
         next_id.set(id + 1);
@@ -1281,7 +1281,7 @@ pub mod page {
         let (matches, truncated, text) = {
             let bridge = s.bridge.borrow();
             let Some(doc) = bridge.active_document() else { return; };
-            let (m, tr) = crate::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text);
+            let (m, tr) = crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text);
             let text = if tr { Some(doc.text.clone()) } else { None };
             (m, tr, text)
         };
@@ -1298,13 +1298,13 @@ pub mod page {
             }
         };
         let target = if !truncated {
-            crate::ui::find::next_match(&matches, from, forward).map(|i| {
+            crate::app::ui::find::next_match(&matches, from, forward).map(|i| {
                 current.set(Some(i));
                 matches[i]
             })
         } else {
             let full_text = text.unwrap_or_default();
-            crate::ui::find::find_nav_match(&full_text, &s.find.query.read(), find_options(s), &matches, truncated, from, forward).map(|m| {
+            crate::app::ui::find::find_nav_match(&full_text, &s.find.query.read(), find_options(s), &matches, truncated, from, forward).map(|m| {
                 current.set(matches.iter().position(|x| *x == m));
                 m
             })
@@ -1319,13 +1319,13 @@ pub mod page {
         let (matches, text) = {
             let bridge = s.bridge.borrow();
             let Some(doc) = bridge.active_document() else { return; };
-            (crate::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text).0, doc.text.clone())
+            (crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text).0, doc.text.clone())
         };
         let mut current = s.find.current;
         let index = current.read().filter(|i| *i < matches.len()).or(if matches.is_empty() { None } else { Some(0) });
         let Some(index) = index else { return };
         let replacement = s.find.replacement.read().clone();
-        find_send(s, None, crate::ui::find::replacement_edits(&text, &s.find.query.read(), find_options(s), &matches, Some(index), &replacement));
+        find_send(s, None, crate::app::ui::find::replacement_edits(&text, &s.find.query.read(), find_options(s), &matches, Some(index), &replacement));
         current.set(None);
     }
 
@@ -1333,23 +1333,23 @@ pub mod page {
         let ((matches, truncated), text) = {
             let bridge = s.bridge.borrow();
             let Some(doc) = bridge.active_document() else { return; };
-            (crate::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text), doc.text.clone())
+            (crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &s.find.query.read(), find_options(s), || &doc.text), doc.text.clone())
         };
         if matches.is_empty() { return; }
         if truncated {
-            notice(format!("결과가 {}개를 넘어 모두 바꾸기를 쓸 수 없습니다. 찾을 내용을 더 구체적으로 적으세요", crate::ui::find::MAX_MATCHES));
+            notice(format!("결과가 {}개를 넘어 모두 바꾸기를 쓸 수 없습니다. 찾을 내용을 더 구체적으로 적으세요", crate::app::ui::find::MAX_MATCHES));
             return;
         }
         let replacement = s.find.replacement.read().clone();
         let mut current = s.find.current;
-        find_send(s, None, crate::ui::find::replacement_edits(&text, &s.find.query.read(), find_options(s), &matches, None, &replacement));
+        find_send(s, None, crate::app::ui::find::replacement_edits(&text, &s.find.query.read(), find_options(s), &matches, None, &replacement));
         current.set(None);
     }
 
     /// Turns a find option (FR-L31.12) on or off. Turning 선택 영역에서 찾기 on takes the selection of that
     /// moment as the scope, as Code-OSS does.
-    fn toggle_find_option(s: &Shared, option: crate::ui::keymap::FindOption) {
-        use crate::ui::keymap::FindOption;
+    fn toggle_find_option(s: &Shared, option: crate::app::ui::keymap::FindOption) {
+        use crate::app::ui::keymap::FindOption;
         let mut current = s.find.current;
         match option {
             FindOption::Regex => { let mut r = s.find.regex; let on = *r.read(); r.set(!on); }
@@ -1361,7 +1361,7 @@ pub mod page {
                     let (anchor, active) = *s.find.selection.read();
                     let text = s.bridge.borrow().active_document().map(|d| d.text.clone()).unwrap_or_default();
                     let mut scope = s.find.scope;
-                    scope.set(crate::ui::find::Scope::from_selection(anchor, active, &text));
+                    scope.set(crate::app::ui::find::Scope::from_selection(anchor, active, &text));
                 }
                 in_sel.set(!on);
             }
@@ -1371,12 +1371,12 @@ pub mod page {
 
     /// The find option a key pressed in a find bar field toggles, by the physical key so that macOS's
     /// Option letters (⌥R gives `®`) still match.
-    fn find_option_for_event(event: &dioxus_elements::KeyboardEvent) -> Option<crate::ui::keymap::FindOption> {
+    fn find_option_for_event(event: &dioxus_elements::KeyboardEvent) -> Option<crate::app::ui::keymap::FindOption> {
         let m = event.modifiers();
         let code = format!("{:?}", event.code());
         let key = code.strip_prefix("Key").filter(|k| k.len() == 1).map(str::to_string).unwrap_or_else(|| key_name(&event.key()));
-        let chord = crate::ui::editor::chord_from_key(&key, m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META));
-        crate::ui::keymap::FindOption::for_chord(&chord, crate::ui::keymap::Os::current())
+        let chord = crate::app::ui::editor::chord_from_key(&key, m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META));
+        crate::app::ui::keymap::FindOption::for_chord(&chord, crate::app::ui::keymap::Os::current())
     }
 
     /// The find bar over the editor: a field with the case and whole-word options, the counter and the
@@ -1390,21 +1390,21 @@ pub mod page {
         let (matches, truncated) = {
             let bridge = s.bridge.borrow();
             if let Some(doc) = bridge.active_document() {
-                crate::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &q, find_options(s), || &doc.text)
+                crate::app::ui::find::cached_doc_matches(&doc.uri.key(), doc.generation, doc.version, &q, find_options(s), || &doc.text)
             } else {
                 (Vec::new(), false)
             }
         };
-        let regex_bad = crate::ui::find::regex_error(&q, find_options(s)).is_some();
-        let counter = if regex_bad { "잘못된 정규식".to_string() } else if truncated { format!("{}개 이상", crate::ui::find::MAX_MATCHES) } else { crate::ui::find::count_text(current.read().filter(|i| *i < matches.len()), matches.len(), &q) };
+        let regex_bad = crate::app::ui::find::regex_error(&q, find_options(s)).is_some();
+        let counter = if regex_bad { "잘못된 정규식".to_string() } else if truncated { format!("{}개 이상", crate::app::ui::find::MAX_MATCHES) } else { crate::app::ui::find::count_text(current.read().filter(|i| *i < matches.len()), matches.len(), &q) };
         let (prev_s, next_s, one_s, all_s, key_s, enter_s) = (s.clone(), s.clone(), s.clone(), s.clone(), s.clone(), s.clone());
         let has_doc = s.bridge.borrow().active_document().is_some();
         let has_matches = has_doc && (!matches.is_empty() || truncated);
         let (case_on, word_on) = (*case_sensitive.read(), *whole_word.read());
         let (regex_on, preserve_on, sel_on) = (*s.find.regex.read(), *s.find.preserve_case.read(), *s.find.in_selection.read());
         let (regex_s, sel_s, preserve_s, opt_q, opt_r) = (s.clone(), s.clone(), s.clone(), s.clone(), s.clone());
-        let os = crate::ui::keymap::Os::current();
-        use crate::ui::keymap::FindOption;
+        let os = crate::app::ui::keymap::Os::current();
+        use crate::app::ui::keymap::FindOption;
         let (regex_t, sel_t, preserve_t) = (format!("정규식 사용 ({})", FindOption::Regex.hint(os)), format!("선택 영역에서 찾기 ({})", FindOption::InSelection.hint(os)), format!("대소문자 보존 ({})", FindOption::PreserveCase.hint(os)));
         let on = |flag: bool| if flag { "ed-pj on" } else { "ed-pj" };
         rsx! {
@@ -1457,7 +1457,7 @@ pub mod page {
 
     /// The agent state and the branch of the project, from the client's rows.
     fn project_status(project: &str) -> (String, String) {
-        crate::services::services().client.read(|st| {
+        crate::app::services::services().client.read(|st| {
             let found = project_boxes(st).into_iter().find(|b| b.id == project);
             let state = found
                 .as_ref()
@@ -1469,8 +1469,8 @@ pub mod page {
         })
     }
 
-    fn handle_webview_update(s: &Shared, update: &ember_editor::webview::WebviewUpdate) {
-        use ember_editor::webview::{WebviewKind, WebviewUpdate};
+    fn handle_webview_update(s: &Shared, update: &crate::editor::webview::WebviewUpdate) {
+        use crate::editor::webview::{WebviewKind, WebviewUpdate};
         match update {
             WebviewUpdate::Created { handle, kind, reveal, .. } => {
                 match kind {
@@ -1480,7 +1480,7 @@ pub mod page {
                         tabs.write().open(&tab);
                         if reveal.is_some() {
                             tabs.write().activate(&tab);
-                            s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                            s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                                 handle: handle.clone(),
                                 visible: true,
                                 active: true,
@@ -1495,14 +1495,14 @@ pub mod page {
                 let tab = webview_tab_path(handle);
                 let mut tabs = s.tabs;
                 tabs.write().activate(&tab);
-                s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                     handle: handle.clone(),
                     visible: true,
                     active: true,
                     position: 1,
                 }));
                 if !*preserve_focus {
-                    s.host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::Focus {
+                    s.host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::Focus {
                         handle: handle.clone(),
                         focused: true,
                     }));
@@ -1521,7 +1521,7 @@ pub mod page {
     }
 
     /// A webview panel or custom editor tab: shows the placeholder until the host node exists (FR-E8).
-    pub(crate) fn webview_pane_view(_s: &Shared, pane: &ember_editor::webview::WebviewPane) -> Element {
+    pub(crate) fn webview_pane_view(_s: &Shared, pane: &crate::editor::webview::WebviewPane) -> Element {
         let title = &pane.title;
         let desc = pane.description.as_deref().unwrap_or("");
         let status_text = pane.status.text();
@@ -1545,14 +1545,14 @@ pub mod page {
         let doc = s.bridge.borrow().active_document().cloned();
         let Some(doc) = doc else { return rsx! {} };
         let Some(hover) = doc.hover.as_ref() else { return rsx! {} };
-        let Some(card) = crate::ui::editor::hover_card(hover) else { return rsx! {} };
-        let key = crate::ui::editor::hover_key(doc.generation, hover);
+        let Some(card) = crate::app::ui::editor::hover_card(hover) else { return rsx! {} };
+        let key = crate::app::ui::editor::hover_key(doc.generation, hover);
         let Some((at, rect)) = super::HOVER_RECT.with(|cell| cell.get()) else { return rsx! {} };
         if at != key {
             return rsx! {};
         }
-        let height = crate::ui::window_size::current_window_size().height_dp;
-        let style = crate::ui::editor::hover_card_style(rect, height);
+        let height = crate::app::ui::window_size::current_window_size().height_dp;
+        let style = crate::app::ui::editor::hover_card_style(rect, height);
         rsx! {
             div { class: "ed-menu", role: "tooltip", "aria-label": "호버 정보", "data-ed": "hover-card", style: "{style}",
                 for (i, line) in card.diagnostics.iter().enumerate() {
@@ -1560,7 +1560,7 @@ pub mod page {
                 }
                 for (i, source) in card.contents.iter().enumerate() {
                     div { key: "c{i}", style: "padding:var(--sp1) var(--sp3);",
-                        for (j, block) in crate::ui::editor::markdown_blocks(source).iter().enumerate() {
+                        for (j, block) in crate::app::ui::editor::markdown_blocks(source).iter().enumerate() {
                             div { key: "b{j}", {hover_markdown_block(block)} }
                         }
                     }
@@ -1571,8 +1571,8 @@ pub mod page {
 
     /// One Markdown block of a hover card (SPEC FR-E3), drawn as elements: the provider's text is
     /// never interpreted as HTML.
-    fn hover_markdown_block(block: &crate::ui::editor::MdBlock) -> Element {
-        use crate::ui::editor::MdBlock;
+    fn hover_markdown_block(block: &crate::app::ui::editor::MdBlock) -> Element {
+        use crate::app::ui::editor::MdBlock;
         match block {
             MdBlock::Heading { level, spans } => {
                 let size = if *level <= 2 { "1.05em" } else { "inherit" };
@@ -1604,8 +1604,8 @@ pub mod page {
     }
 
     /// The inline runs of one hover Markdown block.
-    fn hover_markdown_spans(spans: &[crate::ui::editor::MdSpan]) -> Element {
-        use crate::ui::editor::MdSpan;
+    fn hover_markdown_spans(spans: &[crate::app::ui::editor::MdSpan]) -> Element {
+        use crate::app::ui::editor::MdSpan;
         const CODE: &str = "font-family:var(--mono); font-size:var(--fs-xs); background:var(--surface-2); border-radius:var(--r-xs); padding:0 2px;";
         let runs: Vec<(String, &'static str, String)> = spans
             .iter()
@@ -1631,7 +1631,7 @@ pub mod page {
         // also while nothing else does (the workspace trust prompt is up); read from the toolkit
         // state at render, the top bar kept the 0 inset and the logo sat under the traffic lights.
         let window_safe = dioxus_compose::use_window_safe_area();
-        let safe = crate::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);
+        let safe = crate::app::ui::safe_area::safe_area_from_toolkit(window_safe.top, window_safe.leading, window_safe.trailing);
         let _ = *s.revision.read();
         let (error, fallback, updates, edit_errors, gone, renamed) = {
             let mut state = s.host.state.lock().unwrap();
@@ -1639,11 +1639,11 @@ pub mod page {
         };
         // SPEC FR-E10, Q-E2 (#32): an unsupported server shows one sentence and the VS Code button
         // instead of the editor; the user chooses, nothing switches by itself.
-        let fallback_text_for = |has_vscode: bool| fallback.as_ref().map(|f| crate::ui::editor::fallback_sentence(&f.fallback, has_vscode));
+        let fallback_text_for = |has_vscode: bool| fallback.as_ref().map(|f| crate::app::ui::editor::fallback_sentence(&f.fallback, has_vscode));
         // The VS Code target's relay launch (FR-W4c, INTENT D55), else an old server's http(s) URL,
-        // else the session whose launch the button asks for (FR-W4c (1c)), checked as `crate::ide::plan` checks the VS Code target (`VsCodeFallback::for_editor`).
+        // else the session whose launch the button asks for (FR-W4c (1c)), checked as `crate::app::ide::plan` checks the VS Code target (`VsCodeFallback::for_editor`).
         let fallback_vscode = fallback.as_ref().and(s.vscode.clone());
-        let fallback_button = crate::ui::editor::FALLBACK_BUTTON;
+        let fallback_button = crate::app::ui::editor::FALLBACK_BUTTON;
         let fallback_text = fallback_text_for(fallback_vscode.is_some());
         for (old, new) in renamed {
             // The tabs below the renamed path follow it (clean ones only: a rename with unsaved
@@ -1655,7 +1655,7 @@ pub mod page {
                 s.host.send(HostCommand::Open(to.clone()));
                 if current.as_deref() == Some(from.as_str()) { s.host.send(HostCommand::Focus(to)); }
             }
-            let (updated, remapped) = crate::ui::editor::remap_expanded_paths(&s.expanded.read(), &old, &new);
+            let (updated, remapped) = crate::app::ui::editor::remap_expanded_paths(&s.expanded.read(), &old, &new);
             let mut expanded = s.expanded;
             *expanded.write() = updated;
             for dir in remapped {
@@ -1666,7 +1666,7 @@ pub mod page {
         }
         for message in edit_errors { notice(message); }
         for path in gone {
-            let doomed: Vec<String> = s.tabs.read().paths().into_iter().filter(|tab| crate::ui::editor::is_at_or_below(tab, &path)).map(str::to_owned).collect();
+            let doomed: Vec<String> = s.tabs.read().paths().into_iter().filter(|tab| crate::app::ui::editor::is_at_or_below(tab, &path)).map(str::to_owned).collect();
             for tab in doomed {
                 let mut tabs = s.tabs;
                 tabs.write().close(&tab);
@@ -1674,41 +1674,41 @@ pub mod page {
             }
             { let mut tabs = s.tabs; tabs.write().forget_closed_below(&path); }
             let mut expanded = s.expanded;
-            expanded.write().retain(|p| !crate::ui::editor::is_at_or_below(p, &path));
+            expanded.write().retain(|p| !crate::app::ui::editor::is_at_or_below(p, &path));
             let mut tree_sel = s.tree_sel;
             tree_sel.set(None);
         }
-        let saved = updates.iter().any(|u| matches!(u, ember_editor::SessionUpdate::Saved { .. }));
+        let saved = updates.iter().any(|u| matches!(u, crate::editor::SessionUpdate::Saved { .. }));
         let mut saved_paths: Vec<String> = Vec::new();
-        let widget_edits = updates.iter().any(|u| matches!(u, ember_editor::SessionUpdate::Command { command: ember_editor::WidgetCommand::EditCode { .. } | ember_editor::WidgetCommand::InsertSnippet { .. }, .. }));
+        let widget_edits = updates.iter().any(|u| matches!(u, crate::editor::SessionUpdate::Command { command: crate::editor::WidgetCommand::EditCode { .. } | crate::editor::WidgetCommand::InsertSnippet { .. }, .. }));
         for update in updates {
-            if let ember_editor::SessionUpdate::Opened { uri, .. } = &update { s.uris.borrow_mut().insert(uri.path.clone(), uri.clone()); }
-            if let ember_editor::SessionUpdate::Closed { uri } = &update { s.uris.borrow_mut().remove(&uri.path); }
-            if let ember_editor::SessionUpdate::Opened { uri, .. } = &update { s.open_errors.borrow_mut().remove(&uri.path); crate::ui::editor_scm::view::open_settled(&uri.path); }
-            if let ember_editor::SessionUpdate::Saved { uri } = &update { saved_paths.push(uri.path.clone()); }
+            if let crate::editor::SessionUpdate::Opened { uri, .. } = &update { s.uris.borrow_mut().insert(uri.path.clone(), uri.clone()); }
+            if let crate::editor::SessionUpdate::Closed { uri } = &update { s.uris.borrow_mut().remove(&uri.path); }
+            if let crate::editor::SessionUpdate::Opened { uri, .. } = &update { s.open_errors.borrow_mut().remove(&uri.path); crate::app::ui::editor_scm::view::open_settled(&uri.path); }
+            if let crate::editor::SessionUpdate::Saved { uri } = &update { saved_paths.push(uri.path.clone()); }
             // Hot exit (FR-L31.6a): the disk text of a restored buffer, or its failed open.
-            crate::editor_backup::view::on_update(&s, &update);
-            crate::ui::editor_debug::on_update(&s, &update);
-            crate::ui::editor_debug_view::on_update(&s, &update);
+            crate::app::editor_backup::view::on_update(&s, &update);
+            crate::app::ui::editor_debug::on_update(&s, &update);
+            crate::app::ui::editor_debug_view::on_update(&s, &update);
             let action = s.bridge.borrow_mut().apply(update);
             match action {
                 BridgeAction::Resync(uri) => { s.host.send(HostCommand::Resync(uri)); }
                 BridgeAction::OpenFailed { uri, error } => {
                     tracing::warn!(path = %uri.path, %error, "opening a file failed");
-                    s.open_errors.borrow_mut().insert(uri.path.clone(), crate::ui::editor::file_failure_reason(&error).to_string());
+                    s.open_errors.borrow_mut().insert(uri.path.clone(), crate::app::ui::editor::file_failure_reason(&error).to_string());
                     // 파일 열기 in the 커밋 window says so in a notice too (FR-L31.9, #781).
-                    crate::ui::editor_scm::view::open_failed(&uri.path, crate::ui::editor::file_failure_reason(&error));
+                    crate::app::ui::editor_scm::view::open_failed(&uri.path, crate::app::ui::editor::file_failure_reason(&error));
                 }
                 BridgeAction::SaveFailed { uri, error } => {
                     tracing::warn!(path = %uri.path, %error, "saving a file failed");
                     save_result(&s, &uri.path, false);
-                    notice(format!("{}을(를) 저장하지 못했습니다: {}", crate::ui::editor::display_name(base_name(&uri.path)), crate::ui::editor::file_failure_reason(&error)));
+                    notice(format!("{}을(를) 저장하지 못했습니다: {}", crate::app::ui::editor::display_name(base_name(&uri.path)), crate::app::ui::editor::file_failure_reason(&error)));
                 }
                 BridgeAction::ExtensionNotice(message) => {
                     let prefix = message.source.clone().unwrap_or_else(|| "알림".to_string());
                     let mut logs = s.workbench_logs;
-                    crate::ui::editor::push_workbench_log(&mut logs.write(), format!("[{prefix}] [{}] {}", message.severity.label(), message.message));
-                    crate::ui::editor_notifications::view::push(&s, message);
+                    crate::app::ui::editor::push_workbench_log(&mut logs.write(), format!("[{prefix}] [{}] {}", message.severity.label(), message.message));
+                    crate::app::ui::editor_notifications::view::push(&s, message);
                 }
                 BridgeAction::CommandFailed { id, error } => {
                     tracing::warn!(%id, %error, "extension command failed");
@@ -1719,12 +1719,12 @@ pub mod page {
                 }
                 BridgeAction::FormatFailed { uri, error } => {
                     tracing::warn!(path = %uri.path, %error, "reopening a file with an encoding failed");
-                    notice(crate::ui::editor_status::reopen_failure_text(&crate::ui::editor::display_name(base_name(&uri.path)), None, &error));
+                    notice(crate::app::ui::editor_status::reopen_failure_text(&crate::app::ui::editor::display_name(base_name(&uri.path)), None, &error));
                 }
                 BridgeAction::FileNotice { uri, kind, detail } => {
                     tracing::warn!(path = ?uri.as_ref().map(|u| u.path.as_str()), ?kind, %detail, "the editor session reported a file problem");
-                    let name = uri.as_ref().map(|u| crate::ui::editor::display_name(base_name(&u.path)));
-                    notice(crate::ui::editor::file_notice_text(kind, name.as_deref()));
+                    let name = uri.as_ref().map(|u| crate::app::ui::editor::display_name(base_name(&u.path)));
+                    notice(crate::app::ui::editor::file_notice_text(kind, name.as_deref()));
                 }
                 BridgeAction::Webview(ref wv_update) => {
                     handle_webview_update(&s, wv_update);
@@ -1732,7 +1732,7 @@ pub mod page {
                 // FR-L31.42: the bridge has kept the sessions, the stop and the breakpoints; the
                 // controls take them, and the launch picker its configurations.
                 BridgeAction::Debug(ref debug_update) => {
-                    crate::ui::editor_debug::on_debug(&s, debug_update);
+                    crate::app::ui::editor_debug::on_debug(&s, debug_update);
                 }
                 _ => {}
             }
@@ -1746,19 +1746,19 @@ pub mod page {
         }
         // Reconnect, auto-save and compare follow the updates (FR-L31.6).
         let now_current = s.tabs.read().current_path().map(str::to_owned);
-        crate::ui::editor_states::view::after_updates(&s, now_current.as_deref());
+        crate::app::ui::editor_states::view::after_updates(&s, now_current.as_deref());
         // Hot exit (FR-L31.6a): put the backup's buffers back once, then keep the backup current.
-        crate::editor_backup::view::after_updates(&s);
+        crate::app::editor_backup::view::after_updates(&s);
         // The document of an open working-tree diff stays open in the session (FR-L31.10).
-        crate::ui::editor_scm::view::sync_diff_document(&s);
+        crate::app::ui::editor_scm::view::sync_diff_document(&s);
         if widget_edits {
             // The editor pane is a tree of its own: one more render so it takes the queued edits.
             let mut revision = s.revision;
             *revision.write() += 1;
         }
-        crate::ui::editor_language::view::after_updates(&s, saved);
+        crate::app::ui::editor_language::view::after_updates(&s, saved);
         // FR-L31.42: a preLaunchTask or postDebugTask on its way (tasks.json read, task ended).
-        crate::ui::editor_debug_tasks::poll(&s);
+        crate::app::ui::editor_debug_tasks::poll(&s);
         let tabs = s.tabs;
         let current = tabs.read().current_path().map(str::to_owned);
         let paths: Vec<String> = tabs.read().paths().into_iter().map(str::to_owned).collect();
@@ -1771,9 +1771,9 @@ pub mod page {
         let dirty: Vec<bool> = paths.iter().map(|p| uris.get(p).and_then(|u| bridge.document(u)).is_some_and(|d| d.dirty)).collect();
         drop(uris);
         drop(bridge);
-        crate::ui::editor_search::view::apply_pending_reveal(&s);
-        crate::ui::editor_settings::view::apply_capture_hook(&s);
-        let settings_shown = current.as_deref().is_some_and(crate::ui::editor_settings::is_settings_tab);
+        crate::app::ui::editor_search::view::apply_pending_reveal(&s);
+        crate::app::ui::editor_settings::view::apply_capture_hook(&s);
+        let settings_shown = current.as_deref().is_some_and(crate::app::ui::editor_settings::is_settings_tab);
         let (line, col) = *s.position.read();
         let sel = *s.stripes.read();
         let keymap = *s.keymap.read();
@@ -1788,19 +1788,19 @@ pub mod page {
             let mut menu_open = s.menu_open;
             menu_open.set(false);
         }
-        let em_shown = !paths.is_empty() && crate::ui::editor_menu::menu_shown(*s.menu_open.read(), modal);
+        let em_shown = !paths.is_empty() && crate::app::ui::editor_menu::menu_shown(*s.menu_open.read(), modal);
         let palette_scrim_s = s.clone();
         let (agent_state, project_branch) = project_status(&s.project);
         // The branch git/status returned; the project row's until the first answer.
         let branch = s.scm.branch_line().unwrap_or(project_branch);
         let conflict_shown = s.scm.conflict_visible();
         let diff_shown = s.scm.diff_visible(current.as_deref());
-        let compare_shown = crate::ui::editor_states::view::compare_visible(current.as_deref());
+        let compare_shown = crate::app::ui::editor_states::view::compare_visible(current.as_deref());
         let key_s = s.clone();
         let has_left = sel.selected(Side::Left).is_some();
         let has_bottom = sel.selected(Side::Bottom).is_some();
         let theme_pref = *s.theme.read();
-        let dark = theme_pref.resolve(crate::ui::theme::system_scheme()) == crate::ui::theme::Scheme::Dark;
+        let dark = theme_pref.resolve(crate::app::ui::theme::system_scheme()) == crate::app::ui::theme::Scheme::Dark;
         if super::ICON_DARK.with(|d| d.replace(dark)) != dark {
             // The code editor is a Compose widget: it takes its colours from the toolkit's theme.
             let scheme = if dark { compose_rust::schema::ColorScheme::Dark } else { compose_rust::schema::ColorScheme::Light };
@@ -1814,11 +1814,11 @@ pub mod page {
         // The grid the mockup's `.ed.no-left` and `.ed.no-bottom` rules give, written inline so a
         // closed column is 0 wide and the areas stay as the stylesheet has them.
         let maximized = has_bottom && *s.bottom_max.read();
-        let grid = if maximized { crate::ui::editor::editor_grid_style_maximized() } else { crate::ui::editor::editor_grid_style(has_left, has_bottom) };
+        let grid = if maximized { crate::app::ui::editor::editor_grid_style_maximized() } else { crate::app::ui::editor::editor_grid_style(has_left, has_bottom) };
         // The page is the viewport on every system, and the viewport follows the window's content
         // box on every dp change, so growing and shrinking both lay the page out again.
-        let ed_style = format!("{} {grid}", crate::ui::editor::editor_page_size_style());
-        let error_style = format!("{} grid-column:1 / -1;", crate::ui::editor::editor_error_padding(safe.top));
+        let ed_style = format!("{} {grid}", crate::app::ui::editor::editor_page_size_style());
+        let error_style = format!("{} grid-column:1 / -1;", crate::app::ui::editor::editor_error_padding(safe.top));
         rsx! {
             div { class: "{ed_class}", "data-theme": if dark { "dark" } else { "light" }, tabindex: "-1", style: "{ed_style}",
                 onkeydown: move |event| {
@@ -1826,13 +1826,13 @@ pub mod page {
                     let keymap = *key_s.keymap.read();
                     let name = key_name(&event.key());
                     if event.key() == Key::Escape && !m.contains(Modifiers::CONTROL) && !m.contains(Modifiers::ALT) && !m.contains(Modifiers::META) && !m.contains(Modifiers::SHIFT) {
-                        if let Some(target) = crate::ui::editor::editor_focus_target(key_s.tabs.read().current_path()) {
+                        if let Some(target) = crate::app::ui::editor::editor_focus_target(key_s.tabs.read().current_path()) {
                             key_s.host.send(HostCommand::Focus(target));
                         }
-                        crate::ui::editor_language::view::dismiss_hint(&key_s);
+                        crate::app::ui::editor_language::view::dismiss_hint(&key_s);
                     }
-                    if let Some(action) = crate::ui::editor_language::action_for_key(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
-                        crate::ui::editor_language::view::run(&key_s, action);
+                    if let Some(action) = crate::app::ui::editor_language::action_for_key(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
+                        crate::app::ui::editor_language::view::run(&key_s, action);
                     }
                     let double = DOUBLE_SHIFT.with(|d| {
                         d.borrow_mut().press(
@@ -1850,13 +1850,13 @@ pub mod page {
                         }
                     }
                     match page_key_resolution(&key_s, keymap, &name, m) {
-                        crate::ui::editor_settings::KeyResolution::Default
-                        | crate::ui::editor_settings::KeyResolution::Unbound => {}
-                        crate::ui::editor_settings::KeyResolution::Action(action) => {
+                        crate::app::ui::editor_settings::KeyResolution::Default
+                        | crate::app::ui::editor_settings::KeyResolution::Unbound => {}
+                        crate::app::ui::editor_settings::KeyResolution::Action(action) => {
                             event.prevent_default();
                             run_action(&key_s, action);
                         }
-                        crate::ui::editor_settings::KeyResolution::Command(id) => {
+                        crate::app::ui::editor_settings::KeyResolution::Command(id) => {
                             event.prevent_default();
                             key_s.host.send(HostCommand::ExecuteCommand(id));
                         }
@@ -1868,8 +1868,8 @@ pub mod page {
                             button {
                                 onclick: move |_| {
                                     // A relay launch starts the `ember-app --vscode-window` helper with no
-                                    // credential in argv (`crate::ide::open_ide_relay`); a target with no launch
-                                    // asks the server for one first (`crate::ide::start_vscode`).
+                                    // credential in argv (`crate::app::ide::open_ide_relay`); a target with no launch
+                                    // asks the server for one first (`crate::app::ide::start_vscode`).
                                     if let Err(e) = vscode.open() {
                                         tracing::warn!("could not open the VS Code target: {e}");
                                         notice(format!("VS Code: 열지 못했습니다: {e}"));
@@ -1878,10 +1878,10 @@ pub mod page {
                                 "{fallback_button}"
                             }
                         }
-                        button { onclick: move |_| crate::services::services().ui.close_editor(), "닫기" }
+                        button { onclick: move |_| crate::app::services::services().ui.close_editor(), "닫기" }
                     }
                 } else if let Some(error) = error {
-                    div { style: "{error_style}", "{error}" button { onclick: move |_| crate::services::services().ui.close_editor(), "닫기" } }
+                    div { style: "{error_style}", "{error}" button { onclick: move |_| crate::app::services::services().ui.close_editor(), "닫기" } }
                 } else {
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
@@ -1892,23 +1892,23 @@ pub mod page {
                         if w == ToolWindow::Project {
                             {project_tree(&s, current.as_deref())}
                         } else if w == ToolWindow::Search {
-                            {crate::ui::editor_search::view::panel(&s)}
+                            {crate::app::ui::editor_search::view::panel(&s)}
                         } else if w == ToolWindow::Commit {
-                            {crate::ui::editor_scm::view::commit_window(&s)}
+                            {crate::app::ui::editor_scm::view::commit_window(&s)}
                         } else if w == ToolWindow::Git {
-                            {crate::ui::editor_scm::view::git_window(&s)}
+                            {crate::app::ui::editor_scm::view::git_window(&s)}
                         } else if w == ToolWindow::Extensions {
-                            {crate::ui::editor_extensions::view::panel(&s)}
+                            {crate::app::ui::editor_extensions::view::panel(&s)}
                         } else if w == ToolWindow::Agent {
-                            {crate::ui::editor_agent::view::panel(&s)}
+                            {crate::app::ui::editor_agent::view::panel(&s)}
                         } else if w == ToolWindow::Debug {
-                            {crate::ui::editor_debug_view::panel(&s)}
+                            {crate::app::ui::editor_debug_view::panel(&s)}
                         } else {
                             {side_note(w, "ed-left")}
                         }
                     }
                     section { class: "ed-main", style: if maximized { "display:none;" } else if has_left { "" } else { "margin-left:calc(var(--gap) * -1);" }, "aria-label": "편집기",
-                        {crate::ui::workspace_trust::view::banner(&s)}
+                        {crate::app::ui::workspace_trust::view::banner(&s)}
                         // FR-L31.36: no tab strip while no tab is open, as the mockup's empty editor
                         // (`editor.js:81`), so the empty state takes the whole panel. The ⋯ of the strip
                         // goes with it; its commands stay in quick open.
@@ -1917,18 +1917,18 @@ pub mod page {
                         if let Some(path) = current.as_deref().filter(|p| !settings_shown && !is_webview_tab(p)) {
                             {breadcrumbs(&s, path)}
                             if !diff_shown && !conflict_shown && !compare_shown {
-                                {crate::ui::editor_debug::breakpoint_editor(&s, path)}
+                                {crate::app::ui::editor_debug::breakpoint_editor(&s, path)}
                             }
                         }
-                        {crate::ui::editor_states::view::banners(&s, current.as_deref())}
+                        {crate::app::ui::editor_states::view::banners(&s, current.as_deref())}
                         if *s.find.open.read() && active.is_some() && !diff_shown && !conflict_shown && !compare_shown { {find_bar(&s)} }
                         // FR-L31.13: the editor pane's box, which a list at the caret is kept inside.
                         div { "data-ed": "code-pane", style: "flex:1; min-height:0; min-width:0; display:flex; overflow:hidden;",
-                            onmounted: move |event| crate::ui::editor_language::view::set_pane_mount(event.data()),
-                            if conflict_shown { {crate::ui::editor_scm::view::conflict_pane(&s)} }
-                            else if diff_shown { {crate::ui::editor_scm::view::diff_pane(&s)} }
-                            else if compare_shown { {crate::ui::editor_states::view::compare_pane(&s)} }
-                            else if settings_shown { {crate::ui::editor_settings::view::pane(&s)} }
+                            onmounted: move |event| crate::app::ui::editor_language::view::set_pane_mount(event.data()),
+                            if conflict_shown { {crate::app::ui::editor_scm::view::conflict_pane(&s)} }
+                            else if diff_shown { {crate::app::ui::editor_scm::view::diff_pane(&s)} }
+                            else if compare_shown { {crate::app::ui::editor_states::view::compare_pane(&s)} }
+                            else if settings_shown { {crate::app::ui::editor_settings::view::pane(&s)} }
                             else if let Some(pane) = current.as_deref().and_then(|p| webview_pane_for_tab(&s, p)) {
                                 {webview_pane_view(&s, &pane)}
                             }
@@ -1937,13 +1937,13 @@ pub mod page {
                             else if active.is_some() { WidgetView { app: editor_pane, style: "flex:1; min-width:0; height:100%;" } }
                             else if let Some(error) = current.as_ref().and_then(|p| open_error.clone().map(|e| (p.clone(), e))) {
                                 div { class: "ed-empty", role: "alert",
-                                    b { "{crate::ui::editor::display_name(base_name(&error.0))} 파일을 열 수 없습니다" }
+                                    b { "{crate::app::ui::editor::display_name(base_name(&error.0))} 파일을 열 수 없습니다" }
                                     p { "{error.1}" }
                                 }
                             }
                             else {
                                 {
-                                    let ((find_hint, find_label), (proj_hint, proj_label)) = crate::ui::editor::empty_state_hints(keymap, Os::current());
+                                    let ((find_hint, find_label), (proj_hint, proj_label)) = crate::app::ui::editor::empty_state_hints(keymap, Os::current());
                                     rsx! {
                                         div { class: "ed-empty",
                                             b { "열린 파일이 없습니다" }
@@ -1962,7 +1962,7 @@ pub mod page {
                                 }
                             }
                         }
-                        {crate::ui::editor_language::view::hint_in_editor(&s)}
+                        {crate::app::ui::editor_language::view::hint_in_editor(&s)}
                     }
                     {stripe_column(&s, sel, keymap, Strip::Right)}
                     if let Some(w) = sel.selected(Side::Bottom) {
@@ -1979,12 +1979,12 @@ pub mod page {
                                 onclick: move |_| close_palette(&palette_scrim_s) }
                         }
                         if let Some(request) = s.close_confirm.read().clone() { {close_confirm_sheet(&s, &request)} }
-                        {crate::ui::editor_debug_tasks::prompt_sheet(&s)}
-                        {crate::ui::workspace_trust::view::prompt(&s)}
-                        {crate::ui::editor_notifications::view::layer(&s)}
-                        {crate::ui::editor_language::view::overlay(&s)}
+                        {crate::app::ui::editor_debug_tasks::prompt_sheet(&s)}
+                        {crate::app::ui::workspace_trust::view::prompt(&s)}
+                        {crate::app::ui::editor_notifications::view::layer(&s)}
+                        {crate::app::ui::editor_language::view::overlay(&s)}
                         {hover_card(&s)}
-                        {crate::ui::editor_debug_hover::view::card(&s)}
+                        {crate::app::ui::editor_debug_hover::view::card(&s)}
                     }
                     {status_bar(&s, &agent_state, &branch, current.as_deref().filter(|_| active.is_some()), line, col, active.as_ref().map_or(4, |d| d.tab_width))}
                 }
@@ -2014,7 +2014,7 @@ pub mod page {
         rsx! { img { class: "i", src: "icon:{name}.{tone}{dark}", width: "{px}", height: "{px}" } }
     }
 
-    fn top_bar(s: &Shared, branch: &str, keymap: Keymap, safe: crate::ui::safe_area::SafeArea) -> Element {
+    fn top_bar(s: &Shared, branch: &str, keymap: Keymap, safe: crate::app::ui::safe_area::SafeArea) -> Element {
         let mut theme = s.theme;
         let theme_pref = *s.theme.read();
         let theme_title = format!("테마: {}", theme_pref.label());
@@ -2029,31 +2029,31 @@ pub mod page {
         let project_tip = tooltip_text("프로젝트 창", &keymap.hint(Action::Project, Os::current()));
         // The traffic lights float over the top bar's left end under FullSize. `leading` is the
         // page's hook reading (FR-L33.1), so a later report renders this again.
-        let strip_pad = crate::ui::editor::editor_strip_padding(safe.leading, safe.trailing);
+        let strip_pad = crate::app::ui::editor::editor_strip_padding(safe.leading, safe.trailing);
         rsx! {
             header { class: "ed-top", style: "{strip_pad}",
                 img { class: "logo logo-img", src: "icon:mark", width: "28", height: "28", alt: "Ember" }
                 button { class: "ed-pj", title: "{project_tip}", "aria-label": "{project_tip}", onclick: move |_| stripes.write().toggle(ToolWindow::Project), "{name}" {icon_tone("chev-dn", 12, "muted")} }
-                button { class: "ed-pj", title: "브랜치", "aria-label": "브랜치", onclick: move |_| crate::ui::editor_scm::view::show_git(&git_s), {icon_tone("git", 16, "text")} "{branch}" {icon_tone("chev-dn", 12, "muted")} }
+                button { class: "ed-pj", title: "브랜치", "aria-label": "브랜치", onclick: move |_| crate::app::ui::editor_scm::view::show_git(&git_s), {icon_tone("git", 16, "text")} "{branch}" {icon_tone("chev-dn", 12, "muted")} }
                 div { class: "spacer" }
                 // FR-L31.29: the pill and the quick open list it opens share one box, so the list is
                 // placed against the pill.
                 div { class: "ed-findbox",
                 button { class: "ed-find", title: "{find}", "aria-label": "{find}", onclick: move |_| run_action(&find_s, Action::Find),
                     {icon_tone("search", 16, "muted")}
-                    span { class: "hide-md", "{crate::ui::editor::FIND_PILL_LABEL}" }
+                    span { class: "hide-md", "{crate::app::ui::editor::FIND_PILL_LABEL}" }
                     kbd { class: "ed-sc", "{find_hint}" }
                 }
                     if *s.palette_open.read() { {palette_sheet(s, keymap)} }
                 }
-                {crate::ui::editor_debug::run_picker(s)}
+                {crate::app::ui::editor_debug::run_picker(s)}
                 // The mockup's order (`editor.js:75-76`): run configuration, run, stop, ask agent, theme.
                 // No ⋯ here: the tab strip's ⋯ opens the menu (owner placement rule 2026-11-13, rule 5).
                 button { class: "ed-ib", title: "에이전트에게 묻기", "aria-label": "에이전트에게 묻기", onclick: move |_| run_action(&ask_s, Action::Ask), {icon("spark")} }
                 button { class: "ed-ib", title: "{theme_title}", "aria-label": "{theme_title}", onclick: move |_| {
                     let next = theme_pref.next();
                     theme.set(next);
-                    crate::services::services().ui.update_prefs(|p| p.theme = next);
+                    crate::app::services::services().ui.update_prefs(|p| p.theme = next);
                 }, {icon(if super::ICON_DARK.with(|d| d.get()) { "moon" } else { "sun" })} }
             }
         }
@@ -2061,9 +2061,9 @@ pub mod page {
 
     /// Entries shown in the ⋯ menu: the current tab's own context menu opens directly on right-click
     /// or Shift+F10 / ContextMenu on the tab strip, so the redundant tab group is omitted here.
-    pub(super) fn main_menu_entries(has_tab: bool) -> Vec<crate::ui::editor_menu::Entry> {
-        use crate::ui::editor_menu::{Entry, Submenu};
-        crate::ui::editor_menu::entries(has_tab)
+    pub(super) fn main_menu_entries(has_tab: bool) -> Vec<crate::app::ui::editor_menu::Entry> {
+        use crate::app::ui::editor_menu::{Entry, Submenu};
+        crate::app::ui::editor_menu::entries(has_tab)
             .into_iter()
             .filter(|entry| *entry != Entry::Group(Submenu::Tab))
             .collect()
@@ -2072,7 +2072,7 @@ pub mod page {
     /// The ⋯ menu (FR-L31, #795): fixed under the top bar at the page level, its groups opened as
     /// submenus beside it (`editor_menu`), so it fits the window without scrolling.
     fn menu(s: &Shared, keymap: Keymap) -> Element {
-        use crate::ui::editor_menu::{self as em, Submenu};
+        use crate::app::ui::editor_menu::{self as em, Submenu};
         let os = Os::current();
         let current_tab = s.tabs.read().current_path().map(str::to_owned);
         let rows: Vec<_> = em::top_rows(current_tab.is_some())
@@ -2097,8 +2097,8 @@ pub mod page {
             Some(sub) => {
                 let size = match sub {
                     Submenu::Tab => 0,
-                    Submenu::Code => 1 + crate::ui::editor_language::MENU.len(),
-                    Submenu::AutoSave => crate::ui::editor_states::AutoSave::ALL.len(),
+                    Submenu::Code => 1 + crate::app::ui::editor_language::MENU.len(),
+                    Submenu::AutoSave => crate::app::ui::editor_states::AutoSave::ALL.len(),
                     Submenu::Keymap => Keymap::ALL.len(),
                 };
                 let top = em::submenu_top_fitted(&rows, sub, size).unwrap_or(em::TOP);
@@ -2120,12 +2120,12 @@ pub mod page {
                         }
                         // The language features are in the menu too, as Code-OSS's editor menu has them; their
                         // chords also reach them from the focused code (`on_key_preview`, compose-rust#554).
-                        for (action, label, hint) in crate::ui::editor_language::MENU {
+                        for (action, label, hint) in crate::app::ui::editor_language::MENU {
                             {
                                 let s = s.clone();
                                 let mut menu_open = s.menu_open;
                                 rsx! {
-                                    button { key: "{label}", role: "menuitem", onclick: move |_| { menu_open.set(false); crate::ui::editor_language::view::run(&s, action); },
+                                    button { key: "{label}", role: "menuitem", onclick: move |_| { menu_open.set(false); crate::app::ui::editor_language::view::run(&s, action); },
                                         span { class: "spacer", "{label}" }
                                         span { class: "ed-msc", "{hint}" }
                                     }
@@ -2133,7 +2133,7 @@ pub mod page {
                             }
                         }
                     },
-                    Submenu::AutoSave => crate::ui::editor_states::view::menu_items(s),
+                    Submenu::AutoSave => crate::app::ui::editor_states::view::menu_items(s),
                     Submenu::Keymap => rsx! {
                         for k in Keymap::ALL {
                             {
@@ -2145,7 +2145,7 @@ pub mod page {
                                     button { key: "{k.label()}", role: "menuitemradio", "aria-checked": "{selected}", onclick: move |_| {
                                         menu_open.set(false);
                                         keymap_sig.set(k);
-                                        crate::services::services().ui.update_prefs(|p| p.keymap = k);
+                                        crate::app::services::services().ui.update_prefs(|p| p.keymap = k);
                                     },
                                         span { class: "ed-mchk", if selected { {icon_tone("check", 14, "text")} } }
                                         span { class: "spacer", "{k.label()}" }
@@ -2185,12 +2185,12 @@ pub mod page {
                         T::Save => run_action(&s, Action::Save),
                         T::Recent => run_action(&s, Action::Recent),
                         T::GotoLine => run_action(&s, Action::GotoLine),
-                        T::CloseOthers => if let Some(path) = tab_path.as_deref() { run_tab_menu_item(&s, crate::ui::editor::TabMenuItem::CloseOthers, path); },
+                        T::CloseOthers => if let Some(path) = tab_path.as_deref() { run_tab_menu_item(&s, crate::app::ui::editor::TabMenuItem::CloseOthers, path); },
                         T::Palette => run_action(&s, Action::Palette),
                         T::FindInFile => run_action(&s, Action::FindInFile),
                         T::ReopenClosed => run_action(&s, Action::ReopenClosed),
                         T::Settings => run_action(&s, Action::Settings),
-                        T::CloseEditor => crate::services::services().ui.close_editor(),
+                        T::CloseEditor => crate::app::services::services().ui.close_editor(),
                     }
                 },
                     span { class: "spacer", "{label}" }
@@ -2228,8 +2228,8 @@ pub mod page {
         let class = if selected { "ed-sb on" } else { "ed-sb" };
         rsx! {
             button { key: "{w.label()}", class, title: "{tip}", "aria-label": "{tip}", "aria-pressed": "{selected}", onclick: move |_| {
-                if w == ToolWindow::Notifications { crate::ui::editor_notifications::view::toggle_center(&center_s); }
-                else if w.side() == Side::Right { notice(crate::ui::editor_actions::tool_window_notice(w)); } else { stripes.write().toggle(w); }
+                if w == ToolWindow::Notifications { crate::app::ui::editor_notifications::view::toggle_center(&center_s); }
+                else if w.side() == Side::Right { notice(crate::app::ui::editor_actions::tool_window_notice(w)); } else { stripes.write().toggle(w); }
                 if matches!(w, ToolWindow::Commit | ToolWindow::Git) && stripes.read().is_selected(w) { scm_s.scm.refresh(); }
             }, {icon_tone(icon_name(w), 16, if selected { "text" } else { "" })} }
         }
@@ -2283,7 +2283,7 @@ pub mod page {
     }
 
     fn project_tree(s: &Shared, current: Option<&str>) -> Element {
-        use crate::ui::editor::TreePrompt;
+        use crate::app::ui::editor::TreePrompt;
         let mut tabs = s.tabs;
         let mut expanded = s.expanded;
         let mut stripes = s.stripes;
@@ -2299,8 +2299,8 @@ pub mod page {
         let rows = {
             let state = s.host.state.lock().unwrap();
             // `files.exclude` hides rows here, so everything below works on what is shown (FR-L31.17).
-            crate::ui::editor_settings::visible_tree_rows(
-                crate::ui::editor::tree_rows(&root, &state.listings, &expanded.read()),
+            crate::app::ui::editor_settings::visible_tree_rows(
+                crate::app::ui::editor::tree_rows(&root, &state.listings, &expanded.read()),
                 &root,
                 &state.settings.exclude_matcher(),
             )
@@ -2313,39 +2313,39 @@ pub mod page {
         let tree_host = s.host.clone();
         let tree_open_errors = s.open_errors.clone();
         let pending = prompt.read().clone();
-        let parent_for_new = crate::ui::editor::new_item_parent(selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &root);
+        let parent_for_new = crate::app::ui::editor::new_item_parent(selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &root);
         let (new_file_parent, new_dir_parent) = (parent_for_new.clone(), parent_for_new);
         let submit_host = s.host.clone();
         let submit_root = root.clone();
         let unsaved_for_submit = unsaved.clone();
         let submit = move |pending: TreePrompt| {
-            let outcome = crate::ui::editor::evaluate_prompt_submit(&pending, &prompt_text.read(), &unsaved_for_submit);
+            let outcome = crate::app::ui::editor::evaluate_prompt_submit(&pending, &prompt_text.read(), &unsaved_for_submit);
             match outcome {
-                crate::ui::editor::PromptSubmitOutcome::CreateFile { parent, name } => {
+                crate::app::ui::editor::PromptSubmitOutcome::CreateFile { parent, name } => {
                     expanded.write().insert(parent.clone());
                     submit_host.send(HostCommand::CreateFile { parent, name });
                 }
-                crate::ui::editor::PromptSubmitOutcome::CreateDir { parent, name } => {
+                crate::app::ui::editor::PromptSubmitOutcome::CreateDir { parent, name } => {
                     expanded.write().insert(parent.clone());
                     submit_host.send(HostCommand::CreateDir { parent, name });
                 }
-                crate::ui::editor::PromptSubmitOutcome::Rename { path, new_name } => {
+                crate::app::ui::editor::PromptSubmitOutcome::Rename { path, new_name } => {
                     submit_host.send(HostCommand::Rename { path, new_name });
                 }
-                crate::ui::editor::PromptSubmitOutcome::BlockedDirty { dirty_files, .. } => {
+                crate::app::ui::editor::PromptSubmitOutcome::BlockedDirty { dirty_files, .. } => {
                     notice(format!("저장하지 않은 변경이 있어 이름을 바꿀 수 없습니다. 먼저 저장하세요: {}", dirty_files.iter().map(|u| base_name(u).to_string()).collect::<Vec<_>>().join(", ")));
                     prompt.set(None);
                     prompt_text.set(String::new());
                     return;
                 }
-                crate::ui::editor::PromptSubmitOutcome::Delete { path, is_dir } => {
+                crate::app::ui::editor::PromptSubmitOutcome::Delete { path, is_dir } => {
                     submit_host.send(HostCommand::Delete { path, is_dir });
                 }
-                crate::ui::editor::PromptSubmitOutcome::DeleteMany { items } => {
+                crate::app::ui::editor::PromptSubmitOutcome::DeleteMany { items } => {
                     submit_host.send(HostCommand::DeleteMany { items });
                 }
-                crate::ui::editor::PromptSubmitOutcome::EmptyName
-                | crate::ui::editor::PromptSubmitOutcome::Unchanged => {}
+                crate::app::ui::editor::PromptSubmitOutcome::EmptyName
+                | crate::app::ui::editor::PromptSubmitOutcome::Unchanged => {}
             }
             let _ = &submit_root;
             prompt.set(None);
@@ -2354,13 +2354,13 @@ pub mod page {
         let mut submit_enter = submit.clone();
         let mut submit_ok = submit.clone();
         // A rename edits the renamed row in place (#797); other prompts sit at the top of the tree.
-        let rename_at = crate::ui::editor::rename_in_place_row(pending.as_ref(), &rows);
+        let rename_at = crate::app::ui::editor::rename_in_place_row(pending.as_ref(), &rows);
         let mut prompt_inline: Option<Element> = None;
         let prompt_row = match pending.clone() {
             None => rsx! {},
             Some(TreePrompt::Delete { path, is_dir }) => {
-                let affected: Vec<String> = unsaved.iter().filter(|p| crate::ui::editor::is_at_or_below(p, &path)).cloned().collect();
-                let message = crate::ui::editor::delete_confirmation(&path, &root, is_dir, &affected);
+                let affected: Vec<String> = unsaved.iter().filter(|p| crate::app::ui::editor::is_at_or_below(p, &path)).cloned().collect();
+                let message = crate::app::ui::editor::delete_confirmation(&path, &root, is_dir, &affected);
                 let confirm = TreePrompt::Delete { path, is_dir };
                 // A deletion cannot be undone: the answer that is safe is the one a stray key or an early
                 // double click gives. Cancel is the default (Enter and Escape cancel), and a click on
@@ -2371,14 +2371,14 @@ pub mod page {
                         div { style: "flex:1 1 100%;", "{message}" }
                         button { class: "ed-pj", style: "border:1px solid var(--line); background:var(--surface); color:var(--text);", autofocus: true, onclick: move |_| prompt.set(None), "취소" }
                         button { class: "ed-pj", style: "background:var(--c-red); color:var(--ink-text);", onclick: move |_| {
-                            if crate::ui::editor::delete_click_allowed(*prompt_at.read(), now_ms()) { submit_ok(confirm.clone()); }
+                            if crate::app::ui::editor::delete_click_allowed(*prompt_at.read(), now_ms()) { submit_ok(confirm.clone()); }
                         }, "삭제" }
                     }
                 }
             }
             Some(TreePrompt::DeleteMany { items }) => {
-                let affected: Vec<String> = unsaved.iter().filter(|p| items.iter().any(|(ip, _)| crate::ui::editor::is_at_or_below(p, ip))).cloned().collect();
-                let message = crate::ui::editor::delete_many_confirmation(&items, &root, &affected);
+                let affected: Vec<String> = unsaved.iter().filter(|p| items.iter().any(|(ip, _)| crate::app::ui::editor::is_at_or_below(p, ip))).cloned().collect();
+                let message = crate::app::ui::editor::delete_many_confirmation(&items, &root, &affected);
                 let confirm = TreePrompt::DeleteMany { items };
                 rsx! {
                     div { class: "ed-tn", role: "alertdialog", "aria-label": "삭제 확인", tabindex: "0", style: "--d:0; height:auto; flex-wrap:wrap; padding:var(--sp2); white-space:normal; background:var(--c-red-soft); color:var(--c-red);",
@@ -2386,7 +2386,7 @@ pub mod page {
                         div { style: "flex:1 1 100%;", "{message}" }
                         button { class: "ed-pj", style: "border:1px solid var(--line); background:var(--surface); color:var(--text);", autofocus: true, onclick: move |_| prompt.set(None), "취소" }
                         button { class: "ed-pj", style: "background:var(--c-red); color:var(--ink-text);", onclick: move |_| {
-                            if crate::ui::editor::delete_click_allowed(*prompt_at.read(), now_ms()) { submit_ok(confirm.clone()); }
+                            if crate::app::ui::editor::delete_click_allowed(*prompt_at.read(), now_ms()) { submit_ok(confirm.clone()); }
                         }, "삭제" }
                     }
                 }
@@ -2401,7 +2401,7 @@ pub mod page {
                             onmousedown: move |event| event.stop_propagation(),
                             onclick: move |event| event.stop_propagation(),
                             oninput: move |event| prompt_text.set(event.value()),
-                            onblur: move |_| { if crate::ui::editor::blur_closes_prompt(&prompt_text.read()) { prompt.set(None); } },
+                            onblur: move |_| { if crate::app::ui::editor::blur_closes_prompt(&prompt_text.read()) { prompt.set(None); } },
                             onkeydown: move |event| {
                                 match event.key() {
                                     Key::Enter => { event.stop_propagation(); submit_enter(enter.clone()); }
@@ -2415,7 +2415,7 @@ pub mod page {
                     prompt_inline = Some(field);
                     rsx! {}
                 } else {
-                    let icon_name = crate::ui::editor::tree_prompt_icon(&other);
+                    let icon_name = crate::app::ui::editor::tree_prompt_icon(&other);
                     rsx! {
                         div { class: "ed-tn", style: "--d:0;",
                             {icon_tone(icon_name, 15, "muted")}
@@ -2427,7 +2427,7 @@ pub mod page {
         };
         // The tree's menus (owner placement rule 2026-11-13, rules 1 and 2): the header "+" menu and the
         // context menu share one item list and one handler.
-        use crate::ui::editor_tree_menu::{self as tm, TreeMenuEntry, TreeMenuItem};
+        use crate::app::ui::editor_tree_menu::{self as tm, TreeMenuEntry, TreeMenuItem};
         let tree_menu_state = tm::TreeMenuState {
             has_selection: selected.is_some() || !tree_multi_sel.read().is_empty(),
             has_clipboard: tree_clipboard.read().is_some(),
@@ -2444,7 +2444,7 @@ pub mod page {
                 let sel = tree_multi_sel.read();
                 if sel.is_empty() { run_selected.clone().into_iter().collect::<Vec<_>>() } else { sel.clone() }
             };
-            let pruned = crate::ui::editor::prune_redundant_selection(&items);
+            let pruned = crate::app::ui::editor::prune_redundant_selection(&items);
             match item {
                 TreeMenuItem::NewFile => { prompt_text.set(String::new()); prompt.set(Some(TreePrompt::NewFile { parent: new_file_parent.clone() })); }
                 TreeMenuItem::NewFolder => { prompt_text.set(String::new()); prompt.set(Some(TreePrompt::NewDir { parent: new_dir_parent.clone() })); }
@@ -2452,22 +2452,22 @@ pub mod page {
                     if !pruned.is_empty() {
                         let n = pruned.len();
                         let cut = item == TreeMenuItem::Cut;
-                        let kind = if cut { crate::ui::editor::ClipboardKind::Cut } else { crate::ui::editor::ClipboardKind::Copy };
-                        tree_clipboard.set(Some(crate::ui::editor::TreeClipboard { kind, paths: pruned }));
+                        let kind = if cut { crate::app::ui::editor::ClipboardKind::Cut } else { crate::app::ui::editor::ClipboardKind::Copy };
+                        tree_clipboard.set(Some(crate::app::ui::editor::TreeClipboard { kind, paths: pruned }));
                         notice(if cut { format!("{n}개 항목을 잘라냈습니다") } else { format!("{n}개 항목을 복사했습니다") });
                     }
                 }
                 TreeMenuItem::Paste => {
                     let clip = tree_clipboard.read().clone();
                     if let Some(clip) = clip {
-                        let dest_dir = crate::ui::editor::new_item_parent(run_selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &run_root);
+                        let dest_dir = crate::app::ui::editor::new_item_parent(run_selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &run_root);
                         let sources: Vec<String> = clip.paths.into_iter().map(|(p, _)| p).collect();
                         expanded.write().insert(dest_dir.clone());
                         match clip.kind {
-                            crate::ui::editor::ClipboardKind::Copy => {
+                            crate::app::ui::editor::ClipboardKind::Copy => {
                                 run_host.send(HostCommand::CopyPaths { sources, dest_dir });
                             }
-                            crate::ui::editor::ClipboardKind::Cut => {
+                            crate::app::ui::editor::ClipboardKind::Cut => {
                                 run_host.send(HostCommand::MovePaths { sources, dest_dir });
                                 tree_clipboard.set(None);
                             }
@@ -2476,7 +2476,7 @@ pub mod page {
                 }
                 TreeMenuItem::Rename => {
                     if let Some((path, _)) = run_selected.clone() {
-                        let blocked: Vec<String> = run_unsaved.iter().filter(|u| crate::ui::editor::is_at_or_below(u, &path)).cloned().collect();
+                        let blocked: Vec<String> = run_unsaved.iter().filter(|u| crate::app::ui::editor::is_at_or_below(u, &path)).cloned().collect();
                         if !blocked.is_empty() {
                             notice(format!("저장하지 않은 변경이 있어 이름을 바꿀 수 없습니다. 먼저 저장하세요: {}", blocked.iter().map(|u| base_name(u).to_string()).collect::<Vec<_>>().join(", ")));
                         } else {
@@ -2497,11 +2497,11 @@ pub mod page {
                 }
                 TreeMenuItem::CloseTab => {
                     if let Some((path, false)) = run_selected.clone() {
-                        run_tab_menu_item(&run_s, crate::ui::editor::TabMenuItem::Close, &path);
+                        run_tab_menu_item(&run_s, crate::app::ui::editor::TabMenuItem::Close, &path);
                     }
                 }
                 TreeMenuItem::SelectAll => {
-                    let (all, last) = crate::ui::editor::select_all_tree_rows(&run_rows);
+                    let (all, last) = crate::app::ui::editor::select_all_tree_rows(&run_rows);
                     tree_multi_sel.set(all);
                     tree_sel.set(last);
                 }
@@ -2552,12 +2552,12 @@ pub mod page {
         let paste_host = s.host.clone();
         let paste_root = root.clone();
         let clip_state = tree_clipboard.read().clone();
-        let clip_badge = crate::ui::editor::clipboard_badge_text(clip_state.as_ref());
+        let clip_badge = crate::app::ui::editor::clipboard_badge_text(clip_state.as_ref());
         let key_host = s.host.clone();
         let root_for_key = root.clone();
         let root_for_drop = root.clone();
         let drop_root_host = s.host.clone();
-        let (tree_container_ti, tree_root_ti, tree_row_tis) = crate::ui::editor::tree_roving_tabindex(
+        let (tree_container_ti, tree_root_ti, tree_row_tis) = crate::app::ui::editor::tree_roving_tabindex(
             &rows,
             selected.as_ref().map(|(p, d)| (p.as_str(), *d)),
             &tree_multi_sel.read(),
@@ -2574,13 +2574,13 @@ pub mod page {
                     b { class: "ed-twt", "프로젝트" }
                     div { class: "spacer" }
                     button { class: "ed-ib", title: "추가", "aria-label": "추가", "aria-haspopup": "menu", "aria-expanded": "{plus_open}", onclick: move |_| {
-                        crate::ui::editor_tree_menu::toggle_plus();
+                        crate::app::ui::editor_tree_menu::toggle_plus();
                         *tree_revision.write() += 1;
                     }, {icon("plus")} }
                     button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| expanded.write().clear(), {icon_px("chev", 16)} }
                     button { class: "ed-ib", title: "열린 파일 찾기", "aria-label": "열린 파일 찾기", disabled: reveal_disabled, onclick: move |_| {
                         if let Some(cur_path) = reveal_current.clone() {
-                            for dir in crate::ui::editor::ancestor_dirs_to_expand(&reveal_root, &cur_path) {
+                            for dir in crate::app::ui::editor::ancestor_dirs_to_expand(&reveal_root, &cur_path) {
                                 expanded.write().insert(dir.clone());
                                 reveal_host.send(HostCommand::List(dir));
                             }
@@ -2593,17 +2593,17 @@ pub mod page {
                 {tree_menu}
                 div { class: "ed-tree", role: "tree", "aria-label": "프로젝트 트리", "aria-multiselectable": "true", tabindex: "{tree_container_ti}",
                     onkeydown: move |event| {
-                        if !crate::ui::editor::tree_handles_key(prompt.read().as_ref()) {
+                        if !crate::app::ui::editor::tree_handles_key(prompt.read().as_ref()) {
                             return;
                         }
                         // Shift+F10 or the context-menu key opens the context menu from the keyboard, as in
                         // Code-OSS, beside right-click (compose-rust#417, #100, #717; #832).
                         {
                             let m = event.modifiers();
-                            if crate::ui::editor::tab_menu_key(&key_name(&event.key()), m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
+                            if crate::app::ui::editor::tab_menu_key(&key_name(&event.key()), m.contains(Modifiers::CONTROL), m.contains(Modifiers::SHIFT), m.contains(Modifiers::ALT), m.contains(Modifiers::META)) {
                                 event.stop_propagation();
                                 event.prevent_default();
-                                crate::ui::editor_tree_menu::open(crate::ui::editor_tree_menu::TreeMenuAt::Keyboard);
+                                crate::app::ui::editor_tree_menu::open(crate::app::ui::editor_tree_menu::TreeMenuAt::Keyboard);
                                 *key_revision.write() += 1;
                                 return;
                             }
@@ -2628,11 +2628,11 @@ pub mod page {
                                     } else {
                                         sel.clone()
                                     };
-                                    let pruned = crate::ui::editor::prune_redundant_selection(&items);
+                                    let pruned = crate::app::ui::editor::prune_redundant_selection(&items);
                                     if !pruned.is_empty() {
                                         let n = pruned.len();
-                                        tree_clipboard.set(Some(crate::ui::editor::TreeClipboard {
-                                            kind: crate::ui::editor::ClipboardKind::Copy,
+                                        tree_clipboard.set(Some(crate::app::ui::editor::TreeClipboard {
+                                            kind: crate::app::ui::editor::ClipboardKind::Copy,
                                             paths: pruned,
                                         }));
                                         notice(format!("{n}개 항목을 복사했습니다"));
@@ -2648,11 +2648,11 @@ pub mod page {
                                     } else {
                                         sel.clone()
                                     };
-                                    let pruned = crate::ui::editor::prune_redundant_selection(&items);
+                                    let pruned = crate::app::ui::editor::prune_redundant_selection(&items);
                                     if !pruned.is_empty() {
                                         let n = pruned.len();
-                                        tree_clipboard.set(Some(crate::ui::editor::TreeClipboard {
-                                            kind: crate::ui::editor::ClipboardKind::Cut,
+                                        tree_clipboard.set(Some(crate::app::ui::editor::TreeClipboard {
+                                            kind: crate::app::ui::editor::ClipboardKind::Cut,
                                             paths: pruned,
                                         }));
                                         notice(format!("{n}개 항목을 잘라냈습니다"));
@@ -2664,14 +2664,14 @@ pub mod page {
                                     event.prevent_default();
                                     let clip = tree_clipboard.read().clone();
                                     if let Some(clip) = clip {
-                                        let dest_dir = crate::ui::editor::new_item_parent(selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &root_for_key);
+                                        let dest_dir = crate::app::ui::editor::new_item_parent(selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &root_for_key);
                                         let sources: Vec<String> = clip.paths.into_iter().map(|(p, _)| p).collect();
                                         expanded.write().insert(dest_dir.clone());
                                         match clip.kind {
-                                            crate::ui::editor::ClipboardKind::Copy => {
+                                            crate::app::ui::editor::ClipboardKind::Copy => {
                                                 key_host.send(HostCommand::CopyPaths { sources, dest_dir });
                                             }
-                                            crate::ui::editor::ClipboardKind::Cut => {
+                                            crate::app::ui::editor::ClipboardKind::Cut => {
                                                 key_host.send(HostCommand::MovePaths { sources, dest_dir });
                                                 tree_clipboard.set(None);
                                             }
@@ -2688,7 +2688,7 @@ pub mod page {
                             } else {
                                 sel.clone()
                             };
-                            let pruned = crate::ui::editor::prune_redundant_selection(&items);
+                            let pruned = crate::app::ui::editor::prune_redundant_selection(&items);
                             if !pruned.is_empty() {
                                 event.stop_propagation();
                                 event.prevent_default();
@@ -2703,7 +2703,7 @@ pub mod page {
                         }
                         let key_str = key_name(&event.key());
                         let cur_sel = tree_sel.read().clone();
-                        let outcome = crate::ui::editor::tree_key_action(
+                        let outcome = crate::app::ui::editor::tree_key_action(
                             &tree_rows_owned,
                             cur_sel.as_ref().map(|(p, d)| (p.as_str(), *d)),
                             &tree_root,
@@ -2712,26 +2712,26 @@ pub mod page {
                         if let Some(action) = outcome {
                             event.stop_propagation();
                             match action {
-                                crate::ui::editor::TreeKeyOutcome::Select(p, is_dir) => {
+                                crate::app::ui::editor::TreeKeyOutcome::Select(p, is_dir) => {
                                     focus_mount(&ROW_MOUNTS, &p);
                                     tree_multi_sel.set(vec![(p.clone(), is_dir)]);
                                     tree_sel.set(Some((p, is_dir)));
                                 }
-                                crate::ui::editor::TreeKeyOutcome::Expand(p) => {
+                                crate::app::ui::editor::TreeKeyOutcome::Expand(p) => {
                                     expanded.write().insert(p.clone());
                                     tree_host.send(HostCommand::List(p));
                                 }
-                                crate::ui::editor::TreeKeyOutcome::Collapse(p) => {
+                                crate::app::ui::editor::TreeKeyOutcome::Collapse(p) => {
                                     expanded.write().remove(&p);
                                 }
-                                crate::ui::editor::TreeKeyOutcome::OpenFile(p) => {
+                                crate::app::ui::editor::TreeKeyOutcome::OpenFile(p) => {
                                     tree_open_errors.borrow_mut().remove(&p);
                                     tabs.write().open(&p);
                                     tree_host.send(HostCommand::Open(p.clone()));
                                     tree_host.send(HostCommand::Focus(p));
                                 }
-                                crate::ui::editor::TreeKeyOutcome::Rename(p) => {
-                                    let blocked: Vec<String> = unsaved_for_key.iter().filter(|u| crate::ui::editor::is_at_or_below(u, &p)).cloned().collect();
+                                crate::app::ui::editor::TreeKeyOutcome::Rename(p) => {
+                                    let blocked: Vec<String> = unsaved_for_key.iter().filter(|u| crate::app::ui::editor::is_at_or_below(u, &p)).cloned().collect();
                                     if !blocked.is_empty() {
                                         notice(format!("저장하지 않은 변경이 있어 이름을 바꿀 수 없습니다. 먼저 저장하세요: {}", blocked.iter().map(|u| base_name(u).to_string()).collect::<Vec<_>>().join(", ")));
                                     } else {
@@ -2751,7 +2751,7 @@ pub mod page {
                                 let dest_dir = root_for_drop.clone();
                                 let multi = tree_multi_sel.read().clone();
                                 let sources = if multi.iter().any(|(p, _)| p == &src) {
-                                    crate::ui::editor::prune_redundant_selection(&multi)
+                                    crate::app::ui::editor::prune_redundant_selection(&multi)
                                         .into_iter()
                                         .map(|(p, _)| p)
                                         .filter(|p| p != &dest_dir)
@@ -2777,14 +2777,14 @@ pub mod page {
                                 event.stop_propagation();
                                 let clip = tree_clipboard.read().clone();
                                 if let Some(clip) = clip {
-                                    let dest_dir = crate::ui::editor::new_item_parent(paste_selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &paste_root);
+                                    let dest_dir = crate::app::ui::editor::new_item_parent(paste_selected.as_ref().map(|(p, d)| (p.as_str(), *d)), &paste_root);
                                     let sources: Vec<String> = clip.paths.into_iter().map(|(p, _)| p).collect();
                                     expanded.write().insert(dest_dir.clone());
                                     match clip.kind {
-                                        crate::ui::editor::ClipboardKind::Copy => {
+                                        crate::app::ui::editor::ClipboardKind::Copy => {
                                             paste_host.send(HostCommand::CopyPaths { sources, dest_dir });
                                         }
-                                        crate::ui::editor::ClipboardKind::Cut => {
+                                        crate::app::ui::editor::ClipboardKind::Cut => {
                                             paste_host.send(HostCommand::MovePaths { sources, dest_dir });
                                             tree_clipboard.set(None);
                                         }
@@ -2806,16 +2806,16 @@ pub mod page {
                             let mut recent_files = s.recent_files;
                             let is_dir = row.is_dir;
                             let in_multi = tree_multi_sel.read().iter().any(|(p, _)| p == &row.path);
-                            let in_cut = tree_clipboard.read().as_ref().is_some_and(|c| c.kind == crate::ui::editor::ClipboardKind::Cut && c.paths.iter().any(|(p, _)| p == &row.path));
+                            let in_cut = tree_clipboard.read().as_ref().is_some_and(|c| c.kind == crate::app::ui::editor::ClipboardKind::Cut && c.paths.iter().any(|(p, _)| p == &row.path));
                             let chosen = in_multi || selected.as_ref().map(|(p, _)| p.as_str()) == Some(row.path.as_str());
                             let active_row = chosen || (selected.is_none() && tree_multi_sel.read().is_empty() && current == Some(row.path.as_str()));
                             let is_mod = !is_dir && modified.contains(&row.path);
-                            let class = crate::ui::editor::tree_row_class(active_row, is_mod);
+                            let class = crate::app::ui::editor::tree_row_class(active_row, is_mod);
                             let depth = row.depth + 1;
                             let row_style = if in_cut { format!("--d:{depth}; opacity:0.55;") } else { format!("--d:{depth};") };
                             let ctx_path = row.path.clone();
                             let mut ctx_revision = s.revision;
-                            let row_label = crate::ui::editor::tree_item_aria_label(&row.name, is_dir);
+                            let row_label = crate::app::ui::editor::tree_item_aria_label(&row.name, is_dir);
                             let path_for_down = row.path.clone();
                             let rows_for_down = rows.clone();
                             let rows_for_click = rows.clone();
@@ -2847,18 +2847,18 @@ pub mod page {
                                         let dest_dir = if drop_is_dir {
                                             drop_path.clone()
                                         } else {
-                                            crate::ui::editor::new_item_parent(Some((drop_path.as_str(), false)), &drop_root)
+                                            crate::app::ui::editor::new_item_parent(Some((drop_path.as_str(), false)), &drop_root)
                                         };
                                         let multi = tree_multi_sel.read().clone();
                                         let raw_sources = if multi.iter().any(|(p, _)| p == &src) {
-                                            crate::ui::editor::prune_redundant_selection(&multi)
+                                            crate::app::ui::editor::prune_redundant_selection(&multi)
                                                 .into_iter()
                                                 .map(|(p, _)| p)
                                                 .collect()
                                         } else {
                                             vec![src]
                                         };
-                                        let sources = crate::ui::editor::filter_move_sources(raw_sources, &dest_dir);
+                                        let sources = crate::app::ui::editor::filter_move_sources(raw_sources, &dest_dir);
                                         if !sources.is_empty() {
                                             expanded.write().insert(dest_dir.clone());
                                             drop_host.send(HostCommand::MovePaths { sources, dest_dir });
@@ -2867,7 +2867,7 @@ pub mod page {
                                     }
                                 },
                                 onmousedown: move |event| {
-                                    let close = prompt.read().as_ref().is_some_and(|p| crate::ui::editor::row_click_closes_prompt(p, &prompt_text.read()));
+                                    let close = prompt.read().as_ref().is_some_and(|p| crate::app::ui::editor::row_click_closes_prompt(p, &prompt_text.read()));
                                     if close { prompt.set(None); }
                                     let m = event.modifiers();
                                     let shift = m.contains(Modifiers::SHIFT);
@@ -2875,7 +2875,7 @@ pub mod page {
                                     super::MODIFIER_CLICK.with(|c| c.set(shift || toggle));
                                     if shift || toggle {
                                         event.stop_propagation();
-                                        let new_multi = crate::ui::editor::update_tree_selection(
+                                        let new_multi = crate::app::ui::editor::update_tree_selection(
                                             &tree_multi_sel.read(),
                                             (path_for_down.clone(), is_dir),
                                             &rows_for_down,
@@ -2891,9 +2891,9 @@ pub mod page {
                                     if super::MODIFIER_CLICK.with(|c| c.replace(false)) {
                                         return;
                                     }
-                                    let close = prompt.read().as_ref().is_some_and(|p| crate::ui::editor::row_click_closes_prompt(p, &prompt_text.read()));
+                                    let close = prompt.read().as_ref().is_some_and(|p| crate::app::ui::editor::row_click_closes_prompt(p, &prompt_text.read()));
                                     if close { prompt.set(None); }
-                                    let new_multi = crate::ui::editor::update_tree_selection(
+                                    let new_multi = crate::app::ui::editor::update_tree_selection(
                                         &tree_multi_sel.read(),
                                         (path.clone(), is_dir),
                                         &rows_for_click,
@@ -2929,7 +2929,7 @@ pub mod page {
                                     }
                                     tree_sel.set(Some((ctx_path.clone(), is_dir)));
                                     let at = event.client_coordinates();
-                                    crate::ui::editor_tree_menu::open(crate::ui::editor_tree_menu::TreeMenuAt::Pointer { x: at.x, y: at.y });
+                                    crate::app::ui::editor_tree_menu::open(crate::app::ui::editor_tree_menu::TreeMenuAt::Pointer { x: at.x, y: at.y });
                                     *ctx_revision.write() += 1;
                                 },
                                 if is_dir { if row.open { {icon_tone("chev-dn", 12, "muted")} } else { {icon_tone("chev", 12, "muted")} } } else { span { class: "chev-sp" } }
@@ -2950,7 +2950,7 @@ pub mod page {
     /// Whether a modal is up: the trust prompt, the unsaved-changes sheet or an extension's modal
     /// message (#831). Code-OSS's modal dialogs block the workbench, so the ⋯ menu stays closed.
     fn modal_up(s: &Shared) -> bool {
-        crate::ui::workspace_trust::view::prompt_up(s) || s.close_confirm.peek().is_some() || s.notifications.borrow().modal().is_some() || s.debug.peek().task_prompt.is_some()
+        crate::app::ui::workspace_trust::view::prompt_up(s) || s.close_confirm.peek().is_some() || s.notifications.borrow().modal().is_some() || s.debug.peek().task_prompt.is_some()
     }
 
     /// Where a keyboard-opened tab context menu (Shift+F10 / ContextMenu) anchors under the tab
@@ -2958,7 +2958,7 @@ pub mod page {
     pub(super) fn keyboard_tab_menu_anchor(paths: &[String], current: &str) -> (f64, f64) {
         let index = paths.iter().position(|p| p == current).unwrap_or(0);
         let x = 56.0 + (index as f64) * 120.0;
-        let y = f64::from(crate::ui::editor_menu::TOP);
+        let y = f64::from(crate::app::ui::editor_menu::TOP);
         (x, y)
     }
 
@@ -2973,7 +2973,7 @@ pub mod page {
         let paths_owned: Vec<String> = paths.to_vec();
         let dirty_owned: Vec<bool> = dirty.to_vec();
         let current_owned: Option<String> = current.map(str::to_string);
-        let (strip_ti, tab_tis) = crate::ui::editor::tab_strip_roving_tabindex(paths, current);
+        let (strip_ti, tab_tis) = crate::app::ui::editor::tab_strip_roving_tabindex(paths, current);
         let model = s.tabs.read().clone();
         rsx! {
             div { class: "ed-tabs", role: "tablist", "aria-label": "열린 파일", tabindex: "{strip_ti}",
@@ -2989,7 +2989,7 @@ pub mod page {
                     let m = event.modifiers();
                     // Shift+F10 / ContextMenu opens the current tab's own context menu directly,
                     // matching right-click on a tab (FR-L31.5).
-                    if crate::ui::editor::tab_menu_key(
+                    if crate::app::ui::editor::tab_menu_key(
                         &key_str,
                         m.contains(Modifiers::CONTROL),
                         m.contains(Modifiers::SHIFT),
@@ -3007,7 +3007,7 @@ pub mod page {
                         return;
                     }
                     // Move Editor Left / Right (FR-L31.5): the reorder drag cannot do yet.
-                    if let Some(right) = crate::ui::editor::tab_move_key(
+                    if let Some(right) = crate::app::ui::editor::tab_move_key(
                         &key_str,
                         m.contains(Modifiers::CONTROL),
                         m.contains(Modifiers::SHIFT),
@@ -3021,7 +3021,7 @@ pub mod page {
                         }
                         return;
                     }
-                    let outcome = crate::ui::editor::tab_strip_key_with_dirty(
+                    let outcome = crate::app::ui::editor::tab_strip_key_with_dirty(
                         &paths_owned,
                         &dirty_owned,
                         current_owned.as_deref(),
@@ -3030,14 +3030,14 @@ pub mod page {
                     if let Some(action) = outcome {
                         event.stop_propagation();
                         match action {
-                            crate::ui::editor::TabKeyOutcome::Activate(path) => {
-                                if let Some(i) = crate::ui::editor::tab_key_focus(&paths_owned, &crate::ui::editor::TabKeyOutcome::Activate(path.clone())) {
+                            crate::app::ui::editor::TabKeyOutcome::Activate(path) => {
+                                if let Some(i) = crate::app::ui::editor::tab_key_focus(&paths_owned, &crate::app::ui::editor::TabKeyOutcome::Activate(path.clone())) {
                                     focus_mount(&TAB_MOUNTS, &i.to_string());
                                 }
                                 scm.close_diff();
                                 tabs.write().activate(&path);
                                 if let Some(handle) = webview_handle_from_tab(&path) {
-                                    host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                                    host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                                         handle: handle.to_string(),
                                         visible: true,
                                         active: true,
@@ -3047,7 +3047,7 @@ pub mod page {
                                     host.send(HostCommand::Focus(path));
                                 }
                             }
-                            crate::ui::editor::TabKeyOutcome::Close(path) | crate::ui::editor::TabKeyOutcome::RefuseDirty(path) => {
+                            crate::app::ui::editor::TabKeyOutcome::Close(path) | crate::app::ui::editor::TabKeyOutcome::RefuseDirty(path) => {
                                 // A dirty tab is not closed at once: the window asks, as Code-OSS does.
                                 sync_dirty(&strip_s);
                                 let request = strip_s.tabs.read().close_request(&path);
@@ -3071,14 +3071,14 @@ pub mod page {
                         } else {
                             base_name(&path).to_string()
                         };
-                        let deleted = s.uris.borrow().get(&path).and_then(|u| s.bridge.borrow().document(u).map(|d| crate::ui::editor_states::is_deleted(d.external_change))).unwrap_or(false);
-                        let shown_label = crate::ui::editor_states::tab_label(&label, deleted);
-                        let label_style = crate::ui::editor_states::tab_label_style(deleted);
+                        let deleted = s.uris.borrow().get(&path).and_then(|u| s.bridge.borrow().document(u).map(|d| crate::app::ui::editor_states::is_deleted(d.external_change))).unwrap_or(false);
+                        let shown_label = crate::app::ui::editor_states::tab_label(&label, deleted);
+                        let label_style = crate::app::ui::editor_states::tab_label_style(deleted);
                         let is_mod = modified.contains(&path);
                         let pinned = model.is_pinned(&path);
                         let preview = model.is_preview(&path);
-                        let class = crate::ui::editor::tab_class_with(selected, is_mod, pinned, preview);
-                        let tab_label = crate::ui::editor::tab_aria_label(&shown_label, dirty[i]);
+                        let class = crate::app::ui::editor::tab_class_with(selected, is_mod, pinned, preview);
+                        let tab_label = crate::app::ui::editor::tab_aria_label(&shown_label, dirty[i]);
                         let close_label = if pinned { format!("고정 해제: {label}") } else { format!("닫기: {label}") };
                         let scm = s.scm.clone();
                         let key_scm = s.scm.clone();
@@ -3093,7 +3093,7 @@ pub mod page {
                                 tabs.write().activate(&path);
                                 record_recent_file(&mut recent_files, &path);
                                 if let Some(handle) = webview_handle_from_tab(&path) {
-                                    host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                                    host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                                         handle: handle.to_string(),
                                         visible: true,
                                         active: true,
@@ -3121,7 +3121,7 @@ pub mod page {
                                     tabs.write().activate(&tab_path);
                                     record_recent_file(&mut key_recent_files, &tab_path);
                                     if let Some(handle) = webview_handle_from_tab(&tab_path) {
-                                        key_host.send(HostCommand::Webview(ember_editor::webview::WebviewEvent::ViewState {
+                                        key_host.send(HostCommand::Webview(crate::editor::webview::WebviewEvent::ViewState {
                                             handle: handle.to_string(),
                                             visible: true,
                                             active: true,
@@ -3175,7 +3175,7 @@ pub mod page {
                     }
                 }
                 div { class: "spacer" }
-                button { class: "ed-ib", title: "탭 메뉴", "aria-label": "탭 메뉴", onclick: move |_| { crate::ui::editor_menu::close_submenu(); let open = *menu_open.read(); menu_open.set(crate::ui::editor_menu::toggled(open, modal_up(&menu_s))); }, {icon("more")} }
+                button { class: "ed-ib", title: "탭 메뉴", "aria-label": "탭 메뉴", onclick: move |_| { crate::app::ui::editor_menu::close_submenu(); let open = *menu_open.read(); menu_open.set(crate::app::ui::editor_menu::toggled(open, modal_up(&menu_s))); }, {icon("more")} }
             }
         }
     }
@@ -3183,8 +3183,8 @@ pub mod page {
     /// The context menu of a tab (FR-L31.5): Code-OSS's close, pin and keep-open items, and the move items
     /// that stand in for drag reorder.
     fn tab_context_menu(s: &Shared, path: &str, x: f64, y: f64) -> Element {
-        use crate::ui::editor::TabMenuItem;
-        let items = crate::ui::editor::tab_menu_items(&s.tabs.read(), path);
+        use crate::app::ui::editor::TabMenuItem;
+        let items = crate::app::ui::editor::tab_menu_items(&s.tabs.read(), path);
         // Code-OSS's groups: the close items | keep open and pin | (Ember) the move items.
         let seps: Vec<bool> = items
             .iter()
@@ -3223,8 +3223,8 @@ pub mod page {
         }
     }
 
-    fn run_tab_menu_item(s: &Shared, item: crate::ui::editor::TabMenuItem, path: &str) {
-        use crate::ui::editor::TabMenuItem;
+    fn run_tab_menu_item(s: &Shared, item: crate::app::ui::editor::TabMenuItem, path: &str) {
+        use crate::app::ui::editor::TabMenuItem;
         let mut tabs = s.tabs;
         match item {
             TabMenuItem::KeepOpen => tabs.write().keep_open(path),
@@ -3253,8 +3253,8 @@ pub mod page {
 
     /// The unsaved-changes question on a close (FR-L31.5), worded and ordered as Code-OSS's dialog:
     /// 저장 (모두 저장 for several files), 저장 안 함, 취소. 취소 is the default and Escape answers it.
-    fn close_confirm_sheet(s: &Shared, request: &crate::ui::editor::CloseRequest) -> Element {
-        use crate::ui::editor::DirtyChoice;
+    fn close_confirm_sheet(s: &Shared, request: &crate::app::ui::editor::CloseRequest) -> Element {
+        use crate::app::ui::editor::DirtyChoice;
         let title = request.confirm_title();
         let detail = request.confirm_detail();
         let save_label = request.save_label();
@@ -3291,14 +3291,14 @@ pub mod page {
     }
 
     fn breadcrumbs(s: &Shared, path: &str) -> Element {
-        let segments = crate::ui::editor::breadcrumb_segments(path, &s.folder);
+        let segments = crate::app::ui::editor::breadcrumb_segments(path, &s.folder);
         let last = segments.len().saturating_sub(1);
         rsx! { div { class: "ed-crumbs", role: "navigation", "aria-label": "경로",
             for (i, seg) in segments.iter().enumerate() {
                 if i > 0 { {icon_tone("chev", 11, "muted")} }
                 span { key: "{i}", class: if i == last { "cur" } else { "" }, "{seg}" }
             }
-            {crate::ui::editor_language::view::symbol_crumbs(s, path)}
+            {crate::app::ui::editor_language::view::symbol_crumbs(s, path)}
         } }
     }
 
@@ -3329,9 +3329,9 @@ pub mod page {
     thread_local! {
         /// The terminal panel element, to read its laid-out size (FR-L31.20).
         static TERM_MOUNT: std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { std::cell::RefCell::new(None) };
-        static TERM_FIT: std::cell::RefCell<crate::ui::term_fit::PanelFit> = std::cell::RefCell::new(Default::default());
+        static TERM_FIT: std::cell::RefCell<crate::app::ui::term_fit::PanelFit> = std::cell::RefCell::new(Default::default());
         /// IME composition state of the terminal panel (FR-L31.21): only committed text is sent.
-        static TERMINAL_IME: std::cell::RefCell<crate::terminal_input::ImeInput> = std::cell::RefCell::new(crate::terminal_input::ImeInput::default());
+        static TERMINAL_IME: std::cell::RefCell<crate::app::terminal_input::ImeInput> = std::cell::RefCell::new(crate::app::terminal_input::ImeInput::default());
     }
 
     /// Fits the PTY to the panel on every render (FR-L31.20, #334): the panel's size from the last
@@ -3351,7 +3351,7 @@ pub mod page {
         }
         if let Some(after) = step.wake_after {
             let revision = s.revision;
-            crate::services::services().rt.spawn(async move {
+            crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(after).await;
                 let mut revision = revision;
                 *revision.write() += 1;
@@ -3371,14 +3371,14 @@ pub mod page {
             let mut revision = revision;
             *revision.write() += 1;
         });
-        crate::ui::editor_terminals::ensure(
+        crate::app::ui::editor_terminals::ensure(
             terminal_stream::TermReach::for_base(&s.server_url),
             &s.computer,
             &s.folder,
             &s.project,
             on_change,
         );
-        crate::ui::editor_terminals::active_handle()
+        crate::app::ui::editor_terminals::active_handle()
     }
 
     /// What the terminal panel shows for one state.
@@ -3464,7 +3464,7 @@ pub mod page {
                                     onkeydown: move |event| {
                                         let m = event.modifiers();
                                         let name = key_name(&event.key());
-                                        if crate::terminal_list::tab_key_action(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::ALT), m.contains(Modifiers::SHIFT), m.contains(Modifiers::META)).is_some() {
+                                        if crate::app::terminal_list::tab_key_action(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::ALT), m.contains(Modifiers::SHIFT), m.contains(Modifiers::META)).is_some() {
                                             event.stop_propagation();
                                             event.prevent_default();
                                             terms::begin_rename(&f2);
@@ -3531,20 +3531,20 @@ pub mod page {
                     let mut revision = revision;
                     *revision.write() += 1;
                 },
-                // FR-L31.21: paste chord and IME composition (`crate::terminal_input`).
+                // FR-L31.21: paste chord and IME composition (`crate::app::terminal_input`).
                 onkeydown: move |event| {
                     let m = event.modifiers();
                     let name = key_name(&event.key());
                     if TERMINAL_IME.with(|ime| ime.borrow().drops_key(&name, event.is_composing())) {
                         return;
                     }
-                    if crate::terminal_input::is_paste_chord(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::ALT), m.contains(Modifiers::SHIFT), m.contains(Modifiers::META)) {
+                    if crate::app::terminal_input::is_paste_chord(&name, m.contains(Modifiers::CONTROL), m.contains(Modifiers::ALT), m.contains(Modifiers::SHIFT), m.contains(Modifiers::META)) {
                         event.stop_propagation();
                         event.prevent_default();
                         // Code-OSS `terminalInstance.paste`: read the clipboard, then send it or ask
                         // first (`terminal.integrated.enableMultiLinePasteWarning`, old booleans
                         // included).
-                        let setting = crate::terminal_input::MultiLinePasteWarning::from_setting(
+                        let setting = crate::app::terminal_input::MultiLinePasteWarning::from_setting(
                             paste_s.host.state.lock().unwrap().settings.scopes
                                 .value("terminal.integrated.enableMultiLinePasteWarning", None).as_ref(),
                         );
@@ -3556,22 +3556,22 @@ pub mod page {
                                 if !sends_input(&snap) {
                                     return;
                                 }
-                                match crate::terminal_input::plan_paste(
+                                match crate::app::terminal_input::plan_paste(
                                     &text,
                                     setting,
                                     snap.bracketed_paste,
                                 ) {
-                                    crate::terminal_input::PasteAction::Send(bytes) => {
+                                    crate::app::terminal_input::PasteAction::Send(bytes) => {
                                         paste_handle.send_input(&bytes);
                                     }
-                                    crate::terminal_input::PasteAction::Confirm(pending) => {
+                                    crate::app::terminal_input::PasteAction::Confirm(pending) => {
                                         paste_confirm.write().ask(pending);
                                     }
-                                    crate::terminal_input::PasteAction::Empty => {}
+                                    crate::app::terminal_input::PasteAction::Empty => {}
                                 }
                             }
                             Ok(None) => {}
-                            Err(_) => notice(crate::terminal_input::PASTE_TOO_LONG),
+                            Err(_) => notice(crate::app::terminal_input::PASTE_TOO_LONG),
                         });
                         return;
                     }
@@ -3579,7 +3579,7 @@ pub mod page {
                     // #1133: Code-OSS's rule (`terminal.integrated.commandsToSkipShell`, keys the shell has
                     // no bytes for go on); one place, `keymap::terminal_keeps_key`.
                     let (keymap, chord, page) = terminal_page_key(&term_key_s, &name, m);
-                    if !crate::ui::keymap::terminal_keeps_key(keymap, &chord, &page, bytes.is_some()) {
+                    if !crate::app::ui::keymap::terminal_keeps_key(keymap, &chord, &page, bytes.is_some()) {
                         return;
                     }
                     event.stop_propagation();
@@ -3611,7 +3611,7 @@ pub mod page {
                 }
                 if let Some(ref pending_text) = pending_paste_text {
                     {
-                        let prompt_text = crate::terminal_input::multiline_warning_text(pending_text);
+                        let prompt_text = crate::app::terminal_input::multiline_warning_text(pending_text);
                         let paste_h = handle.clone();
                         let single_h = handle.clone();
                         let mut confirm_paste = s.term_paste_confirm;
@@ -3624,25 +3624,25 @@ pub mod page {
                                 button { class: "ed-pj", style: "background:var(--c-orange); color:var(--ink-text); height:24px;",
                                     onclick: move |_| {
                                         let snap = paste_h.snapshot();
-                                        if let Some(bytes) = confirm_paste.write().decide(crate::terminal_input::PasteChoice::Paste, snap.bracketed_paste) {
+                                        if let Some(bytes) = confirm_paste.write().decide(crate::app::terminal_input::PasteChoice::Paste, snap.bracketed_paste) {
                                             if sends_input(&snap) {
                                                 paste_h.send_input(&bytes);
                                             }
                                         }
-                                    }, "{crate::terminal_input::WARN_PASTE}" }
+                                    }, "{crate::app::terminal_input::WARN_PASTE}" }
                                 button { class: "ed-pj", style: "border:1px solid var(--line); height:24px;",
                                     onclick: move |_| {
                                         let snap = single_h.snapshot();
-                                        if let Some(bytes) = confirm_single.write().decide(crate::terminal_input::PasteChoice::SingleLine, snap.bracketed_paste) {
+                                        if let Some(bytes) = confirm_single.write().decide(crate::app::terminal_input::PasteChoice::SingleLine, snap.bracketed_paste) {
                                             if sends_input(&snap) {
                                                 single_h.send_input(&bytes);
                                             }
                                         }
-                                    }, "{crate::terminal_input::WARN_SINGLE_LINE}" }
+                                    }, "{crate::app::terminal_input::WARN_SINGLE_LINE}" }
                                 button { class: "ed-pj", style: "border:1px solid var(--line); height:24px;",
                                     onclick: move |_| {
-                                        let _ = confirm_cancel.write().decide(crate::terminal_input::PasteChoice::Cancel, false);
-                                    }, "{crate::terminal_input::WARN_CANCEL}" }
+                                        let _ = confirm_cancel.write().decide(crate::app::terminal_input::PasteChoice::Cancel, false);
+                                    }, "{crate::app::terminal_input::WARN_CANCEL}" }
                             }
                         }
                     }
@@ -3668,14 +3668,14 @@ pub mod page {
     }
 
     /// The problems list: a row per marker, errors first; a click opens the file and moves the caret.
-    fn problems_body(s: &Shared, rows: Vec<(String, ember_editor::widget::Severity, String, String, String, u32, u32)>) -> Element {
-        use ember_editor::widget::Severity;
+    fn problems_body(s: &Shared, rows: Vec<(String, crate::editor::widget::Severity, String, String, String, u32, u32)>) -> Element {
+        use crate::editor::widget::Severity;
         let mut tabs = s.tabs;
         if rows.is_empty() {
             return rsx! { div { class: "ed-note", role: "status", "문제가 없습니다." } };
         }
         let limit = *s.problems_limit.read();
-        let (visible_rows, overflow) = crate::ui::editor::paginate_problems(&rows, limit);
+        let (visible_rows, overflow) = crate::app::ui::editor::paginate_problems(&rows, limit);
         let mut problems_limit = s.problems_limit;
         rsx! {
             div { class: "ed-plist", role: "list", "aria-label": "문제 목록",
@@ -3686,7 +3686,7 @@ pub mod page {
                         let mut recent_files = s.recent_files;
                         let mut key_recent_files = s.recent_files;
                         let dot = match severity { Severity::Error => "ed-pdot err", Severity::Warning => "ed-pdot warn", _ => "ed-pdot" };
-                        let row_label = crate::ui::editor::problem_aria_label(match severity { Severity::Error => "오류", Severity::Warning => "경고", _ => "정보" }, &message, &location);
+                        let row_label = crate::app::ui::editor::problem_aria_label(match severity { Severity::Error => "오류", Severity::Warning => "경고", _ => "정보" }, &message, &location);
                         let mut pending_goto = s.pending_goto;
                         let mut next_goto_id = s.next_goto_id;
                         let key_path = path.clone();
@@ -3735,7 +3735,7 @@ pub mod page {
                         style: "width:100%; justify-content:center; padding:var(--sp2); color:var(--c-blue); font-size:var(--fs-xs);",
                         onclick: move |_| {
                             let cur = *problems_limit.read();
-                            problems_limit.set(cur.saturating_add(crate::ui::editor::MAX_VISIBLE_PROBLEMS));
+                            problems_limit.set(cur.saturating_add(crate::app::ui::editor::MAX_VISIBLE_PROBLEMS));
                         },
                         "외 {overflow}개 항목 더 보기…"
                     }
@@ -3838,7 +3838,7 @@ pub mod page {
         let mut bottom_max = s.bottom_max;
         let max = *bottom_max.read();
         let has_left = s.stripes.read().selected(Side::Left).is_some();
-        let problem_rows: Vec<(String, ember_editor::widget::Severity, String, String, String, u32, u32)> = s
+        let problem_rows: Vec<(String, crate::editor::widget::Severity, String, String, String, u32, u32)> = s
             .bridge
             .borrow()
             .problems()
@@ -3847,7 +3847,7 @@ pub mod page {
                 p.uri.path.clone(),
                 p.severity,
                 p.message.clone(),
-                crate::ui::editor::problem_location(&p.uri.path, &s.folder, p.range.start.line),
+                crate::app::ui::editor::problem_location(&p.uri.path, &s.folder, p.range.start.line),
                 p.source.clone().unwrap_or_default(),
                 p.range.start.line,
                 p.range.start.col,
@@ -3866,7 +3866,7 @@ pub mod page {
                         for b in ToolWindow::BOTTOM {
                             {
                                 let class = if b == w { "on" } else { "" };
-                                let label = if b == ToolWindow::Problems { crate::ui::editor::problems_tab_label(problem_count) } else { b.label().to_string() };
+                                let label = if b == ToolWindow::Problems { crate::app::ui::editor::problems_tab_label(problem_count) } else { b.label().to_string() };
                                 rsx! { button { key: "{b.label()}", class, role: "tab", "aria-selected": "{b == w}", onclick: move |_| { if !stripes.read().is_selected(b) { stripes.write().toggle(b); } }, "{label}" } }
                             }
                         }
@@ -3882,9 +3882,9 @@ pub mod page {
                 } else if w == ToolWindow::Output {
                     {output_body(s)}
                 } else if w == ToolWindow::Run {
-                    {crate::ui::editor_tasks::view::body(s)}
+                    {crate::app::ui::editor_tasks::view::body(s)}
                 } else if w == ToolWindow::DebugConsole {
-                    {crate::ui::editor_debug_view::console_body(s)}
+                    {crate::app::ui::editor_debug_view::console_body(s)}
                 } else {
                     div { class: "ed-note", role: "status", "{body}" }
                 }
@@ -3903,23 +3903,23 @@ pub mod page {
         };
         let unsaved = if dirty { text.as_deref().map(|t| (version, t)) } else { None };
         let b = s.scm.blame.item(&s.folder, abs, u32::try_from(line).ok()?, unsaved)?;
-        let now = crate::ui::editor_blame::now_secs();
-        use crate::ui::editor_blame::{aria_text, hover_text, status_text};
+        let now = crate::app::ui::editor_blame::now_secs();
+        use crate::app::ui::editor_blame::{aria_text, hover_text, status_text};
         Some((status_text(&b, now), hover_text(&b, now), aria_text(&b, now)))
     }
 
     fn status_bar(s: &Shared, agent_state: &str, branch: &str, current: Option<&str>, line: usize, col: usize, tab_width: u32) -> Element {
-        let crumbs = crate::ui::editor::status_crumbs(&s.folder, current);
+        let crumbs = crate::app::ui::editor::status_crumbs(&s.folder, current);
         let agent = agent_status_text(agent_state);
-        let dot = crate::ui::editor::agent_dot_class(agent_state);
+        let dot = crate::app::ui::editor::agent_dot_class(agent_state);
         let position = position_text(line, col);
-        let tab_w = active_indentation(s).map_or_else(|| crate::ui::editor::tab_width_text(tab_width), |(i, _)| crate::ui::editor_status::indentation_text(i));
+        let tab_w = active_indentation(s).map_or_else(|| crate::app::ui::editor::tab_width_text(tab_width), |(i, _)| crate::app::ui::editor_status::indentation_text(i));
         let branch = branch.to_string();
         let has_file = current.is_some();
         // EOL, encoding and language of the active document (FR-L31.7).
         let format = active_format(s).and_then(|(_, f, _)| f);
-        let crate::ui::editor_status::StatusTexts { eol: eol_t, encoding: enc_t, language: lang_t } =
-            crate::ui::editor_status::status_texts(format.as_ref());
+        let crate::app::ui::editor_status::StatusTexts { eol: eol_t, encoding: enc_t, language: lang_t } =
+            crate::app::ui::editor_status::status_texts(format.as_ref());
         let (eol_s, enc_s, lang_s, tab_s) = (s.clone(), s.clone(), s.clone(), s.clone());
         let goto_s = s.clone();
         let git_s = s.clone();
@@ -3936,15 +3936,15 @@ pub mod page {
                 if has_file {
                     button { class: "ed-sbi", title: "줄/열로 이동", "aria-label": "줄/열로 이동", onclick: move |_| run_action(&goto_s, Action::GotoLine), "{position}" }
                     button { class: "ed-sbi hide-md", title: "줄 끝 시퀀스 선택", "aria-label": "줄 끝 시퀀스 선택: {eol_t}",
-                        onclick: move |_| open_picker(&eol_s, crate::ui::palette::Mode::Eol), "{eol_t}" }
+                        onclick: move |_| open_picker(&eol_s, crate::app::ui::palette::Mode::Eol), "{eol_t}" }
                     button { class: "ed-sbi hide-md", title: "인코딩 선택", "aria-label": "인코딩 선택: {enc_t}",
-                        onclick: move |_| open_picker(&enc_s, crate::ui::palette::Mode::EncodingAction), "{enc_t}" }
+                        onclick: move |_| open_picker(&enc_s, crate::app::ui::palette::Mode::EncodingAction), "{enc_t}" }
                     button { class: "ed-sbi hide-md", title: "들여쓰기 선택", "aria-label": "들여쓰기 선택: {tab_w}",
-                        onclick: move |_| open_picker(&tab_s, crate::ui::palette::Mode::Indentation), "{tab_w}" }
+                        onclick: move |_| open_picker(&tab_s, crate::app::ui::palette::Mode::Indentation), "{tab_w}" }
                     button { class: "ed-sbi hide-md", title: "언어 모드 선택", "aria-label": "언어 모드 선택: {lang_t}",
-                        onclick: move |_| open_picker(&lang_s, crate::ui::palette::Mode::Language), "{lang_t}" }
+                        onclick: move |_| open_picker(&lang_s, crate::app::ui::palette::Mode::Language), "{lang_t}" }
                 }
-                button { class: "ed-sbi", title: "Git 브랜치", "aria-label": "Git 브랜치", onclick: move |_| crate::ui::editor_scm::view::show_git(&git_s), {icon("git")} "{branch}" }
+                button { class: "ed-sbi", title: "Git 브랜치", "aria-label": "Git 브랜치", onclick: move |_| crate::app::ui::editor_scm::view::show_git(&git_s), {icon("git")} "{branch}" }
             }
         }
     }
@@ -3964,15 +3964,15 @@ mod tests {
     #[test] fn fr_e1_tabs_activate_and_close() { let mut t = EditorTabs::default(); t.open("a"); t.open("b"); t.activate("a"); t.close("a"); assert_eq!(t.current_path(), Some("b")); }
     #[test] fn fr_l31_join_paths() { assert_eq!(join_path("/", "a"), "/a"); assert_eq!(join_path("/x/", "a"), "/x/a"); assert_eq!(join_path("", "a"), "a"); }
     #[test] fn fr_l31_breadcrumbs_strip_the_folder_and_join_with_a_quote() {
-        use crate::ui::editor::{breadcrumb_segments, breadcrumb_text};
+        use crate::app::ui::editor::{breadcrumb_segments, breadcrumb_text};
         assert_eq!(breadcrumb_segments("/w/p/src/lib.rs", "/w/p"), vec!["src", "lib.rs"]);
         assert_eq!(breadcrumb_segments("src/lib.rs", ""), vec!["src", "lib.rs"]);
         assert_eq!(breadcrumb_segments("/w/pp/a.rs", "/w/p"), vec!["w", "pp", "a.rs"]);
         assert_eq!(breadcrumb_text("/w/p/src/lib.rs", "/w/p/"), "src \u{203A} lib.rs");
     }
     #[test] fn fr_l31_status_text_and_chords() {
-        use crate::ui::editor::{agent_status_text, chord_from_key};
-        use crate::ui::keymap::{Action, Keymap, Os};
+        use crate::app::ui::editor::{agent_status_text, chord_from_key};
+        use crate::app::ui::keymap::{Action, Keymap, Os};
         assert_eq!(agent_status_text("대기"), "에이전트 대기");
         let chord = chord_from_key("s", true, false, false, false);
         assert_eq!(Keymap::VsCode.action_for(&chord, Os::Other), Some(Action::Save));
@@ -3984,11 +3984,11 @@ mod tests {
         assert!(!page::can_attach("http://s:1", "  "));
     }
     #[test] fn fr_l31_terminal_panel_view_shows_banner_lines_and_notice() {
-        let mut state = crate::terminal_stream::TerminalState::default();
+        let mut state = crate::app::terminal_stream::TerminalState::default();
         let view = page::panel_view(&state);
         assert_eq!(view.notice.as_deref(), Some("터미널이 연결되지 않았습니다."));
         assert!(view.banner.is_none() && view.lines.is_empty());
-        state.apply(crate::terminal_stream::TerminalUpdate::Lines(vec!["$ ls".into()]));
+        state.apply(crate::app::terminal_stream::TerminalUpdate::Lines(vec!["$ ls".into()]));
         let view = page::panel_view(&state);
         assert_eq!(view.lines, ["$ ls"]);
         assert!(view.notice.is_none());
@@ -4000,7 +4000,7 @@ mod tests {
         assert_eq!(page::terminal_input("c", false, false, false, true), None);
     }
     #[test] fn fr_p4_take_control_is_offered_and_input_held_while_another_client_controls() {
-        use crate::terminal_stream::{TermClient, TerminalState};
+        use crate::app::terminal_stream::{TermClient, TerminalState};
         let mut state = TerminalState::default();
         assert!(!page::offers_take_control(&state));
         assert!(page::sends_input(&state));
@@ -4016,7 +4016,7 @@ mod tests {
 
     #[test]
     fn fr_l31_5_tab_strip_keyboard_menu_opens_tab_context_menu_and_main_menu_omits_tab_group() {
-        use crate::ui::editor_menu::{Entry, Submenu, TOP};
+        use crate::app::ui::editor_menu::{Entry, Submenu, TOP};
         // The ⋯ menu drops the redundant current-tab group when a tab is open or closed.
         for has_tab in [true, false] {
             let entries = page::main_menu_entries(has_tab);
@@ -4044,13 +4044,13 @@ mod tests {
         let src = include_str!("editor_workbench.rs");
         let term = &src[src.find("fn terminal_body(").expect("terminal_body")..src.find("fn problems_body(").expect("problems_body")];
         assert!(term.contains("compose_rust::clipboard::read_text("), "paste chord reads the clipboard");
-        assert!(term.contains("crate::terminal_input::plan_paste("), "paste chord routes through plan_paste");
+        assert!(term.contains("crate::app::terminal_input::plan_paste("), "paste chord routes through plan_paste");
         assert!(
             term.contains("MultiLinePasteWarning::from_setting(") && term.contains("\"terminal.integrated.enableMultiLinePasteWarning\""),
             "paste chord follows the multi-line warning setting"
         );
-        assert!(term.contains("crate::terminal_input::multiline_warning_text("), "multi-line paste shows confirmation prompt");
-        assert!(term.contains("crate::terminal_input::WARN_PASTE") && term.contains("crate::terminal_input::WARN_CANCEL"));
+        assert!(term.contains("crate::app::terminal_input::multiline_warning_text("), "multi-line paste shows confirmation prompt");
+        assert!(term.contains("crate::app::terminal_input::WARN_PASTE") && term.contains("crate::app::terminal_input::WARN_CANCEL"));
         assert!(!term.contains("PASTE_UNAVAILABLE"), "stub paste notice is gone");
     }
 }

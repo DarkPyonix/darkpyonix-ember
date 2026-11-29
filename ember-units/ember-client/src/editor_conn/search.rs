@@ -16,10 +16,10 @@
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::exthost::{proxy, Call};
-use crate::rpc::Arg;
-use crate::uri::UriComponents;
-use crate::Result;
+use crate::editor_conn::exthost::{proxy, Call};
+use crate::editor_conn::rpc::Arg;
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::Result;
 
 /// `QueryType.File`.
 pub const QUERY_TYPE_FILE: u8 = 1;
@@ -349,7 +349,7 @@ impl SearchComplete {
 
 /// The scheme Ember's files have, as the extension host registers it after the URI transformer.
 pub fn is_workspace_scheme(scheme: &str) -> bool {
-    scheme == crate::uri::SCHEME_REMOTE || scheme == "file"
+    scheme == crate::editor_conn::uri::SCHEME_REMOTE || scheme == "file"
 }
 
 #[cfg(test)]
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!((c.proxy, c.method, c.cancellable), ("ExtHostSearch", "$provideTextSearchResults", true));
         assert_eq!(c.args.len(), 3);
         assert_eq!(c.args[1], Arg::Json(7.into()));
-        assert!(crate::rpc_ids::id_of(c.proxy).is_some());
+        assert!(crate::editor_conn::rpc_ids::id_of(c.proxy).is_some());
     }
 
     #[test]
@@ -469,7 +469,7 @@ mod tests {
         let c = provide_file_search_results(3, 9, q.clone());
         assert_eq!((c.proxy, c.method, c.cancellable), ("ExtHostSearch", "$provideFileSearchResults", true));
         assert_eq!(c.args, vec![Arg::Json(json!(3)), Arg::Json(json!(9)), Arg::Json(q)]);
-        assert!(crate::rpc_ids::id_of(c.proxy).is_some());
+        assert!(crate::editor_conn::rpc_ids::id_of(c.proxy).is_some());
     }
 
     #[test]

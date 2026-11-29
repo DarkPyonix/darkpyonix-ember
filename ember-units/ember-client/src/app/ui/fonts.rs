@@ -32,7 +32,7 @@ pub struct Face {
 
 macro_rules! face {
     ($file:literal) => {
-        Face { file: $file, bytes: include_bytes!(concat!("../../assets/fonts/", $file)) }
+        Face { file: $file, bytes: include_bytes!(concat!("../../../assets/fonts/", $file)) }
     };
 }
 
@@ -121,7 +121,7 @@ pub fn text_role(role: TypeRole) -> TypeRole {
 }
 
 // Overlay surfaces and ink follow the same tokens as Ember's own components.
-use crate::ui::cr::theme::{DARK, LIGHT};
+use crate::app::ui::cr::theme::{DARK, LIGHT};
 
 /// The code colours of `editor.css:77` (`.t-kw` c-orange, `.t-str` c-green, `.t-com` muted,
 /// `.t-fn` c-blue, `.t-ty` text-2) and the diff colours of `editor.css:74` and `vcs.css`
@@ -348,7 +348,7 @@ mod tests {
 
     /// The value of the custom property `name` in the mockup's `.ed` rule, in px.
     fn ed_px(name: &str) -> f32 {
-        let css = include_str!("../../assets/editor/editor.css");
+        let css = include_str!("../../../assets/editor/editor.css");
         let at = css.find(&format!("{name}:")).unwrap_or_else(|| panic!("{name} in editor.css")) + name.len() + 1;
         let end = at + css[at..].find("px").expect("a px value");
         css[at..end].parse().expect("a number")
@@ -360,14 +360,14 @@ mod tests {
     fn fr_l31_27_code_metrics_and_line_numbers_are_the_mockups() {
         assert_eq!(CODE_FONT_SIZE, ed_px("--code-fs"));
         assert_eq!(CODE_LINE_HEIGHT, ed_px("--code-lh"));
-        let css = include_str!("../../assets/editor/editor.css");
+        let css = include_str!("../../../assets/editor/editor.css");
         assert!(css.contains(".ed-no{width:56px;flex:none;text-align:right;padding-right:var(--sp3);color:var(--muted)"), "the mockup's number column");
         assert_eq!(CODE_GUTTER_MIN_WIDTH, 56.0);
         // `--sp3` is 12px (`style.css:19`).
-        assert!(include_str!("../../assets/editor/style.css").contains("--sp3:12px"));
+        assert!(include_str!("../../../assets/editor/style.css").contains("--sp3:12px"));
         assert_eq!(CODE_GUTTER_PADDING, 12.0);
         assert!(css.contains(".ed-code{flex:1;overflow:auto;font:var(--code-fs)/var(--code-lh) var(--mono);padding:var(--sp2) 0"), "the mockup's top and bottom padding");
-        assert!(include_str!("../../assets/editor/style.css").contains("--sp2:8px"));
+        assert!(include_str!("../../../assets/editor/style.css").contains("--sp2:8px"));
         assert_eq!(CODE_CONTENT_PADDING, (8.0, 8.0));
         // Line numbers `muted`, the caret line's number `text`, in both schemes.
         assert_eq!(CODE_EDITOR_COLORS.line_number, Some(ColorRole::SyntaxComment));
@@ -381,12 +381,12 @@ mod tests {
         // Both code editors (the file's and the diff's working-tree side) are given the values.
         for (file, source) in [("editor_workbench.rs", include_str!("editor_workbench.rs")), ("editor_scm.rs", include_str!("editor_scm.rs"))] {
             for prop in [
-                "font_size: Some(crate::ui::fonts::CODE_FONT_SIZE)",
-                "line_height: Some(crate::ui::fonts::CODE_LINE_HEIGHT)",
-                "gutter_min_width: Some(crate::ui::fonts::CODE_GUTTER_MIN_WIDTH)",
-                "gutter_padding: Some(crate::ui::fonts::CODE_GUTTER_PADDING)",
-                "text_inset: Some(crate::ui::fonts::CODE_TEXT_INSET)",
-                "colors: crate::ui::fonts::CODE_EDITOR_COLORS",
+                "font_size: Some(crate::app::ui::fonts::CODE_FONT_SIZE)",
+                "line_height: Some(crate::app::ui::fonts::CODE_LINE_HEIGHT)",
+                "gutter_min_width: Some(crate::app::ui::fonts::CODE_GUTTER_MIN_WIDTH)",
+                "gutter_padding: Some(crate::app::ui::fonts::CODE_GUTTER_PADDING)",
+                "text_inset: Some(crate::app::ui::fonts::CODE_TEXT_INSET)",
+                "colors: crate::app::ui::fonts::CODE_EDITOR_COLORS",
             ] {
                 assert!(source.contains(prop), "{file} passes `{prop}` to its CodeEditor");
             }
@@ -395,10 +395,10 @@ mod tests {
         // a band the page leaves above the editor's box.
         let workbench = include_str!("editor_workbench.rs");
         assert!(
-            workbench.contains("content_padding_dp: Some(crate::ui::fonts::CODE_CONTENT_PADDING)"),
+            workbench.contains("content_padding_dp: Some(crate::app::ui::fonts::CODE_CONTENT_PADDING)"),
             "the file's CodeEditor takes the mockup's padding"
         );
-        assert!(!workbench.contains("margin-top:{crate::ui::fonts::"), "no band above the editor's box");
+        assert!(!workbench.contains("margin-top:{crate::app::ui::fonts::"), "no band above the editor's box");
     }
 
     /// FR-L31.27 (#477): the editor keeps the fold column, as Code-OSS does, and the gutter keeps
@@ -409,11 +409,11 @@ mod tests {
         assert_eq!(CODE_TEXT_INSET, 0.0);
         let workbench = include_str!("editor_workbench.rs");
         assert!(
-            workbench.contains("fixed_gutter_columns: crate::ui::fonts::CODE_FIXED_GUTTER_COLUMNS"),
+            workbench.contains("fixed_gutter_columns: crate::app::ui::fonts::CODE_FIXED_GUTTER_COLUMNS"),
             "the file's CodeEditor keeps its gutter columns on every file"
         );
         // Folding stays: the editor is still given the document's folds.
-        assert!(workbench.contains("folds: crate::ui::editor::folds_from("), "the file's CodeEditor still folds");
+        assert!(workbench.contains("folds: crate::app::ui::editor::folds_from("), "the file's CodeEditor still folds");
     }
 
     /// FR-L31.28 (design review E2, #895): the caret line's band is the mockup's `surface-2`
@@ -421,7 +421,7 @@ mod tests {
     /// and extends across the gutter (`current_line_gutter`, compose-rust#816).
     #[test]
     fn fr_l31_28_the_current_line_is_surface_2() {
-        assert!(include_str!("../../assets/editor/editor.css").contains(".ed-ln.cur{background:var(--surface-2)}"));
+        assert!(include_str!("../../../assets/editor/editor.css").contains(".ed-ln.cur{background:var(--surface-2)}"));
         let role = CODE_EDITOR_COLORS.current_line.expect("the editor names its current line colour");
         let gutter_role = CODE_EDITOR_COLORS
             .current_line_gutter
@@ -503,9 +503,9 @@ mod tests {
             assert!(!production.contains("Some(TypeRole::Mono) } else"), "{file} names Mono without text_role");
         }
         let components = include_str!("cr/components.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(components.contains("type_role = o.type_role.map(crate::ui::fonts::text_role)"), "fields resolve their role");
-        assert_eq!(components.matches("Some(crate::ui::fonts::text_role(TypeRole::Mono))").count(), 2, "Txt and the name measure");
-        assert_eq!(components.matches("type_role = crate::ui::fonts::text_role(TypeRole::Mono)").count(), 2, "MonoLabel and MonoLine");
+        assert!(components.contains("type_role = o.type_role.map(crate::app::ui::fonts::text_role)"), "fields resolve their role");
+        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 2, "Txt and the name measure");
+        assert_eq!(components.matches("type_role = crate::app::ui::fonts::text_role(TypeRole::Mono)").count(), 2, "MonoLabel and MonoLine");
     }
 
     /// #873: the toast is the mockup's inverted ink pill (dark on light theme, light on dark),

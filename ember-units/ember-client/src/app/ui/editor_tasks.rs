@@ -89,7 +89,7 @@ impl TasksLoad {
                 if l.contains("entrynotfound") || l.contains("enoent") || l.contains("not found") || l.contains("no such file") {
                     Self::NoFile
                 } else {
-                    Self::Failed(format!("tasks.json을 읽지 못했습니다: {}", crate::ui::editor::file_failure_reason(&e)))
+                    Self::Failed(format!("tasks.json을 읽지 못했습니다: {}", crate::app::ui::editor::file_failure_reason(&e)))
                 }
             }
         }
@@ -421,12 +421,12 @@ pub fn task_detail(task: &TaskDef) -> String {
 }
 
 /// The task's program for the node's terminal relay.
-pub fn term_launch(l: TaskLaunch) -> crate::terminal_stream::TermLaunch {
+pub fn term_launch(l: TaskLaunch) -> crate::app::terminal_stream::TermLaunch {
     let program = match l.program {
-        TaskProgram::Shell(line) => crate::terminal_stream::TermProgram::Shell(line),
-        TaskProgram::Argv(argv) => crate::terminal_stream::TermProgram::Argv(argv),
+        TaskProgram::Shell(line) => crate::app::terminal_stream::TermProgram::Shell(line),
+        TaskProgram::Argv(argv) => crate::app::terminal_stream::TermProgram::Argv(argv),
     };
-    crate::terminal_stream::TermLaunch { program, cwd: l.cwd, env: l.env, title: l.title }
+    crate::app::terminal_stream::TermLaunch { program, cwd: l.cwd, env: l.env, title: l.title }
 }
 
 /// The task the top bar's 실행 runs: the chosen one, else the default build task, else the only one.
@@ -445,8 +445,8 @@ pub fn pick_task<'a>(tasks: &'a [TaskDef], chosen: Option<&str>) -> Option<&'a T
 /// Why a task may not start, or `None` when it may (FR-L31.18, FR-L31.16). Restricted mode
 /// refuses every way into a task (Code-OSS's task service checks trust itself, not each button),
 /// and a window with no server address or computer has no terminal to run it in.
-pub fn run_refusal(trust: &crate::ui::workspace_trust::TrustState, can_attach: bool) -> Option<String> {
-    if let Some(reason) = crate::ui::workspace_trust::blocked(trust, crate::ui::workspace_trust::Restricted::Task) {
+pub fn run_refusal(trust: &crate::app::ui::workspace_trust::TrustState, can_attach: bool) -> Option<String> {
+    if let Some(reason) = crate::app::ui::workspace_trust::blocked(trust, crate::app::ui::workspace_trust::Restricted::Task) {
         return Some(reason);
     }
     (!can_attach).then(|| "작업은 서버에 연결했을 때만 실행할 수 있습니다. 이 창에는 서버 주소나 컴퓨터가 없습니다.".to_owned())
@@ -461,11 +461,11 @@ pub mod view {
     use dioxus_compose::html::prelude::*;
 
     use super::{launch, pick_task, run_refusal, task_detail, term_launch, TaskDef, TasksLoad, VarContext};
-    use crate::editor_host::HostCommand;
-    use crate::terminal_stream::{ChangeCallback, TerminalHandle};
-    use crate::ui::editor::ToolWindow;
-    use crate::ui::editor_workbench::page::{icon, icon_tone, key_name, terminal_input};
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::terminal_stream::{ChangeCallback, TerminalHandle};
+    use crate::app::ui::editor::ToolWindow;
+    use crate::app::ui::editor_workbench::page::{icon, icon_tone, key_name, terminal_input};
+    use crate::app::ui::editor_workbench::Shared;
 
     thread_local! {
         /// The last task run: its label and terminal. A new run starts a new terminal.
@@ -474,7 +474,7 @@ pub mod view {
         static CHOSEN: RefCell<Option<String>> = const { RefCell::new(None) };
         /// The task output element, to read its laid-out size (FR-L31.20).
         static TASK_MOUNT: RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { RefCell::new(None) };
-        static TASK_FIT: RefCell<crate::ui::term_fit::PanelFit> = RefCell::new(Default::default());
+        static TASK_FIT: RefCell<crate::app::ui::term_fit::PanelFit> = RefCell::new(Default::default());
     }
 
     /// Fits the task's PTY to its output area on every render, as the terminal panel does
@@ -492,7 +492,7 @@ pub mod view {
         }
         if let Some(after) = step.wake_after {
             let revision = s.revision;
-            crate::services::services().rt.spawn(async move {
+            crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(after).await;
                 let mut revision = revision;
                 *revision.write() += 1;
@@ -506,7 +506,7 @@ pub mod view {
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     fn tasks_of(s: &Shared) -> Option<TasksLoad> {
@@ -526,7 +526,7 @@ pub mod view {
     /// when it was refused (the notice says why).
     pub fn run(s: &Shared, task: &TaskDef) -> Option<TerminalHandle> {
         let trust = s.host.state.lock().unwrap().trust;
-        let attach = crate::ui::editor_workbench::page::can_attach(&s.server_url, &s.computer);
+        let attach = crate::app::ui::editor_workbench::page::can_attach(&s.server_url, &s.computer);
         if let Some(why) = run_refusal(&trust, attach) {
             notice(why);
             return None;
@@ -545,15 +545,15 @@ pub mod view {
             *revision.write() += 1;
         });
         let cwd = l.cwd.clone();
-        let handle = crate::terminal_stream::start_task_on(
-            crate::terminal_stream::TermReach::for_base(&s.server_url),
+        let handle = crate::app::terminal_stream::start_task_on(
+            crate::app::terminal_stream::TermReach::for_base(&s.server_url),
             &s.computer,
             &s.project,
             term_launch(l),
             Some(on_change),
         );
         // Its output goes through the task's problem matchers (FR-L31.42).
-        crate::ui::editor_task_problems::track(s, task, &handle, &cwd);
+        crate::app::ui::editor_task_problems::track(s, task, &handle, &cwd);
         // The earlier run's terminal is detached, not killed: it keeps running on the computer,
         // as a Code-OSS task terminal does until it is closed.
         RUN.with(|r| {
@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn fr_l31_18_a_task_is_refused_in_restricted_mode_from_every_entry() {
-        use crate::ui::workspace_trust::TrustState;
+        use crate::app::ui::workspace_trust::TrustState;
         let restricted = TrustState::at_open(Some(false));
         let trusted = TrustState::at_open(Some(true));
         assert!(run_refusal(&restricted, true).is_some_and(|why| why.contains("제한 모드")));

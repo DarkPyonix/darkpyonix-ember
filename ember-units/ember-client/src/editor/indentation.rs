@@ -7,8 +7,8 @@
 //! `IndentationToSpacesAction`, `IndentationToTabsAction`); the guess is `indentationGuesser.ts`.
 //! Pure; the session core applies the result.
 
-use crate::coords::{WidgetPos, WidgetRange};
-use crate::language::TextEdit;
+use crate::editor::coords::{WidgetPos, WidgetRange};
+use crate::editor::language::TextEdit;
 
 /// The indentation options of one document (Code-OSS `TextModelResolvedOptions`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,8 +226,8 @@ pub fn trim_trailing_whitespace_edits(lines: &[String]) -> Vec<TextEdit> {
         if kept.len() == line.len() {
             continue;
         }
-        let start = crate::coords::utf16_len(kept);
-        let end = crate::coords::utf16_len(line);
+        let start = crate::editor::coords::utf16_len(kept);
+        let end = crate::editor::coords::utf16_len(line);
         edits.push(TextEdit {
             range: WidgetRange::new(
                 WidgetPos::new(n as u32, start),
@@ -244,7 +244,7 @@ pub fn trim_trailing_whitespace_edits(lines: &[String]) -> Vec<TextEdit> {
 pub fn convert_indentation(text: &str, tab_size: u32, to_spaces: bool) -> String {
     let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     let edits = convert_indentation_edits(&lines, tab_size, to_spaces);
-    crate::language::edits::apply_text_edits(text, &edits).unwrap_or_else(|_| text.to_owned())
+    crate::editor::language::edits::apply_text_edits(text, &edits).unwrap_or_else(|_| text.to_owned())
 }
 
 #[cfg(test)]
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn fr_l31_trim_trailing_whitespace_removes_spaces_and_tabs_at_line_ends() {
         let edits = trim_trailing_whitespace_edits(&lines("a  \n\tb\t \n   \nc"));
-        let text = crate::language::edits::apply_text_edits("a  \n\tb\t \n   \nc", &edits).unwrap();
+        let text = crate::editor::language::edits::apply_text_edits("a  \n\tb\t \n   \nc", &edits).unwrap();
         assert_eq!(text, "a\n\tb\n\nc");
         assert!(trim_trailing_whitespace_edits(&lines("a\n b")).is_empty());
     }

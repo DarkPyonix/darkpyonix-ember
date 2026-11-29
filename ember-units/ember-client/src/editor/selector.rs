@@ -1,5 +1,5 @@
 //! Document selector matching: a port of `score()` in `src/vs/editor/common/languageSelector.ts`
-//! (Code-OSS at `ember_editor_conn::PINNED_COMMIT`).
+//! (Code-OSS at `crate::editor_conn::PINNED_COMMIT`).
 //!
 //! Selectors arrive as `IDocumentFilterDto[]`. The remote extension host has already rewritten
 //! `scheme: "file"` to `"vscode-remote"` and relative-pattern base URIs with its URI transformer
@@ -11,8 +11,8 @@
 //! `candidateIsSynchronized` / `hasAccessToAllModels` branches of upstream are always true here.
 //! Notebook filters (`notebookType`) never match a text document.
 
-use ember_editor_conn::exthost::DocumentFilter;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::DocumentFilter;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
 /// Highest score over the filters (upstream returns early at 10). 0 = no match.

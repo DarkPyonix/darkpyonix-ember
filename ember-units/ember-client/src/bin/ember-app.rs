@@ -7,9 +7,9 @@
 fn main() {
     // The owner handoff token of an editor window leaves the environment before any thread
     // starts (SPEC FR-S12, #1042).
-    ember_app::owner_handoff::take_from_env();
+    ember_client::app::owner_handoff::take_from_env();
     // Velopack's install, update and uninstall hooks exit here, before any window, in every
     // process including `--editor` (SPEC NFR-R2, #880).
-    ember_app::self_update::startup();
-    ember_app::launch();
+    ember_client::app::self_update::startup();
+    ember_client::app::launch();
 }

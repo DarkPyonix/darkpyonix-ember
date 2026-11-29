@@ -1,10 +1,10 @@
 //! FR-P6 and FR-L31.23: the editor's terminal tabs over the node's persistent terminals.
 //! Pure model tests: which terminals are listed, reattach on reopen, new, kill, rename, switch.
 
-use ember_app::terminal_list::{
+use ember_client::app::terminal_list::{
     is_folder_terminal, key_index, tab_key_action, TabKeyAction, kill_url, remove_url, tab_key, TermTab, TerminalTabs, EDITOR_ORIGIN,
 };
-use ember_app::terminal_stream::{terms_list_url, TermInfo};
+use ember_client::app::terminal_stream::{terms_list_url, TermInfo};
 
 const P: &str = "proj";
 const F: &str = "/work/app";

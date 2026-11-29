@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_client::state::LauncherStatus;
-use ember_client::transcript::{ApprovalState, Transcript, TranscriptItem};
-use ember_client::wire::{self, ApprovalDecision, NewSession};
-use ember_client::{Client, ClientConfig, ConnectionState};
+use ember_client::core::state::LauncherStatus;
+use ember_client::core::transcript::{ApprovalState, Transcript, TranscriptItem};
+use ember_client::core::wire::{self, ApprovalDecision, NewSession};
+use ember_client::core::{Client, ClientConfig, ConnectionState};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::events::SessionStatus;

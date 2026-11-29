@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use super::keymap::{Action, Keymap, Os};
-pub use ember_editor::{parse_contributed_commands, ContributedCommand};
+pub use crate::editor::{parse_contributed_commands, ContributedCommand};
 
 /// What choosing an item does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,17 +26,17 @@ pub enum Payload {
     /// it itself, so it never reaches the host as an extension command.
     EditorMenu(super::editor_menu::MenuCommand),
     /// Change the active document's line ending (FR-L31.7).
-    SetEol(ember_editor::Eol),
+    SetEol(crate::editor::Eol),
     /// Go on to the encoding list for reopening or saving (FR-L31.7).
-    EncodingAction(ember_editor::EncodingMode),
+    EncodingAction(crate::editor::EncodingMode),
     /// Reopen or save the active document in an encoding (FR-L31.7).
-    SetEncoding { mode: ember_editor::EncodingMode, encoding: ember_editor::Encoding },
+    SetEncoding { mode: crate::editor::EncodingMode, encoding: crate::editor::Encoding },
     /// Put the active document under a language id; `None` is 자동 감지 (FR-L31.7).
     SetLanguage(Option<String>),
     /// Go on to the list of sizes for indenting with spaces or tabs, or for the tab's display size.
     IndentationSize(IndentationSizeFor),
     /// Change the active document's indentation or its leading whitespace.
-    SetIndentation(ember_editor::IndentationAction),
+    SetIndentation(crate::editor::IndentationAction),
     /// Close the picker and do nothing.
     Cancel,
 }
@@ -345,9 +345,9 @@ pub enum Mode {
     /// 인코딩으로 다시 열기 or 인코딩으로 저장.
     EncodingAction,
     /// The encodings, for reopening or saving.
-    Encoding(ember_editor::EncodingMode),
+    Encoding(crate::editor::EncodingMode),
     /// Discard unsaved edits to reopen in this encoding?
-    ConfirmReopen(ember_editor::Encoding),
+    ConfirmReopen(crate::editor::Encoding),
     /// The language modes.
     Language,
     /// The status bar's indentation pick: the actions on the document's indentation.
@@ -382,8 +382,8 @@ pub fn placeholder(mode: Mode, keymap: Keymap) -> &'static str {
         Mode::Recent => "최근 파일",
         Mode::Eol => "줄 끝 시퀀스 선택",
         Mode::EncodingAction => "작업 선택",
-        Mode::Encoding(ember_editor::EncodingMode::Reopen) => "다시 열 때 사용할 파일 인코딩 선택",
-        Mode::Encoding(ember_editor::EncodingMode::Save) => "저장할 때 사용할 파일 인코딩 선택",
+        Mode::Encoding(crate::editor::EncodingMode::Reopen) => "다시 열 때 사용할 파일 인코딩 선택",
+        Mode::Encoding(crate::editor::EncodingMode::Save) => "저장할 때 사용할 파일 인코딩 선택",
         Mode::ConfirmReopen(_) => "저장하지 않은 변경 사항을 버리고 다른 인코딩으로 다시 여시겠습니까?",
         Mode::Language => "언어 모드 선택",
         Mode::Indentation => "작업 선택",

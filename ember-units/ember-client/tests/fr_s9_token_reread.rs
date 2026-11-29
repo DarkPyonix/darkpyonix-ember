@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, StatusCode};
-use ember_client::api::Api;
+use ember_client::core::api::Api;
 
 /// A server that accepts only `Bearer <current>` and records every header it saw.
 async fn server(current: Arc<Mutex<String>>) -> (String, Arc<Mutex<Vec<Option<String>>>>) {

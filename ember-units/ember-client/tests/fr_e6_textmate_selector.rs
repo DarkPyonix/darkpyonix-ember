@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ember_editor::textmate::{Matcher, Scope, Selector, MAX_SELECTOR_CHARS, MAX_SELECTOR_DEPTH, MAX_SELECTOR_TOKENS};
+use ember_client::editor::textmate::{Matcher, Scope, Selector, MAX_SELECTOR_CHARS, MAX_SELECTOR_DEPTH, MAX_SELECTOR_TOKENS};
 
 fn scopes(list: &[&str]) -> Vec<Scope> {
     list.iter().map(|s| Arc::<str>::from(*s)).collect()

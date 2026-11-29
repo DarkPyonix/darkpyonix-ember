@@ -15,7 +15,7 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use ember_client::wire::{
+use crate::core::wire::{
     self, EventOn, NewSchedule, Schedule, SchedulePatch, ScheduleKind, ScheduleRun, ScheduleTarget,
 };
 
@@ -829,7 +829,7 @@ impl FormError {
 impl FormDraft {
     /// A new routine: every day at 09:00, the stored new-member defaults (or Claude Code's default, ask mode), the main server.
     pub fn new(project: &str) -> FormDraft {
-        let base = crate::services::try_services()
+        let base = crate::app::services::try_services()
             .map(|s| Selection::initial_with_defaults(&s.ui.live.agent_defaults.get_untracked()))
             .unwrap_or_else(Selection::initial);
         FormDraft {
@@ -1544,7 +1544,7 @@ pub fn demo_session_title(routine_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::home::{PermMode, default_mode, default_option};
+    use crate::app::ui::home::{PermMode, default_mode, default_option};
 
     fn at(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> Minutes {
         minutes_at(y, mo, d, h, mi)
@@ -2399,7 +2399,7 @@ mod tests {
 
         // Non-default model or mode on a server routine is reported in unsaved_fields.
         let mut custom = FormDraft::from_routine(&old);
-        if let Some(other_opt) = crate::ui::home::model_catalog()
+        if let Some(other_opt) = crate::app::ui::home::model_catalog()
             .iter()
             .copied()
             .find(|o| o.harness == old.sel.option.harness && *o != default_option(old.sel.option.harness))

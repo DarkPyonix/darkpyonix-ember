@@ -9,7 +9,7 @@
 //! The pure decisions (`SessionView`, `PaneLayout`, `SideListMode`, `KanbanColumn`, `IdeChoice`,
 //! `PaneMove`, `PaneTab`, `ProjectPanes`, `PaneToggle`, `InfoCard`, `side_sections`, `kanban`,
 //! `lease_plan`, `model_chip_label`, `mode_chip_label`, `environment_rows`, etc.) live in
-//! `crate::ui::session` and are re-exported here unchanged.
+//! `crate::app::ui::session` and are re-exported here unchanged.
 
 #![allow(non_snake_case)]
 
@@ -23,14 +23,14 @@ use compose_rust::runtime::{
 };
 // Ember's reading: a desktop window that has not reported its size yet reads its opened size
 // (FR-L10.3).
-use crate::ui::window_size::current_window_size;
+use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Side};
 use compose_rust::{Alignment, AssetKind, Color, IconRole, ShapeRole, Snap, SpaceRole, TypeRole};
 
-use ember_client::LauncherStatus;
+use crate::core::LauncherStatus;
 
-pub use crate::ui::session::{
+pub use crate::app::ui::session::{
     INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrRow, StatusTone, SubNode, TokenRow,
     COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
     SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
@@ -44,11 +44,11 @@ pub use crate::ui::session::{
     view_from_saved, visible_panes,
 };
 
-use crate::ide::{IdeAction, IdeKind, open_external, open_ide_relay, open_ide_window, plan};
-use crate::server::{CurrentComputer, IdeLaunch};
-use crate::services::{run_shared, services};
-use crate::ui::coexist::{SharedUi, shared_ui};
-use crate::ui::project::{Member, display_name, project_boxes, project_boxes_with_archived, status_pill};
+use crate::app::ide::{IdeAction, IdeKind, open_external, open_ide_relay, open_ide_window, plan};
+use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::app::services::{run_shared, services};
+use crate::app::ui::coexist::{SharedUi, shared_ui};
+use crate::app::ui::project::{Member, display_name, project_boxes, project_boxes_with_archived, status_pill};
 
 use super::characters::{CharState, Character};
 use super::compat::Spinner;
@@ -69,15 +69,15 @@ use super::shell::{
 };
 use super::theme::*;
 
-pub const ICON_GRID_SVG: &str = include_str!("../../../assets/nav/grid.svg");
-pub const ICON_USER_SVG: &str = include_str!("../../../assets/nav/user.svg");
-pub const ICON_CHART_SVG: &str = include_str!("../../../assets/nav/chart.svg");
-pub const ICON_PC_SVG: &str = include_str!("../../../assets/nav/pc.svg");
-pub const ICON_FOLDER_SVG: &str = include_str!("../../../assets/nav/folder.svg");
-pub const ICON_GIT_SVG: &str = include_str!("../../../assets/nav/git.svg");
-pub const ICON_SHIELD_SVG: &str = include_str!("../../../assets/nav/shield.svg");
-pub const ICON_GLOBE_SVG: &str = include_str!("../../../assets/nav/globe.svg");
-pub const ICON_CHEVRON_RIGHT_SVG: &str = include_str!("../../../assets/nav/chevron-right.svg");
+pub const ICON_GRID_SVG: &str = include_str!("../../../../assets/nav/grid.svg");
+pub const ICON_USER_SVG: &str = include_str!("../../../../assets/nav/user.svg");
+pub const ICON_CHART_SVG: &str = include_str!("../../../../assets/nav/chart.svg");
+pub const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
+pub const ICON_FOLDER_SVG: &str = include_str!("../../../../assets/nav/folder.svg");
+pub const ICON_GIT_SVG: &str = include_str!("../../../../assets/nav/git.svg");
+pub const ICON_SHIELD_SVG: &str = include_str!("../../../../assets/nav/shield.svg");
+pub const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
+pub const ICON_CHEVRON_RIGHT_SVG: &str = include_str!("../../../../assets/nav/chevron-right.svg");
 pub const ICON_GRIP_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>"#;
 pub const ICON_SIDEBAR_CLOSE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5"/></svg>"#;
 pub const ICON_SIDEBAR_OPEN_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5.25 4.5 7.5 7.5-7.5 7.5m6-15 7.5 7.5-7.5 7.5"/></svg>"#;
@@ -95,11 +95,11 @@ const NO_PROJECT: &str = "프로젝트가 없습니다";
 const NO_MEMBERS: &str = "표시할 팀원이 없습니다";
 const PICK_FROM_LIST: &str = "목록에서 팀원을 고르면 이 탭에 추가됩니다";
 const NO_CONVERSATION: &str = "아직 대화가 없습니다";
-const ICON_CHAT_SVG: &str = include_str!("../../../assets/nav/chat.svg");
+const ICON_CHAT_SVG: &str = include_str!("../../../../assets/nav/chat.svg");
 const MODEL_LOCKED: &str = "실행 중인 세션의 모델은 바꿀 수 없습니다";
 const NO_SESSION: &str = "세션이 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 간 통신";
-use crate::ui::session::{
+use crate::app::ui::session::{
     ComputerHost, TimelinePlayback, WebPagesLoad, WebTap, computer_host, timeline_summary,
     web_pages_from, web_tap,
 };
@@ -226,7 +226,7 @@ pub fn launch_ide_shared(
                 Some(Ok(l)) => l.session.clone(),
                 _ => String::new(),
             };
-            run_shared(crate::ide::start_vscode(session, None), move |r| match r {
+            run_shared(crate::app::ide::start_vscode(session, None), move |r| match r {
                 Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
                 Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
             })
@@ -447,8 +447,8 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
             ..Default::default()
         })
         .collect();
-    let head = crate::ui::home::Harness::from_kind(&agent)
-        .map(crate::ui::home::mode_header)
+    let head = crate::app::ui::home::Harness::from_kind(&agent)
+        .map(crate::app::ui::home::mode_header)
         .unwrap_or_else(|| format!("권한 모드 \u{b7} {agent}"));
 
     let md_d = mode_menu.clone();
@@ -635,16 +635,16 @@ pub fn IdeChevronSized(open: MutableState<bool>, on_ink: bool, height: f32) {
 }
 
 /// The IDE menu's rows (session and project): the code glyph, the name, what the client does
-/// with it, and the fill and check on the current IDE ([`crate::ui::session::current_ide`]: Ember
+/// with it, and the fill and check on the current IDE ([`crate::app::ui::session::current_ide`]: Ember
 /// when none is remembered).
-pub fn ide_pop_rows(choices: &[crate::ui::session::IdeChoice], remembered: Option<IdeKind>) -> Vec<PopRow> {
-    let current = crate::ui::session::current_ide(remembered);
+pub fn ide_pop_rows(choices: &[crate::app::ui::session::IdeChoice], remembered: Option<IdeKind>) -> Vec<PopRow> {
+    let current = crate::app::ui::session::current_ide(remembered);
     choices
         .iter()
         .map(|c| PopRow {
             icon: Some(ICON_CODE_SVG),
             title: c.label.to_string(),
-            description: Some(crate::ui::session::ide_description(c.kind).to_string()),
+            description: Some(crate::app::ui::session::ide_description(c.kind).to_string()),
             chosen: c.kind == current,
             ..Default::default()
         })
@@ -652,15 +652,15 @@ pub fn ide_pop_rows(choices: &[crate::ui::session::IdeChoice], remembered: Optio
 }
 
 /// [`ide_pop_rows`] with the Ember row carrying the chooser's advance notice
-/// ([`crate::ui::session::ember_ide_notice`]): the notice replaces its description and a warning
+/// ([`crate::app::ui::session::ember_ide_notice`]): the notice replaces its description and a warning
 /// badge marks it. The row stays selectable, so choosing it still opens the editor window, which
 /// shows the fallback. Without a notice the rows come back as they are.
 pub fn with_ember_notice(
     mut rows: Vec<PopRow>,
-    choices: &[crate::ui::session::IdeChoice],
+    choices: &[crate::app::ui::session::IdeChoice],
     launch: Option<&Result<IdeLaunch, String>>,
 ) -> Vec<PopRow> {
-    if let Some(notice) = crate::ui::session::ember_ide_notice(launch) {
+    if let Some(notice) = crate::app::ui::session::ember_ide_notice(launch) {
         for (row, c) in rows.iter_mut().zip(choices) {
             if c.kind == IdeKind::Ember {
                 row.description = Some(notice.clone());
@@ -726,7 +726,7 @@ pub fn IdeMenu(session: &str) {
                             .map(|v| (v.record.project.clone(), v.record.cwd.clone()))
                     })
                     .unwrap_or_default();
-                ide_load.set(Some(Ok(crate::demo::ide_launch(&sid_load, &project, &cwd))));
+                ide_load.set(Some(Ok(crate::app::demo::ide_launch(&sid_load, &project, &cwd))));
                 return;
             }
             let s_id = sid_load.clone();
@@ -746,7 +746,7 @@ pub fn IdeMenu(session: &str) {
 
     // The session's project's pick, else its computer's default (FR-W7b, D56).
     let project = session_project(&sid);
-    let remembered = ui.prefs.get().ide_for(&project, crate::ide::effective_default_ide(ide.get().as_ref()));
+    let remembered = ui.prefs.get().ide_for(&project, crate::app::ide::effective_default_ide(ide.get().as_ref()));
     let choices = ide_choices(remembered);
     let cur_label = remembered.map(ide_label);
 
@@ -755,7 +755,7 @@ pub fn IdeMenu(session: &str) {
         .read(|s| s.session(&sid).map(|v| v.record.cwd.clone()))
         .unwrap_or_default();
     // `computer:~/project` (mockup `ideMenu`), not the raw folder (review r8).
-    let ide_sub = crate::ui::session::ide_menu_subtitle(crate::ui::session::ide_menu_computer(ide.get().as_ref(), computer.get().as_deref()).as_deref(), &cwd);
+    let ide_sub = crate::app::ui::session::ide_menu_subtitle(crate::app::ui::session::ide_menu_computer(ide.get().as_ref(), computer.get().as_deref()).as_deref(), &cwd);
     let rows = ide_pop_rows(&choices, remembered);
     let rows = with_ember_notice(rows, &choices, ide.get().as_ref());
     let o_d = open.clone();
@@ -768,7 +768,7 @@ pub fn IdeMenu(session: &str) {
         PopMenu {
             name: super::a11y::IDE_PICKER,
             kind: PopKind::Drop,
-            head: crate::ui::session::IDE_MENU_HEAD,
+            head: crate::app::ui::session::IDE_MENU_HEAD,
             sub: ide_sub.as_deref(),
             rows: &rows,
             align: compose_rust::PopoverAlign::End,
@@ -1248,7 +1248,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                     - 56.0
                     - (if window.width_dp <= 560.0 { 164.0 } else { 0.0 });
                 let exp_set = expanded.get();
-                let display_items = crate::ui::conversation::group_shell_calls(&items);
+                let display_items = crate::app::ui::conversation::group_shell_calls(&items);
                 let start_idx = tail_display_start_index(&display_items, &exp_set, avail_h);
                 let items_c = display_items[start_idx..].to_vec();
                 let sid_c = sid.clone();
@@ -1279,8 +1279,8 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// Outside the demo it attaches as a read-only viewer to the project's one running agent terminal on
 /// the session's computer, and detaches when the pane leaves the screen (the terminal keeps running).
 pub fn PaneTerminal(member: &Member, project: &str) {
-    use crate::terminal_stream::{start_view_with, TermReach, TerminalHandle};
-    use crate::ui::term_pane::{self as tp, TermRole, TermView};
+    use crate::app::terminal_stream::{start_view_with, TermReach, TerminalHandle};
+    use crate::app::ui::term_pane::{self as tp, TermRole, TermView};
     let p = ember_theme().palette;
     let demo = services().demo.is_some();
     let sid = member.session_id.clone();
@@ -1560,10 +1560,10 @@ pub fn Pane(
     let order_owned = order.to_vec();
     let narrow_pane = window.width_dp < 1150.0;
     let pane_cols = if window.width_dp >= 700.0 { 2 } else { 1 };
-    let nav_dp = match crate::ui::shell::nav_mode(window.width_dp, false) {
-        crate::ui::shell::ShellMode::BottomTabs => 0.0,
-        crate::ui::shell::ShellMode::Rail => RAIL_W,
-        crate::ui::shell::ShellMode::Sidebar => SIDE_W,
+    let nav_dp = match crate::app::ui::shell::nav_mode(window.width_dp, false) {
+        crate::app::ui::shell::ShellMode::BottomTabs => 0.0,
+        crate::app::ui::shell::ShellMode::Rail => RAIL_W,
+        crate::app::ui::shell::ShellMode::Sidebar => SIDE_W,
     };
     let icon_toggle =
         pane_header_uses_icon_toggle(pane_width(window.width_dp, pane_cols, nav_dp));
@@ -1593,7 +1593,7 @@ pub fn Pane(
     }
 
     let (label, tone) = status_pill(member.status);
-    let busy = crate::model::is_busy(member.status);
+    let busy = crate::app::model::is_busy(member.status);
     let can_left = can_move(&order_owned, &id, PaneMove::Left);
     let can_right = can_move(&order_owned, &id, PaneMove::Right);
 
@@ -3583,9 +3583,9 @@ pub fn StatusView(
             Some(p.red.strong),
         ),
         {
-            crate::bridge::request_project_day(&proj_owned);
+            crate::app::bridge::request_project_day(&proj_owned);
             let load = services().ui.live.project_day.get().get(&proj_owned).cloned().unwrap_or_default();
-            let (value, sub) = token_tile(&load, &crate::ui::home::today_utc());
+            let (value, sub) = token_tile(&load, &crate::app::ui::home::today_utc());
             ("오늘 토큰".to_string(), value, sub, None)
         },
         (
@@ -3787,7 +3787,7 @@ pub fn project_switch_head(current: &str) -> String {
 
 /// The session project menu's rows: one per project with the folder glyph, its name, its member
 /// count and a check on the current one.
-pub fn project_switch_rows(boxes: &[crate::ui::project::ProjectBox], current: &str) -> Vec<PopRow> {
+pub fn project_switch_rows(boxes: &[crate::app::ui::project::ProjectBox], current: &str) -> Vec<PopRow> {
     boxes
         .iter()
         .map(|b| PopRow {
@@ -3807,7 +3807,7 @@ pub fn project_switch_rows(boxes: &[crate::ui::project::ProjectBox], current: &s
 /// remembers it.
 fn ProjectSwitchMenu(
     open: &MutableState<bool>,
-    boxes: &[crate::ui::project::ProjectBox],
+    boxes: &[crate::app::ui::project::ProjectBox],
     current: &str,
     project: &MutableState<Option<String>>,
     ui: &SharedUi,
@@ -3857,11 +3857,11 @@ pub const SESSION_HEADER_LABELS: bool = false;
 /// lined up with its end, "웹 페이지 열기" and one row per listening port: the address in the mono
 /// face, the process (and why a port cannot be opened) below, and a green 감지됨 pill on a port
 /// that opens. A tap opens the address in the browser or says why it cannot. `sub` is the line
-/// under the head, `computer · ip` ([`crate::ui::session::web_menu_subtitle`]), read with the
+/// under the head, `computer · ip` ([`crate::app::ui::session::web_menu_subtitle`]), read with the
 /// ports. The footer (#1076) shows the session's member (character and name; ports carry no
 /// member, so the mockup's character on each row is not built), a port field with 열기 that opens
-/// the typed port at `host` ([`crate::ui::session::direct_port_url`]), and the caption
-/// [`crate::ui::session::WEB_MENU_TUNNEL_HINT`].
+/// the typed port at `host` ([`crate::app::ui::session::direct_port_url`]), and the caption
+/// [`crate::app::ui::session::WEB_MENU_TUNNEL_HINT`].
 fn WebMenu(
     open: bool,
     load: &WebPagesLoad,
@@ -3872,7 +3872,7 @@ fn WebMenu(
     on_open: impl FnMut() + 'static,
 ) {
     let p = ember_theme().palette;
-    let items = crate::ui::session::web_menu_items(load);
+    let items = crate::app::ui::session::web_menu_items(load);
     let rows: Vec<PopRow> = items
         .iter()
         .map(|w| PopRow {
@@ -3890,13 +3890,13 @@ fn WebMenu(
     let port_submit = port_input.clone();
     let dismiss_direct = on_dismiss.clone();
     let open_direct = move |raw: String| {
-        let url = crate::ui::session::parse_direct_port(&raw).and_then(|port| match &host_direct {
-            Some(h) => crate::ui::session::direct_port_url(h, port),
-            None => Err(crate::ui::session::DIRECT_PORT_NO_HOST),
+        let url = crate::app::ui::session::parse_direct_port(&raw).and_then(|port| match &host_direct {
+            Some(h) => crate::app::ui::session::direct_port_url(h, port),
+            None => Err(crate::app::ui::session::DIRECT_PORT_NO_HOST),
         });
         match url {
             Ok(url) => {
-                if crate::ide::open_external(&url).is_err() {
+                if crate::app::ide::open_external(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     port_submit.set(String::new());
@@ -3948,7 +3948,7 @@ fn WebMenu(
                 );
             }) };
             WrapLabel(
-                crate::ui::session::WEB_MENU_TUNNEL_HINT,
+                crate::app::ui::session::WEB_MENU_TUNNEL_HINT,
                 Fs::Xs2,
                 Weight::Regular,
                 Some(paint(p.muted)),
@@ -3961,7 +3961,7 @@ fn WebMenu(
         PopMenu {
             name: super::a11y::WEB_MENU,
             kind: PopKind::Drop,
-            head: crate::ui::session::WEB_MENU_HEAD,
+            head: crate::app::ui::session::WEB_MENU_HEAD,
             sub,
             rows: &rows,
             align: compose_rust::PopoverAlign::End,
@@ -3969,13 +3969,13 @@ fn WebMenu(
         on_dismiss,
         move |idx| match web_tap(&load_now, idx) {
             WebTap::Open(url) => {
-                if crate::ide::open_external(&url).is_err() {
+                if crate::app::ide::open_external(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 }
             }
             // An address that is a guess: open it, and say it may not open (FR-L18, #519).
             WebTap::OpenSaying(url, text) => {
-                if crate::ide::open_external(&url).is_err() {
+                if crate::app::ide::open_external(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     notice::post(text);
@@ -4071,13 +4071,13 @@ pub(super) fn NewMemberSheet(
         mutable_state_of(0_usize)
     });
     let model_opt = remember_with_key(format!("{proj_owned}:snew_model"), || {
-        mutable_state_of(crate::ui::home::default_option(
-            crate::ui::home::Harness::ClaudeCode,
+        mutable_state_of(crate::app::ui::home::default_option(
+            crate::app::ui::home::Harness::ClaudeCode,
         ))
     });
     let perm_mode = remember_with_key(format!("{proj_owned}:snew_mode"), || {
-        mutable_state_of(crate::ui::home::default_mode(
-            crate::ui::home::Harness::ClaudeCode,
+        mutable_state_of(crate::app::ui::home::default_mode(
+            crate::app::ui::home::Harness::ClaudeCode,
         ))
     });
     let model_open = remember_with_key(format!("{proj_owned}:snew_model_open"), || {
@@ -4131,9 +4131,9 @@ pub(super) fn NewMemberSheet(
             let chosen_mode = mode_c.get_untracked();
             let cwd = services()
                 .client
-                .read(|s| crate::model::latest_cwd(s, &proj_c))
+                .read(|s| crate::app::model::latest_cwd(s, &proj_c))
                 .unwrap_or_else(|| "/work".to_string());
-            let body = crate::server::CreateSession {
+            let body = crate::app::server::CreateSession {
                 project: proj_c.clone(),
                 agent: chosen_opt.harness.kind().to_string(),
                 cwd,
@@ -4141,7 +4141,7 @@ pub(super) fn NewMemberSheet(
                 title: Some(r_title),
                 account: None,
             };
-            let bypass = crate::ui::home::needs_approve_all(chosen_mode);
+            let bypass = crate::app::ui::home::needs_approve_all(chosen_mode);
             busy_c.set(true);
             let b_done = busy_c.clone();
             let u_done = ui.clone();
@@ -4279,7 +4279,7 @@ pub(super) fn NewMemberSheet(
                         // 3. 하네스, 모델, 권한 모드 (.snew-picks: 40dp height, CORNER_SM, FR-L15 / FR-L16)
                         let cur_model = model_opt.get();
                         let cur_mode = perm_mode.get();
-                        let catalog = crate::ui::home::model_catalog();
+                        let catalog = crate::app::ui::home::model_catalog();
                         let model_rows: Vec<PopRow> = catalog
                             .iter()
                             .map(|opt| PopRow {
@@ -4300,10 +4300,10 @@ pub(super) fn NewMemberSheet(
                         let (m_state, md_sync) = (model_opt.clone(), perm_mode.clone());
                         let cat_pick = catalog.clone();
 
-                        let mode_list = crate::ui::home::modes_for(cur_model.harness);
-                        let mode_head = crate::ui::home::mode_header(cur_model.harness);
+                        let mode_list = crate::app::ui::home::modes_for(cur_model.harness);
+                        let mode_head = crate::app::ui::home::mode_header(cur_model.harness);
                         let mode_pop_rows: Vec<PopRow> =
-                            crate::ui::home::mode_picker_rows(cur_model.harness, cur_mode)
+                            crate::app::ui::home::mode_picker_rows(cur_model.harness, cur_mode)
                                 .into_iter()
                                 .map(|r| PopRow {
                                     icon: Some(if r.danger {
@@ -4363,7 +4363,7 @@ pub(super) fn NewMemberSheet(
                                                 if let Some(opt) = cat_pick.get(idx).copied() {
                                                     m_state.set(opt);
                                                     let synced =
-                                                        crate::ui::home::mode_after_harness_change(
+                                                        crate::app::ui::home::mode_after_harness_change(
                                                             opt.harness,
                                                             md_sync.get_untracked(),
                                                         );
@@ -4657,7 +4657,7 @@ pub fn SessionScreen(focus: Option<String>) {
     if show_column && drawer.get() {
         drawer.set(false);
     }
-    let drawer_open = crate::ui::session::drawer_open_effective(show_column, drawer.get());
+    let drawer_open = crate::app::ui::session::drawer_open_effective(show_column, drawer.get());
     {
         let take = drawer_focus.clone();
         launched_effect(drawer_open, move || async move {
@@ -4667,7 +4667,7 @@ pub fn SessionScreen(focus: Option<String>) {
         });
     }
     let chips_below = view_chips_below(window.width_dp);
-    let hide_view_lbl = crate::ui::session::view_seg_icon_only(window.width_dp);
+    let hide_view_lbl = crate::app::ui::session::view_seg_icon_only(window.width_dp);
 
     // Opening the 웹 페이지 list reads the listening ports of the session's computer (FR-P7).
     let open_web_menu = {
@@ -4687,10 +4687,10 @@ pub fn SessionScreen(focus: Option<String>) {
             let host_state = web_host.clone();
             host_state.set(None);
             if services().demo.is_some() {
-                let host = ComputerHost { host: Some(crate::demo::DEMO_HOST.to_string()), ..Default::default() };
+                let host = ComputerHost { host: Some(crate::app::demo::DEMO_HOST.to_string()), ..Default::default() };
                 host_state.set(Some(host.clone()));
-                sub.set(crate::ui::session::web_menu_subtitle(Some(DEMO_COMPUTER), &host));
-                done.set(web_pages_from(Ok(crate::demo::ports()), &host));
+                sub.set(crate::app::ui::session::web_menu_subtitle(Some(DEMO_COMPUTER), &host));
+                done.set(web_pages_from(Ok(crate::app::demo::ports()), &host));
                 return;
             }
             let Some(sid) = sid.clone() else {
@@ -4704,9 +4704,9 @@ pub fn SessionScreen(focus: Option<String>) {
                     let ports = services().client.api().computer_ports(&c.computer.id).await.map_err(|e| e.to_string())?;
                     Ok::<_, String>((ports, host, c.computer.name))
                 },
-                move |r: Result<(ember_client::api::Ports, ComputerHost, String), String>| match r {
+                move |r: Result<(crate::core::api::Ports, ComputerHost, String), String>| match r {
                     Ok((ports, host, name)) => {
-                        sub.set(crate::ui::session::web_menu_subtitle(Some(&name), &host));
+                        sub.set(crate::app::ui::session::web_menu_subtitle(Some(&name), &host));
                         host_state.set(Some(host.clone()));
                         done.set(web_pages_from(Ok(ports), &host));
                     }
@@ -4794,19 +4794,19 @@ pub fn SessionScreen(focus: Option<String>) {
     // bottom bar and menu (`body.view-detail`, FR-L28, #885). The system back clears the shared
     // flag (`BackStep::CloseDetail`), which takes this screen back to the 멀티 view.
     {
-        let want = crate::ui::session::is_detail_view(window.width_dp, view_now, target.is_some());
+        let want = crate::app::ui::session::is_detail_view(window.width_dp, view_now, target.is_some());
         let wrote = detail_wrote.clone();
-        match crate::ui::session::detail_sync(want, wrote.get_untracked(), ui.detail_open.get()) {
-            crate::ui::session::DetailSync::Keep => {
+        match crate::app::ui::session::detail_sync(want, wrote.get_untracked(), ui.detail_open.get()) {
+            crate::app::ui::session::DetailSync::Keep => {
                 if wrote.get_untracked() != want {
                     wrote.set(want);
                 }
             }
-            crate::ui::session::DetailSync::Write(v) => {
+            crate::app::ui::session::DetailSync::Write(v) => {
                 wrote.set(v);
                 ui.detail_open.set(v);
             }
-            crate::ui::session::DetailSync::Back => {
+            crate::app::ui::session::DetailSync::Back => {
                 wrote.set(false);
                 set_view(SessionView::Multi);
             }
@@ -5087,7 +5087,7 @@ pub fn SessionScreen(focus: Option<String>) {
             // on Escape via `on_key_down` (FR-L32, FR-L18, #1070); the scrim and the close button
             // also close it.
             // The toggle, the scrim and the drawer are named (compose-rust v0.0.7, #429).
-            if crate::ui::session::drawer_open_effective(show_column, drawer.get()) {
+            if crate::app::ui::session::drawer_open_effective(show_column, drawer.get()) {
                 let dr_s = drawer.clone();
                 let dr_x = drawer.clone();
                 let dr_k = drawer.clone();
@@ -5099,7 +5099,7 @@ pub fn SessionScreen(focus: Option<String>) {
                 let is_m = view_now == SessionView::Multi;
                 let theme = ember_theme();
                 let pal = theme.palette;
-                let w = crate::ui::session::drawer_width(window.width_dp);
+                let w = crate::app::ui::session::drawer_width(window.width_dp);
                 NamedClickable(
                     super::a11y::CLOSE,
                     Modifier::new()
@@ -5214,7 +5214,7 @@ mod tests {
 
     #[test]
     fn fr_l10_4_the_globe_is_a_named_button_that_says_whether_its_menu_is_open() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (closed, open, plain) = (globe_semantics(Some(false)), globe_semantics(Some(true)), globe_semantics(None));
         let sem = |all: &[String]| all.iter().find(|m| m.starts_with("Semantics")).cloned().expect("semantics");
         assert!(sem(&closed).contains("Button"), "{closed:?}");
@@ -5227,14 +5227,14 @@ mod tests {
 
     #[test]
     fn fr_e10_chooser_rows_carry_the_notice_on_the_ember_row_only() {
-        use crate::ide::IdeKind;
-        use crate::ui::session::ide_choices;
+        use crate::app::ide::IdeKind;
+        use crate::app::ui::session::ide_choices;
         let launch_with = |commit: &str| {
-            Ok(crate::demo::ide_launch_with(
+            Ok(crate::app::demo::ide_launch_with(
                 "s",
                 "p",
                 "/w",
-                Some(ember_client::wire::EmberOseConnection {
+                Some(crate::core::wire::EmberOseConnection {
                     endpoint: "http://127.0.0.1:9000".into(),
                     relay: None,
                     path: String::new(),
@@ -5259,7 +5259,7 @@ mod tests {
                 }
                 assert_eq!(row.chosen, base.chosen);
             }
-            let pinned = launch_with(ember_editor_conn::PINNED_COMMIT);
+            let pinned = launch_with(crate::editor_conn::PINNED_COMMIT);
             let same = with_ember_notice(ide_pop_rows(&choices, remembered), &choices, Some(&pinned));
             assert_eq!(
                 same.iter().map(|r| (&r.title, &r.description, r.badge.is_some())).collect::<Vec<_>>(),
@@ -5270,8 +5270,8 @@ mod tests {
 
     #[test]
     fn fr_l10_4_the_ide_menu_always_marks_the_current_ide() {
-        use crate::ide::IdeKind;
-        use crate::ui::session::{current_ide, ide_choices};
+        use crate::app::ide::IdeKind;
+        use crate::app::ui::session::{current_ide, ide_choices};
         // A fresh profile: Ember's own editor is the current one (mockup `on = s.ide || "ember"`).
         assert_eq!(current_ide(None), IdeKind::Ember);
         let rows = ide_pop_rows(&ide_choices(None), None);
@@ -5283,7 +5283,7 @@ mod tests {
         assert_eq!(rows.iter().filter(|r| r.chosen).count(), 1);
         // Both IDE menus build their rows here.
         let project = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(project.contains("crate::ui::cr::session::ide_pop_rows(&choices, remembered)"));
+        assert!(project.contains("crate::app::ui::cr::session::ide_pop_rows(&choices, remembered)"));
     }
 
     fn project_switch_sample() {
@@ -5300,11 +5300,11 @@ mod tests {
     #[test]
     fn fr_l10_4_session_project_menu_is_the_shared_menu() {
         use compose_rust::protocol::{decode_batch, Mutation};
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut host = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(project_switch_sample)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let mut nodes: Vec<(u32, String, Vec<String>, Vec<String>)> = Vec::new();
         for m in batch.iter() {
             match m {
@@ -5364,7 +5364,7 @@ mod tests {
         assert!(web.contains("PopoverMenu(") && web.contains("WEB_MENU_HEAD") && web.contains("PillTone::Green"));
         // The `computer · ip` line under the head is passed in and sent as the menu's subtitle.
         assert!(web.contains("sub: Option<&str>") && web.contains("            sub,\n"), "{web}");
-        assert!(src.contains("sub.set(crate::ui::session::web_menu_subtitle(Some(&name), &host));"));
+        assert!(src.contains("sub.set(crate::app::ui::session::web_menu_subtitle(Some(&name), &host));"));
         assert!(src.contains("web_sub.get().as_deref()"));
         // The globe is a named button that says whether its menu is open (review r8).
         assert!(web.contains("ToolbarBtn(ICON_GLOBE_SVG, \"웹 페이지\", SESSION_HEADER_LABELS, true, Some(open), on_open)"), "{web}");
@@ -5375,7 +5375,7 @@ mod tests {
         let rows = super::model_chip_rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "실행 중인 세션의 모델은 바꿀 수 없습니다");
-        assert_eq!(rows[0].badge, Some((crate::ui::session::SOON.to_string(), PillTone::Grey)));
+        assert_eq!(rows[0].badge, Some((crate::app::ui::session::SOON.to_string(), PillTone::Grey)));
         // The project switcher (a native select in the mockup) is the shared menu too.
         let switch = body("ProjectSwitchMenu");
         assert!(switch.contains("PopoverMenuWith(") && switch.contains("PopKind::Mode") && switch.contains("plain_sheet: true"));
@@ -5394,11 +5394,11 @@ mod tests {
     fn web_menu_sample() {
         let _ = services();
         let load = web_pages_from(
-            Ok(ember_client::api::Ports {
+            Ok(crate::core::api::Ports {
                 supported: true,
-                ports: vec![ember_client::api::ListeningPort {
+                ports: vec![crate::core::api::ListeningPort {
                     port: 3000,
-                    scope: ember_client::api::PortScope::Lan,
+                    scope: crate::core::api::PortScope::Lan,
                     process: "node".to_string(),
                     ..Default::default()
                 }],
@@ -5428,11 +5428,11 @@ mod tests {
     #[test]
     fn fr_l18_web_menu_renders_port_input_tunnel_hint_and_active_member_character() {
         use compose_rust::protocol::{decode_batch, Mutation};
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut host = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(web_menu_sample)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let mut nodes: Vec<(u32, String, Vec<String>, Vec<String>)> = Vec::new();
         for m in batch.iter() {
             match m {
@@ -5455,7 +5455,7 @@ mod tests {
         assert!(nodes.iter().any(|n| n.1 == "TextField"), "direct port input field");
         assert!(says("포트 (예: 3000)"), "port input placeholder");
         assert!(says("열기"), "direct port open button");
-        assert!(says(crate::ui::session::WEB_MENU_TUNNEL_HINT), "tunnel hint caption");
+        assert!(says(crate::app::ui::session::WEB_MENU_TUNNEL_HINT), "tunnel hint caption");
         assert!(
             nodes.iter().any(|n| n.1 == "Image" && n.2.iter().any(|m| m.contains("22.0"))),
             "active member character image"
@@ -5628,7 +5628,7 @@ mod tests {
         assert_eq!(ide_click(Some(IdeKind::VsCode)), IdeClick::Launch(IdeKind::VsCode));
         assert_eq!(ide_click(None), IdeClick::Choose);
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for kind in IdeKind::ALL {
             let open = mutable_state_of(false);
             let mut launched = Vec::new();
@@ -5648,8 +5648,8 @@ mod tests {
     /// chooser is recorded for that project; nothing reads a device-wide IDE any more.
     #[test]
     fn fr_w7b_every_header_reads_and_records_the_projects_ide() {
-        let _guard = crate::services::test_guard();
-        let ui = crate::ui::coexist::shared_ui().clone();
+        let _guard = crate::app::services::test_guard();
+        let ui = crate::app::ui::coexist::shared_ui().clone();
         let before = ui.prefs.get_untracked();
         record_ide_pick(&ui, "proj-a", IdeKind::Gateway);
         let p = ui.prefs.get_untracked();
@@ -5663,13 +5663,13 @@ mod tests {
         let project = strip(include_str!("project.rs"));
         let conversation = strip(include_str!("conversation.rs"));
         // The computer's default is the one the header's IDE listing carries (FR-W7b).
-        let read = "ui.prefs.get().ide_for(&project, crate::ide::effective_default_ide(ide.get().as_ref()))";
+        let read = "ui.prefs.get().ide_for(&project, crate::app::ide::effective_default_ide(ide.get().as_ref()))";
         assert!(session.contains(read));
         assert!(session.contains("record_ide_pick(&ui_c, &project, c.kind);"));
         assert!(project.contains("let project = b.id.clone();"));
         assert!(project.contains(read));
         assert!(project.contains("record_ide_pick(&ui2, &project, c.kind);"));
-        assert!(conversation.contains("ide_prefs.ide_for(&ide_project, crate::ide::effective_default_ide(ide_now.as_ref()))"));
+        assert!(conversation.contains("ide_prefs.ide_for(&ide_project, crate::app::ide::effective_default_ide(ide_now.as_ref()))"));
         assert!(conversation.contains("record_ide_pick(&ui_ide, &pick_project, kind);"));
         for (name, src) in [("session", session), ("project", project), ("conversation", conversation)] {
             // `.ide_targets` (the chooser's list, the per-project map) is fine; the old
@@ -5680,8 +5680,8 @@ mod tests {
     }
 
     /// The IDE listing of a session on a computer whose effective `default_ide` is `default`.
-    fn listing_with_default(default: Option<&str>) -> Option<Result<crate::server::IdeLaunch, String>> {
-        let mut l = crate::demo::ide_launch_with("s", "p", "/w", None);
+    fn listing_with_default(default: Option<&str>) -> Option<Result<crate::app::server::IdeLaunch, String>> {
+        let mut l = crate::app::demo::ide_launch_with("s", "p", "/w", None);
         l.default_ide = default.map(str::to_string);
         Some(Ok(l))
     }
@@ -5692,9 +5692,9 @@ mod tests {
     /// a failed one, or an older server's opens the chooser.
     #[test]
     fn fr_w7b_the_listings_default_ide_launches_with_no_pick() {
-        use crate::ide::{effective_default_ide, plan, IdeAction};
-        let _guard = crate::services::test_guard();
-        let p = crate::prefs::Prefs::default();
+        use crate::app::ide::{effective_default_ide, plan, IdeAction};
+        let _guard = crate::app::services::test_guard();
+        let p = crate::app::prefs::Prefs::default();
         let vscode = listing_with_default(Some("vscode"));
         let remembered = p.ide_for("A", effective_default_ide(vscode.as_ref()));
         assert_eq!(remembered, Some(IdeKind::VsCode));
@@ -5718,9 +5718,9 @@ mod tests {
     /// with no pick, still follows the listing's `default_ide`.
     #[test]
     fn fr_w7b_a_pick_in_project_a_wins_and_b_follows_the_listing() {
-        use crate::ide::effective_default_ide;
-        let _guard = crate::services::test_guard();
-        let ui = crate::ui::coexist::shared_ui().clone();
+        use crate::app::ide::effective_default_ide;
+        let _guard = crate::app::services::test_guard();
+        let ui = crate::app::ui::coexist::shared_ui().clone();
         let before = ui.prefs.get_untracked();
         ui.update_prefs(|p| p.ide_targets.clear());
         let listing = listing_with_default(Some("vscode"));
@@ -5749,7 +5749,7 @@ mod tests {
 
     #[test]
     fn fr_l18_compact_view_buttons_have_an_accessible_name() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let sent = PaneTabSent::of(host_view_seg_compact);
         for v in SessionView::ALL {
             assert!(!view_name(v).is_empty());
@@ -5822,7 +5822,7 @@ mod tests {
         assert_eq!(CORNER_MD, 12.0);
         assert_eq!(pane_tab_click_radii(false), [12.0, 12.0, 12.0, 12.0]);
         assert_eq!(pane_tab_click_radii(true), [12.0, 0.0, 0.0, 12.0]);
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let shape = |r: [f32; 4]| {
             format!("{:?}", compose_rust::schema::Modifier::Shape { top_start: r[0], top_end: r[1], bottom_end: r[2], bottom_start: r[3] })
         };
@@ -5862,7 +5862,7 @@ mod tests {
         assert_eq!(split_start_radii(32.0), [16.0, 0.0, 0.0, 16.0]);
         assert_eq!(split_end_radii(32.0), [0.0, 16.0, 16.0, 0.0]);
         assert_eq!(split_end_radii(40.0), [0.0, 20.0, 20.0, 0.0]);
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(host_ide_chevron_in_the_pill)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let clicked: Vec<u32> = batch
@@ -5894,7 +5894,7 @@ mod tests {
     /// opens the chooser, as the renderer would click it.
     #[test]
     fn fr_l7_ide_chevron_beside_the_default_opens_the_chooser_when_clicked() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         CHEVRON_OPEN.with(|c| *c.borrow_mut() = None);
         let mut host = Host::new(|| Box::new(Recomposer::new(host_ide_chevron)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -6002,13 +6002,13 @@ mod tests {
     /// 60 dp from the right edge; version control, web pages and the IDE go to the next row.
     #[test]
     fn fr_l28_2_the_phone_session_header_wraps_and_keeps_the_menu_button_room_at_360() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         for (view, host) in [("multi", host_session_multi as fn()), ("single", host_session_single as fn())] {
             shared_ui().update_prefs(|p| p.session_view = Some(view.to_string()));
-            crate::ui::window_size::set_opened_for_test(Some((360.0, 880.0)));
+            crate::app::ui::window_size::set_opened_for_test(Some((360.0, 880.0)));
             let t = Tree::of(host);
-            crate::ui::window_size::set_opened_for_test(None);
+            crate::app::ui::window_size::set_opened_for_test(None);
             let first_row = t.common(super::super::a11y::MENU, "새 팀원");
             let title = t.modifiers.iter().find(|(id, modifier)| {
                 t.parents.get(id) == Some(&first_row)
@@ -6043,7 +6043,7 @@ mod tests {
 
     #[test]
     fn fr_l18_session_screen_renders_multi_single_and_status_in_compose_rust() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
 
         // 1. Multi view
@@ -6124,9 +6124,9 @@ mod tests {
     /// `MinTouchTarget(44.0)` without growing their drawn dimensions.
     #[test]
     fn fr_l34_3_phone_ide_menu_and_pane_header_buttons_emit_44_dp_touch_target() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let want_touch = format!("{:?}", compose_rust::schema::Modifier::MinTouchTarget { size: 44.0 });
 
         // 1. Phone IDE button (32x32) in IdeMenu.
@@ -6183,16 +6183,16 @@ mod tests {
         }
 
         shared_ui().update_prefs(|p| p.session_view = None);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
     }
 
     /// FR-L32, FR-L18 (#1070): pressing Escape on the in-tree session side drawer closes it.
     #[test]
     fn fr_l32_escape_closes_the_in_tree_session_side_drawer() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         shared_ui().update_prefs(|p| p.session_view = Some("multi".to_string()));
 
         let mut host = Host::new(|| Box::new(Recomposer::new(host_session_multi)));
@@ -6299,21 +6299,21 @@ mod tests {
         );
 
         shared_ui().update_prefs(|p| p.session_view = None);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
     }
 
     #[test]
     fn fr_l10_4_single_view_topbar_renders_anchored_session_action_popovers() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         shared_ui().update_prefs(|p| p.session_view = Some("single".to_string()));
         services().open_session("demo-s1");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(host_session_single)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         shared_ui().update_prefs(|p| p.session_view = None);
         compose_rust::window::reset_window_size();
 

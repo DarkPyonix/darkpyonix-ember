@@ -16,17 +16,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
 
-use ember_transport::PowerState;
+use ember_network::transport::PowerState;
 use futures_util::StreamExt;
 use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::api::{Api, ApiError, ApiResult};
-use crate::cache;
-use crate::push::{self, Backoff, DecodeError};
-use crate::state::{Changes, ConnectionState, Input, State};
-use crate::wire::{
+use crate::core::api::{Api, ApiError, ApiResult};
+use crate::core::cache;
+use crate::core::push::{self, Backoff, DecodeError};
+use crate::core::state::{Changes, ConnectionState, Input, State};
+use crate::core::wire::{
     ApprovalDecision, DetectedAgent, ForkInfo, MentionCandidate, NewSession, Project, Push, SearchHit, SessionPatch,
     SessionRecord, TeamMail, TeamMember, TeamView,
 };
@@ -266,7 +266,7 @@ impl Client {
         &self,
         id: &str,
         question_id: &str,
-        reply: &crate::api::QuestionReply,
+        reply: &crate::core::api::QuestionReply,
     ) -> ApiResult<()> {
         self.inner.api.answer_question(id, question_id, reply).await
     }
@@ -327,7 +327,7 @@ impl Client {
     /// Save project settings (FR-L26). The state takes the answer at once; after a rename the
     /// list is reloaded so the old name goes away. The server's `project_updated` push tells
     /// every other client.
-    pub async fn patch_project(&self, name: &str, patch: &crate::wire::ProjectPatch) -> Result<Project, crate::api::ProjectPatchError> {
+    pub async fn patch_project(&self, name: &str, patch: &crate::core::wire::ProjectPatch) -> Result<Project, crate::core::api::ProjectPatchError> {
         let p = self.inner.api.patch_project(name, patch).await?;
         // The rename first, so the answer (already under the new name) lands on the moved record.
         if let Some(new) = &patch.name {
@@ -342,7 +342,7 @@ impl Client {
 
     /// Delete an archived project (FR-L26, D52 Q2/Q4, #327, #384). The state drops the project
     /// and its sessions at once; the server's `project_deleted` push tells every other client.
-    pub async fn delete_project(&self, name: &str) -> Result<(), crate::api::ProjectPatchError> {
+    pub async fn delete_project(&self, name: &str) -> Result<(), crate::core::api::ProjectPatchError> {
         self.inner.api.delete_project(name).await?;
         self.inner.apply(Input::Push(Push::ProjectDeleted { name: name.to_string() }));
         Ok(())

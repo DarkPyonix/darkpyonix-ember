@@ -4,7 +4,7 @@
 //! extension host owns the adapter process and relays every Debug Adapter Protocol (DAP) message
 //! as an RPC call. [`DebugState`] is the renderer side of that (`mainThreadDebugService.ts` and
 //! the parts of `debugService.ts`, `debugSession.ts` and `rawDebugSession.ts` that drive a
-//! session). It does no I/O: [`crate::SessionCore`] executes what it returns ([`Out`]), like
+//! session). It does no I/O: [`crate::editor::SessionCore`] executes what it returns ([`Out`]), like
 //! every other `MainThread*` feature, and it draws nothing: the window reads [`DebugUpdate`]s.
 //!
 //! **Start**, in the order `debugService.createSession` runs it:
@@ -61,12 +61,12 @@ pub mod storage;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use ember_editor_conn::debug::{
+use crate::editor_conn::debug::{
     self as wire, BreakpointsDelta, DapMessage, SessionDto, SessionRef,
 };
-use ember_editor_conn::exthost::{self, Call};
-use ember_editor_conn::rpc::{js_error, Reply};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::{self, Call};
+use crate::editor_conn::rpc::{js_error, Reply};
+use crate::editor_conn::uri::UriComponents;
 use serde_json::{json, Map, Value};
 
 use breakpoints::{set_breakpoints_args, set_function_breakpoints_args, Breakpoints, Touched};

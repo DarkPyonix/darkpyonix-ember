@@ -1,13 +1,13 @@
 //! FR-L31.6: what the Ember 에디터 window shows about a file and the connection, and auto-save. The pure
 //! parts, no renderer.
 
-use ember_app::prefs::{self, Prefs};
-use ember_app::ui::editor_states::{
+use ember_client::app::prefs::{self, Prefs};
+use ember_client::app::ui::editor_states::{
     compare_rows, connection_banner, doc_bar, is_deleted, manual_save_gate, reconnect_plan, reopen_plan, should_auto_save, tab_label, tab_label_style,
     visible_compare_rows, AutoSave, AutoSaveTimer, BarTone, CompareKind, CompareView, DocAction, Reconnect, Reopen, SaveTrigger, TabBuffer, AUTO_SAVE_DELAY_MS,
     CONFLICT_SAVE_NOTICE,
 };
-use ember_editor::ExternalChange;
+use ember_client::editor::ExternalChange;
 
 #[test]
 fn fr_l31_save_states_a_failed_save_names_the_file_and_reason_and_offers_retry() {

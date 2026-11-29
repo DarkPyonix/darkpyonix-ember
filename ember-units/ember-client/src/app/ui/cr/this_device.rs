@@ -1,8 +1,8 @@
 //! The "이 기기" section of the settings sheet (FR-N9, #856): this device's peer id with a 복사
 //! button, so the owner can allow it on the server, pairing with a main server through the hub
 //! ("허브로 연결", `super::hub_pairing`, #1044), and the server's peer address and relay typed by
-//! hand ("직접 입력"), saved in prefs and read at the next start. Logic in `crate::device_link`
-//! and `crate::hub_pairing`.
+//! hand ("직접 입력"), saved in prefs and read at the next start. Logic in `crate::app::device_link`
+//! and `crate::app::hub_pairing`.
 
 #![allow(non_snake_case)]
 
@@ -14,9 +14,9 @@ use compose_rust::TypeRole;
 use super::components::{copy_notice, AppButton, ButtonKind, EmberField, FieldOptions, InsetPanel, Label, Txt, COPY_LABEL};
 use super::notice;
 use super::theme::*;
-use crate::device_link::{self, PeerSetting, APPLIES_AFTER_RESTART, CONNECTED};
-use crate::services::{run_shared, try_services};
-use crate::ui::coexist::shared_ui;
+use crate::app::device_link::{self, PeerSetting, APPLIES_AFTER_RESTART, CONNECTED};
+use crate::app::services::{run_shared, try_services};
+use crate::app::ui::coexist::shared_ui;
 
 /// The section's title and the line under it.
 pub const TITLE: &str = "이 기기";
@@ -77,7 +77,7 @@ pub fn ThisDeviceSection() {
             async move {
                 if try_services().is_some_and(|s| s.demo.is_none()) {
                     run_shared(
-                        async move { device_link::check(&crate::services::services().client.api()).await },
+                        async move { device_link::check(&crate::app::services::services().client.api()).await },
                         move |r| st.set(Some(r)),
                     );
                 }
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn fr_n9_save_values_clear_keep_or_refuse() {
         assert_eq!(save_values("  ", "letify://x"), Ok(None), "an empty address goes back to local HTTP");
-        let peer = ember_transport::SecretKey::from_bytes([5; 32]).peer_id().to_string();
+        let peer = ember_network::transport::SecretKey::from_bytes([5; 32]).peer_id().to_string();
         assert_eq!(save_values(&format!(" {peer} "), " "), Ok(Some((peer.clone(), None))));
         let relay = format!("letify://{peer}@relay.example:7443");
         assert_eq!(save_values(&peer, &relay), Ok(Some((peer.clone(), Some(relay)))));
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn fr_n9_a_pasted_device_line_saves_peer_and_relay_apart() {
-        let peer = ember_transport::SecretKey::from_bytes([5; 32]).peer_id().to_string();
+        let peer = ember_network::transport::SecretKey::from_bytes([5; 32]).peer_id().to_string();
         let relay = format!("letify://{peer}@203.0.113.4:7443");
         let line = format!("ember server device address: {peer} relay {relay}");
         assert_eq!(save_values(&line, ""), Ok(Some((peer.clone(), Some(relay.clone())))));

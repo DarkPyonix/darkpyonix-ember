@@ -8,7 +8,7 @@
 //! channel's log file and tells the editor with `$update`; the editor then reads the file and
 //! shows it from the offset where the channel was last cleared or replaced.
 
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 use serde::{Deserialize, Serialize};
 
 /// Maximum bytes kept in memory for one output channel (old text is trimmed from the start).

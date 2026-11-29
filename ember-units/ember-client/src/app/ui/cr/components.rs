@@ -439,7 +439,7 @@ pub fn select_rows(options: &[String], chosen: usize) -> Vec<PopRow> {
 // ---------------------------------------------------------------------------------------------
 
 /// The check on a menu's current row (`I("check")`).
-pub const ICON_CHECK_SVG: &str = include_str!("../../../assets/nav/check.svg");
+pub const ICON_CHECK_SVG: &str = include_str!("../../../../assets/nav/check.svg");
 
 /// The mockup's two option popovers. `Mode` is the permission picker (`.mp-pop.mp-mode`,
 /// `core.js` `mdDraw`); `Drop` is the session top bar's IDE and web page menus (`.sdrop`,
@@ -668,7 +668,7 @@ pub fn PopoverMenuWith(
 ) {
     let theme = ember_theme();
     let p = theme.palette;
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let m = pop_metrics(menu.kind);
     match pop_presentation(menu.kind, window.width_dp) {
         PopPresentation::Sheet => {
@@ -980,7 +980,7 @@ pub fn MonoLabel(text: &str, fs: Fs, weight: Weight, color: Option<Paint>) {
     let color = color.unwrap_or_else(|| paint(theme.palette.text));
     { use ::compose_rust::ui::Text; Text!(
         text,
-        type_role = crate::ui::fonts::text_role(TypeRole::Mono),
+        type_role = crate::app::ui::fonts::text_role(TypeRole::Mono),
         font_size = fs.size(),
         line_height = fs.line_height(),
         font_weight = weight.value(),
@@ -994,7 +994,7 @@ fn MonoLine(text: &str, fs: Fs, weight: Weight, color: Option<Paint>) {
     { use ::compose_rust::ui::Text; Text!(
         text,
         word_break = WordBreak::KeepAll,
-        type_role = crate::ui::fonts::text_role(TypeRole::Mono),
+        type_role = crate::app::ui::fonts::text_role(TypeRole::Mono),
         font_size = fs.size(),
         line_height = fs.line_height(),
         font_weight = weight.value(),
@@ -1025,7 +1025,7 @@ pub fn Txt(
     };
     // The theme's monospace face: the bundled JetBrains Mono stack, registered the first time a
     // mono text asks (`ui::fonts::text_role`, NFR-L1).
-    let mono_role = if mono { Some(crate::ui::fonts::text_role(TypeRole::Mono)) } else { None };
+    let mono_role = if mono { Some(crate::app::ui::fonts::text_role(TypeRole::Mono)) } else { None };
     let overflow = overflow.or(max_lines.map(|_| TextOverflow::Ellipsis));
     { use ::compose_rust::ui::Text; Text!(
         text,
@@ -1233,7 +1233,7 @@ fn FieldNode(o: FieldOptions, modifier: Modifier) {
         placeholder_color = placeholder_color,
         multiline = o.multiline,
         enabled = o.enabled.unwrap_or(true),
-        type_role = o.type_role.map(crate::ui::fonts::text_role),
+        type_role = o.type_role.map(crate::app::ui::fonts::text_role),
         font_size = fs.size(),
         line_height = o.line_height.unwrap_or(fs.line_height()),
         letter_spacing = fs.letter_spacing(),
@@ -1263,9 +1263,9 @@ pub enum PillTone {
 }
 
 /// The Dioxus component's tone enum, for the shared `reach_pill` and `harness_tone` helpers.
-impl From<crate::ui::components::PillTone> for PillTone {
-    fn from(t: crate::ui::components::PillTone) -> Self {
-        use crate::ui::components::PillTone as D;
+impl From<crate::app::ui::components::PillTone> for PillTone {
+    fn from(t: crate::app::ui::components::PillTone) -> Self {
+        use crate::app::ui::components::PillTone as D;
         match t {
             D::Blue => PillTone::Blue,
             D::Orange => PillTone::Orange,
@@ -1365,7 +1365,7 @@ pub fn NameThenPillLines(name: &str, fs: Fs, weight: Weight, color: Option<Paint
                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().observe_size_every_dp(natural.token()), {
                     // The measuring copy: the name's own font, clear ink, out of the
                     // accessibility tree (a `hidden` container still exposes its text).
-                    let mono_role = if mono { Some(crate::ui::fonts::text_role(TypeRole::Mono)) } else { None };
+                    let mono_role = if mono { Some(crate::app::ui::fonts::text_role(TypeRole::Mono)) } else { None };
                     { use ::compose_rust::ui::Text; Text!(
                         name,
                         word_break = WordBreak::KeepAll,
@@ -1917,9 +1917,9 @@ pub(crate) fn sheet_is_full_screen(window_width_dp: f32, monitor: bool) -> bool 
 /// sheet or a dialog sits clear of them and reserves nothing, and so does a zero report (macOS
 /// full screen, FR-L33.2). [`EmberSheetSized`] sends it before the shared header; a sheet with no
 /// shared title draws its own header and reserves the same strip through it (`vcs_sheet_top_inset`).
-pub(crate) fn full_screen_sheet_top_inset(window_width_dp: f32, monitor: bool, area: crate::ui::safe_area::SafeArea) -> f32 {
+pub(crate) fn full_screen_sheet_top_inset(window_width_dp: f32, monitor: bool, area: crate::app::ui::safe_area::SafeArea) -> f32 {
     if sheet_is_full_screen(window_width_dp, monitor) {
-        crate::ui::safe_area::title_strip_height(area, true)
+        crate::app::ui::safe_area::title_strip_height(area, true)
     } else {
         0.0
     }
@@ -1942,7 +1942,7 @@ pub(crate) fn sheet_max_height(window_width_dp: f32, window_height_dp: f32, moni
     match sheet_presentation(window_width_dp, monitor) {
         SheetPresentation::Bottom => h * SHEET_BOTTOM_MAX_FRACTION,
         SheetPresentation::FullScreen => h,
-        SheetPresentation::Dialog => dialog_max_height(h, crate::ui::safe_area::safe_area()),
+        SheetPresentation::Dialog => dialog_max_height(h, crate::app::ui::safe_area::safe_area()),
     }
 }
 
@@ -1950,8 +1950,8 @@ pub(crate) fn sheet_max_height(window_width_dp: f32, window_height_dp: f32, moni
 /// where the window's own buttons cover a top strip (the macOS traffic lights), less that strip
 /// above and below, so the dialog's top edge and its header stay below the strip (review sf: the
 /// monitor dialog at 561 and 1440 put "이 컴퓨터" under the lights). A zero report changes nothing.
-pub(crate) fn dialog_max_height(window_height_dp: f32, area: crate::ui::safe_area::SafeArea) -> f32 {
-    let margin = crate::ui::safe_area::title_strip_height(area, true).max(16.0);
+pub(crate) fn dialog_max_height(window_height_dp: f32, area: crate::app::ui::safe_area::SafeArea) -> f32 {
+    let margin = crate::app::ui::safe_area::title_strip_height(area, true).max(16.0);
     (window_height_dp.max(0.0) - 2.0 * margin).max(0.0)
 }
 
@@ -2116,9 +2116,9 @@ pub fn EmberSheetSized<'t>(
     // the dimmed page. The full-screen monitor has none (`border:0` at 560 px and below).
     let framed = modifier.clone().border(1.0, paint(theme.palette.line));
     let dismiss = on_dismiss.clone();
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let presentation = sheet_presentation(window.width_dp, monitor);
-    let top_inset = full_screen_sheet_top_inset(window.width_dp, monitor, crate::ui::safe_area::safe_area());
+    let top_inset = full_screen_sheet_top_inset(window.width_dp, monitor, crate::app::ui::safe_area::safe_area());
     let strip_bg = theme.palette.surface;
     let bottom_room = sheet_bottom_room(window.width_dp, monitor);
     // An empty title draws no header: the share sheet is the mockup's `.fl-share`, which has
@@ -2480,7 +2480,7 @@ mod tests {
         use compose_rust::protocol::{decode_batch, HostEvent};
         use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
         use std::sync::atomic::Ordering;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         FOCUS_LOST.store(0, Ordering::SeqCst);
         // What the frame sends for an ink line and for the resting line, to compare with.
         let ink = emitted_modifiers(|| {
@@ -2586,10 +2586,10 @@ mod tests {
 
     #[test]
     fn fr_l10_2_fields_send_the_muted_placeholder_color() {
-        let _guard = crate::services::test_guard();
-        let prev = crate::services::services().ui.theme_pref.get();
+        let _guard = crate::app::services::test_guard();
+        let prev = crate::app::services::services().ui.theme_pref.get();
         let check_scheme = |pref: ThemePref, expected_muted: Color| {
-            crate::services::services().ui.theme_pref.set(pref);
+            crate::app::services::services().ui.theme_pref.set(pref);
             let encoded = (2_i64 << 32) | i64::from(expected_muted.to_argb());
             let want = format!("PlaceholderColor=Integer({encoded})");
             let framed = emitted_nodes(|| {
@@ -2627,7 +2627,7 @@ mod tests {
         check_scheme(ThemePref::Dark, DARK.muted);
 
         // An explicit placeholder_color overrides the default muted token.
-        crate::services::services().ui.theme_pref.set(ThemePref::Light);
+        crate::app::services::services().ui.theme_pref.set(ThemePref::Light);
         let custom = emitted_nodes(|| {
             EmberField(FieldOptions {
                 placeholder: "커스텀".into(),
@@ -2642,7 +2642,7 @@ mod tests {
             "custom placeholder color should override default, got {:?}",
             the(&custom, "TextField").props
         );
-        crate::services::services().ui.theme_pref.set(prev);
+        crate::app::services::services().ui.theme_pref.set(prev);
     }
 
     #[test]
@@ -2816,7 +2816,7 @@ mod tests {
         let production = include_str!("components.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!production.contains(&["fn font", "_refs"].concat()));
         assert!(!production.contains(&["Apple SD", " Gothic Neo"].concat()), "no system face is named");
-        let theme = crate::ui::fonts::app_theme(compose_rust::ColorScheme::Light);
+        let theme = crate::app::ui::fonts::app_theme(compose_rust::ColorScheme::Light);
         assert_eq!(theme.design_system, compose_rust::DesignSystem::Cupertino);
     }
 
@@ -3036,7 +3036,7 @@ mod tests {
         let cases: [(&'static str, fn()); 12] = [
             ("Clickable", || Clickable(Modifier::new().size(40.0, 40.0), Alignment::Center, || {}, || {})),
             ("NamedClickable", || {
-                NamedClickable(crate::ui::cr::a11y::CLOSE, Modifier::new().size(40.0, 40.0), Alignment::Center, || {}, || {})
+                NamedClickable(crate::app::ui::cr::a11y::CLOSE, Modifier::new().size(40.0, 40.0), Alignment::Center, || {}, || {})
             }),
             ("MenuRow", || MenuRow("항목", 200.0, false, || {})),
             ("ChoiceButton", || ChoiceButton("선택", Choice::Toggle, true, false, true, || {})),
@@ -3057,7 +3057,7 @@ mod tests {
         // #250. `core.js` pressStart: scale 0.975; `style.css` `.ripple-clip.in`: opacity .07,
         // .1 in dark. Sent on the node that takes the click, which is the one the renderer
         // scales and tints (`ModifierChain.kt` reads the node's last `PressFeedback`).
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let alpha = ember_theme().press_alpha();
         assert!(alpha == 0.07 || alpha == 0.10, "{alpha}");
         let want = format!("{:?}", compose_rust::schema::Modifier::PressFeedback { scale: 0.975, tint_alpha: alpha });
@@ -3086,7 +3086,7 @@ mod tests {
         // compose-rust#831, #429 (#673): `Modifier::label(&str)` stores owned names directly on
         // the painted box, so `NamedClickable` and `NamedDisabled` carry data-driven names with
         // no clear `Button` overlay (`DataNamedOverlay` is deleted).
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = emitted_nodes(|| {
             let dyn_name = format!("feat/{}", 673);
             NamedClickable(&dyn_name, Modifier::new().expanded(true), Alignment::Center, || {}, || {});
@@ -3134,7 +3134,7 @@ mod tests {
     fn fr_l34_5_the_phone_primary_circle_is_one_shared_button_with_its_look_unchanged() {
         // #250: files.rs (보내기) and project.rs (새 팀원) each built this button by hand, so it
         // was outside `pressable`. What is sent is what they sent, plus the press values.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let theme = ember_theme();
         let p = theme.palette;
         assert_eq!(H_BTN, 40.0);
@@ -3181,7 +3181,7 @@ mod tests {
         // style, and the keyboard ring 2 px of `c-blue` 2 px outside (`outline-offset:2px`),
         // each once on the node that takes the click.
         use compose_rust::schema::Modifier as M;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let ring = format!("{:?}", M::FocusRing { paint: paint(p.blue.strong), width_dp: 2.0, offset_dp: 2.0 });
         for (name, content) in shared_pressables() {
@@ -3201,7 +3201,7 @@ mod tests {
         // `.btn.primary:hover{opacity:.88}` lays no layer. A `surface` pressable keeps the
         // node's content colour and lays the `--hover` layer.
         use compose_rust::schema::Modifier as M;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let ink_press = format!("{:?}", M::PressStyle { tint: Some(paint(p.ink_text)), press_easing: Some(PRESS_EASING) });
         let ink_hover = format!("{:?}", M::HoverStyle { fill: Some(paint(p.ink)), fill_alpha: 0.0, border: None, content_alpha: 0.88 });
@@ -3210,7 +3210,7 @@ mod tests {
             ("ChoiceButton chosen", || ChoiceButton("선택", Choice::Toggle, true, false, true, || {})),
             ("AppButton primary", || AppButton("저장", None, ButtonKind::Primary, false, true, false, || {})),
             ("InkIconButton", || InkIconButton(IconRole::Add, || {})),
-            ("SendCircleButton", || crate::ui::cr::session::SendCircleButton(36.0, || {})),
+            ("SendCircleButton", || crate::app::ui::cr::session::SendCircleButton(36.0, || {})),
         ];
         for (name, content) in inked {
             let nodes = emitted_nodes(content);
@@ -3231,7 +3231,7 @@ mod tests {
     fn fr_l34_1_a_list_row_hovers_to_surface_2_and_a_style_card_to_a_grey_border() {
         // `.list-row:hover{background:var(--surface-2)}`, `.cs-card:hover{border-color:var(--c-grey)}`.
         use compose_rust::schema::Modifier as M;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let row = emitted_nodes(|| ClickableAs(Modifier::new().size(40.0, 40.0), Press::Row, Alignment::Center, || {}, || {}));
         let want = format!("{:?}", M::HoverStyle { fill: Some(paint(p.text)), fill_alpha: hover_layer(p.surface, p.surface_2, p.text), border: None, content_alpha: 1.0 });
@@ -3264,7 +3264,7 @@ mod tests {
         // #251. The renderer draws the press tint, the hover layer and the keyboard focus ring
         // in the shape of the node that has the click handler (`RenderNode.kt` `pressedShape`),
         // so the fill and its corner are on that node, never on a child or a wrapper.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for (name, content) in shared_pressables() {
             if name.ends_with("Clickable") {
                 continue; // The caller's own modifier; it has no fill here.
@@ -3558,16 +3558,16 @@ mod tests {
     fn fr_l32_a_sheet_is_framed_with_a_line_on_its_surface() {
         // #583: the dark sheet (`#20201d`) met the dimmed page (`#0f0f0e`) with no edge; the
         // mockup's `.sheet.card` has a 1 px `line` border between them.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let border = format!("{:?}", compose_rust::schema::Modifier::Border { width: 1.0, paint: paint(p.line) });
         let fill = format!("{:?}", compose_rust::schema::Modifier::Background(paint(p.surface)));
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let dialog = emitted_nodes(|| EmberSheet("시트", true, || {}, None, || {}));
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let bottom = emitted_nodes(|| EmberSheet("시트", true, || {}, None, || {}));
         let full = emitted_nodes(|| EmberSheetSized("시트", true, SHEET_WIDTH_MONITOR, true, || {}, None, || {}));
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         for (name, node) in [("dialog", the(&dialog, "Dialog")), ("bottom sheet", the(&bottom, "Sheet"))] {
             assert!(node.mods.contains(&border), "{name}: {:?}", node.mods);
             assert!(node.mods.contains(&fill), "{name}: {:?}", node.mods);
@@ -3585,7 +3585,7 @@ mod tests {
     #[test]
     fn fr_l32_sheet_without_a_title_draws_no_header() {
         // files.html `.fl-share` has no `.sheet-h`: the share sheet passes an empty title.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let headed = emitted_nodes(|| EmberSheetSized("공유 시트", true, 400.0, false, || {}, None, || {}));
         assert!(headed.iter().any(|n| n.props.iter().any(|p| p.starts_with("OnClick="))), "the header's close button");
         assert!(headed.iter().any(|n| n.widget == "Separator" || n.widget == "Divider"), "the line under the header");
@@ -3612,12 +3612,12 @@ mod tests {
     fn fr_l28_4_a_bottom_sheet_keeps_room_for_the_gesture_bar_at_360() {
         // Flip 4 review 3.4: the settings sheet's last row sat on the gesture handle. The last
         // thing a bottom sheet sends is a 24 dp spacer under its content; a dialog sends none.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((360.0, 880.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((360.0, 880.0)));
         let phone = emitted_nodes(|| EmberSheet("시트", true, || {}, None, || {}));
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let desk = emitted_nodes(|| EmberSheet("시트", true, || {}, None, || {}));
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let room = format!("Height({SHEET_PHONE_BOTTOM_ROOM:?})");
         let body = |nodes: &[EmittedNode], host: &str| {
             let host = the(nodes, host).id;
@@ -3697,7 +3697,7 @@ mod tests {
 
     #[test]
     fn fr_l32_renderer_dismiss_reaches_sheet_callback() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         DISMISSES.store(0, Ordering::SeqCst);
         let mut host = Host::new(|| Box::new(Recomposer::new(host_sheet)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -3767,7 +3767,7 @@ mod tests {
     #[test]
     fn fr_l10_1_cr_screens_use_safe_label_builders() {
         use std::fs;
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/cr");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/ui/cr");
         for entry in fs::read_dir(dir).expect("cr sources") {
             let path = entry.expect("source entry").path();
             if path.extension().and_then(|s| s.to_str()) != Some("rs") { continue; }
@@ -3808,7 +3808,7 @@ mod tests {
             // Paragraphs and descriptions can use multiple lines. Button and Chip retain
             // their toolkit one-line defaults.
         }
-        let source = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/cr/components.rs")).unwrap();
+        let source = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/ui/cr/components.rs")).unwrap();
         assert!(source.split("#[cfg(test)]").next().unwrap().matches("word_break = WordBreak::KeepAll").count() >= 1);
     }
 
@@ -3942,10 +3942,10 @@ mod tests {
 
     #[test]
     fn fr_l10_4_drop_menu_is_a_popover_at_the_controls_end_with_head_rows_pill_and_check() {
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let nodes = emitted_nodes(drop_menu);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let pops: Vec<&EmittedNode> = nodes.iter().filter(|n| n.widget == "Popover").collect();
         assert_eq!(pops.len(), 1, "one popover, no dialog: {:?}", nodes.iter().map(|n| &n.widget).collect::<Vec<_>>());
         assert!(!nodes.iter().any(|n| n.widget == "Dialog" || n.widget == "Sheet"));
@@ -3988,7 +3988,7 @@ mod tests {
 
     #[test]
     fn fr_l10_4_a_row_tap_dismisses_and_reports_its_index() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         POP_DISMISSED.store(0, Ordering::SeqCst);
         POP_CHOSEN.store(usize::MAX, Ordering::SeqCst);
         let mut host = Host::new(|| Box::new(Recomposer::new(drop_menu)));
@@ -4055,11 +4055,11 @@ mod tests {
 
     #[test]
     fn fr_l10_4_mode_menu_at_390_sends_a_bottom_sheet_with_the_rows_and_no_popover() {
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let nodes = emitted_nodes(mode_menu);
         let drop = emitted_nodes(drop_menu);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         assert!(!nodes.iter().any(|n| n.widget == "Popover"));
         let sheet = the(&nodes, "Sheet");
         for t in ["어느 IDE로 열까요", "VS Code", "웹 IDE로 엽니다"] {
@@ -4088,10 +4088,10 @@ mod tests {
         // Review st, A FAIL 1: at 390 the sheet's column was a named menu, which macOS turned
         // into one static text (`value=menu`) with no rows under it. Each row is a menu item
         // named by its title.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let nodes = emitted_nodes(plain_sheet_menu);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let sheet = the(&nodes, "Sheet");
         let rows: Vec<&EmittedNode> = nodes
             .iter()
@@ -4144,10 +4144,10 @@ mod tests {
     #[test]
     fn fr_l10_4_a_titled_phone_sheet_holds_its_rows_in_a_named_menu() {
         // #888: the bottom sheet of a mode menu without `plain_sheet` gave its rows no menu.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let nodes = emitted_nodes(mode_menu);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let sheet = the(&nodes, "Sheet");
         let rows: Vec<&EmittedNode> = nodes
             .iter()
@@ -4163,10 +4163,10 @@ mod tests {
         // declares `Role::Menu`, over its `Role::MenuItem` nodes, and focuses the one marked
         // selected when it opens. Both looks hand it the box as a menu, every option as one
         // item outside the control, and the current option alone as selected.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let looks = [("drop", emitted_nodes(drop_menu)), ("mode", emitted_nodes(mode_menu))];
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         for (look, nodes) in &looks {
             let pop = the(nodes, "Popover");
             assert!(pop.mods.iter().any(|m| m.starts_with("Semantics") && m.contains("role: Menu,")), "{look}: {:?}", pop.mods);
@@ -4292,13 +4292,13 @@ mod tests {
         // menu keyboard moved focus to. The Host's part is that every row is an entry the
         // keyboard can focus and that the current row alone is declared selected, so the menu
         // opens focused on it. Both looks at 1440, and the titled and plain phone sheets at 390.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let titles = ["Ember 에디터", "VS Code", "JetBrains Gateway"];
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let wide = [("drop", emitted_nodes(drop_menu)), ("mode", emitted_nodes(mode_menu))];
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let phone = [("titled sheet", emitted_nodes(mode_menu)), ("plain sheet", emitted_nodes(plain_sheet_menu))];
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         for (look, nodes) in &wide {
             let pop = the(nodes, "Popover");
             let entries = menu_entries(nodes, pop);
@@ -4319,10 +4319,10 @@ mod tests {
         // the arrows move between the rows and wrap at both ends, and Home and End jump to them.
         // The keys themselves are the renderer's (`MenuKeyboardSheetDialogTest`); this pins the
         // tree it is given and the stops it makes over that tree.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let looks = [("titled sheet", emitted_nodes(mode_menu)), ("plain sheet", emitted_nodes(plain_sheet_menu))];
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         for (look, nodes) in &looks {
             assert!(!nodes.iter().any(|n| n.widget == "Popover"), "{look}: a sheet, not a popover");
             let sheet = the(nodes, "Sheet");
@@ -4406,10 +4406,10 @@ mod tests {
         // #888, leader 2026-11-25 (one menu look everywhere): the form select opens the shared
         // `PopoverMenu` in the permission-mode look, under the field and lined up with its start,
         // the field its anchor, the current option checked, and no centred dialog.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let nodes = emitted_after_opening_select(named_select);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         assert!(!nodes.iter().any(|n| n.widget == "Dialog" || n.widget == "Sheet"), "no centred option sheet");
         let pop = the(&nodes, "Popover");
         for want in ["Open=Bool(true)", "Placement=Integer(2)", "OffsetDp=Float(8.0)"] {
@@ -4456,10 +4456,10 @@ mod tests {
     fn fr_l10_4_a_select_at_390_is_the_phone_bottom_sheet_menu() {
         // At 560 and below the select's menu is the permission-mode look's bottom sheet, as the
         // 저장소, 기준 and session project menus are; its rows are the menu keyboard's stops.
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let nodes = emitted_after_opening_select(named_select);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         assert!(!nodes.iter().any(|n| n.widget == "Popover" || n.widget == "Dialog"));
         let sheet = the(&nodes, "Sheet");
         assert!(sheet.props.iter().any(|p| p == "Open=Bool(true)"), "{:?}", sheet.props);
@@ -4600,7 +4600,7 @@ mod tests {
 
     #[test]
     fn fr_l28_name_then_pill_measures_the_room_the_name_and_the_pill() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = emitted_nodes(name_then_pill);
         let observed = nodes.iter().filter(|n| n.mods.iter().any(|m| m.starts_with("ObserveSize") && m.contains("every_dp: true"))).count();
         assert_eq!(observed, 3, "the room, the name's own width and the pill");
@@ -4662,7 +4662,7 @@ mod tests {
 
     #[test]
     fn fr_l28_name_then_pill_gives_the_name_its_measured_width() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // The renderer reports the room (300), the name's own width (120) and the pill (60).
         let sent = name_then_pill_after_reports([300.0, 120.0, 60.0]);
         assert!(sent.contains("Width(121.0)"), "the name keeps its own width: {sent}");
@@ -4670,7 +4670,7 @@ mod tests {
 
     #[test]
     fn fr_l28_name_then_pill_never_sizes_the_pill() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // What the toolkit gets for the pill: a box with the size observer and nothing else (no
         // weight, no width), after a gap spacer of its own; the row has no spacing, so the
         // spacer that follows a short name costs no second gap. An unweighted child is measured
@@ -4718,12 +4718,12 @@ mod tests {
         assert_eq!(pop_phone_shift(PopKind::Drop, 561.0), 0.0);
         assert_eq!(pop_phone_shift(PopKind::Drop, 0.0), 0.0, "no size reported yet");
         assert_eq!(pop_phone_shift(PopKind::Mode, 390.0), 0.0, "a mode menu is a sheet there");
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         let phone = emitted_nodes(drop_menu);
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let wide = emitted_nodes(drop_menu);
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let pop = the(&phone, "Popover");
         assert!(pop.mods.iter().any(|m| m == "Offset { x: 4.0, y: 0.0 }"), "{:?}", pop.mods);
         let pop = the(&wide, "Popover");
@@ -4734,12 +4734,12 @@ mod tests {
 
     #[Composable]
     fn host_clickables() {
-        use crate::ui::shell::{NavBadge, NavMenu};
-        use crate::ui::cr::shell::{NavRow, RailItem, ToolRow};
+        use crate::app::ui::shell::{NavBadge, NavMenu};
+        use crate::app::ui::cr::shell::{NavRow, RailItem, ToolRow};
         { use ::compose_rust::ui::Column; Column!({
             NavRow(NavMenu::Projects, false, NavBadge::None, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             RailItem(NavMenu::Projects, false, NavBadge::None, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
-            ToolRow(crate::ui::shell::ICON_GEAR_SVG, "설정", false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
+            ToolRow(crate::app::ui::shell::ICON_GEAR_SVG, "설정", false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             MenuRow("항목", 200.0, false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             Clickable(Modifier::new().size(40.0, 40.0), Alignment::Center, || { CLICKS.fetch_add(1, Ordering::SeqCst); }, || {});
         }) };
@@ -4750,7 +4750,7 @@ mod tests {
     /// test asks the Host for the handler of each row as the renderer does, and clicks it.
     #[test]
     fn fr_l10_every_clickable_row_has_a_click_handler_that_runs_when_the_renderer_clicks_it() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         CLICKS.store(0, Ordering::SeqCst);
         let mut host = Host::new(|| Box::new(Recomposer::new(host_clickables)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -4958,9 +4958,9 @@ mod tests {
         // model and project menus, 저장소 and 기준 pickers) and the 브랜치 popover take part in
         // the same Escape stack as every other menu.
         use compose_rust::runtime::{mutable_state_of, remember};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for (w, h, expected_widget) in [(390.0, 844.0, "Sheet"), (1440.0, 900.0, "Popover")] {
-            crate::ui::window_size::set_opened_for_test(Some((w, h)));
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
                 let close = open.clone();
@@ -4982,7 +4982,7 @@ mod tests {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
                 let projects = vec![("p1".to_string(), "demo-project".to_string())];
-                crate::ui::cr::vcs::RepoMenu(open, "demo-project", &projects, Some(0), |_| {});
+                crate::app::ui::cr::vcs::RepoMenu(open, "demo-project", &projects, Some(0), |_| {});
             });
             assert_eq!(mh.open_modals().len(), 1, "저장소 at {w}");
             assert_eq!(mh.press_escape(), expected_widget);
@@ -4992,7 +4992,7 @@ mod tests {
                 let open = remember(|| mutable_state_of(true));
                 let base = remember(|| mutable_state_of(None::<String>));
                 let names = vec!["main".to_string(), "develop".to_string()];
-                crate::ui::cr::vcs::BaseMenu(open, "main", &names, Some(0), base);
+                crate::app::ui::cr::vcs::BaseMenu(open, "main", &names, Some(0), base);
             });
             assert_eq!(mh.open_modals().len(), 1, "기준 at {w}");
             assert_eq!(mh.press_escape(), expected_widget);
@@ -5001,20 +5001,20 @@ mod tests {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
                 let branches = vec!["main".to_string(), "feat/git-api".to_string()];
-                crate::ui::cr::vcs::BranchMenu(open, "feat/git-api", &branches, Some("feat/git-api"), true, None);
+                crate::app::ui::cr::vcs::BranchMenu(open, "feat/git-api", &branches, Some("feat/git-api"), true, None);
             });
             assert_eq!(mh.open_modals().len(), 1, "브랜치 at {w}");
             assert_eq!(mh.press_escape(), "Popover");
             assert!(mh.open_modals().is_empty());
         }
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 
     #[test]
     fn fr_l32_escape_closes_every_sheet_and_dialog_kind() {
         use compose_rust::runtime::{mutable_state_of, remember};
-        let _guard = crate::services::test_guard();
-        let ui = crate::ui::coexist::shared_ui();
+        let _guard = crate::app::services::test_guard();
+        let ui = crate::app::ui::coexist::shared_ui();
 
         // 1. EmberSheet at desktop width (Dialog) and phone width (Sheet), plus Monitor full-screen (Dialog) and headerless sheet.
         for (w, h, monitor, title, expected_widget) in [
@@ -5023,7 +5023,7 @@ mod tests {
             (390.0, 844.0, true, "모니터", "Dialog"),
             (1440.0, 900.0, false, "", "Dialog"),
         ] {
-            crate::ui::window_size::set_opened_for_test(Some((w, h)));
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
                 let close = open.clone();
@@ -5035,7 +5035,7 @@ mod tests {
         }
 
         // 2. OptionSheet, Select / NamedSelect (a PopoverMenu since #888), and PopoverMenu (Drop Popover, Mode Popover at 1440, Mode Sheet at 390).
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
@@ -5064,7 +5064,7 @@ mod tests {
             (1440.0, 900.0, PopKind::Mode, "Popover"),
             (390.0, 844.0, PopKind::Mode, "Sheet"),
         ] {
-            crate::ui::window_size::set_opened_for_test(Some((w, h)));
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
                 let close = open.clone();
@@ -5084,12 +5084,12 @@ mod tests {
         }
 
         // 3. SettingsSheet ("설정"), NewSessionDialog ("새 세션"), and OwnerClaimSheet ("소유자 확인").
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
                 let close = open.clone();
-                crate::ui::cr::settings::SettingsSheet(open.get(), move || close.set(false));
+                crate::app::ui::cr::settings::SettingsSheet(open.get(), move || close.set(false));
             });
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
@@ -5097,30 +5097,30 @@ mod tests {
         }
         {
             ui.open_new_session(None);
-            let mut mh = ModalHost::new(crate::ui::cr::new_session::NewSessionDialog);
+            let mut mh = ModalHost::new(crate::app::ui::cr::new_session::NewSessionDialog);
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
             assert!(mh.open_modals().is_empty());
             assert!(ui.new_session.get_untracked().is_none());
         }
         {
-            ui.owner_claim.set(crate::owner_claim::ClaimView {
-                state: crate::owner_claim::ClaimState::NeedCode { holders: 0 },
+            ui.owner_claim.set(crate::app::owner_claim::ClaimView {
+                state: crate::app::owner_claim::ClaimState::NeedCode { holders: 0 },
                 generation: 1,
             });
             ui.owner_claim_dismissed.set(None);
-            let mut mh = ModalHost::new(crate::ui::cr::owner_claim::OwnerClaimSheet);
+            let mut mh = ModalHost::new(crate::app::ui::cr::owner_claim::OwnerClaimSheet);
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
             assert!(mh.open_modals().is_empty());
-            ui.owner_claim.set(crate::owner_claim::ClaimView::default());
+            ui.owner_claim.set(crate::app::owner_claim::ClaimView::default());
             ui.owner_claim_dismissed.set(None);
         }
 
         // 4. Project screen sheets: "새 프로젝트", "{name} 설정", "컴퓨터 추가" (AddComputerSheet), and computer "상태" (MonitorSheet).
-        let (boxes, chips) = crate::services::services().client.read(|s| {
-            let b = crate::ui::project::project_boxes(s);
-            let c = crate::ui::project::computer_chips(s, &b);
+        let (boxes, chips) = crate::app::services::services().client.read(|s| {
+            let b = crate::app::ui::project::project_boxes(s);
+            let c = crate::app::ui::project::computer_chips(s, &b);
             (b, c)
         });
         let first_proj = boxes.first().expect("demo project").id.clone();
@@ -5130,7 +5130,7 @@ mod tests {
             let (first_proj, first_chip) = (first_proj.clone(), first_chip.clone());
             let mut mh = ModalHost::new(move || {
                 let st = remember(|| {
-                    let st = crate::ui::cr::project::Ui::new(&boxes, &chips);
+                    let st = crate::app::ui::cr::project::Ui::new(&boxes, &chips);
                     match kind {
                         "new_project" => st.new_project.set(true),
                         "settings" => st.settings.set(Some(first_proj.clone())),
@@ -5140,7 +5140,7 @@ mod tests {
                     }
                     st
                 });
-                crate::ui::cr::project::Sheets(&boxes, &chips, &st, crate::ui::coexist::shared_ui());
+                crate::app::ui::cr::project::Sheets(&boxes, &chips, &st, crate::app::ui::coexist::shared_ui());
             });
             assert_eq!(mh.open_modals().len(), 1, "project sheet {kind}");
             mh.press_escape();
@@ -5150,14 +5150,14 @@ mod tests {
         // 5. Channel sheets: NewChannelSheet ("새 채널") and MembersSheet ("{name} 멤버/게스트").
         {
             let mut mh = ModalHost::new(|| {
-                let st = crate::ui::cr::new_channel::NewChannelState::new();
+                let st = crate::app::ui::cr::new_channel::NewChannelState::new();
                 let init = remember(|| mutable_state_of(false));
                 if !init.get_untracked() {
                     init.set(true);
                     st.open.set(true);
                 }
                 let open_room = remember(|| mutable_state_of(None::<String>));
-                crate::ui::cr::new_channel::NewChannelSheet(&st, &[], None, &open_room);
+                crate::app::ui::cr::new_channel::NewChannelSheet(&st, &[], None, &open_room);
             });
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
@@ -5165,13 +5165,13 @@ mod tests {
         }
         {
             let mut mh = ModalHost::new(|| {
-                let st = crate::ui::cr::channel_owner::OwnerState::new("c1");
+                let st = crate::app::ui::cr::channel_owner::OwnerState::new("c1");
                 let init = remember(|| mutable_state_of(false));
                 if !init.get_untracked() {
                     init.set(true);
                     st.open.set(true);
                 }
-                crate::ui::cr::channel_owner::MembersSheet("c1", "전체", &st, false);
+                crate::app::ui::cr::channel_owner::MembersSheet("c1", "전체", &st, false);
             });
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
@@ -5182,11 +5182,11 @@ mod tests {
         {
             let mut mh = ModalHost::new(|| {
                 let st = remember(|| {
-                    let s = crate::ui::cr::files::State::new();
-                    s.sheet.set(Some(crate::ui::files::SendDraft::default()));
+                    let s = crate::app::ui::cr::files::State::new();
+                    s.sheet.set(Some(crate::app::ui::files::SendDraft::default()));
                     s
                 });
-                crate::ui::cr::files::SendSheet(&st, &[], &[], true, false, 1440.0);
+                crate::app::ui::cr::files::SendSheet(&st, &[], &[], true, false, 1440.0);
             });
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
@@ -5195,7 +5195,7 @@ mod tests {
         {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
-                crate::ui::cr::files::ShareSheet(&open, &[], &[], true, false);
+                crate::app::ui::cr::files::ShareSheet(&open, &[], &[], true, false);
             });
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
@@ -5206,16 +5206,16 @@ mod tests {
         {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
-                let draft = remember(|| mutable_state_of(crate::ui::routines::FormDraft::new("ember")));
+                let draft = remember(|| mutable_state_of(crate::app::ui::routines::FormDraft::new("ember")));
                 if open.get() {
                     let close = open.clone();
-                    crate::ui::cr::routines::RoutineForm(
-                        crate::ui::routines::FormDraft::new("ember"),
+                    crate::app::ui::cr::routines::RoutineForm(
+                        crate::app::ui::routines::FormDraft::new("ember"),
                         None,
                         false,
                         &[],
                         &["ember".to_string()],
-                        crate::ui::routines::FormLayout::Sheet,
+                        crate::app::ui::routines::FormLayout::Sheet,
                         520.0,
                         &draft,
                         |_| {},
@@ -5230,24 +5230,24 @@ mod tests {
 
         // 8. Session sheets: NewMemberSheet ("새 팀원", Dialog at 1440 and Sheet at 390), VcsSheet ("버전 관리"), and "세션 정보" sheet.
         for (w, h, expected_widget) in [(1440.0, 900.0, "Dialog"), (390.0, 844.0, "Sheet")] {
-            crate::ui::window_size::set_opened_for_test(Some((w, h)));
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let fp = first_proj.clone();
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
                 let close = open.clone();
-                crate::ui::cr::session::NewMemberSheet(&fp, open.get(), move || close.set(false));
+                crate::app::ui::cr::session::NewMemberSheet(&fp, open.get(), move || close.set(false));
             });
             assert_eq!(mh.open_modals().len(), 1);
             assert_eq!(mh.press_escape(), expected_widget);
             assert!(mh.open_modals().is_empty());
         }
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         {
             let fp = first_proj.clone();
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
                 let close = open.clone();
-                crate::ui::cr::vcs::VcsSheet(&fp, open.get(), move || close.set(false));
+                crate::app::ui::cr::vcs::VcsSheet(&fp, open.get(), move || close.set(false));
             });
             assert_eq!(mh.open_modals().len(), 1);
             mh.press_escape();
@@ -5255,12 +5255,12 @@ mod tests {
         }
         {
             // SingleView at compact width opens "세션 정보" sheet when EMBER_CR_SESSION_INFO=1.
-            crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+            crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
             unsafe {
                 std::env::set_var("EMBER_CR_SESSION_INFO", "1");
             }
             let mut mh = ModalHost::new(|| {
-                crate::ui::cr::session::SingleView("demo-s1", None, || {});
+                crate::app::ui::cr::session::SingleView("demo-s1", None, || {});
             });
             unsafe {
                 std::env::remove_var("EMBER_CR_SESSION_INFO");
@@ -5271,27 +5271,27 @@ mod tests {
         }
 
         // 9. Agents sheet: AddAccountSheet ("계정 추가", guarded while Busy).
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         {
             use std::sync::{Arc, Mutex};
-            let state_cell: Arc<Mutex<Option<compose_rust::runtime::MutableState<crate::ui::agents::AddAccount>>>> =
+            let state_cell: Arc<Mutex<Option<compose_rust::runtime::MutableState<crate::app::ui::agents::AddAccount>>>> =
                 Arc::new(Mutex::new(None));
             let sc = state_cell.clone();
             let mut mh = ModalHost::new(move || {
                 let add = remember(|| {
-                    let mut a = crate::ui::agents::AddAccount::closed();
+                    let mut a = crate::app::ui::agents::AddAccount::closed();
                     a.open = true;
-                    a.phase = crate::ui::agents::AddPhase::Busy;
+                    a.phase = crate::app::ui::agents::AddPhase::Busy;
                     mutable_state_of(a)
                 });
                 *sc.lock().unwrap() = Some(add.clone());
-                crate::ui::cr::agents::AddAccountSheet(&add, true);
+                crate::app::ui::cr::agents::AddAccountSheet(&add, true);
             });
             assert_eq!(mh.open_modals().len(), 1);
             // Escape while Busy is ignored so an in-flight account creation is not dropped.
             mh.press_escape();
             assert_eq!(mh.open_modals().len(), 1, "AddAccountSheet stays open while Busy");
-            state_cell.lock().unwrap().as_ref().unwrap().update(|a| a.phase = crate::ui::agents::AddPhase::Form);
+            state_cell.lock().unwrap().as_ref().unwrap().update(|a| a.phase = crate::app::ui::agents::AddPhase::Form);
             mh.rebuild();
             mh.press_escape();
             assert!(mh.open_modals().is_empty(), "AddAccountSheet closes on Escape once not Busy");
@@ -5299,14 +5299,14 @@ mod tests {
 
         // 10. Home model picker sheet (at 390) and model picker popover (at 1440).
         for (w, h, compact, expected_widget) in [(390.0, 844.0, true, "Sheet"), (1440.0, 900.0, false, "Popover")] {
-            crate::ui::window_size::set_opened_for_test(Some((w, h)));
+            crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let c = remember(|| {
-                    let c = crate::ui::cr::home::Composer::new();
-                    c.open.set(Some(crate::ui::cr::home::Pick::Model));
+                    let c = crate::app::ui::cr::home::Composer::new();
+                    c.open.set(Some(crate::app::ui::cr::home::Pick::Model));
                     c
                 });
-                let ui = crate::ui::coexist::shared_ui();
+                let ui = crate::app::ui::coexist::shared_ui();
                 let sel = c.selection.get();
                 if compact {
                     c.lists(ui);
@@ -5321,16 +5321,16 @@ mod tests {
         }
 
         // 11. Launcher row OptionSheet and "세션 이름 변경" sheet.
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         {
-            let row = crate::services::services()
+            let row = crate::app::services::services()
                 .client
-                .read(|s| crate::model::recent_sessions(s, &crate::model::RowContext { account_labels: &Default::default() }, 1))
+                .read(|s| crate::app::model::recent_sessions(s, &crate::app::model::RowContext { account_labels: &Default::default() }, 1))
                 .into_iter()
                 .next()
                 .expect("demo session row");
             let mut mh = ModalHost::new(move || {
-                crate::ui::cr::launcher::SessionRowWith(&row, true);
+                crate::app::ui::cr::launcher::SessionRowWith(&row, true);
             });
             assert_eq!(mh.open_modals().len(), 1, "row OptionSheet starts open");
             // Clicking "이름 변경" closes the OptionSheet and opens the "세션 이름 변경" EmberSheet.
@@ -5339,23 +5339,23 @@ mod tests {
             mh.press_escape();
             assert!(mh.open_modals().is_empty(), "Escape closes the rename sheet");
         }
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 
     #[test]
     fn fr_l32_escape_closes_topmost_sheet_or_dialog_first() {
         use compose_rust::runtime::{mutable_state_of, remember};
         use std::sync::{Arc, Mutex};
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
 
         // 1. Stacked sheets in shell order: "더보기" -> "설정" -> "새 세션" -> "소유자 확인".
         // Escape closes the top-most one each time until none remain.
         {
-            let ui = crate::ui::coexist::shared_ui();
+            let ui = crate::app::ui::coexist::shared_ui();
             ui.open_new_session(None);
-            ui.owner_claim.set(crate::owner_claim::ClaimView {
-                state: crate::owner_claim::ClaimState::NeedCode { holders: 0 },
+            ui.owner_claim.set(crate::app::owner_claim::ClaimView {
+                state: crate::app::owner_claim::ClaimState::NeedCode { holders: 0 },
                 generation: 1,
             });
             ui.owner_claim_dismissed.set(None);
@@ -5370,9 +5370,9 @@ mod tests {
                 let close_more = more.clone();
                 EmberSheet("더보기", more.get(), move || close_more.set(false), None, || {});
                 let close_settings = settings.clone();
-                crate::ui::cr::settings::SettingsSheet(settings.get(), move || close_settings.set(false));
-                crate::ui::cr::new_session::NewSessionDialog();
-                crate::ui::cr::owner_claim::OwnerClaimSheet();
+                crate::app::ui::cr::settings::SettingsSheet(settings.get(), move || close_settings.set(false));
+                crate::app::ui::cr::new_session::NewSessionDialog();
+                crate::app::ui::cr::owner_claim::OwnerClaimSheet();
             });
             assert_eq!(mh.open_modals().len(), 4, "all four shell modals open");
             // 1st Escape: closes top-most ("소유자 확인").
@@ -5394,7 +5394,7 @@ mod tests {
             mh.press_escape();
             assert!(mh.open_modals().is_empty());
             assert!(!more_cell.lock().unwrap().as_ref().unwrap().get_untracked(), "more closed fourth");
-            ui.owner_claim.set(crate::owner_claim::ClaimView::default());
+            ui.owner_claim.set(crate::app::owner_claim::ClaimView::default());
             ui.owner_claim_dismissed.set(None);
         }
 
@@ -5402,11 +5402,11 @@ mod tests {
         // first Escape closes only the inner menu; second Escape closes the parent sheet.
         {
             // Select opened inside "새 세션" (NewSessionDialog).
-            let ui = crate::ui::coexist::shared_ui();
+            let ui = crate::app::ui::coexist::shared_ui();
             ui.open_new_session(None);
-            let mut mh = ModalHost::new(crate::ui::cr::new_session::NewSessionDialog);
+            let mut mh = ModalHost::new(crate::app::ui::cr::new_session::NewSessionDialog);
             assert_eq!(mh.open_modals().len(), 1, "only NewSessionDialog open");
-            let shown = crate::ui::home::default_mode(crate::ui::home::Harness::ClaudeCode).label();
+            let shown = crate::app::ui::home::default_mode(crate::app::ui::home::Harness::ClaudeCode).label();
             mh.click_text(shown);
             assert_eq!(mh.open_modals().len(), 2, "NewSessionDialog + Select menu open");
             assert_eq!(mh.press_escape(), "Popover", "the select's menu is the shared popover");
@@ -5420,16 +5420,16 @@ mod tests {
             // NamedSelect (PopoverMenu) opened inside RoutineForm sheet ("새 루틴").
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
-                let draft = remember(|| mutable_state_of(crate::ui::routines::FormDraft::new("ember")));
+                let draft = remember(|| mutable_state_of(crate::app::ui::routines::FormDraft::new("ember")));
                 if open.get() {
                     let close = open.clone();
-                    crate::ui::cr::routines::RoutineForm(
-                        crate::ui::routines::FormDraft::new("ember"),
+                    crate::app::ui::cr::routines::RoutineForm(
+                        crate::app::ui::routines::FormDraft::new("ember"),
                         None,
                         false,
                         &[],
                         &["ember".to_string()],
-                        crate::ui::routines::FormLayout::Sheet,
+                        crate::app::ui::routines::FormLayout::Sheet,
                         520.0,
                         &draft,
                         |_| {},
@@ -5437,7 +5437,7 @@ mod tests {
                     );
                 }
             });
-            let shown = crate::ui::home::default_mode(crate::ui::home::Harness::ClaudeCode).label();
+            let shown = crate::app::ui::home::default_mode(crate::app::ui::home::Harness::ClaudeCode).label();
             assert_eq!(mh.open_modals().len(), 1, "only RoutineForm sheet open");
             mh.click_text(shown);
             assert_eq!(mh.open_modals().len(), 2, "RoutineForm sheet + NamedSelect menu open");
@@ -5451,19 +5451,19 @@ mod tests {
         // 1st Escape on the dirty form opens "변경 사항" on top (2 open modals);
         // 2nd Escape dismisses the top-most "변경 사항" sheet, keeping the dirty form open.
         {
-            let (boxes, chips) = crate::services::services().client.read(|s| {
-                let b = crate::ui::project::project_boxes(s);
-                let c = crate::ui::project::computer_chips(s, &b);
+            let (boxes, chips) = crate::app::services::services().client.read(|s| {
+                let b = crate::app::ui::project::project_boxes(s);
+                let c = crate::app::ui::project::computer_chips(s, &b);
                 (b, c)
             });
             let mut mh = ModalHost::new(move || {
                 let st = remember(|| {
-                    let st = crate::ui::cr::project::Ui::new(&boxes, &chips);
+                    let st = crate::app::ui::cr::project::Ui::new(&boxes, &chips);
                     st.new_project.set(true);
                     st.new_draft.update(|d| d.name = "작성 중인 프로젝트".to_string());
                     st
                 });
-                crate::ui::cr::project::Sheets(&boxes, &chips, &st, crate::ui::coexist::shared_ui());
+                crate::app::ui::cr::project::Sheets(&boxes, &chips, &st, crate::app::ui::coexist::shared_ui());
             });
             assert_eq!(mh.open_modals().len(), 1, "dirty 새 프로젝트 sheet open");
             mh.press_escape();
@@ -5473,7 +5473,7 @@ mod tests {
         }
         {
             let mut mh = ModalHost::new(|| {
-                let st = crate::ui::cr::new_channel::NewChannelState::new();
+                let st = crate::app::ui::cr::new_channel::NewChannelState::new();
                 let init = remember(|| mutable_state_of(false));
                 if !init.get_untracked() {
                     init.set(true);
@@ -5481,7 +5481,7 @@ mod tests {
                     st.draft.update(|d| d.name = "작성-중".to_string());
                 }
                 let open_room = remember(|| mutable_state_of(None::<String>));
-                crate::ui::cr::new_channel::NewChannelSheet(&st, &[], None, &open_room);
+                crate::app::ui::cr::new_channel::NewChannelSheet(&st, &[], None, &open_room);
             });
             assert_eq!(mh.open_modals().len(), 1, "dirty 새 채널 sheet open");
             mh.press_escape();
@@ -5489,15 +5489,15 @@ mod tests {
             mh.press_escape();
             assert_eq!(mh.open_modals().len(), 1, "2nd Escape closes top-most 변경 사항 sheet and keeps 새 채널 open");
         }
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 
     #[test]
     fn fr_l32_escape_after_closing_a_sheet_by_another_route_and_owner_claim_checking() {
         use compose_rust::runtime::{mutable_state_of, remember};
         use std::sync::{Arc, Mutex};
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
 
         // 1. Closing the top sheet via its own state (e.g. close button / action) and then
         // pressing Escape closes the remaining sheet underneath without panicking or losing track.
@@ -5530,29 +5530,29 @@ mod tests {
         // 2. OwnerClaimSheet while a claim is in flight (`ClaimState::Checking`) still closes
         // on Escape (dismisses the prompt so the user can continue working while it checks).
         {
-            let ui = crate::ui::coexist::shared_ui();
-            ui.owner_claim.set(crate::owner_claim::ClaimView {
-                state: crate::owner_claim::ClaimState::Checking { holders: 0 },
+            let ui = crate::app::ui::coexist::shared_ui();
+            ui.owner_claim.set(crate::app::owner_claim::ClaimView {
+                state: crate::app::owner_claim::ClaimState::Checking { holders: 0 },
                 generation: 9,
             });
             ui.owner_claim_dismissed.set(None);
-            let mut mh = ModalHost::new(crate::ui::cr::owner_claim::OwnerClaimSheet);
+            let mut mh = ModalHost::new(crate::app::ui::cr::owner_claim::OwnerClaimSheet);
             assert_eq!(mh.open_modals().len(), 1, "owner claim sheet is open while checking");
             mh.press_escape();
             assert!(mh.open_modals().is_empty(), "Escape dismisses the owner claim sheet while checking");
             assert!(ui.owner_claim_dismissed.get_untracked().is_some());
-            ui.owner_claim.set(crate::owner_claim::ClaimView::default());
+            ui.owner_claim.set(crate::app::owner_claim::ClaimView::default());
             ui.owner_claim_dismissed.set(None);
         }
 
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
     }
 
     #[test]
     fn fr_l34_3_icon_back_and_close_buttons_emit_44_dp_touch_target_without_growing_drawn_size() {
         // FR-L34.3 (#1070): IconButton (32/40 dp), BackButton (32 dp) and CloseButton (32 dp)
         // emit MinTouchTarget(44.0) while keeping their drawn width and height unchanged.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let cases: [(&str, f32, fn()); 4] = [
             ("IconButton small", H_CTL, || IconButton(IconRole::Close, true, || {})),
             ("IconButton default", H_BTN, || IconButton(IconRole::Close, false, || {})),

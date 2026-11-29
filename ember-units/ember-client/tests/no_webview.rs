@@ -2,9 +2,17 @@
 //! Per INTENT D44 Option A and SPEC FR-E8: only the editor window's webview host module
 //! may interface with platform webviews for extension content.
 //!
-//! Fails if any webview crate is in this app's dependency graph (every target platform), or
-//! if a webview API is named in the app's or the client core's sources. The same check runs
-//! without building in `.github/scripts/checks/check-no-webview.sh` (CI).
+//! Fails if any webview crate is in this crate's dependency graph with the default features
+//! (every target platform), or if a webview API is named in the crate's sources. The same check
+//! runs without building in `.github/scripts/checks/check-no-webview.sh` (CI).
+//!
+//! The client is one crate (INTENT D58). The standalone IDE window host is its feature
+//! `ide-webview` (`src/ide_webview/` and the `ember-ide-webview` binary), off by default: the
+//! webview crates are optional dependencies that only that feature turns on, so the launcher
+//! binary `ember-app` never links them. The sources that may name a webview API are that module
+//! and its binary, the message protocol it speaks (`src/bridge/`, which links no webview), and
+//! the editor's webview host model (`src/editor/webview/`, `src/app/ui/editor_webview*`, INTENT
+//! D44 Option A, SPEC FR-E8).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,7 +57,9 @@ fn banned_crate(name: &str) -> bool {
     BANNED_CRATES.iter().any(|b| name == *b || name.starts_with(&format!("{b}-")) || name.starts_with(&"tauri-".to_string()))
 }
 
-/// Package names in the resolved dependency graph (all platforms, all edge kinds).
+/// Package names in the dependency graph resolved with the default features (all platforms, all
+/// edge kinds). `cargo metadata` lists only the dependencies the selected features turn on, so
+/// the optional webview crates of the `ide-webview` feature are not in it.
 fn resolved_packages() -> Vec<String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
@@ -71,16 +81,26 @@ fn resolved_packages() -> Vec<String> {
         .collect()
 }
 
+/// The folders under `src/` that may name a webview API (see the module doc).
+const ALLOWED_DIRS: &[&str] = &["src/ide_webview", "src/bridge", "src/editor/webview", "src/app/ui/editor_webview"];
+/// The files that may.
+const ALLOWED_FILES: &[&str] = &["src/bin/ember-ide-webview.rs", "src/app/ui/editor_webview.rs"];
+
+fn allowed(path: &Path, list: &[&str]) -> bool {
+    let root = manifest_dir();
+    list.iter().any(|a| path == root.join(a))
+}
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
-            if p.file_name().is_some_and(|n| n == "editor_webview") {
+            if allowed(&p, ALLOWED_DIRS) {
                 continue;
             }
             rust_files(&p, out);
-        } else if p.file_name().is_some_and(|n| n == "editor_webview.rs") {
+        } else if allowed(&p, ALLOWED_FILES) {
             continue;
         } else if p.extension().is_some_and(|x| x == "rs") || p.file_name().is_some_and(|n| n == "Cargo.toml") {
             out.push(p);
@@ -93,7 +113,7 @@ fn nfr_l2_no_webview_crate_in_dependency_graph() {
     let packages = resolved_packages();
     assert!(packages.iter().any(|p| p == "dioxus-compose"), "dioxus-compose should be in the graph: {packages:?}");
     let hits: Vec<&String> = packages.iter().filter(|p| banned_crate(p)).collect();
-    assert!(hits.is_empty(), "webview crates in ember-app's dependency graph (NFR-L2): {hits:?}");
+    assert!(hits.is_empty(), "webview crates in ember-client's default-feature dependency graph (NFR-L2): {hits:?}");
 }
 
 #[test]
@@ -101,11 +121,11 @@ fn nfr_l2_no_webview_api_in_sources() {
     let root = manifest_dir();
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
-    files.push(root.join("Cargo.toml"));
-    // The client core is linked into the launcher process too.
-    rust_files(&root.join("../core/src"), &mut files);
-    files.push(root.join("../core/Cargo.toml"));
-    assert!(files.len() > 10, "expected to scan the app and client sources, found {files:?}");
+    assert!(files.len() > 10, "expected to scan the client sources, found {files:?}");
+    for kept in ["src/app/mod.rs", "src/core/mod.rs", "src/gateway/mod.rs"] {
+        assert!(files.contains(&root.join(kept)), "{kept} is not scanned");
+    }
+    assert!(!files.iter().any(|f| f.starts_with(root.join("src/ide_webview"))), "the ide-webview module is exempt");
     let mut hits = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap_or_default();
@@ -128,4 +148,29 @@ fn banned_list_matches_what_it_should() {
     assert!(banned_crate("dioxus-desktop"));
     assert!(!banned_crate("dioxus-compose"));
     assert!(!banned_crate("reqwest"));
+}
+
+/// The webview crates are in the manifest only as optional dependencies of the `ide-webview`
+/// feature, and that feature is not a default one.
+#[test]
+fn nfr_l2_webview_crates_are_optional_and_off_by_default() {
+    let manifest = std::fs::read_to_string(manifest_dir().join("Cargo.toml")).unwrap();
+    let mut in_deps = false;
+    for line in manifest.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_deps = t.ends_with("dependencies]");
+            continue;
+        }
+        if !in_deps || t.starts_with('#') {
+            continue;
+        }
+        let Some((name, rest)) = t.split_once('=') else { continue };
+        if banned_crate(name.trim()) {
+            assert!(rest.contains("optional = true"), "{name} must be optional (feature ide-webview): {line}");
+        }
+    }
+    let default = manifest.lines().find(|l| l.trim_start().starts_with("default = [")).expect("a default feature list");
+    assert!(!default.contains("ide-webview"), "{default}");
+    assert!(manifest.contains("required-features = [\"ide-webview\"]"), "the ember-ide-webview binary needs its feature");
 }

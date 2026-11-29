@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::api::{Api, ApiError};
+use crate::core::api::{Api, ApiError};
 
 /// Bytes per chunk. A chunk travels as base64 inside a JSON body, so it stays well under the
 /// server's 2 MiB body limit.
@@ -192,7 +192,7 @@ impl TransferTarget {
     pub fn prefix(&self) -> String {
         match self {
             TransferTarget::Server => "/transfers".into(),
-            TransferTarget::Computer(id) => format!("/computers/{}/transfers", crate::api::seg(id)),
+            TransferTarget::Computer(id) => format!("/computers/{}/transfers", crate::core::api::seg(id)),
         }
     }
 }

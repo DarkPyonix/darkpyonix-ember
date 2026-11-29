@@ -81,16 +81,16 @@ pub fn entries(has_tab: bool) -> Vec<Entry> {
 /// ("Preferences: Keyboard Shortcuts", "File: Toggle Auto Save", "View: Close Editor").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
-    Keymap(crate::ui::keymap::Keymap),
-    AutoSave(crate::ui::editor_states::AutoSave),
+    Keymap(crate::app::ui::keymap::Keymap),
+    AutoSave(crate::app::ui::editor_states::AutoSave),
     CloseEditor,
 }
 
 impl MenuCommand {
     /// Every row, in the menu's order.
     pub fn all() -> Vec<MenuCommand> {
-        let mut out: Vec<MenuCommand> = crate::ui::keymap::Keymap::ALL.into_iter().map(MenuCommand::Keymap).collect();
-        out.extend(crate::ui::editor_states::AutoSave::ALL.into_iter().map(MenuCommand::AutoSave));
+        let mut out: Vec<MenuCommand> = crate::app::ui::keymap::Keymap::ALL.into_iter().map(MenuCommand::Keymap).collect();
+        out.extend(crate::app::ui::editor_states::AutoSave::ALL.into_iter().map(MenuCommand::AutoSave));
         out.push(MenuCommand::CloseEditor);
         out
     }
@@ -106,7 +106,7 @@ impl MenuCommand {
 }
 
 /// The palette rows of [`MenuCommand`], the current keymap and auto-save mode hinted "사용 중".
-pub fn palette_items(keymap: crate::ui::keymap::Keymap, auto_save: crate::ui::editor_states::AutoSave) -> Vec<crate::ui::palette::Item> {
+pub fn palette_items(keymap: crate::app::ui::keymap::Keymap, auto_save: crate::app::ui::editor_states::AutoSave) -> Vec<crate::app::ui::palette::Item> {
     MenuCommand::all()
         .into_iter()
         .map(|c| {
@@ -115,8 +115,8 @@ pub fn palette_items(keymap: crate::ui::keymap::Keymap, auto_save: crate::ui::ed
                 MenuCommand::AutoSave(m) => m == auto_save,
                 MenuCommand::CloseEditor => false,
             };
-            crate::ui::palette::Item {
-                payload: crate::ui::palette::Payload::EditorMenu(c),
+            crate::app::ui::palette::Item {
+                payload: crate::app::ui::palette::Payload::EditorMenu(c),
                 title: c.title(),
                 hint: if current { "사용 중".to_string() } else { String::new() },
                 enabled: true,
@@ -326,15 +326,15 @@ mod tests {
         assert!(toggled(false, false));
         assert!(!toggled(true, false));
         let page = include_str!("editor_workbench.rs");
-        assert!(page.contains("crate::ui::editor_menu::toggled(open, modal_up(&menu_s))"), "the ⋯ button ignores the modal");
+        assert!(page.contains("crate::app::ui::editor_menu::toggled(open, modal_up(&menu_s))"), "the ⋯ button ignores the modal");
         assert!(page.contains("if em_shown { {menu(&s, keymap)} }"), "the page does not gate the menu on the modal");
     }
     /// FR-L31.38: with no tab (no ⋯ menu), every item the menu would hold is a palette row.
     #[test]
     fn fr_l31_38_every_menu_item_without_a_tab_is_in_the_palette() {
-        use crate::ui::editor_states::AutoSave;
-        use crate::ui::keymap::{Action, Keymap, Os};
-        use crate::ui::palette::{action_items, Payload};
+        use crate::app::ui::editor_states::AutoSave;
+        use crate::app::ui::keymap::{Action, Keymap, Os};
+        use crate::app::ui::palette::{action_items, Payload};
         for keymap in Keymap::ALL {
             for auto_save in AutoSave::ALL {
                 let mut rows = action_items(keymap, Os::Mac);
@@ -371,9 +371,9 @@ mod tests {
     #[test]
     fn fr_l31_38_palette_menu_rows_are_wired() {
         let page = include_str!("editor_workbench.rs");
-        assert!(page.contains("items.to_mut().extend(crate::ui::editor_menu::palette_items(keymap, crate::ui::editor_states::view::auto_save()))"), "the palette does not list the menu's rows");
-        assert!(page.contains("crate::ui::palette::Payload::EditorMenu(cmd) => run_menu_command(s, cmd),"), "a menu row is not done by the window");
-        assert!(page.contains("crate::ui::palette::Payload::ExtensionCommand(id) => {\n                s.host.send(HostCommand::ExecuteCommand(id));\n            }"), "an extension command is not sent to the host as it is");
+        assert!(page.contains("items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save()))"), "the palette does not list the menu's rows");
+        assert!(page.contains("crate::app::ui::palette::Payload::EditorMenu(cmd) => run_menu_command(s, cmd),"), "a menu row is not done by the window");
+        assert!(page.contains("crate::app::ui::palette::Payload::ExtensionCommand(id) => {\n                s.host.send(HostCommand::ExecuteCommand(id));\n            }"), "an extension command is not sent to the host as it is");
         assert!(!page.contains("MenuCommand::from_id"), "the id-string interception is back");
     }
 }

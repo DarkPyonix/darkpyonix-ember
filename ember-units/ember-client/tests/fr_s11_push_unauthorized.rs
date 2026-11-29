@@ -9,8 +9,8 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use ember_client::api::{Api, ApiError};
-use ember_client::{Client, ClientConfig, ConnectionState};
+use ember_client::core::api::{Api, ApiError};
+use ember_client::core::{Client, ClientConfig, ConnectionState};
 
 /// What the fake server saw on `/api/push`: the `Authorization` header of every attempt.
 type Seen = Arc<Mutex<Vec<Option<String>>>>;

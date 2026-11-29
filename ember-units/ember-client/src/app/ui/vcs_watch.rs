@@ -1,6 +1,6 @@
 //! 버전 관리 refreshes on file changes (SPEC `FR-W4d`, `FR-L19`, #460).
 //!
-//! The view subscribes to its repository folder (recursive) through [`crate::fs_watch`] and
+//! The view subscribes to its repository folder (recursive) through [`crate::app::fs_watch`] and
 //! reads the snapshot again when the change counter goes up, without the loading line (the
 //! old snapshot stays on screen until the new one is there). The repository is the folder the
 //! server's git relay uses: the first non-archived session of the project, most recently
@@ -12,11 +12,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use compose_rust::runtime::{disposable_effect, launched_effect, mutable_state_of, on_dispose, remember_with_key, MutableState};
-use ember_client::State;
-use ember_client::wire::SessionRecord;
+use crate::core::State;
+use crate::core::wire::SessionRecord;
 
-use crate::fs_watch::{Subscription, WatchKey};
-use crate::ui::vcs::{fetch_snapshot, load_from, Load};
+use crate::app::fs_watch::{Subscription, WatchKey};
+use crate::app::ui::vcs::{fetch_snapshot, load_from, Load};
 
 /// The session whose folder is the repository, from records most recently updated first: the
 /// first non-archived one, else the first (the server's rule).
@@ -39,7 +39,7 @@ pub fn tag(project: &str) -> String {
 
 /// A state-changing git call of `project` starts: no watch refresh until [`call_ended`].
 pub fn call_started(project: &str) {
-    crate::fs_watch::hold(&tag(project));
+    crate::app::fs_watch::hold(&tag(project));
 }
 
 /// The call ended; `reloaded` when it bumped the view's reload counter itself.
@@ -47,7 +47,7 @@ pub fn call_ended(project: &str, reloaded: bool) {
     if reloaded {
         reloads().bump(&tag(project));
     }
-    crate::fs_watch::release(&tag(project), reloaded);
+    crate::app::fs_watch::release(&tag(project), reloaded);
 }
 
 /// Run a state-changing git call of `project` under the watch guard: the hold starts now (before
@@ -73,7 +73,7 @@ where
     guarded(project, call, |r: &Result<T, E>| r.is_ok())
 }
 
-/// The guard with its hold and release passed in, so tests can drive a [`crate::fs_watch`] core.
+/// The guard with its hold and release passed in, so tests can drive a [`crate::app::fs_watch`] core.
 fn guard_with<T, F>(call: F, reloads: impl FnOnce(&T) -> bool, hold: impl FnOnce(), release: impl FnOnce(bool)) -> impl std::future::Future<Output = T>
 where
     F: std::future::Future<Output = T>,
@@ -117,7 +117,7 @@ fn reloads() -> &'static Reloads {
 /// Subscribe the 버전 관리 view of `project` to its repository and write a fresh snapshot to
 /// `load` after each change. Call once per composition of the view, in the same place.
 pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
-    let live = crate::services::try_services().filter(|s| s.demo.is_none());
+    let live = crate::app::services::try_services().filter(|s| s.demo.is_none());
     let project = project.unwrap_or_default().to_string();
     let folder = match (live, project.is_empty()) {
         (Some(s), false) => s.client.read(|st| repo_folder(st, &project)),
@@ -130,8 +130,8 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
         let (session, computer) = (session.clone(), computer.clone());
         launched_effect(session.clone(), move || async move {
             let Some(sid) = session else { return };
-            crate::services::run_shared(
-                async move { crate::services::services().server.session_computer(&sid).await },
+            crate::app::services::run_shared(
+                async move { crate::app::services::services().server.session_computer(&sid).await },
                 move |r| match r {
                     Ok(c) => computer.set(Some(c.computer.id)),
                     Err(e) => tracing::info!("file watch of the repository is off, manual refresh only: {e}"),
@@ -147,7 +147,7 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
             if let (Some(folder), Some(computer)) = (folder, computer_id) {
                 let key = WatchKey { computer, folder: folder.into(), recursive: true };
                 let bump = tick.clone();
-                *handle.borrow_mut() = crate::fs_watch::subscribe(key, &tag(&project), Box::new(move |n| bump.set(n)));
+                *handle.borrow_mut() = crate::app::fs_watch::subscribe(key, &tag(&project), Box::new(move |n| bump.set(n)));
             }
             let stop = handle.clone();
             on_dispose(move || {
@@ -159,12 +159,12 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
     let n = tick.get();
     let load = load.clone();
     launched_effect((project.clone(), n), move || async move {
-        if n == 0 || project.is_empty() || crate::services::try_services().is_none() {
+        if n == 0 || project.is_empty() || crate::app::services::try_services().is_none() {
             return;
         }
         let seen = reloads().current(&tag(&project));
         let held = tag(&project);
-        crate::services::run_shared(async move { load_from(fetch_snapshot(&project).await) }, move |result| {
+        crate::app::services::run_shared(async move { load_from(fetch_snapshot(&project).await) }, move |result| {
             // A guarded call that reloaded since this refresh began has a newer snapshot coming.
             if reloads().fresh(&held, seen) {
                 load.set(result);
@@ -201,12 +201,12 @@ mod tests {
         assert_ne!(tag("a"), tag("b"));
     }
 
-    use crate::fs_watch::Core;
+    use crate::app::fs_watch::Core;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
     fn core_with_view(now: Instant) -> Arc<Mutex<Core>> {
-        Arc::new(Mutex::new(crate::fs_watch::tests_live(now, "p")))
+        Arc::new(Mutex::new(crate::app::fs_watch::tests_live(now, "p")))
     }
 
     fn guard(core: &Arc<Mutex<Core>>, now: Instant, ok: bool) -> impl std::future::Future<Output = Result<(), ()>> {
@@ -229,16 +229,16 @@ mod tests {
     #[tokio::test]
     async fn fr_w4d_vcs_a_refresh_during_the_hold_fires_after_a_failure_only() {
         let t0 = Instant::now();
-        let d = crate::fs_watch::DEBOUNCE;
+        let d = crate::app::fs_watch::DEBOUNCE;
         let core = core_with_view(t0);
         let call = guard(&core, t0, true);
-        crate::fs_watch::tests_change(&mut core.lock().unwrap(), t0);
+        crate::app::fs_watch::tests_change(&mut core.lock().unwrap(), t0);
         assert!(core.lock().unwrap().poll(t0 + d * 3).0.is_empty(), "held");
         call.await.unwrap();
         assert!(core.lock().unwrap().poll(t0 + d * 10).0.is_empty(), "the success reloaded: dropped");
         let t1 = t0 + d * 11;
         let call = guard(&core, t1, false);
-        crate::fs_watch::tests_change(&mut core.lock().unwrap(), t1);
+        crate::app::fs_watch::tests_change(&mut core.lock().unwrap(), t1);
         assert!(core.lock().unwrap().poll(t1 + d * 3).0.is_empty(), "held");
         assert!(call.await.is_err());
         assert_eq!(core.lock().unwrap().poll(t1 + d * 4).0.len(), 1, "the failure did not reload: it fires");

@@ -29,18 +29,18 @@ use std::collections::HashSet;
 use dioxus_compose::prelude::WindowSizeClass;
 use serde::{Deserialize, Serialize};
 
-use ember_client::LauncherStatus;
-use ember_client::wire::SessionRecord;
+use crate::core::LauncherStatus;
+use crate::core::wire::SessionRecord;
 
-use crate::ide::IdeKind;
-use crate::ui::home::{Harness, PermMode, default_option, model_catalog, modes_for};
-use crate::ui::project::{
+use crate::app::ide::IdeKind;
+use crate::app::ui::home::{Harness, PermMode, default_option, model_catalog, modes_for};
+use crate::app::ui::project::{
     Member, MemberFilter, ProjectBox, display_name, filter_members,
 };
-use crate::ui::theme::{RAIL_W, SIDE_W};
+use crate::app::ui::theme::{RAIL_W, SIDE_W};
 
 /// Shown wherever something is not built yet.
-pub use crate::ui::project::SOON;
+pub use crate::app::ui::project::SOON;
 
 // ---------------------------------------------------------------------------------------------
 // Texts (합니다체, NFR-L4)
@@ -157,94 +157,94 @@ impl TimelinePlayback {
 }
 
 pub const UI_STRINGS: &[&str] = &[
-    crate::ui::question::WITHDRAWN_LINE,
-    crate::ui::question::CARD_TITLE,
-    crate::ui::question::NEEDS_ANSWER,
-    crate::ui::question::SEND_LABEL,
-    crate::ui::question::SKIP_LABEL,
-    crate::ui::question::SKIP_CONFIRM_LABEL,
-    crate::ui::question::SKIP_CONFIRM_NOTE,
-    crate::ui::question::SECRET_ON_TERMINAL,
-    crate::ui::question::SECRET_ONLY_SKIP,
-    crate::ui::question::SAMPLE_NOTE,
-    crate::ui::question::SENT_WAITING,
-    crate::ui::question::ABANDONED_LINE,
-    crate::ui::home::INTEGRATIONS_TITLE,
-    crate::ui::usage::LEGEND_COST,
-    crate::ui::usage::LEGEND_TOKENS,
-    crate::ui::enrol_flow::NAME_HELP,
-    crate::ui::enrol_flow::STDIN_NOTE,
-    crate::ui::enrol_flow::STDIN_FORM_NOTE,
-    crate::ui::enrol_flow::ARG_LABEL,
-    crate::ui::enrol_flow::CANCEL_FAILED,
-    crate::ui::enrol_flow::ARG_WARNING,
-    crate::ui::enrol_flow::ADDED_NOTICE,
-    crate::ui::enrol_flow::CONFIRM_FAILED_LATE,
-    crate::ui::enrol_flow::CONFIRM_UNKNOWN,
-    crate::ui::enrol_flow::WAITING_LINE,
-    crate::ui::enrol_flow::CODE_ONCE,
-    crate::ui::enrol_flow::DOOR_OFF,
-    crate::ui::enrol_flow::DOOR_URL_UNKNOWN,
-    crate::ui::enrol_flow::NO_COMMAND,
-    crate::ui::enrol_flow::HTTP_WARNING,
-    crate::ui::enrol_flow::CONFIRM_QUESTION,
-    crate::ui::enrol_flow::CONFIRM_CHECK,
-    crate::ui::enrol_flow::CONFIRMED_WAIT,
-    crate::ui::enrol_flow::JOINED_LINE,
-    crate::ui::enrol_flow::JOINED_NEXT,
-    crate::ui::enrol_flow::NODE_CMD_NOTE,
-    crate::ui::enrol_flow::ZSH_QUOTE_NOTE,
-    crate::ui::enrol_flow::DENIED_LINE,
-    crate::ui::enrol_flow::EXPIRED_LINE,
-    crate::ui::enrol_flow::GONE_LINE,
-    crate::ui::enrol_flow::DEMO_LINE,
-    crate::ui::enrol_flow::WARN_ADDR_DIFFERS,
-    crate::ui::enrol_flow::WARN_NAME_DIFFERS,
-    crate::ui::enrol_flow::WARN_PUBLIC_ADDR,
-    crate::ui::enrol_flow::NOTE_PROPOSED,
-    crate::ui::enrol_flow::WARN_INFORMS,
-    crate::ui::enrol_flow::PEER_ID_UNUSED,
-    crate::ui::enrol_flow::PEER_ONLY_NOTE,
-    crate::ui::enrol_flow::TYPED_FINGERPRINT_HELP,
-    crate::ui::enrol_flow::FINGERPRINT_MISMATCH,
-    crate::ui::enrol_flow::FINGERPRINT_REQUIRED,
-    crate::ui::enrol_flow::FINGERPRINT_PENDING_HINT,
-    crate::ui::enrol_flow::UNKNOWN_STATE,
-    crate::ui::add_computer::ENROL_NOTE,
-    crate::ui::home::GITHUB_NO_INFO,
-    crate::ui::home::GITHUB_UNKNOWN,
-    crate::ui::home::GITHUB_SAMPLE_MARK,
-    crate::ui::home::GITHUB_NO_ACTIVITY,
-    crate::ui::home::GITHUB_LOGIN_HINT,
-    crate::ui::home::GITHUB_UNAVAILABLE_HINT,
-    crate::ui::home::GITHUB_INSTALL_HINT,
-    crate::ui::home::GITHUB_SAMPLE_WARN_REASON,
-    crate::ui::home::GITHUB_SAMPLE_OFF_REASON,
-    crate::ui::home::GITHUB_HOW,
-    crate::ui::home::LATER_PILL,
-    crate::ui::home::LATER_LINE,
-    crate::ui::home::ATTACH_EMPTY,
-    crate::ui::home::ATTACH_INVALID,
-    crate::ui::home::ATTACH_HINT,
+    crate::app::ui::question::WITHDRAWN_LINE,
+    crate::app::ui::question::CARD_TITLE,
+    crate::app::ui::question::NEEDS_ANSWER,
+    crate::app::ui::question::SEND_LABEL,
+    crate::app::ui::question::SKIP_LABEL,
+    crate::app::ui::question::SKIP_CONFIRM_LABEL,
+    crate::app::ui::question::SKIP_CONFIRM_NOTE,
+    crate::app::ui::question::SECRET_ON_TERMINAL,
+    crate::app::ui::question::SECRET_ONLY_SKIP,
+    crate::app::ui::question::SAMPLE_NOTE,
+    crate::app::ui::question::SENT_WAITING,
+    crate::app::ui::question::ABANDONED_LINE,
+    crate::app::ui::home::INTEGRATIONS_TITLE,
+    crate::app::ui::usage::LEGEND_COST,
+    crate::app::ui::usage::LEGEND_TOKENS,
+    crate::app::ui::enrol_flow::NAME_HELP,
+    crate::app::ui::enrol_flow::STDIN_NOTE,
+    crate::app::ui::enrol_flow::STDIN_FORM_NOTE,
+    crate::app::ui::enrol_flow::ARG_LABEL,
+    crate::app::ui::enrol_flow::CANCEL_FAILED,
+    crate::app::ui::enrol_flow::ARG_WARNING,
+    crate::app::ui::enrol_flow::ADDED_NOTICE,
+    crate::app::ui::enrol_flow::CONFIRM_FAILED_LATE,
+    crate::app::ui::enrol_flow::CONFIRM_UNKNOWN,
+    crate::app::ui::enrol_flow::WAITING_LINE,
+    crate::app::ui::enrol_flow::CODE_ONCE,
+    crate::app::ui::enrol_flow::DOOR_OFF,
+    crate::app::ui::enrol_flow::DOOR_URL_UNKNOWN,
+    crate::app::ui::enrol_flow::NO_COMMAND,
+    crate::app::ui::enrol_flow::HTTP_WARNING,
+    crate::app::ui::enrol_flow::CONFIRM_QUESTION,
+    crate::app::ui::enrol_flow::CONFIRM_CHECK,
+    crate::app::ui::enrol_flow::CONFIRMED_WAIT,
+    crate::app::ui::enrol_flow::JOINED_LINE,
+    crate::app::ui::enrol_flow::JOINED_NEXT,
+    crate::app::ui::enrol_flow::NODE_CMD_NOTE,
+    crate::app::ui::enrol_flow::ZSH_QUOTE_NOTE,
+    crate::app::ui::enrol_flow::DENIED_LINE,
+    crate::app::ui::enrol_flow::EXPIRED_LINE,
+    crate::app::ui::enrol_flow::GONE_LINE,
+    crate::app::ui::enrol_flow::DEMO_LINE,
+    crate::app::ui::enrol_flow::WARN_ADDR_DIFFERS,
+    crate::app::ui::enrol_flow::WARN_NAME_DIFFERS,
+    crate::app::ui::enrol_flow::WARN_PUBLIC_ADDR,
+    crate::app::ui::enrol_flow::NOTE_PROPOSED,
+    crate::app::ui::enrol_flow::WARN_INFORMS,
+    crate::app::ui::enrol_flow::PEER_ID_UNUSED,
+    crate::app::ui::enrol_flow::PEER_ONLY_NOTE,
+    crate::app::ui::enrol_flow::TYPED_FINGERPRINT_HELP,
+    crate::app::ui::enrol_flow::FINGERPRINT_MISMATCH,
+    crate::app::ui::enrol_flow::FINGERPRINT_REQUIRED,
+    crate::app::ui::enrol_flow::FINGERPRINT_PENDING_HINT,
+    crate::app::ui::enrol_flow::UNKNOWN_STATE,
+    crate::app::ui::add_computer::ENROL_NOTE,
+    crate::app::ui::home::GITHUB_NO_INFO,
+    crate::app::ui::home::GITHUB_UNKNOWN,
+    crate::app::ui::home::GITHUB_SAMPLE_MARK,
+    crate::app::ui::home::GITHUB_NO_ACTIVITY,
+    crate::app::ui::home::GITHUB_LOGIN_HINT,
+    crate::app::ui::home::GITHUB_UNAVAILABLE_HINT,
+    crate::app::ui::home::GITHUB_INSTALL_HINT,
+    crate::app::ui::home::GITHUB_SAMPLE_WARN_REASON,
+    crate::app::ui::home::GITHUB_SAMPLE_OFF_REASON,
+    crate::app::ui::home::GITHUB_HOW,
+    crate::app::ui::home::LATER_PILL,
+    crate::app::ui::home::LATER_LINE,
+    crate::app::ui::home::ATTACH_EMPTY,
+    crate::app::ui::home::ATTACH_INVALID,
+    crate::app::ui::home::ATTACH_HINT,
     SOON,
-    crate::ui::agents::NOT_CHOSEN,
-    crate::ui::agents::NO_ACCOUNTS,
-    crate::ui::agents::ADD_ACCOUNT_FIRST,
-    crate::ui::agents::DEFAULTS_STORAGE_NOTE,
-    crate::ui::agents::NOT_INSTALLED_REASON,
-    crate::ui::agents::HARNESS_SOON_REASON,
-    crate::ui::agents::NO_LOGIN_WINDOW_NOTE,
-    crate::ui::agents::DEMO_ADD_NOTE,
-    crate::ui::agents::DEMO_CHOICE_NOTE,
-    crate::ui::agents::ADD_FAILED,
-    crate::ui::agents::CHECK_FAILED,
+    crate::app::ui::agents::NOT_CHOSEN,
+    crate::app::ui::agents::NO_ACCOUNTS,
+    crate::app::ui::agents::ADD_ACCOUNT_FIRST,
+    crate::app::ui::agents::DEFAULTS_STORAGE_NOTE,
+    crate::app::ui::agents::NOT_INSTALLED_REASON,
+    crate::app::ui::agents::HARNESS_SOON_REASON,
+    crate::app::ui::agents::NO_LOGIN_WINDOW_NOTE,
+    crate::app::ui::agents::DEMO_ADD_NOTE,
+    crate::app::ui::agents::DEMO_CHOICE_NOTE,
+    crate::app::ui::agents::ADD_FAILED,
+    crate::app::ui::agents::CHECK_FAILED,
     NO_PROJECT,
     NO_MEMBERS,
     PICK_FROM_LIST,
     NO_CONVERSATION,
-    crate::ui::term_pane::CONNECTING,
-    crate::ui::term_pane::NO_TERMINAL,
-    crate::ui::term_pane::FAILED,
+    crate::app::ui::term_pane::CONNECTING,
+    crate::app::ui::term_pane::NO_TERMINAL,
+    crate::app::ui::term_pane::FAILED,
     MODEL_LOCKED,
     WEB_LOADING,
     WEB_EMPTY,
@@ -381,8 +381,8 @@ fn server_machine_host(server_url: &str) -> ComputerHost {
 /// ports use the server's host. A registered computer uses the host the server reports (from
 /// `url` for an older server); a loopback host there is the server machine again, never this
 /// device. A computer registered by peer only has no host.
-pub fn computer_host(computer: &crate::server::ComputerView, server_url: &str) -> ComputerHost {
-    use crate::server::ComputerAddress;
+pub fn computer_host(computer: &crate::app::server::ComputerView, server_url: &str) -> ComputerHost {
+    use crate::app::server::ComputerAddress;
     if computer.local || computer.address == ComputerAddress::Server {
         return server_machine_host(server_url);
     }
@@ -425,10 +425,10 @@ fn usable_bound_address(address: Option<&str>) -> Option<String> {
 /// computer's other addresses (#519). A row whose address is a guess is marked unverified.
 /// A failed load is one fixed sentence; the error text is not shown.
 pub fn web_pages_from(
-    result: Result<ember_client::api::Ports, String>,
+    result: Result<crate::core::api::Ports, String>,
     computer: &ComputerHost,
 ) -> WebPagesLoad {
-    use ember_client::api::PortScope;
+    use crate::core::api::PortScope;
     let ports = match result {
         Ok(p) => p,
         Err(_) => return WebPagesLoad::Failed(WEB_FAILED.to_string()),
@@ -809,7 +809,7 @@ pub fn drawer_open_effective(show_column: bool, drawer_open: bool) -> bool {
 /// Whether the 멀티/싱글/상태 chips move to their own row: at the bottom-bar width (mockup
 /// `max-width:560px`) the toolbar has no room for them beside the project and IDE 열기 (#218).
 pub fn view_chips_below(window_dp: f32) -> bool {
-    window_dp <= crate::ui::shell::BAR_MAX_DP
+    window_dp <= crate::app::ui::shell::BAR_MAX_DP
 }
 
 /// Whether the 멀티/싱글/상태 chips show only their icons (mockup `.viewseg`: icons below the
@@ -1010,7 +1010,7 @@ pub fn ide_menu_folder(cwd: &str) -> String {
 /// to (the IDE answer's `computer_name`, e.g. a node), once that answer has arrived; before that,
 /// the session's own computer. A session with no computer of its own runs on the server, but its
 /// IDE may go to the default computer, so the session's name ("this server") would be wrong.
-pub fn ide_menu_computer(launch: Option<&Result<crate::server::IdeLaunch, String>>, session_computer: Option<&str>) -> Option<String> {
+pub fn ide_menu_computer(launch: Option<&Result<crate::app::server::IdeLaunch, String>>, session_computer: Option<&str>) -> Option<String> {
     let routed = launch.and_then(|r| r.as_ref().ok()).and_then(|l| {
         let c = &l.computer;
         c.computer_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
@@ -1032,7 +1032,7 @@ pub fn ide_menu_subtitle(computer: Option<&str>, cwd: &str) -> Option<String> {
 /// The line under an IDE's name in the menu: what this client does with it.
 /// The Ember editor opens its own window, VS Code opens the server's web IDE address in the
 /// standalone IDE window, and Gateway gets a `jetbrains-gateway://` link through the OS
-/// (`crate::ide::plan`).
+/// (`crate::app::ide::plan`).
 pub fn ide_description(kind: IdeKind) -> &'static str {
     match kind {
         IdeKind::Ember => "Ember 자체 에디터 창으로 엽니다",
@@ -1046,7 +1046,7 @@ pub fn ide_description(kind: IdeKind) -> &'static str {
 /// its fallback and offer VS Code. `None` when the launch is not loaded, failed, has no Ember
 /// target, or reports no commit (an older server leaves it out; unknown is not unsupported, and the
 /// window handles that case itself).
-pub fn ember_ide_notice(launch: Option<&Result<crate::server::IdeLaunch, String>>) -> Option<String> {
+pub fn ember_ide_notice(launch: Option<&Result<crate::app::server::IdeLaunch, String>>) -> Option<String> {
     let commit = launch?
         .as_ref()
         .ok()?
@@ -1057,7 +1057,7 @@ pub fn ember_ide_notice(launch: Option<&Result<crate::server::IdeLaunch, String>
         .as_ref()?
         .ose_commit
         .as_deref()?;
-    if ember_editor_conn::is_supported_commit(commit) {
+    if crate::editor_conn::is_supported_commit(commit) {
         return None;
     }
     let short: String = commit.trim().chars().take(12).collect();
@@ -1432,8 +1432,8 @@ pub fn environment_rows(
 /// The 오늘 토큰 tile: (value, sub line), today's tokens of the project on the UTC day (FR-U7,
 /// #332). Loading, failed and nothing-reported each say so; the cost is unknown, so no dollar
 /// figure is shown. In demo mode the load holds sample numbers from `demo.rs`.
-pub fn token_tile(load: &crate::ui::usage::Load<ember_client::api::UsageSummary>, today: &str) -> (String, String) {
-    let t = crate::ui::usage::today_tile(load, today);
+pub fn token_tile(load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>, today: &str) -> (String, String) {
+    let t = crate::app::ui::usage::today_tile(load, today);
     (t.value, t.sub)
 }
 
@@ -1733,11 +1733,11 @@ pub struct ComputerRow {
 
 /// The computers assigned to `project`. CPU and run counts exist only in the demo.
 pub fn computer_rows(
-    computers: &[ember_client::state::Computer],
+    computers: &[crate::core::state::Computer],
     project: &str,
     demo: bool,
 ) -> Vec<ComputerRow> {
-    use ember_client::state::Reachability;
+    use crate::core::state::Reachability;
     computers
         .iter()
         .filter(|c| c.projects.iter().any(|p| p == project))
@@ -1876,10 +1876,10 @@ mod tests {
     }
 
     use super::*;
-    use crate::ide::IdeKind;
-    use crate::ui::project::{Member, ProjectBox};
+    use crate::app::ide::IdeKind;
+    use crate::app::ui::project::{Member, ProjectBox};
     use dioxus_compose::prelude::WindowSizeClass;
-    use ember_client::LauncherStatus;
+    use crate::core::LauncherStatus;
 
     fn member(id: &str, status: LauncherStatus, leader: bool, at: i64) -> Member {
         Member {
@@ -1936,7 +1936,7 @@ mod tests {
 
     #[test]
     fn fr_l18_view_and_pane_tabs_survive_a_restart() {
-        use crate::prefs::{Prefs, load, save};
+        use crate::app::prefs::{Prefs, load, save};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
         let mut p = Prefs::default();
@@ -2207,12 +2207,12 @@ mod tests {
         }
     }
 
-    fn launch_with_commit(commit: Option<&str>) -> crate::server::IdeLaunch {
-        crate::demo::ide_launch_with(
+    fn launch_with_commit(commit: Option<&str>) -> crate::app::server::IdeLaunch {
+        crate::app::demo::ide_launch_with(
             "s",
             "p",
             "/w",
-            Some(ember_client::wire::EmberOseConnection {
+            Some(crate::core::wire::EmberOseConnection {
                 endpoint: "http://127.0.0.1:9000".into(),
                 relay: None,
                 path: String::new(),
@@ -2228,11 +2228,11 @@ mod tests {
         let unsupported = Ok(launch_with_commit(Some(other)));
         let n = ember_ide_notice(Some(&unsupported)).expect("an unsupported commit is noted");
         assert!(n.contains(&other[..12]) && !n.contains(&other[..13]) && n.contains("VS Code"));
-        let pinned = Ok(launch_with_commit(Some(ember_editor_conn::PINNED_COMMIT)));
+        let pinned = Ok(launch_with_commit(Some(crate::editor_conn::PINNED_COMMIT)));
         assert_eq!(ember_ide_notice(Some(&pinned)), None);
         let unknown = Ok(launch_with_commit(None));
         assert_eq!(ember_ide_notice(Some(&unknown)), None);
-        let failed: Result<crate::server::IdeLaunch, String> = Err("down".into());
+        let failed: Result<crate::app::server::IdeLaunch, String> = Err("down".into());
         assert_eq!(ember_ide_notice(Some(&failed)), None);
         assert_eq!(ember_ide_notice(None), None);
         let mut no_ember = launch_with_commit(Some(other));
@@ -2271,11 +2271,11 @@ mod tests {
         // #1064: the head names the computer the IDE is routed to (a node), not the session's
         // "this server", once the IDE answer is in; before it, the session's computer.
         let launch = |computer_name: Option<&str>| {
-            Ok(crate::server::IdeLaunch {
+            Ok(crate::app::server::IdeLaunch {
                 session: "s".into(),
                 project: "p".into(),
                 folder: "/w/demo".into(),
-                computer: crate::server::IdeComputer { name: "3759f352".into(), local: false, computer_name: computer_name.map(str::to_string) },
+                computer: crate::app::server::IdeComputer { name: "3759f352".into(), local: false, computer_name: computer_name.map(str::to_string) },
                 targets: vec![],
                 default_ide: None,
             })
@@ -2521,7 +2521,7 @@ mod tests {
 
     #[test]
     fn fr_l5_environment_rows_come_from_the_record() {
-        let rec: ember_client::wire::SessionRecord = serde_json::from_value(serde_json::json!({
+        let rec: crate::core::wire::SessionRecord = serde_json::from_value(serde_json::json!({
             "id": "s1", "project": "ember", "agent": "codex", "cwd": "/w/ember",
             "model": "o3", "status": "idle", "title": "t",
             "created_at": 1, "updated_at": 2, "last_seq": 3
@@ -2544,12 +2544,12 @@ mod tests {
 
     // ---- FR-L18 web pages (#326) -------------------------------------------------------------
 
-    fn lp(port: u16, scope: ember_client::api::PortScope, process: &str) -> ember_client::api::ListeningPort {
-        ember_client::api::ListeningPort { port, scope, process: process.into(), ..Default::default() }
+    fn lp(port: u16, scope: crate::core::api::PortScope, process: &str) -> crate::core::api::ListeningPort {
+        crate::core::api::ListeningPort { port, scope, process: process.into(), ..Default::default() }
     }
 
-    fn ports_of(v: Vec<ember_client::api::ListeningPort>) -> ember_client::api::Ports {
-        ember_client::api::Ports { ports: v, supported: true }
+    fn ports_of(v: Vec<crate::core::api::ListeningPort>) -> crate::core::api::Ports {
+        crate::core::api::Ports { ports: v, supported: true }
     }
 
     fn remote(host: &str) -> ComputerHost {
@@ -2569,8 +2569,8 @@ mod tests {
     }
 
     /// A port bound to one specific address.
-    fn bound(port: u16, scope: ember_client::api::PortScope, address: &str) -> ember_client::api::ListeningPort {
-        ember_client::api::ListeningPort { port, scope, address: Some(address.into()), ..Default::default() }
+    fn bound(port: u16, scope: crate::core::api::PortScope, address: &str) -> crate::core::api::ListeningPort {
+        crate::core::api::ListeningPort { port, scope, address: Some(address.into()), ..Default::default() }
     }
 
     fn ready(l: WebPagesLoad) -> Vec<WebPage> {
@@ -2580,7 +2580,7 @@ mod tests {
         }
     }
 
-    use crate::server::{ComputerAddress, ComputerView};
+    use crate::app::server::{ComputerAddress, ComputerView};
 
     fn view(local: bool, address: ComputerAddress) -> ComputerView {
         ComputerView { id: "c1".into(), name: "box".into(), local, url: String::new(), peer: None, address }
@@ -2596,7 +2596,7 @@ mod tests {
 
     #[test]
     fn fr_l18_web_lan_port_opens_on_the_computer_host() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let pages = ready(web_pages_from(Ok(ports_of(vec![lp(3000, Lan, "node"), lp(80, Any, "nginx")])), &remote("192.168.0.10")));
         assert_eq!(pages[0].url.as_deref(), Some("http://192.168.0.10:80"));
         assert_eq!(pages[0].label, "http://192.168.0.10:80 (nginx)");
@@ -2606,7 +2606,7 @@ mod tests {
 
     #[test]
     fn fr_l18_web_loopback_opens_only_on_the_local_computer() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let l = ready(web_pages_from(Ok(ports_of(vec![lp(5173, Loopback, "vite")])), &local_host()));
         assert_eq!(l[0].url.as_deref(), Some("http://127.0.0.1:5173"));
         assert_eq!(l[0].label, "http://127.0.0.1:5173 (vite)");
@@ -2618,14 +2618,14 @@ mod tests {
 
     #[test]
     fn fr_l18_web_lan_port_on_the_local_computer_uses_loopback() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let l = ready(web_pages_from(Ok(ports_of(vec![lp(3000, Lan, "node")])), &local_host()));
         assert_eq!(l[0].url.as_deref(), Some("http://127.0.0.1:3000"));
     }
 
     #[test]
     fn fr_l18_web_peer_addressed_computer_has_no_url() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let none = no_host(NoHost::Unknown);
         let l = ready(web_pages_from(Ok(ports_of(vec![lp(3000, Any, ""), lp(4000, Lan, "bun")])), &none));
         assert_eq!(l[0].url, None);
@@ -2636,14 +2636,14 @@ mod tests {
 
     #[test]
     fn fr_l18_web_ipv6_host_is_bracketed() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let l = ready(web_pages_from(Ok(ports_of(vec![lp(3000, Lan, "node")])), &remote("fd00::1")));
         assert_eq!(l[0].url.as_deref(), Some("http://[fd00::1]:3000"));
     }
 
     #[test]
     fn fr_l18_web_sorts_by_port_and_drops_duplicates() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let v = vec![lp(6006, Lan, "a"), lp(3000, Lan, "node"), lp(3000, Any, "node"), lp(80, Lan, "n")];
         let l = ready(web_pages_from(Ok(ports_of(v)), &remote("h")));
         let ports: Vec<_> = l.iter().map(|w| w.url.clone().unwrap()).collect();
@@ -2653,7 +2653,7 @@ mod tests {
     #[test]
     fn fr_l18_web_unsupported_empty_and_failed() {
         let h = remote("h");
-        let unsupported = ember_client::api::Ports { ports: Vec::new(), supported: false };
+        let unsupported = crate::core::api::Ports { ports: Vec::new(), supported: false };
         assert_eq!(web_pages_from(Ok(unsupported), &h), WebPagesLoad::Unsupported);
         assert_eq!(web_pages_from(Ok(ports_of(Vec::new())), &h), WebPagesLoad::Empty);
         assert_eq!(
@@ -2681,7 +2681,7 @@ mod tests {
     fn fr_l18_web_loading_row_has_a_spinner_and_no_other_state_does() {
         assert_eq!(web_menu_loading(&WebPagesLoad::Loading), Some("불러오는 중입니다"));
         assert_eq!(web_tap(&WebPagesLoad::Loading, 0), WebTap::Nothing);
-        let ready = web_pages_from(Ok(ports_of(vec![lp(3000, ember_client::api::PortScope::Lan, "node")])), &remote("h"));
+        let ready = web_pages_from(Ok(ports_of(vec![lp(3000, crate::core::api::PortScope::Lan, "node")])), &remote("h"));
         for other in [WebPagesLoad::Empty, WebPagesLoad::Unsupported, WebPagesLoad::Failed("x".into()), ready] {
             assert_eq!(web_menu_loading(&other), None, "{other:?}");
         }
@@ -2689,7 +2689,7 @@ mod tests {
 
     #[test]
     fn fr_l18_web_menu_lines_and_taps() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let load = web_pages_from(Ok(ports_of(vec![lp(3000, Lan, "node"), lp(5173, Loopback, "vite")])), &remote("h"));
         assert_eq!(web_menu_lines(&load), ["http://h:3000 (node)", ":5173 (vite)"]);
         assert_eq!(web_tap(&load, 0), WebTap::Open("http://h:3000".into()));
@@ -2726,7 +2726,7 @@ mod tests {
 
     #[test]
     fn fr_l10_4_web_menu_rows_split_the_address_from_the_process_and_mark_detected_ones() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         assert_eq!(WEB_MENU_HEAD, "웹 페이지 열기");
         let load = web_pages_from(Ok(ports_of(vec![lp(3000, Lan, "node"), lp(5173, Loopback, "vite")])), &remote("h"));
         let rows = web_menu_items(&load);
@@ -2842,7 +2842,7 @@ mod tests {
     /// mark, and the tap opens it and says why it may not open.
     #[test]
     fn fr_l18_web_unverified_address_is_marked_and_still_opens() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let host = computer_host(&server_view(), "https://ember.example.com");
         let load = web_pages_from(Ok(ports_of(vec![lp(3000, Any, "node"), lp(5173, Loopback, "vite")])), &host);
         let pages = ready(load.clone());
@@ -2873,7 +2873,7 @@ mod tests {
     /// #519 (1), state "no host for a peer-only computer": its own sentence, not "unknown".
     #[test]
     fn fr_l18_web_peer_only_computer_says_it_has_no_host() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let host = computer_host(&view(false, ComputerAddress::Peer), "http://192.168.0.5:8740");
         assert_eq!(host, no_host(NoHost::PeerComputer));
         let load = web_pages_from(Ok(ports_of(vec![lp(3000, Any, "node")])), &host);
@@ -2888,7 +2888,7 @@ mod tests {
     /// #519 (2): a server reached as a peer (`peer:<id>`, FR-N9) has no host either.
     #[test]
     fn fr_l18_web_server_reached_as_a_peer_has_no_host() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let host = computer_host(&server_view(), "peer:abcd1234");
         assert_eq!(host, no_host(NoHost::PeerServer));
         let pages = ready(web_pages_from(Ok(ports_of(vec![lp(3000, Lan, "node"), lp(5173, Loopback, "vite")])), &host));
@@ -2900,7 +2900,7 @@ mod tests {
     /// #519 (3): a port bound to one specific address opens on that address.
     #[test]
     fn fr_l18_web_bound_address_is_used_instead_of_loopback_or_the_host() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         // On this machine: not 127.0.0.1, which a specific bind does not answer on.
         let l = ready(web_pages_from(
             Ok(ports_of(vec![bound(3000, Lan, "192.168.0.7"), bound(4000, Loopback, "::1"), bound(5000, Loopback, "127.0.0.2")])),
@@ -2924,7 +2924,7 @@ mod tests {
     /// A bound address that cannot be used as it is falls back to the computer's host.
     #[test]
     fn fr_l18_web_bound_address_that_is_not_usable_is_ignored() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         let v = vec![
             bound(3000, Lan, "fe80::1"),
             bound(3001, Lan, "evil.example/x"),
@@ -2948,7 +2948,7 @@ mod tests {
     /// nothing says this device can reach it.
     #[test]
     fn fr_l18_web_bound_address_is_unverified_when_the_computer_host_is_not_known() {
-        use ember_client::api::PortScope::*;
+        use crate::core::api::PortScope::*;
         for host in [no_host(NoHost::PeerComputer), no_host(NoHost::PeerServer), guessed("ember.example.com")] {
             let r = ready(web_pages_from(Ok(ports_of(vec![bound(3000, Lan, "192.168.0.7")])), &host));
             assert_eq!(r[0].url.as_deref(), Some("http://192.168.0.7:3000"), "{host:?}");
@@ -2994,7 +2994,7 @@ mod tests {
         assert!(UI_STRINGS.contains(&"준비 중입니다"));
     }
 
-    use ember_client::state::{Computer, Reachability};
+    use crate::core::state::{Computer, Reachability};
 
     fn comp(name: &str, projects: &[&str], r: Reachability) -> Computer {
         Computer {
@@ -3038,10 +3038,10 @@ mod tests {
         assert!(token_rows(false, &ms).is_empty());
         assert_eq!(PR_EMPTY, "서버 데이터를 기다리고 있습니다");
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
-        use crate::ui::usage::Load;
+        use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
         assert_eq!(token_tile(&Load::Failed("x".into()), "2026-11-06").1, "불러오지 못했습니다");
-        let empty = Load::Ready(ember_client::api::UsageSummary::default());
+        let empty = Load::Ready(crate::core::api::UsageSummary::default());
         assert_eq!(token_tile(&empty, "2026-11-06"), ("-".to_string(), "보고된 사용량이 없습니다".to_string()));
     }
 
@@ -3051,11 +3051,11 @@ mod tests {
         assert!(pr_rows(true).len() >= 2);
         assert!(!subagent_tree(true, &ms).is_empty());
         assert!(!token_rows(true, &ms).is_empty());
-        let now = crate::demo::now_ms();
-        let mut sample = crate::demo::usage_summary(now);
-        let today = crate::demo::day_string(now);
+        let now = crate::app::demo::now_ms();
+        let mut sample = crate::app::demo::usage_summary(now);
+        let today = crate::app::demo::day_string(now);
         sample.days.retain(|d| d.day == today);
-        let (value, sub) = token_tile(&crate::ui::usage::Load::Ready(sample), &today);
+        let (value, sub) = token_tile(&crate::app::ui::usage::Load::Ready(sample), &today);
         assert_ne!(value, "-");
         assert!(sub.contains("UTC 기준") && !sub.contains('$'));
     }

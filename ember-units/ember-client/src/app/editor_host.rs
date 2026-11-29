@@ -2,10 +2,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use dioxus_compose::prelude::*;
-use ember_editor::{ConnectOutcome, EditorSession, SessionConfig, SessionUpdate, StorageHub, WidgetEvent};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor::{ConnectOutcome, EditorSession, SessionConfig, SessionUpdate, StorageHub, WidgetEvent};
+use crate::editor_conn::uri::UriComponents;
 use tokio::sync::mpsc;
-use crate::ui::editor::EditorTarget;
+use crate::app::ui::editor::EditorTarget;
 
 /// Canonical server key scoping one in-process [`StorageHub`], so two windows on the same server
 /// share `globalState` updates while windows on different servers stay isolated.
@@ -19,7 +19,7 @@ pub(crate) fn canonical_server_key(target: &EditorTarget) -> String {
         return format!("relay:{server}:{}", target.relay.trim());
     }
     let host = if target.endpoint.trim().is_empty() { "localhost" } else { target.endpoint.trim() };
-    format!("direct:{}", ember_editor::storage::canonicalize_authority(host))
+    format!("direct:{}", crate::editor::storage::canonicalize_authority(host))
 }
 
 /// Process-local pool owning one [`StorageHub`] per canonical server key.
@@ -50,7 +50,7 @@ pub(crate) fn session_config_for(target: &EditorTarget, hubs: &StorageHubPool) -
     if !target.ose_path.trim().is_empty() {
         config.path = target.ose_path.trim().to_owned();
     }
-    config.ticket = ember_editor_conn::handshake::Ticket::new(target.ticket.clone());
+    config.ticket = crate::editor_conn::handshake::Ticket::new(target.ticket.clone());
     config.storage_hub = Some(hubs.hub_for(target));
     config
 }
@@ -88,26 +88,26 @@ pub enum HostCommand {
     ExecuteCommand(String),
     /// Search the project folder (FR-E7). `debounce` waits for a pause in typing first; a newer search
     /// replaces one still waiting.
-    Search { id: u64, request: ember_editor::search::SearchRequest, debounce: bool },
+    Search { id: u64, request: crate::editor::search::SearchRequest, debounce: bool },
     /// A debounced search whose pause is over (sent by the host to itself).
-    SearchNow { id: u64, request: ember_editor::search::SearchRequest },
+    SearchNow { id: u64, request: crate::editor::search::SearchRequest },
     CancelSearch(u64),
     /// A language feature at the caret: completion, definition, rename and the rest (FR-L31.13).
-    Language(ember_editor::LanguageRequest),
-    Debug(ember_editor::debugger::DebugRequest),
+    Language(crate::editor::LanguageRequest),
+    Debug(crate::editor::debugger::DebugRequest),
     /// Open `.vscode/launch.json`, first writing `text` there when the file does not exist
     /// (FR-L31.42). An existing file is never overwritten.
     OpenLaunchJson { text: String },
-    Replace { id: u64, request: ember_editor::search::ReplaceRequest },
+    Replace { id: u64, request: crate::editor::search::ReplaceRequest },
     /// Discard working-tree changes for a file by reading it through the session, reconstructing
     /// the base text from `diff`, and writing it back only if reading succeeds.
-    DiscardFile { path: String, diff: crate::ui::vcs::FileDiff },
+    DiscardFile { path: String, diff: crate::app::ui::vcs::FileDiff },
     /// The status bar's pickers (FR-L31.7): line ending, encoding, language mode of an open file.
-    SetEol { path: String, eol: ember_editor::Eol },
-    SetEncoding { path: String, encoding: ember_editor::Encoding, mode: ember_editor::EncodingMode },
+    SetEol { path: String, eol: crate::editor::Eol },
+    SetEncoding { path: String, encoding: crate::editor::Encoding, mode: crate::editor::EncodingMode },
     SetLanguage { path: String, language_id: Option<String> },
     /// One choice of the indentation pick for an open file: its own options, or its leading whitespace.
-    SetIndentation { path: String, action: ember_editor::IndentationAction },
+    SetIndentation { path: String, action: crate::editor::IndentationAction },
     /// The answer to the workspace trust prompt (FR-L31.18); the window has saved it already.
     DecideTrust(bool),
     /// Answer extension message `id` with the chosen button's handle, or `undefined` (FR-L31.16).
@@ -118,16 +118,16 @@ pub enum HostCommand {
     LoadTasks,
     /// What a task's problem matchers found (FR-L31.42): the markers of `owner` per path, `None`
     /// removing them, for the problems and the squiggles.
-    TaskMarkers { owner: String, entries: Vec<(String, Option<Vec<ember_editor_conn::exthost::MarkerData>>)> },
+    TaskMarkers { owner: String, entries: Vec<(String, Option<Vec<crate::editor_conn::exthost::MarkerData>>)> },
     /// Read the extension scan again on the management connection (FR-L31.14): after an install,
     /// an uninstall, or on the panel's refresh.
     RescanExtensions,
     /// Write one setting into the user's or the workspace's settings.json; `None` removes the key (FR-L31.17).
-    WriteSetting { scope: ember_editor::SettingsScope, key: String, value: Option<serde_json::Value> },
+    WriteSetting { scope: crate::editor::SettingsScope, key: String, value: Option<serde_json::Value> },
     /// Open a settings file as a document, making it first when it is not there (FR-L31.17).
-    OpenSettingsFile(crate::ui::editor_settings::SettingsFile),
+    OpenSettingsFile(crate::app::ui::editor_settings::SettingsFile),
     /// An event from an extension webview panel or view in the window (FR-E8).
-    Webview(ember_editor::webview::WebviewEvent),
+    Webview(crate::editor::webview::WebviewEvent),
 }
 
 #[derive(Default)]
@@ -150,7 +150,7 @@ pub struct HostState {
     /// Every directory listed so far, by path, for the explorer tree.
     pub listings: std::collections::HashMap<String, Vec<(String, u32)>>,
     /// The files below the project folder as palette items (sorted), as far as the index has got.
-    pub file_items: Arc<Vec<crate::ui::palette::Item>>,
+    pub file_items: Arc<Vec<crate::app::ui::palette::Item>>,
     /// Monotonically increasing generation number for index walks.
     pub index_generation: u64,
     /// The index is still being built.
@@ -164,31 +164,31 @@ pub struct HostState {
     /// (old, new) paths an explorer edit renamed, for the window to move their tabs.
     pub renamed: Vec<(String, String)>,
     /// Extension commands from contributes.commands.
-    pub extension_commands: Vec<ember_editor::ContributedCommand>,
+    pub extension_commands: Vec<crate::editor::ContributedCommand>,
     /// The languages for the language mode picker (FR-L31.7).
-    pub languages: Vec<ember_editor::LanguageInfo>,
+    pub languages: Vec<crate::editor::LanguageInfo>,
     /// The search panel's matches and the last replace's report (FR-E7).
-    pub search: crate::ui::editor_search::SearchResults,
+    pub search: crate::app::ui::editor_search::SearchResults,
     /// The tasks of `.vscode/tasks.json` (FR-L31.16); `None` until the 실행 window asks.
-    pub tasks: Option<crate::ui::editor_tasks::TasksLoad>,
+    pub tasks: Option<crate::app::ui::editor_tasks::TasksLoad>,
     /// The extensions the OSE has and the ones the extension host runs (FR-L31.14).
-    pub extensions: crate::ui::editor_extensions::ExtensionScan,
+    pub extensions: crate::app::ui::editor_extensions::ExtensionScan,
     /// The debuggers the running extensions contribute, for creating `launch.json` (FR-L31.42).
-    pub debuggers: Vec<ember_editor::debugger::launch::DebuggerContribution>,
+    pub debuggers: Vec<crate::editor::debugger::launch::DebuggerContribution>,
     /// The problem matchers of tasks: Code-OSS's and the running extensions' (FR-L31.42); `None`
     /// before the first connection, when only the built-ins are known.
-    pub problem_matchers: Option<std::sync::Arc<ember_editor::problem_matcher::Registry>>,
+    pub problem_matchers: Option<std::sync::Arc<crate::editor::problem_matcher::Registry>>,
     /// The settings of every scope, the list the settings view shows and the user's key bindings (FR-L31.17).
-    pub settings: crate::ui::editor_settings::SettingsState,
+    pub settings: crate::app::ui::editor_settings::SettingsState,
     /// The language features' sheet, messages and symbols (FR-L31.13).
-    pub language: crate::ui::editor_language::LanguageState,
+    pub language: crate::app::ui::editor_language::LanguageState,
     pub updates: Vec<SessionUpdate>,
     /// Workspace trust of the folder: the prompt and the restricted-mode banner (FR-L31.18).
-    pub trust: crate::ui::workspace_trust::TrustState,
+    pub trust: crate::app::ui::workspace_trust::TrustState,
     /// The server is a Code-OSS commit this editor does not support (or one it cannot read), so the
     /// window does not connect and offers VS Code instead (SPEC FR-E10, #32). Never set for a
     /// network or auth error, which stay [`HostState::error`].
-    pub fallback: Option<ember_editor::fallback::FallbackTarget>,
+    pub fallback: Option<crate::editor::fallback::FallbackTarget>,
 }
 
 const CONNECT_ERROR: &str = "서버에 연결할 수 없습니다";
@@ -201,7 +201,7 @@ impl HostState {
 
     /// The server is not a supported Code-OSS commit: the window shows the fallback instead of
     /// the editor (SPEC FR-E10). It does not retry: another attempt meets the same server.
-    pub fn fall_back(&mut self, target: ember_editor::fallback::FallbackTarget) {
+    pub fn fall_back(&mut self, target: crate::editor::fallback::FallbackTarget) {
         self.connected = false;
         self.reconnecting = false;
         self.error = None;
@@ -252,7 +252,7 @@ impl HostState {
 
     /// Forget the listings of a path that was deleted or renamed and of everything below it.
     pub fn forget_below(&mut self, path: &str) {
-        self.listings.retain(|dir, _| !crate::ui::editor::is_at_or_below(dir, path));
+        self.listings.retain(|dir, _| !crate::app::ui::editor::is_at_or_below(dir, path));
     }
 
     /// Handle one session update: search and replace results go to the search panel, connection loss is
@@ -291,10 +291,10 @@ pub const INDEX_PUBLISH_EVERY: usize = 200;
 
 /// Walks the project below `root`, breadth first, through the OSE file channel and keeps `shared`
 /// up to date: the files so far every few hundred directories and the finished list at the end.
-/// Directories the index does not enter are named by [`crate::ui::palette::skipped_directory`]; a
+/// Directories the index does not enter are named by [`crate::app::ui::palette::skipped_directory`]; a
 /// symbolic link to a directory is not followed.
-async fn index_files(lister: ember_editor::DirLister, root: String, shared: Arc<Mutex<HostState>>, mut revision: SyncSignal<u64>, generation: u64) {
-    use ember_editor_conn::remote_fs::file_type::{DIRECTORY, SYMBOLIC_LINK};
+async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc<Mutex<HostState>>, mut revision: SyncSignal<u64>, generation: u64) {
+    use crate::editor_conn::remote_fs::file_type::{DIRECTORY, SYMBOLIC_LINK};
     let mut files: Vec<String> = Vec::new();
     let mut queue = std::collections::VecDeque::from([root.clone()]);
     let mut visited = 0usize;
@@ -314,9 +314,9 @@ async fn index_files(lister: ember_editor::DirLister, root: String, shared: Arc<
         let Ok(entries) = lister.read_dir(&dir).await else { continue };
         let siblings: Vec<(String, u32)> = entries.clone();
         for (name, kind) in entries {
-            let path = crate::ui::editor_workbench::join_path(&dir, &name);
+            let path = crate::app::ui::editor_workbench::join_path(&dir, &name);
             if kind & DIRECTORY != 0 {
-                if !crate::ui::palette::skipped_directory(&name, &siblings) && kind & SYMBOLIC_LINK == 0 {
+                if !crate::app::ui::palette::skipped_directory(&name, &siblings) && kind & SYMBOLIC_LINK == 0 {
                     queue.push_back(path);
                 }
             } else if name != ".DS_Store" {
@@ -335,7 +335,7 @@ async fn index_files(lister: ember_editor::DirLister, root: String, shared: Arc<
             if state.index_generation != generation {
                 return;
             }
-            state.file_items = Arc::new(crate::ui::palette::file_items(&root, &files));
+            state.file_items = Arc::new(crate::app::ui::palette::file_items(&root, &files));
             drop(state);
             *revision.write() += 1;
         }
@@ -345,7 +345,7 @@ async fn index_files(lister: ember_editor::DirLister, root: String, shared: Arc<
         if state.index_generation != generation {
             return;
         }
-        state.file_items = Arc::new(crate::ui::palette::file_items(&root, &files));
+        state.file_items = Arc::new(crate::app::ui::palette::file_items(&root, &files));
         state.index_running = false;
         state.index_capped = capped;
     }
@@ -361,13 +361,13 @@ fn parent_of(path: &str) -> String {
 
 /// After an explorer edit: record a failure for the window, then list the parent again so the tree
 /// shows what is on disk.
-async fn finish_edit(session: &ember_editor::EditorSession, shared: &Arc<Mutex<HostState>>, action: &str, parent: &str, result: Result<(), ember_editor::Error>) {
+async fn finish_edit(session: &crate::editor::EditorSession, shared: &Arc<Mutex<HostState>>, action: &str, parent: &str, result: Result<(), crate::editor::Error>) {
     if let Err(error) = result {
         // The window shows a Korean reason; the server's own text goes to the log.
         tracing::warn!("explorer edit failed ({action}): {error}");
         let text = match &error {
-            ember_editor::Error::Path(path) => format!("{action} 실패: {path}"),
-            other => crate::ui::editor::edit_failure_text(action, &other.to_string()),
+            crate::editor::Error::Path(path) => format!("{action} 실패: {path}"),
+            other => crate::app::ui::editor::edit_failure_text(action, &other.to_string()),
         };
         shared.lock().unwrap().edit_errors.push(text);
     }
@@ -377,12 +377,12 @@ async fn finish_edit(session: &ember_editor::EditorSession, shared: &Arc<Mutex<H
 
 /// The path of `.vscode/launch.json` in `folder`.
 pub fn launch_json_path(folder: &str) -> String {
-    format!("{}/{}", folder.trim_end_matches('/'), ember_editor::debugger::launch::LAUNCH_JSON)
+    format!("{}/{}", folder.trim_end_matches('/'), crate::editor::debugger::launch::LAUNCH_JSON)
 }
 
 /// `.vscode/launch.json` of `folder`, written with `text` when it is not there (FR-L31.42). An
 /// existing file is kept as it is, as Code-OSS opens it instead of writing it again.
-async fn ensure_launch_json(session: &ember_editor::EditorSession, folder: &str, text: &str) -> Result<String, ember_editor::Error> {
+async fn ensure_launch_json(session: &crate::editor::EditorSession, folder: &str, text: &str) -> Result<String, crate::editor::Error> {
     let path = launch_json_path(folder);
     if session.stat(&session.uri(&path)).await.is_ok() {
         return Ok(path);
@@ -421,19 +421,19 @@ pub struct EditorHost {
 
 impl EditorHost {
     pub fn start(target: EditorTarget, mut revision: SyncSignal<u64>) -> Self {
-        let saved = crate::ui::workspace_trust::decision(
-            &crate::services::services().ui.prefs.get_untracked().workspace_trust,
+        let saved = crate::app::ui::workspace_trust::decision(
+            &crate::app::services::services().ui.prefs.get_untracked().workspace_trust,
             &target.computer,
             &target.folder,
         );
-        let trust = crate::ui::workspace_trust::TrustState::at_open(saved);
+        let trust = crate::app::ui::workspace_trust::TrustState::at_open(saved);
         let state = Arc::new(Mutex::new(HostState { trust, ..HostState::default() }));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let shared = state.clone();
         let self_tx = tx.clone();
         // Extensions the user disabled on this computer are scanned but not run (FR-L31.14).
-        let disabled_extensions = crate::services::services().ui.prefs.get_untracked().disabled_extensions_for(&target.computer);
-        crate::services::services().rt.spawn(async move {
+        let disabled_extensions = crate::app::services::services().ui.prefs.get_untracked().disabled_extensions_for(&target.computer);
+        crate::app::services::services().rt.spawn(async move {
             // A relay route alone is enough: the OSE is reached through the server (FR-N9.1).
             if target.endpoint.trim().is_empty() && target.relay.trim().is_empty() {
                 shared.lock().unwrap().error = HostState::missing_endpoint().error;
@@ -453,8 +453,8 @@ impl EditorHost {
                 config.disabled_extensions = disabled_extensions.clone();
                 // Settings (FR-L31.17): the user's files are on this machine, the workspace's and the
                 // server's own are read by the session while it connects.
-                let user_files = crate::ui::editor_settings::UserFiles::in_dir(crate::services::services().config.editor_user_dir());
-                let (user_layer, user_error) = crate::ui::editor_settings::read_user_layer(&user_files);
+                let user_files = crate::app::ui::editor_settings::UserFiles::in_dir(crate::app::services::services().config.editor_user_dir());
+                let (user_layer, user_error) = crate::app::ui::editor_settings::read_user_layer(&user_files);
                 config.user_settings = user_layer;
                 config.user_files = user_files.paths();
                 config.server_settings = true;
@@ -468,11 +468,11 @@ impl EditorHost {
                 let connected = if target.relay.trim().is_empty() {
                     EditorSession::connect_tcp_or_fallback(config).await
                 } else {
-                    let reach = crate::editor_reach::reach_for(&target.server_url);
+                    let reach = crate::app::editor_reach::reach_for(&target.server_url);
                     let relay = target.relay.clone();
                     EditorSession::connect_or_fallback(config, move || {
                         let (reach, relay) = (reach.clone(), relay.clone());
-                        async move { crate::editor_reach::dial(&reach, &relay).await }
+                        async move { crate::app::editor_reach::dial(&reach, &relay).await }
                     })
                     .await
                 };
@@ -507,21 +507,21 @@ impl EditorHost {
                         if let Ok(entries) = entries { state.set_dir_listing(&root, Ok::<_, String>(entries)); }
                     }
                     // The scopes this session read, on the first connection and after a reconnect (FR-L31.17).
-                    state.settings = crate::ui::editor_settings::start_state(&session, &user_files, user_error);
+                    state.settings = crate::app::ui::editor_settings::start_state(&session, &user_files, user_error);
                     // The scan of this connection, on the first one and after a reconnect (FR-L31.14).
                     state.extensions.connected(session.installed_extensions().to_vec(), session.running_extensions());
                     state.debuggers = session.debuggers().to_vec();
                     state.problem_matchers = Some(session.problem_matchers().clone());
-                    if attempt == 1 && crate::ui::editor_extensions::capture_hook().is_some_and(|c| c.adds_samples()) {
+                    if attempt == 1 && crate::app::ui::editor_extensions::capture_hook().is_some_and(|c| c.adds_samples()) {
                         state.extensions.add_capture_samples();
                     }
                 }
-                let _ = session.debug(ember_editor::debugger::DebugRequest::ListConfigurations);
+                let _ = session.debug(crate::editor::debugger::DebugRequest::ListConfigurations);
                 // The breakpoints the workspace kept (FR-L31.42, Code-OSS `DebugStorage`), on the first
                 // connection and after a reconnect, whose session starts with an empty registry.
-                let kept = crate::services::services().ui.prefs.get_untracked().debug_store(&target.computer, &target.folder).breakpoints;
+                let kept = crate::app::services::services().ui.prefs.get_untracked().debug_store(&target.computer, &target.folder).breakpoints;
                 if !kept.is_empty() {
-                    let _ = session.debug(ember_editor::debugger::DebugRequest::RestoreBreakpoints(kept));
+                    let _ = session.debug(crate::editor::debugger::DebugRequest::RestoreBreakpoints(kept));
                 }
                 *revision.write() += 1;
                 let mut index_task: Option<tokio::task::JoinHandle<()>> = None;
@@ -566,7 +566,7 @@ impl EditorHost {
                                 let shared_bg = Arc::clone(&shared);
                                 let mut rev = revision;
                                 tokio::spawn(async move {
-                                    let name = crate::ui::editor::base_name(&path);
+                                    let name = crate::app::ui::editor::base_name(&path);
                                     if is_dir {
                                         shared_bg.lock().unwrap().edit_errors.push(format!("폴더를 삭제하는 중입니다: {name}"));
                                         *rev.write() += 1;
@@ -632,7 +632,7 @@ impl EditorHost {
                                 let parent = parent_of(&path);
                                 if !diff.hunks.is_empty() {
                                     let cur = session.read_file_text(&path).await;
-                                    let result = match crate::ui::editor_scm::reconstruct_base_from_read(|| cur, &diff) {
+                                    let result = match crate::app::ui::editor_scm::reconstruct_base_from_read(|| cur, &diff) {
                                         Ok(base) => {
                                             let write_res = session.write_file(&path, base.as_bytes()).await;
                                             if write_res.is_ok() {
@@ -680,7 +680,7 @@ impl EditorHost {
                                 if debounce {
                                     let tx = self_tx.clone();
                                     tokio::spawn(async move {
-                                        tokio::time::sleep(std::time::Duration::from_millis(crate::ui::editor_search::SEARCH_DEBOUNCE_MS)).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(crate::app::ui::editor_search::SEARCH_DEBOUNCE_MS)).await;
                                         let _ = tx.send(HostCommand::SearchNow { id, request });
                                     });
                                 } else {
@@ -704,7 +704,7 @@ impl EditorHost {
                                         let uri = session.document_uri(&path);
                                         let _ = session.open(uri.clone());
                                         let _ = session.focus(uri);
-                                        let _ = session.debug(ember_editor::debugger::DebugRequest::ListConfigurations);
+                                        let _ = session.debug(crate::editor::debugger::DebugRequest::ListConfigurations);
                                     }
                                     Err(error) => {
                                         tracing::warn!("launch.json: {error}");
@@ -715,24 +715,24 @@ impl EditorHost {
                             Some(HostCommand::AnswerMessage { id, handle }) => { let _ = session.answer_message(id, handle); }
                             Some(HostCommand::ActiveOutputChannel(id)) => { let _ = session.set_active_output_channel(id); }
                             Some(HostCommand::LoadTasks) => {
-                                shared.lock().unwrap().tasks = Some(crate::ui::editor_tasks::TasksLoad::Loading);
+                                shared.lock().unwrap().tasks = Some(crate::app::ui::editor_tasks::TasksLoad::Loading);
                                 *revision.write() += 1;
-                                let read = session.read_file_text(&crate::ui::editor_tasks::tasks_json_path(&root)).await;
-                                shared.lock().unwrap().tasks = Some(crate::ui::editor_tasks::TasksLoad::from_read(read.map_err(|e| e.to_string())));
+                                let read = session.read_file_text(&crate::app::ui::editor_tasks::tasks_json_path(&root)).await;
+                                shared.lock().unwrap().tasks = Some(crate::app::ui::editor_tasks::TasksLoad::from_read(read.map_err(|e| e.to_string())));
                                 *revision.write() += 1;
                             }
                             // The settings view and webview panels are tabs but not documents: the session never opens files for them.
                             Some(HostCommand::Open(path) | HostCommand::Close(path) | HostCommand::Focus(path))
-                                if crate::ui::editor_settings::is_settings_tab(&path) || crate::ui::editor_workbench::is_webview_tab(&path) => {}
+                                if crate::app::ui::editor_settings::is_settings_tab(&path) || crate::app::ui::editor_workbench::is_webview_tab(&path) => {}
                             Some(HostCommand::Open(path)) => { let _ = session.open(session.document_uri(&path)); }
                             Some(HostCommand::Close(path)) => { let _ = session.close(session.document_uri(&path)); }
                             Some(HostCommand::Focus(path)) => { let _ = session.focus(session.document_uri(&path)); }
                             Some(HostCommand::WriteSetting { scope, key, value }) => {
-                                crate::ui::editor_settings::write_setting(&session, &shared, &user_files, scope, &key, value).await;
+                                crate::app::ui::editor_settings::write_setting(&session, &shared, &user_files, scope, &key, value).await;
                             }
                             Some(HostCommand::OpenSettingsFile(file)) => {
-                                let path = crate::ui::editor_settings::file_tab_path(&shared.lock().unwrap().settings, file);
-                                match crate::ui::editor_settings::ensure_file(&session, &user_files, file).await {
+                                let path = crate::app::ui::editor_settings::file_tab_path(&shared.lock().unwrap().settings, file);
+                                match crate::app::ui::editor_settings::ensure_file(&session, &user_files, file).await {
                                     Ok(()) => {
                                         if let Some(path) = path {
                                             let uri = session.document_uri(&path);
@@ -778,13 +778,13 @@ impl EditorHost {
                                 // After a replace the search runs again so the list shows what is left.
                                 let (refresh, saved_settings) = {
                                     let mut state = shared.lock().unwrap();
-                                    let saved_settings = crate::ui::editor_settings::saved_settings_file(&state.settings, &update);
+                                    let saved_settings = crate::app::ui::editor_settings::saved_settings_file(&state.settings, &update);
                                     state.apply_update(update);
                                     (state.search.take_refresh(), saved_settings)
                                 };
                                 // A saved settings file takes effect at once (FR-L31.17).
                                 if let Some(file) = saved_settings {
-                                    crate::ui::editor_settings::reload_after_save(&session, &shared, &user_files, file).await;
+                                    crate::app::ui::editor_settings::reload_after_save(&session, &shared, &user_files, file).await;
                                 }
                                 if let Some((id, request)) = refresh {
                                     latest_search = id;
@@ -867,7 +867,7 @@ mod tests {
     /// stays an error with no fallback.
     #[test]
     fn fr_e10_host_state_carries_fallback() {
-        use ember_editor::{Fallback, FallbackTarget};
+        use crate::editor::{Fallback, FallbackTarget};
         let mut state = HostState { reconnecting: true, ..Default::default() };
         state.connect_failed("connection refused");
         assert!(state.fallback.is_none(), "a network error is not a fallback");
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn fr_e7_search_updates_go_to_the_panel_not_the_queue() {
-        use ember_editor::search::{SearchEnd, SearchRequest};
+        use crate::editor::search::{SearchEnd, SearchRequest};
         let mut state = HostState::default();
         state.search.start(4, SearchRequest::default());
         state.apply_update(SessionUpdate::SearchDone { id: 4, end: SearchEnd::Complete { limit_hit: false } });
@@ -920,7 +920,7 @@ mod tests {
 
     #[test]
     fn fr_l31_13_language_updates_go_to_the_language_state_not_the_queue() {
-        use ember_editor::language::{Feature, LanguageUpdate};
+        use crate::editor::language::{Feature, LanguageUpdate};
         let mut state = HostState::default();
         let uri = UriComponents::remote("h", "/w/a.rs");
         state.apply_update(SessionUpdate::Language(LanguageUpdate::Unavailable { uri, feature: Feature::Format }));
@@ -956,14 +956,14 @@ mod tests {
             ..Default::default()
         };
         let config = session_config_for(&relayed, &pool);
-        let opts = ember_editor::session::connect_options(&config);
+        let opts = crate::editor::session::connect_options(&config);
         assert_eq!(opts.path, "/ide/ose/");
         assert_eq!(opts.ticket.as_ref().map(|t| t.as_str()), Some("tk-ember"));
         assert_eq!(opts.host, "localhost");
-        assert!(ember_editor_conn::handshake::upgrade_request(&opts, false).starts_with("GET /ide/ose/?reconnectionToken="));
+        assert!(crate::editor_conn::handshake::upgrade_request(&opts, false).starts_with("GET /ide/ose/?reconnectionToken="));
 
         let demo = EditorTarget { project: "p".into(), folder: "/work".into(), endpoint: "127.0.0.1:18765".into(), ..Default::default() };
-        let opts = ember_editor::session::connect_options(&session_config_for(&demo, &pool));
+        let opts = crate::editor::session::connect_options(&session_config_for(&demo, &pool));
         assert_eq!((opts.path.as_str(), opts.ticket.is_none(), opts.host.as_str()), ("/", true, "127.0.0.1:18765"));
     }
 

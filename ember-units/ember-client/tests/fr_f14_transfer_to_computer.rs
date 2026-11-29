@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-use ember_client::api::Api;
-use ember_client::transfers::{offer_to, prepare, sha256_hex, upload_to, TransferError, TransferTarget, UploadEnd, UploadOptions};
+use ember_client::core::api::Api;
+use ember_client::core::transfers::{offer_to, prepare, sha256_hex, upload_to, TransferError, TransferTarget, UploadEnd, UploadOptions};
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_server::computers::{self, Computers, Registry};
-use ember_transport::mem::MemNetwork;
-use ember_transport::{Dialer, PeerGate};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerGate};
 
 const TOKEN: &str = "node-token";
 

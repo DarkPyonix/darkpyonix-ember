@@ -1,5 +1,5 @@
 //! SPEC FR-N9 (#867): a session pane's terminal over the transport. The app's own terminal code
-//! (`ember_app::terminal_stream` with a [`TermReach::Peer`]) against an in-process server that
+//! (`ember_client::app::terminal_stream` with a [`TermReach::Peer`]) against an in-process server that
 //! serves the terminal relay on the in-memory transport, scoped by device (`FR-N8`): the pane
 //! (`start_view_with`) and a writer (`attach_existing_with`) of an allowed device attach to a
 //! shell on the server's local node, the writer's `echo hi-<nonce>` comes back on the pane, a
@@ -9,18 +9,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_app::device_link::{DeviceLink, NOT_ALLOWED, UNREACHABLE};
-use ember_app::terminal_stream::{self, TermReach, TerminalHandle, TerminalStatus};
-use ember_app::ui::device_scope::SCOPE_DENIED;
-use ember_app::ui::term_pane::{view_from_state, TermView};
+use ember_client::app::device_link::{DeviceLink, NOT_ALLOWED, UNREACHABLE};
+use ember_client::app::terminal_stream::{self, TermReach, TerminalHandle, TerminalStatus};
+use ember_client::app::ui::device_scope::SCOPE_DENIED;
+use ember_client::app::ui::term_pane::{view_from_state, TermView};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::{Devices, Scope};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{PeerAddr, Transport};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{PeerAddr, Transport};
 
 /// The server's API and terminal relay on `server_t`, each call checked against the caller's
 /// scope, as `main.rs` serves the transport door.
@@ -147,7 +147,7 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
 
     // The pane over plain HTTP is the same entry with the URL (unchanged path); not attached here.
     assert!(matches!(
-        TermReach::select("http://127.0.0.1:8740", &ember_client::api::Api::new("http://127.0.0.1:8740").unwrap()),
+        TermReach::select("http://127.0.0.1:8740", &ember_client::core::api::Api::new("http://127.0.0.1:8740").unwrap()),
         TermReach::Http(_)
     ));
     drop((writer, denied_pane));

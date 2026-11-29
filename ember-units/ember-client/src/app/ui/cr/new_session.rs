@@ -20,12 +20,12 @@ use super::components::{
 };
 use super::notice;
 use super::theme::*;
-use crate::model::{self, index_of};
-use crate::prefs::LastUsed;
-use crate::server::{AgentDefaults, CreateSession};
-use crate::services::{run_shared, services};
-use crate::ui::coexist::shared_ui;
-use crate::ui::home::{
+use crate::app::model::{self, index_of};
+use crate::app::prefs::LastUsed;
+use crate::app::server::{AgentDefaults, CreateSession};
+use crate::app::services::{run_shared, services};
+use crate::app::ui::coexist::shared_ui;
+use crate::app::ui::home::{
     default_option, harness_block, mode_after_harness_change, model_catalog, modes_for,
     needs_approve_all, Harness, ModelOption, PermMode, Selection,
 };
@@ -374,7 +374,7 @@ fn NewSessionForm(preset: &str) {
     // The mockup's sheet: a centered 560 px modal, a 60 px header with the title and a close
     // button, the form scrolling in between, and a footer with cancel and create.
     let body_height = {
-        let w = crate::ui::window_size::current_window_size();
+        let w = crate::app::ui::window_size::current_window_size();
         super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, 60.0 + 65.0)
             .min(900.0)
     };
@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn fr_l8_the_dialog_is_composed_only_while_it_is_open() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         let texts = |batch: &[Mutation<'_>]| -> Vec<String> {
             batch

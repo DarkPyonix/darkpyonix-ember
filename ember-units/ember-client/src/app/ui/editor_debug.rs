@@ -3,7 +3,7 @@
 //! The top bar keeps the task runner's 실행 and puts 디버깅 시작 beside it, as Code-OSS keeps
 //! Run Task and Start Debugging apart: 디버깅 시작 (F5) starts the configuration chosen in the
 //! 실행 구성 picker, and F5 on a stopped session continues it. The sessions, the stopped line
-//! and the breakpoints come from the widget bridge ([`ember_editor::DebugView`]), which keeps
+//! and the breakpoints come from the widget bridge ([`crate::editor::DebugView`]), which keeps
 //! them from the session's debug updates.
 //!
 //! A thread that stops opens the file of its top frame, scrolls to the line and tints it
@@ -24,20 +24,20 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_core::{EventHandler, use_hook};
 use dioxus_signals::{ReadableExt, Signal, WritableExt};
-use ember_editor::settings::KeybindingRule;
-use ember_editor::{DebugView, StoppedLocation};
-use ember_editor::debugger::{
+use crate::editor::settings::KeybindingRule;
+use crate::editor::{DebugView, StoppedLocation};
+use crate::editor::debugger::{
     ConfigInfo, ConfigSelector, DebugRequest, DebugUpdate, SessionInfo, SessionState,
     SourceBreakpoint,
 };
-use ember_editor::debugger::storage::StoredBreakpoints;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor::debugger::storage::StoredBreakpoints;
+use crate::editor_conn::uri::UriComponents;
 
 use super::editor_settings::{KeyResolution, resolve_key};
 use super::editor_workbench::{Shared, page::icon_tone};
 use super::keymap::{Action, Keymap, Os};
 use super::workspace_trust::{Restricted, view::blocked};
-use crate::editor_host::HostCommand;
+use crate::app::editor_host::HostCommand;
 
 #[derive(Default)]
 pub(crate) struct DebugControls {
@@ -141,7 +141,7 @@ pub(crate) fn on_debug(s: &Shared, update: &DebugUpdate) {
         return;
     }
     if let DebugUpdate::StartFailed { message } = update {
-        crate::ui::cr::notice::post(format!("디버깅을 시작하지 못했습니다: {message}"));
+        crate::app::ui::cr::notice::post(format!("디버깅을 시작하지 못했습니다: {message}"));
         return;
     }
     let view = s.bridge.borrow().debug().clone();
@@ -162,8 +162,8 @@ pub(crate) fn on_debug(s: &Shared, update: &DebugUpdate) {
 /// Change what this workspace keeps of its debugger across a reopen (FR-L31.42, Code-OSS's
 /// `DebugStorage`, per computer and folder) and write the prefs file only when it changed: the
 /// registry is reported again for every answer of an adapter.
-pub(crate) fn store(s: &Shared, f: impl FnOnce(&mut crate::prefs::DebugStore)) {
-    let ui = &crate::services::services().ui;
+pub(crate) fn store(s: &Shared, f: impl FnOnce(&mut crate::app::prefs::DebugStore)) {
+    let ui = &crate::app::services::services().ui;
     let mut probe = ui.prefs.get_untracked();
     if probe.update_debug_store(&s.computer, &s.folder, f) {
         let kept = probe.debug_storage;
@@ -268,11 +268,11 @@ pub(crate) fn code_key_action(
     if name.is_empty() {
         return None;
     }
-    let default = crate::ui::editor::action_for_key(keymap, os, name, ctrl, shift, alt, meta);
+    let default = crate::app::ui::editor::action_for_key(keymap, os, name, ctrl, shift, alt, meta);
     let action = if rules.is_empty() {
         default
     } else {
-        let chord = crate::ui::editor::chord_from_key(name, ctrl, shift, alt, meta);
+        let chord = crate::app::ui::editor::chord_from_key(name, ctrl, shift, alt, meta);
         match resolve_key(rules, &chord, default) {
             KeyResolution::Default => default,
             KeyResolution::Action(action) => Some(action),
@@ -309,14 +309,14 @@ pub(crate) fn code_key(s: &Shared, event: &compose_rust::KeyEvent) -> bool {
 }
 
 /// The session updates other than debugging ones that the controls follow.
-pub(crate) fn on_update(s: &Shared, update: &ember_editor::SessionUpdate) {
+pub(crate) fn on_update(s: &Shared, update: &crate::editor::SessionUpdate) {
     let mut debug = s.debug;
     match update {
-        ember_editor::SessionUpdate::ConnectionLost { .. } => {
+        crate::editor::SessionUpdate::ConnectionLost { .. } => {
             debug.set(DebugControls::default());
             super::editor_debug_hover::view::hide(s);
         }
-        ember_editor::SessionUpdate::Saved { uri }
+        crate::editor::SessionUpdate::Saved { uri }
             if uri.path == format!("{}/.vscode/launch.json", s.folder.trim_end_matches('/')) =>
         {
             s.host
@@ -605,7 +605,7 @@ pub(crate) fn run_picker(s: &Shared) -> Element {
                 select: move |name| debug.write().selected = Some(name),
                 run: move |_| {
                     if let Some(reason) = blocked(&run, Restricted::Debug) {
-                        crate::ui::cr::notice::post(reason);
+                        crate::app::ui::cr::notice::post(reason);
                     } else if let Some(request) = debug.peek().run_command() {
                         run.host.send(HostCommand::Debug(request));
                     }
@@ -616,7 +616,7 @@ pub(crate) fn run_picker(s: &Shared) -> Element {
                 // mode names it as one.
                 run_task: move |_| {
                     if let Some(reason) = blocked(&run_task, Restricted::Task) {
-                        crate::ui::cr::notice::post(reason);
+                        crate::app::ui::cr::notice::post(reason);
                     } else {
                         super::editor_tasks::view::run_default(&run_task);
                     }
@@ -639,17 +639,17 @@ pub(crate) fn run_picker(s: &Shared) -> Element {
 pub(crate) fn start_or_continue(s: &Shared) {
     let Some(request) = s.debug.peek().f5_command() else {
         if s.debug.peek().active().is_none() {
-            crate::ui::cr::notice::post("시작할 실행 구성이 없습니다. .vscode/launch.json에 구성을 추가하세요.");
+            crate::app::ui::cr::notice::post("시작할 실행 구성이 없습니다. .vscode/launch.json에 구성을 추가하세요.");
         }
         return;
     };
     if !s.host.state.lock().unwrap().connected {
-        crate::ui::cr::notice::post("서버에 연결되어 있지 않아 디버깅을 시작할 수 없습니다.");
+        crate::app::ui::cr::notice::post("서버에 연결되어 있지 않아 디버깅을 시작할 수 없습니다.");
         return;
     }
     if matches!(request, DebugRequest::Start { .. }) {
         if let Some(reason) = blocked(s, Restricted::Debug) {
-            crate::ui::cr::notice::post(reason);
+            crate::app::ui::cr::notice::post(reason);
             return;
         }
     }
@@ -660,15 +660,15 @@ pub(crate) fn start_or_continue(s: &Shared) {
 /// configuration with `noDebug`.
 pub(crate) fn run_without_debugging(s: &Shared) {
     let Some(request) = s.debug.peek().run_without_debugging_command() else {
-        crate::ui::cr::notice::post("시작할 실행 구성이 없습니다. .vscode/launch.json에 구성을 추가하세요.");
+        crate::app::ui::cr::notice::post("시작할 실행 구성이 없습니다. .vscode/launch.json에 구성을 추가하세요.");
         return;
     };
     if !s.host.state.lock().unwrap().connected {
-        crate::ui::cr::notice::post("서버에 연결되어 있지 않아 실행할 수 없습니다.");
+        crate::app::ui::cr::notice::post("서버에 연결되어 있지 않아 실행할 수 없습니다.");
         return;
     }
     if let Some(reason) = blocked(s, Restricted::Debug) {
-        crate::ui::cr::notice::post(reason);
+        crate::app::ui::cr::notice::post(reason);
         return;
     }
     s.host.send(HostCommand::Debug(request));

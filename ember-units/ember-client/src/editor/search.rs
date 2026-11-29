@@ -1,6 +1,6 @@
 //! Search across files and replace (SPEC FR-E7): the pure parts the session core and the window share.
 //!
-//! The search itself runs in the OSE's extension host (ripgrep, see `ember_editor_conn::search`). Ember
+//! The search itself runs in the OSE's extension host (ripgrep, see `crate::editor_conn::search`). Ember
 //! matches text on its own in two places only, both with [`Matcher`] (Oniguruma, already linked for the
 //! TextMate grammars, line by line like ripgrep without multiline):
 //!
@@ -12,8 +12,8 @@
 
 use std::collections::HashSet;
 
-use ember_editor_conn::search::{expand_patterns, FileMatch, TextQuery};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::search::{expand_patterns, FileMatch, TextQuery};
+use crate::editor_conn::uri::UriComponents;
 use onig::{Captures, Regex, RegexOptions, Syntax};
 
 /// The most matches one search asks the provider for (`maxResults`). Code-OSS asks for 20,000; the panel
@@ -525,7 +525,7 @@ pub fn relative_to<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_editor_conn::search::{RangeLocation, SearchRange, TextMatch};
+    use crate::editor_conn::search::{RangeLocation, SearchRange, TextMatch};
 
     fn opts(pattern: &str, regex: bool, case_sensitive: bool, whole_word: bool) -> SearchOptions {
         SearchOptions { pattern: pattern.into(), regex, case_sensitive, whole_word }
@@ -665,7 +665,7 @@ mod tests {
         assert!(!path_included("target/a.rs", &inc, &exc));
         assert!(!path_included("src/a.md", &inc, &exc));
         assert!(path_included("src/a.md", &[], &exc));
-        let defaults: Vec<String> = ember_editor_conn::search::DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
+        let defaults: Vec<String> = crate::editor_conn::search::DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
         assert!(!path_included("web/node_modules/x/y.js", &[], &defaults));
         assert!(path_included("web/src/y.js", &[], &defaults));
         assert_eq!(relative_to("/w/p/", "/w/p/src/a.rs"), Some("src/a.rs"));

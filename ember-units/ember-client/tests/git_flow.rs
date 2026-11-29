@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use ember_client::api::Api;
+use ember_client::core::api::Api;
 use serde_json::{json, Value};
 
 type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
@@ -169,7 +169,7 @@ async fn remote_operations_return_git_output() {
 
 #[tokio::test]
 async fn fr_g4_history_stash_and_conflict_calls_match_node_contract() {
-    use ember_client::api::{GitConflictBlock, GitLogRefKind};
+    use ember_client::core::api::{GitConflictBlock, GitLogRefKind};
     let (api, seen) = start().await;
     let log = api.git_log("ember", 25, 3, Some("main")).await.unwrap();
     assert_eq!(last(&seen).2, json!({"limit":25, "skip":3, "branch":"main"}));
@@ -196,7 +196,7 @@ async fn fr_g4_history_stash_and_conflict_calls_match_node_contract() {
 
 #[tokio::test]
 async fn fr_g8_prs_call_decodes_the_nodes_shape_and_carries_gh_errors() {
-    use ember_client::api::{GitPrReview, GitPrState};
+    use ember_client::core::api::{GitPrReview, GitPrState};
     let (api, seen) = start().await;
     let prs = api.git_prs("ember", "open", 30).await.unwrap();
     assert_eq!((last(&seen).1, last(&seen).2), ("prs".into(), json!({"state":"open", "limit":30})));
@@ -227,7 +227,7 @@ async fn fr_g9_branches_call_decodes_the_nodes_shape_with_defaults() {
 // FR-G13: the GitHub card's summary, with null numbers and defaults.
 #[tokio::test]
 async fn fr_g13_github_summary_decodes_null_numbers_and_defaults() {
-    use ember_client::api::GithubState;
+    use ember_client::core::api::GithubState;
     async fn handler() -> Json<Value> {
         Json(json!({
             "state": "warn", "reason": "gh에 로그인되어 있지 않습니다 (터미널에서 gh auth login)", "account": null,
@@ -262,7 +262,7 @@ async fn fr_g13_github_summary_decodes_null_numbers_and_defaults() {
 
 #[tokio::test]
 async fn fr_g10_pr_detail_call_decodes_the_nodes_shape() {
-    use ember_client::api::{GitPrCheckState, GitPrReviewState};
+    use ember_client::core::api::{GitPrCheckState, GitPrReviewState};
     let (api, seen) = start().await;
     let d = api.git_pr("ember", 7).await.unwrap();
     assert_eq!((last(&seen).1, last(&seen).2), ("pr".into(), json!({"number":7})));
@@ -280,7 +280,7 @@ async fn fr_g10_pr_detail_call_decodes_the_nodes_shape() {
 
 #[tokio::test]
 async fn fr_g11_pr_review_and_merge_calls_send_confirm_and_carry_the_gate_reason() {
-    use ember_client::api::{GitPrMergeMethod, GitPrReviewAction};
+    use ember_client::core::api::{GitPrMergeMethod, GitPrReviewAction};
     let (api, seen) = start().await;
     let r = api.git_pr_review("ember", 7, GitPrReviewAction::RequestChanges, Some("fix")).await.unwrap();
     assert_eq!(r.action, GitPrReviewAction::RequestChanges);
@@ -305,7 +305,7 @@ async fn fr_g12_pr_create_call_sends_the_fields_and_decodes_number_and_url() {
 
 #[tokio::test]
 async fn fr_g14_commit_show_decodes_files_and_fr_g15_actions_send_confirm() {
-    use ember_client::api::GitCommitFileStatus;
+    use ember_client::core::api::GitCommitFileStatus;
     let (api, seen) = start().await;
     let d = api.git_commit_show("ember", "abcdef0").await.unwrap();
     assert_eq!((last(&seen).1, last(&seen).2), ("commit/show".into(), json!({"sha":"abcdef0"})));

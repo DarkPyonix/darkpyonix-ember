@@ -11,12 +11,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ember_editor_conn::exthost::{DocumentFilter, SemanticTokensLegend};
-use ember_editor_conn::language::LanguageFeature;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::{DocumentFilter, SemanticTokensLegend};
+use crate::editor_conn::language::LanguageFeature;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
-use crate::selector;
+use crate::editor::selector;
 
 /// `$registerInlineCompletionsSupport` arguments beyond handle and selector
 /// (extHost.protocol.ts L558-576 at the pinned commit, 17 positional args).

@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use compose_rust::runtime::launched_effect;
 use compose_rust::{Message, MessageDuration, MessageHorizontal, MessagePlacement, MessageVertical};
 
-use crate::ui::coexist::shared_ui;
+use crate::app::ui::coexist::shared_ui;
 // Ember's reading: a desktop window that has not reported its size yet reads its opened size
 // (FR-L10.3).
-use crate::ui::window_size::current_window_size;
+use crate::app::ui::window_size::current_window_size;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -42,7 +42,7 @@ pub fn toast_offset(window_dp: f32) -> f32 {
 /// again and claims anew when no claim is in progress, and reads as one fixed sentence. A call
 /// the device's scope refused reads as one fixed sentence too (FR-N8). Anything else unchanged.
 fn owner_or_scope_text(text: &str) -> String {
-    use crate::owner_claim as claim;
+    use crate::app::owner_claim as claim;
     if claim::text_is_owner_required(text) {
         if claim::request_claim() {
             shared_ui().owner_claim_dismissed.set(None);
@@ -50,7 +50,7 @@ fn owner_or_scope_text(text: &str) -> String {
         }
         return claim::OWNER_NEEDED_ELSEWHERE.to_string();
     }
-    crate::ui::device_scope::failure_text(text)
+    crate::app::ui::device_scope::failure_text(text)
 }
 
 /// Shows what [`post`] queued. Compose it once at the root.
@@ -83,11 +83,11 @@ mod tests {
     /// `ember-server owner` (FR-S12, #842).
     #[test]
     fn fr_s12_an_owner_required_failure_reads_as_one_sentence() {
-        let _guard = crate::services::test_guard();
-        assert!(crate::owner_claim::handle().is_none());
+        let _guard = crate::app::services::test_guard();
+        assert!(crate::app::owner_claim::handle().is_none());
         post("응답하지 못했습니다: server answered 403: this route needs owner presence: the Ember app");
         let shown = shared_ui().notice.get_untracked().map(|(_, t)| t);
-        assert_eq!(shown.as_deref(), Some(crate::owner_claim::OWNER_NEEDED_ELSEWHERE));
+        assert_eq!(shown.as_deref(), Some(crate::app::owner_claim::OWNER_NEEDED_ELSEWHERE));
         post("모드를 바꾸지 못했습니다: server answered 500: boom");
         let shown = shared_ui().notice.get_untracked().map(|(_, t)| t);
         assert_eq!(shown.as_deref(), Some("모드를 바꾸지 못했습니다: server answered 500: boom"));
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn fr_l9_a_notice_posted_from_a_worker_thread_is_shown_on_the_ui_thread() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(NoticeHost)));
         decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         std::thread::spawn(|| post("Export failed: disk full")).join().expect("worker");

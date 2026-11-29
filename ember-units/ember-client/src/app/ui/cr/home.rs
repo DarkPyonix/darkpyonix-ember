@@ -14,7 +14,7 @@ use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Role};
 use compose_rust::{Alignment, Color, DrawList, Paint, IconRole, ShapeRole};
 
-pub use crate::ui::home::{
+pub use crate::app::ui::home::{
     apply_suggestion, can_send, computers_line, default_mode, effective_message, filter_models,
     harness_block, kpis, mode_after_harness_change, composer_chip_rows, composer_chip_width, composer_chip_line, ChipLine, mode_header, mode_picker_rows_pending, mode_tap, popover_width, model_catalog, modes_for, needs_approve_all,
     project_options, project_tile_line, resolve_cwd, shortcut_label, split_chip_rows,
@@ -22,7 +22,7 @@ pub use crate::ui::home::{
     ModeRow, PermMode, ProjectTile, Selection, StatusCounts, ComposerAttachment, ATTACH_HINT, COMPOSER_PLACEHOLDER, DEFAULT_PROJECT,
     EMPTY_CREW, EMPTY_HARNESS_USAGE, CiResult, GithubCard, GithubPill, GithubSampleKind, INTEGRATIONS_TITLE, LATER_INTEGRATIONS, integrations_layout, CI_RULE_WHEN, CI_RULE_THEN, CI_RULE_NOTE, CI_RULE_LINK, LATER_LINE, LATER_PILL, GITHUB_NAME, EMPTY_PROJECTS, GREETING, SUGGESTIONS, UNAVAILABLE,
 };
-use crate::ui::home::{
+use crate::app::ui::home::{
     composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
     model_sheet_height, model_view, ModelEnter, ModelKey,
 };
@@ -33,13 +33,13 @@ use super::components::{
 use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
-use crate::model;
-use crate::prefs::LastUsed;
-use crate::server::CreateSession;
-use crate::services::{run_shared, services};
-use crate::ui::coexist::{shared_ui, SharedUi};
-use crate::ui::usage;
-use crate::ui::shell::{NavMenu, ShellMode, DEMO_USER};
+use crate::app::model;
+use crate::app::prefs::LastUsed;
+use crate::app::server::CreateSession;
+use crate::app::services::{run_shared, services};
+use crate::app::ui::coexist::{shared_ui, SharedUi};
+use crate::app::ui::usage;
+use crate::app::ui::shell::{NavMenu, ShellMode, DEMO_USER};
 
 pub type Part<'a> = Box<dyn FnOnce() + 'a>;
 
@@ -92,11 +92,11 @@ macro_rules! line_icon {
 const ICON_ARROW: &str = line_icon!("m4.5 19.5 15-15m0 0H8.25m11.25 0v11.25");
 /// `I("team")`, the group of three on the mockup's 팀원 상태 head (Heroicons user-group).
 const ICON_TEAM: &str = line_icon!("M18 18.72a9.094 9.094 0 0 0 3.741-.479 3 3 0 0 0-4.682-2.72m.94 3.198.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0 1 12 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 0 1 6 18.719m12 0a5.971 5.971 0 0 0-.941-3.197m0 0A5.995 5.995 0 0 0 12 12.75a5.995 5.995 0 0 0-5.058 2.772m0 0a3 3 0 0 0-4.681 2.72 8.986 8.986 0 0 0 3.74.477m.94-3.197a5.971 5.971 0 0 0-.94 3.197M15 6.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm6 3a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm-13.5 0a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z");
-const ICON_SHIELD: &str = include_str!("../../../assets/nav/shield.svg");
-const ICON_FOLDER: &str = include_str!("../../../assets/nav/folder.svg");
-const ICON_PC: &str = include_str!("../../../assets/nav/pc.svg");
-const ICON_GIT: &str = include_str!("../../../assets/nav/git.svg");
-const ICON_CHART_NAV: &str = include_str!("../../../assets/nav/chart.svg");
+const ICON_SHIELD: &str = include_str!("../../../../assets/nav/shield.svg");
+const ICON_FOLDER: &str = include_str!("../../../../assets/nav/folder.svg");
+const ICON_PC: &str = include_str!("../../../../assets/nav/pc.svg");
+const ICON_GIT: &str = include_str!("../../../../assets/nav/git.svg");
+const ICON_CHART_NAV: &str = include_str!("../../../../assets/nav/chart.svg");
 /// Heroicons 2.2.0 `sparkles` (MIT), the mockup's `spark` (`icons.js`).
 const ICON_SPARK: &str = line_icon!("M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z");
 pub(crate) const ICON_WARN: &str = line_icon!("M12 9.5v4M12 16.75h.01M10.3 3.9L2.4 17.6a2 2 0 001.7 3h15.8a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z");
@@ -169,7 +169,7 @@ pub fn fit_label(text: &str, max_px: f32, font_px: f32) -> String {
 
 /// "10월 25일 토요일" for `YYYY-MM-DD`.
 pub fn date_line(ymd: &str) -> String {
-    let n = crate::ui::home::day_number(ymd);
+    let n = crate::app::ui::home::day_number(ymd);
     let parts: Vec<&str> = ymd.split('-').collect();
     match (n, parts.get(1).and_then(|m| m.parse::<u32>().ok()), parts.get(2).and_then(|d| d.parse::<u32>().ok())) {
         (Some(n), Some(m), Some(d)) => {
@@ -372,7 +372,7 @@ fn DotOrHatch(hatched: bool, hatch: compose_rust::Color, solid: compose_rust::Co
     // assistive technology (compose-rust v0.0.7, #429).
     let (step, _alpha) = usage::legend_hatch_style();
     let mut list = DrawList::builder().round_rect(paint(hatch), 0.0, 0.0, 8.0, 8.0, 2.0, 1.0);
-    for (x1, y1, x2, y2) in crate::ui::home::hatch_lines(0.0, 0.0, 8.0, 8.0, step) {
+    for (x1, y1, x2, y2) in crate::app::ui::home::hatch_lines(0.0, 0.0, 8.0, 8.0, step) {
         list = list.line(paint(hatch), x1, y1, x2, y2, 1.0);
     }
     { use ::compose_rust::ui::Canvas; Canvas!(list.build(), modifier = Modifier::new().size(8.0, 8.0).hidden(true)) };
@@ -473,17 +473,17 @@ const EST_PROJ: f32 = 330.0;
 
 /// The Home screen: the chat-first top, then the dashboard.
 pub fn HomeScreen() {
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let l = layout(window.width_dp);
     let pad = if l.compact { SP[3] } else { SP[6] };
     let content_w = content_width(window.width_dp, pad);
     let ui = shared_ui().clone();
     let _ = ui.live.launcher.get();
-    let dash = services().client.read(crate::ui::home::read_dash);
+    let dash = services().client.read(crate::app::ui::home::read_dash);
 
     // Initial fetch when HomeScreen mounts directly (and `shell()` also triggers on route transitions to Home, FR-L35, #621).
     let _requested = remember(|| {
-        crate::bridge::request_github_summary();
+        crate::app::bridge::request_github_summary();
         0u8
     });
 
@@ -517,7 +517,7 @@ pub(super) struct Composer {
     busy: MutableState<bool>,
     pub(super) open: MutableState<Option<Pick>>,
     /// The mode that waits for its confirming tap (bypass), if any.
-    mode_pending: MutableState<crate::ui::home::ModePending>,
+    mode_pending: MutableState<crate::app::ui::home::ModePending>,
     harness_filter: MutableState<Option<Harness>>,
     query: MutableState<String>,
     /// The row the arrow keys moved to in the model picker (`st.act`); `None` is the default
@@ -530,7 +530,7 @@ pub(super) struct Composer {
 
 impl Composer {
     pub(super) fn new() -> Self {
-        let base_sel = crate::services::try_services()
+        let base_sel = crate::app::services::try_services()
             .map(|s| Selection::initial_with_defaults(&s.ui.live.agent_defaults.get_untracked()))
             .unwrap_or_else(Selection::initial);
         Composer {
@@ -583,7 +583,7 @@ impl Composer {
 
     fn add_attachment(&self) {
         let mut items = self.attachments.get_untracked();
-        match crate::ui::home::stage_attachment(&mut items, &self.attachment_path.get_untracked()) {
+        match crate::app::ui::home::stage_attachment(&mut items, &self.attachment_path.get_untracked()) {
             Ok(()) => {
                 self.attachments.set(items);
                 self.attachment_error.set(None);
@@ -596,7 +596,7 @@ impl Composer {
     fn send(&self, ui: &SharedUi) {
         let message = effective_message(&self.typed.get_untracked(), self.suggestion.get_untracked().as_deref());
         let staged = self.attachments.get_untracked();
-        let message = crate::ui::home::attachment_message(&message, &staged);
+        let message = crate::app::ui::home::attachment_message(&message, &staged);
         if !can_send(&message, self.busy.get_untracked()) {
             return;
         }
@@ -693,7 +693,7 @@ impl Composer {
         // composer, drawn in the composer card (`project_menu`, `model_popover`, `mode_menu`,
         // `computer_menu`); at 560 and below they are bottom sheets, drawn here so a sheet does
         // not wrap the chip that takes the rest of the row.
-        let compact = layout(crate::ui::window_size::current_window_size().width_dp).compact;
+        let compact = layout(crate::app::ui::window_size::current_window_size().width_dp).compact;
         if compact {
             self.project_menu(ui, None, || {});
             self.computer_menu(ui, None, || {});
@@ -876,7 +876,7 @@ impl Composer {
             reset();
             close();
         };
-        let height = model_sheet_height(crate::ui::window_size::current_window_size().height_dp);
+        let height = model_sheet_height(crate::app::ui::window_size::current_window_size().height_dp);
         EmberSheet("", open, dismiss.clone(), None, || {
             { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(height).label(super::a11y::MODEL_PICKER), content = || self.model_body(ui, sel, true, open, dismiss)) };
         });
@@ -902,7 +902,7 @@ impl Composer {
         };
         let theme = ember_theme();
         let p = theme.palette;
-        let window = crate::ui::window_size::current_window_size();
+        let window = crate::app::ui::window_size::current_window_size();
         { use ::compose_rust::ui::Popover; Popover!(open, dismiss.clone(), placement = compose_rust::PopoverPlacement::Bottom, align = compose_rust::PopoverAlign::Start, offset = composer_pop_offset(COMPOSER_PAD), modifier = pop_anchor_weight(
                 share,
                 // A fixed height, not `equal_height` (#849): the scrolling list fills the row
@@ -976,7 +976,7 @@ impl Composer {
         {
             let scroll = scroll_state.clone();
             let row_h = pop_metrics(PopKind::Mode).row_min_h;
-            let window_h = crate::ui::window_size::current_window_size().height_dp;
+            let window_h = crate::app::ui::window_size::current_window_size().height_dp;
             // The list's viewport is what the picker's height leaves under the search: the
             // popover's box has a 1 dp line above and below (the sheet has none), then SP[1],
             // the 40 dp search with its underline and SP[0]. The list's own SP[1] padding is
@@ -1463,9 +1463,9 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let sel = c.selection.get();
     let (_, computers) = c.live(ui);
     let message = effective_message(&c.typed.get(), c.suggestion.get().as_deref());
-    let sendable = can_send(&crate::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
+    let sendable = can_send(&crate::app::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
     let placeholder = c.suggestion.get().unwrap_or_else(|| COMPOSER_PLACEHOLDER.to_string());
-    let computer_text = crate::ui::home::computer_chip_text(sel.computer.as_deref(), &computers);
+    let computer_text = crate::app::ui::home::computer_chip_text(sel.computer.as_deref(), &computers);
     let computer_text = if sel.computer.is_none() { c.local_name(ui) } else { computer_text };
     let gap = if l.compact { SP[0] } else { 6.0 };
     let model_text = sel.option.chip_label();
@@ -1627,7 +1627,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                             // weight and the toolkit ends each label in an ellipsis by its
                             // measured width; the row wraps only when even the shortest labels
                             // do not fit, rather than dropping a chip.
-                            let fitted = crate::ui::home::composer_chip_fit(&texts, w);
+                            let fitted = crate::app::ui::home::composer_chip_fit(&texts, w);
                             match composer_chip_line(&fitted, w) {
                                 ChipLine::Natural => {
                                     { use ::compose_rust::ui::Row; Row!(spacing = gap, alignment = Alignment::CenterStart, {
@@ -1703,7 +1703,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip) {
                 // `.hm-sh h2` is 28/600 at every width (review 2026-11-14 H7, #849).
                 Label("오늘의 팀", Fs::Xl2, Weight::Semibold, None, Some(1));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-                Label(&format!("{} · 서버 기준", date_line(&crate::ui::home::today_utc())), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                Label(&format!("{} · 서버 기준", date_line(&crate::app::ui::home::today_utc())), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
             }) };
             KpiStrip(&k, &d.counts, l);
@@ -1757,14 +1757,14 @@ fn IntegrationsArea() {
     let s = services();
     let demo = s.demo.is_some();
     let fetched = s.ui.live.github.get();
-    let hook_sample = crate::ui::home::github_sample_from_env();
+    let hook_sample = crate::app::ui::home::github_sample_from_env();
     let is_sample = demo || hook_sample.is_some();
-    let sample = hook_sample.or_else(|| demo.then(crate::demo::github_state));
+    let sample = hook_sample.or_else(|| demo.then(crate::app::demo::github_state));
     let card = GithubCard::from_state(if is_sample { sample.as_ref() } else { fetched.state() });
-    let header_line = if is_sample { crate::ui::home::sample_header(&card.header_line) } else { card.header_line.clone() };
+    let header_line = if is_sample { crate::app::ui::home::sample_header(&card.header_line) } else { card.header_line.clone() };
     let guidance = remember(|| mutable_state_of(false));
     let ui = shared_ui().clone();
-    let il = integrations_layout(crate::ui::window_size::current_window_size().width_dp);
+    let il = integrations_layout(crate::app::ui::window_size::current_window_size().width_dp);
     let github = || Tile(|| {
             { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(30.0, 30.0).border(1.0, paint(p.line)).corner_radius(CORNER_SM), content = || Label("G", Fs::Md, Weight::Semibold, None, Some(1))) };
@@ -1914,7 +1914,7 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
                     // The unit or the denominator hugs the number (`small{margin-left:2px}`), small
                     // and muted (design review B9).
-                    let (number, small) = crate::ui::home::kpi_value_parts(kpi);
+                    let (number, small) = crate::app::ui::home::kpi_value_parts(kpi);
                     { use ::compose_rust::ui::Row; Row!(spacing = 0.0, alignment = Alignment::CenterStart, {
                         Label(&number, Fs::Xl2, Weight::Regular, None, Some(1));
                         if !small.is_empty() {
@@ -1957,7 +1957,7 @@ fn TokenTrendTile(ui: &SharedUi, chart_w: f32) {
     let p = ember_theme().palette;
     let days = remember(|| mutable_state_of(usage::DEFAULT_WINDOW));
     let _requested = remember(|| {
-        crate::bridge::request_usage_summary();
+        crate::app::bridge::request_usage_summary();
         0u8
     });
     let load = ui.live.usage_summary.get();
@@ -1965,7 +1965,7 @@ fn TokenTrendTile(ui: &SharedUi, chart_w: f32) {
     let values: Vec<u64> = series.iter().map(|(_, t)| *t).collect();
     const H: f32 = TREND_PLOT_H;
     let commands = trend_draw_list(&values, &usage::trend_costs(&load, days.get()), chart_w, p);
-    let narrow = layout(crate::ui::window_size::current_window_size().width_dp).compact;
+    let narrow = layout(crate::app::ui::window_size::current_window_size().width_dp).compact;
     let legend = usage::cost_legend(
         usage::period_cost(&load, days.get()).is_some(),
         usage::window_total(&load, days.get()).is_some(),
@@ -2062,7 +2062,7 @@ fn cost_area_paint(p: &Palette) -> Paint {
 fn trend_draw_list(values: &[u64], costs: &[Option<f64>], chart_w: f32, p: &Palette) -> DrawList {
     const H: f32 = TREND_PLOT_H;
     let usize_values: Vec<usize> = values.iter().map(|v| *v as usize).collect();
-    let rects = crate::ui::home::bar_rects(&usize_values, chart_w, H, TREND_BAR_GAP);
+    let rects = crate::app::ui::home::bar_rects(&usize_values, chart_w, H, TREND_BAR_GAP);
     let centers: Vec<f32> = rects.iter().map(|(x, _, w, _)| x + w / 2.0).collect();
     let now = rects.len().saturating_sub(1);
     let mut list = DrawList::builder().rect(paint(p.line), 0.0, H, chart_w, 1.0, 0.0);
@@ -2070,7 +2070,7 @@ fn trend_draw_list(values: &[u64], costs: &[Option<f64>], chart_w: f32, p: &Pale
         if h > 0.0 {
             let color = paint(if i == now { p.orange.strong } else { p.grey.strong });
             list = list.round_rect(color, x, y, w, h, 3.0, 1.0);
-            for (x1, y1, x2, y2) in crate::ui::home::hatch_lines(x, y, w, h, usage::legend_hatch_style().0) {
+            for (x1, y1, x2, y2) in crate::app::ui::home::hatch_lines(x, y, w, h, usage::legend_hatch_style().0) {
                 list = list.line(color, x1, y1, x2, y2, 1.0);
             }
         }
@@ -2148,7 +2148,7 @@ fn StatusTile(c: &StatusCounts, ui: &SharedUi, tile_w: f32, compact: bool) {
                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(*wt).height(bh).background(paint(*color)).corner_radius(CORNER_MD), {
                         let stripe = paint(compose_rust::Color::argb(0x2eff_ffff));
                         let mut list = DrawList::builder();
-                        for (x1, y1, x2, y2) in crate::ui::home::hatch_lines(0.0, 0.0, (w - 8.0).max(1.0), bh, 7.0) {
+                        for (x1, y1, x2, y2) in crate::app::ui::home::hatch_lines(0.0, 0.0, (w - 8.0).max(1.0), bh, 7.0) {
                             list = list.line(stripe, x1, y1, x2, y2, 1.0);
                         }
                         { use ::compose_rust::ui::Canvas; Canvas!(list.build(), modifier = Modifier::new().size((w - 8.0).max(1.0), bh)) };
@@ -2185,7 +2185,7 @@ pub fn now_ms() -> i64 {
 
 /// The last seven UTC days ending at `now_ms`, oldest first, with the sessions last updated on
 /// each day per harness. A session count, not tokens (TODO(server, FR-U7): token usage).
-pub fn weekday_usage(state: &ember_client::State, now_ms: i64) -> Vec<WeekDay> {
+pub fn weekday_usage(state: &crate::core::State, now_ms: i64) -> Vec<WeekDay> {
     const DAY: i64 = 86_400_000;
     let today = now_ms.div_euclid(DAY);
     let names = ["일", "월", "화", "수", "목", "금", "토"];
@@ -2193,7 +2193,7 @@ pub fn weekday_usage(state: &ember_client::State, now_ms: i64) -> Vec<WeekDay> {
         .map(|i| WeekDay { label: names[((today - 6 + i + 4).rem_euclid(7)) as usize], counts: [0; 3] })
         .collect();
     for p in state.projects() {
-        if crate::ui::project::project_archived(state, &p.name) {
+        if crate::app::ui::project::project_archived(state, &p.name) {
             continue;
         }
         for id in &p.sessions {
@@ -2246,7 +2246,7 @@ fn vendor_color(v: usage::Vendor, p: &Palette) -> compose_rust::Color {
 fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f32) {
     let p = ember_theme().palette;
     let _requested = remember(|| {
-        crate::bridge::request_usage_summary();
+        crate::app::bridge::request_usage_summary();
         0u8
     });
     let load = ui.live.usage_summary.get();
@@ -2256,7 +2256,7 @@ fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f3
     const H: f32 = 100.0;
     const GAP: f32 = 6.0;
     let totals: Vec<usize> = model.days.iter().map(|d| d.total as usize).collect();
-    let rects = crate::ui::home::bar_rects(&totals, chart_w, H, GAP);
+    let rects = crate::app::ui::home::bar_rects(&totals, chart_w, H, GAP);
     let max = totals.iter().copied().max().unwrap_or(0);
     let mut list = DrawList::builder().rect(paint(p.line), 0.0, H, chart_w, 1.0, 0.0);
     for (day, (x, y, w, h)) in model.days.iter().zip(rects.iter().copied()) {
@@ -2289,7 +2289,7 @@ fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f3
         if let Some(notice) = &model.notice {
             Label(notice, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
             if model.retry {
-                AppButton(usage::RETRY, None, ButtonKind::Default, true, true, false, crate::bridge::request_usage_summary);
+                AppButton(usage::RETRY, None, ButtonKind::Default, true, true, false, crate::app::bridge::request_usage_summary);
             }
         } else {
             Label(&model.average, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
@@ -2404,7 +2404,7 @@ fn SuccessTile(c: &StatusCounts) {
 }
 
 /// The first `max` sessions of a project as (agent, status, title), for the tile's robot row.
-pub fn project_members(state: &ember_client::State, project: &str, max: usize) -> Vec<(String, ember_client::LauncherStatus, String)> {
+pub fn project_members(state: &crate::core::State, project: &str, max: usize) -> Vec<(String, crate::core::LauncherStatus, String)> {
     state
         .projects()
         .into_iter()
@@ -2462,7 +2462,7 @@ fn ProjectsTile(tiles: &[ProjectTile], ui: &SharedUi, l: Layout) {
                                 Label(&t.total.to_string(), Fs::Sm, Weight::Semibold, None, None);
                             }) };
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                                Label(&crate::ui::project::display_name(&t.name), Fs::Md, Weight::Semibold, None, Some(1));
+                                Label(&crate::app::ui::project::display_name(&t.name), Fs::Md, Weight::Semibold, None, Some(1));
                                 // `.botrow`: up to five team members in their state, drawn at 28 dp so the body is about the 20 px the mockup shows (the drawing has margin in its box).
                                 let members = services().client.read(|s| project_members(s, &t.name, 5));
                                 { use ::compose_rust::ui::Row; Row!(spacing = 2.0, alignment = Alignment::CenterStart, {
@@ -2516,7 +2516,7 @@ mod tests {
 
     #[test]
     fn fr_l11_attachment_bar_and_chip_render() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| {
             let c = Composer::new();
             c.attachment_open.set(true);
@@ -2543,7 +2543,7 @@ mod tests {
     #[test]
     fn fr_l11_long_chips_leave_the_send_button_its_width() {
         use compose_rust::schema::PropertyKind;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for width in [1440.0, 390.0] {
             let mut host = Host::new(move || Box::new(Recomposer::new(move || {
                 let c = Composer::new();
@@ -2604,7 +2604,7 @@ mod tests {
         // The plot and the model agree on the bars: the same gap lays them out and finds them.
         assert_eq!(TREND_BAR_GAP, 6.0);
         assert!(production.contains("bar_rects(&usize_values, chart_w, H, TREND_BAR_GAP)"));
-        let rects = crate::ui::home::bar_rects(&[1, 2, 3, 4, 5, 6, 7], 400.0, TREND_PLOT_H, TREND_BAR_GAP);
+        let rects = crate::app::ui::home::bar_rects(&[1, 2, 3, 4, 5, 6, 7], 400.0, TREND_PLOT_H, TREND_BAR_GAP);
         for (i, (x, _, w, _)) in rects.iter().enumerate() {
             assert_eq!(usage::trend_day_at(x + w / 2.0, 7, 400.0, TREND_BAR_GAP), Some(i), "the middle of bar {i}");
         }
@@ -2638,7 +2638,7 @@ mod tests {
 
     #[test]
     fn fr_l23_the_week_has_seven_days_ending_today() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let days = services().client.read(|s| weekday_usage(s, 1_761_350_400_000));
         assert_eq!(days.len(), 7);
         // 2025-10-25 is a Saturday.
@@ -2822,7 +2822,7 @@ mod tests {
 
     #[test]
     fn fr_l15_model_popover_opens_on_the_chosen_harness_with_a_harness_rail() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, c) = model_picker_host();
         assert_eq!(c.selection.get_untracked().option.harness, Harness::ClaudeCode);
         // The rail is icon-only (review K3): three 36 dp buttons beside the send circle, none
@@ -2837,7 +2837,7 @@ mod tests {
 
     #[test]
     fn fr_l15_rail_tap_lists_that_harness_and_a_row_tap_chooses_and_closes() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         c.rail_tap(Harness::Codex);
         tree.read(host.render_frame(1).expect("frame"));
@@ -2851,7 +2851,7 @@ mod tests {
 
     #[test]
     fn fr_l15_enter_in_the_search_chooses_the_first_match() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         let (node_id, handler_id) = tree.field("모델 검색", PropertyKind::OnValueChange);
         let (bytes, _) = host
@@ -2871,7 +2871,7 @@ mod tests {
 
     #[test]
     fn fr_l15_enter_on_a_blocked_model_keeps_the_picker_open() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         let before = c.selection.get_untracked();
         let (node_id, handler_id) = tree.field("모델 검색", PropertyKind::OnValueChange);
@@ -2907,7 +2907,7 @@ mod tests {
 
     #[test]
     fn fr_l10_4_composer_chips_say_whether_their_list_is_open() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         assert_ne!(chip_semantics(true), chip_semantics(false), "expanded and collapsed differ");
         let src = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
         assert!(src.contains("let expanded = open.get() == Some(pick);"));
@@ -2927,7 +2927,7 @@ mod tests {
 
     #[test]
     fn fr_l10_4_project_popover_lists_the_projects_with_a_check_and_a_tap_chooses() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let c = remember(|| {
@@ -2953,7 +2953,7 @@ mod tests {
 
     #[test]
     fn fr_l16_mode_popover_lists_titles_and_descriptions_and_a_tap_applies() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let c = remember(|| {
@@ -3012,7 +3012,7 @@ mod tests {
         // #573: at 1440 the demo labels need more than the 604 dp the chips have, so each
         // picker node carries its chip's weight and the toolkit cuts the labels itself. The
         // labels reach it whole: no estimate cut them.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, c) = picker_host(None, PermMode::Ask);
         let sel = c.selection.get_untracked();
         assert!(tree.has(&sel.option.chip_label()), "the model label is whole: {:?}", tree.sent);
@@ -3031,7 +3031,7 @@ mod tests {
     #[test]
     fn fr_l10_4_the_four_pickers_are_popovers_8_below_the_composer_card() {
         // Review r8: the menus opened 8 below the chip and overlapped the composer's edge.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = picker_host(None, PermMode::Ask);
         let popovers = tree.log.iter().filter(|m| m.starts_with("Create") && m.contains("widget: Popover")).count();
         assert_eq!(popovers, 4, "project, model, mode and computer");
@@ -3045,7 +3045,7 @@ mod tests {
     fn fr_l16_the_mode_menu_reads_as_the_session_permission_menu() {
         // Review r8: the home mode popover had 13 px medium titles; the shared menu's are
         // 14/600 over a 12 px description, under the 12/600 head.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = picker_host(Some(Pick::Mode), PermMode::Ask);
         let title = tree.text_node(PermMode::Edits.label());
         assert!(tree.props(title, "FontSize").iter().any(|m| m.contains("(14")), "{:?}", tree.props(title, "FontSize"));
@@ -3063,20 +3063,20 @@ mod tests {
     #[test]
     fn fr_l16_the_first_bypass_tap_arms_the_row_and_the_menu_stays_open() {
         // #574: the armed state. The shared menu closes on a row tap unless asked not to.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = picker_host(Some(Pick::Mode), PermMode::Ask);
         click(&mut host, &mut tree, PermMode::Bypass.label());
         assert_eq!(c.open.get_untracked(), Some(Pick::Mode), "the menu is still open");
         assert_eq!(c.mode_pending.get_untracked().map(|(m, _)| m), Some(PermMode::Bypass));
         assert_eq!(c.selection.get_untracked().mode, PermMode::Ask, "nothing is applied yet");
-        assert!(tree.has(crate::ui::home::BYPASS_CONFIRM_TITLE), "the row asks for the second tap: {:?}", tree.sent);
-        assert!(tree.has(crate::ui::home::BYPASS_CONFIRM_TEXT));
+        assert!(tree.has(crate::app::ui::home::BYPASS_CONFIRM_TITLE), "the row asks for the second tap: {:?}", tree.sent);
+        assert!(tree.has(crate::app::ui::home::BYPASS_CONFIRM_TEXT));
     }
 
     #[test]
     fn fr_l16_pointing_at_another_row_withdraws_the_bypass_confirmation() {
         // #574: `mode_hover` is wired. Every row hears the pointer come over it.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = picker_host(Some(Pick::Mode), PermMode::Ask);
         assert_eq!(tree.all_props("OnPointer").len(), modes_for(Harness::ClaudeCode).len(), "one subscription per row");
         click(&mut host, &mut tree, PermMode::Bypass.label());
@@ -3101,7 +3101,7 @@ mod tests {
         assert_eq!(chip_colors(false, true, p), (p.hover, p.text, p.muted));
         // The warning chip is the same chip as the others, so it carries the chevron, the open
         // state and the name. Its label is on the wire twice: the chip and the picker's row.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = picker_host(None, PermMode::Bypass);
         assert_eq!(tree.text.values().filter(|t| t.as_str() == PermMode::Bypass.label()).count(), 2, "{:?}", tree.sent);
         let src = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
@@ -3136,13 +3136,13 @@ mod tests {
     fn fr_l15_the_model_popover_is_400_wide_with_the_shared_row_values() {
         // #849, review r8: 400 wide with the 52 dp rail (it was 560 and 128), rows as the
         // shared menu's (56 high, 14/600 titles), the shortcut in a 52 dp key cap.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = model_picker_host();
         assert_eq!((MODEL_POPOVER_WIDTH, MODEL_RAIL_WIDTH), (400.0, 52.0));
         assert_eq!(popover_width(MODEL_POPOVER_WIDTH, 1440.0), 400.0);
         assert_eq!(popover_width(MODEL_POPOVER_WIDTH, 561.0), 400.0, "it fits beside the rail at every popover width");
         // The box is as wide as the window in this test allows (no window size is reported).
-        let boxed = popover_width(MODEL_POPOVER_WIDTH, crate::ui::window_size::current_window_size().width_dp);
+        let boxed = popover_width(MODEL_POPOVER_WIDTH, crate::app::ui::window_size::current_window_size().width_dp);
         assert!(tree.width.values().any(|w| *w == boxed), "the box takes the popover width");
         assert!(!tree.width.values().any(|w| *w == 560.0 || *w == 128.0));
         assert!(tree.width.values().any(|w| *w == MODEL_RAIL_WIDTH - 1.0), "the rail, beside its 1 dp line");
@@ -3164,7 +3164,7 @@ mod tests {
     #[test]
     fn fr_l15_arrow_keys_move_the_active_row_and_enter_takes_it() {
         // #574: the keys in the search field.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         assert_eq!(key_down(&mut host, &mut tree, compose_rust::Key::ArrowDown, false, 0x51, "ArrowDown"), 1, "the field consumes the arrow");
         assert_eq!(c.model_act.get_untracked(), Some(1));
@@ -3208,7 +3208,7 @@ mod tests {
         // keyboard (compose-rust#810) does not take the popover over. No combobox, listbox or
         // option role exists in the toolkit, so the rows are list items in a list named 모델,
         // and the selected one is the active row Ember draws (the chosen one when it opens).
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (_host, tree, _c) = model_picker_host();
         // The picker's box is the node named 하네스와 모델 선택; nothing in it is a menu.
         let node_of = |m: &String| m.split("node_id: ").nth(1).and_then(|r| r.split(|ch: char| !ch.is_ascii_digit()).next()).and_then(|d| d.parse::<u32>().ok());
@@ -3267,7 +3267,7 @@ mod tests {
         // [leader, 2026-11-21], #888: the search has the focus when the picker opens (the
         // mockup's `open()` focuses `[data-mpq]`), the arrows move the drawn active row, which
         // is the selected one, and Enter takes that row.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         tree.read(host.render_frame(1).expect("frame"));
         let (field, _) = tree.field("모델 검색", PropertyKind::OnKeyDown);
@@ -3285,7 +3285,7 @@ mod tests {
 
     #[test]
     fn fr_l15_ctrl_number_chooses_the_row_with_that_key_cap() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (mut host, mut tree, c) = model_picker_host();
         assert!(tree.has("Ctrl+3"));
         assert_eq!(key_down(&mut host, &mut tree, compose_rust::Key::Other, true, 0x20, "3"), 1);
@@ -3325,7 +3325,7 @@ mod tests {
     #[test]
     fn fr_l11_home_shows_the_greeting_the_composer_and_the_dashboard() {
         use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(HomeScreen)));
         let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -3356,24 +3356,24 @@ mod tests {
 
     #[test]
     fn fr_l35_home_requests_github_summary_on_mount_and_on_returning_to_home() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
-        ui.set_menu(crate::ui::shell::NavMenu::Home);
-        let before = crate::bridge::github_request_count();
+        ui.set_menu(crate::app::ui::shell::NavMenu::Home);
+        let before = crate::app::bridge::github_request_count();
         let mut host = Host::new(|| Box::new(Recomposer::new(HomeScreen)));
         host.rebuild().expect("first home mount");
-        let after_mount = crate::bridge::github_request_count();
+        let after_mount = crate::app::bridge::github_request_count();
         assert_eq!(after_mount, before + 1);
 
         // Staying on Home and rebuilding does not re-request.
         host.rebuild().expect("still on home");
-        assert_eq!(crate::bridge::github_request_count(), after_mount);
+        assert_eq!(crate::app::bridge::github_request_count(), after_mount);
 
         // Switching to another menu does not request; returning to Home requests immediately.
-        ui.set_menu(crate::ui::shell::NavMenu::Projects);
-        assert_eq!(crate::bridge::github_request_count(), after_mount);
-        ui.set_menu(crate::ui::shell::NavMenu::Home);
-        assert_eq!(crate::bridge::github_request_count(), after_mount + 1);
+        ui.set_menu(crate::app::ui::shell::NavMenu::Projects);
+        assert_eq!(crate::app::bridge::github_request_count(), after_mount);
+        ui.set_menu(crate::app::ui::shell::NavMenu::Home);
+        assert_eq!(crate::app::bridge::github_request_count(), after_mount + 1);
     }
 }
 
@@ -3394,9 +3394,9 @@ mod design_review_tests {
 
     #[test]
     fn design_b9_kpi_unit_and_denominator_are_the_small_muted_part() {
-        assert_eq!(crate::ui::home::kpi_value_parts(&kpi("4", "명")), ("4".to_string(), "명".to_string()));
-        assert_eq!(crate::ui::home::kpi_value_parts(&kpi("3/5", "")), ("3".to_string(), "/5".to_string()));
-        assert_eq!(crate::ui::home::kpi_value_parts(&kpi("87", "%")), ("87".to_string(), "%".to_string()));
+        assert_eq!(crate::app::ui::home::kpi_value_parts(&kpi("4", "명")), ("4".to_string(), "명".to_string()));
+        assert_eq!(crate::app::ui::home::kpi_value_parts(&kpi("3/5", "")), ("3".to_string(), "/5".to_string()));
+        assert_eq!(crate::app::ui::home::kpi_value_parts(&kpi("87", "%")), ("87".to_string(), "%".to_string()));
         assert_eq!(KPI_SMALL, (Fs::Md, Weight::Medium));
         assert_eq!(KPI_SMALL_GAP, 2.0);
         let src = source();
@@ -3431,8 +3431,8 @@ mod design_review_tests {
     fn fr_l11_model_chip_draws_chosen_harness_glyph() {
         use compose_rust::{Host, Recomposer};
         use compose_rust::protocol::{decode_batch, Mutation};
-        const TERMINAL_SVG: &str = include_str!("../../../assets/nav/terminal.svg");
-        let _guard = crate::services::test_guard();
+        const TERMINAL_SVG: &str = include_str!("../../../../assets/nav/terminal.svg");
+        let _guard = crate::app::services::test_guard();
 
         let nav_icon_props = |svg: &'static str, argb: u32, size: f32| -> Vec<String> {
             let mut host = Host::new(move || {
@@ -3613,6 +3613,6 @@ mod design_review_tests {
         let src = include_str!("home.rs");
         let start = src.find("pub fn weekday_usage(").expect("weekday_usage");
         let body = &src[start..start + 900];
-        assert!(body.contains("crate::ui::project::project_archived(state, &p.name)"), "{body}");
+        assert!(body.contains("crate::app::ui::project::project_archived(state, &p.name)"), "{body}");
     }
 }

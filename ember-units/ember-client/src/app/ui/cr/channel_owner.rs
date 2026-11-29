@@ -13,14 +13,14 @@ use compose_rust::runtime::{key, launched_effect, mutable_state_of, remember_wit
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, SpaceRole};
-use ember_client::channels::{CreatedInvite, Guest, GuestDoorState, Invite};
+use crate::core::channels::{CreatedInvite, Guest, GuestDoorState, Invite};
 
 use super::components::{
     AppButton, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheet, FieldOptions, Label, Pill, PillTone, SheetFooter, COPY_LABEL,
 };
 use super::notice;
 use super::theme::*;
-use crate::ui::channel_owner::{
+use crate::app::ui::channel_owner::{
     capped_note, clears_sheet_state, create_label, create_runs, door_status, error_message, guest_rows, invite_rows,
     known_door, merge_door, clamp_hours, DOOR_READ_FAILED_NOTE, Confirm, DoorStatus, CLAMPED_NOTE,
     InviteState, ALLOW_PRESETS, DEFAULT_TTL_HOURS, MAX_HOURS, MIN_HOURS, TTL_CHOICES,
@@ -155,7 +155,7 @@ fn review_sample() -> Option<ReviewSample> {
         get("EMBER_CR_ROUTE").as_deref(),
         get("EMBER_CR_OWNER_SHEET").as_deref(),
         get("EMBER_CR_OWNER_DOOR").as_deref(),
-        crate::model::now_ms(),
+        crate::app::model::now_ms(),
     )
 }
 
@@ -211,10 +211,10 @@ impl OwnerState {
             self.load.set(OwnerLoad::Loading);
         }
         let (st, c) = (self.clone(), channel.to_string());
-        crate::services::run_shared(
+        crate::app::services::run_shared(
             async move {
-                let i = crate::services::services().client.api().invites(&c).await;
-                let g = crate::services::services().client.api().guests(&c).await;
+                let i = crate::app::services::services().client.api().invites(&c).await;
+                let g = crate::app::services::services().client.api().guests(&c).await;
                 (i, g)
             },
             move |(i, g)| match (i, g) {
@@ -239,8 +239,8 @@ impl OwnerState {
             return;
         }
         let st = self.clone();
-        crate::services::run_shared(
-            async move { crate::services::services().client.api().guest_door().await },
+        crate::app::services::run_shared(
+            async move { crate::app::services::services().client.api().guest_door().await },
             move |r| {
                 let fresh = match r {
                     Ok(d) => Some(d),
@@ -261,7 +261,7 @@ impl OwnerState {
     fn act<T: Send + 'static>(
         &self,
         channel: &str,
-        work: impl std::future::Future<Output = Result<T, ember_client::api::ApiError>> + Send + 'static,
+        work: impl std::future::Future<Output = Result<T, crate::core::api::ApiError>> + Send + 'static,
         ok: impl FnOnce(&OwnerState, T) + Send + 'static,
     ) {
         if self.sample || self.busy.get_untracked() {
@@ -270,7 +270,7 @@ impl OwnerState {
         self.busy.set(true);
         self.note.set(None);
         let (st, c) = (self.clone(), channel.to_string());
-        crate::services::run_shared(work, move |r| {
+        crate::app::services::run_shared(work, move |r| {
             st.busy.set(false);
             match r {
                 Ok(v) => {
@@ -291,7 +291,7 @@ impl OwnerState {
         let (c, ttl) = (channel.to_string(), self.ttl.get_untracked());
         self.act(
             channel,
-            async move { crate::services::services().client.api().create_invite(&c, Some(ttl)).await },
+            async move { crate::app::services::services().client.api().create_invite(&c, Some(ttl)).await },
             |st, made| {
                 st.door.set(merge_door(st.door.get_untracked(), made.guest_door.clone()));
                 st.door_failed.set(false);
@@ -303,14 +303,14 @@ impl OwnerState {
 
     fn revoke(&self, channel: &str, invite: &str) {
         let (c, i) = (channel.to_string(), invite.to_string());
-        self.act(channel, async move { crate::services::services().client.api().revoke_invite(&c, &i).await }, |st, _| {
+        self.act(channel, async move { crate::app::services::services().client.api().revoke_invite(&c, &i).await }, |st, _| {
             st.note.set(Some("초대를 취소했습니다".to_string()))
         });
     }
 
     fn remove(&self, channel: &str, guest: &str) {
         let (c, g) = (channel.to_string(), guest.to_string());
-        self.act(channel, async move { crate::services::services().client.api().remove_guest(&c, &g).await }, |st, _| {
+        self.act(channel, async move { crate::app::services::services().client.api().remove_guest(&c, &g).await }, |st, _| {
             st.note.set(Some("게스트를 제거했습니다".to_string()))
         });
     }
@@ -319,7 +319,7 @@ impl OwnerState {
         let (c, g) = (channel.to_string(), guest.to_string());
         self.act(
             channel,
-            async move { crate::services::services().client.api().set_allowance(&c, &g, hours).await },
+            async move { crate::app::services::services().client.api().set_allowance(&c, &g, hours).await },
             |st, a| {
                 st.note.set(Some(capped_note(a.capped).unwrap_or("허용했습니다").to_string()));
             },
@@ -328,7 +328,7 @@ impl OwnerState {
 
     fn clear(&self, channel: &str, guest: &str) {
         let (c, g) = (channel.to_string(), guest.to_string());
-        self.act(channel, async move { crate::services::services().client.api().clear_allowance(&c, &g).await }, |st, _| {
+        self.act(channel, async move { crate::app::services::services().client.api().clear_allowance(&c, &g).await }, |st, _| {
             st.note.set(Some("허용을 해제했습니다".to_string()))
         });
     }
@@ -372,7 +372,7 @@ pub fn MembersSheet(channel: &str, channel_name: &str, st: &OwnerState, live: bo
     // FR-L32.1 (#878, compose-rust#778, v0.0.11): the sheet body is capped at the room left by
     // the header and footer (`Modifier::max_height`), so the one-line body without a server is
     // only as tall as its line and a longer list scrolls inside the cap.
-    let w = crate::ui::window_size::current_window_size();
+    let w = crate::app::ui::window_size::current_window_size();
     let body_h = super::components::sheet_body_max_height(
         w.width_dp,
         w.height_dp,
@@ -476,7 +476,7 @@ fn InviteList(channel: &str, st: &OwnerState) {
         OwnerLoad::Failed => Label("초대와 게스트를 불러오지 못했습니다", Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None),
         OwnerLoad::Ready => {}
     }
-    let rows = invite_rows(&st.invites.get(), crate::model::now_ms());
+    let rows = invite_rows(&st.invites.get(), crate::app::model::now_ms());
     if rows.is_empty() && st.load.get() == OwnerLoad::Ready {
         Label("초대가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
     }
@@ -504,7 +504,7 @@ fn InviteList(channel: &str, st: &OwnerState) {
                 }
                 let label = if sure { "정말 취소합니다" } else { "취소" };
                 AppButton(label, None, ButtonKind::Destructive, true, !st.busy.get(), false, move || {
-                    let now = crate::model::now_ms();
+                    let now = crate::app::model::now_ms();
                     let cur = s.confirm.get_untracked();
                     let (next, fire) = cur.tap_revoke(&id, s.armed_at.get_untracked(), now);
                     if next != cur {
@@ -567,7 +567,7 @@ fn GuestList(channel: &str, st: &OwnerState) {
     let hours = st.hours.get();
     Label(&format!("선택한 허용 시간: {hours}시간"), Fs::Sm, Weight::Regular, Some(paint(p.text_2)), None);
 
-    let rows = guest_rows(&st.guests.get(), crate::model::now_ms());
+    let rows = guest_rows(&st.guests.get(), crate::app::model::now_ms());
     if rows.is_empty() {
         Label("게스트가 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
     }
@@ -608,7 +608,7 @@ fn GuestList(channel: &str, st: &OwnerState) {
                 let (s, c, id) = (st.clone(), channel.to_string(), g.id.clone());
                 let label = if sure { "정말 제거합니다" } else { "제거" };
                 AppButton(label, None, ButtonKind::Destructive, true, !st.busy.get(), false, move || {
-                    let now = crate::model::now_ms();
+                    let now = crate::app::model::now_ms();
                     let cur = s.confirm.get_untracked();
                     let (next, fire) = cur.tap_remove(&id, s.armed_at.get_untracked(), now);
                     if next != cur {
@@ -791,7 +791,7 @@ mod tests {
 #[cfg(all(test, debug_assertions))]
 mod review_tests {
     use super::*;
-    use crate::ui::channel_owner::{allowance_badge, guest_rows, invite_rows};
+    use crate::app::ui::channel_owner::{allowance_badge, guest_rows, invite_rows};
 
     const NOW: i64 = 1_000_000_000_000;
 

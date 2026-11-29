@@ -4,10 +4,10 @@
 
 use std::time::Instant;
 
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::trust::WorkspaceTrust;
-use ember_editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate};
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::trust::WorkspaceTrust;
+use ember_client::editor::{CoreOptions, Effect, Input, SessionCore, SessionUpdate};
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
 use serde_json::{json, Value};
 
 fn extensions() -> Vec<Value> {
@@ -26,7 +26,7 @@ fn core(trusted: bool) -> SessionCore {
 fn request(req: u32, method: &str) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of("MainThreadWorkspace").unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of("MainThreadWorkspace").unwrap(),
         proxy: Some("MainThreadWorkspace"),
         method: method.into(),
         args: vec![Arg::Json(json!({}))],

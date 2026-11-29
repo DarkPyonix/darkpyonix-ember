@@ -1,14 +1,14 @@
 //! FR-L31.7 (#453): the status bar's EOL, encoding and language items of the Ember 에디터 window and
 //! their pickers. Pure parts only, no renderer.
 
-use ember_app::ui::editor_status::{
+use ember_client::app::ui::editor_status::{
     encoding_text, initial_selection, resolve_selection, FOLLOW_CURRENT,
     is_picker, picker_items, reopen_failure_text, reopen_needs_confirmation, status_texts,
     StatusTexts, AUTO_DETECT, CANCEL, DISCARD_AND_REOPEN, REOPEN_WITH_ENCODING, SAVE_WITH_ENCODING, UNKNOWN,
 };
-use ember_app::ui::palette::{lists_files, placeholder, rank, search_label, Mode, Payload};
-use ember_app::ui::keymap::Keymap;
-use ember_editor::{DocumentFormat, Encoding, EncodingMode, Eol, LanguageInfo};
+use ember_client::app::ui::palette::{lists_files, placeholder, rank, search_label, Mode, Payload};
+use ember_client::app::ui::keymap::Keymap;
+use ember_client::editor::{DocumentFormat, Encoding, EncodingMode, Eol, LanguageInfo};
 
 fn fmt(eol: Eol, encoding: Encoding, id: &str, name: &str) -> DocumentFormat {
     DocumentFormat { eol, encoding, language_id: id.into(), language_name: name.into() }
@@ -182,9 +182,9 @@ fn fr_l31_7_encoding_picker_opens_on_the_current_encoding() {
 
 #[test]
 fn fr_l31_indentation_pick_rows_follow_code_oss_in_korean() {
-    use ember_app::ui::editor_status::{indentation_initial_selection, indentation_items, indentation_text, is_indentation_pick};
-    use ember_app::ui::palette::IndentationSizeFor;
-    use ember_editor::{Indentation, IndentationAction};
+    use ember_client::app::ui::editor_status::{indentation_initial_selection, indentation_items, indentation_text, is_indentation_pick};
+    use ember_client::app::ui::palette::IndentationSizeFor;
+    use ember_client::editor::{Indentation, IndentationAction};
 
     let current = Indentation::new(4, true);
     let items = indentation_items(Mode::Indentation, current, 4);

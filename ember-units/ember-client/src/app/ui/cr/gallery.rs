@@ -13,7 +13,7 @@ use compose_rust::{Alignment, IconRole, TypeRole};
 use super::compat::*;
 use super::components::*;
 use super::theme::*;
-use crate::model::Tone;
+use crate::app::model::Tone;
 
 /// The scheme asked for by `EMBER_CR_GALLERY`, or `None` when the gallery is off.
 pub fn requested() -> Option<ThemePref> {
@@ -26,10 +26,10 @@ pub fn requested() -> Option<ThemePref> {
 
 /// Opens the gallery window and returns when it is closed. `services` must be installed.
 pub fn launch(pref: ThemePref) {
-    crate::ui::coexist::shared_ui().theme_pref.set(pref);
+    crate::app::ui::coexist::shared_ui().theme_pref.set(pref);
     let scheme = pref.color_scheme();
     compose_rust::LaunchBuilder::new()
-        .with_theme(crate::ui::fonts::app_theme(scheme))
+        .with_theme(crate::app::ui::fonts::app_theme(scheme))
         .with_window(super::shell::window_chrome(Window::new().with_title("Ember components (compose-rust)").with_size(1100, 800)))
         .launch(gallery);
 }
@@ -48,7 +48,7 @@ pub fn gallery() {
             { use ::compose_rust::ui::Row; Row!(space_role = compose_rust::SpaceRole::Sm, {
                 Label("Components", Fs::Xl, Weight::Semibold, None, None);
                 AppButton("라이트/다크 전환", None, ButtonKind::Default, true, true, false, || {
-                    let ui = crate::ui::coexist::shared_ui();
+                    let ui = crate::app::ui::coexist::shared_ui();
                     let next = if ui.theme_pref.get_untracked() == ThemePref::Dark {
                         ThemePref::Light
                     } else {

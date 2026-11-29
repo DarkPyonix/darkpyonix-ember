@@ -1,5 +1,5 @@
 //! SPEC FR-N9: the app joins a main server as a device over the transport. The app's own
-//! connection code (`ember_app::device_link`) against an in-process server, over the in-memory
+//! connection code (`ember_client::app::device_link`) against an in-process server, over the in-memory
 //! transport and over loopback letify: an allowed device gets normal answers through the client
 //! `Api` and through the app's `ServerApi`; a device not on the allow-list is refused; a revoked
 //! device is refused afterwards; each refusal reads as a Korean sentence.
@@ -7,16 +7,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_app::device_link::{self, DeviceLink, PeerSetting, NOT_ALLOWED, UNREACHABLE};
-use ember_app::server::ServerApi;
-use ember_client::{Client, ClientConfig, ConnectionState};
+use ember_client::app::device_link::{self, DeviceLink, PeerSetting, NOT_ALLOWED, UNREACHABLE};
+use ember_client::app::server::ServerApi;
+use ember_client::core::{Client, ClientConfig, ConnectionState};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::devices::Devices;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{BackendKind, LetifyConfig, SecretKey, Transport, TransportConfig};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{BackendKind, LetifyConfig, SecretKey, Transport, TransportConfig};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -42,7 +42,7 @@ fn serve(server_t: &Transport) -> Arc<Devices> {
 }
 
 fn scratch() -> tempfile::TempDir {
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
     std::fs::create_dir_all(&base).unwrap();
     tempfile::tempdir_in(base).unwrap()
 }
@@ -89,7 +89,7 @@ async fn fr_n9_app_device_link_over_the_in_memory_transport() {
     let text = tokio::time::timeout(WAIT, device_link::check(&stranger)).await.unwrap().unwrap_err();
     assert!(is_refusal_sentence(text), "{text}");
     let refused = tokio::time::timeout(WAIT, ServerApi::over_transport(stranger).unwrap().agent_defaults()).await.unwrap();
-    assert!(matches!(refused, Err(ember_app::server::ServerError::Client(_))), "{refused:?}");
+    assert!(matches!(refused, Err(ember_client::app::server::ServerError::Client(_))), "{refused:?}");
 
     // Revoked: later calls fail, with the same sentence.
     assert!(devices.remove(&device_t.peer_id()).unwrap() >= 1);
@@ -289,7 +289,7 @@ async fn fr_n9_a_device_with_only_the_relay_line_reaches_the_server() {
     assert!(setting.addr.relays.is_empty());
     assert_eq!(
         setting.relay,
-        Some(ember_transport::RelayConfig::Custom(vec![format!("letify://{id}@127.0.0.1:{relay_port}")]))
+        Some(ember_network::transport::RelayConfig::Custom(vec![format!("letify://{id}@127.0.0.1:{relay_port}")]))
     );
 
     let link = letify_device(key.clone(), &setting).await;

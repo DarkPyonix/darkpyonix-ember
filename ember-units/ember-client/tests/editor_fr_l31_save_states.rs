@@ -5,14 +5,14 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{
     BridgeAction, CoreOptions, Effect, ExternalChange, Input, SessionCore, SessionUpdate, WidgetBridge, WidgetCommand, WidgetEvent,
     WidgetPos, WidgetRange,
 };
-use ember_editor_conn::remote_fs::{FileChange, FileChangeType};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor_conn::remote_fs::{FileChange, FileChangeType};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::json;
 
 fn core(t0: Instant) -> SessionCore {

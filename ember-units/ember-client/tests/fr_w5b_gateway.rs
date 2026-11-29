@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_gateway::{Gateway, RelayTarget, COOKIE_NAME};
+use ember_client::gateway::{Gateway, RelayTarget, COOKIE_NAME};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -192,7 +192,7 @@ async fn fr_w5b_a_head_over_the_limit_is_refused() {
     // Exactly one byte over the limit and no blank line, so the gateway has read every byte
     // when it answers (no reset from unread data).
     let mut big = b"GET / HTTP/1.1\r\nX-Pad: ".to_vec();
-    big.resize(ember_gateway::MAX_HEAD + 1, b'a');
+    big.resize(ember_client::gateway::MAX_HEAD + 1, b'a');
     tcp.write_all(&big).await.unwrap();
     let answer = read_all(&mut tcp).await;
     assert!(answer.starts_with("HTTP/1.1 431 "), "{answer}");

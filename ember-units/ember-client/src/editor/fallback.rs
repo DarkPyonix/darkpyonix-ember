@@ -2,18 +2,18 @@
 //! Code target when unknown").
 //!
 //! The connection layer refuses any server whose `GET /version` commit is not
-//! `ember_editor_conn::PINNED_COMMIT`, whose `/version` is missing or empty, or which answers
+//! `crate::editor_conn::PINNED_COMMIT`, whose `/version` is missing or empty, or which answers
 //! "version mismatch" during the handshake. All three surface as
-//! `ember_editor_conn::Error::UnsupportedServerVersion`. That is not retryable and not a failure of
+//! `crate::editor_conn::Error::UnsupportedServerVersion`. That is not retryable and not a failure of
 //! the computer: the wire numbering is simply unknown, so the UI offers the VS Code target
 //! ("Open in VS Code") instead of the Ember editor. Other errors (network, auth) are not a reason
 //! to switch targets and are reported as they are.
 
 use tokio::sync::mpsc;
 
-use crate::engine::SessionUpdate;
-use crate::session::EditorSession;
-use crate::Error;
+use crate::editor::engine::SessionUpdate;
+use crate::editor::session::EditorSession;
+use crate::editor::Error;
 
 /// Why the Ember editor cannot be used with this server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,12 +28,12 @@ impl Fallback {
         match self {
             Fallback::OpenInVsCode { server_commit: Some(c) } => format!(
                 "This computer's editor server is Code-OSS {c}, but Ember's editor supports {} ({}). Opening in VS Code instead.",
-                ember_editor_conn::PINNED_COMMIT,
-                ember_editor_conn::PINNED_VERSION
+                crate::editor_conn::PINNED_COMMIT,
+                crate::editor_conn::PINNED_VERSION
             ),
             Fallback::OpenInVsCode { server_commit: None } => format!(
                 "This computer's editor server version is unknown; Ember's editor supports Code-OSS {}. Opening in VS Code instead.",
-                ember_editor_conn::PINNED_VERSION
+                crate::editor_conn::PINNED_VERSION
             ),
         }
     }
@@ -112,7 +112,7 @@ impl std::fmt::Debug for ConnectOutcome {
 /// `Some` when `err` means "fall back to the VS Code target", `None` for every other error.
 pub fn fallback_for(err: &Error) -> Option<Fallback> {
     match err {
-        Error::Conn(ember_editor_conn::Error::UnsupportedServerVersion { server }) => {
+        Error::Conn(crate::editor_conn::Error::UnsupportedServerVersion { server }) => {
             Some(Fallback::OpenInVsCode { server_commit: server.clone().filter(|c| !c.is_empty()) })
         }
         _ => None,
@@ -122,7 +122,7 @@ pub fn fallback_for(err: &Error) -> Option<Fallback> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_editor_conn::Error as ConnError;
+    use crate::editor_conn::Error as ConnError;
 
     #[test]
     fn unknown_commit_falls_back() {
@@ -136,7 +136,7 @@ mod tests {
         let f = fallback_for(&e).unwrap();
         assert_eq!(f, Fallback::OpenInVsCode { server_commit: Some("deadbeef".into()) });
         assert!(f.message().contains("deadbeef"));
-        assert!(f.message().contains(ember_editor_conn::PINNED_VERSION));
+        assert!(f.message().contains(crate::editor_conn::PINNED_VERSION));
     }
 
     #[test]

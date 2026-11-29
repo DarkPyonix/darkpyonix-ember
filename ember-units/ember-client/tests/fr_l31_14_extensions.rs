@@ -2,7 +2,7 @@
 //! extension host is given when some ids are disabled. The descriptions below have the shape of
 //! `IExtensionDescription` (`identifier`, the manifest fields, `isBuiltin`).
 
-use ember_editor::extensions::{enabled_only, group, id_key, parse_installed, InstalledExtension};
+use ember_client::editor::extensions::{enabled_only, group, id_key, parse_installed, InstalledExtension};
 use serde_json::{json, Value};
 
 fn scan() -> Vec<Value> {
@@ -101,9 +101,9 @@ fn fr_l31_14_disabled_ids_are_left_out_of_what_the_extension_host_gets() {
 #[test]
 fn fr_l31_14_a_disabled_extension_contributes_no_commands() {
     let all = scan();
-    assert_eq!(ember_editor::parse_contributed_commands(&all).len(), 1);
+    assert_eq!(ember_client::editor::parse_contributed_commands(&all).len(), 1);
     let left = enabled_only(&all, &["vscode.json-language-features".into()]);
-    assert!(ember_editor::parse_contributed_commands(&left).is_empty());
+    assert!(ember_client::editor::parse_contributed_commands(&left).is_empty());
 }
 
 #[test]

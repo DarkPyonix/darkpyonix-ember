@@ -398,7 +398,7 @@ cargo build --release --locked
     </p>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember-units/ember-client/app
+<pre><code><span class="k">cd</span> ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
@@ -413,7 +413,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
         <tbody>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>메인 서버.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS 데이터 디렉터리&gt;/ember</code></td><td>클라이언트의 캐시(<code>client-cache.json</code>), 설정(<code>prefs.json</code>), <code>exports/</code>. OS 데이터 디렉터리는 macOS에서 <code>~/Library/Application Support</code>, Linux에서 <code>~/.local/share</code> 입니다.</td></tr>
-          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_app=info,ember_client=info</code></td><td>로그 필터.</td></tr>
+          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>로그 필터.</td></tr>
           <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>내려받음</td><td>직접 빌드한 렌더러를 씁니다.</td></tr>
         </tbody>
       </table>

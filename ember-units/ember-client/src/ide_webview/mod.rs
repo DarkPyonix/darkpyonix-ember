@@ -1,4 +1,8 @@
-//! Standalone native webview host binary for Ember's VS Code Web IDE window.
+//! Standalone native webview host for Ember's VS Code Web IDE window.
+//!
+//! Built only with the `ide-webview` feature, which is what turns the webview crates on (SPEC
+//! NFR-L2: the launcher's default build links none). The `ember-ide-webview` binary
+//! (`src/bin/ember-ide-webview.rs`) is one call to [`main`].
 
 mod cli;
 mod opener;
@@ -7,7 +11,8 @@ mod window;
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+/// The whole `ember-ide-webview` program.
+pub fn main() -> ExitCode {
     // Taken first, before the logger or any thread starts, and removed from the environment
     // (FR-L7, #1064: the helper's page URL carries the manager's ticket).
     let env_url = cli::take_url_env();

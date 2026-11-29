@@ -13,13 +13,13 @@
 //! * Timers (`ProtocolConstants`, L289-313): ack within 2 s, keep-alive every 5 s, timeout after
 //!   20 s with no incoming data.
 //!
-//! The async driver ([`crate::connection`]) owns the socket and the clock; this type only decides
+//! The async driver ([`crate::editor_conn::connection`]) owns the socket and the clock; this type only decides
 //! which frames to write.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::frame::{Frame, MessageType};
+use crate::editor_conn::frame::{Frame, MessageType};
 
 /// `ProtocolConstants.AcknowledgeTime`.
 pub const ACKNOWLEDGE_TIME: Duration = Duration::from_millis(2000);

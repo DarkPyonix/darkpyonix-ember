@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ember_editor::{EditorSession, SessionConfig, StorageHub};
-use ember_editor_conn::exthost::{proxy, MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
-use ember_editor_conn::frame::{Frame, FrameDecoder, MessageType};
-use ember_editor_conn::ipc::{decode_message, encode_message, request_type, response_type, IpcValue};
-use ember_editor_conn::rpc::{Arg, Reply, RpcMessage};
-use ember_editor_conn::rpc_ids;
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::PINNED_COMMIT;
+use ember_client::editor::{EditorSession, SessionConfig, StorageHub};
+use ember_client::editor_conn::exthost::{proxy, MSG_INITIALIZED, MSG_READY, MSG_TERMINATE};
+use ember_client::editor_conn::frame::{Frame, FrameDecoder, MessageType};
+use ember_client::editor_conn::ipc::{decode_message, encode_message, request_type, response_type, IpcValue};
+use ember_client::editor_conn::rpc::{Arg, Reply, RpcMessage};
+use ember_client::editor_conn::rpc_ids;
+use ember_client::editor_conn::uri::UriComponents;
+use ember_client::editor_conn::PINNED_COMMIT;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -863,7 +863,7 @@ async fn overwrite_clear_and_corrupt_recovery_persist_accurately() {
 
     // Inject a corrupt file directly at the persisted path and verify it is moved aside to
     // `*.corrupt` before recovery and subsequent writes proceed.
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -971,7 +971,7 @@ async fn set_value_writes_are_serialized_and_coalesced_per_key() {
         ]
     );
 
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -994,7 +994,7 @@ async fn set_value_writes_are_serialized_and_coalesced_per_key() {
 #[tokio::test]
 async fn transient_read_error_is_not_cached_and_does_not_allow_overwrite() {
     let disk = FakeRemoteDisk::default();
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1034,7 +1034,7 @@ async fn transient_read_error_is_not_cached_and_does_not_allow_overwrite() {
 #[tokio::test]
 async fn corrupt_read_moves_file_aside_before_recovery_and_writes() {
     let disk = FakeRemoteDisk::default();
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1402,7 +1402,7 @@ async fn shutdown_drains_delayed_storage_writes_before_exiting() {
     write_gate.release();
     tokio::time::timeout(Duration::from_secs(5), shutdown_task).await.unwrap().unwrap();
 
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1435,7 +1435,7 @@ async fn set_value_resolves_immediately_and_retries_on_transient_fs_error() {
         "$setValue must resolve immediately without rejecting on fs errors"
     );
 
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1587,7 +1587,7 @@ async fn drain_persists_set_value_emitted_after_terminate_deactivate() {
 
     session.shutdown().await;
 
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1613,7 +1613,7 @@ async fn drain_persists_pipelined_set_value_sent_right_before_shutdown() {
     ops.send((set_op(true, "pub.pipe", json!({ "pipelined": 7 })), tx)).unwrap();
     session.shutdown().await;
 
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1631,7 +1631,7 @@ async fn drain_persists_pipelined_set_value_sent_right_before_shutdown() {
 #[tokio::test]
 async fn transient_read_errors_retry_with_backoff_via_main_loop_before_succeeding() {
     let disk = FakeRemoteDisk::default();
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1661,7 +1661,7 @@ async fn transient_read_errors_retry_with_backoff_via_main_loop_before_succeedin
 #[tokio::test]
 async fn corrupt_read_with_racing_set_value_still_quarantines_corrupt_file() {
     let disk = FakeRemoteDisk::default();
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1713,7 +1713,7 @@ async fn corrupt_read_with_racing_set_value_still_quarantines_corrupt_file() {
 #[tokio::test]
 async fn second_corrupt_file_does_not_overwrite_first_backup() {
     let disk = FakeRemoteDisk::default();
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1762,7 +1762,7 @@ async fn external_shared_change_cancels_pending_local_retry() {
     tokio::time::timeout(Duration::from_secs(2), write_gate.wait_entered()).await.unwrap();
 
     // While the failing write is in flight, another session writes a newer value and publishes it.
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1833,7 +1833,7 @@ async fn local_mode_canonicalizes_loopback_authorities() {
 #[tokio::test]
 async fn quarantine_failure_drops_write_instead_of_clobbering_corrupt_file() {
     let disk = FakeRemoteDisk::default();
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1882,7 +1882,7 @@ async fn storage_hub_lag_resyncs_cached_shared_keys_from_disk() {
 
     // Update `pub.lag` directly on disk and flood the StorageHub (capacity 256) so `sess`'s
     // broadcast receiver experiences `RecvError::Lagged` and must resync cached shared keys.
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),
@@ -1969,7 +1969,7 @@ async fn stale_watch_reload_does_not_rewind_newer_local_or_hub_update() {
     let (sess, ops, mut accept) =
         connect_interactive_session(disk.clone(), "127.0.0.1:8000", "/workspace/reload-race", hub.clone()).await;
 
-    let roots = ember_editor::StorageRoots::from_env(
+    let roots = ember_client::editor::StorageRoots::from_env(
         "127.0.0.1:8000",
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/globalStorage"),
         &UriComponents::remote("127.0.0.1:8000", "/ose-data/User/workspaceStorage"),

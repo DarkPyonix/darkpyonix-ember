@@ -2,13 +2,13 @@
 //! step 3). Ignored by default and gated on `EMBER_OSE_SERVER`, like `live_session.rs`:
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --locked --manifest-path ember-units/ember-client/editor/Cargo.toml --test live_window_flow -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test live_window_flow -- --ignored --nocapture
 //! ```
 //!
 //! The test plays the window's part: every session update goes into the [`WidgetBridge`] the
 //! window keeps, and typing goes through the bridge's `on_code_changed`, the same call the
-//! `CodeEditor`'s change event makes in `ember-units/ember-client/app`. It types a YAML syntax error, waits for the
+//! `CodeEditor`'s change event makes in `ember-units/ember-client/src/app`. It types a YAML syntax error, waits for the
 //! error of the unmodified Open VSX extension `redhat.vscode-yaml` (pinned in
 //! `.github/scripts/ose/regression/extensions.json`, chosen by the leader, Q-E6) in the bridge's problems
 //! list, saves, and checks that the file on disk is the bridge's text. It needs the network to
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ember_editor::{EditorSession, SessionConfig, SessionUpdate, Severity, WidgetBridge, WidgetEvent, WidgetPos, WidgetRange};
+use ember_client::editor::{EditorSession, SessionConfig, SessionUpdate, Severity, WidgetBridge, WidgetEvent, WidgetPos, WidgetRange};
 
 /// The linter of the window-flow test and its pinned version (`regression/extensions.json`).
 const LINTER: &str = "redhat.vscode-yaml@2.0.0";

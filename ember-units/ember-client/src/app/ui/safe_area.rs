@@ -8,7 +8,7 @@
 //! at the trailing edge, Linux the desktop's own set (or nothing where the window manager draws
 //! the title bar). Everything but [`safe_area`] is pure.
 
-use crate::ui::shell::ShellMode;
+use crate::app::ui::shell::ShellMode;
 
 /// The window controls' footprint along the top edge, in dp. `top` is the height of the strip
 /// they occupy, `leading` the width at the left and `trailing` the width at the right.
@@ -119,7 +119,7 @@ pub fn top_reservation(area: SafeArea, mode: ShellMode) -> TopReservation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::editor::editor_strip_padding;
+    use crate::app::ui::editor::editor_strip_padding;
 
     const LIGHTS: SafeArea = SafeArea { top: 28.0, leading: 72.0, trailing: 0.0 };
     /// One report per system, as compose-rust v0.0.11 (#847) sends it.

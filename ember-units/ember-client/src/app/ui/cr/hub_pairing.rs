@@ -2,7 +2,7 @@
 //! device with the darkpyonix.dev hub as a `client` device (user code and approval URL), list the
 //! account's main servers, and pair with one, which saves the hub record's peer id and the
 //! server's `letify://` relay as the server address and relay. The hand-typed fields stay below it
-//! under "직접 입력". Logic in `crate::hub_pairing`.
+//! under "직접 입력". Logic in `crate::app::hub_pairing`.
 
 #![allow(non_snake_case)]
 
@@ -16,11 +16,11 @@ use compose_rust::TypeRole;
 use super::components::{copy_notice, AppButton, ButtonKind, InsetPanel, Label, Txt, COPY_LABEL};
 use super::notice;
 use super::theme::*;
-use crate::device_link;
-use ember_hub::Registration;
-use crate::hub_pairing::{self, Approval, MainServer, DEVICE_NAME, HUB_OFF};
-use crate::services::{run_shared, try_services};
-use crate::ui::coexist::shared_ui;
+use crate::app::device_link;
+use ember_network::hub::Registration;
+use crate::app::hub_pairing::{self, Approval, MainServer, DEVICE_NAME, HUB_OFF};
+use crate::app::services::{run_shared, try_services};
+use crate::app::ui::coexist::shared_ui;
 
 pub const TITLE: &str = "허브로 연결";
 pub const SUBTITLE: &str = "GitHub 계정의 darkpyonix.dev 허브에 이 기기를 등록하고, 계정의 메인 서버를 골라 연결합니다. 서버 주소와 릴레이를 입력하지 않아도 됩니다.";

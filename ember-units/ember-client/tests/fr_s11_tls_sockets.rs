@@ -7,7 +7,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use ember_client::api::{Api, ApiError};
+use ember_client::core::api::{Api, ApiError};
 use tokio::io::AsyncReadExt;
 
 /// A TCP listener that records the first bytes a client sends, then closes.

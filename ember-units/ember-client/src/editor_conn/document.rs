@@ -19,9 +19,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::exthost::{self, Call, DocumentsAndEditorsDelta, ModelAddedData, Range, Selection, TextEditorAddData};
-use crate::uri::UriComponents;
-use crate::{Error, Result};
+use crate::editor_conn::exthost::{self, Call, DocumentsAndEditorsDelta, ModelAddedData, Range, Selection, TextEditorAddData};
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::{Error, Result};
 
 /// One replacement, in pre-edit document coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,7 +136,7 @@ impl DocumentMirror {
     /// Start the mirror at `version` instead of 1. Used when a document is re-announced to the
     /// extension host (remove + add) after its content was replaced wholesale: the new
     /// `IModelAddedData.versionId` continues past the old one, so the versions an extension sees
-    /// for one URI never go backwards (`ember-editor` `OpenDocument::reset`).
+    /// for one URI never go backwards (`ember_client::editor` `OpenDocument::reset`).
     pub fn with_version(mut self, version: u64) -> Self {
         self.version = version;
         self
@@ -336,7 +336,7 @@ impl DocumentMirror {
         self.dirty = false;
     }
 
-    /// The content is not what is on disk (a buffer restored after a reconnect, `ember-editor`
+    /// The content is not what is on disk (a buffer restored after a reconnect, `ember_client::editor`
     /// `OpenDocument::restore`). `added_data` then announces the document as dirty.
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
@@ -431,7 +431,7 @@ impl DocumentBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpc::Arg;
+    use crate::editor_conn::rpc::Arg;
 
     fn r(sl: u32, sc: u32, el: u32, ec: u32) -> Range {
         Range { start_line_number: sl, start_column: sc, end_line_number: el, end_column: ec }

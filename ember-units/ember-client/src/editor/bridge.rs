@@ -1,20 +1,20 @@
-//! FR-38 `CodeEditor` widget bridge: translates [`SessionUpdate`]s from [`crate::EditorSession`]
-//! / [`crate::SessionCore`] into per-document widget props (including the 44-byte FR-38
+//! FR-38 `CodeEditor` widget bridge: translates [`SessionUpdate`]s from [`crate::editor::EditorSession`]
+//! / [`crate::editor::SessionCore`] into per-document widget props (including the 44-byte FR-38
 //! `Decorations` wire blob) and translates widget callbacks into `(UriComponents, generation,
 //! WidgetEvent)`.
 
 use std::collections::HashMap;
 
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 
-use crate::codelens::CommandDto;
-use crate::coords::{utf16_to_byte, WidgetPos, WidgetRange};
-use crate::engine::{ExternalChange, SessionUpdate};
-use crate::debugger::source::same_resource;
-use crate::debugger::{DebugUpdate, FrameInfo, SessionInfo, SessionState, SourceBreakpoint, ThreadInfo};
-use crate::folding::{compute_indent_folds, merge_folds, FoldRegion};
-use crate::hover::HoverPopup;
-use crate::widget::{Decoration, HoverPhase, WidgetCommand, WidgetEvent};
+use crate::editor::codelens::CommandDto;
+use crate::editor::coords::{utf16_to_byte, WidgetPos, WidgetRange};
+use crate::editor::engine::{ExternalChange, SessionUpdate};
+use crate::editor::debugger::source::same_resource;
+use crate::editor::debugger::{DebugUpdate, FrameInfo, SessionInfo, SessionState, SourceBreakpoint, ThreadInfo};
+use crate::editor::folding::{compute_indent_folds, merge_folds, FoldRegion};
+use crate::editor::hover::HoverPopup;
+use crate::editor::widget::{Decoration, HoverPhase, WidgetCommand, WidgetEvent};
 
 /// Per-document state and encoded props for a `CodeEditor` widget (FR-38).
 #[derive(Debug, Clone, PartialEq)]
@@ -55,10 +55,10 @@ pub struct DocumentWidgetState {
     pub syntax: SyntaxRuns,
     /// Line ending, encoding and language for the status bar (FR-L31.7); `None` until the session
     /// reports it.
-    pub format: Option<crate::text_format::DocumentFormat>,
+    pub format: Option<crate::editor::text_format::DocumentFormat>,
     /// The document's own indentation options; `None` until the session reports them, when the
     /// document is indented with spaces `tab_width` wide.
-    pub indentation: Option<crate::indentation::Indentation>,
+    pub indentation: Option<crate::editor::indentation::Indentation>,
     /// The foldable regions of the document (FR-E6).
     pub folds: Vec<FoldRegion>,
 }
@@ -66,8 +66,8 @@ pub struct DocumentWidgetState {
 impl DocumentWidgetState {
     /// The document's indentation options: the session's report, or before it a document indented
     /// with spaces `tab_width` wide.
-    pub fn effective_indentation(&self) -> crate::indentation::Indentation {
-        self.indentation.unwrap_or_else(|| crate::indentation::Indentation::new(self.tab_width.max(1), true))
+    pub fn effective_indentation(&self) -> crate::editor::indentation::Indentation {
+        self.indentation.unwrap_or_else(|| crate::editor::indentation::Indentation::new(self.tab_width.max(1), true))
     }
 
     /// The widget counts from 0 again: the session's current version becomes the base.
@@ -98,7 +98,7 @@ fn encode_for_widget(decorations: &[Decoration], base: u32) -> Vec<u8> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SyntaxRuns {
     pub version: u32,
-    pub runs: Vec<crate::textmate::DocRun>,
+    pub runs: Vec<crate::editor::textmate::DocRun>,
 }
 
 /// Action the caller should take after [`WidgetBridge::apply`].
@@ -116,17 +116,17 @@ pub enum BridgeAction {
     /// Saving a document failed.
     SaveFailed { uri: UriComponents, error: String },
     /// An extension notification surfaced to the workbench.
-    ExtensionNotice(crate::output::ExtensionMessage),
+    ExtensionNotice(crate::editor::output::ExtensionMessage),
     /// Running an extension command failed.
     CommandFailed { id: String, error: String },
     /// Reopening a document with an encoding failed (FR-L31.7).
     FormatFailed { uri: UriComponents, error: String },
     /// Something about a file went wrong without a user action to blame: a reload that failed, a
     /// watch the server refused, an edit the widget did not apply. Show it.
-    FileNotice { uri: Option<UriComponents>, kind: crate::engine::FileNoticeKind, detail: String },
+    FileNotice { uri: Option<UriComponents>, kind: crate::editor::engine::FileNoticeKind, detail: String },
     /// An extension webview changed (FR-E8): pass it to the window's `WebviewDriver`. The bridge has
     /// already updated its placeholder panes ([`WidgetBridge::webview_panes`]).
-    Webview(crate::webview::WebviewUpdate),
+    Webview(crate::editor::webview::WebviewUpdate),
     /// A debugging update (FR-L31.42). The bridge has already folded what the editor controls show
     /// into [`WidgetBridge::debug`]; the update itself is for what the bridge does not keep, such as
     /// the configurations of the launch picker and a start that failed.
@@ -312,17 +312,17 @@ pub fn apply_text_change(text: &str, range: WidgetRange, insert: &str) -> Option
     Some(lines.join("\n"))
 }
 
-/// Bridges [`SessionUpdate`]s from [`crate::EditorSession`] / [`crate::SessionCore`] to the state
+/// Bridges [`SessionUpdate`]s from [`crate::editor::EditorSession`] / [`crate::editor::SessionCore`] to the state
 /// and encoded props of `CodeEditor` widgets, and attaches the active `generation` to outgoing
 /// [`WidgetEvent`]s.
 #[derive(Debug, Default)]
 pub struct WidgetBridge {
     docs: HashMap<String, DocumentWidgetState>,
     active: Option<String>,
-    problems: Vec<crate::diagnostics::Problem>,
-    output_channels: Vec<crate::output::OutputChannel>,
+    problems: Vec<crate::editor::diagnostics::Problem>,
+    output_channels: Vec<crate::editor::output::OutputChannel>,
     active_output_channel: Option<String>,
-    webview_panes: crate::webview::host::WebviewPanes,
+    webview_panes: crate::editor::webview::host::WebviewPanes,
     debug: DebugView,
 }
 
@@ -333,7 +333,7 @@ impl WidgetBridge {
 
     /// The extension webviews the window has a place for (FR-E8); each shows a placeholder until
     /// the webview host node exists.
-    pub fn webview_panes(&self) -> &crate::webview::host::WebviewPanes {
+    pub fn webview_panes(&self) -> &crate::editor::webview::host::WebviewPanes {
         &self.webview_panes
     }
 
@@ -343,12 +343,12 @@ impl WidgetBridge {
     }
 
     /// The problems list as the session last reported it.
-    pub fn problems(&self) -> &[crate::diagnostics::Problem] {
+    pub fn problems(&self) -> &[crate::editor::diagnostics::Problem] {
         &self.problems
     }
 
     /// Every output channel reported by the session.
-    pub fn output_channels(&self) -> &[crate::output::OutputChannel] {
+    pub fn output_channels(&self) -> &[crate::editor::output::OutputChannel] {
         &self.output_channels
     }
 

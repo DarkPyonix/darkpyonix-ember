@@ -25,12 +25,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ember_editor_conn::rpc::{js_error, Reply};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::rpc::{js_error, Reply};
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use crate::engine::Token;
+use crate::editor::engine::Token;
 
 /// Subdirectory under the server's `globalStorageHome` / `workspaceStorageHome` where Ember stores
 /// per-extension JSON files, kept separate from Code-OSS's own `state.vscdb` and extension folders.

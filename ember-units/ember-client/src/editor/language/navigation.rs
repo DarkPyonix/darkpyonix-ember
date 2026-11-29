@@ -5,11 +5,11 @@
 //! `$provideDocumentSymbols` answers `DocumentSymbol[]` (`{ name, detail, kind, tags, range,
 //! selectionRange, children? }`), all from `languages.ts`.
 
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
-use crate::coords::{WidgetPos, WidgetRange};
-use crate::language::edits::parse_range;
+use crate::editor::coords::{WidgetPos, WidgetRange};
+use crate::editor::language::edits::parse_range;
 
 /// A place in a file.
 #[derive(Debug, Clone, PartialEq)]

@@ -39,7 +39,7 @@ fn path(name: &str) -> &'static str {
 }
 
 /// The mockup's shared stylesheet, where the palette's tokens are declared for both themes.
-const TOKENS: &str = include_str!("../../assets/editor/style.css");
+const TOKENS: &str = include_str!("../../../assets/editor/style.css");
 
 /// The value the shared stylesheet declares for the token `name` (e.g. `--text-2`) in the light
 /// palette (`:root`) or the dark one (`:root[data-theme=dark]`). An icon is drawn as an image,
@@ -127,7 +127,7 @@ impl dioxus_compose::html::prelude::ImageResolver for IconResolver {
             None => (name, false),
         };
         let doc: String = if base == "mark" {
-            include_str!("../../assets/brand/mark-sm.svg").to_string()
+            include_str!("../../../assets/brand/mark-sm.svg").to_string()
         } else {
             let (shape, stroke_token) = icon_stroke(base);
             svg(shape, stroke(stroke_token, dark))
@@ -151,7 +151,7 @@ mod tests {
     /// mockup's `.ed-ib.run` rule gives it, in both palettes; the stop button beside it does not.
     #[test]
     fn fr_l31_31_the_run_icon_is_c_green() {
-        assert!(include_str!("../../assets/editor/editor.css").contains(".ed-ib.run{color:var(--c-green)}"));
+        assert!(include_str!("../../../assets/editor/editor.css").contains(".ed-ib.run{color:var(--c-green)}"));
         assert_eq!(icon_stroke("play.green"), ("play", "--c-green"));
         assert_eq!(icon_stroke("pause"), ("pause", "--text-2"));
         for dark in [false, true] {
@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(icon_stroke("file-w.muted"), ("file", "--ink-text"));
         assert_eq!(icon_stroke("file.unknown"), ("file", "--text-2"));
         // The rules the tones stand for are the mockup's.
-        let css = include_str!("../../assets/editor/editor.css");
+        let css = include_str!("../../../assets/editor/editor.css");
         for rule in [
             ".ed-ib.run{color:var(--c-green)}",
             ".ed-pj .chev{transform:rotate(90deg);width:12px!important;height:12px!important;color:var(--muted)}",

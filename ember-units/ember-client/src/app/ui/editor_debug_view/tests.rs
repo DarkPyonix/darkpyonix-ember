@@ -298,7 +298,7 @@ fn fr_l31_42_console_evaluates_in_the_active_session_and_joins_output() {
 
     let out = |text: &str, category: &str| DebugUpdate::Console {
         session: Some("s".into()),
-        entry: ember_editor::debugger::ConsoleEntry {
+        entry: crate::editor::debugger::ConsoleEntry {
             category: category.into(),
             text: text.into(),
             uri: None,

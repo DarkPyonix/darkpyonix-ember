@@ -3,7 +3,7 @@
 //! below it, a detail panel, and the routine create/edit form.
 //!
 //! Pure decisions (cron parser, civil calendar, grouping, validation, schedule API mapping)
-//! stay in [`crate::ui::routines`] and are re-exported. Only the drawing and orchestration
+//! stay in [`crate::app::ui::routines`] and are re-exported. Only the drawing and orchestration
 //! are rewritten here with compose-rust primitives (`MutableState`, `cu::*`, `EmberCard`).
 
 #![allow(non_snake_case)]
@@ -16,16 +16,16 @@ use compose_rust::runtime::{
     launched_effect, mutable_state_of, remember, remember_with_key,
     MutableState,
 };
-use crate::ui::window_size::current_window_size;
+use crate::app::ui::window_size::current_window_size;
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ButtonVariant, Color, DrawList, IconRole, ShapeRole};
 
-use ember_client::api::ApiError;
+use crate::core::api::ApiError;
 
-use crate::ui::routines::entry_next_text;
+use crate::app::ui::routines::entry_next_text;
 
-pub use crate::ui::routines::{
+pub use crate::app::ui::routines::{
     apply_server_run_started, begin_demo_run, changed_patch, demo_run_allowed,
     demo_session_title, draft_schedule_kind, event_field_text, finish_demo_run, has_running_remote_run,
     parse_ci_event, patch_is_empty,
@@ -44,7 +44,7 @@ pub use crate::ui::routines::{
     model_choices, schedule_description, when_big_max_lines, LocalStore, Minutes, PaneMode, Routine, RoutineKpi,
     RoutineStore, Run, RunStatus, StoreError, Trigger, LOCAL_NOTE, LOCAL_OFFSET_MIN, OFFLINE_NOTE,
 };
-use crate::ui::home::{
+use crate::app::ui::home::{
     bar_rects, computer_chip_text, default_mode, default_option, filter_models, harness_block,
     model_catalog, modes_for, project_options, DEFAULT_PROJECT, Harness, Selection,
 };
@@ -57,8 +57,8 @@ use super::compat::Spinner;
 use super::project::PHONE_MENU_ROOM;
 use super::shell::NavIcon;
 use super::theme::*;
-use crate::services::{run_shared, services, try_services};
-use crate::ui::cr::notice;
+use crate::app::services::{run_shared, services, try_services};
+use crate::app::ui::cr::notice;
 
 // ---------------------------------------------------------------------------------------------
 // Orchestration helpers
@@ -97,13 +97,13 @@ fn sample_mode() -> bool {
     !has_server
         && should_use_sample_entries(
             std::env::var("EMBER_CR_ROUTE").ok().as_deref(),
-            crate::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some()),
+            crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some()),
         )
 }
 
 /// Whether the demo is on. The simulated run needs this, not just the sample route (#494).
 fn demo_active() -> bool {
-    crate::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some())
+    crate::app::demo::active_from_env() || try_services().is_some_and(|s| s.demo.is_some())
 }
 
 /// The simulated run of the demo (#494): a "실행 중" entry now, then a finished one linking a new
@@ -130,7 +130,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     run_shared(
         async move {
             tokio::time::sleep(std::time::Duration::from_millis(DEMO_RUN_MS)).await;
-            let body = crate::server::CreateSession {
+            let body = crate::app::server::CreateSession {
                 project: r.sel.project.clone(),
                 agent: r.sel.option.harness.kind().to_string(),
                 cwd: String::new(),
@@ -231,7 +231,7 @@ pub async fn load_remote() -> Result<Vec<Entry>, ApiError> {
 }
 
 /// Loads all schedules and their recent runs from `api` (FR-L25, #494).
-pub async fn load_remote_from(api: &ember_client::api::Api) -> Result<Vec<Entry>, ApiError> {
+pub async fn load_remote_from(api: &crate::core::api::Api) -> Result<Vec<Entry>, ApiError> {
     let mut out = Vec::new();
     for s in api.schedules(None).await? {
         let runs = api.schedule_runs(&s.id, Some(RUNS_SHOWN)).await?;
@@ -328,7 +328,7 @@ pub fn begin_remote_run_now(
 /// optimistic placeholder on error and returning the user-facing notice text (FR-L25, #494).
 pub fn finish_remote_run_now(
     id: &str,
-    run_res: Result<ember_client::wire::ScheduleRun, ApiError>,
+    run_res: Result<crate::core::wire::ScheduleRun, ApiError>,
     list: Result<Vec<Entry>, ApiError>,
     entries_st: &MutableState<Vec<Entry>>,
     online_st: &MutableState<bool>,
@@ -397,7 +397,7 @@ fn remote_run_now(
             if let Ok(run) = &run_res {
                 if run.session_id.is_some() {
                     if let Ok(sessions) = api.sessions(None).await {
-                        svc.client.apply(ember_client::Input::SessionsLoaded(sessions));
+                        svc.client.apply(crate::core::Input::SessionsLoaded(sessions));
                     }
                 }
             }
@@ -434,7 +434,7 @@ fn live_choices() -> (Vec<(String, String)>, Vec<String>) {
             .filter(|c| c.id != "local")
             .map(|c| (c.id.clone(), c.name.clone()))
             .collect();
-        let projects = crate::model::project_cards(s)
+        let projects = crate::app::model::project_cards(s)
             .into_iter()
             .map(|c| c.name)
             .collect();
@@ -904,7 +904,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                 };
                 if patch.project.is_some() {
                     let cwd = try_services().and_then(|svc| {
-                        svc.client.read(|s| crate::model::latest_cwd(s, &draft.sel.project))
+                        svc.client.read(|s| crate::app::model::latest_cwd(s, &draft.sel.project))
                     });
                     let Some(cwd) = cwd else {
                         notice::post(NO_CWD_NOTICE);
@@ -935,7 +935,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
             }
             if editing.is_none() && with_remote(|r| remote_schedule_allowed(sample_mode(), r.online)) {
                 let cwd = try_services().and_then(|svc| {
-                    svc.client.read(|s| crate::model::latest_cwd(s, &draft.sel.project))
+                    svc.client.read(|s| crate::app::model::latest_cwd(s, &draft.sel.project))
                 });
                 let Some(cwd) = cwd else {
                     notice::post(NO_CWD_NOTICE);
@@ -1074,7 +1074,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                     if let Some(svc) = try_services() {
                         svc.ui.routine_form_dirty.set(false);
                         svc.ui.routine_pending_leave.set(None);
-                        svc.ui.go(crate::ui::Route::Search);
+                        svc.ui.go(crate::app::ui::Route::Search);
                     }
                 }
             }
@@ -2281,7 +2281,7 @@ pub fn run_member_name(session: &str) -> Option<String> {
     svc.client.read(|s| {
         let v = s.session(&id)?;
         let team = s.team_for_session(&id);
-        Some(crate::ui::project::member_name(
+        Some(crate::app::ui::project::member_name(
             team.and_then(|t| t.member(&id)).map(|m| m.name.as_str()),
             &v.record.project,
             &v.record.agent,
@@ -2534,7 +2534,7 @@ fn FormFields(ctx: &FormCtx) {
     let models = model_choices(&model_catalog(), &allowed, d.sel.option.harness, false);
     let model_labels: Vec<String> = models.iter().map(|o| o.chip_label()).collect();
     let model_at = models.iter().position(|o| *o == d.sel.option).unwrap_or(0);
-    let modes: Vec<crate::ui::home::PermMode> = modes_for(d.sel.option.harness).to_vec();
+    let modes: Vec<crate::app::ui::home::PermMode> = modes_for(d.sel.option.harness).to_vec();
     let mode_labels: Vec<String> = modes.iter().map(|m| m.label().to_string()).collect();
     let mode_at = modes.iter().position(|m| *m == d.sel.mode).unwrap_or(0);
     let schedule_hint = schedule_description(
@@ -2959,7 +2959,7 @@ mod tests {
         EventPayload, Host, PropertyKind, Recomposer, WidgetKind, WindowHeightClass,
         WindowSizeClass,
     };
-    use crate::ui::home::PermMode;
+    use crate::app::ui::home::PermMode;
 
     fn at(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> Minutes {
         minutes_at(y, mo, d, h, mi)
@@ -3325,11 +3325,11 @@ mod tests {
     /// open, and `"버리기"` discards changes and completes the leave.
     #[test]
     fn fr_l25_host_dirty_form_discard_confirm_on_cancel_row_and_sidebar_nav() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
-        svc.ui.menu.set(crate::ui::cr::shell::NavMenu::Routines);
-        svc.ui.go(crate::ui::Route::Projects);
+        svc.ui.menu.set(crate::app::ui::cr::shell::NavMenu::Routines);
+        svc.ui.go(crate::app::ui::Route::Projects);
         compose_rust::window::reset_window_size();
 
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
@@ -3448,11 +3448,11 @@ mod tests {
 
         // 5. Shell navigation away (`shell::choose` to Projects) is intercepted while dirty:
         // menu stays Routines, `routine_pending_leave` is set, and the confirm sheet opens.
-        crate::ui::cr::shell::choose(&svc.ui, crate::ui::cr::shell::NavMenu::Projects);
-        assert_eq!(svc.ui.menu.get(), crate::ui::cr::shell::NavMenu::Routines, "navigation is held while dirty");
+        crate::app::ui::cr::shell::choose(&svc.ui, crate::app::ui::cr::shell::NavMenu::Projects);
+        assert_eq!(svc.ui.menu.get(), crate::app::ui::cr::shell::NavMenu::Routines, "navigation is held while dirty");
         assert_eq!(
             svc.ui.routine_pending_leave.get(),
-            Some(crate::ui::routines::Leave::NavMenu(crate::ui::cr::shell::NavMenu::Projects))
+            Some(crate::app::ui::routines::Leave::NavMenu(crate::app::ui::cr::shell::NavMenu::Projects))
         );
         let batch = decode_batch(host.rebuild().expect("rebuild after shell::choose")).expect("decode");
         scan_all(&batch, &mut seen, &mut value_change, &mut placeholders);
@@ -3467,12 +3467,12 @@ mod tests {
             .dispatch(HostEvent::new(keep_btn, seen.clickables[&keep_btn], EventPayload::Clicked))
             .expect("click 계속 편집 after sidebar nav");
         scan_all(&decode_batch(bytes).expect("decode"), &mut seen, &mut value_change, &mut placeholders);
-        assert_eq!(svc.ui.menu.get(), crate::ui::cr::shell::NavMenu::Routines);
+        assert_eq!(svc.ui.menu.get(), crate::app::ui::cr::shell::NavMenu::Routines);
         assert_eq!(svc.ui.routine_pending_leave.get(), None);
 
         // Trigger sidebar navigation again and click "버리기" -> form closes, dirty resets, and
         // menu navigates to Projects.
-        crate::ui::cr::shell::choose(&svc.ui, crate::ui::cr::shell::NavMenu::Projects);
+        crate::app::ui::cr::shell::choose(&svc.ui, crate::app::ui::cr::shell::NavMenu::Projects);
         let batch = decode_batch(host.rebuild().expect("rebuild for discard")).expect("decode");
         scan_all(&batch, &mut seen, &mut value_change, &mut placeholders);
         let discard_btn = find_clickable(&seen, "버리기");
@@ -3482,7 +3482,7 @@ mod tests {
         scan_all(&decode_batch(bytes).expect("decode"), &mut seen, &mut value_change, &mut placeholders);
         assert_eq!(
             svc.ui.menu.get(),
-            crate::ui::cr::shell::NavMenu::Projects,
+            crate::app::ui::cr::shell::NavMenu::Projects,
             "clicking 버리기 completes the held sidebar navigation"
         );
         assert!(!svc.ui.routine_form_dirty.get(), "dirty flag cleared after discarding");
@@ -3514,7 +3514,7 @@ mod tests {
     /// hands the fields' width down for the two-column form (#493).
     #[test]
     fn fr_l25_form_segments_wrap_in_a_flow_row() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         assert_eq!(form_field_width(390.0, 0.0, FormLayout::Sheet), 350.0);
         assert_eq!(
             form_field_width(0.0, 0.0, FormLayout::Sheet),
@@ -3978,7 +3978,7 @@ mod tests {
 
     #[test]
     fn fr_l25_host_wide_routines_screen_renders_dashboard_and_list() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
         let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
@@ -4018,7 +4018,7 @@ mod tests {
 
     #[test]
     fn fr_l25_host_compact_swaps_list_and_detail_views() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
         let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
@@ -4046,7 +4046,7 @@ mod tests {
 
     #[test]
     fn fr_l25_host_empty_routines_shows_guidance_and_offline_note() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(vec![], false))));
         let text: String = decode_batch(host.rebuild().expect("rebuild"))
@@ -4061,7 +4061,7 @@ mod tests {
 
     #[test]
     fn fr_l25_list_rows_are_accessible_buttons_with_focus_role() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
         let mutations = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -4129,7 +4129,7 @@ mod tests {
         // compose-rust#429, #431 (#673): the screen's overlay functions are gone. 편집, 지금 실행,
         // 새 루틴 and 세션 열기 are painted boxes that are the control; a row named by its
         // routine keeps `components::DataNamedOverlay`, which takes its box's bounds and no more.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         fn composed(content: fn()) -> Vec<(u32, String, Vec<String>, Vec<String>)> {
             let mut host = Host::new(move || Box::new(Recomposer::new(content)));
@@ -4239,7 +4239,7 @@ mod tests {
 
     #[test]
     fn fr_l25_no_button_has_empty_text_at_wide_and_compact() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for (w, h, class) in [
             (1440.0, 900.0, WindowSizeClass::Expanded),
             (390.0, 844.0, WindowSizeClass::Compact),
@@ -4270,7 +4270,7 @@ mod tests {
 
     #[test]
     fn fr_l25_routine_rows_and_switches_expose_routine_names() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let entries = sample_entries();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
@@ -4329,8 +4329,8 @@ mod tests {
         assert!(!should_use_sample_entries(None, false));
         assert!(!should_use_sample_entries(Some("other"), false));
 
-        let _guard = crate::services::test_guard();
-        assert!(crate::services::test_services().demo.is_some());
+        let _guard = crate::app::services::test_guard();
+        assert!(crate::app::services::test_services().demo.is_some());
 
         let prev_route = std::env::var("EMBER_CR_ROUTE").ok();
         unsafe {
@@ -4390,7 +4390,7 @@ mod tests {
             });
         });
         assert!(with_store(|s| s.entries().iter().any(|e| e.routine.id == "test-rt-local-2")));
-        crate::services::services().reset_demo();
+        crate::app::services::services().reset_demo();
         assert!(with_store(|s| s.entries().is_empty()));
 
         unsafe {
@@ -4405,7 +4405,7 @@ mod tests {
 
     #[test]
     fn fr_l25_kpi_labels_set_max_lines_one_against_narrow_column_wrapping() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreenWith(sample_entries(), true))));
         let mutations = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -4450,7 +4450,7 @@ mod tests {
 
     #[test]
     fn fr_a8_host_edit_form_prefills_fields_and_saved_zone() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut target = sample_entries().remove(0).routine;
         target.time_zone = Some("Europe/Berlin".into());
@@ -4539,8 +4539,8 @@ mod tests {
 
     #[test]
     fn fr_l25_host_open_session_button_resolves_demo_session_and_opens_conversation() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
         compose_rust::window::reset_window_size();
 
@@ -4596,7 +4596,7 @@ mod tests {
 
         assert_eq!(
             svc.ui.route.get(),
-            crate::ui::Route::Conversation("demo-s9".to_string()),
+            crate::app::ui::Route::Conversation("demo-s9".to_string()),
             "clicking '세션 열기' on sample run 's9' in demo mode should open conversation 'demo-s9'"
         );
         let is_open = svc.client.read(|st| {
@@ -4609,8 +4609,8 @@ mod tests {
 
     #[test]
     fn fr_l25_host_run_now_click_starts_running_state_and_posts_notice() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
         compose_rust::window::reset_window_size();
 
@@ -4736,8 +4736,8 @@ mod tests {
     #[test]
     fn fr_l25_run_now_is_disabled_while_its_run_is_in_progress() {
         for (w, h, class) in [(1440.0, 900.0, WindowSizeClass::Expanded), (390.0, 844.0, WindowSizeClass::Compact)] {
-            let _guard = crate::services::test_guard();
-            let svc = crate::services::test_services();
+            let _guard = crate::app::services::test_guard();
+            let svc = crate::app::services::test_services();
             svc.reset_demo();
             compose_rust::window::reset_window_size();
 
@@ -4800,13 +4800,13 @@ mod tests {
 
     #[test]
     fn fr_l25_remote_run_now_live_progress_and_error_rollback() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         with_store(|s| *s = LocalStore::default());
         with_remote(|r| *r = Remote::default());
 
         let state = std::sync::Arc::new(std::sync::Mutex::new((
-            None::<ember_client::wire::RunStatus>,
+            None::<crate::core::wire::RunStatus>,
             false,
         )));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
@@ -4826,8 +4826,8 @@ mod tests {
                     let first_line = req.lines().next().unwrap_or("");
                     let (run_st, fail_run) = *state_req.lock().unwrap();
                     let status_str = match run_st {
-                        Some(ember_client::wire::RunStatus::Completed) => "completed",
-                        Some(ember_client::wire::RunStatus::Running) | None => "running",
+                        Some(crate::core::wire::RunStatus::Completed) => "completed",
+                        Some(crate::core::wire::RunStatus::Running) | None => "running",
                         _ => "failed",
                     };
                     let (code, body) = if first_line.starts_with("POST /api/schedules/sch-live/run") {
@@ -4867,7 +4867,7 @@ mod tests {
             }
         });
 
-        let api = ember_client::api::Api::new(&format!("http://{addr}")).expect("api");
+        let api = crate::core::api::Api::new(&format!("http://{addr}")).expect("api");
 
         // 1. Initial load from server populates REMOTE and entries_st with 0 runs.
         let initial_list = svc.rt.block_on(load_remote_from(&api)).expect("initial load");
@@ -4905,7 +4905,7 @@ mod tests {
         // Also verify rollback when load_remote itself fails with a status error.
         begin_remote_run_now("sch-live", 101, &entries_st).expect("begin optimistic run 2");
         let err_res2 = svc.rt.block_on(api.run_schedule("sch-live"));
-        let err_load = Err(ember_client::api::ApiError::Status {
+        let err_load = Err(crate::core::api::ApiError::Status {
             status: 500,
             message: "db locked".into(),
             code: None,
@@ -4917,7 +4917,7 @@ mod tests {
         );
 
         // 3. Live progress path: Running -> polling -> Completed (완료).
-        *state.lock().unwrap() = (Some(ember_client::wire::RunStatus::Running), false);
+        *state.lock().unwrap() = (Some(crate::core::wire::RunStatus::Running), false);
         begin_remote_run_now("sch-live", 102, &entries_st).expect("begin live run");
         assert_eq!(entries_st.get()[0].runs.len(), 1);
         assert_eq!(entries_st.get()[0].runs[0].status, RunStatus::Running);
@@ -4939,7 +4939,7 @@ mod tests {
         );
 
         // Server transitions run-1 to Completed; next poll syncs Done ("완료") and stops polling.
-        state.lock().unwrap().0 = Some(ember_client::wire::RunStatus::Completed);
+        state.lock().unwrap().0 = Some(crate::core::wire::RunStatus::Completed);
         let polled = svc.rt.block_on(load_remote_from(&api));
         apply_load(polled);
         sync_from_remote(&entries_st, &online_st);
@@ -5060,7 +5060,7 @@ mod design_review_tests {
     /// 2 dp apart, not two separately rounded pills drawn on a Canvas.
     #[test]
     fn design_r3_weekday_bars_are_joined_clipped_pills() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = nodes_of(sample_weekday_bars);
         let p = ember_theme().palette;
         let orange = format!("{:?}", compose_rust::schema::Modifier::Background(paint(p.orange.strong)));
@@ -5095,16 +5095,16 @@ mod design_review_tests {
     /// mockup's `mname(session)`, not "세션" on every run.
     #[test]
     fn design_r3_run_tile_names_the_member() {
-        let _guard = crate::services::test_guard();
-        let svc = crate::services::test_services();
+        let _guard = crate::app::services::test_guard();
+        let svc = crate::app::services::test_services();
         svc.reset_demo();
         let want = run_member_name("s9").expect("the demo knows demo-s9");
-        assert_ne!(want, crate::ui::routines::RUN_TILE_SESSION);
+        assert_ne!(want, crate::app::ui::routines::RUN_TILE_SESSION);
         let nodes = nodes_of(sample_run_tile);
         let text = |t: &str| format!("Text=String({t:?})");
         assert!(nodes.iter().any(|n| n.props.contains(&text(&want))), "the tile shows {want}");
         assert!(
-            !nodes.iter().any(|n| n.props.contains(&text(crate::ui::routines::RUN_TILE_SESSION))),
+            !nodes.iter().any(|n| n.props.contains(&text(crate::app::ui::routines::RUN_TILE_SESSION))),
             "no bare 세션 line when the member is known"
         );
         assert_eq!(run_member_name("no-such-session"), None);
@@ -5121,7 +5121,7 @@ mod design_review_tests {
     /// stretches them); at 390 프로젝트 stood shorter than 에이전트, 권한 모드 than 컴퓨터.
     #[test]
     fn design_r3_detail_tiles_in_a_row_are_equally_high() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = nodes_of(sample_tile_row);
         let rows: Vec<&Node> = nodes.iter().filter(|n| n.props.iter().any(|p| p == "Collapsible=Bool(true)")).collect();
         assert_eq!(rows.len(), 1, "one equal-height row");
@@ -5156,7 +5156,7 @@ mod design_review_tests {
     /// form (`routines-edit-390-light`), instead of one field and wrapped chips per row.
     #[test]
     fn issue_596_phone_sheet_pairs_project_and_trigger() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let nodes = nodes_of(sample_sheet_form);
         let parent_of = |id: Option<u32>| id.and_then(|id| nodes.iter().find(|n| n.id == id)).and_then(|n| n.parent);
         let label = |text: &str| -> Option<u32> {
@@ -5196,8 +5196,8 @@ mod design_review_tests {
     /// inner `ScrollColumn`.
     #[test]
     fn issue_596_phone_routine_sheet_body_wraps_content_and_does_not_clip_at_240() {
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_routine_form_sheet)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -5225,7 +5225,7 @@ mod design_review_tests {
                 Mutation::SetModifier { modifier, .. } if format!("{modifier:?}") == "Height(240.0)"
             )
         });
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         compose_rust::window::reset_window_size();
         assert!(has_sheet, "at 390 dp RoutineForm renders in a bottom Sheet");
         assert!(

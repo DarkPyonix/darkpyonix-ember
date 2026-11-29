@@ -5,7 +5,7 @@
 //
 // A commit is admitted when
 //   1. its proxy identifiers (MainThread* and ExtHost*, in declaration order, which is the nid
-//      order) are exactly src/rpc_ids.rs PROXY_IDS, so every id Ember sends or receives means
+//      order) are exactly src/editor_conn/rpc_ids.rs PROXY_IDS, so every id Ember sends or receives means
 //      the same actor; and
 //   2. every method the coverage ledger marks `bridged` has the same signature (name, return
 //      type, cancellable, parameters) as in the pinned generated.rs. Source line numbers may differ.

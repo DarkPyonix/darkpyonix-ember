@@ -16,9 +16,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::frame::{Frame, FrameDecoder};
-use crate::protocol::{Inbound, PersistentProtocol, KEEP_ALIVE_SEND_TIME};
-use crate::{Error, Result};
+use crate::editor_conn::frame::{Frame, FrameDecoder};
+use crate::editor_conn::protocol::{Inbound, PersistentProtocol, KEEP_ALIVE_SEND_TIME};
+use crate::editor_conn::{Error, Result};
 
 /// Why the current socket is considered gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +170,7 @@ impl ConnectionHandle {
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
-        let gen = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let this_gen = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         for t in self.inner.tasks.lock().unwrap().drain(..) {
             t.abort();
         }
@@ -197,7 +197,7 @@ impl ConnectionHandle {
                 }
                 if wr.write_all(&buf).await.is_err() || wr.flush().await.is_err() {
                     if let Some(inner) = inner_w.upgrade() {
-                        if inner.generation.load(Ordering::SeqCst) == gen {
+                        if inner.generation.load(Ordering::SeqCst) == this_gen {
                             let _ = inner.events_tx.send(ConnEvent::Lost(LostReason::SocketClosed));
                         }
                     }
@@ -220,7 +220,7 @@ impl ConnectionHandle {
                         Ok(None) => break,
                         Err(e) => {
                             tracing::warn!("editor-conn: dropping socket: {e}");
-                            if inner_r.generation.load(Ordering::SeqCst) == gen {
+                            if inner_r.generation.load(Ordering::SeqCst) == this_gen {
                                 let _ = inner_r.events_tx.send(ConnEvent::Lost(LostReason::SocketClosed));
                             }
                             return;
@@ -247,7 +247,7 @@ impl ConnectionHandle {
                 }
                 match rd.read(&mut chunk).await {
                     Ok(0) | Err(_) => {
-                        if inner_r.generation.load(Ordering::SeqCst) == gen {
+                        if inner_r.generation.load(Ordering::SeqCst) == this_gen {
                             let _ = inner_r.events_tx.send(ConnEvent::Lost(LostReason::SocketClosed));
                         }
                         return;
@@ -266,7 +266,7 @@ impl ConnectionHandle {
             loop {
                 iv.tick().await;
                 let Some(inner_t) = weak_t.upgrade() else { return };
-                if inner_t.generation.load(Ordering::SeqCst) != gen {
+                if inner_t.generation.load(Ordering::SeqCst) != this_gen {
                     return;
                 }
                 let now = Instant::now();
@@ -298,7 +298,7 @@ impl ConnectionHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::MessageType;
+    use crate::editor_conn::frame::MessageType;
     use tokio::sync::Barrier;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

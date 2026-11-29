@@ -49,33 +49,33 @@ pub struct Prefs {
     pub last_project: Option<String>,
     /// The IDE last picked in the chooser, per project (FR-W7b, INTENT D56): project name to
     /// `ember`, `vscode` or `gateway`. A project with no entry follows the computer's effective
-    /// `default_ide` ([`crate::ide::effective_default_ide`]).
+    /// `default_ide` ([`crate::app::ide::effective_default_ide`]).
     #[serde(default)]
     pub ide_targets: BTreeMap<String, String>,
     /// System, Light or Dark (FR-L28). Older files have none, which reads as System.
     #[serde(default)]
-    pub theme: crate::ui::theme::ThemePref,
+    pub theme: crate::app::ui::theme::ThemePref,
     /// The session screen's view: `multi`, `single` or `status` (FR-L18).
     #[serde(default)]
     pub session_view: Option<String>,
     /// Pane tabs per project (FR-L18).
     #[serde(default)]
-    pub panes: BTreeMap<String, crate::ui::session::ProjectPanes>,
+    pub panes: BTreeMap<String, crate::app::ui::session::ProjectPanes>,
     /// Team character style per project id (FR-L22). Absent means the default, 몽글.
     /// TODO(server): the project stores its own style once the server has the field.
     #[serde(default)]
-    pub character_styles: BTreeMap<String, crate::ui::characters::CharStyle>,
+    pub character_styles: BTreeMap<String, crate::app::ui::characters::CharStyle>,
     /// Per-member character overrides per project id (FR-L22, #489). Fallback when the server has
     /// none for the project.
     #[serde(default)]
-    pub character_overrides: BTreeMap<String, BTreeMap<String, ember_client::wire::CharacterOverride>>,
+    pub character_overrides: BTreeMap<String, BTreeMap<String, crate::core::wire::CharacterOverride>>,
     /// The editor's shortcut set (FR-L30). Older files have none, which reads as VS Code.
     #[serde(default)]
-    pub keymap: crate::ui::keymap::Keymap,
+    pub keymap: crate::app::ui::keymap::Keymap,
     /// The editor's auto-save (Code-OSS `files.autoSave`, FR-L31.6). Older files have none, which reads
     /// as off, Code-OSS's default.
     #[serde(default)]
-    pub auto_save: crate::ui::editor_states::AutoSave,
+    pub auto_save: crate::app::ui::editor_states::AutoSave,
     /// How many days the editor keeps a hot exit backup of unsaved buffers (FR-L31.6a); an older
     /// one is removed when an editor window opens. Older files have none, which reads as 30.
     #[serde(default = "hot_exit_backup_days_default")]
@@ -85,12 +85,12 @@ pub struct Prefs {
     #[serde(default)]
     pub editor_zoom_level: i8,
     /// The editor's workspace trust answers (FR-L31.18), keyed by
-    /// [`crate::ui::workspace_trust::trust_key`] (computer and folder). `true` is trusted, `false`
+    /// [`crate::app::ui::workspace_trust::trust_key`] (computer and folder). `true` is trusted, `false`
     /// restricted mode. Older files have none: every folder asks once.
     #[serde(default)]
     pub workspace_trust: BTreeMap<String, bool>,
     /// The debugger state each editor workspace keeps across a reopen (FR-L31.42), keyed by
-    /// [`crate::ui::workspace_trust::trust_key`] (computer and folder): Code-OSS's `DebugStorage`
+    /// [`crate::app::ui::workspace_trust::trust_key`] (computer and folder): Code-OSS's `DebugStorage`
     /// in its workspace storage. Older files have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub debug_storage: BTreeMap<String, DebugStore>,
@@ -119,7 +119,7 @@ pub struct Prefs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugStore {
     #[serde(flatten)]
-    pub breakpoints: ember_editor::debugger::storage::StoredBreakpoints,
+    pub breakpoints: crate::editor::debugger::storage::StoredBreakpoints,
     #[serde(default, rename = "watchExpressions", skip_serializing_if = "Vec::is_empty")]
     pub watch_expressions: Vec<String>,
     #[serde(default, rename = "taskErrorChoice", skip_serializing_if = "BTreeMap::is_empty")]
@@ -137,7 +137,7 @@ fn format_default() -> u32 {
 }
 
 fn hot_exit_backup_days_default() -> u32 {
-    crate::editor_backup::DEFAULT_BACKUP_DAYS
+    crate::app::editor_backup::DEFAULT_BACKUP_DAYS
 }
 
 impl Default for Prefs {
@@ -147,13 +147,13 @@ impl Default for Prefs {
             last_used: BTreeMap::new(),
             last_project: None,
             ide_targets: BTreeMap::new(),
-            theme: crate::ui::theme::ThemePref::default(),
+            theme: crate::app::ui::theme::ThemePref::default(),
             session_view: None,
             panes: BTreeMap::new(),
             character_styles: BTreeMap::new(),
             character_overrides: BTreeMap::new(),
-            keymap: crate::ui::keymap::Keymap::default(),
-            auto_save: crate::ui::editor_states::AutoSave::default(),
+            keymap: crate::app::ui::keymap::Keymap::default(),
+            auto_save: crate::app::ui::editor_states::AutoSave::default(),
             hot_exit_backup_days: hot_exit_backup_days_default(),
             editor_zoom_level: 0,
             workspace_trust: BTreeMap::new(),
@@ -167,7 +167,7 @@ impl Default for Prefs {
 
 impl Prefs {
     /// The project's team character style; 몽글 when none was chosen.
-    pub fn character_style(&self, project: &str) -> crate::ui::characters::CharStyle {
+    pub fn character_style(&self, project: &str) -> crate::app::ui::characters::CharStyle {
         self.character_styles
             .get(project)
             .copied()
@@ -175,7 +175,7 @@ impl Prefs {
     }
 
     /// The style this device remembers for the project, if any (the fallback of FR-L26).
-    pub fn saved_character_style(&self, project: &str) -> Option<crate::ui::characters::CharStyle> {
+    pub fn saved_character_style(&self, project: &str) -> Option<crate::app::ui::characters::CharStyle> {
         self.character_styles.get(project).copied()
     }
 
@@ -183,14 +183,14 @@ impl Prefs {
     pub fn saved_character_overrides(
         &self,
         project: &str,
-    ) -> Option<&BTreeMap<String, ember_client::wire::CharacterOverride>> {
+    ) -> Option<&BTreeMap<String, crate::core::wire::CharacterOverride>> {
         self.character_overrides.get(project)
     }
 
     pub fn set_character_overrides(
         &mut self,
         project: &str,
-        overrides: BTreeMap<String, ember_client::wire::CharacterOverride>,
+        overrides: BTreeMap<String, crate::core::wire::CharacterOverride>,
     ) {
         if overrides.is_empty() {
             self.character_overrides.remove(project);
@@ -235,35 +235,35 @@ impl Prefs {
     }
 
     /// The IDE the user last picked in `project` (FR-W7b); `None` when none was picked there.
-    pub fn picked_ide(&self, project: &str) -> Option<crate::ide::IdeKind> {
-        self.ide_targets.get(project).and_then(|k| crate::ide::IdeKind::from_key(k))
+    pub fn picked_ide(&self, project: &str) -> Option<crate::app::ide::IdeKind> {
+        self.ide_targets.get(project).and_then(|k| crate::app::ide::IdeKind::from_key(k))
     }
 
     /// The IDE every "IDE 열기" header launches for a session of `project` (FR-L7, FR-W7b): the
     /// project's pick, else `default_ide`, the session's computer's effective default
-    /// ([`crate::ide::effective_default_ide`] of the header's IDE listing). `None`: the button
+    /// ([`crate::app::ide::effective_default_ide`] of the header's IDE listing). `None`: the button
     /// opens the chooser.
-    pub fn ide_for(&self, project: &str, default_ide: Option<crate::ide::IdeKind>) -> Option<crate::ide::IdeKind> {
+    pub fn ide_for(&self, project: &str, default_ide: Option<crate::app::ide::IdeKind>) -> Option<crate::app::ide::IdeKind> {
         self.picked_ide(project).or(default_ide)
     }
 
     /// Record a pick in the chooser as `project`'s IDE (FR-W7b). A session with no known project
     /// (an empty name) records nothing, so one stray pick never becomes every such session's.
-    pub fn set_ide_target(&mut self, project: &str, kind: crate::ide::IdeKind) {
+    pub fn set_ide_target(&mut self, project: &str, kind: crate::app::ide::IdeKind) {
         if project.is_empty() {
             return;
         }
         self.ide_targets.insert(project.to_string(), kind.key().to_string());
     }
 
-    pub fn set_character_style(&mut self, project: &str, style: crate::ui::characters::CharStyle) {
+    pub fn set_character_style(&mut self, project: &str, style: crate::app::ui::characters::CharStyle) {
         self.character_styles.insert(project.to_string(), style);
     }
 
     /// The debugger state the workspace `folder` on `computer` kept (FR-L31.42); empty when it
     /// kept none.
     pub fn debug_store(&self, computer: &str, folder: &str) -> DebugStore {
-        let key = crate::ui::workspace_trust::trust_key(computer, folder);
+        let key = crate::app::ui::workspace_trust::trust_key(computer, folder);
         self.debug_storage.get(&key).cloned().unwrap_or_default()
     }
 
@@ -271,7 +271,7 @@ impl Prefs {
     /// caller saves the file only then; a workspace that keeps nothing has no entry (Code-OSS
     /// removes a key that has nothing to store).
     pub fn update_debug_store(&mut self, computer: &str, folder: &str, f: impl FnOnce(&mut DebugStore)) -> bool {
-        let key = crate::ui::workspace_trust::trust_key(computer, folder);
+        let key = crate::app::ui::workspace_trust::trust_key(computer, folder);
         let before = self.debug_storage.get(&key).cloned().unwrap_or_default();
         let mut after = before.clone();
         f(&mut after);
@@ -362,7 +362,7 @@ mod tests {
                 cwd: "/w".into(),
             },
         );
-        p.set_ide_target("ember", crate::ide::IdeKind::VsCode);
+        p.set_ide_target("ember", crate::app::ide::IdeKind::VsCode);
         save(&path, &p).unwrap();
         assert_eq!(load(&path), p);
         std::fs::write(&path, b"{nope").unwrap();
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn fr_l28_theme_choice_persists_and_defaults_to_system() {
-        use crate::ui::theme::ThemePref;
+        use crate::app::ui::theme::ThemePref;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
         std::fs::write(&path, br#"{"format":1}"#).unwrap();
@@ -442,7 +442,7 @@ mod tests {
     // FR-L22: the project character style is kept per device, default 몽글.
     #[test]
     fn fr_l22_character_style_round_trips_per_project() {
-        use crate::ui::characters::CharStyle;
+        use crate::app::ui::characters::CharStyle;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
         std::fs::write(&path, br#"{"format":1}"#).unwrap();
@@ -479,8 +479,8 @@ mod tests {
     /// effective `default_ide` (no listing yet), opens the chooser.
     #[test]
     fn fr_w7b_the_remembered_ide_is_per_project() {
-        use crate::ide::IdeKind;
-        use crate::ui::cr::session::{IdeClick, ide_click};
+        use crate::app::ide::IdeKind;
+        use crate::app::ui::cr::session::{IdeClick, ide_click};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
         let mut p = Prefs::default();
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(p.last_project.as_deref(), Some("ember"));
         // The map round-trips.
         let mut p = p;
-        p.set_ide_target("ember", crate::ide::IdeKind::Gateway);
+        p.set_ide_target("ember", crate::app::ide::IdeKind::Gateway);
         save(&path, &p).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"ide_targets\""));
         assert_eq!(load(&path), p);
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn fr_l26_prefs_key_moves_on_rename() {
-        use crate::ui::characters::CharStyle;
+        use crate::app::ui::characters::CharStyle;
         let mut p = Prefs::default();
         p.set_character_style("old", CharStyle::Crew);
         p.move_character_style("old", "new");
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn fr_l26_rename_moves_pane_tabs() {
-        use crate::ui::session::ProjectPanes;
+        use crate::app::ui::session::ProjectPanes;
         let mut p = Prefs::default();
         p.panes.insert("old".into(), ProjectPanes { tabs: Vec::new(), active: 3 });
         p.rename_project_keys("old", "new");
@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn fr_l26_rename_moves_character_style_and_last_project() {
-        use crate::ui::characters::CharStyle;
+        use crate::app::ui::characters::CharStyle;
         let mut p = Prefs::default();
         p.set_character_style("old", CharStyle::Crew);
         p.last_project = Some("old".into());
@@ -609,7 +609,7 @@ mod tests {
     /// a workspace with nothing keeps no entry, and older files have none.
     #[test]
     fn fr_l31_42_debug_store_round_trips_per_workspace() {
-        use ember_editor::debugger::storage::{StoredBreakpoint, StoredExceptionBreakpoint};
+        use crate::editor::debugger::storage::{StoredBreakpoint, StoredExceptionBreakpoint};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
         std::fs::write(&path, br#"{"format":1}"#).unwrap();
@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn fr_l26_rename_keeps_existing_new_entry() {
-        use crate::ui::session::ProjectPanes;
+        use crate::app::ui::session::ProjectPanes;
         let mut p = Prefs::default();
         p.panes.insert("old".into(), ProjectPanes { tabs: Vec::new(), active: 1 });
         p.panes.insert("new".into(), ProjectPanes { tabs: Vec::new(), active: 2 });

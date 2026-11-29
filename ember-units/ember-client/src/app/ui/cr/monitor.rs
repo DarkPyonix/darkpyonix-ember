@@ -13,15 +13,15 @@
 
 use compose_rust::runtime::{delay, launched_effect, mutable_state_of, remember, MutableState};
 use compose_rust::ui::Modifier;
-use ember_client::state::Reachability;
+use crate::core::state::Reachability;
 use compose_rust::{Alignment, SpaceRole};
 
-pub use crate::ui::monitor::{
+pub use crate::app::ui::monitor::{
     agent_rows, computer_members, cpu_text, fold_samples, mem_text, offline_notice,
     sort_rows, toggle_sort, ComputerMetrics, Metric, MonitorFeed, NoMetrics, ProcessRow, SortKey,
     SortState,
 };
-use crate::ui::monitor::{
+use crate::app::ui::monitor::{
     bar_fraction, bar_max, card_view, chip_badge, demo_varied_sample, hero_triple, max_process_cpu,
     member_note, member_rows, meter_fraction, metric_badge, net_graph_svg, no_unit_wrap,
     empty_text, health_score, power_text, process_footer, score_tone, seed_demo_feed,
@@ -35,9 +35,9 @@ use super::components::{
     Choice, ChoiceButton, EmberCard, EmberSheetSized, Label, Pill, PillTone, SheetTitle, SHEET_WIDTH_MONITOR,
 };
 use super::theme::*;
-use crate::ui::coexist::shared_ui;
-use crate::ui::project::{display_name, reach_pill, ComputerChip, ProjectBox};
-use crate::ui::Route;
+use crate::app::ui::coexist::shared_ui;
+use crate::app::ui::project::{display_name, reach_pill, ComputerChip, ProjectBox};
+use crate::app::ui::Route;
 
 fn header_label(key: SortKey) -> &'static str {
     match key {
@@ -74,14 +74,14 @@ pub fn mon_columns(width_dp: f32) -> usize {
 const ROW_H: f32 = 36.0;
 
 /// One metrics request: the demo source, or the server through the client API on the runtime.
-async fn fetch_metrics(id: String) -> Result<ember_client::api::MetricsSample, String> {
-    let s = crate::services::services();
-    if s.demo.is_some() || crate::demo::active_from_env() {
-        let now = crate::demo::now_ms().max(0) as u64;
-        return Ok(demo_varied_sample(crate::demo::metrics_sample(now)));
+async fn fetch_metrics(id: String) -> Result<crate::core::api::MetricsSample, String> {
+    let s = crate::app::services::services();
+    if s.demo.is_some() || crate::app::demo::active_from_env() {
+        let now = crate::app::demo::now_ms().max(0) as u64;
+        return Ok(demo_varied_sample(crate::app::demo::metrics_sample(now)));
     }
     let job = s.rt.spawn(async move {
-        crate::services::services().client.api().metrics(&id, TOP_PROCESSES).await.map_err(|e| e.to_string())
+        crate::app::services::services().client.api().metrics(&id, TOP_PROCESSES).await.map_err(|e| e.to_string())
     });
     job.await.unwrap_or_else(|e| Err(e.to_string()))
 }
@@ -96,7 +96,7 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
         let poll = chip.is_some_and(|c| !matches!(c.reachability, Reachability::Offline));
         let id = chip.map(|c| c.id.clone()).unwrap_or_default();
         let feed_w = feed_state;
-        let demo = crate::services::services().demo.is_some() || crate::demo::active_from_env();
+        let demo = crate::app::services::services().demo.is_some() || crate::app::demo::active_from_env();
         launched_effect((id.clone(), poll), move || async move {
             if !poll || id.is_empty() {
                 return;
@@ -104,8 +104,8 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
             if demo {
                 // Seed a varied history so the GPU, memory, and network graphs render full curves
                 // on the first frame instead of flat lines.
-                let now = crate::demo::now_ms().max(0) as u64;
-                feed_w.update(|f| seed_demo_feed(f, now, crate::demo::metrics_sample));
+                let now = crate::app::demo::now_ms().max(0) as u64;
+                feed_w.update(|f| seed_demo_feed(f, now, crate::app::demo::metrics_sample));
             }
             loop {
                 match fetch_metrics(id.clone()).await {
@@ -118,14 +118,14 @@ pub fn MonitorSheet(chip: Option<&ComputerChip>, boxes: &[ProjectBox], on_close:
     }
     let feed = feed_state.get();
     let name = chip.map(|c| c.name.clone()).unwrap_or_else(|| "컴퓨터".to_string());
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     // `.mon-os`: the OS the node reports, beside the title (#389), not at 560 and below.
     let os = title_os(&feed, window.width_dp);
     let title = SheetTitle { text: &name, subtitle: os.as_deref() };
     let columns = mon_columns(window.width_dp);
     // The header (60), the 1 dp line under it and, where the sheet is the whole window, the
     // strip above it (FR-L33).
-    let top_inset = super::components::full_screen_sheet_top_inset(window.width_dp, true, crate::ui::safe_area::safe_area());
+    let top_inset = super::components::full_screen_sheet_top_inset(window.width_dp, true, crate::app::ui::safe_area::safe_area());
     let body_height = super::components::sheet_body_max_height(window.width_dp, window.height_dp, true, MON_CHROME_H + top_inset).min(1200.0);
     let scroll_pad = mon_scroll_pad(window.width_dp);
     let reachability = chip.map(|c| c.reachability);
@@ -388,8 +388,8 @@ fn StatusCard(c: &ComputerChip, feed: &MonitorFeed, online: bool, fill: bool) {
             }) };
             let fill = score.map(|n| {
                 let tone = match score_tone(n) {
-                    crate::ui::components::PillTone::Green => p.green.strong,
-                    crate::ui::components::PillTone::Orange => p.orange.strong,
+                    crate::app::ui::components::PillTone::Green => p.green.strong,
+                    crate::app::ui::components::PillTone::Orange => p.orange.strong,
                     _ => p.red.strong,
                 };
                 (tone.to_argb(), n as f32 / 100.0)
@@ -464,9 +464,9 @@ fn TemperatureCard(feed: &MonitorFeed, online: bool, fill: bool) {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
             for r in &readings {
                 let color = match r.tone {
-                    crate::ui::components::PillTone::Red => p.red.strong,
-                    crate::ui::components::PillTone::Orange => p.orange.strong,
-                    crate::ui::components::PillTone::Green => p.green.strong,
+                    crate::app::ui::components::PillTone::Red => p.red.strong,
+                    crate::app::ui::components::PillTone::Orange => p.orange.strong,
+                    crate::app::ui::components::PillTone::Green => p.green.strong,
                     _ => p.blue.strong,
                 };
                 TonedMeter(bar_fraction(r.celsius, 100.0), color);
@@ -481,7 +481,7 @@ fn TemperatureCard(feed: &MonitorFeed, online: bool, fill: bool) {
 fn MetricCard(
     metric: Metric,
     view: Option<CardView>,
-    badge: Option<(String, crate::ui::components::PillTone)>,
+    badge: Option<(String, crate::app::ui::components::PillTone)>,
     empty: &str,
     meter: Option<f32>,
     net_tx: &[f32],
@@ -733,9 +733,9 @@ pub fn preview() {
     let ui = shared_ui().clone();
     let _ = ui.live.launcher.get();
     let index: usize = std::env::var("EMBER_CR_COMPUTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let (boxes, chips) = crate::services::services().client.read(|s| {
-        let boxes = crate::ui::project::project_boxes(s);
-        let chips = crate::ui::project::computer_chips(s, &boxes);
+    let (boxes, chips) = crate::app::services::services().client.read(|s| {
+        let boxes = crate::app::ui::project::project_boxes(s);
+        let chips = crate::app::ui::project::computer_chips(s, &boxes);
         (boxes, chips)
     });
     // The sheet opens over the shell, as it does in the app.
@@ -749,8 +749,8 @@ pub fn preview() {
 mod tests {
     use super::*;
     use compose_rust::{Host, Recomposer};
-    use ember_client::state::Reachability;
-    use crate::ui::project::SOON;
+    use crate::core::state::Reachability;
+    use crate::app::ui::project::SOON;
 
     fn chip() -> ComputerChip {
         ComputerChip {
@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn fr_l21_the_monitor_sheet_composes_the_computer_and_says_metrics_are_not_ready() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let c = chip();
         let mut host = Host::new(move || {
             let c = c.clone();
@@ -829,14 +829,14 @@ mod tests {
         // Review sf: from 561 up (and at 1440) the monitor dialog filled the window less 16 above
         // and below, so its header sat under the traffic lights. A dialog now leaves the lights'
         // strip above and below; centred, its top edge is below the strip.
-        use crate::ui::safe_area::{safe_area_for, Platform, SafeArea};
+        use crate::app::ui::safe_area::{safe_area_for, Platform, SafeArea};
         use super::super::components::dialog_max_height;
         let lights = safe_area_for(Platform::MacOs, SafeArea { top: 66.0, leading: 98.0, trailing: 0.0 });
         assert_eq!(dialog_max_height(900.0, lights), 768.0, "66 above and below");
         assert_eq!(dialog_max_height(900.0, SafeArea::default()), 868.0, "16 above and below with no report");
         assert_eq!(dialog_max_height(844.0, SafeArea { top: 8.0, leading: 40.0, trailing: 0.0 }), 812.0, "never under 16");
         assert_eq!(dialog_max_height(844.0, SafeArea { top: 32.0, leading: 0.0, trailing: 138.0 }), 780.0, "a Windows caption report: its 32 strip above and below");
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // The body is the dialog less its 60 header and the 1 dp line under it:
         // 900 - 2 x 66 - 61 = 707 with the lights, 900 - 32 - 61 = 807 with a zero report.
         for width in [561.0, 1440.0] {
@@ -851,7 +851,7 @@ mod tests {
     fn fr_l33_the_full_screen_monitor_header_starts_below_the_window_buttons() {
         // Review ba D: at 390 the computer monitor (and the project screen's computer sheet,
         // the same `MonitorSheet`) put "이 컴퓨터" under the macOS traffic lights.
-        use crate::ui::safe_area::{safe_area_for, Platform, SafeArea};
+        use crate::app::ui::safe_area::{safe_area_for, Platform, SafeArea};
         use super::super::components::full_screen_sheet_top_inset;
         // The pure rule names macOS, so it holds on every OS CI runs (as `cr/shell.rs` does).
         let lights = safe_area_for(Platform::MacOs, SafeArea { top: 28.0, leading: 72.0, trailing: 0.0 });
@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(full_screen_sheet_top_inset(561.0, true, lights), 0.0, "a dialog from 561");
         assert_eq!(full_screen_sheet_top_inset(390.0, false, lights), 0.0, "a bottom sheet clears them");
         assert_eq!(full_screen_sheet_top_inset(390.0, true, SafeArea::default()), 0.0, "nothing to clear");
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // An odd footprint (31) so no other height in the sheet can stand in for the strip.
         // The composed sheet reads the report as it is on every system (FR-L33).
         let head = monitor_head_after_report(390.0, 31.0, 72.0);
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(mon_scroll_pad(561.0), 20.0);
         assert_eq!(mon_scroll_pad(560.0), 16.0);
         assert_eq!(mon_scroll_pad(390.0), 16.0);
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let wide = monitor_after_report(1440.0, 900.0, 0.0, 0.0);
         assert!(wide.contains("Height(807.0)") && wide.contains("Padding(20.0)"), "{wide}");
         let phone = monitor_after_report(390.0, 844.0, 0.0, 0.0);
@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn fr_l21_a_missing_computer_says_so() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| MonitorSheet(None, &[], || {}))));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let text: String = batch.iter().map(|m| format!("{m:?}")).collect();
@@ -898,7 +898,7 @@ mod tests {
     }
 
     fn live_feed() -> MonitorFeed {
-        let mk = |at_ms: u64, rx: u64| -> ember_client::api::MetricsSample {
+        let mk = |at_ms: u64, rx: u64| -> crate::core::api::MetricsSample {
             serde_json::from_value(serde_json::json!({
                 "at_ms": at_ms,
                 "cpu": {"total_percent": 25.0, "cores": [10.0, 40.0]},
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn fr_l21_the_cards_draw_live_values() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             Grid(1, &chip(), &live_feed(), true);
         }
@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn fr_l21_cards_say_why_they_are_empty() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn waiting() {
             Grid(1, &chip(), &MonitorFeed::default(), true);
         }
@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn fr_l10_1_table_headers_and_cells_emit_single_line_max_lines() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let c = chip();
         let mut host = Host::new(move || {
             let c = c.clone();
@@ -1021,7 +1021,7 @@ mod tests {
     }
     #[test]
     fn fr_l21_health_status_card_shows_the_score_word_ram_and_storage() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             Grid(1, &chip(), &live_feed(), true);
         }
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn fr_l21_health_status_card_without_a_sample_says_why() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             Grid(1, &chip(), &MonitorFeed::default(), true);
         }
@@ -1056,7 +1056,7 @@ mod tests {
         // is `min-height:200px` in a grid row that stretches its cards.
         use compose_rust::protocol::{decode_batch, Mutation};
         use compose_rust::{Host, Recomposer};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             Grid(4, &chip(), &MonitorFeed::default(), true);
         }
@@ -1091,7 +1091,7 @@ mod tests {
     fn m1_m2_cpu_card_splits_the_number_and_draws_green_core_bars() {
         use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
         use compose_rust::PropertyKind;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(cpu_card)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let texts: Vec<String> = batch
@@ -1137,7 +1137,7 @@ mod tests {
     fn fr_l21_fan_mode_buttons_are_named_and_disabled_with_the_reason() {
         use compose_rust::protocol::{Mutation, PropertyValue};
         use compose_rust::PropertyKind;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| FanCard(&MonitorFeed::default(), false))));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let text: String = batch.iter().map(|m| format!("{m:?}")).collect();
@@ -1177,7 +1177,7 @@ mod tests {
     // ---- #389: chip and OS badges, member rows and power ----
 
     fn telemetry_feed() -> MonitorFeed {
-        let s: ember_client::api::MetricsSample = serde_json::from_value(serde_json::json!({
+        let s: crate::core::api::MetricsSample = serde_json::from_value(serde_json::json!({
             "at_ms": 1000,
             "chip": "Apple M2 Pro",
             "os_name": "macOS",
@@ -1197,7 +1197,7 @@ mod tests {
 
     #[test]
     fn fr_l21_the_status_card_draws_chip_ram_and_os_badges() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             StatusCard(&chip(), &telemetry_feed(), true, false);
         }
@@ -1209,20 +1209,20 @@ mod tests {
 
     #[test]
     fn fr_l21_a_member_row_shows_the_member_the_process_and_the_power() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             let f = telemetry_feed();
             let s = f.latest().unwrap();
-            let members = [crate::ui::project::Member {
+            let members = [crate::app::ui::project::Member {
                 session_id: "s1".into(),
                 name: "ember-리더".into(),
                 task: String::new(),
                 agent: "claude-code".into(),
-                status: ember_client::LauncherStatus::Running,
+                status: crate::core::LauncherStatus::Running,
                 leader: true,
                 updated_at: 0,
             }];
-            let rows = crate::ui::monitor::member_rows(crate::ui::monitor::process_rows(s), &s.sessions, &members);
+            let rows = crate::app::ui::monitor::member_rows(crate::app::ui::monitor::process_rows(s), &s.sessions, &members);
             assert!(rows[0].session.is_some());
             ProcessRowView(&rows[0], |_| {});
         }
@@ -1237,9 +1237,9 @@ mod tests {
 
     #[test]
     fn fr_l21_temperature_card_draws_cpu_and_gpu_side_by_side_with_toned_bars() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
-            let s: ember_client::api::MetricsSample = serde_json::from_value(serde_json::json!({
+            let s: crate::core::api::MetricsSample = serde_json::from_value(serde_json::json!({
                 "at_ms": 1000,
                 "chip": "Apple M4 Pro",
                 "temperatures": [
@@ -1265,9 +1265,9 @@ mod tests {
 
     #[test]
     fn fr_l21_gpu_memory_and_network_cards_emit_svg_graphs_when_series_has_two_points() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
-            let mk = |at_ms: u64, rx: u64, tx: u64, gpu: f32, used: u64| -> ember_client::api::MetricsSample {
+            let mk = |at_ms: u64, rx: u64, tx: u64, gpu: f32, used: u64| -> crate::core::api::MetricsSample {
                 serde_json::from_value(serde_json::json!({
                     "at_ms": at_ms,
                     "cpu": {"total_percent": 20.0, "cores": [20.0]},
@@ -1291,7 +1291,7 @@ mod tests {
 
     #[test]
     fn fr_l21_online_state_pill_draws_status_dot_next_to_label() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn online_ui() {
             StatePill(Reachability::Online);
         }
@@ -1314,7 +1314,7 @@ mod tests {
 
     #[test]
     fn fr_l21_fan_card_shows_load_chip_when_feed_has_sample() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             FanCard(&live_feed(), false);
         }
@@ -1324,12 +1324,12 @@ mod tests {
 
     #[test]
     fn fr_l21_disk_hero_and_status_storage_keep_gb_from_wrapping() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         fn ui() {
             let mut feed = MonitorFeed::default();
             let now = 1_700_000_000_000u64;
-            seed_demo_feed(&mut feed, now, crate::demo::metrics_sample);
-            feed.push(demo_varied_sample(crate::demo::metrics_sample(now)));
+            seed_demo_feed(&mut feed, now, crate::app::demo::metrics_sample);
+            feed.push(demo_varied_sample(crate::app::demo::metrics_sample(now)));
             Grid(4, &chip(), &feed, true);
         }
         let mut host = Host::new(|| Box::new(Recomposer::new(ui)));

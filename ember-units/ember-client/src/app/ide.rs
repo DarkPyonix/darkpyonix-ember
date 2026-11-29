@@ -25,8 +25,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::server::IdeTarget;
-use crate::ui::editor::EditorTarget;
+use crate::app::server::IdeTarget;
+use crate::app::ui::editor::EditorTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdeKind {
@@ -65,7 +65,7 @@ impl IdeKind {
 /// and sends it with the IDE listing (`GET /api/sessions/{id}/ide`, `default_ide`) the header
 /// already loads, so this reads that listing. A project with no pick of its own launches this
 /// one; `None` (no listing yet, a failed one, or an older server) opens the chooser.
-pub fn effective_default_ide(listing: Option<&Result<crate::server::IdeLaunch, String>>) -> Option<IdeKind> {
+pub fn effective_default_ide(listing: Option<&Result<crate::app::server::IdeLaunch, String>>) -> Option<IdeKind> {
     listing?.as_ref().ok()?.default_ide_kind()
 }
 
@@ -195,7 +195,7 @@ fn checked_relay(relay: IdeRelay) -> Result<IdeRelay, String> {
 }
 
 /// The relay launch of the on-pick route's answer, checked as [`plan`] checks one.
-pub fn relay_of_launch(launch: &crate::server::VsCodeLaunch) -> Result<IdeRelay, String> {
+pub fn relay_of_launch(launch: &crate::app::server::VsCodeLaunch) -> Result<IdeRelay, String> {
     checked_relay(IdeRelay {
         relay: launch.ose.relay.clone(),
         path: launch.ose.path.clone(),
@@ -216,9 +216,9 @@ pub fn valid_ose_path(path: &str) -> bool {
         && !path.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// The manager's ticket: one cookie value (`ember_editor_conn::handshake::Ticket`).
+/// The manager's ticket: one cookie value (`crate::editor_conn::handshake::Ticket`).
 pub fn valid_ticket(ticket: &str) -> bool {
-    ember_editor_conn::handshake::Ticket::is_cookie_value(ticket)
+    crate::editor_conn::handshake::Ticket::is_cookie_value(ticket)
 }
 
 /// Picking VS Code (`FR-W4c` (1c)): `start(session, computer)` is the on-pick route, and `open`
@@ -232,7 +232,7 @@ pub async fn pick_vscode<S, F>(
 ) -> Result<(), String>
 where
     S: FnOnce(String, Option<String>) -> F,
-    F: std::future::Future<Output = Result<crate::server::VsCodeLaunch, String>>,
+    F: std::future::Future<Output = Result<crate::app::server::VsCodeLaunch, String>>,
 {
     let launch = start(session.to_owned(), computer.map(str::to_owned)).await?;
     open(relay_of_launch(&launch)?)
@@ -240,9 +240,9 @@ where
 
 /// The text of a failed on-pick call: the server's `error` for an answered status, else the
 /// error as it reads.
-fn start_error_text(e: crate::server::ServerError) -> String {
+fn start_error_text(e: crate::app::server::ServerError) -> String {
     match e {
-        crate::server::ServerError::Status { message, .. } => message,
+        crate::app::server::ServerError::Status { message, .. } => message,
         other => other.to_string(),
     }
 }
@@ -250,9 +250,9 @@ fn start_error_text(e: crate::server::ServerError) -> String {
 /// VS Code was picked for `session`: call `POST /api/sessions/{session}/ide/vscode` on the app's
 /// server, then spawn the `--vscode-window` helper on the launch. The demo has no server.
 pub async fn start_vscode(session: String, computer: Option<String>) -> Result<(), String> {
-    let s = crate::services::services();
+    let s = crate::app::services::services();
     if s.demo.is_some() {
-        return Err(crate::demo::UNAVAILABLE.to_owned());
+        return Err(crate::app::demo::UNAVAILABLE.to_owned());
     }
     pick_vscode(
         &session,
@@ -493,7 +493,7 @@ pub fn vscode_window_env(relay: &IdeRelay) -> Vec<(&'static str, String)> {
 /// `dpx-ticket` with a 302 and its own cookie (INTENT D55), so both leave the address bar.
 pub fn vscode_page_url(addr: std::net::SocketAddr, gateway_token: &str, args: &VsCodeWindowArgs) -> String {
     let path = format!("{}/", args.ose_path.trim_end_matches('/'));
-    ember_gateway::page_url_at(
+    crate::gateway::page_url_at(
         addr,
         gateway_token,
         &path,
@@ -575,7 +575,7 @@ pub fn open_ide_relay_with(
 /// may send it (`FR-S11`, `FR-L31.19`), checked here so the refusal shows; a server reached over
 /// the transport (`peer:<id>`) is dialed with the device key by the helper.
 pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
-    let services = crate::services::try_services();
+    let services = crate::app::services::try_services();
     let server_url = if relay.server_url.trim().is_empty() {
         services.map(|s| s.config.server_url.clone()).unwrap_or_default()
     } else {
@@ -583,7 +583,7 @@ pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
     };
     let over_peer = services.is_some_and(|s| s.client.api().peer().is_some());
     if !over_peer {
-        crate::terminal_stream::relay_allowed(&server_url)?;
+        crate::app::terminal_stream::relay_allowed(&server_url)?;
     }
     let env_override = std::env::var(IDE_WEBVIEW_BIN_ENV).ok();
     let current_exe = std::env::current_exe().ok();
@@ -611,12 +611,12 @@ pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
 /// `ember-ide-webview --vscode` with the gateway page in `EMBER_IDE_WEBVIEW_URL` and waits for it; when the window exits, the
 /// gateway stops with this process. Creates no webview itself (NFR-L2).
 pub fn run_vscode_window(args: &VsCodeWindowArgs) -> Result<(), String> {
-    let s = crate::services::services();
-    let reach = crate::editor_reach::reach_for(&args.server_url);
-    let dial = crate::editor_reach::ReachDial::new(reach, args.relay_path.clone());
+    let s = crate::app::services::services();
+    let reach = crate::app::editor_reach::reach_for(&args.server_url);
+    let dial = crate::app::editor_reach::ReachDial::new(reach, args.relay_path.clone());
     let gateway = s
         .rt
-        .block_on(ember_gateway::Gateway::start_with(dial))
+        .block_on(crate::gateway::Gateway::start_with(dial))
         .map_err(|e| format!("failed to start the IDE gateway: {e}"))?;
     tracing::info!(origin = %gateway.origin(), relay = %args.relay_path, "IDE gateway started");
     let env_override = std::env::var(IDE_WEBVIEW_BIN_ENV).ok();
@@ -855,11 +855,11 @@ impl VsCodeFallback {
             VsCodeFallback::Url(url) => open_ide_window(url),
             VsCodeFallback::Start { session } => {
                 let session = session.clone();
-                let s = crate::services::try_services().ok_or_else(|| "the app is not ready".to_owned())?;
+                let s = crate::app::services::try_services().ok_or_else(|| "the app is not ready".to_owned())?;
                 s.rt.spawn(async move {
                     if let Err(e) = start_vscode(session, None).await {
                         tracing::warn!("could not open the VS Code target: {e}");
-                        crate::ui::cr::notice::post(format!("VS Code: 열지 못했습니다: {e}"));
+                        crate::app::ui::cr::notice::post(format!("VS Code: 열지 못했습니다: {e}"));
                     }
                 });
                 Ok(())
@@ -936,10 +936,10 @@ pub fn spawn_editor_with(exe: &Path, project: &str, folder: &str) -> std::io::Re
 pub fn spawn_editor_target(exe: &Path, target: &EditorTarget) -> std::io::Result<std::process::Child> {
     let (bin, args) = editor_command(exe, &target.project, &target.folder, &target.endpoint);
     // The owner handoff (FR-S12, #1042): a one-time token, recorded with the child's PID.
-    let handoff = crate::owner_handoff::new_token();
+    let handoff = crate::app::owner_handoff::new_token();
     let child = Command::new(bin)
         .args(args)
-        .env(crate::owner_handoff::HANDOFF_ENV, &handoff)
+        .env(crate::app::owner_handoff::HANDOFF_ENV, &handoff)
         .env(EDITOR_TICKET_ENV, &target.ticket)
         .env(EDITOR_SERVER_ENV, &target.server_url)
         .env(EDITOR_COMPUTER_ENV, &target.computer)
@@ -952,7 +952,7 @@ pub fn spawn_editor_target(exe: &Path, target: &EditorTarget) -> std::io::Result
         .env(EDITOR_VSCODE_FOLDER_ENV, &target.vscode_folder)
         .env(EDITOR_VSCODE_SESSION_ENV, &target.vscode_session)
         .spawn()?;
-    let mut reg = crate::owner_handoff::registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut reg = crate::app::owner_handoff::registry().lock().unwrap_or_else(|e| e.into_inner());
     reg.record(handoff, u64::from(child.id()), std::time::Instant::now());
     Ok(child)
 }
@@ -1035,7 +1035,7 @@ mod tests {
         assert_eq!((t.url.as_deref(), t.launch.as_ref(), t.reason.as_deref()), (None, None, None));
         assert_eq!(plan(IdeKind::VsCode, Some(&t)), IdeAction::StartVsCode);
 
-        let launch: crate::server::IdeLaunch = serde_json::from_value(serde_json::json!({
+        let launch: crate::app::server::IdeLaunch = serde_json::from_value(serde_json::json!({
             "session": "s", "project": "p", "folder": "/work/repo",
             "computer": { "name": "local", "local": true },
             "targets": [
@@ -1046,20 +1046,20 @@ mod tests {
         }))
         .unwrap();
         assert!(launch.target("vscode").unwrap().available);
-        let choices = crate::ui::session::ide_choices(None);
-        let rows = crate::ui::cr::session::ide_pop_rows(&choices, None);
-        let rows = crate::ui::cr::session::with_ember_notice(rows, &choices, Some(&Ok(launch)));
+        let choices = crate::app::ui::session::ide_choices(None);
+        let rows = crate::app::ui::cr::session::ide_pop_rows(&choices, None);
+        let rows = crate::app::ui::cr::session::with_ember_notice(rows, &choices, Some(&Ok(launch)));
         let (row, _) = rows
             .iter()
             .zip(&choices)
             .find(|(_, c)| c.kind == IdeKind::VsCode)
             .expect("VS Code is in the chooser");
         assert!(row.badge.is_none(), "no badge on VS Code: {:?}", row.badge);
-        assert_eq!(row.description.as_deref(), Some(crate::ui::session::ide_description(IdeKind::VsCode)));
+        assert_eq!(row.description.as_deref(), Some(crate::app::ui::session::ide_description(IdeKind::VsCode)));
         assert!(!row.danger && !row.spinner);
     }
 
-    fn vscode_launch() -> crate::server::VsCodeLaunch {
+    fn vscode_launch() -> crate::app::server::VsCodeLaunch {
         serde_json::from_value(serde_json::json!({
             "session": "s1", "project": "p", "computer": "node-a", "computer_name": "studio",
             "folder": "/work/repo", "server_url": "http://127.0.0.1:8740",
@@ -1151,7 +1151,7 @@ mod tests {
         assert_eq!(err, "node unreachable: connection refused");
         assert!(!opened);
         assert_eq!(
-            start_error_text(crate::server::ServerError::Status { status: 502, message: "no OSE binary".into() }),
+            start_error_text(crate::app::server::ServerError::Status { status: 502, message: "no OSE binary".into() }),
             "no OSE binary"
         );
 
@@ -1279,8 +1279,8 @@ mod tests {
         // The gateway's 302 for `egw` keeps the manager's ticket and the folder.
         let target = page.strip_prefix("http://127.0.0.1:41234").unwrap();
         assert_eq!(
-            ember_gateway::access(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(), "0123abcd"),
-            ember_gateway::Access::Redirect("/ide/ose/?folder=%2Fwork%2Fember%20app&dpx-ticket=tk-v1".into())
+            crate::gateway::access(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(), "0123abcd"),
+            crate::gateway::Access::Redirect("/ide/ose/?folder=%2Fwork%2Fember%20app&dpx-ticket=tk-v1".into())
         );
         // The window title still comes from `?folder=` (`<folder> - Ember IDE`).
         assert!(page.contains("?folder=%2Fwork%2Fember%20app&"));
@@ -1301,9 +1301,16 @@ mod tests {
         for name in ["EMBER_SERVER_TOKEN", EDITOR_TICKET_ENV, EDITOR_VSCODE_TICKET_ENV, VSCODE_WINDOW_TICKET_ENV] {
             assert!(CREDENTIAL_ENVS.contains(&name), "{name}");
         }
-        // The helper itself never builds a webview: this crate links no browser engine.
-        let manifest = include_str!("../Cargo.toml");
-        assert!(manifest.contains("ember-gateway") && !manifest.contains("wry") && !manifest.contains("tao ="));
+        // The helper itself never builds a webview: the browser engine is an optional dependency
+        // that only the `ide-webview` feature (the `ember-ide-webview` binary) turns on, and that
+        // feature is not a default one, so `ember-app` links none.
+        let manifest = include_str!("../../Cargo.toml");
+        for dep in ["wry", "tao"] {
+            let line = manifest.lines().find(|l| l.starts_with(&format!("{dep} = "))).expect("declared");
+            assert!(line.contains("optional = true"), "{line}");
+        }
+        assert!(manifest.contains("default = [\"tls\"]"), "ide-webview is not a default feature");
+        assert!(manifest.contains("required-features = [\"ide-webview\"]"));
     }
 
     /// SPEC FR-W5b (#1128): the window ends with its helper. The helper asks the window to exit
@@ -1312,7 +1319,7 @@ mod tests {
     #[test]
     fn fr_w5b_window_ends_with_its_helper_through_a_stdin_pipe() {
         assert_eq!(WEBVIEW_EXIT_WITH_PARENT_FLAG, "--exit-on-stdin-eof");
-        let cli = include_str!("../../ide-webview/src/cli.rs");
+        let cli = include_str!("../ide_webview/cli.rs");
         assert!(cli.contains("pub const EXIT_ON_STDIN_EOF_FLAG: &str = \"--exit-on-stdin-eof\";"));
         let src = include_str!("ide.rs");
         let run = src.split("pub fn run_vscode_window(").nth(1).unwrap().split("\n}\n").next().unwrap();
@@ -1362,7 +1369,7 @@ mod tests {
         let run = src.split("pub fn run_vscode_window(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(run.contains("let (program, argv, envs) = vscode_webview_command(") && run.contains("cmd.env(name, value)"));
         // The window crate reads the same name.
-        let cli = include_str!("../../ide-webview/src/cli.rs");
+        let cli = include_str!("../ide_webview/cli.rs");
         assert!(cli.contains("pub const URL_ENV: &str = \"EMBER_IDE_WEBVIEW_URL\";"));
     }
 

@@ -243,7 +243,7 @@ pub enum TurnOutcome {
 }
 
 /// Session status as stored on the server. The launcher's status adds "finished-unread" on top
-/// (see [`crate::state::LauncherStatus`]).
+/// (see [`crate::core::state::LauncherStatus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -579,7 +579,7 @@ pub enum Push {
     /// A session's approve-everything mode was switched (FR-A5).
     ApproveAll { session_id: String, enabled: bool },
     /// A message was posted to a channel (FR-T10, FR-L12).
-    ChannelMessage { channel_id: String, message: crate::channels::ChannelMessage },
+    ChannelMessage { channel_id: String, message: crate::core::channels::ChannelMessage },
     /// A schedule was created (FR-A8), by a user or by an agent.
     ScheduleCreated { schedule: Schedule },
     /// A schedule was edited, paused or resumed: the whole record.

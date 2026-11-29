@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ember_editor::problem_matcher::{
+use ember_client::editor::problem_matcher::{
     search_file_location, ApplyTo, CollectorEvent, FileLocation, FilePrefix, LocationKind, PatternSet, ProblemCollector,
     ProblemMatcher, Registry, TaskSeverity,
 };
-use ember_editor_conn::exthost::MarkerData;
+use ember_client::editor_conn::exthost::MarkerData;
 use serde_json::{json, Value};
 
 fn builtin(name: &str) -> ProblemMatcher {

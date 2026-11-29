@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::breakpoints::{Breakpoints, Touched};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 
 /// One source breakpoint (`Breakpoint.toJSON`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

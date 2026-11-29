@@ -1,7 +1,7 @@
 //! Workspace trust inside the session (FR-L31.18, #450).
 //!
 //! The window decides whether the folder is trusted (its per-device memory and the prompt); the
-//! session starts the extension host with that state ([`ember_editor_conn::trust`]) and answers
+//! session starts the extension host with that state ([`crate::editor_conn::trust`]) and answers
 //! the host's trust requests the way `MainThreadWorkspace` does at the pinned commit
 //! (mainThreadWorkspace.ts L243-262 over workspaceTrust.ts L856-):
 //!
@@ -9,14 +9,14 @@
 //!   no list of other trusted folders on the server, so a resource outside it is answered the same.
 //! * `$requestWorkspaceTrust(options)` and `$requestResourceTrust(options)`: `true` at once when
 //!   trusted; otherwise the request waits for the user. The window shows the prompt
-//!   ([`crate::engine::SessionUpdate::WorkspaceTrustRequested`]); 신뢰 answers `true`, 제한 모드
+//!   ([`crate::editor::engine::SessionUpdate::WorkspaceTrustRequested`]); 신뢰 answers `true`, 제한 모드
 //!   answers `undefined` (`cancelWorkspaceTrustRequest`, workspaceTrust.ts L834-841).
 //!
 //! Trust is granted at most once per session, as in Code-OSS: going back to restricted mode needs
 //! the window to open again (the extension host cannot unload an activated extension).
 
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::Reply;
+use crate::editor_conn::exthost::Call;
+use crate::editor_conn::rpc::Reply;
 use serde_json::Value;
 
 /// What to do with one trust request from the extension host.
@@ -76,7 +76,7 @@ impl WorkspaceTrust {
     pub fn decide(&mut self, trusted: bool) -> (Vec<Call>, Vec<(u32, Reply)>) {
         let calls = if trusted && !self.trusted {
             self.trusted = true;
-            let calls = ember_editor_conn::trust::grant_calls(&self.extensions, self.next_version);
+            let calls = crate::editor_conn::trust::grant_calls(&self.extensions, self.next_version);
             self.next_version += 1;
             calls
         } else {

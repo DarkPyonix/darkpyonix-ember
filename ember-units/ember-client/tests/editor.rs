@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use ember_app::prefs::{self, Prefs};
-use ember_app::ui::editor::{position_text, DoubleShift, EditorTabs, Side, Stripes, ToolWindow};
-use ember_app::ui::keymap::{Action, Chord, Keymap, Os};
+use ember_client::app::prefs::{self, Prefs};
+use ember_client::app::ui::editor::{position_text, DoubleShift, EditorTabs, Side, Stripes, ToolWindow};
+use ember_client::app::ui::keymap::{Action, Chord, Keymap, Os};
 
 const OSES: [Os; 2] = [Os::Mac, Os::Other];
 
@@ -229,7 +229,7 @@ fn every_tool_window_has_a_name_and_every_action_a_label() {
 // FR-L31 (#186): the session view IDE menu opens the editor on the launch project and folder.
 #[test]
 fn fr_l31_editor_target_is_empty_until_the_launch_arrives() {
-    use ember_app::server::IdeLaunch;
+    use ember_client::app::server::IdeLaunch;
     let none = (String::new(), String::new());
     assert_eq!(IdeLaunch::editor_target(None), none);
     let err = Err("down".to_string());
@@ -277,11 +277,11 @@ fn fr_l30_double_shift_needs_two_bare_shift_presses_within_the_window() {
 // a directory's children shown only while it is expanded and once they have been listed.
 mod tree {
     use super::*;
-    use ember_app::ui::editor::{tree_rows, TreeRow};
+    use ember_client::app::ui::editor::{tree_rows, TreeRow};
     use std::collections::HashSet;
 
-    const DIR: u32 = ember_editor_conn::remote_fs::file_type::DIRECTORY;
-    const FILE: u32 = ember_editor_conn::remote_fs::file_type::FILE;
+    const DIR: u32 = ember_client::editor_conn::remote_fs::file_type::DIRECTORY;
+    const FILE: u32 = ember_client::editor_conn::remote_fs::file_type::FILE;
 
     fn listings() -> HashMap<String, Vec<(String, u32)>> {
         HashMap::from([
@@ -322,7 +322,7 @@ mod tree {
 
 mod selection {
     use super::*;
-    use ember_app::ui::editor::{prune_redundant_selection, update_tree_selection, TreeRow};
+    use ember_client::app::ui::editor::{prune_redundant_selection, update_tree_selection, TreeRow};
 
     fn make_rows() -> Vec<TreeRow> {
         vec![
@@ -428,7 +428,7 @@ mod selection {
 // 0 high row, and the stripes decide which.
 mod grid {
     use super::*;
-    use ember_app::ui::editor::editor_grid_style;
+    use ember_client::app::ui::editor::editor_grid_style;
 
     #[test]
     fn fr_l31_open_left_and_bottom_leave_the_tracks_to_the_stylesheet() {
@@ -465,14 +465,14 @@ mod grid {
 // FR-L31 (D38): the maximized bottom window takes the editor's row, like the mockup's `.ed.max`.
 #[test]
 fn fr_l31_maximized_bottom_window_collapses_the_editor_row() {
-    let g = ember_app::ui::editor::editor_grid_style_maximized();
+    let g = ember_client::app::ui::editor::editor_grid_style_maximized();
     assert!(g.contains("grid-template-rows:52px 0 minmax(0,1fr) var(--sbh)"), "{g}");
     assert!(!g.contains("grid-template-columns"), "{g}");
 }
 
 // FR-L31 (D38): the status bar's agent dot and path follow the mockup.
 mod status {
-    use ember_app::ui::editor::{agent_dot_class, status_crumbs};
+    use ember_client::app::ui::editor::{agent_dot_class, status_crumbs};
 
     #[test]
     fn fr_l31_agent_dot_colours_follow_the_state() {
@@ -492,7 +492,7 @@ mod status {
 
 // FR-L31 (D38): the window opens FullSize on macOS, the top bar is the title strip.
 mod title_strip {
-    use ember_app::ui::editor::{editor_error_padding, editor_page_size_style, editor_strip_padding};
+    use ember_client::app::ui::editor::{editor_error_padding, editor_page_size_style, editor_strip_padding};
 
     // #301, #320: the page is the viewport on every system, with no title bar height taken out.
     #[test]
@@ -503,7 +503,7 @@ mod title_strip {
     // #301: no stylesheet of the page keeps the 76px title bar allowance.
     #[test]
     fn fr_l31_37_the_stylesheets_keep_no_title_bar_allowance() {
-        let css = ember_app::ui::editor_workbench::page::config().stylesheets.join("\n");
+        let css = ember_client::app::ui::editor_workbench::page::config().stylesheets.join("\n");
         let compact: String = css.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(!compact.contains("100vh-76px"), "a stylesheet still takes 76px out of the viewport height");
         assert!(!compact.contains("var(--sbh)+76px"), "a stylesheet still adds 76px above the status bar");
@@ -530,7 +530,7 @@ mod title_strip {
 
     #[test]
     fn fr_l31_top_bar_is_a_drag_region_and_its_controls_are_cut_out_in_the_stylesheets() {
-        let css = ember_app::ui::editor_workbench::page::config().stylesheets.join("\n");
+        let css = ember_client::app::ui::editor_workbench::page::config().stylesheets.join("\n");
         let compact: String = css.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(compact.contains(".ed-top{-webkit-app-region:drag}"), "no drag rule for the top bar");
         assert!(
@@ -543,7 +543,7 @@ mod title_strip {
     fn fr_l31_editor_window_opens_full_size_on_macos() {
         use compose_rust::schema::{Chrome, Window};
         // The chrome the editor window is given is the shell's: FullSize on macOS, untouched elsewhere.
-        let given = ember_app::ui::cr::shell::window_chrome(Window::new()).chrome;
+        let given = ember_client::app::ui::cr::shell::window_chrome(Window::new()).chrome;
         let plain = Window::new().chrome;
         assert_eq!(given, if cfg!(target_os = "macos") { Chrome::FullSize } else { plain });
     }
@@ -554,13 +554,13 @@ mod title_strip {
     fn fr_l31_37_editor_window_asks_for_a_size_report_on_every_dp_change() {
         use compose_rust::schema::Window;
         assert!(!Window::new().report_size, "the toolkit's default reports on size class changes only");
-        assert!(ember_app::ui::cr::shell::window_chrome(Window::new()).report_size);
+        assert!(ember_client::app::ui::cr::shell::window_chrome(Window::new()).report_size);
     }
 }
 
 // FR-E2 (D38 problems list): the tab carries the count, a row says where the problem is.
 mod problems {
-    use ember_app::ui::editor::{problem_location, problems_tab_label};
+    use ember_client::app::ui::editor::{problem_location, problems_tab_label};
 
     #[test]
     fn fr_e2_problems_tab_shows_the_count_only_when_there_are_problems() {
@@ -578,7 +578,7 @@ mod problems {
 // FR-L31 (D38, #438): explorer edits: where a new item goes, the delete wording, which tabs go.
 mod explorer_edit {
     use std::collections::HashSet;
-    use ember_app::ui::editor::{
+    use ember_client::app::ui::editor::{
         delete_click_allowed, delete_confirmation, edit_failure_text, evaluate_prompt_submit,
         is_at_or_below, new_item_parent, prompt_key_action, remap_expanded_paths, tree_prompt_icon,
         EditorTabs, PromptKeyOutcome, PromptSubmitOutcome, TreePrompt,
@@ -752,7 +752,7 @@ mod explorer_edit {
 
 // #302 (D38): the names the accessibility tree shows for tabs, tree rows and problems.
 mod aria {
-    use ember_app::ui::editor::{problem_aria_label, tab_aria_label, tree_item_aria_label};
+    use ember_client::app::ui::editor::{problem_aria_label, tab_aria_label, tree_item_aria_label};
 
     #[test]
     fn fr_l31_a_tab_is_named_by_its_file_and_says_when_it_is_not_saved() {
@@ -774,10 +774,10 @@ mod aria {
 
 // FR-L31, #448: Problems capping and navigation, and output channels.
 mod problems_and_output {
-    use ember_app::ui::editor::{
+    use ember_client::app::ui::editor::{
         paginate_problems, push_workbench_log, MAX_VISIBLE_PROBLEMS, MAX_WORKBENCH_LOGS,
     };
-    use ember_app::ui::editor_workbench::PendingGoto;
+    use ember_client::app::ui::editor_workbench::PendingGoto;
 
     #[test]
     fn fr_l31_problems_list_cap_and_overflow_count() {
@@ -817,7 +817,7 @@ mod problems_and_output {
 
     #[test]
     fn fr_l31_output_channels_and_message_severity() {
-        use ember_editor::output::{MessageSeverity, OutputChannel, MAX_OUTPUT_CHANNEL_BYTES};
+        use ember_client::editor::output::{MessageSeverity, OutputChannel, MAX_OUTPUT_CHANNEL_BYTES};
 
         let mut ch = OutputChannel::new("ember-output-1", "Git");
         assert_eq!(ch.label, "Git");
@@ -854,7 +854,7 @@ mod problems_and_output {
 
 // #302: Keyboard navigation and roving tabindex in the editor window (tree and tab strip).
 mod keyboard_navigation {
-    use ember_app::ui::editor::{
+    use ember_client::app::ui::editor::{
         editor_focus_target, tab_strip_key, tree_key_action, TabKeyOutcome, TreeKeyOutcome, TreeRow,
     };
 
@@ -1191,7 +1191,7 @@ mod keyboard_navigation {
 
     #[test]
     fn fr_l31_tree_ignores_keys_while_prompt_is_open() {
-        use ember_app::ui::editor::{tree_handles_key, TreePrompt};
+        use ember_client::app::ui::editor::{tree_handles_key, TreePrompt};
         assert!(tree_handles_key(None));
         for p in [
             TreePrompt::NewFile { parent: "/p".into() },
@@ -1206,7 +1206,7 @@ mod keyboard_navigation {
 
     #[test]
     fn fr_l31_4_select_all_cut_selection_and_clipboard_badge() {
-        use ember_app::ui::editor::{
+        use ember_client::app::ui::editor::{
             clipboard_badge_text, cut_selection, select_all_tree_rows, ClipboardKind, TreeClipboard,
         };
         let rows = sample_tree();
@@ -1248,7 +1248,7 @@ mod keyboard_navigation {
 
     #[test]
     fn fr_l31_roving_tabindex_avoids_duplicate_tab_stops_in_tree_and_tabs() {
-        use ember_app::ui::editor::{tab_strip_roving_tabindex, tree_roving_tabindex};
+        use ember_client::app::ui::editor::{tab_strip_roving_tabindex, tree_roving_tabindex};
         let rows = sample_tree();
 
         // When no tree row is selected, only the root folder row has tabindex "0" and the container is "-1".
@@ -1300,7 +1300,7 @@ mod keyboard_navigation {
 
     #[test]
     fn fr_l31_tab_strip_delete_refuses_dirty_tab_with_polite_notice() {
-        use ember_app::ui::editor::{dirty_tab_close_notice, tab_strip_key_with_dirty, TabKeyOutcome};
+        use ember_client::app::ui::editor::{dirty_tab_close_notice, tab_strip_key_with_dirty, TabKeyOutcome};
         let paths = vec![
             "/w/p/clean.rs".to_string(),
             "/w/p/dirty.rs".to_string(),
@@ -1338,13 +1338,13 @@ mod keyboard_navigation {
 // with its old path), the commit gate and the commit body.
 #[test]
 fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
-    use ember_app::demo::DemoSource;
-    use ember_app::ui::editor_scm::{commit_gate, groups, op_paths, Group, ScmLoad, NEED_MESSAGE};
-    use ember_app::ui::vcs::{commit_body, git_result};
-    use ember_client::api::{GitCommitted, GitStatus};
+    use ember_client::app::demo::DemoSource;
+    use ember_client::app::ui::editor_scm::{commit_gate, groups, op_paths, Group, ScmLoad, NEED_MESSAGE};
+    use ember_client::app::ui::vcs::{commit_body, git_result};
+    use ember_client::core::api::{GitCommitted, GitStatus};
     use serde_json::json;
 
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
     let d = DemoSource::new(0, dir.path().to_path_buf());
@@ -1352,8 +1352,8 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
 
     let g = groups(&status(&d));
     // A file with staged and unstaged hunks is listed in both groups.
-    assert!(g.staged.iter().any(|e| e.path == "ember-units/ember-client/app/src/ui/vcs.rs" && e.letter == 'M'));
-    assert!(g.changes.iter().any(|e| e.path == "ember-units/ember-client/app/src/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.staged.iter().any(|e| e.path == "ember/app/src/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.changes.iter().any(|e| e.path == "ember/app/src/ui/vcs.rs" && e.letter == 'M'));
     let docs = g.changes.iter().find(|e| e.path == "docs/GIT.md").unwrap().clone();
     assert_eq!(docs.letter, 'U');
 
@@ -1386,15 +1386,15 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
 // FR-L31.2 and #444: Diff gutter and editor source control tests.
 #[test]
 fn fr_l31_2_diff_gutter_and_scm_helpers() {
-    use ember_app::ui::editor::{compute_line_diffs, diff_gutter_decorations, DiffLineKind, DiffLineMarker};
-    use ember_app::ui::editor_scm::{
+    use ember_client::app::ui::editor::{compute_line_diffs, diff_gutter_decorations, DiffLineKind, DiffLineMarker};
+    use ember_client::app::ui::editor_scm::{
         commit_gate_with_amend, discard_patch, discard_tap, markers_from_file_diff, reconstruct_base_text,
         side_by_side_rows, ScmLoad,
     };
-    use ember_app::ui::vcs::{
+    use ember_client::app::ui::vcs::{
         parse_unified, ConflictChoice, ConflictFile, ConflictSegment, DeleteTap, FileDiff, LineKind,
     };
-    use ember_client::api::{GitFile, GitStatus};
+    use ember_client::core::api::{GitFile, GitStatus};
 
     // 1. Line diff markers
     let old_text = "alpha\nbeta\ngamma\ndelta";
@@ -1484,7 +1484,7 @@ fn fr_l31_2_diff_gutter_and_scm_helpers() {
 // #477: Remaining mockup differences (FR-L31): close_others, locate ancestors, modified path set from real SCM status, empty state hints, tab_width text, tree/tab classes.
 #[test]
 fn fr_l31_close_others_keeps_only_active_tab_and_returns_closed_paths() {
-    use ember_app::ui::editor::EditorTabs;
+    use ember_client::app::ui::editor::EditorTabs;
     let mut tabs = EditorTabs::default();
     assert!(tabs.close_others().is_empty());
 
@@ -1503,7 +1503,7 @@ fn fr_l31_close_others_keeps_only_active_tab_and_returns_closed_paths() {
 
 #[test]
 fn fr_l31_ancestor_dirs_to_expand_reveals_active_file_below_root() {
-    use ember_app::ui::editor::ancestor_dirs_to_expand;
+    use ember_client::app::ui::editor::ancestor_dirs_to_expand;
     assert_eq!(
         ancestor_dirs_to_expand("/w/p", "/w/p/ember/proxy/src/shim.rs"),
         vec![
@@ -1522,8 +1522,8 @@ fn fr_l31_ancestor_dirs_to_expand_reveals_active_file_below_root() {
 
 #[test]
 fn fr_l31_modified_paths_set_reflects_only_real_scm_status() {
-    use ember_app::ui::editor_scm::{modified_paths_set, ScmLoad};
-    use ember_client::api::{GitFile, GitStatus};
+    use ember_client::app::ui::editor_scm::{modified_paths_set, ScmLoad};
+    use ember_client::core::api::{GitFile, GitStatus};
 
     // Without a ready SCM status, no file is marked modified.
     assert!(modified_paths_set("/w/p", &ScmLoad::NoProject).is_empty());
@@ -1552,8 +1552,8 @@ fn fr_l31_modified_paths_set_reflects_only_real_scm_status() {
 
 #[test]
 fn fr_l31_empty_state_hints_and_row_tab_classes_and_tab_width_text() {
-    use ember_app::ui::editor::{empty_state_hints, tab_class, tab_width_text, tree_row_class};
-    use ember_app::ui::keymap::{Keymap, Os};
+    use ember_client::app::ui::editor::{empty_state_hints, tab_class, tab_width_text, tree_row_class};
+    use ember_client::app::ui::keymap::{Keymap, Os};
 
     let ((find_hint, find_label), (proj_hint, proj_label)) = empty_state_hints(Keymap::VsCode, Os::Mac);
     assert_eq!(find_hint, "\u{2318}P");
@@ -1584,13 +1584,13 @@ fn fr_l31_empty_state_hints_and_row_tab_classes_and_tab_width_text() {
 
 #[test]
 fn fr_e6_folds_prop_encodes_fold_regions_and_bridge_toggles_fold() {
-    let region = ember_editor::FoldRegion {
+    let region = ember_client::editor::FoldRegion {
         version: 1,
         start_line: 1,
         end_line: 4,
         collapsed: true,
     };
-    let encoded = ember_app::ui::editor::folds(&[region]);
+    let encoded = ember_client::app::ui::editor::folds(&[region]);
     let regions = encoded.folds();
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].version, 1);
@@ -1598,20 +1598,20 @@ fn fr_e6_folds_prop_encodes_fold_regions_and_bridge_toggles_fold() {
     assert_eq!(regions[0].end_line, 4);
     assert!(regions[0].collapsed);
 
-    let mut bridge = ember_editor::bridge::WidgetBridge::new();
-    let uri = ember_editor_conn::uri::UriComponents::remote("127.0.0.1:9", "/w/a.ts");
-    bridge.apply(ember_editor::SessionUpdate::Opened {
+    let mut bridge = ember_client::editor::bridge::WidgetBridge::new();
+    let uri = ember_client::editor_conn::uri::UriComponents::remote("127.0.0.1:9", "/w/a.ts");
+    bridge.apply(ember_client::editor::SessionUpdate::Opened {
         uri: uri.clone(),
         generation: 1,
         text: "line0\n  line1\n  line2\n  line3\nline4\n".into(),
         language_id: "typescript".into(),
         tab_width: 4,
     });
-    bridge.apply(ember_editor::SessionUpdate::Folds {
+    bridge.apply(ember_client::editor::SessionUpdate::Folds {
         uri: uri.clone(),
         generation: 1,
         version: 0,
-        folds: vec![ember_editor::FoldRegion {
+        folds: vec![ember_client::editor::FoldRegion {
             version: 0,
             start_line: 1,
             end_line: 4,
@@ -1624,7 +1624,7 @@ fn fr_e6_folds_prop_encodes_fold_regions_and_bridge_toggles_fold() {
     assert_eq!(res.1, 1);
     assert_eq!(
         res.2,
-        ember_editor::WidgetEvent::FoldChanged {
+        ember_client::editor::WidgetEvent::FoldChanged {
             start_line: 1,
             collapsed: true,
         }
@@ -1639,7 +1639,7 @@ fn fr_e6_folds_prop_encodes_fold_regions_and_bridge_toggles_fold() {
 
 // FR-L31.5 (#439): tabs pin, preview, reorder, close others / right / all and the unsaved confirm, as Code-OSS.
 mod fr_l31_tabs {
-    use ember_app::ui::editor::{tab_class_with, tab_menu_items, tab_move_key, CloseResolution, DirtyChoice, EditorTabs, SaveOutcome, TabMenuItem};
+    use ember_client::app::ui::editor::{tab_class_with, tab_menu_items, tab_move_key, CloseResolution, DirtyChoice, EditorTabs, SaveOutcome, TabMenuItem};
 
     const SAVED_AT_7: SaveOutcome = SaveOutcome { ok: true, version: Some(7), dirty: false };
 
@@ -1884,7 +1884,7 @@ mod fr_l31_tabs {
 
     #[test]
     fn fr_l31_tabs_shift_f10_and_the_context_menu_key_open_the_tab_menu() {
-        use ember_app::ui::editor::tab_menu_key;
+        use ember_client::app::ui::editor::tab_menu_key;
         assert!(tab_menu_key("F10", false, true, false, false));
         assert!(tab_menu_key("ContextMenu", false, false, false, false));
         assert!(!tab_menu_key("F10", false, false, false, false), "F10 alone is not the menu key");
@@ -1897,21 +1897,21 @@ mod fr_l31_tabs {
 // Design review 2026-11-13 (A6, A7, A11, A12, A13, A14) and the owner placement rule of the same day
 // (rules 4 and 5): the editor chrome as the mockup draws it.
 mod design_chrome {
-    use ember_app::ui::editor::{ToolWindow, FIND_PILL_LABEL};
+    use ember_client::app::ui::editor::{ToolWindow, FIND_PILL_LABEL};
 
     fn compact_css() -> String {
-        let css = ember_app::ui::editor_workbench::page::config().stylesheets.join("\n");
+        let css = ember_client::app::ui::editor_workbench::page::config().stylesheets.join("\n");
         css.chars().filter(|c| !c.is_whitespace()).collect()
     }
 
-    const PAGE: &str = include_str!("../src/ui/editor_workbench.rs");
+    const PAGE: &str = include_str!("../src/app/ui/editor_workbench.rs");
 
     #[test]
     fn design_a13_stripes_are_exactly_the_mockups() {
         assert_eq!(ToolWindow::LEFT_STRIPE, [ToolWindow::Project, ToolWindow::Commit, ToolWindow::Git]);
         assert_eq!(ToolWindow::BOTTOM_STRIPE, [ToolWindow::Terminal, ToolWindow::Run, ToolWindow::Problems]);
         // 검색 and 출력 keep their windows: search on the left, output as a bottom tab.
-        assert_eq!(ToolWindow::Search.side(), ember_app::ui::editor::Side::Left);
+        assert_eq!(ToolWindow::Search.side(), ember_client::app::ui::editor::Side::Left);
         assert!(ToolWindow::BOTTOM.contains(&ToolWindow::Output));
         assert!(PAGE.contains("&ToolWindow::LEFT_STRIPE") && PAGE.contains("&ToolWindow::BOTTOM_STRIPE"));
     }
@@ -1954,7 +1954,7 @@ mod design_chrome {
         assert!(css.contains(".ed-find{display:flex;align-items:center;gap:var(--sp2);"));
         assert!(!css.contains(".ed-find>span.hide-md{margin-left") && !css.contains(".ed-top.ed-find{display:inline-flex;gap:0}"));
         assert!(!css.contains("@media(max-width:560px){.ed-top.ed-find{display:none}}"));
-        assert!(PAGE.contains("span { class: \"hide-md\", \"{crate::ui::editor::FIND_PILL_LABEL}\" }"));
+        assert!(PAGE.contains("span { class: \"hide-md\", \"{crate::app::ui::editor::FIND_PILL_LABEL}\" }"));
     }
 
     /// FR-L31.30 (#895, design review E5): a preview tab's label is upright, as every tab's in the
@@ -1967,7 +1967,7 @@ mod design_chrome {
         let tab_rules: Vec<&str> = css.split('}').filter(|rule| rule.contains(".ed-tab") && rule.contains("font-style")).collect();
         assert!(tab_rules.is_empty(), "{tab_rules:?}");
         // The class stays, so the tab is still told apart in the markup.
-        assert_eq!(ember_app::ui::editor::tab_class_with(true, false, false, true), "ed-tab on preview");
+        assert_eq!(ember_client::app::ui::editor::tab_class_with(true, false, false, true), "ed-tab on preview");
     }
 
     #[test]
@@ -1981,7 +1981,7 @@ mod design_chrome {
         // The box itself is the stacking context above the islands (a positioned box with `z-index:auto`
         // is painted as one unit in tree order, under the later editor island).
         assert!(css.contains(".ed-findbox{position:relative;z-index:40;display:flex;min-width:0}"));
-        assert!(ember_app::ui::editor_menu::menu_style().contains("grid-row:1; grid-column:1;"));
+        assert!(ember_client::app::ui::editor_menu::menu_style().contains("grid-row:1; grid-column:1;"));
     }
 
     #[test]
@@ -1991,14 +1991,14 @@ mod design_chrome {
         let at = |label: &str| find(top, label);
         // FR-L31.42: the run configuration pill, 실행, 디버깅 시작 and the stop button (or the debug
         // toolbar) are drawn by `editor_debug::run_picker`, in the top bar's place for them.
-        let debug = include_str!("../src/ui/editor_debug.rs");
+        let debug = include_str!("../src/app/ui/editor_debug.rs");
         let picker = &debug[debug.find("fn RunPicker(").unwrap()..];
         let runcfg = find(picker, "실행 구성");
         let run = find(picker, "실행");
         let start = find(picker, "디버깅 시작");
         let stop = find(&picker[start..], "작업 중지") + start;
         assert!(runcfg < run && run < start && start < stop, "order is not run config, run, debug, stop");
-        let picker_at = top.find("{crate::ui::editor_debug::run_picker(s)}").expect("the run picker");
+        let picker_at = top.find("{crate::app::ui::editor_debug::run_picker(s)}").expect("the run picker");
         let ask = at("에이전트에게 묻기");
         let theme = at("{theme_title}");
         assert!(picker_at < ask && ask < theme, "order is not run config, run, stop, ask, theme");
@@ -2009,9 +2009,9 @@ mod design_chrome {
 // Owner placement rule 2026-11-13 (`docs/DESIGN.md` 6.3, rules 1 to 4): features beyond the mockup
 // live in surfaces the mockup already has.
 mod design_placement {
-    use ember_app::ui::editor::ToolWindow;
+    use ember_client::app::ui::editor::ToolWindow;
 
-    const PAGE: &str = include_str!("../src/ui/editor_workbench.rs");
+    const PAGE: &str = include_str!("../src/app/ui/editor_workbench.rs");
 
     fn project_tree() -> &'static str {
         &PAGE[PAGE.find("fn project_tree(").unwrap()..PAGE.find("fn tab_strip(").unwrap()]
@@ -2025,7 +2025,7 @@ mod design_placement {
             let rest = &head[i + 8..];
             &rest[..rest.find('"').unwrap()]
         }).collect();
-        assert_eq!(titles, ember_app::ui::editor_tree_menu::HEADER_ACTIONS);
+        assert_eq!(titles, ember_client::app::ui::editor_tree_menu::HEADER_ACTIONS);
         for gone in ["새 파일", "새 폴더", "모두 선택", "파일 검색"] {
             assert!(!head.contains(&format!("title: \"{gone}\"")), "{gone} is still in the header");
         }
@@ -2048,7 +2048,7 @@ mod design_placement {
     #[test]
     fn design_rule3_no_search_stripe_and_the_find_pill_opens_search() {
         assert!(!ToolWindow::LEFT_STRIPE.contains(&ToolWindow::Search));
-        assert_eq!(ToolWindow::Search.action(), Some(ember_app::ui::keymap::Action::FindInFiles));
+        assert_eq!(ToolWindow::Search.action(), Some(ember_client::app::ui::keymap::Action::FindInFiles));
         assert!(PAGE.contains("button { class: \"ed-find\", title: \"{find}\", \"aria-label\": \"{find}\", onclick: move |_| run_action(&find_s, Action::Find),"));
     }
 
@@ -2064,7 +2064,7 @@ mod design_placement {
 // FR-L31.25 (#766): editor agent tool window and 에이전트에게 묻기 (Action::Ask)
 #[test]
 fn fr_l31_25_action_ask_attaches_file_and_selection_context() {
-    use ember_app::ui::editor_agent::{format_context, format_file_context, format_selection_context, sample_sessions_for, AgentState};
+    use ember_client::app::ui::editor_agent::{format_context, format_file_context, format_selection_context, sample_sessions_for, AgentState};
 
     let file_ctx = format_file_context("/repo/src/lib.rs", "/repo");
     assert_eq!(file_ctx, "#file:src/lib.rs");
@@ -2099,7 +2099,7 @@ fn fr_l31_25_action_ask_attaches_file_and_selection_context() {
 
 #[test]
 fn fr_l31_tree_and_tab_focus_follow_the_key_outcome() {
-    use ember_app::ui::editor::{tab_key_focus, tree_key_focus, TabKeyOutcome, TreeKeyOutcome};
+    use ember_client::app::ui::editor::{tab_key_focus, tree_key_focus, TabKeyOutcome, TreeKeyOutcome};
     assert_eq!(tree_key_focus(&TreeKeyOutcome::Select("/p/b.rs".into(), false)), Some("/p/b.rs"));
     assert_eq!(tree_key_focus(&TreeKeyOutcome::Expand("/p/src".into())), None);
     assert_eq!(tree_key_focus(&TreeKeyOutcome::OpenFile("/p/b.rs".into())), None);

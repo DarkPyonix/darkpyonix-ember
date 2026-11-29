@@ -1,6 +1,6 @@
 //! The "업데이트" section of the settings sheet (SPEC NFR-R2, #880): the running version, where
 //! the update check stands, 업데이트 확인, and 업데이트 후 다시 시작 once an update is
-//! downloaded. Logic and texts in `crate::self_update`.
+//! downloaded. Logic and texts in `crate::app::self_update`.
 
 #![allow(non_snake_case)]
 
@@ -10,14 +10,14 @@ use compose_rust::{Alignment, TypeRole};
 
 use super::components::{AppButton, ButtonKind, InsetPanel, Label, Txt};
 use super::theme::*;
-use crate::self_update::{
+use crate::app::self_update::{
     self, can_check, can_restart, state_text, UpdateState, CHECK_LABEL, RESTART_LABEL, RUNNING_VERSION,
     VERSION_LABEL,
 };
-use crate::services::try_services;
-use crate::ui::coexist::shared_ui;
+use crate::app::services::try_services;
+use crate::app::ui::coexist::shared_ui;
 
-pub use crate::self_update::{SUBTITLE, TITLE};
+pub use crate::app::self_update::{SUBTITLE, TITLE};
 
 pub fn SelfUpdateSection() {
     let p = ember_theme().palette;
@@ -46,7 +46,7 @@ pub fn SelfUpdateSection() {
             AppButton(RESTART_LABEL, None, ButtonKind::Primary, true, true, false, || {
                 // Prefs and cache are written before Velopack replaces the app.
                 self_update::request_apply(|| {
-                    let _ = crate::shutdown();
+                    let _ = crate::app::shutdown();
                 });
             });
         }

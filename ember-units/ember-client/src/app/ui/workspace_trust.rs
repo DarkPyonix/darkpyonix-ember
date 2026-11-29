@@ -139,8 +139,8 @@ pub mod view {
     use dioxus_compose::html::prelude::*;
 
     use super::*;
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::Shared;
 
     fn state(s: &Shared) -> TrustState {
         s.host.state.lock().unwrap().trust
@@ -155,7 +155,7 @@ pub mod view {
     /// the session through the host (queued until the session is connected).
     fn answer(s: &Shared, trusted: bool) {
         let key = trust_key(&s.computer, &s.folder);
-        crate::services::services().ui.update_prefs(|p| {
+        crate::app::services::services().ui.update_prefs(|p| {
             p.workspace_trust.insert(key, trusted);
         });
         s.host.state.lock().unwrap().trust.answer(trusted);
@@ -187,7 +187,7 @@ pub mod view {
                         let mut revision = close_s.revision;
                         *revision.write() += 1;
                     },
-                    {crate::ui::editor_workbench::page::icon("close")}
+                    {crate::app::ui::editor_workbench::page::icon("close")}
                 }
             }
         }

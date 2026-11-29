@@ -6,7 +6,7 @@
 //! The dioxus-compose screen lives in `ui/cr/vcs.rs`.
 //!
 //! The data comes from the server's `/api/projects/{name}/git/{op}` routes (FR-G4) through
-//! `ember_client::Api::git_*`: [`fetch_snapshot`] reads it, [`build_snapshot`] maps status and
+//! `crate::core::Api::git_*`: [`fetch_snapshot`] reads it, [`build_snapshot`] maps status and
 //! unified diffs into [`FileDiff`]s, and [`plan_staging`] and [`build_patch`] turn the line
 //! staging into server calls. The data views say [`SOON`] when the server is unreachable or a
 //! section is not built. A project that is not a repository shows "이 프로젝트의 경로는 git
@@ -20,15 +20,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dioxus_compose::prelude::WindowSizeClass;
 
-use ember_client::api::{
+use crate::core::api::{
     ApiError, GitBranchInfo, GitCommitApplied, GitCommitDetail, GitMergeState, GitCommitFileStatus, GitBranches, GitCommitted, GitConflict, GitConflictBlock, GitConflicts, GitDiff, GitLog, GitLogCommit, GitLogRefKind, GitOutput, GitPr, GitPrCheckState, GitPrCreated, GitPrDetail, GitPrMergeMethod, GitPrReview, GitPrReviewAction, GitPrReviewItem, GitPrReviewState, GitPrState, GitPrs, GitStashEntry, GitStatus,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::demo::GitError;
-use crate::services::services;
-use crate::ui::project::{is_default_project, ProjectBox};
+use crate::app::demo::GitError;
+use crate::app::services::services;
+use crate::app::ui::project::{is_default_project, ProjectBox};
 
 /// What a view shows while the server does not provide its data.
 pub const SOON: &str = "준비 중입니다";
@@ -3060,7 +3060,7 @@ pub struct MemberCwd {
     pub cwd: String,
     /// "실행 중", "승인 대기" and so on.
     pub state_text: String,
-    pub status: ember_client::LauncherStatus,
+    pub status: crate::core::LauncherStatus,
     pub session_id: String,
     pub title: String,
 }
@@ -3072,7 +3072,7 @@ pub struct TeamMember {
     pub harness: String,
     pub leader: bool,
     pub state_text: String,
-    pub status: ember_client::LauncherStatus,
+    pub status: crate::core::LauncherStatus,
     pub session_id: String,
     pub title: String,
 }
@@ -3744,7 +3744,7 @@ pub fn merge_commit_notice(sha: &str) -> String {
 }
 
 /// The result of the abort call: `Ok` is the notice, `Err` the Korean line.
-pub fn merge_abort_result(r: Result<ember_client::api::GitMergeAborted, ApiError>) -> Result<String, String> {
+pub fn merge_abort_result(r: Result<crate::core::api::GitMergeAborted, ApiError>) -> Result<String, String> {
     r.map(|_| "병합을 취소했습니다".to_string()).map_err(|e| merge_failure(&e))
 }
 
@@ -4328,7 +4328,7 @@ rename to new.txt
 
     // ---- git data (FR-G4) ----
 
-    use ember_client::api::GitFile;
+    use crate::core::api::GitFile;
 
     fn gf(path: &str, index: char, worktree: char) -> GitFile {
         GitFile { path: path.into(), old_path: None, index, worktree }
@@ -4728,7 +4728,7 @@ rename to new.txt
             subject: "Feat: x".into(),
             refs: refs
                 .iter()
-                .map(|(n, k)| ember_client::api::GitLogRef { name: n.to_string(), kind: k.clone() })
+                .map(|(n, k)| crate::core::api::GitLogRef { name: n.to_string(), kind: k.clone() })
                 .collect(),
         }
     }
@@ -5092,7 +5092,7 @@ rename to new.txt
 
     // ---- FR-G8: pull requests ----
 
-    use ember_client::api::{GitPrChecks, GitPrMerge};
+    use crate::core::api::{GitPrChecks, GitPrMerge};
 
     fn a_pr(number: u64, state: GitPrState, review: GitPrReview, checks: (u32, u32, u32), merge: (bool, &str)) -> GitPr {
         GitPr {
@@ -5370,7 +5370,7 @@ rename to new.txt
             leader,
             cwd: cwd.into(),
             state_text: "실행 중".into(),
-            status: ember_client::LauncherStatus::Running,
+            status: crate::core::LauncherStatus::Running,
             session_id: format!("sess-{name}"),
             title: format!("Task for {name}"),
         }
@@ -5672,7 +5672,7 @@ rename to new.txt
 
     // ---- FR-G10 to FR-G12: pull request detail, review, merge, create (#483) ----
 
-    use ember_client::api::{GitPrCheck, GitPrComment};
+    use crate::core::api::{GitPrCheck, GitPrComment};
 
     fn a_detail(state: GitPrState, merge: (bool, &str)) -> GitPrDetail {
         GitPrDetail {
@@ -5976,7 +5976,7 @@ rename to new.txt
     #[test]
     fn fr_g17_results_are_korean_notices_and_lines() {
         assert_eq!(merge_commit_result(Ok(GitCommitApplied { new_sha: "0123456789abcdef".into() })), Ok("병합 커밋 0123456을 만들었습니다".to_string()));
-        assert_eq!(merge_abort_result(Ok(ember_client::api::GitMergeAborted { ok: true })), Ok("병합을 취소했습니다".to_string()));
+        assert_eq!(merge_abort_result(Ok(crate::core::api::GitMergeAborted { ok: true })), Ok("병합을 취소했습니다".to_string()));
         let ko = ApiError::Status { status: 409, message: "진행 중인 병합이 없습니다.".into(), code: None };
         assert_eq!(merge_commit_result(Err(ko)), Err("진행 중인 병합이 없습니다.".to_string()));
         let en = ApiError::Status { status: 409, message: "fatal: nope".into(), code: None };
@@ -6005,7 +6005,7 @@ rename to new.txt
 #[cfg(test)]
 mod commit_detail_tests {
     use super::*;
-    use ember_client::api::{GitCommitFile, GitLogRef};
+    use crate::core::api::{GitCommitFile, GitLogRef};
 
     fn file(path: &str, status: GitCommitFileStatus, add: u64, del: u64, binary: bool) -> GitCommitFile {
         GitCommitFile { path: path.to_string(), old_path: None, status, additions: add, deletions: del, binary }

@@ -5,14 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::highlight::{HighlightJob, HighlightOutput, Problem, Worker};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::textmate::{DocRun, GrammarCatalog, SyntaxRole};
-use ember_editor::{CoreOptions, Effect, FoldRegion, Input, SessionCore, SessionUpdate, WidgetEvent, WidgetPos, WidgetRange};
-use ember_editor_conn::exthost::{Call, SemanticTokensLegend};
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::highlight::{HighlightJob, HighlightOutput, Problem, Worker};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::textmate::{DocRun, GrammarCatalog, SyntaxRole};
+use ember_client::editor::{CoreOptions, Effect, FoldRegion, Input, SessionCore, SessionUpdate, WidgetEvent, WidgetPos, WidgetRange};
+use ember_client::editor_conn::exthost::{Call, SemanticTokensLegend};
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -59,7 +59,7 @@ fn p(line: u32, col: u32) -> WidgetPos {
 fn request(req: u32, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of(proxy).unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
         proxy: Some(proxy),
         method: method.into(),
         args: args.into_iter().map(Arg::Json).collect(),
@@ -311,7 +311,7 @@ fn fr_e6_a_grammar_answer_over_the_size_cap_turns_colours_off_for_the_language()
             _ => None,
         })
         .expect("a grammar read");
-    let huge = vec![b' '; ember_editor::textmate::MAX_GRAMMAR_BYTES as usize + 1];
+    let huge = vec![b' '; ember_client::editor::textmate::MAX_GRAMMAR_BYTES as usize + 1];
     let after = d.core.handle(d.t, Input::FileRead { uri: first.0, purpose: ReadPurpose::Grammar { scope: first.1 }, result: Ok(huge) });
     assert!(!after.iter().any(|e| matches!(e, Effect::Highlight(_))), "no build from an oversized grammar: {after:?}");
 }
@@ -332,7 +332,7 @@ fn fr_e6_runs_for_a_version_the_document_has_not_reached_or_is_far_past_are_drop
 
 #[test]
 fn fr_e6_a_panic_in_the_worker_is_contained_and_reported_as_colours_off() {
-    use ember_editor::highlight::guard;
+    use ember_client::editor::highlight::guard;
     let mut worker = Worker::new();
     worker.run(vec![build_job("k", 1, "let a;")]);
     let outputs = guard(&mut worker, vec![edit("k", 1, (0, 0), "x", 1), HighlightJob::Window { key: "other".into(), seq: 4, window: (0, 5) }], |_, _| {
@@ -488,7 +488,7 @@ fn fr_e6_semantic_tokens_overlay_textmate_runs_and_release_previous_result() {
         .expect("a $provideDocumentSemanticTokens RPC call");
     let token = token.expect("token for provide_document_semantic_tokens");
 
-    let dto = ember_editor::encode_semantic_tokens_dto(42, &[0, 6, 1, 1, 0]);
+    let dto = ember_client::editor::encode_semantic_tokens_dto(42, &[0, 6, 1, 1, 0]);
     let reply_json = Reply::Buffer(dto).into_json();
     d.feed(Input::RpcReply { token, result: Ok(reply_json) });
 

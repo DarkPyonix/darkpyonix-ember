@@ -3,7 +3,7 @@
 //!
 //! While the shown session is stopped, a pointer that rests on an expression in the file of the
 //! focused frame shows the expression's value instead of the language hover: the expression is
-//! the one `getExactExpressionStartAndEnd` finds ([`ember_editor::debugger::hover`]), the
+//! the one `getExactExpressionStartAndEnd` finds ([`crate::editor::debugger::hover`]), the
 //! session layer evaluates it in the `hover` context or looks it up in the frame's scopes, and a
 //! structured value opens as a tree whose children load as it expands (`variablesReference`).
 //! Where there is no expression, or it has no value there, the language hover shows, as
@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_core::EventHandler;
-use ember_editor::DebugView;
-use ember_editor::coords::WidgetPos;
-use ember_editor::debugger::hover::expression_at;
-use ember_editor::debugger::source::same_resource;
-use ember_editor::debugger::{DebugRequest, EvalResult, VariableInfo};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor::DebugView;
+use crate::editor::coords::WidgetPos;
+use crate::editor::debugger::hover::expression_at;
+use crate::editor::debugger::source::same_resource;
+use crate::editor::debugger::{DebugRequest, EvalResult, VariableInfo};
+use crate::editor_conn::uri::UriComponents;
 
 /// Hover ids start here, apart from those of the Run and Debug window (`1 << 40`).
 const HOVER_EVAL_BASE: u64 = 1 << 41;
@@ -470,14 +470,14 @@ pub(crate) mod view {
     use compose_rust::schema::ColorRole;
     use dioxus_compose::html::prelude::*;
     use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
-    use ember_editor::coords::WidgetPos;
-    use ember_editor::debugger::DebugUpdate;
-    use ember_editor::widget::HoverPhase;
-    use ember_editor_conn::uri::UriComponents;
+    use crate::editor::coords::WidgetPos;
+    use crate::editor::debugger::DebugUpdate;
+    use crate::editor::widget::HoverPhase;
+    use crate::editor_conn::uri::UriComponents;
 
     use super::{AnswerStep, DebugHover, DebugHoverCard, HIDING_DELAY, HoverTarget, RestStep};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::Shared;
 
     /// Code-OSS's `editor.hoverHighlightBackground` has no colour role of its own in compose-rust
     /// yet, so the expression is marked with the quiet fill of the primary accent.
@@ -496,7 +496,7 @@ pub(crate) mod view {
         *revision.write() += 1;
     }
 
-    fn send(s: &Shared, request: ember_editor::debugger::DebugRequest) {
+    fn send(s: &Shared, request: crate::editor::debugger::DebugRequest) {
         s.host.send(HostCommand::Debug(request));
     }
 
@@ -519,7 +519,7 @@ pub(crate) mod view {
             HOVER.with_borrow_mut(|h| h.leave(Instant::now()));
             // Wake the window when the card's time is up.
             let revision = s.revision;
-            crate::services::services().rt.spawn(async move {
+            crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(HIDING_DELAY + std::time::Duration::from_millis(20)).await;
                 let mut revision = revision;
                 *revision.write() += 1;
@@ -641,9 +641,9 @@ pub(crate) mod view {
     pub fn card(s: &Shared) -> Element {
         let Some(model) = HOVER.with_borrow(|h| h.card(Instant::now())) else { return rsx! {} };
         let Some(rect) = RECT.with(|r| r.get()) else { return rsx! {} };
-        let height = crate::ui::window_size::current_window_size().height_dp;
-        let style = crate::ui::editor::hover_card_style(rect, height);
-        let mac = crate::ui::keymap::Os::current() == crate::ui::keymap::Os::Mac;
+        let height = crate::app::ui::window_size::current_window_size().height_dp;
+        let style = crate::app::ui::editor::hover_card_style(rect, height);
+        let mac = crate::app::ui::keymap::Os::current() == crate::app::ui::keymap::Os::Mac;
         let (toggle_s, leave_s) = (s.clone(), s.clone());
         rsx! {
             DebugHoverCard { model, style, mac,
@@ -656,7 +656,7 @@ pub(crate) mod view {
                 leave: move |_| {
                     HOVER.with_borrow_mut(|h| h.leave_card(Instant::now()));
                     let revision = leave_s.revision;
-                    crate::services::services().rt.spawn(async move {
+                    crate::app::services::services().rt.spawn(async move {
                         tokio::time::sleep(HIDING_DELAY + std::time::Duration::from_millis(20)).await;
                         let mut revision = revision;
                         *revision.write() += 1;

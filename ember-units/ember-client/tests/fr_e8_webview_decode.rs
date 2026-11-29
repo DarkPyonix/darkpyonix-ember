@@ -1,10 +1,10 @@
 //! FR-E8: the extension host's webview calls at the pinned Code-OSS commit, and the calls Ember makes
 //! back. Shapes from `extHost.protocol.ts` L1013-1239 (Code-OSS 1.139.1).
 
-use ember_editor_conn::rpc::{Arg, IncomingRequest};
-use ember_editor_conn::rpc_ids::id_of;
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::webview::{
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest};
+use ember_client::editor_conn::rpc_ids::id_of;
+use ember_client::editor_conn::uri::UriComponents;
+use ember_client::editor_conn::webview::{
     self as wv, array_buffer_refs, CommandUris, ContentOptions, CustomEditorCapabilities, IconPath, PanelOptions, PanelViewState,
     ShowOptions, WebviewCall, WebviewMessage,
 };

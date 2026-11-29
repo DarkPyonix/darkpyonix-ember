@@ -16,7 +16,7 @@ use compose_rust::runtime::{launched_effect, mutable_state_of, remember, Mutable
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, TypeRole};
 
-use ember_client::api::Whoami;
+use crate::core::api::Whoami;
 
 use super::components::{
     AppButton, ButtonKind, Choice, ChoiceButton, ChoiceRow, EmberField, FieldOptions, InsetPanel, Label, Pill, PillTone,
@@ -24,13 +24,13 @@ use super::components::{
 };
 use super::notice;
 use super::theme::*;
-use crate::owner_claim::ClaimState;
-use crate::server::{
+use crate::app::owner_claim::ClaimState;
+use crate::app::server::{
     editor_error_text, ApplyReport, ComputerEditorSettings, EditorDefaultIde, EditorExtension, EditorOverrides,
     EditorServerKind, EditorSettings, ServerError, APPLY_FIELDS, DEFAULT_EDITOR_THEME,
 };
-use crate::services::{run_shared, try_services};
-use crate::ui::coexist::shared_ui;
+use crate::app::services::{run_shared, try_services};
+use crate::app::ui::coexist::shared_ui;
 
 // ---- text ----------------------------------------------------------------------------------
 
@@ -73,7 +73,7 @@ pub fn license_line(rec: &EditorSettings) -> Option<String> {
         return None;
     }
     let by = rec.vscode_license_accepted_by.as_deref().map(str::trim).filter(|b| !b.is_empty());
-    let day = rec.vscode_license_accepted_at.map(crate::demo::day_string);
+    let day = rec.vscode_license_accepted_at.map(crate::app::demo::day_string);
     match (by, day) {
         (Some(by), Some(day)) => Some(format!("{by}님이 {day}에 동의함")),
         (Some(by), None) => Some(format!("{by}님이 동의함")),
@@ -335,19 +335,19 @@ pub fn report_rows(report: Option<&ApplyReport>) -> Vec<ReportRow> {
 
 /// "마지막 적용: <day>" when the report has a time.
 pub fn report_time(report: Option<&ApplyReport>) -> Option<String> {
-    report?.applied_at.map(|ms| format!("{REPORT_LABEL}: {}", crate::demo::day_string(ms)))
+    report?.applied_at.map(|ms| format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(ms)))
 }
 
 /// The demo's computer: nothing overridden, the defaults, every field applied.
 pub fn demo_computer() -> ComputerEditorSettings {
     let mut fields = std::collections::BTreeMap::new();
     for key in APPLY_FIELDS {
-        fields.insert(key.to_string(), crate::server::FieldApply { applied: true, reason: None });
+        fields.insert(key.to_string(), crate::app::server::FieldApply { applied: true, reason: None });
     }
     ComputerEditorSettings {
         overrides: EditorOverrides::default(),
         effective: EditorSettings::default(),
-        applied: Some(ApplyReport { applied_at: Some(crate::demo::now_ms()), fields }),
+        applied: Some(ApplyReport { applied_at: Some(crate::app::demo::now_ms()), fields }),
         reachable: true,
     }
 }
@@ -373,7 +373,7 @@ fn load_who(who: MutableState<Option<Whoami>>) {
     if is_demo() {
         return;
     }
-    run_shared(async move { crate::services::services().whoami().await }, move |w| who.set(w));
+    run_shared(async move { crate::app::services::services().whoami().await }, move |w| who.set(w));
 }
 
 /// The record as the section starts: the demo's defaults at once (it has no server), else
@@ -386,7 +386,7 @@ fn load_server(rec: MutableState<Load<EditorSettings>>, draft: MutableState<Edit
     if is_demo() {
         return;
     }
-    run_shared(async move { crate::services::services().server.editor_settings().await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().server.editor_settings().await }, move |r| match r {
         Ok(v) => {
             draft.set(v.clone());
             rec.set(Load::Ready(v));
@@ -414,7 +414,7 @@ fn save_server(
         saved.set(true);
         return;
     }
-    run_shared(async move { crate::services::services().server.put_editor_settings(&body).await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().server.put_editor_settings(&body).await }, move |r| match r {
         Ok(v) => {
             draft.set(v.clone());
             rec.set(Load::Ready(v));
@@ -616,12 +616,12 @@ fn load_computer(
     if is_demo() {
         return;
     }
-    run_shared(async move { crate::services::services().server.editor_settings().await }, move |r| {
+    run_shared(async move { crate::app::services::services().server.editor_settings().await }, move |r| {
         if let Ok(v) = r {
             server.set(Some(v));
         }
     });
-    run_shared(async move { crate::services::services().server.computer_editor_settings(&id).await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().server.computer_editor_settings(&id).await }, move |r| match r {
         Ok(v) => {
             draft.set(v.overrides.clone());
             node.set(Load::Ready(v));
@@ -654,7 +654,7 @@ fn save_computer(
         return;
     }
     run_shared(
-        async move { crate::services::services().server.put_computer_editor_settings(&id, &body).await },
+        async move { crate::app::services::services().server.put_computer_editor_settings(&id, &body).await },
         move |r| match r {
             Ok(v) => {
                 draft.set(v.overrides.clone());
@@ -789,7 +789,7 @@ fn ReportPanel(c: &ComputerEditorSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::FieldApply;
+    use crate::app::server::FieldApply;
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
     use compose_rust::{Host, Recomposer};
 
@@ -864,7 +864,7 @@ mod tests {
         };
         assert_eq!(license_line(&d), None, "not accepted");
         d.vscode_license_accepted = true;
-        let day = crate::demo::day_string(1_795_559_536_184);
+        let day = crate::app::demo::day_string(1_795_559_536_184);
         assert_eq!(license_line(&d), Some(format!("brew님이 {day}에 동의함")));
         d.vscode_license_accepted_by = None;
         assert_eq!(license_line(&d), Some(format!("{day}에 동의함")));
@@ -895,7 +895,7 @@ mod tests {
     /// default, the default IDE and 저장.
     #[test]
     fn fr_w7_the_settings_section_is_the_owners_form() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let other = compose_section(false, None);
         assert!(other.iter().any(|t| t == OWNER_ONLY), "{other:?}");
         for gone in [KIND_LABEL, LICENSE_TOGGLE, SAVE, "Code OSE"] {
@@ -912,7 +912,7 @@ mod tests {
             ..Default::default()
         };
         let all = compose_section(true, Some(d.clone()));
-        let day = crate::demo::day_string(1_795_559_536_184);
+        let day = crate::app::demo::day_string(1_795_559_536_184);
         for want in [
             KIND_LABEL,
             "Code OSE",
@@ -946,7 +946,7 @@ mod tests {
     /// shows the fresh defaults with 저장.
     #[test]
     fn fr_w7_the_demo_section_shows_the_defaults() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let all = compose_section(true, None);
         for want in [SAVE, "Code OSE", DEFAULT_EDITOR_THEME, "Ember 에디터", EXTENSIONS_EMPTY] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
@@ -1013,7 +1013,7 @@ mod tests {
                 ReportRow { label: THEME_LABEL, text: APPLIED.into(), applied: true },
             ]
         );
-        assert_eq!(report_time(Some(&r)), Some(format!("{REPORT_LABEL}: {}", crate::demo::day_string(1_795_559_536_184))));
+        assert_eq!(report_time(Some(&r)), Some(format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(1_795_559_536_184))));
     }
 
     /// SPEC FR-W7a: the computer's page shows the reason of a failed field and "연결할 수 없음"
@@ -1021,7 +1021,7 @@ mod tests {
     /// inherit toggle on.
     #[test]
     fn fr_w7_the_computer_page_shows_the_report_and_the_toggles() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut c = demo_computer();
         c.reachable = false;
         c.applied.as_mut().unwrap().fields.insert(
@@ -1059,7 +1059,7 @@ mod tests {
     /// the node's value.
     #[test]
     fn fr_w7_turning_inherit_off_edits_the_nodes_value() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let draft = remember(|| {

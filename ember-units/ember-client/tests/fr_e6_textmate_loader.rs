@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ember_editor::textmate::{
+use ember_client::editor::textmate::{
     parse_grammar, parse_plist, read_grammar, GrammarCatalog, GrammarError, PlistError,
     MAX_GRAMMAR_BYTES, MAX_PLIST_BYTES, MAX_PLIST_DEPTH, MAX_PLIST_NODES, MAX_RULES,
 };

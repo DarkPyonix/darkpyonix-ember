@@ -1,6 +1,6 @@
 //! Transcript item key and shell-call grouping helpers (FR-L5–FR-L7, #1075).
 
-use ember_client::transcript::TranscriptItem;
+use crate::core::transcript::TranscriptItem;
 
 /// A transcript row's stable key: its event sequence number.
 pub(crate) fn item_key(item: &TranscriptItem) -> String {
@@ -42,10 +42,10 @@ pub fn is_shell_tool_call(item: &TranscriptItem) -> bool {
         return false;
     };
     let out = result.as_ref().map(|r| r.output.as_str()).unwrap_or("");
-    if crate::ui::tool_card::file_diff(name, input, out).is_some() {
+    if crate::app::ui::tool_card::file_diff(name, input, out).is_some() {
         return false;
     }
-    crate::ui::tool_card::is_shell_tool(name, input)
+    crate::app::ui::tool_card::is_shell_tool(name, input)
 }
 
 /// Fold 2 or more consecutive shell tool calls into a single [`ConversationDisplayItem::ShellGroup`],
@@ -90,7 +90,7 @@ pub fn shell_group_label(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::transcript::ToolOutput;
+    use crate::core::transcript::ToolOutput;
     use serde_json::json;
 
     fn shell(seq: i64, id: &str, name: &str, cmd: &str) -> TranscriptItem {

@@ -1,15 +1,15 @@
 //! The editor window's search tool window (SPEC FR-E7, #443): search across the project's files and replace.
 //!
-//! The search runs in the OSE's extension host (ripgrep) through `ember_editor`; this module keeps what the
+//! The search runs in the OSE's extension host (ripgrep) through `ember_client::editor`; this module keeps what the
 //! panel shows ([`SearchResults`], filled on the host's runtime from the session's updates) and draws the
 //! panel ([`view::panel`]). The mockup has no search window, so it is a left island tool window like the
 //! project tree, in the mockup's tokens.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ember_editor::search::{FileHits, Hit, Matcher, ReplaceReport, ReplaceRequest, SearchEnd, SearchOptions, SearchRequest, Target};
-use ember_editor::SessionUpdate;
-use ember_editor_conn::uri::UriComponents;
+use crate::editor::search::{FileHits, Hit, Matcher, ReplaceReport, ReplaceRequest, SearchEnd, SearchOptions, SearchRequest, Target};
+use crate::editor::SessionUpdate;
+use crate::editor_conn::uri::UriComponents;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -228,8 +228,8 @@ pub fn report_text(report: &ReplaceReport) -> String {
         parts.push(format!("검색한 뒤 내용이 달라졌거나 저장하지 못해 {}개는 건너뛰었습니다.", report.skipped));
     }
     if let Some((path, error)) = report.failures.first() {
-        let name = crate::ui::editor::display_name(crate::ui::editor::base_name(path));
-        let reason = crate::ui::editor::file_failure_reason(error);
+        let name = crate::app::ui::editor::display_name(crate::app::ui::editor::base_name(path));
+        let reason = crate::app::ui::editor::file_failure_reason(error);
         if report.failures.len() == 1 {
             parts.push(format!("{name} 파일을 저장하지 못했습니다: {reason}"));
         } else {
@@ -241,7 +241,7 @@ pub fn report_text(report: &ReplaceReport) -> String {
 
 /// `path` as the panel names it: relative to the project folder.
 pub fn relative_path(folder: &str, path: &str) -> String {
-    ember_editor::search::relative_to(folder, path).unwrap_or(path).to_string()
+    crate::editor::search::relative_to(folder, path).unwrap_or(path).to_string()
 }
 
 /// The directory part of a relative path ("" at the top).
@@ -292,9 +292,9 @@ pub fn replaced_text(options: &SearchOptions, matcher: Option<&Matcher>, replace
     if let Some(m) = matcher {
         for caps in m.captures(&hit.preview) {
             if let Some((s, e)) = caps.pos(0) {
-                let (cs, ce) = (ember_editor::search::utf16_col(&hit.preview, s), ember_editor::search::utf16_col(&hit.preview, e));
+                let (cs, ce) = (crate::editor::search::utf16_col(&hit.preview, s), crate::editor::search::utf16_col(&hit.preview, e));
                 if cs == hit.preview_start && ce == hit.preview_end {
-                    return ember_editor::search::expand_replacement(replacement, &caps);
+                    return crate::editor::search::expand_replacement(replacement, &caps);
                 }
             }
         }
@@ -325,13 +325,13 @@ pub mod view {
     use dioxus_compose::html::prelude::dioxus_elements::{Key, Modifiers};
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, Signal, WritableExt};
     use dioxus_compose::html::prelude::*;
-    use ember_editor::search::{Matcher, SearchOptions, SearchRequest};
+    use crate::editor::search::{Matcher, SearchOptions, SearchRequest};
 
     use super::{confirm_text, dir_part, file_label, hit_label, next_id, preview_parts, relative_path, replaced_text, report_text, ReplaceScope};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::page::{icon, icon_px, icon_tone};
-    use crate::ui::editor_workbench::{FindCmd, Shared};
-    use crate::ui::find::Match;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::page::{icon, icon_px, icon_tone};
+    use crate::app::ui::editor_workbench::{FindCmd, Shared};
+    use crate::app::ui::find::Match;
 
     #[derive(Clone, Copy)]
     struct Ui {
@@ -386,7 +386,7 @@ pub mod view {
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     fn request(ui: Ui) -> SearchRequest {
@@ -454,8 +454,8 @@ pub mod view {
     pub fn open(s: &Shared, with_replace: bool) {
         let ui = ui();
         let mut stripes = s.stripes;
-        if !stripes.read().is_selected(crate::ui::editor::ToolWindow::Search) {
-            stripes.write().toggle(crate::ui::editor::ToolWindow::Search);
+        if !stripes.read().is_selected(crate::app::ui::editor::ToolWindow::Search) {
+            stripes.write().toggle(crate::app::ui::editor::ToolWindow::Search);
         }
         if with_replace {
             let mut show = ui.show_replace;
@@ -500,7 +500,7 @@ pub mod view {
 
     /// A result opens in the preview tab, as Code-OSS's search view does (FR-L31.5).
     fn open_hit(s: &Shared, path: &str, m: Match) {
-        crate::ui::editor_workbench::page::open_preview(s, path);
+        crate::app::ui::editor_workbench::page::open_preview(s, path);
         s.host.send(HostCommand::Focus(path.to_string()));
         schedule_reveal(path, m);
     }
@@ -567,7 +567,7 @@ pub mod view {
                     }
                     button { class: "ed-ib", title: "다시 검색", "aria-label": "다시 검색", onclick: move |_| run_search(&refresh_s, false), {icon("refresh")} }
                     button { class: "ed-ib", title: "모두 접기", "aria-label": "모두 접기", onclick: move |_| collapsed.set(all_paths.clone()), {icon_px("chev", 16)} }
-                    button { class: "ed-ib", title: "숨기기", "aria-label": "검색 창 숨기기", onclick: move |_| stripes.write().hide(crate::ui::editor::Side::Left), {icon("close")} }
+                    button { class: "ed-ib", title: "숨기기", "aria-label": "검색 창 숨기기", onclick: move |_| stripes.write().hide(crate::app::ui::editor::Side::Left), {icon("close")} }
                 }
                 div { role: "search", "aria-label": "파일에서 찾기", style: "display:flex; flex-direction:column; gap:var(--sp1); padding:var(--sp2) var(--sp2) var(--sp1); flex:none;",
                     div { style: "display:flex; align-items:center; gap:var(--sp1);",
@@ -656,7 +656,7 @@ pub mod view {
                     for f in files {
                         {
                             let relative = relative_path(&folder, &f.uri.path);
-                            let name = crate::ui::editor::display_name(crate::ui::editor::base_name(&relative));
+                            let name = crate::app::ui::editor::display_name(crate::app::ui::editor::base_name(&relative));
                             let dir = dir_part(&relative).to_string();
                             let key = f.uri.path.clone();
                             let open = !collapsed.read().contains(&key);

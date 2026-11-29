@@ -14,8 +14,8 @@
 
 use serde_json::Value;
 
-use crate::coords::{WidgetPos, WidgetRange};
-use crate::diagnostics::HoverDiagnostic;
+use crate::editor::coords::{WidgetPos, WidgetRange};
+use crate::editor::diagnostics::HoverDiagnostic;
 
 /// `IMarkdownString`.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,10 +129,10 @@ impl HoverState {
     }
 
     /// Look up the active hover anchor range by decoration id in `doc`.
-    pub fn range_of_id(&self, doc: &str, id: u64, ids: &mut crate::ids::DecorationIds) -> Option<WidgetRange> {
+    pub fn range_of_id(&self, doc: &str, id: u64, ids: &mut crate::editor::ids::DecorationIds) -> Option<WidgetRange> {
         let range = self.active_range(doc)?;
         let anchor_id = ids.id(
-            crate::ids::IdSpace::HoverAnchor,
+            crate::editor::ids::IdSpace::HoverAnchor,
             doc,
             &format!("hover|{}:{}..{}:{}", range.start.line, range.start.col, range.end.line, range.end.col),
         );
@@ -225,7 +225,7 @@ impl HoverState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::Severity;
+    use crate::editor::widget::Severity;
     use serde_json::json;
 
     fn diag() -> HoverDiagnostic {

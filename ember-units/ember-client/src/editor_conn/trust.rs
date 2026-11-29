@@ -1,6 +1,6 @@
 //! Workspace trust on the extension-host side (FR-L31.18, #450).
 //!
-//! Code-OSS at [`crate::PINNED_COMMIT`] runs an untrusted folder in restricted mode: an extension
+//! Code-OSS at [`crate::editor_conn::PINNED_COMMIT`] runs an untrusted folder in restricted mode: an extension
 //! whose manifest does not support untrusted workspaces is `DisabledByTrustRequirement`
 //! (extensionEnablementService.ts L489, L603), and so is one that depends on such an extension
 //! (`DisabledByExtensionDependency`). A disabled extension is left out of the extension host's
@@ -10,7 +10,7 @@
 //! `ExtHostWorkspace.$onDidGrantWorkspaceTrust()` (extHost.protocol.ts L2513, sent by
 //! mainThreadWorkspace.ts L264 on `onDidChangeTrust`). The host flips `workspace.isTrusted` once,
 //! from false to true (extHostWorkspace.ts L964-969); the trust a host starts with is the second
-//! argument of `$initializeWorkspace` (L2510, see [`crate::exthost::bootstrap_calls`]).
+//! argument of `$initializeWorkspace` (L2510, see [`crate::editor_conn::exthost::bootstrap_calls`]).
 //!
 //! The support rule is `ExtensionManifestPropertiesService.getExtensionUntrustedWorkspaceSupportType`
 //! (extensionManifestPropertiesService.ts L193-226): an extension with no `main` is supported; else
@@ -23,9 +23,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{json, Map, Value};
 
-use crate::exthost::{activation_events_map, proxy, Call};
-use crate::management::extension_id;
-use crate::rpc::Arg;
+use crate::editor_conn::exthost::{activation_events_map, proxy, Call};
+use crate::editor_conn::management::extension_id;
+use crate::editor_conn::rpc::Arg;
 
 /// Whether an extension may run in an untrusted workspace (support type `true` or `"limited"`).
 pub fn supports_untrusted(desc: &Value) -> bool {
@@ -85,7 +85,7 @@ pub fn running(extensions: &[Value], trusted: bool) -> Vec<Value> {
 }
 
 /// Rewrites `extensions.myExtensions` and `extensions.activationEvents` of an
-/// `IExtensionHostInitData` (from [`crate::exthost::InitDataParams::to_json`]) so the host runs
+/// `IExtensionHostInitData` (from [`crate::editor_conn::exthost::InitDataParams::to_json`]) so the host runs
 /// only [`running`]. `allExtensions` stays whole, as in Code-OSS, so `extensions.all` still lists
 /// a withheld extension.
 pub fn restrict_init_data(init: &mut Value, extensions: &[Value], trusted: bool) {

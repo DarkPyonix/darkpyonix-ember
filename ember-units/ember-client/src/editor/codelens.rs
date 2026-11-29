@@ -25,9 +25,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::coords::{clamp_range, transform_range, WidgetRange};
-use crate::ids::{DecorationIds, IdSpace};
-use crate::widget::{Decoration, DecorationKind};
+use crate::editor::coords::{clamp_range, transform_range, WidgetRange};
+use crate::editor::ids::{DecorationIds, IdSpace};
+use crate::editor::widget::{Decoration, DecorationKind};
 
 /// `ICommandDto` (`languages.Command` + `$ident`).
 #[derive(Debug, Clone, PartialEq)]
@@ -257,7 +257,7 @@ impl CodeLenses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coords::WidgetPos;
+    use crate::editor::coords::WidgetPos;
     use serde_json::json;
 
     fn range(l: u32) -> Value {

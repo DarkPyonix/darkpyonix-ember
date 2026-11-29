@@ -5,7 +5,7 @@
 //! resizes before it tells the pty host. This module does the same arithmetic and the debounce as
 //! plain functions, so the panel only measures and calls [`TerminalHandle::resize`].
 //!
-//! [`TerminalHandle::resize`]: crate::terminal_stream::TerminalHandle::resize
+//! [`TerminalHandle::resize`]: crate::app::terminal_stream::TerminalHandle::resize
 
 use std::time::{Duration, Instant};
 
@@ -117,7 +117,7 @@ impl PanelFit {
     /// `send` is the settled size whenever there is one: [`TerminalHandle::resize`] drops a size
     /// it already sent, and a handle started again after 다시 연결 gets the size too.
     ///
-    /// [`TerminalHandle::resize`]: crate::terminal_stream::TerminalHandle::resize
+    /// [`TerminalHandle::resize`]: crate::app::terminal_stream::TerminalHandle::resize
     pub fn step(&mut self, rect: Option<(f32, f32)>, now: Instant) -> Step {
         if let Some(size) = rect.and_then(|(w, h)| fit(w, h, PANEL_CELL, PANEL_PADDING)) {
             self.debounce.observe(size, now);
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn fr_l31_20_fitted_size_goes_out_as_the_node_resize_message() {
         let (cols, rows) = fit(1000.0, 300.0, PANEL_CELL, PANEL_PADDING).unwrap();
-        let frame: serde_json::Value = serde_json::from_str(&crate::terminal_stream::resize_frame(cols, rows)).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&crate::app::terminal_stream::resize_frame(cols, rows)).unwrap();
         // `TermInput::Resize { size: PtySize }` in ember-units/ember-node/src/proto.rs, tagged by `type`.
         assert_eq!(frame, serde_json::json!({ "type": "resize", "size": { "rows": 12, "cols": 124 } }));
     }

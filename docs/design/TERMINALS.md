@@ -18,10 +18,10 @@ here is verified on two machines or on a real systemd or launchd.
 | FR-P2 screen, TUI and cursor carry over | Built, with gaps | snapshot `Screen::snapshot` (`screen.rs:205`): alternate screen, modes, cursor, title; gaps listed in `screen.rs:22` (scroll region, origin mode, saved cursor, charsets, tab stops, OSC 8); test `create_attach_detach_and_reattach_with_snapshot` (`terms.rs:118`) |
 | FR-P3 several devices attach at once | Built | any number of clients per session (`session.rs`); relay `/api/computers/{id}/terms/{tid}/attach` (`ember-units/ember-server/src/computers/terms.rs:54`); 100 ms on a LAN not measured |
 | FR-P4 all clients type, in arrival order | Built | test `two_clients_type_and_both_see_everything_in_order` (`terms.rs:188`) |
-| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay `terms.rs:52`; test `take_and_release_control` (`terms.rs:219`); typed client `Api::computer_term_control` (`ember-units/ember-client/core/src/api.rs`, this change) |
+| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay `terms.rs:52`; test `take_and_release_control` (`terms.rs:219`); typed client `Api::computer_term_control` (`ember-units/ember-client/src/core/api.rs`, this change) |
 | FR-P4 size follows the controller | Built | test `size_follows_controller_else_most_recently_active_client` (`terms.rs:274`) |
 | FR-P5 tasks and debuggees | Built (VS Code), not run against a real VS Code | `ember-term`, companion (§3); Ember editor run actions not built |
-| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs:262`), relay `terms.rs:49`; typed client `Api::computer_terms` returns `TermSummary` with `origin` (this change; before it `ember-units/ember-client/core` had no terminal call) |
+| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs:262`), relay `terms.rs:49`; typed client `Api::computer_terms` returns `TermSummary` with `origin` (this change; before it `ember-units/ember-client/src/core` had no terminal call) |
 | FR-P6 kill from the list | Built | relay `terms.rs:53`, typed `Api::computer_term_kill` / `computer_term_remove` (this change) |
 | FR-P6 survive an ember server restart, remote node | Built by design | the server keeps no terminal state (§2), the node process is separate |
 | FR-P6 survive an ember server restart, local computer | **Was a gap, built here** | the in-process local node (`ember-units/ember-server/src/computers/local_node.rs`) had no state dir and no keeper, so its terminals were children of the server and ended with it. Now `LocalNodeOptions` gives it `<data dir>/local-node` and the server binary as keeper (`ember-server __keep-pty`, `ember-units/ember-server/src/main.rs`); `Computers::shutdown` saves the screens; at start `resume_local_node` re-adopts the records. Test `ember-units/ember-server/tests/fr_p6_local_terms_survive_restart.rs` |
@@ -197,7 +197,7 @@ is base64.
 **Attach protocol** (one WebSocket per attached view):
 
 1. Client → `TermHello`:
-   `{"device": "Ember on iPad", "kind": "ember-editor", "pid": null, "size": {"rows":50,"cols":90},
+   `{"device": "Ember on iPad", "kind": "ember_client::editor", "pid": null, "size": {"rows":50,"cols":90},
    "active": true, "read_only": false, "snapshot": true}`.
    `active: true` when the user opened or focused the terminal (the PTY may resize to this
    client); `false` for background restores. `read_only: true` for viewers (agents watching).

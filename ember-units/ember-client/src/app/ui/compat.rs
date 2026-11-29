@@ -2,8 +2,8 @@
 
 use dioxus_compose::prelude::Color;
 
-use crate::model::Tone;
-use crate::ui::theme::Palette;
+use crate::app::model::Tone;
+use crate::app::ui::theme::Palette;
 
 /// `(fill, ink)` of a tone: the strong colour on its soft pair, from the palette.
 pub fn tone_colors(tone: Tone, p: &Palette) -> (Color, Color) {

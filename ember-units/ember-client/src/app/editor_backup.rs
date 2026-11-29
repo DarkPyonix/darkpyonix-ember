@@ -22,7 +22,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ui::editor_states::{reopen_plan, Reopen};
+use crate::app::ui::editor_states::{reopen_plan, Reopen};
 
 /// The format this build writes and reads. A file of another version is not read.
 pub const BACKUP_VERSION: u32 = 1;
@@ -187,7 +187,7 @@ pub fn backup_file_name(key: &BackupKey) -> String {
 /// The part of every backup file name that belongs to one (computer, project, folder).
 fn backup_stem(key: &BackupKey) -> String {
     let id = format!("{}\u{0}{}\u{0}{}", key.computer, key.project, key.folder);
-    format!("{}-{:016x}", crate::config::safe_file_stem(&key.project), fnv1a64(id.as_bytes()))
+    format!("{}-{:016x}", crate::app::config::safe_file_stem(&key.project), fnv1a64(id.as_bytes()))
 }
 
 /// The file name of one editor process's backup. Two windows on the same folder are two processes
@@ -792,10 +792,10 @@ pub mod view {
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, WritableExt};
 
     use super::{backup_dir, collect_for_key, live, live_marker_name, marker_is_live, prune_dir, restore_failed_notice, touch_marker, unix_ms, unreadable_notice, window_file_name, BackupKey, DocView, Live, Tracker, WriteSchedule, HEARTBEAT_MS};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor::{base_name, display_name, file_failure_reason};
-    use crate::ui::editor_states::Reopen;
-    use crate::ui::editor_workbench::Shared;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor::{base_name, display_name, file_failure_reason};
+    use crate::app::ui::editor_states::Reopen;
+    use crate::app::ui::editor_workbench::Shared;
 
     /// When the next write is due; the waiting task runs on the app runtime.
     static SCHEDULE: std::sync::Mutex<WriteSchedule> = std::sync::Mutex::new(WriteSchedule { first: None, last: 0, running: false });
@@ -808,7 +808,7 @@ pub mod view {
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     /// Reads the window's backup and drops the expired ones, the first time it is called. Without a
@@ -817,7 +817,7 @@ pub mod view {
         if STARTED.with(|started| started.replace(true)) {
             return;
         }
-        let services = crate::services::services();
+        let services = crate::app::services::services();
         let Some(dir) = services.config.data_dir.as_deref().map(backup_dir) else { return };
         let days = services.ui.prefs.get_untracked().hot_exit_backup_days;
         let now = unix_ms();
@@ -856,15 +856,15 @@ pub mod view {
 
     /// One session update, before the window applies it: an open tells whether a restored buffer's
     /// file changed on disk; a failed open keeps the buffer in the backup and says so.
-    pub fn on_update(s: &Shared, update: &ember_editor::SessionUpdate) {
+    pub fn on_update(s: &Shared, update: &crate::editor::SessionUpdate) {
         match update {
-            ember_editor::SessionUpdate::Opened { uri, text, .. } => {
+            crate::editor::SessionUpdate::Opened { uri, text, .. } => {
                 start(s);
                 if let Some(live) = live().as_mut() {
                     live.tracker.opened(&uri.path, text);
                 }
             }
-            ember_editor::SessionUpdate::OpenFailed { uri, error } => {
+            crate::editor::SessionUpdate::OpenFailed { uri, error } => {
                 start(s);
                 let first = live().as_mut().is_some_and(|live| live.tracker.open_failed(&uri.path));
                 if first {
@@ -937,11 +937,11 @@ pub mod view {
             // A file that is gone is marked deleted by the session; that mark stays.
             let free = s.bridge.borrow().document(&uri).is_some_and(|doc| doc.external_change.is_none());
             if free {
-                let _ = s.bridge.borrow_mut().apply(ember_editor::SessionUpdate::ExternalChange { uri, change: ember_editor::ExternalChange::ChangedWhileDirty });
+                let _ = s.bridge.borrow_mut().apply(crate::editor::SessionUpdate::ExternalChange { uri, change: crate::editor::ExternalChange::ChangedWhileDirty });
             }
         }
         if observed.changed && SCHEDULE.lock().unwrap_or_else(|e| e.into_inner()).note_change(unix_ms()) {
-            crate::services::services().rt.spawn(async move {
+            crate::app::services::services().rt.spawn(async move {
                 loop {
                     let wait = SCHEDULE.lock().unwrap_or_else(|e| e.into_inner()).due_in(unix_ms());
                     match wait {

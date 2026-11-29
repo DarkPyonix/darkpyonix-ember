@@ -17,7 +17,7 @@
 //!
 //! Pure, so it is tested without a window.
 
-use crate::terminal_stream::text_bytes;
+use crate::app::terminal_stream::text_bytes;
 
 /// Bracketed paste start and end markers.
 pub const PASTE_START: &[u8] = b"\x1b[200~";
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn fr_l31_21_session_tracks_bracketed_paste_mode() {
-        use crate::terminal_stream::{TermEvent, TerminalSession};
+        use crate::app::terminal_stream::{TermEvent, TerminalSession};
         let mut s = TerminalSession::new();
         assert!(!s.state.bracketed_paste);
         s.apply_event(TermEvent::Output { data: b"\x1b[?2004h$ ".to_vec() });

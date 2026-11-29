@@ -144,7 +144,7 @@ pub fn merge_messages(messages: &mut Vec<Message>, incoming: Vec<Message>) {
     messages.sort_by_key(|m| (seq_of(m), m.at));
 }
 
-pub fn member_from(m: &ember_client::channels::Member) -> Member {
+pub fn member_from(m: &crate::core::channels::Member) -> Member {
     let is_user = m.id == USER_ID;
     let name = if is_user {
         USER_NAME.to_string()
@@ -156,7 +156,7 @@ pub fn member_from(m: &ember_client::channels::Member) -> Member {
     Member { id: m.id.clone(), name, is_agent: m.is_agent && !is_user, harness: m.harness.clone() }
 }
 
-pub fn message_from(m: &ember_client::channels::ChannelMessage) -> Message {
+pub fn message_from(m: &crate::core::channels::ChannelMessage) -> Message {
     let id = if m.id.is_empty() { m.seq.to_string() } else { m.id.clone() };
     Message {
         id,
@@ -171,7 +171,7 @@ pub fn message_from(m: &ember_client::channels::ChannelMessage) -> Message {
 
 /// A server channel as a room. A list answer has no `messages`; its `last_message` stands in so
 /// the row shows a preview and sorts by activity.
-pub fn room_from(c: &ember_client::channels::Channel) -> Room {
+pub fn room_from(c: &crate::core::channels::Channel) -> Room {
     let mut messages: Vec<Message> = c.messages.iter().map(message_from).collect();
     if messages.is_empty() {
         messages.extend(c.last_message.as_ref().map(message_from));
@@ -189,7 +189,7 @@ pub fn room_from(c: &ember_client::channels::Channel) -> Room {
 
 /// The list answer as rooms, keeping the messages already loaded for an open room (the list
 /// carries only the last one).
-pub fn rooms_from(list: &[ember_client::channels::Channel], old: &[Room]) -> Vec<Room> {
+pub fn rooms_from(list: &[crate::core::channels::Channel], old: &[Room]) -> Vec<Room> {
     list.iter()
         .map(|c| {
             let mut r = room_from(c);
@@ -410,7 +410,7 @@ pub fn feed(room: &Room, me: &str, tz: i64) -> Vec<FeedItem> {
         let continues = !new_day
             && prev.is_some_and(|p| p.from == m.from && p.at.div_euclid(60) == m.at.div_euclid(60));
         let member = room.member(&m.from);
-        let guest_name = crate::ui::channel_owner::guest_author_label(&m.from, &m.author_name, &m.author_kind);
+        let guest_name = crate::app::ui::channel_owner::guest_author_label(&m.from, &m.author_name, &m.author_kind);
         let first_of_other = side == Side::Left && !continues;
         out.push(FeedItem::Bubble(BubbleView {
             id: m.id.clone(),
@@ -690,11 +690,11 @@ impl NewChannelDraft {
     }
 
     /// The `POST /api/channels` body; the name is trimmed. `None` when the draft has a problem.
-    pub fn to_new_channel(&self, rooms: &[Room], agents: &[AgentChoice]) -> Option<ember_client::channels::NewChannel> {
+    pub fn to_new_channel(&self, rooms: &[Room], agents: &[AgentChoice]) -> Option<crate::core::channels::NewChannel> {
         if !self.is_valid(rooms) {
             return None;
         }
-        Some(ember_client::channels::NewChannel {
+        Some(crate::core::channels::NewChannel {
             project: self.project.clone(),
             name: self.name.trim().to_string(),
             agents: self.members_in(agents),
@@ -708,7 +708,7 @@ impl NewChannelDraft {
 }
 
 /// The sessions of `project` as choices, most recent first as given; archived ones are left out.
-pub fn agent_choices(sessions: &[ember_client::wire::SessionRecord], project: &str) -> Vec<AgentChoice> {
+pub fn agent_choices(sessions: &[crate::core::wire::SessionRecord], project: &str) -> Vec<AgentChoice> {
     sessions
         .iter()
         .filter(|s| s.project == project && !s.archived)
@@ -1076,8 +1076,8 @@ mod layout_tests {
         assert_eq!(avatar_kind(false, "claude"), AvatarKind::Letter);
     }
 
-    fn blank() -> ember_client::channels::Channel {
-        ember_client::channels::Channel {
+    fn blank() -> crate::core::channels::Channel {
+        crate::core::channels::Channel {
             id: String::new(),
             name: String::new(),
             project: String::new(),
@@ -1090,20 +1090,20 @@ mod layout_tests {
         }
     }
 
-    fn wire_msg(seq: i64, from: &str, at: i64) -> ember_client::channels::ChannelMessage {
-        ember_client::channels::ChannelMessage { id: seq.to_string(), seq, from: from.into(), text: format!("t{seq}"), at, unread: 0, mentions: Vec::new(), author_name: String::new(), author_kind: String::new() }
+    fn wire_msg(seq: i64, from: &str, at: i64) -> crate::core::channels::ChannelMessage {
+        crate::core::channels::ChannelMessage { id: seq.to_string(), seq, from: from.into(), text: format!("t{seq}"), at, unread: 0, mentions: Vec::new(), author_name: String::new(), author_kind: String::new() }
     }
 
     #[test]
     fn fr_t10_channel_maps_to_a_room_with_the_user_as_na() {
-        let c = ember_client::channels::Channel {
+        let c = crate::core::channels::Channel {
             id: "c1".into(),
             name: "전체".into(),
             project: "ember".into(),
             default: true,
             members: vec![
-                ember_client::channels::Member { id: "user".into(), name: "user".into(), is_agent: false, harness: String::new() },
-                ember_client::channels::Member { id: "s1".into(), name: "".into(), is_agent: true, harness: "codex".into() },
+                crate::core::channels::Member { id: "user".into(), name: "user".into(), is_agent: false, harness: String::new() },
+                crate::core::channels::Member { id: "s1".into(), name: "".into(), is_agent: true, harness: "codex".into() },
             ],
             messages: vec![wire_msg(2, "s1", 20), wire_msg(1, "user", 10)],
             ..blank()
@@ -1120,7 +1120,7 @@ mod layout_tests {
 
     #[test]
     fn fr_t10_a_list_answer_shows_the_last_message() {
-        let c = ember_client::channels::Channel {
+        let c = crate::core::channels::Channel {
             id: "c1".into(),
             last_message: Some(wire_msg(5, "user", 50)),
             ..blank()
@@ -1148,12 +1148,12 @@ mod layout_tests {
 
     #[test]
     fn fr_t10_a_refreshed_list_keeps_the_open_rooms_messages() {
-        let old = vec![room_from(&ember_client::channels::Channel {
+        let old = vec![room_from(&crate::core::channels::Channel {
             id: "c1".into(),
             messages: vec![wire_msg(1, "user", 1), wire_msg(2, "user", 2)],
             ..blank()
         })];
-        let list = vec![ember_client::channels::Channel { id: "c1".into(), last_message: Some(wire_msg(3, "s1", 3)), ..blank() }];
+        let list = vec![crate::core::channels::Channel { id: "c1".into(), last_message: Some(wire_msg(3, "s1", 3)), ..blank() }];
         let rooms = rooms_from(&list, &old);
         assert_eq!(rooms[0].messages.iter().map(seq_of).collect::<Vec<_>>(), [1, 2, 3]);
     }
@@ -1324,7 +1324,7 @@ mod layout_tests {
 
     #[test]
     fn fr_t10_new_channel_choices_are_the_projects_live_sessions() {
-        let mk = |id: &str, project: &str, title: &str, archived: bool| -> ember_client::wire::SessionRecord {
+        let mk = |id: &str, project: &str, title: &str, archived: bool| -> crate::core::wire::SessionRecord {
             serde_json::from_value(serde_json::json!({
                 "id": id, "project": project, "agent": "codex", "cwd": "/", "status": "idle",
                 "title": title, "created_at": 0, "updated_at": 0, "last_seq": 0, "archived": archived

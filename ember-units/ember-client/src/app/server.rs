@@ -4,15 +4,15 @@
 //! export (FR-L9, FR-S4) go through `ember_client` (`Client::patch_session`,
 //! `Client::assign_computer`, `Client::search`, `Api::export_session`). Shapes mirror `ember-units/ember-server/src/{accounts,computers}/api.rs` and
 //! `ember-units/ember-server/src/api/ide.rs`, decoded tolerantly (unknown fields ignored, optional ones
-//! defaulted) like `ember_client::wire`.
+//! defaulted) like `crate::core::wire`.
 //!
-//! TODO(ember-client): move these into `ember_client::api` once the client crate grows them;
+//! TODO(ember-client): move these into `crate::core::api` once the client crate grows them;
 //! the UI only depends on the types here.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use ember_client::wire::SessionRecord;
+use crate::core::wire::SessionRecord;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -219,7 +219,7 @@ pub struct IdeTarget {
     #[serde(default)]
     pub command: Option<Vec<String>>,
     #[serde(default)]
-    pub launch: Option<ember_client::wire::EmberLaunch>,
+    pub launch: Option<crate::core::wire::EmberLaunch>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -305,8 +305,8 @@ impl IdeLaunch {
     }
 
     /// [`IdeLaunch::default_ide`] as an IDE this app knows; `None` when absent or unknown.
-    pub fn default_ide_kind(&self) -> Option<crate::ide::IdeKind> {
-        self.default_ide.as_deref().and_then(crate::ide::IdeKind::from_key)
+    pub fn default_ide_kind(&self) -> Option<crate::app::ide::IdeKind> {
+        self.default_ide.as_deref().and_then(crate::app::ide::IdeKind::from_key)
     }
 
     /// The `(project, folder)` the Ember editor opens (FR-L31); empty until the launch data arrives.
@@ -338,8 +338,8 @@ impl IdeLaunch {
             server_url: ember
                 .and_then(|e| e.server_url.clone())
                 .filter(|u| !u.is_empty())
-                .or_else(|| crate::services::try_services().map(|s| s.config.server_url.clone()).filter(|u| !u.is_empty())),
-            vscode: crate::ide::VsCodeFallback::of_target(l.target("vscode"), &l.session),
+                .or_else(|| crate::app::services::try_services().map(|s| s.config.server_url.clone()).filter(|u| !u.is_empty())),
+            vscode: crate::app::ide::VsCodeFallback::of_target(l.target("vscode"), &l.session),
         }
     }
 }
@@ -365,7 +365,7 @@ pub struct EditorConnection {
     /// The VS Code target, offered by the editor window when the server is a Code-OSS commit it
     /// does not support (SPEC FR-E10, #32): its relay launch (FR-W4c, INTENT D55), else an old
     /// server's `url`.
-    pub vscode: Option<crate::ide::VsCodeFallback>,
+    pub vscode: Option<crate::app::ide::VsCodeFallback>,
 }
 
 impl std::fmt::Debug for EditorConnection {
@@ -412,13 +412,13 @@ mod editor_connection_tests {
                 available: true,
                 url: None,
                 command: None,
-                launch: Some(ember_client::wire::EmberLaunch {
+                launch: Some(crate::core::wire::EmberLaunch {
                     session: "s".into(),
                     project: "p".into(),
                     computer: "c".into(),
                     folder: "/w".into(),
                     server_url: Some("http://srv:7".into()),
-                    ose: ose.map(|(e, t)| ember_client::wire::EmberOseConnection {
+                    ose: ose.map(|(e, t)| crate::core::wire::EmberOseConnection {
                         endpoint: e.into(),
                         relay: relay.map(str::to_owned),
                         path: if t.is_empty() { String::new() } else { "/ide/ose/".into() },
@@ -436,7 +436,7 @@ mod editor_connection_tests {
     /// `url`, or (the current server) the session whose launch the button asks for.
     #[test]
     fn fr_e10_editor_connection_carries_the_vscode_target() {
-        use crate::ide::{IdeRelay, VsCodeFallback};
+        use crate::app::ide::{IdeRelay, VsCodeFallback};
         let relay_target = |available: bool| -> IdeTarget {
             serde_json::from_value(serde_json::json!({
                 "kind": "vscode", "available": available,
@@ -561,7 +561,7 @@ pub struct AgentHarnessSettings {
 }
 
 /// `POST /api/sessions` body, including the account (FR-U2) that
-/// `ember_client::wire::NewSession` does not have yet.
+/// `crate::core::wire::NewSession` does not have yet.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CreateSession {
     pub project: String,
@@ -582,11 +582,11 @@ pub struct ServerApi {
     base: String,
     /// The claimed owner key as the `X-Ember-Owner` value (FR-S12, #842), sent on owner routes
     /// only. In memory only, marked sensitive (`Debug` prints `Sensitive`), shared by clones;
-    /// set and cleared by the app's claim ([`crate::owner_claim`]).
+    /// set and cleared by the app's claim ([`crate::app::owner_claim`]).
     owner: std::sync::Arc<std::sync::RwLock<Option<reqwest::header::HeaderValue>>>,
     /// The server over the transport (FR-N9): every call goes through this `Api`
     /// (`Api::raw_request`) instead of `http`. `None`: plain HTTP to `base`.
-    peer: Option<ember_client::api::Api>,
+    peer: Option<crate::core::api::Api>,
     /// The `Authorization` header for plain HTTP, added per request so a token read again after
     /// a 401 (a rotated `server-token`, FR-S9, #369, #1048) reaches every clone. Marked
     /// sensitive: `Debug` never prints the token.
@@ -606,12 +606,12 @@ impl std::fmt::Debug for TokenReload {
 }
 
 impl ServerApi {
-    /// Reads the server token once from the environment (FR-S11, `ember_client::token`).
+    /// Reads the server token once from the environment (FR-S11, `crate::core::token`).
     /// Fails when the HTTP client cannot be built.
     /// After a 401 the token is read again the same way, once, and the call is retried when it
     /// changed (#369, #1048).
     pub fn new(base_url: &str) -> ServerResult<ServerApi> {
-        Self::with_token_source(base_url, ember_client::token::server_token_from_env)
+        Self::with_token_source(base_url, crate::core::token::server_token_from_env)
     }
 
     /// Like [`ServerApi::new`] with the token read by `read`, now and again after a 401. A server
@@ -620,7 +620,7 @@ impl ServerApi {
         base_url: &str,
         read: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> ServerResult<ServerApi> {
-        let allowed = ember_client::token::token_allowed_for(base_url);
+        let allowed = crate::core::token::token_allowed_for(base_url);
         let token = if allowed { read() } else { None };
         let mut api = ServerApi::with_token(base_url, token)?;
         if allowed {
@@ -634,9 +634,9 @@ impl ServerApi {
     /// when the HTTP client cannot be built, rather than continuing without the header.
     pub fn with_token(base_url: &str, token: Option<String>) -> ServerResult<ServerApi> {
         let auth = token
-            .filter(|_| ember_client::token::token_allowed_for(base_url))
+            .filter(|_| crate::core::token::token_allowed_for(base_url))
             .as_deref()
-            .and_then(ember_client::token::auth_headers);
+            .and_then(crate::core::token::auth_headers);
         let api = Self::from_built(reqwest::Client::builder().build(), base_url)?;
         *api.auth.write().unwrap_or_else(|e| e.into_inner()) = auth;
         Ok(api)
@@ -647,7 +647,7 @@ impl ServerApi {
     /// use, so the caller retries once.
     fn reload_token(&self) -> bool {
         let Some(reload) = &self.reload else { return false };
-        let Some(fresh) = (reload.0)().as_deref().and_then(ember_client::token::auth_headers) else {
+        let Some(fresh) = (reload.0)().as_deref().and_then(crate::core::token::auth_headers) else {
             return false;
         };
         let mut cur = self.auth.write().unwrap_or_else(|e| e.into_inner());
@@ -662,7 +662,7 @@ impl ServerApi {
     /// The server over the transport (FR-N9): the same calls, sent through `api` (an
     /// `Api::over_transport`). No token and no owner key travel on this reach; the device key
     /// is the credential (FR-N7). Fails only when the (unused) HTTP client cannot be built.
-    pub fn over_transport(api: ember_client::api::Api) -> ServerResult<ServerApi> {
+    pub fn over_transport(api: crate::core::api::Api) -> ServerResult<ServerApi> {
         let mut s = Self::from_built(reqwest::Client::builder().build(), api.base_url())?;
         s.peer = Some(api);
         Ok(s)
@@ -695,14 +695,14 @@ impl ServerApi {
     }
 
     /// Sets or clears the owner key (FR-S12, #842) for this client and its clones, as
-    /// `ember_client::api::Api::set_owner_key` does: kept only for a loopback or listed host
+    /// `crate::core::api::Api::set_owner_key` does: kept only for a loopback or listed host
     /// (where the token goes) and only when it can be a header. False when it was not kept,
     /// and always for the transport reach.
-    pub fn set_owner_key(&self, key: Option<&ember_client::owner::OwnerKey>) -> bool {
+    pub fn set_owner_key(&self, key: Option<&crate::core::owner::OwnerKey>) -> bool {
         let value = match key {
             None => None,
             Some(k) => {
-                if self.peer.is_some() || !ember_client::token::token_allowed_for(&self.base) {
+                if self.peer.is_some() || !crate::core::token::token_allowed_for(&self.base) {
                     return false;
                 }
                 let Ok(mut v) = reqwest::header::HeaderValue::from_str(k.expose()) else { return false };
@@ -715,10 +715,10 @@ impl ServerApi {
     }
 
     /// The owner header for `method` on `path` (below `/api`): the key when one is set and the
-    /// route is an owner route (`ember_client::owner::owner_route`).
+    /// route is an owner route (`crate::core::owner::owner_route`).
     fn owner_header(&self, method: &reqwest::Method, path: &str) -> Option<reqwest::header::HeaderValue> {
         let key = self.owner.read().unwrap_or_else(|e| e.into_inner()).clone()?;
-        ember_client::owner::owner_route(method, &format!("/api{path}")).then_some(key)
+        crate::core::owner::owner_route(method, &format!("/api{path}")).then_some(key)
     }
 
     /// One call to `path` (below `/api`, a query string allowed) on whichever reach this client
@@ -759,7 +759,7 @@ impl ServerApi {
             req = req.headers(headers);
         }
         if let Some(v) = key {
-            req = req.header(ember_client::owner::OWNER_HEADER, v);
+            req = req.header(crate::core::owner::OWNER_HEADER, v);
         }
         if let Some(b) = body {
             req = req.json(b);
@@ -1006,11 +1006,11 @@ impl EditorDefaultIde {
     }
 
     /// The same IDE as the chooser names it.
-    pub fn kind(self) -> crate::ide::IdeKind {
+    pub fn kind(self) -> crate::app::ide::IdeKind {
         match self {
-            EditorDefaultIde::Ember => crate::ide::IdeKind::Ember,
-            EditorDefaultIde::Vscode => crate::ide::IdeKind::VsCode,
-            EditorDefaultIde::Gateway => crate::ide::IdeKind::Gateway,
+            EditorDefaultIde::Ember => crate::app::ide::IdeKind::Ember,
+            EditorDefaultIde::Vscode => crate::app::ide::IdeKind::VsCode,
+            EditorDefaultIde::Gateway => crate::app::ide::IdeKind::Gateway,
         }
     }
 }
@@ -1337,7 +1337,7 @@ mod tests {
         assert_eq!(rec.vscode_license_accepted_by.as_deref(), Some("brew"));
         assert_eq!(rec.vscode_license_accepted_at, Some(1795559536184));
         assert_eq!(rec.extensions[1], EditorExtension { id: "a.b".into(), version: None });
-        assert_eq!(rec.default_ide.kind(), crate::ide::IdeKind::Gateway);
+        assert_eq!(rec.default_ide.kind(), crate::app::ide::IdeKind::Gateway);
         let sent = serde_json::to_value(&rec).unwrap();
         assert!(sent.get("vscode_license_accepted_by").is_none() && sent.get("vscode_license_accepted_at").is_none(), "{sent}");
         assert_eq!(sent["extensions"], json!([{ "id": "rust-lang.rust-analyzer", "version": "0.4.1" }, { "id": "a.b" }]));
@@ -1353,7 +1353,7 @@ mod tests {
     /// the server's message.
     #[test]
     fn fr_w7_the_editor_settings_puts_are_owner_routes() {
-        use ember_client::owner::OwnerKey;
+        use crate::core::owner::OwnerKey;
         use reqwest::Method;
         let api = ServerApi::with_token("http://127.0.0.1:1", None).unwrap();
         assert!(api.set_owner_key(Some(&OwnerKey::new("eok_app_key"))));
@@ -1405,7 +1405,7 @@ mod tests {
         let mut with = base.clone();
         with["default_ide"] = json!("vscode");
         let l: IdeLaunch = serde_json::from_value(with).unwrap();
-        assert_eq!(l.default_ide_kind(), Some(crate::ide::IdeKind::VsCode));
+        assert_eq!(l.default_ide_kind(), Some(crate::app::ide::IdeKind::VsCode));
         let old: IdeLaunch = serde_json::from_value(base.clone()).unwrap();
         assert_eq!(old.default_ide, None);
         assert_eq!(old.default_ide_kind(), None);
@@ -1477,11 +1477,11 @@ mod tests {
 
     #[test]
     fn fr_s11_server_api_default_headers_carry_a_sensitive_bearer() {
-        let h = ember_client::token::auth_headers("tok").unwrap();
+        let h = crate::core::token::auth_headers("tok").unwrap();
         let v = h.get(reqwest::header::AUTHORIZATION).unwrap();
         assert_eq!(v, "Bearer tok");
         assert!(v.is_sensitive());
-        assert!(ember_client::token::auth_headers("bad\ntoken").is_none());
+        assert!(crate::core::token::auth_headers("bad\ntoken").is_none());
     }
 
     #[test]
@@ -1501,7 +1501,7 @@ mod tests {
     /// local server only, never prints it, and marks a 403 `owner_required` (FR-S12, #842).
     #[test]
     fn fr_s12_server_api_sends_the_owner_key_on_owner_routes_only() {
-        use ember_client::owner::OwnerKey;
+        use crate::core::owner::OwnerKey;
         use reqwest::Method;
         let api = ServerApi::with_token("http://127.0.0.1:1", None).unwrap();
         assert!(api.owner_header(&Method::POST, "/accounts").is_none(), "no key yet");
@@ -1530,7 +1530,7 @@ mod tests {
 
         let e = status_error(403, r#"{"code":"owner_required","error":"this route needs owner presence"}"#.into());
         assert!(e.is_owner_required(), "{e:?}");
-        assert!(crate::owner_claim::text_is_owner_required(&e.to_string()), "{e}");
+        assert!(crate::app::owner_claim::text_is_owner_required(&e.to_string()), "{e}");
         assert!(!status_error(403, r#"{"code":"scope_denied","error":"x"}"#.into()).is_owner_required());
         assert!(!status_error(500, "boom".into()).is_owner_required());
     }
@@ -1539,13 +1539,13 @@ mod tests {
     /// builds the same paths it sends over HTTP (FR-N9).
     #[tokio::test]
     async fn fr_n9_server_api_over_the_transport_names_the_peer_and_takes_no_owner_key() {
-        let net = ember_transport::mem::MemNetwork::new();
+        let net = ember_network::transport::mem::MemNetwork::new();
         let (me, server) = (net.transport(), net.transport());
-        let api = ember_client::api::Api::over_transport(ember_transport::Dialer::new(me), server.peer_id());
+        let api = crate::core::api::Api::over_transport(ember_network::transport::Dialer::new(me), server.peer_id());
         let s = ServerApi::over_transport(api).unwrap();
         assert!(s.is_over_transport());
         assert_eq!(s.base, format!("peer:{}", server.peer_id()));
-        assert!(!s.set_owner_key(Some(&ember_client::owner::OwnerKey::new("eok_app_key"))));
+        assert!(!s.set_owner_key(Some(&crate::core::owner::OwnerKey::new("eok_app_key"))));
         assert!(s.owner_header(&reqwest::Method::POST, "/accounts").is_none());
         assert!(!ServerApi::with_token("http://127.0.0.1:1", None).unwrap().is_over_transport());
         assert_eq!(ide_targets_path("s 1", Some("a/b")), "/sessions/s%201/ide?computer=a%2Fb");

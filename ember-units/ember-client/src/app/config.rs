@@ -12,9 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_client::ClientConfig;
+use crate::core::ClientConfig;
 
-use crate::device_link::PeerSetting;
+use crate::app::device_link::PeerSetting;
 
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8740";
 
@@ -123,7 +123,7 @@ pub fn server_choice(
     if let Some(peer) = set(env_peer) {
         return PeerSetting::parse(&peer, None)
             .map(|s| Some(env_relay(s)))
-            .map_err(|e| format!("{}: {e}", crate::device_link::SERVER_PEER_ENV));
+            .map_err(|e| format!("{}: {e}", crate::app::device_link::SERVER_PEER_ENV));
     }
     if env_url_set {
         return Ok(None);
@@ -184,7 +184,7 @@ mod tests {
     }
 
     fn peer() -> String {
-        ember_transport::SecretKey::from_bytes([3; 32]).peer_id().to_string()
+        ember_network::transport::SecretKey::from_bytes([3; 32]).peer_id().to_string()
     }
 
     #[test]
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn fr_n9_server_choice_precedence() {
-        let (env, saved) = (peer(), ember_transport::SecretKey::from_bytes([4; 32]).peer_id().to_string());
+        let (env, saved) = (peer(), ember_network::transport::SecretKey::from_bytes([4; 32]).peer_id().to_string());
         let relay = format!("letify://{saved}@relay.example:7443");
         // 1. EMBER_SERVER_PEER wins over everything; the relay then comes from the environment.
         let s = server_choice(Some(&env), true, false, Some(&saved), Some(&relay)).unwrap().unwrap();
@@ -223,7 +223,7 @@ mod tests {
         let id = peer();
         let url = format!("letify://{id}@203.0.113.4:7443");
         let line = format!("ember server device address: {id} relay {url}");
-        let want = Some(ember_transport::RelayConfig::Custom(vec![url]));
+        let want = Some(ember_network::transport::RelayConfig::Custom(vec![url]));
         let s = server_choice(Some(&line), false, false, None, None).unwrap().unwrap();
         assert_eq!((s.addr.peer.to_string(), s.relay), (id.clone(), want.clone()));
         assert_eq!(server_choice(Some(&line), false, true, None, None).unwrap().unwrap().relay, None);

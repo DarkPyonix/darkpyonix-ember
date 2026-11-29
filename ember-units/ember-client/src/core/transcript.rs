@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::wire::{AgentEvent, ApprovalDecision, Question, QuestionAnswer, StoredEvent, TurnOutcome};
+use crate::core::wire::{AgentEvent, ApprovalDecision, Question, QuestionAnswer, StoredEvent, TurnOutcome};
 
 /// A rendered entry of the conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

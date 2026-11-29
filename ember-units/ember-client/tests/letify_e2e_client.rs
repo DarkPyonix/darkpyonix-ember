@@ -3,16 +3,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_client::api::Api;
-use ember_client::{Client, ClientConfig, ConnectionState};
+use ember_client::core::api::Api;
+use ember_client::core::{Client, ClientConfig, ConnectionState};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::devices::Devices;
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
 use ember_server::transport::SERVER_SERVICE;
-use ember_transport::gate::CLOSE_REVOKED;
-use ember_transport::{
+use ember_network::transport::gate::CLOSE_REVOKED;
+use ember_network::transport::{
     BackendKind, CloseReason, Dialer, LetifyConfig, SecretKey, Transport, TransportConfig,
 };
 

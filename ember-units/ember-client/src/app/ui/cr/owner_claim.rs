@@ -1,6 +1,6 @@
 //! The owner claim sheet (FR-S12, #842): the field for the code the server printed on its
 //! console, the refusal with 다시 시도, and another claimant's request to allow or refuse. The
-//! decisions and texts are in `crate::owner_claim`; the claim itself runs on a worker and writes
+//! decisions and texts are in `crate::app::owner_claim`; the claim itself runs on a worker and writes
 //! `SharedUi::owner_claim`. The typed code lives in this sheet's state only until it is sent.
 
 #![allow(non_snake_case)]
@@ -11,8 +11,8 @@ use compose_rust::ui::Modifier;
 
 use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, SheetFooter};
 use super::theme::*;
-use crate::owner_claim::{self as claim, ClaimView, Prompt};
-use crate::ui::coexist::shared_ui;
+use crate::app::owner_claim::{self as claim, ClaimView, Prompt};
+use crate::app::ui::coexist::shared_ui;
 
 /// Composed once, in the shell. Mounted only while a prompt is open, so every opening starts
 /// with an empty field.
@@ -126,7 +126,7 @@ fn submit(code: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::owner_claim::{ClaimState, PendingClaim};
+    use crate::app::owner_claim::{ClaimState, PendingClaim};
     use compose_rust::protocol::decode_batch;
     use compose_rust::{Host, Recomposer};
 
@@ -146,7 +146,7 @@ mod tests {
     /// another claimant; nothing shows while the key is held (FR-S12, #842).
     #[test]
     fn fr_s12_the_claim_sheet_shows_each_prompt() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let code = shown(ClaimState::NeedCode { holders: 1 });
         assert!(code.contains(claim::CODE_LINE) && code.contains(claim::HOLDERS_LINE), "{code}");
         assert!(code.contains(claim::SUBMIT) && code.contains(claim::LATER), "{code}");

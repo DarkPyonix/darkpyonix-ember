@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ember_editor::textmate::{parse_grammar, Grammar, GrammarSet, StateStack};
+use ember_client::editor::textmate::{parse_grammar, Grammar, GrammarSet, StateStack};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {

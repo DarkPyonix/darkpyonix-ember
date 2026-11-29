@@ -4,7 +4,7 @@
 //! after the `ExtensionHost` handshake the server hands the socket to a freshly spawned Node
 //! extension host. It sends the 1-byte regular message `Ready` (2); the renderer answers with the
 //! JSON `IExtensionHostInitData`; the extension host answers `Initialized` (1). From then on every
-//! regular message is an RPC message ([`crate::rpc`]). `Terminate` (3) asks it to exit
+//! regular message is an RPC message ([`crate::editor_conn::rpc`]). `Terminate` (3) asks it to exit
 //! (`extensionHostProtocol.ts` L123-143).
 //!
 //! The extension host then blocks extension activation until the renderer has called
@@ -23,18 +23,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
-use crate::connection::{ConnEvent, Connection};
-use crate::management::{extension_id, RemoteAgentEnvironment};
-use crate::rpc::{Arg, Reply, RpcEvent, RpcPeer};
-use crate::uri::UriComponents;
-use crate::{Error, Result};
+use crate::editor_conn::connection::{ConnEvent, Connection};
+use crate::editor_conn::management::{extension_id, RemoteAgentEnvironment};
+use crate::editor_conn::rpc::{Arg, Reply, RpcEvent, RpcPeer};
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::{Error, Result};
 
 /// `MessageType` bytes of `createMessageOfType` (extensionHostProtocol.ts L129-139).
 pub const MSG_INITIALIZED: u8 = 1;
 pub const MSG_READY: u8 = 2;
 pub const MSG_TERMINATE: u8 = 3;
 
-/// Proxy identifier names used below (resolved to numbers by [`crate::rpc_ids`]).
+/// Proxy identifier names used below (resolved to numbers by [`crate::editor_conn::rpc_ids`]).
 pub mod proxy {
     pub const EXT_HOST_COMMANDS: &str = "ExtHostCommands";
     pub const EXT_HOST_CONFIGURATION: &str = "ExtHostConfiguration";
@@ -70,7 +70,7 @@ pub struct InitDataParams {
     pub version: String,
     pub quality: Option<String>,
     /// Leave `None` unless it is the server's exact commit (the value returned by
-    /// [`crate::handshake::verify_server`], i.e. [`crate::PINNED_COMMIT`]): on mismatch the
+    /// [`crate::editor_conn::handshake::verify_server`], i.e. [`crate::editor_conn::PINNED_COMMIT`]): on mismatch the
     /// extension host exits with `VersionMismatch` (extensionHostProcess.ts L340-347).
     pub commit: Option<String>,
     pub remote_authority: String,
@@ -226,12 +226,12 @@ pub async fn initialize(conn: Connection, init: &Value) -> Result<(RpcPeer, mpsc
 
 /// Send `MSG_TERMINATE` without closing the socket yet so the extension host can finish
 /// `deactivate()` (for example persisting storage updates) before disconnecting.
-pub fn send_terminate(peer_conn: &crate::connection::ConnectionHandle) {
+pub fn send_terminate(peer_conn: &crate::editor_conn::connection::ConnectionHandle) {
     peer_conn.send(vec![MSG_TERMINATE]);
 }
 
 /// Ask the extension host to exit (`RemoteExtensionHost.disconnect`) and close the socket.
-pub fn terminate(peer_conn: &crate::connection::ConnectionHandle) {
+pub fn terminate(peer_conn: &crate::editor_conn::connection::ConnectionHandle) {
     send_terminate(peer_conn);
     peer_conn.close();
 }
@@ -359,7 +359,7 @@ impl Call {
         self
     }
 
-    pub fn start(self, peer: &RpcPeer) -> Result<crate::rpc::PendingCall> {
+    pub fn start(self, peer: &RpcPeer) -> Result<crate::editor_conn::rpc::PendingCall> {
         peer.start_call(self.proxy, self.method, self.args, self.cancellable)
     }
 }
@@ -649,7 +649,7 @@ pub fn accept_editor_options_changed(editor_id: &str, options: Value) -> Call {
 
 /// `ExtHostDocuments.$acceptModelChanged(uri, ISerializedModelContentChangedEvent, isDirty)`
 /// (extHost.protocol.ts L2404; `ExtHostDocumentsShape` L2399-2405 also holds the three below).
-pub fn accept_model_changed(uri: &UriComponents, event: &crate::document::ModelContentChangedEvent, is_dirty: bool) -> Call {
+pub fn accept_model_changed(uri: &UriComponents, event: &crate::editor_conn::document::ModelContentChangedEvent, is_dirty: bool) -> Call {
     Call::new(
         proxy::EXT_HOST_DOCUMENTS,
         "$acceptModelChanged",
@@ -810,29 +810,29 @@ pub(crate) fn arg_json(args: &[Arg], i: usize) -> Value {
 pub type ReplyResult = std::result::Result<Reply, Option<Value>>;
 
 /// The reply Ember gives to `MainThread*` calls it does not implement, chosen per method from the
-/// coverage ledger (SPEC FR-E9, Q-E8 (c), [`crate::coverage::answer`]): the ledger's `answer` (for
+/// coverage ledger (SPEC FR-E9, Q-E8 (c), [`crate::editor_conn::coverage::answer`]): the ledger's `answer` (for
 /// example `MainThreadWindow.$getInitialState`, `MainThreadWorkspace.$checkExists` when no session
 /// searches, the `MainThreadPower` constants of Code-OSS's browser power service), its `error` as a
 /// rejected call (`MainThreadAuthentication.$getSession`, as Code-OSS rejects for a provider that is
 /// not registered), else `[]` for a declared array result and `undefined` otherwise. A request with
 /// no known proxy is answered `undefined`.
 pub fn default_reply(proxy: Option<&str>, method: &str) -> ReplyResult {
-    match proxy.map_or(crate::coverage::Answer::Undefined, |p| crate::coverage::answer(p, method)) {
-        crate::coverage::Answer::Undefined => Ok(Reply::Empty),
-        crate::coverage::Answer::Value(v) => Ok(Reply::Json(v)),
-        crate::coverage::Answer::Error(message) => Err(Some(crate::rpc::js_error("Error", &message))),
+    match proxy.map_or(crate::editor_conn::coverage::Answer::Undefined, |p| crate::editor_conn::coverage::answer(p, method)) {
+        crate::editor_conn::coverage::Answer::Undefined => Ok(Reply::Empty),
+        crate::editor_conn::coverage::Answer::Value(v) => Ok(Reply::Json(v)),
+        crate::editor_conn::coverage::Answer::Error(message) => Err(Some(crate::editor_conn::rpc::js_error("Error", &message))),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpc::IncomingRequest;
+    use crate::editor_conn::rpc::IncomingRequest;
 
     fn req(proxy: &'static str, method: &str, args: Value) -> IncomingRequest {
         IncomingRequest {
             req: 1,
-            rpc_id: crate::rpc_ids::id_of(proxy).unwrap(),
+            rpc_id: crate::editor_conn::rpc_ids::id_of(proxy).unwrap(),
             proxy: Some(proxy),
             method: method.into(),
             args: args.as_array().unwrap().iter().cloned().map(Arg::Json).collect(),
@@ -851,7 +851,7 @@ mod tests {
         let c = accept_encoding_changed(&uri, "utf16le");
         assert_eq!((c.proxy, c.method), ("ExtHostDocuments", "$acceptEncodingChanged"));
         assert_eq!(c.args[1], Arg::Json(json!("utf16le")));
-        assert!(crate::rpc_ids::id_of(c.proxy).is_some());
+        assert!(crate::editor_conn::rpc_ids::id_of(c.proxy).is_some());
     }
 
     fn decode_selector(v: Vec<Value>) -> Vec<DocumentFilter> {
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn parses_change_many() {
-        use crate::actors::generated::main_thread_diagnostics::ChangeManyArgs;
+        use crate::editor_conn::actors::generated::main_thread_diagnostics::ChangeManyArgs;
         let r = req(
             proxy::MAIN_THREAD_DIAGNOSTICS,
             "$changeMany",
@@ -878,7 +878,7 @@ mod tests {
 
     #[test]
     fn parses_hover_registration() {
-        use crate::actors::generated::main_thread_language_features::RegisterHoverProviderArgs;
+        use crate::editor_conn::actors::generated::main_thread_language_features::RegisterHoverProviderArgs;
         let r = req(
             proxy::MAIN_THREAD_LANGUAGE_FEATURES,
             "$registerHoverProvider",
@@ -900,7 +900,7 @@ mod tests {
 
     #[test]
     fn fr_e7_parses_text_search_registration_and_matches() {
-        use crate::actors::generated::main_thread_search::{HandleTextMatchArgs, RegisterTextSearchProviderArgs, UnregisterProviderArgs};
+        use crate::editor_conn::actors::generated::main_thread_search::{HandleTextMatchArgs, RegisterTextSearchProviderArgs, UnregisterProviderArgs};
         let r = req(proxy::MAIN_THREAD_SEARCH, "$registerTextSearchProvider", json!([1, "vscode-remote"]));
         let args = RegisterTextSearchProviderArgs::decode(&r.args).unwrap();
         assert_eq!((args.handle, args.scheme.as_str()), (1, "vscode-remote"));
@@ -915,7 +915,7 @@ mod tests {
                     "preview": {"startLineNumber": 0, "startColumn": 0, "endLineNumber": 0, "endColumn": 3}}]}]}]]),
         );
         let args = HandleTextMatchArgs::decode(&r.args).unwrap();
-        let matches = crate::search::parse_file_matches(&Value::Array(args.data)).unwrap();
+        let matches = crate::editor_conn::search::parse_file_matches(&Value::Array(args.data)).unwrap();
         assert_eq!((args.handle, args.session), (1, 3));
         assert_eq!(matches[0].matches[0].preview_text, "foo");
     }
@@ -1030,7 +1030,7 @@ mod tests {
         assert_eq!(default_reply(Some(proxy::MAIN_THREAD_WORKSPACE), "$checkExists"), Ok(Reply::Json(json!(false))));
         assert_eq!(default_reply(Some(proxy::MAIN_THREAD_WORKSPACE), "$isResourceTrusted"), Ok(Reply::Json(json!(true))));
         assert_eq!(default_reply(Some(proxy::MAIN_THREAD_WORKSPACE), "$requestWorkspaceTrust"), Ok(Reply::Json(json!(true))));
-        let rejected = Err(Some(crate::rpc::js_error("Error", "No authentication provider is currently registered.")));
+        let rejected = Err(Some(crate::editor_conn::rpc::js_error("Error", "No authentication provider is currently registered.")));
         assert_eq!(default_reply(Some("MainThreadAuthentication"), "$getSession"), rejected);
         assert_eq!(default_reply(Some("MainThreadAuthentication"), "$getAccounts"), rejected);
         assert_eq!(default_reply(Some("MainThreadSecretState"), "$getPassword"), Ok(Reply::Empty));
@@ -1057,8 +1057,8 @@ mod tests {
     // decoded here. `$register` carries a file URI there: the case with `null` is no longer decodable.
     #[test]
     fn parses_output_and_message_service_calls() {
-        use crate::actors::generated::main_thread_message_service::ShowMessageArgs;
-        use crate::actors::generated::main_thread_output_service::{DisposeArgs, RegisterArgs, RevealArgs};
+        use crate::editor_conn::actors::generated::main_thread_message_service::ShowMessageArgs;
+        use crate::editor_conn::actors::generated::main_thread_output_service::{DisposeArgs, RegisterArgs, RevealArgs};
         let r1 = req(
             proxy::MAIN_THREAD_OUTPUT_SERVICE,
             "$register",
@@ -1091,7 +1091,7 @@ mod tests {
 
     #[test]
     fn fr_e6_parses_folding_and_semantic_tokens_registrations() {
-        use crate::actors::generated::main_thread_language_features::*;
+        use crate::editor_conn::actors::generated::main_thread_language_features::*;
         let filter = |language: &str| DocumentFilter {
             language: Some(language.into()),
             scheme: None,

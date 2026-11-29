@@ -5,8 +5,8 @@
 //! `python3` on the PATH (in CI, where `CI` is set, a missing `python3` fails the test):
 //!
 //! ```sh
-//! export EMBER_OSE_SERVER="$(ember-units/ember-client/editor-conn/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
-//! cargo test --locked --manifest-path ember-units/ember-client/editor/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
+//! export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"   # .../bin/dpx-ose-server
+//! cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
 //! ```
 //!
 //! `EMBER_DEBUGPY_EXTENSION` and `EMBER_PYTHON_EXTENSION` override the extension ids to install
@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ember_editor::debugger::{
+use ember_client::editor::debugger::{
     ConfigSelector, DebugRequest, DebugUpdate, ScopeInfo, SessionInfo, SessionState, VariableInfo,
 };
-use ember_editor::{EditorSession, SessionConfig, SessionUpdate};
+use ember_client::editor::{EditorSession, SessionConfig, SessionUpdate};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const MAIN_PY: &str = "x = 41\ny = x + 1\nprint(y)\n";

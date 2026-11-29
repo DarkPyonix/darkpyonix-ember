@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::wire::{Project, Push, Schedule, ScheduleRun, SessionRecord, SessionStatus, StoredEvent, TeamView};
+use crate::core::wire::{Project, Push, Schedule, ScheduleRun, SessionRecord, SessionStatus, StoredEvent, TeamView};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum DecodeError {
@@ -56,7 +56,7 @@ struct ApproveAllBody {
 #[derive(Deserialize)]
 struct ChannelMessageBody {
     channel_id: String,
-    message: crate::channels::ChannelMessage,
+    message: crate::core::channels::ChannelMessage,
 }
 
 #[derive(Deserialize)]
@@ -218,7 +218,7 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::AgentEvent;
+    use crate::core::wire::AgentEvent;
 
     #[test]
     fn decodes_event_and_lagged() {
@@ -343,14 +343,14 @@ mod tests {
         .unwrap();
         let Push::TeamUpdated { team } = p else { panic!("{p:?}") };
         assert_eq!(team.members[1].status, Some(SessionStatus::WaitingForApproval));
-        assert_eq!(team.tasks[0].status, crate::wire::TaskStatus::InProgress);
+        assert_eq!(team.tasks[0].status, crate::core::wire::TaskStatus::InProgress);
         assert_eq!(team.member("s2").map(|m| m.name.as_str()), Some("alice"));
         // A future task status still decodes.
         let p = decode(
             r#"{"type":"team_updated","team":{"id":"t","leader":"s","tasks":[{"id":"x","number":1,"title":"y","status":"review"}]}}"#,
         )
         .unwrap();
-        assert!(matches!(p, Push::TeamUpdated { team } if team.tasks[0].status == crate::wire::TaskStatus::Unknown));
+        assert!(matches!(p, Push::TeamUpdated { team } if team.tasks[0].status == crate::core::wire::TaskStatus::Unknown));
         let p = decode(
             r#"{"type":"event","status":"running",
                 "event":{"session_id":"s","seq":3,"at":0,"event":{"kind":"notice","message":"Mention not delivered"}}}"#,

@@ -26,7 +26,7 @@ Isolation, and why each setting is there:
 
 - The server would otherwise use `~/.ember` and the app `~/Library/Application Support/ember`.
   Both are replaced by `EMBER_DATA_DIR` per process. The app's token lookup uses the same
-  variable (`ember-units/ember-client/core/src/token.rs`), so it never falls back to `~/.ember/server-token`.
+  variable (`ember-units/ember-client/src/core/token.rs`), so it never falls back to `~/.ember/server-token`.
 - `TMPDIR` is the run's own folder: the server deletes stale private MCP config files from the
   temporary directory at start (`cleanup_stale_mcp_files`), and another server's files must not
   be among them.
@@ -57,7 +57,7 @@ When a build is missing it exits with code 3 and prints, for one builder at a ti
 ```sh
 (cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
 (cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
-(cd ember-units/ember-client/app    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
+(cd ember-units/ember-client    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
 ```
 
 On 2026-11-07 no release `ember-server` or `ember-node` existed in any worktree, so these builds

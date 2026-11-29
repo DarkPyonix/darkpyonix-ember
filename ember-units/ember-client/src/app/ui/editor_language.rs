@@ -2,7 +2,7 @@
 //! definition, references, rename, code actions, format document, the parameter hint and the
 //! symbols in the breadcrumbs.
 //!
-//! The session (`ember_editor::language`) asks the extension host's providers; this module keeps
+//! The session (`crate::editor::language`) asks the extension host's providers; this module keeps
 //! what the window shows ([`LanguageState`], filled on the host's runtime from the session's
 //! updates) and draws it ([`view`]).
 //!
@@ -28,11 +28,11 @@
 
 use std::collections::HashMap;
 
-use ember_editor::language::completion::{filter, kind_name};
-use ember_editor::language::navigation::symbol_path;
-use ember_editor::language::{CodeAction, CompletionItem, DocumentSymbol, EditSummary, Feature, LanguageUpdate, Location, SignatureHelp};
-use ember_editor::{SessionUpdate, WidgetPos};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor::language::completion::{filter, kind_name};
+use crate::editor::language::navigation::symbol_path;
+use crate::editor::language::{CodeAction, CompletionItem, DocumentSymbol, EditSummary, Feature, LanguageUpdate, Location, SignatureHelp};
+use crate::editor::{SessionUpdate, WidgetPos};
+use crate::editor_conn::uri::UriComponents;
 
 /// What a key or a menu asks of the language features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,7 +436,7 @@ impl LanguageState {
         };
         match kind {
             "completion" => {
-                let at = ember_editor::WidgetRange::empty(WidgetPos::default());
+                let at = crate::editor::WidgetRange::empty(WidgetPos::default());
                 let items = [
                     json!({"a": {"label": "push", "detail": "(value)"}, "b": 0, "c": "fn push(&mut self, value: T)"}),
                     json!({"a": {"label": "pop", "detail": "()"}, "b": 0, "c": "fn pop(&mut self) -> Option<T>"}),
@@ -444,7 +444,7 @@ impl LanguageState {
                     json!({"a": "println!", "b": 27, "h": "println!(\"$0\")", "i": 4}),
                 ]
                 .iter()
-                .filter_map(|v| ember_editor::language::completion::inflate_item(0, v, (at, at)))
+                .filter_map(|v| crate::editor::language::completion::inflate_item(0, v, (at, at)))
                 .collect();
                 Some(Sheet::Completion { uri: uri.clone(), items, complete: true })
             }
@@ -473,7 +473,7 @@ impl LanguageState {
 
     /// A sample parameter hint, for the same captures.
     pub fn sample_signature() -> Option<SignatureHelp> {
-        ember_editor::language::assist::parse_signature_help(&serde_json::json!({
+        crate::editor::language::assist::parse_signature_help(&serde_json::json!({
             "id": 0, "activeSignature": 0, "activeParameter": 1,
             "signatures": [{"label": "insert(key: K, value: V) -> Option<V>", "parameters": [{"label": "key: K"}, {"label": "value: V"}]}]
         }))
@@ -661,15 +661,15 @@ pub mod view {
     use dioxus_compose::html::prelude::dioxus_elements::Key;
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, Signal, WritableExt};
     use dioxus_compose::html::prelude::*;
-    use ember_editor::language::{LanguageRequest, Location};
-    use ember_editor::{WidgetPos, WidgetRange};
-    use ember_editor_conn::uri::UriComponents;
+    use crate::editor::language::{LanguageRequest, Location};
+    use crate::editor::{WidgetPos, WidgetRange};
+    use crate::editor_conn::uri::UriComponents;
 
     use super::{rows, signature_parts, symbol_names, LangAction, LanguageState, Sheet};
-    use crate::editor_host::HostCommand;
-    use crate::ui::editor_workbench::page::{icon, icon_tone};
-    use crate::ui::editor_workbench::Shared;
-    use crate::ui::find::Match;
+    use crate::app::editor_host::HostCommand;
+    use crate::app::ui::editor_workbench::page::{icon, icon_tone};
+    use crate::app::ui::editor_workbench::Shared;
+    use crate::app::ui::find::Match;
 
     /// How many rows a sheet draws; the field narrows a longer list.
     const MAX_ROWS: usize = 50;
@@ -755,7 +755,7 @@ pub mod view {
     /// chords run their features. Any other key goes on to the editor.
     pub fn code_key(s: &Shared, event: &compose_rust::KeyEvent) {
         // FR-L31.42: Alt switches the debug hover to this hover, another key hides it.
-        crate::ui::editor_debug_hover::view::code_key(s, event);
+        crate::app::ui::editor_debug_hover::view::code_key(s, event);
         let open_list = {
             let state = s.host.state.lock().unwrap();
             state
@@ -815,15 +815,15 @@ pub mod view {
         }
         // F5 and Shift+F5 (FR-L31.42): the code editor keeps keys it does not pass on, so the
         // page's key handler would never see them while the code has focus.
-        crate::ui::editor_debug::code_key(s, event);
+        crate::app::ui::editor_debug::code_key(s, event);
     }
 
     /// The code editor's `on_code_pointer` (compose-rust#555): Cmd or Ctrl and a click on a name asks
     /// for its definition there, and the press does not move the caret.
     pub fn code_pointer(s: &Shared, pointer: &compose_rust::code::CodePointer) {
         // FR-L31.42: a press in the editor hides the debug hover (Code-OSS `onEditorMouseDown`).
-        crate::ui::editor_debug_hover::view::hide(s);
-        let mac = crate::ui::keymap::Os::current() == crate::ui::keymap::Os::Mac;
+        crate::app::ui::editor_debug_hover::view::hide(s);
+        let mac = crate::app::ui::keymap::Os::current() == crate::app::ui::keymap::Os::Mac;
         let Some(pos) = super::pointer_definition(pointer, mac) else { return };
         let Some(uri) = current(s) else { return };
         pointer.event.consume();
@@ -843,7 +843,7 @@ pub mod view {
     }
 
     fn notice(text: impl Into<String>) {
-        crate::ui::cr::notice::post(text);
+        crate::app::ui::cr::notice::post(text);
     }
 
     fn redraw(s: &Shared) {
@@ -898,7 +898,7 @@ pub mod view {
         s.open_errors.borrow_mut().remove(&path);
         s.host.send(HostCommand::Open(path.clone()));
         s.host.send(HostCommand::Focus(path.clone()));
-        crate::ui::editor_search::view::schedule_reveal(&path, Match { line: target.start.line, start: target.start.col, end });
+        crate::app::ui::editor_search::view::schedule_reveal(&path, Match { line: target.start.line, start: target.start.col, end });
         redraw(s);
     }
 
@@ -1011,7 +1011,7 @@ pub mod view {
     /// The parameter hint: the signature with the parameter being typed set off. Anchored above the
     /// caret once the editor reports its rectangle, falling back to the bottom of the editor area
     /// before the first caret report.
-    fn hint(s: &Shared, help: &ember_editor::language::SignatureHelp) -> Element {
+    fn hint(s: &Shared, help: &crate::editor::language::SignatureHelp) -> Element {
         use super::hint_box;
         let Some((before, active, after)) = signature_parts(help) else { return rsx! {} };
         let count = help.signatures.len();
@@ -1188,8 +1188,8 @@ mod tests {
     }
 
     use super::*;
-    use ember_editor::language::completion::inflate_item;
-    use ember_editor::WidgetRange;
+    use crate::editor::language::completion::inflate_item;
+    use crate::editor::WidgetRange;
     use serde_json::json;
 
     fn uri(path: &str) -> UriComponents {
@@ -1364,7 +1364,7 @@ mod tests {
 
     #[test]
     fn fr_l31_13_breadcrumb_symbols_follow_the_caret_and_go_when_the_file_closes() {
-        let symbols = ember_editor::language::navigation::parse_document_symbols(&json!([{
+        let symbols = crate::editor::language::navigation::parse_document_symbols(&json!([{
             "name": "Stack", "detail": "", "kind": 22, "tags": [],
             "range": {"startLineNumber": 1, "startColumn": 1, "endLineNumber": 9, "endColumn": 2},
             "selectionRange": {"startLineNumber": 1, "startColumn": 8, "endLineNumber": 1, "endColumn": 13},
@@ -1402,7 +1402,7 @@ mod tests {
         let src = include_str!("editor_language.rs");
         let production = &src[..src.find("#[cfg(test)]").expect("tests")];
         assert!(production.contains("span { key: \"sym{i}\", class: \"fn\", \"{name}\" }"), "a symbol crumb lost its fn class");
-        let css = include_str!("../../assets/editor/editor.css");
+        let css = include_str!("../../../assets/editor/editor.css");
         assert!(css.contains(".ed-crumbs .fn{color:var(--text-2);font-family:var(--mono)}"), "editor.css no longer styles .ed-crumbs .fn");
     }
 
@@ -1524,8 +1524,8 @@ mod tests {
         // (Code-OSS's `revealPosition`), when a list asked for it, and the list waits for the caret.
         let page = include_str!("editor_workbench.rs");
         let pane = &page[page.find("fn editor_pane()").unwrap()..page.find("pub mod page {").unwrap()];
-        assert!(pane.contains("if crate::ui::editor_language::view::take_caret_reveal() {"));
-        assert!(pane.contains("handle.reveal(version, crate::ui::editor_language::caret_reveal_range(line, col), compose_rust::schema::RevealAlign::Nearest);"));
+        assert!(pane.contains("if crate::app::ui::editor_language::view::take_caret_reveal() {"));
+        assert!(pane.contains("handle.reveal(version, crate::app::ui::editor_language::caret_reveal_range(line, col), compose_rust::schema::RevealAlign::Nearest);"));
         let src = include_str!("editor_language.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
         assert!(production.contains("if super::list_reveals_caret(&sheet, caret_rect, pane) && REVEALED_FOR.with(|cell| cell.get()) != Some(seq) {"));
@@ -1548,7 +1548,7 @@ mod tests {
         // has the editor pane reveal the caret (the nearest scroll of FR-L31.13's reveal).
         let page = include_str!("editor_workbench.rs");
         let editor = &page[page.find("fn editor_pane()").unwrap()..page.find("pub mod page {").unwrap()];
-        assert!(editor.contains("crate::ui::editor_language::view::caret_moved();"));
+        assert!(editor.contains("crate::app::ui::editor_language::view::caret_moved();"));
         let src = include_str!("editor_language.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
         assert!(production.contains("if CARET_MOVED.with(|cell| cell.replace(false)) && pane_box().is_some_and(|pane| super::moved_caret_needs_reveal(rect, pane)) {"));

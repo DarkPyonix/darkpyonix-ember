@@ -15,9 +15,9 @@ use super::components::{
     SheetFooter, Txt,
 };
 use super::theme::*;
-use crate::services::try_services;
-use crate::ui::coexist::shared_ui;
-use crate::ui::keymap::{Action, Keymap, Os};
+use crate::app::services::try_services;
+use crate::app::ui::coexist::shared_ui;
+use crate::app::ui::keymap::{Action, Keymap, Os};
 
 /// One row of the shortcut reference table (`Action::ALL`) for `keymap` on `os`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn fr_l28_fr_l30_settings_sheet_composes_and_updates_prefs() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         ui.set_theme_pref(ThemePref::System);
         ui.update_prefs(|p| {
@@ -337,9 +337,9 @@ mod tests {
             "이 기기",
             "이 기기의 peer id",
             // FR-N9, FR-N2 (#1044): the hub path beside the hand-typed one.
-            crate::ui::cr::hub_pairing::TITLE,
-            crate::ui::cr::hub_pairing::REGISTER_LABEL,
-            crate::ui::cr::hub_pairing::MANUAL_LABEL,
+            crate::app::ui::cr::hub_pairing::TITLE,
+            crate::app::ui::cr::hub_pairing::REGISTER_LABEL,
+            crate::app::ui::cr::hub_pairing::MANUAL_LABEL,
             "서버 주소",
             "릴레이 (선택)",
             "저장",
@@ -348,7 +348,7 @@ mod tests {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         // FR-W7: the demo is the owner, so the sheet has the editor server section's form.
-        for want in [crate::ui::cr::editor_settings::TITLE, "Code OSE", "직접 스크립트", crate::ui::cr::editor_settings::LICENSE_URL, "IDE 기본값"] {
+        for want in [crate::app::ui::cr::editor_settings::TITLE, "Code OSE", "직접 스크립트", crate::app::ui::cr::editor_settings::LICENSE_URL, "IDE 기본값"] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         // FR-W7b, INTENT D56: no device-wide default IDE; the chooser remembers per project and
@@ -380,8 +380,8 @@ mod tests {
 
     #[test]
     fn nfr_r2_settings_show_the_version_and_the_update_state() {
-        use crate::self_update::UpdateState;
-        let _guard = crate::services::test_guard();
+        use crate::app::self_update::UpdateState;
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         let before = ui.self_update.get_untracked();
         ui.self_update.set(UpdateState::NotInstalled);
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn fr_l28_fr_l30_clicking_settings_chips_updates_theme_keymap_and_archived() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
         ui.set_theme_pref(ThemePref::System);
         ui.update_prefs(|p| {

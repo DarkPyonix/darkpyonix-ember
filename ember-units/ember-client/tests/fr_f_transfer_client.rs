@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_client::api::Api;
-use ember_client::transfers::{
+use ember_client::core::api::Api;
+use ember_client::core::transfers::{
     locate, offer, prepare, sha256_hex, upload, LocalFile, TransferError, TransferResult, TransferStatus,
     UploadEnd, UploadOptions, Whereabouts,
 };

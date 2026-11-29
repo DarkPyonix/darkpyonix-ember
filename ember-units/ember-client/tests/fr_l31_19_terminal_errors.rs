@@ -4,8 +4,8 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-use ember_app::terminal_list::{self, panel_error, TermAction, AUTH_REFUSED_TEXT};
-use ember_app::terminal_stream::{ClientError, RELAY_REFUSED};
+use ember_client::app::terminal_list::{self, panel_error, TermAction, AUTH_REFUSED_TEXT};
+use ember_client::app::terminal_stream::{ClientError, RELAY_REFUSED};
 
 const LAN: &str = "http://10.9.8.15:18763";
 
@@ -73,7 +73,7 @@ async fn fr_l31_22_a_reattached_terminal_retries_a_dropped_stream() {
     // A terminal tab put back from the node's list (FR-P6) follows the reconnect policy of the
     // panel's first shell: a failed attach waits and tries again instead of ending.
     let base = answer_with("500 Internal Server Error");
-    let handle = ember_app::terminal_stream::attach_existing(&base, "local", "t1", None);
+    let handle = ember_client::app::terminal_stream::attach_existing(&base, "local", "t1", None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let notice = handle.snapshot().notice().unwrap_or_default();

@@ -17,10 +17,10 @@ use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, IconRole, ShapeRole};
 
-use ember_client::wire::Project;
-use ember_client::LauncherStatus;
+use crate::core::wire::Project;
+use crate::core::LauncherStatus;
 
-pub use crate::ui::project::{
+pub use crate::app::ui::project::{
     agent_options, build_patch, deck_avatars, deck_names, DECK_AVATARS, DECK_NAMES, strip_arrow_enabled, strip_arrows_visible, strip_scroll_target, chip_line, computer_chips, danger_allowed, danger_rows, mode_options, patch_error_message, deck_count, deck_label, display_name, filter_members,
     is_default_project, leader_choice_visible, part_supported, project_boxes, project_boxes_with_archived,
     reach_pill, status_pill, validate_settings, visible_tiles, ComputerChip, Member, MemberFilter,
@@ -28,7 +28,7 @@ pub use crate::ui::project::{
     create_error_message, NewProjectDraft, NewProjectOutcome, ProjectBox, SettingsDraft, SettingsPart, MAX_TILES, NOT_YET, SETTINGS_SAVE_AVAILABLE, SOON,
 };
 use super::characters::{CharState, Character, StylePicker};
-use crate::ui::characters::CharStyle;
+use crate::app::ui::characters::CharStyle;
 use super::components::{
     AppButton, ButtonKind, Clickable, NamedClickable, EmberField, EmberSheet, FieldOptions, FilterChip,
     IconButton, InkIconButton, Label, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu, SearchField, SearchFieldFocus, Select, SheetFooter,
@@ -37,18 +37,18 @@ use super::home::{content_width, fit_label, ring_image, text_px, Cols, Part};
 use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
-use crate::model::status_rank;
-use crate::ide::{open_external, open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
-use crate::server::IdeLaunch;
-use crate::services::{run_shared, services};
-use crate::ui::project::{
+use crate::app::model::status_rank;
+use crate::app::ide::{open_external, open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
+use crate::app::server::IdeLaunch;
+use crate::app::services::{run_shared, services};
+use crate::app::ui::project::{
     archive_patch, danger_hint, danger_rows_for, delete_armed, delete_error_message, delete_step, full_after_removal,
     is_owner_refusal, member_default_mode_choices, member_default_mode_label, member_default_model_choices,
     member_default_model_label, project_channel_tile, project_links_from, project_routine_tile, ChannelTileLoad,
     DeleteStep, ProjectLinks, TileLoad,
 };
-use crate::ui::coexist::{shared_ui, SharedUi};
-use crate::ui::shell::NavMenu;
+use crate::app::ui::coexist::{shared_ui, SharedUi};
+use crate::app::ui::shell::NavMenu;
 
 // ---------------------------------------------------------------------------------------------
 // Layout decisions (project.css breakpoints, on the window width)
@@ -253,7 +253,7 @@ pub fn ProjectScreen() {
         (boxes, chips)
     });
     let st = remember(|| Ui::new(&boxes, &chips));
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let w = window.width_dp;
     let compact = w <= 560.0;
     let pad = if compact { SP[3] } else { SP[6] };
@@ -482,7 +482,7 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
     let scroll = compose_rust::ui::remember_scroll_state();
     // `ScrollState::viewport_size` (compose-rust#818, landed in #948) is after the current pin
     // `e52fbd39`; adopt it at the next compose-rust bump in place of the window content width.
-    let viewport = content_width(crate::ui::window_size::current_window_size().width_dp, SP[6]);
+    let viewport = content_width(crate::app::ui::window_size::current_window_size().width_dp, SP[6]);
     // Only the overflow is read here; each arrow reads the offset itself (#671).
     let arrows = strip_arrows_visible(scroll.max_offset());
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(64.0), {
@@ -564,7 +564,7 @@ fn ComputerChipView(c: &ComputerChip, on_open: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let (_, tone) = reach_pill(c.reachability);
     let dot = super::components::pill_colors(tone.into(), p).0;
-    let offline = !matches!(c.reachability, ember_client::state::Reachability::Online);
+    let offline = !matches!(c.reachability, crate::core::state::Reachability::Online);
     let m = Modifier::new().size(COMPUTER_CHIP.0, COMPUTER_CHIP.1).background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_MD);
     Clickable(if offline { m.alpha(0.6) } else { m }, Alignment::CenterStart, on_open, || {
         { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, {
@@ -883,11 +883,11 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
     KpiStrip(b, ui, w);
     // The project's routines and channels from the server (FR-L26, #327); the demo lists its samples.
     let routines = remember_with_key(b.id.clone(), || {
-        mutable_state_of(if services().demo.is_some() { TileLoad::Loaded(crate::demo::demo_routines()) } else { TileLoad::Loading })
+        mutable_state_of(if services().demo.is_some() { TileLoad::Loaded(crate::app::demo::demo_routines()) } else { TileLoad::Loading })
     });
     let channels = remember_with_key(b.id.clone(), || {
         mutable_state_of(if services().demo.is_some() {
-            ChannelTileLoad::Loaded(crate::demo::demo_channels())
+            ChannelTileLoad::Loaded(crate::app::demo::demo_channels())
         } else {
             ChannelTileLoad::Loading
         })
@@ -895,12 +895,12 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
     if services().demo.is_none() {
         let (slot, id) = (routines.clone(), b.id.clone());
         launched_effect(b.id.clone(), move || async move {
-            run_shared(async move { crate::ui::project::load_project_tile(services().client.api(), &id).await }, move |l| slot.set(l));
+            run_shared(async move { crate::app::ui::project::load_project_tile(services().client.api(), &id).await }, move |l| slot.set(l));
         });
         let (slot, id) = (channels.clone(), b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(
-                async move { crate::ui::project::load_project_channels(services().client.api(), &id).await },
+                async move { crate::app::ui::project::load_project_channels(services().client.api(), &id).await },
                 move |l| slot.set(l),
             );
         });
@@ -1006,7 +1006,7 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
                 Some(Ok(l)) => l.session.clone(),
                 _ => String::new(),
             };
-            run_shared(crate::ide::start_vscode(session, None), move |r| match r {
+            run_shared(crate::app::ide::start_vscode(session, None), move |r| match r {
                 Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
                 Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
             })
@@ -1049,13 +1049,13 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     let started = remember_with_key(key, || mutable_state_of(false));
     if let (Some(sid), false) = (session.clone(), started.get_untracked()) {
         started.set(true);
-        crate::ui::cr::session::load_session_computer(sid.clone(), computer.clone());
+        crate::app::ui::cr::session::load_session_computer(sid.clone(), computer.clone());
         if services().demo.is_some() {
             let (project, cwd) = services()
                 .client
                 .read(|s| s.session(&sid).map(|v| (v.record.project.clone(), v.record.cwd.clone())))
                 .unwrap_or_default();
-            ide.set(Some(Ok(crate::demo::ide_launch(&sid, &project, &cwd))));
+            ide.set(Some(Ok(crate::app::demo::ide_launch(&sid, &project, &cwd))));
         } else {
             let ide = ide.clone();
             run_shared(
@@ -1066,17 +1066,17 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     }
     // This project's pick, else its session's computer's default (FR-W7b, D56).
     let project = b.id.clone();
-    let remembered = ui.prefs.get().ide_for(&project, crate::ide::effective_default_ide(ide.get().as_ref()));
-    let choices = crate::ui::session::ide_choices(remembered);
+    let remembered = ui.prefs.get().ide_for(&project, crate::app::ide::effective_default_ide(ide.get().as_ref()));
+    let choices = crate::app::ui::session::ide_choices(remembered);
     let has_session = session.is_some();
     let cwd = session
         .as_ref()
         .and_then(|sid| services().client.read(|s| s.session(sid).map(|v| v.record.cwd.clone())))
         .unwrap_or_default();
     // `computer:~/project` (mockup `ideMenu`), not the raw folder (review r8).
-    let ide_sub = crate::ui::session::ide_menu_subtitle(crate::ui::session::ide_menu_computer(ide.get().as_ref(), computer.get().as_deref()).as_deref(), &cwd);
-    let rows = crate::ui::cr::session::ide_pop_rows(&choices, remembered);
-    let rows = crate::ui::cr::session::with_ember_notice(rows, &choices, ide.get().as_ref());
+    let ide_sub = crate::app::ui::session::ide_menu_subtitle(crate::app::ui::session::ide_menu_computer(ide.get().as_ref(), computer.get().as_deref()).as_deref(), &cwd);
+    let rows = crate::app::ui::cr::session::ide_pop_rows(&choices, remembered);
+    let rows = crate::app::ui::cr::session::with_ember_notice(rows, &choices, ide.get().as_ref());
     let (close, ui2, ide2) = (open.clone(), ui.clone(), ide.clone());
     // The chooser hangs from the IDE button, lined up with its end (FR-L10.4, #888, review P10).
     PopoverMenu(
@@ -1084,7 +1084,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
         PopMenu {
             name: super::a11y::IDE_PICKER,
             kind: PopKind::Drop,
-            head: crate::ui::session::IDE_MENU_HEAD,
+            head: crate::app::ui::session::IDE_MENU_HEAD,
             sub: ide_sub.as_deref(),
             rows: &rows,
             align: compose_rust::PopoverAlign::End,
@@ -1092,7 +1092,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
         move || close.set(false),
         move |i| {
             if let Some(c) = choices.get(i) {
-                crate::ui::cr::session::record_ide_pick(&ui2, &project, c.kind);
+                crate::app::ui::cr::session::record_ide_pick(&ui2, &project, c.kind);
                 launch_ide(&ui2, c.kind, ide2.get_untracked());
             }
         },
@@ -1103,13 +1103,13 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
                     if !has_session {
                         notice::post("세션이 없어 IDE를 열 수 없습니다");
                     } else {
-                        crate::ui::cr::session::ide_main_click(remembered, &o, |kind| {
+                        crate::app::ui::cr::session::ide_main_click(remembered, &o, |kind| {
                             launch_ide(&ui_btn, kind, ide_btn.get_untracked())
                         });
                     }
                 });
                 if has_session {
-                    crate::ui::cr::session::IdeChevronSized(open.clone(), false, H_BTN);
+                    crate::app::ui::cr::session::IdeChevronSized(open.clone(), false, H_BTN);
                 }
             }) };
         },
@@ -1289,7 +1289,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
         // as the mockup's `.sheet-acts` (`project.js` projNew), and the body is capped at the
         // room left by the header (`Modifier::max_height`), so the 1440 dialog shrinks to its
         // content and a 390 sheet scrolls inside the cap.
-        let new_window = crate::ui::window_size::current_window_size();
+        let new_window = crate::app::ui::window_size::current_window_size();
         let new_body_height = super::components::sheet_body_max_height(
             new_window.width_dp,
             new_window.height_dp,
@@ -1603,7 +1603,7 @@ fn create_project(
                     project.repository = patch.repository.clone();
                     project.default_branch = patch.default_branch.clone();
                     project.character_style = patch.character_style.clone();
-                    s.client.apply(ember_client::state::Input::Push(ember_client::wire::Push::ProjectUpdated { project }));
+                    s.client.apply(crate::core::state::Input::Push(crate::core::wire::Push::ProjectUpdated { project }));
                 }
                 return Ok(false);
             }
@@ -1646,7 +1646,7 @@ fn create_project(
 /// The 보관 and 보관 해제 buttons send their one-field patch through here too (#327).
 fn save_settings(
     project: String,
-    patch: ember_client::wire::ProjectPatch,
+    patch: crate::core::wire::ProjectPatch,
     style: Option<CharStyle>,
     closed: MutableState<Option<String>>,
     full: MutableState<Option<String>>,
@@ -1743,8 +1743,8 @@ pub(super) fn SettingsSheet(
         mutable_state_of(if services().demo.is_some() {
             project_links_from(
                 &b.id,
-                &crate::demo::demo_routines(),
-                &crate::demo::demo_channels(),
+                &crate::app::demo::demo_routines(),
+                &crate::app::demo::demo_channels(),
             )
         } else {
             ProjectLinks::loading()
@@ -1754,7 +1754,7 @@ pub(super) fn SettingsSheet(
         let (slot, id) = (links.clone(), b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(
-                async move { crate::ui::project::load_project_links(services().client.api(), &id).await },
+                async move { crate::app::ui::project::load_project_links(services().client.api(), &id).await },
                 move |l| slot.set(l),
             );
         });
@@ -1764,7 +1764,7 @@ pub(super) fn SettingsSheet(
     let errors = validate_settings(&d, &b.id);
     let patch = build_patch(&server, &d);
     let can_save = SETTINGS_SAVE_AVAILABLE && errors.is_empty() && !patch.is_empty() && !saving.get();
-    let window = crate::ui::window_size::current_window_size();
+    let window = crate::app::ui::window_size::current_window_size();
     let body_height = super::components::sheet_body_max_height(window.width_dp, window.height_dp, false, 60.0).min(900.0);
     // 취소, X and the backdrop: nothing while saving, a question when the draft has changes.
     let guard = SettingsGuard::new(saving.get(), patch.is_empty());
@@ -1963,7 +1963,7 @@ pub(super) fn SettingsSheet(
                 });
                 SkipSection(&sheet_skip, EST_SEC_PROFILE, "프로필 덮어쓰기", "이 프로젝트에서만 하네스에 고정할 계정입니다. 팀원 정의에 고정 계정이 없을 때 새 세션에 쓰입니다", false, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                        let accounts: Vec<(String, String, String)> = crate::services::try_services()
+                        let accounts: Vec<(String, String, String)> = crate::app::services::try_services()
                             .map(|s| s.ui.live.accounts.get().iter().map(|a| (a.id.clone(), a.agent.clone(), a.label.clone())).collect())
                             .unwrap_or_default();
                         for (kind, name) in override_harnesses() {
@@ -1994,7 +1994,7 @@ pub(super) fn SettingsSheet(
                         closed.set(None);
                         u.open_characters(&id);
                     });
-                    if let Some(reason) = crate::ui::project::characters_link_reason(!patch.is_empty()) {
+                    if let Some(reason) = crate::app::ui::project::characters_link_reason(!patch.is_empty()) {
                         Label(reason, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                     }
                 });
@@ -2004,7 +2004,7 @@ pub(super) fn SettingsSheet(
                         if b.members.is_empty() {
                             Label("팀원이 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                         }
-                        let cols = crate::ui::project::leader_cols(window.width_dp);
+                        let cols = crate::app::ui::project::leader_cols(window.width_dp);
                         let review = if cfg!(debug_assertions) { std::env::var("EMBER_CR_LEADER").ok() } else { None };
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             for row in b.members.chunks(cols) {
@@ -2063,7 +2063,7 @@ pub(super) fn SettingsSheet(
                             });
                         }) };
                         Label(&links_now.summary_line(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                        if let Some(reason) = crate::ui::project::characters_link_reason(!patch.is_empty()) {
+                        if let Some(reason) = crate::app::ui::project::characters_link_reason(!patch.is_empty()) {
                             Label(reason, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                         }
                     }) };
@@ -2072,7 +2072,7 @@ pub(super) fn SettingsSheet(
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         // 보관 is one tap (it can be undone); 삭제 asks twice (`delete_step`).
                         let armed = remember_with_key(b.id.clone(), || mutable_state_of(None::<i64>));
-                        let (archived, now) = (server.archived, crate::demo::now_ms());
+                        let (archived, now) = (server.archived, crate::app::demo::now_ms());
                         for row in danger_rows_for(&b.id, b.members.len(), archived, delete_armed(armed.get(), now)) {
                             let (project, closed, full, saving, failure, armed) = (b.id.clone(), closed.clone(), full.clone(), saving.clone(), failure.clone(), armed.clone());
                             let part = row.part;
@@ -2081,7 +2081,7 @@ pub(super) fn SettingsSheet(
                                     save_settings(project.clone(), archive_patch(archived), None, closed.clone(), full.clone(), saving.clone(), failure.clone());
                                     return;
                                 }
-                                let now = crate::demo::now_ms();
+                                let now = crate::app::demo::now_ms();
                                 match delete_step(armed.get_untracked(), now) {
                                     DeleteStep::Arm => armed.set(Some(now)),
                                     DeleteStep::Wait => {}
@@ -2232,7 +2232,7 @@ pub fn danger_card_border(p: &Palette) -> compose_rust::Color {
 }
 
 /// `.ps-danger`: the title and what it does at the left, the destructive button at the right.
-fn DangerRowView(row: &crate::ui::project::DangerRow, enabled: bool, on_click: impl FnMut() + 'static) {
+fn DangerRowView(row: &crate::app::ui::project::DangerRow, enabled: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[2]).border(1.0, paint(danger_card_border(p))).corner_radius(CORNER_MD), {
             { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), {
@@ -2279,7 +2279,7 @@ mod tests {
         let c = ComputerChip {
             id: "a".into(),
             name: "a".into(),
-            reachability: ember_client::state::Reachability::Online,
+            reachability: crate::core::state::Reachability::Online,
             running: 2,
             projects: vec!["p".into(); 3],
         };
@@ -2303,7 +2303,7 @@ mod tests {
     fn fr_l26_a_leader_card_carries_the_member_character() {
         // Review st F: the mockup's `.ps-lead` cards draw the member (`bot(s,30)`) between the
         // radio and the name; ours had none. The chosen card is on `sel`.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         // (widget, node id, modifiers), the widget as its debug name.
         let sent = |leader: bool| -> Vec<(String, u32, Vec<String>)> {
             let mut host = Host::new(move || {
@@ -2359,7 +2359,7 @@ mod tests {
     fn the_leader_mark_is_the_toolkit_radio_and_the_opened_search_row_asks_for_focus() {
         // compose-rust#545 (#673): `.ps-lead` draws the toolkit `RadioButton` in the mockup's
         // colours and size, in place of a ring with a filled centre. The Host owns its value.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let sent = |leader: bool| -> Vec<String> {
             let mut host = Host::new(move || {
                 Box::new(Recomposer::new(move || {
@@ -2410,7 +2410,7 @@ mod tests {
 
     #[test]
     fn fr_l26_clicking_leader_option_toggles_selection_and_delete_waits_for_archive() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         use compose_rust::{EventPayload, PropertyKind};
 
         // Clicking a leader card toggles selection on and off.
@@ -2581,12 +2581,12 @@ mod tests {
     #[test]
     fn fr_l26_strip_arrows_are_named_for_assistive_technology() {
         // #671: `Modifier::label` sends the name as the node's accessible name.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let scroll = cu::remember_scroll_state();
-                StripArrow(ICON_ARROW_LEFT_SVG, crate::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll, 500.0);
-                StripArrow(ICON_ARROW_RIGHT_SVG, crate::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll, 500.0);
+                StripArrow(ICON_ARROW_LEFT_SVG, crate::app::ui::cr::a11y::SCROLL_LEFT, -1.0, &scroll, 500.0);
+                StripArrow(ICON_ARROW_RIGHT_SVG, crate::app::ui::cr::a11y::SCROLL_RIGHT, 1.0, &scroll, 500.0);
             }))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -2630,7 +2630,7 @@ mod tests {
     #[test]
     fn fr_l1_the_project_screen_shows_its_title_the_strip_and_the_boxes() {
         use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(ProjectScreen)));
         let mut all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
@@ -2655,9 +2655,9 @@ mod tests {
 
     #[test]
     fn fr_l9_show_archived_includes_archived_sessions_in_project_boxes_and_side_sections() {
-        use ember_client::wire::{SessionRecord, SessionStatus};
-        use ember_client::Input;
-        let mut state = ember_client::State::default();
+        use crate::core::wire::{SessionRecord, SessionStatus};
+        use crate::core::Input;
+        let mut state = crate::core::State::default();
         let active = SessionRecord {
             id: "s-active".into(),
             project: "ember".into(),
@@ -2691,7 +2691,7 @@ mod tests {
         assert_eq!(shown[0].members.len(), 2);
         assert!(shown[0].members.iter().any(|m| m.session_id == "s-archived"));
 
-        let secs = crate::ui::session::side_sections(&shown, "ember", "");
+        let secs = crate::app::ui::session::side_sections(&shown, "ember", "");
         assert_eq!(secs.len(), 1);
         assert_eq!(secs[0].members.len(), 2);
     }
@@ -2699,9 +2699,9 @@ mod tests {
     #[test]
     fn fr_l26_wide_header_has_inline_search_and_no_icon_button() {
         use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
-        ui.go(crate::ui::Route::Projects);
+        ui.go(crate::app::ui::Route::Projects);
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(ProjectScreen)));
         let _ = host.rebuild().expect("rebuild");
@@ -2727,7 +2727,7 @@ mod tests {
         assert!(has_placeholder, "expected inline filter field at 1440dp");
         assert!(!has_search_icon, "no search icon button above 900dp");
         let has_search_button = batch.iter().any(|m| {
-            matches!(m, Mutation::SetProp { value: PropertyValue::String(s), .. } if *s == crate::ui::cr::a11y::OPEN_MEMBER_SEARCH)
+            matches!(m, Mutation::SetProp { value: PropertyValue::String(s), .. } if *s == crate::app::ui::cr::a11y::OPEN_MEMBER_SEARCH)
         });
         assert!(!has_search_button, "no named search button above 900dp");
         compose_rust::window::reset_window_size();
@@ -2752,7 +2752,7 @@ mod tests {
         assert!(actions.contains(".expanded(st.search_open.get()),"));
         assert!(actions.contains("NavIcon(shell::ICON_SEARCH_SVG, p.text_2.to_argb(), SEARCH_GLYPH)"));
         assert!(!actions.contains("IconRole::Search"), "no toolkit glyph is left");
-        assert_eq!(crate::ui::cr::a11y::OPEN_MEMBER_SEARCH, "팀원 검색 열기");
+        assert_eq!(crate::app::ui::cr::a11y::OPEN_MEMBER_SEARCH, "팀원 검색 열기");
         assert_eq!((H_BTN, SEARCH_GLYPH), (40.0, 18.0));
     }
 
@@ -2828,7 +2828,7 @@ mod tests {
     #[test]
     fn fr_l26_1_new_project_sheet_has_the_sections_and_header_buttons_of_the_mockup() {
         // Review r6 item 7: no 기본 header, no character hint, and the buttons in a footer.
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(new_project_sheet_open)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let texts: Vec<String> = batch
@@ -2852,10 +2852,10 @@ mod tests {
 
     /// The new-project sheet at a window size: each node's widget and parent, and each text's node.
     fn new_project_tree(size: Option<(f32, f32)>) -> (std::collections::HashMap<u32, (String, Option<u32>)>, Vec<(String, u32)>) {
-        crate::ui::window_size::set_opened_for_test(size);
+        crate::app::ui::window_size::set_opened_for_test(size);
         let mut host = Host::new(|| Box::new(Recomposer::new(new_project_sheet_open)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let mut nodes = std::collections::HashMap::new();
         let mut texts = Vec::new();
         for m in batch.iter() {
@@ -2893,10 +2893,10 @@ mod tests {
     }
 
     fn project_grid_tree(size: (f32, f32)) -> (std::collections::HashMap<u32, (String, Option<u32>)>, Vec<(String, u32)>) {
-        crate::ui::window_size::set_opened_for_test(Some(size));
+        crate::app::ui::window_size::set_opened_for_test(Some(size));
         let mut host = Host::new(|| Box::new(Recomposer::new(ProjectScreen)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let mut nodes = std::collections::HashMap::new();
         let mut texts = Vec::new();
         for m in batch.iter() {
@@ -2925,7 +2925,7 @@ mod tests {
         assert!(!box_actions_below(561.0));
         assert!(!box_actions_below(0.0));
         assert_eq!(BOX_ACTIONS_W, 104.0);
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         // The demo's first project (the Flip 4 capture's "demo-pr...").
         let name = "demo-project".to_string();
@@ -2946,7 +2946,7 @@ mod tests {
         assert!(new_project_fields_stacked(560.0));
         assert!(new_project_fields_stacked(390.0));
         assert!(!new_project_fields_stacked(0.0), "an unreported width is not a phone");
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let (nodes, texts) = new_project_tree(Some((1440.0, 900.0)));
         assert_eq!(nearest_shared(&nodes, &texts, "저장소", "기본 브랜치"), "Row", "side by side at 1440");
         assert_eq!(nearest_shared(&nodes, &texts, "이름", "저장소"), "Column");
@@ -2987,11 +2987,11 @@ mod tests {
         use super::super::components::{sheet_body_max_height, SHEET_HEADER_CHROME_H};
         let room = |w: f32, h: f32| sheet_body_max_height(w, h, false, SHEET_HEADER_CHROME_H).min(900.0);
         assert_eq!(room(1440.0, 900.0), 900.0 - 32.0 - 61.0);
-        let _guard = crate::services::test_guard();
-        crate::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let _guard = crate::app::services::test_guard();
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
         let mut host = Host::new(|| Box::new(Recomposer::new(new_project_sheet_open)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        crate::ui::window_size::set_opened_for_test(None);
+        crate::app::ui::window_size::set_opened_for_test(None);
         let max_h = format!("max_height: {:?}", room(1440.0, 900.0));
         assert!(
             batch.iter().any(|m| matches!(m, Mutation::SetModifier { modifier, .. } if format!("{modifier:?}").contains(&max_h))),
@@ -3019,9 +3019,9 @@ mod tests {
             "새 프로젝트 button must be enabled outside demo mode: {list_actions}"
         );
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
-        ui.go(crate::ui::Route::Projects);
+        ui.go(crate::app::ui::Route::Projects);
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(ProjectScreen)));
         let first_bytes = host.rebuild().expect("rebuild").to_vec();
@@ -3104,7 +3104,7 @@ mod tests {
         assert!(sheet.contains("NavMenu::VersionControl"));
         assert!(!sheet.contains("채널과 루틴 연결은 서버가 아직 알려 주지 않습니다"));
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 let b = ProjectBox {
@@ -3145,7 +3145,7 @@ mod tests {
 
     #[test]
     fn fr_l26_danger_section_heading_uses_red_title_color() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let mut host = Host::new(move || {
             Box::new(Recomposer::new(move || {
@@ -3189,7 +3189,7 @@ mod tests {
         assert_eq!(danger_card_border(&LIGHT), compose_rust::Color::rgb(0xe5beb6));
         assert_eq!(danger_card_border(&DARK), compose_rust::Color::rgb(0x64423c));
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let p = ember_theme().palette;
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
@@ -3227,7 +3227,7 @@ mod tests {
         assert!(!defaults_sec.contains("Select("), "no full-width Select dropdowns remain");
         assert!(!defaults_sec.contains("EmberField("), "no full-width model text field remains");
 
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
                 DefaultPickerChip(ICON_SPARK_SVG, "Claude Code \u{00b7} Opus 5.5 \u{00b7} 높음", false, false, || {});
@@ -3306,7 +3306,7 @@ mod design_review_tests {
     fn fr_l27_7_end_header_still_sends_title_subtitle_and_actions() {
         use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
         use compose_rust::{Host, Recomposer};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let texts = |end: bool| -> Vec<String> {
             let mut host = Host::new(move || {
                 Box::new(Recomposer::new(move || {

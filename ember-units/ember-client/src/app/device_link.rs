@@ -24,8 +24,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use ember_client::api::{Api, ApiError};
-use ember_transport::{Dialer, PeerAddr, PeerId, RelayConfig, SecretKey, Transport, TransportConfig, TransportError};
+use crate::core::api::{Api, ApiError};
+use ember_network::transport::{Dialer, PeerAddr, PeerId, RelayConfig, SecretKey, Transport, TransportConfig, TransportError};
 
 /// The device key's file name in the app's data directory.
 pub const KEY_FILE: &str = "device.key";
@@ -300,7 +300,7 @@ impl DeviceLink {
 /// (a refused handshake on the default backend names no code, so the sentence names both).
 pub fn refusal_text(e: &ApiError) -> Option<&'static str> {
     if e.is_scope_denied() {
-        return Some(crate::ui::device_scope::SCOPE_DENIED);
+        return Some(crate::app::ui::device_scope::SCOPE_DENIED);
     }
     match e {
         ApiError::Peer(m) | ApiError::Push(m) => Some(if names_refusal(m) { NOT_ALLOWED } else { UNREACHABLE }),
@@ -331,7 +331,7 @@ mod tests {
     }
 
     fn scratch() -> tempfile::TempDir {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
     }
@@ -573,7 +573,7 @@ mod tests {
         let lost = ApiError::Peer("cannot connect to PeerId(ab): no address is known for the peer".into());
         assert_eq!(refusal_text(&lost), Some(UNREACHABLE));
         let scope = ApiError::Status { status: 403, message: "x".into(), code: Some("scope_denied".into()) };
-        assert_eq!(refusal_text(&scope), Some(crate::ui::device_scope::SCOPE_DENIED));
+        assert_eq!(refusal_text(&scope), Some(crate::app::ui::device_scope::SCOPE_DENIED));
         let other = ApiError::Status { status: 500, message: "boom".into(), code: None };
         assert_eq!(refusal_text(&other), None);
         // The early failures of a dial that has only the server's relay (#898): the relay cannot

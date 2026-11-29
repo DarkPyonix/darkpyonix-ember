@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 
-use ember_client::api::{ApiError, DeviceRecord, DeviceScope, Whoami};
+use crate::core::api::{ApiError, DeviceRecord, DeviceScope, Whoami};
 
 /// The fixed sentence for a call the server refused with 403 `scope_denied`.
 pub const SCOPE_DENIED: &str = "이 기기에는 이 작업을 할 권한이 없습니다. 기기 권한은 서버에서 바꿀 수 있습니다.";
@@ -119,7 +119,7 @@ pub fn scope_rows(devices: &[DeviceRecord], self_peer: Option<&str>) -> Vec<Scop
     let mut v: Vec<ScopeRow> = devices
         .iter()
         .map(|d| {
-            let name = crate::ui::add_computer::sanitize_device_text(&d.name, 60);
+            let name = crate::app::ui::add_computer::sanitize_device_text(&d.name, 60);
             let short: String = d.peer_id.chars().take(12).collect();
             ScopeRow {
                 peer_id: d.peer_id.clone(),

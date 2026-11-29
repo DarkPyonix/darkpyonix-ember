@@ -177,22 +177,22 @@ pub struct Allowance {
 
 /// `/channels/{id}/invites`
 pub fn invites_path(channel: &str) -> String {
-    format!("/channels/{}/invites", crate::api::seg(channel))
+    format!("/channels/{}/invites", crate::core::api::seg(channel))
 }
 
 /// `/channels/{id}/invites/{invite_id}`
 pub fn invite_path(channel: &str, invite: &str) -> String {
-    format!("{}/{}", invites_path(channel), crate::api::seg(invite))
+    format!("{}/{}", invites_path(channel), crate::core::api::seg(invite))
 }
 
 /// `/channels/{id}/guests`
 pub fn guests_path(channel: &str) -> String {
-    format!("/channels/{}/guests", crate::api::seg(channel))
+    format!("/channels/{}/guests", crate::core::api::seg(channel))
 }
 
 /// `/channels/{id}/guests/{guest_id}`
 pub fn guest_path(channel: &str, guest: &str) -> String {
-    format!("{}/{}", guests_path(channel), crate::api::seg(guest))
+    format!("{}/{}", guests_path(channel), crate::core::api::seg(guest))
 }
 
 /// `/channels/{id}/guests/{guest_id}/allow`
@@ -313,17 +313,17 @@ pub struct MentionPreview {
 
 /// Path of `POST /channels/{id}/mentions/preview`.
 pub(crate) fn mentions_preview_path(id: &str) -> String {
-    format!("/channels/{}/mentions/preview", crate::api::seg(id))
+    format!("/channels/{}/mentions/preview", crate::core::api::seg(id))
 }
 
 /// Path of `GET /channels/{id}/feed`.
 pub(crate) fn feed_path(id: &str) -> String {
-    format!("/channels/{}/feed", crate::api::seg(id))
+    format!("/channels/{}/feed", crate::core::api::seg(id))
 }
 
 /// Path of `POST /channels/{id}/feed/{approval_id}/answer`.
 pub(crate) fn feed_answer_path(id: &str, approval_id: &str) -> String {
-    format!("/channels/{}/feed/{}/answer", crate::api::seg(id), crate::api::seg(approval_id))
+    format!("/channels/{}/feed/{}/answer", crate::core::api::seg(id), crate::core::api::seg(approval_id))
 }
 
 /// Path of `GET /channels`, with `?project=` when given.
@@ -336,7 +336,7 @@ pub(crate) fn list_path(project: Option<&str>) -> Result<String, serde_urlencode
 
 /// Path of `GET /channels/{id}/messages`, with `?after=` when given.
 pub(crate) fn messages_path(id: &str, q: &MessagesQuery) -> String {
-    let base = format!("/channels/{}/messages", crate::api::seg(id));
+    let base = format!("/channels/{}/messages", crate::core::api::seg(id));
     match q.after {
         Some(n) => format!("{base}?after={n}"),
         None => base,

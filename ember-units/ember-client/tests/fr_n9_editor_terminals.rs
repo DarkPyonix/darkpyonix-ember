@@ -9,19 +9,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_app::device_link::DeviceLink;
-use ember_app::terminal_list::{self, panel_error, TermAction};
-use ember_app::terminal_stream::{self, TermLaunch, TermProgram, TermReach, TerminalHandle, TerminalStatus};
-use ember_app::ui::device_scope::SCOPE_DENIED;
-use ember_app::ui::term_pane::{view_from_state, TermView};
+use ember_client::app::device_link::DeviceLink;
+use ember_client::app::terminal_list::{self, panel_error, TermAction};
+use ember_client::app::terminal_stream::{self, TermLaunch, TermProgram, TermReach, TerminalHandle, TerminalStatus};
+use ember_client::app::ui::device_scope::SCOPE_DENIED;
+use ember_client::app::ui::term_pane::{view_from_state, TermView};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::{Devices, Scope};
 use ember_server::session::Sessions;
 use ember_server::store::Store;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{PeerAddr, Transport};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{PeerAddr, Transport};
 
 /// The server's API and terminal relay on `server_t`, scoped by device, as `main.rs` serves
 /// the transport door.

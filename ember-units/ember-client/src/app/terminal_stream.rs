@@ -57,7 +57,7 @@ pub fn relay_allowed_with_hosts(base: &str, extra_hosts: &str) -> Result<(), Str
     };
     match url.scheme() {
         "https" => Ok(()),
-        "http" if ember_client::token::token_allowed_for_hosts(base, extra_hosts) => Ok(()),
+        "http" if crate::core::token::token_allowed_for_hosts(base, extra_hosts) => Ok(()),
         "http" => Err(format!(
             "refusing plain http to {}: use https, or list http://host:port in EMBER_TOKEN_HOSTS",
             url.host_str().unwrap_or("")
@@ -507,7 +507,7 @@ pub enum ReconnectLine {
 
 impl ReconnectLine {
     pub fn text(self) -> String {
-        use crate::terminal_reconnect as rc;
+        use crate::app::terminal_reconnect as rc;
         match self {
             ReconnectLine::Waiting { attempt, secs } => rc::waiting_text(attempt, std::time::Duration::from_secs(secs)),
             ReconnectLine::Reconnecting => rc::RECONNECTING_TEXT.to_owned(),
@@ -587,7 +587,7 @@ impl TerminalState {
     /// The relay refusal (FR-L31.19) is the app's own sentence and says what to do, so it is shown.
     pub fn error_text(&self) -> Option<String> {
         self.error.as_ref().map(|e| {
-            if e == RELAY_REFUSED { format!("터미널 오류: {RELAY_REFUSED}") } else { crate::terminal_reconnect::FAILED_TEXT.to_owned() }
+            if e == RELAY_REFUSED { format!("터미널 오류: {RELAY_REFUSED}") } else { crate::app::terminal_reconnect::FAILED_TEXT.to_owned() }
         })
     }
 
@@ -599,7 +599,7 @@ impl TerminalState {
             .or_else(|| self.error_text())
             .or_else(|| self.exit_text())
             .or_else(|| self.message().map(str::to_owned))
-            .or_else(|| self.frame_error.then(|| crate::terminal_reconnect::FRAME_ERROR_TEXT.to_owned()))
+            .or_else(|| self.frame_error.then(|| crate::app::terminal_reconnect::FRAME_ERROR_TEXT.to_owned()))
     }
 }
 
@@ -1070,7 +1070,7 @@ fn start_with(
     let task_shared = Arc::downgrade(&shared);
     let (computer, folder, project) = (computer_id.to_owned(), folder.to_owned(), project.to_owned());
     spawn_task(async move {
-        use crate::terminal_reconnect::{Reconnect, StreamEnd};
+        use crate::app::terminal_reconnect::{Reconnect, StreamEnd};
         let mut rx = rx;
         let mut policy = Reconnect::default();
         loop {
@@ -1114,11 +1114,11 @@ fn start_with(
 /// into the shell); `false` when the attachment is over, its state already set.
 async fn retry_after(
     shared: &std::sync::Weak<Shared>,
-    policy: &mut crate::terminal_reconnect::Reconnect,
+    policy: &mut crate::app::terminal_reconnect::Reconnect,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    end: crate::terminal_reconnect::StreamEnd,
+    end: crate::app::terminal_reconnect::StreamEnd,
 ) -> bool {
-    use crate::terminal_reconnect::Next;
+    use crate::app::terminal_reconnect::Next;
     let Some(strong) = shared.upgrade() else { return false };
     match policy.on_end(end) {
         Next::Stop => {
@@ -1148,7 +1148,7 @@ async fn retry_after(
 }
 
 /// Attach the editor to the existing terminal `term_id` (FR-P6: a terminal that survived the window,
-/// listed by [`crate::terminal_list`]). Dropping the last clone detaches; the terminal keeps running.
+/// listed by [`crate::app::terminal_list`]). Dropping the last clone detaches; the terminal keeps running.
 pub fn attach_existing(base_url: &str, computer_id: &str, term_id: &str, on_change: Option<ChangeCallback>) -> TerminalHandle {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
@@ -1163,7 +1163,7 @@ pub fn attach_existing(base_url: &str, computer_id: &str, term_id: &str, on_chan
     let task_shared = Arc::downgrade(&shared);
     let (base, computer, term) = (base_url.to_owned(), computer_id.to_owned(), term_id.to_owned());
     spawn_task(async move {
-        use crate::terminal_reconnect::{Reconnect, StreamEnd};
+        use crate::app::terminal_reconnect::{Reconnect, StreamEnd};
         let hello = TermHello {
             device: device_name(),
             kind: Some("ember-editor".into()),
@@ -1198,8 +1198,8 @@ pub fn attach_existing(base_url: &str, computer_id: &str, term_id: &str, on_chan
 
 /// The server token, only for a server this machine may trust with it.
 pub(crate) fn server_token(base: &str) -> Option<String> {
-    ember_client::token::token_allowed_for(base)
-        .then(ember_client::token::server_token_from_env)
+    crate::core::token::token_allowed_for(base)
+        .then(crate::core::token::server_token_from_env)
         .flatten()
 }
 
@@ -1208,20 +1208,20 @@ pub(crate) fn server_token(base: &str) -> Option<String> {
 
 /// How the app reaches the server's terminal relay. With a server reached as a peer the app's
 /// `server_url` is `peer:<id>`, which is not a URL: the relay is then reached through the
-/// client's [`Api`](ember_client::api::Api) over the transport, which sends no token (the device
+/// client's [`Api`](crate::core::api::Api) over the transport, which sends no token (the device
 /// key is the credential).
 #[derive(Clone, Debug)]
 pub enum TermReach {
     /// The server's HTTP base URL; the attach is a `ws(s)` socket as before.
     Http(String),
     /// The server over the transport.
-    Peer(ember_client::api::Api),
+    Peer(crate::core::api::Api),
 }
 
 impl TermReach {
     /// The reach for `api`, the app's client `Api`: over the transport when it has a peer, else
     /// `server_url` over HTTP.
-    pub fn select(server_url: &str, api: &ember_client::api::Api) -> TermReach {
+    pub fn select(server_url: &str, api: &crate::core::api::Api) -> TermReach {
         if api.peer().is_some() {
             TermReach::Peer(api.clone())
         } else {
@@ -1229,9 +1229,9 @@ impl TermReach {
         }
     }
 
-    /// The app's own reach, from [`services`](crate::services::services).
+    /// The app's own reach, from [`services`](crate::app::services::services).
     pub fn of_app() -> TermReach {
-        let s = crate::services::services();
+        let s = crate::app::services::services();
         Self::select(&s.config.server_url, s.client.api())
     }
 
@@ -1243,7 +1243,7 @@ impl TermReach {
     /// #1050): the app's `Api` over the transport when the app has a peer, else `server_url` over
     /// HTTP. Without the app's services (tests) it is `server_url` over HTTP.
     pub fn for_base(server_url: &str) -> TermReach {
-        match crate::services::try_services() {
+        match crate::app::services::try_services() {
             Some(s) => Self::select(server_url, s.client.api()),
             None => TermReach::Http(server_url.to_owned()),
         }
@@ -1266,7 +1266,7 @@ pub(crate) fn is_peer_base(base: &str) -> bool {
 pub(crate) fn refuse_peer_base(base: &str) -> Result<(), ClientError> {
     if is_peer_base(base) {
         tracing::warn!("terminal relay: {base} is a peer, and no transport is open to it");
-        return Err(ClientError::Refused(crate::device_link::UNREACHABLE));
+        return Err(ClientError::Refused(crate::app::device_link::UNREACHABLE));
     }
     Ok(())
 }
@@ -1311,20 +1311,20 @@ pub fn status_refusal(status: u16, body: &[u8]) -> Option<&'static str> {
     let code = serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_owned));
-    (status == 403 && code.as_deref() == Some("scope_denied")).then_some(crate::ui::device_scope::SCOPE_DENIED)
+    (status == 403 && code.as_deref() == Some("scope_denied")).then_some(crate::app::ui::device_scope::SCOPE_DENIED)
 }
 
 /// The device sentence `text` is, if it is one: not allowed or revoked, unreachable, or the
 /// scope refused (FR-N8, FR-N9). The session pane shows these as they are.
 pub fn known_refusal(text: &str) -> Option<&'static str> {
-    [crate::device_link::NOT_ALLOWED, crate::device_link::UNREACHABLE, crate::ui::device_scope::SCOPE_DENIED]
+    [crate::app::device_link::NOT_ALLOWED, crate::app::device_link::UNREACHABLE, crate::app::ui::device_scope::SCOPE_DENIED]
         .into_iter()
         .find(|t| *t == text)
 }
 
 /// A failed call over the transport as the panel's error: the device sentence when there is one.
-fn api_failure(e: ember_client::api::ApiError) -> ClientError {
-    match crate::device_link::refusal_text(&e) {
+fn api_failure(e: crate::core::api::ApiError) -> ClientError {
+    match crate::app::device_link::refusal_text(&e) {
         Some(t) => {
             tracing::warn!("terminal over the transport refused: {e}");
             ClientError::Refused(t)
@@ -1336,7 +1336,7 @@ fn api_failure(e: ember_client::api::ApiError) -> ClientError {
 /// Runs `fut` on the app runtime, or on the current one where the app's services are not
 /// installed (the crate's integration tests).
 fn spawn_task(fut: impl std::future::Future<Output = ()> + Send + 'static) {
-    match crate::services::try_services() {
+    match crate::app::services::try_services() {
         Some(s) => {
             s.rt.spawn(fut);
         }
@@ -1370,7 +1370,7 @@ fn refused_handle(sentence: &'static str, on_change: Option<ChangeCallback>) -> 
 
 /// [`start_view`] on `reach` (FR-N9, #867): the session pane's entry. Over HTTP it is
 /// [`start_view`] unchanged; over the transport the list goes through the `Api` and the attach
-/// through [`ember_client::api::Api::open_peer_socket`]. A refusal (the device's scope, a revoked
+/// through [`crate::core::api::Api::open_peer_socket`]. A refusal (the device's scope, a revoked
 /// device, an unreachable server) ends in its sentence; the pane does not retry.
 pub fn start_view_with(
     reach: TermReach,
@@ -1380,7 +1380,7 @@ pub fn start_view_with(
 ) -> TerminalHandle {
     let api = match reach {
         TermReach::Http(base) if is_peer_base(&base) => {
-            return refused_handle(crate::device_link::UNREACHABLE, on_change);
+            return refused_handle(crate::app::device_link::UNREACHABLE, on_change);
         }
         TermReach::Http(base) => return start_view(&base, computer_id, project, on_change),
         TermReach::Peer(api) => api,
@@ -1404,7 +1404,7 @@ pub fn attach_existing_with(
 ) -> TerminalHandle {
     let api = match reach {
         TermReach::Http(base) if is_peer_base(&base) => {
-            return refused_handle(crate::device_link::UNREACHABLE, on_change);
+            return refused_handle(crate::app::device_link::UNREACHABLE, on_change);
         }
         TermReach::Http(base) => return attach_existing(&base, computer_id, term_id, on_change),
         TermReach::Peer(api) => api,
@@ -1424,7 +1424,7 @@ pub fn attach_existing_with(
         };
         let mut rx = rx;
         // FR-L31.22 over the transport too; a refusal (scope, revoked device) is final.
-        let mut policy = crate::terminal_reconnect::Reconnect::default();
+        let mut policy = crate::app::terminal_reconnect::Reconnect::default();
         loop {
             let r = stream_peer(&task_shared, &api, &computer, &term, hello.clone(), &mut rx, Some(&mut policy)).await;
             let end = match after_peer_end(&api, r).await {
@@ -1434,7 +1434,7 @@ pub fn attach_existing_with(
                     tracing::warn!("terminal reattach over the transport failed: {e}");
                     let Some(shared) = task_shared.upgrade() else { return };
                     shared.update(|s| s.fail(e.to_string()));
-                    crate::terminal_reconnect::StreamEnd::Dropped
+                    crate::app::terminal_reconnect::StreamEnd::Dropped
                 }
             };
             if !retry_after(&task_shared, &mut policy, &mut rx, end).await {
@@ -1457,7 +1457,7 @@ fn finish(shared: &std::sync::Weak<Shared>, r: Result<(), ClientError>) {
 
 async fn view_peer(
     shared: &std::sync::Weak<Shared>,
-    api: &ember_client::api::Api,
+    api: &crate::core::api::Api,
     computer: &str,
     project: &str,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -1490,13 +1490,13 @@ async fn view_peer(
 /// viewer has none and ends with its stream, as over HTTP.
 async fn stream_peer(
     shared: &std::sync::Weak<Shared>,
-    api: &ember_client::api::Api,
+    api: &crate::core::api::Api,
     computer: &str,
     term_id: &str,
     hello: TermHello,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    policy: Option<&mut crate::terminal_reconnect::Reconnect>,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError> {
+    policy: Option<&mut crate::app::terminal_reconnect::Reconnect>,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     let TermTarget::Api(path) = attach_target(&TermReach::Peer(api.clone()), computer, term_id)? else {
         return Err(ClientError::Protocol("the attach has no path over the transport".into()));
     };
@@ -1509,15 +1509,15 @@ async fn stream_peer(
 /// in the device sentence rather than a dropped stream. A stream this side released, and a
 /// refusal already named, are left as they are.
 async fn after_peer_end(
-    api: &ember_client::api::Api,
-    r: Result<crate::terminal_reconnect::StreamEnd, ClientError>,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError> {
-    use crate::terminal_reconnect::StreamEnd;
+    api: &crate::core::api::Api,
+    r: Result<crate::app::terminal_reconnect::StreamEnd, ClientError>,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
+    use crate::app::terminal_reconnect::StreamEnd;
     match &r {
         Ok(StreamEnd::Released) | Err(ClientError::Refused(_)) => return r,
         _ => {}
     }
-    match crate::device_link::check(api).await {
+    match crate::app::device_link::check(api).await {
         Err(sentence) => Err(ClientError::Refused(sentence)),
         Ok(()) => r,
     }
@@ -1533,8 +1533,8 @@ async fn run(
     project: &str,
     launch: Option<TermLaunch>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    policy: &mut crate::terminal_reconnect::Reconnect,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError> {
+    policy: &mut crate::app::terminal_reconnect::Reconnect,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     match reach {
         TermReach::Http(base) => {
             refuse_peer_base(base)?;
@@ -1549,14 +1549,14 @@ async fn run(
 #[allow(clippy::too_many_arguments)]
 async fn run_peer(
     shared: &std::sync::Weak<Shared>,
-    api: &ember_client::api::Api,
+    api: &crate::core::api::Api,
     computer: &str,
     folder: &str,
     project: &str,
     launch: Option<TermLaunch>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    policy: &mut crate::terminal_reconnect::Reconnect,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError> {
+    policy: &mut crate::app::terminal_reconnect::Reconnect,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     let (cols, rows) = {
         let strong = shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()))?;
         let size = *strong.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -1584,7 +1584,7 @@ async fn run_peer(
 /// sentence (the device's scope, a refused or unreachable device), or the status as a protocol
 /// error whose text goes to the log.
 pub(crate) async fn peer_json<T: serde::de::DeserializeOwned>(
-    api: &ember_client::api::Api,
+    api: &crate::core::api::Api,
     method: reqwest::Method,
     path: &str,
     body: Option<serde_json::Value>,
@@ -1595,7 +1595,7 @@ pub(crate) async fn peer_json<T: serde::de::DeserializeOwned>(
 
 /// [`peer_json`] without decoding the answer.
 pub(crate) async fn peer_call(
-    api: &ember_client::api::Api,
+    api: &crate::core::api::Api,
     method: reqwest::Method,
     path: &str,
     body: Option<serde_json::Value>,
@@ -1619,8 +1619,8 @@ async fn run_http(
     project: &str,
     launch: Option<TermLaunch>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    policy: &mut crate::terminal_reconnect::Reconnect,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError> {
+    policy: &mut crate::app::terminal_reconnect::Reconnect,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     let live = || shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()));
     let (cols, rows) = {
         let strong = live()?;
@@ -1633,8 +1633,8 @@ async fn run_http(
     check_relay(base)?;
     ensure_tls_provider();
     // The shared loader; the token goes only to a server this machine may trust with it.
-    let token = ember_client::token::token_allowed_for(base)
-        .then(ember_client::token::server_token_from_env)
+    let token = crate::core::token::token_allowed_for(base)
+        .then(crate::core::token::server_token_from_env)
         .flatten();
     let mut post = reqwest::Client::new().post(terms_url(base, computer)).json(&request);
     if let Some(token) = &token {
@@ -1694,14 +1694,14 @@ async fn stream(
     hello: TermHello,
     token: Option<String>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    policy: Option<&mut crate::terminal_reconnect::Reconnect>,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError> {
+    policy: Option<&mut crate::app::terminal_reconnect::Reconnect>,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     // FR-L31.19: wss for an https server, verified against the webpki roots.
     check_relay(base)?;
     ensure_tls_provider();
     let mut upgrade = attach_url(base, computer, term_id).into_client_request()?;
     if let Some(token) = &token {
-        let value = HeaderValue::from_str(&ember_client::token::bearer_header(token))
+        let value = HeaderValue::from_str(&crate::core::token::bearer_header(token))
             .map_err(|_| ClientError::Protocol("the server token is not a valid header value".into()))?;
         upgrade.headers_mut().insert("Authorization", value);
     }
@@ -1716,12 +1716,12 @@ async fn pump<S>(
     ws: &mut tokio_tungstenite::WebSocketStream<S>,
     hello: TermHello,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    mut policy: Option<&mut crate::terminal_reconnect::Reconnect>,
-) -> Result<crate::terminal_reconnect::StreamEnd, ClientError>
+    mut policy: Option<&mut crate::app::terminal_reconnect::Reconnect>,
+) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    use crate::terminal_reconnect::StreamEnd;
+    use crate::app::terminal_reconnect::StreamEnd;
     let live = || shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()));
     let hello = serde_json::to_string(&hello).map_err(|e| ClientError::Protocol(e.to_string()))?;
     ws.send(Message::Text(hello.into())).await?;
@@ -1791,7 +1791,7 @@ pub fn start_view(
     shared.update(|s| s.connecting());
     let task_shared = Arc::downgrade(&shared);
     let (base, computer, project) = (base_url.to_owned(), computer_id.to_owned(), project.to_owned());
-    crate::services::services().rt.spawn(async move {
+    crate::app::services::services().rt.spawn(async move {
         if let Err(e) = view(&task_shared, &base, &computer, &project, rx).await {
             if let Some(shared) = task_shared.upgrade() {
                 shared.update(|s| s.fail(e.to_string()));
@@ -1811,8 +1811,8 @@ async fn view(
     project: &str,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), ClientError> {
-    let token = ember_client::token::token_allowed_for(base)
-        .then(ember_client::token::server_token_from_env)
+    let token = crate::core::token::token_allowed_for(base)
+        .then(crate::core::token::server_token_from_env)
         .flatten();
     let mut get = reqwest::Client::new().get(terms_list_url(base, computer, project, Some("agent"), true));
     if let Some(token) = &token {
@@ -2233,12 +2233,12 @@ mod tests {
         assert_eq!(text_bytes("a\nb"), b"a\rb".to_vec());
     }
 
-    fn peer_api() -> (ember_transport::mem::MemNetwork, ember_client::api::Api) {
-        let net = ember_transport::mem::MemNetwork::new();
+    fn peer_api() -> (ember_network::transport::mem::MemNetwork, crate::core::api::Api) {
+        let net = ember_network::transport::mem::MemNetwork::new();
         let (device, server) = (net.transport(), net.transport());
-        let api = ember_client::api::Api::over_transport(
-            ember_transport::Dialer::new(device),
-            ember_transport::PeerAddr::new(server.peer_id()),
+        let api = crate::core::api::Api::over_transport(
+            ember_network::transport::Dialer::new(device),
+            ember_network::transport::PeerAddr::new(server.peer_id()),
         );
         (net, api)
     }
@@ -2262,7 +2262,7 @@ mod tests {
 
     #[test]
     fn fr_n9_the_pane_keeps_the_http_path_and_never_reads_peer_as_a_url() {
-        let http = ember_client::api::Api::new("http://127.0.0.1:8740").unwrap();
+        let http = crate::core::api::Api::new("http://127.0.0.1:8740").unwrap();
         let reach = TermReach::select("http://127.0.0.1:8740", &http);
         assert!(matches!(&reach, TermReach::Http(u) if u == "http://127.0.0.1:8740"), "{reach:?}");
         assert!(!reach.is_peer());
@@ -2279,7 +2279,7 @@ mod tests {
         let peerish = TermReach::Http("peer:abcd".into());
         for r in [list_target(&peerish, "local", "/w", None, false), attach_target(&peerish, "local", "t1")] {
             match r {
-                Err(ClientError::Refused(t)) => assert_eq!(t, crate::device_link::UNREACHABLE),
+                Err(ClientError::Refused(t)) => assert_eq!(t, crate::app::device_link::UNREACHABLE),
                 other => panic!("{other:?}"),
             }
         }
@@ -2292,8 +2292,8 @@ mod tests {
 
     #[test]
     fn fr_n9_scope_and_device_refusals_read_as_their_sentences() {
-        use crate::device_link::{NOT_ALLOWED, UNREACHABLE};
-        use crate::ui::device_scope::SCOPE_DENIED;
+        use crate::app::device_link::{NOT_ALLOWED, UNREACHABLE};
+        use crate::app::ui::device_scope::SCOPE_DENIED;
         let denied = br#"{"code":"scope_denied","error":"this device's scope (chat_only) does not allow this route"}"#;
         assert_eq!(status_refusal(403, denied), Some(SCOPE_DENIED));
         assert_eq!(status_refusal(403, br#"{"error":"x"}"#), None);
@@ -2305,11 +2305,11 @@ mod tests {
         // The pane shows the sentence, not the generic failure, and does not offer a retry loop.
         let mut s = TerminalSession::new();
         s.fail(ClientError::Refused(SCOPE_DENIED).to_string());
-        assert_eq!(crate::ui::term_pane::view_from_state(&s.state), crate::ui::term_pane::TermView::Failed(SCOPE_DENIED));
+        assert_eq!(crate::app::ui::term_pane::view_from_state(&s.state), crate::app::ui::term_pane::TermView::Failed(SCOPE_DENIED));
         s.fail("websocket: connection reset");
         assert_eq!(
-            crate::ui::term_pane::view_from_state(&s.state),
-            crate::ui::term_pane::TermView::Failed(crate::ui::term_pane::FAILED)
+            crate::app::ui::term_pane::view_from_state(&s.state),
+            crate::app::ui::term_pane::TermView::Failed(crate::app::ui::term_pane::FAILED)
         );
     }
 }

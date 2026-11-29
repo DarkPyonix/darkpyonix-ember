@@ -1,7 +1,7 @@
 //! Extension webviews on the wire (SPEC FR-E8, INTENT D44, `docs/design/EDITOR-WEBVIEWS.md`).
 //!
 //! The extension host drives webviews through four main-thread actors and expects four of its own
-//! to be called back. The shapes below are `extHost.protocol.ts` at [`crate::PINNED_COMMIT`]
+//! to be called back. The shapes below are `extHost.protocol.ts` at [`crate::editor_conn::PINNED_COMMIT`]
 //! (Code-OSS 1.139.1), lines 1013-1239:
 //!
 //! | actor | methods decoded here |
@@ -25,12 +25,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::exthost::{arg_json, Call};
-use crate::rpc::{Arg, IncomingRequest};
-use crate::uri::UriComponents;
-use crate::{Error, Result};
+use crate::editor_conn::exthost::{arg_json, Call};
+use crate::editor_conn::rpc::{Arg, IncomingRequest};
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::{Error, Result};
 
-/// Proxy identifier names of the webview actors (numbered in [`crate::rpc_ids`]).
+/// Proxy identifier names of the webview actors (numbered in [`crate::editor_conn::rpc_ids`]).
 pub mod proxy {
     pub const MAIN_THREAD_WEBVIEWS: &str = "MainThreadWebviews";
     pub const MAIN_THREAD_WEBVIEW_PANELS: &str = "MainThreadWebviewPanels";
@@ -537,14 +537,14 @@ pub fn create_custom_document(resource: &UriComponents, view_type: &str) -> Call
     Call::new(
         proxy::EXT_HOST_CUSTOM_EDITORS,
         "$createCustomDocument",
-        vec![crate::exthost::j(resource), Arg::Json(view_type.into()), Arg::Undefined, Arg::Undefined],
+        vec![crate::editor_conn::exthost::j(resource), Arg::Json(view_type.into()), Arg::Undefined, Arg::Undefined],
     )
     .cancellable()
 }
 
 /// `ExtHostCustomEditors.$disposeCustomDocument(resource, viewType)`.
 pub fn dispose_custom_document(resource: &UriComponents, view_type: &str) -> Call {
-    Call::new(proxy::EXT_HOST_CUSTOM_EDITORS, "$disposeCustomDocument", vec![crate::exthost::j(resource), Arg::Json(view_type.into())])
+    Call::new(proxy::EXT_HOST_CUSTOM_EDITORS, "$disposeCustomDocument", vec![crate::editor_conn::exthost::j(resource), Arg::Json(view_type.into())])
 }
 
 /// `ExtHostCustomEditors.$undo(resource, viewType, editId, isDirty)`.
@@ -553,7 +553,7 @@ pub fn undo_custom_document(resource: &UriComponents, view_type: &str, edit_id: 
         proxy::EXT_HOST_CUSTOM_EDITORS,
         "$undo",
         vec![
-            crate::exthost::j(resource),
+            crate::editor_conn::exthost::j(resource),
             Arg::Json(view_type.into()),
             Arg::Json(edit_id.into()),
             Arg::Json(is_dirty.into()),
@@ -567,7 +567,7 @@ pub fn redo_custom_document(resource: &UriComponents, view_type: &str, edit_id: 
         proxy::EXT_HOST_CUSTOM_EDITORS,
         "$redo",
         vec![
-            crate::exthost::j(resource),
+            crate::editor_conn::exthost::j(resource),
             Arg::Json(view_type.into()),
             Arg::Json(edit_id.into()),
             Arg::Json(is_dirty.into()),
@@ -580,7 +580,7 @@ pub fn save_custom_document(resource: &UriComponents, view_type: &str) -> Call {
     Call::new(
         proxy::EXT_HOST_CUSTOM_EDITORS,
         "$onSave",
-        vec![crate::exthost::j(resource), Arg::Json(view_type.into())],
+        vec![crate::editor_conn::exthost::j(resource), Arg::Json(view_type.into())],
     )
     .cancellable()
 }
@@ -590,7 +590,7 @@ pub fn revert_custom_document(resource: &UriComponents, view_type: &str) -> Call
     Call::new(
         proxy::EXT_HOST_CUSTOM_EDITORS,
         "$revert",
-        vec![crate::exthost::j(resource), Arg::Json(view_type.into())],
+        vec![crate::editor_conn::exthost::j(resource), Arg::Json(view_type.into())],
     )
     .cancellable()
 }
@@ -613,7 +613,7 @@ pub fn resolve_custom_editor(
         proxy::EXT_HOST_CUSTOM_EDITORS,
         "$resolveCustomEditor",
         vec![
-            crate::exthost::j(resource),
+            crate::editor_conn::exthost::j(resource),
             Arg::Json(handle.into()),
             Arg::Json(view_type.into()),
             Arg::Json(init),

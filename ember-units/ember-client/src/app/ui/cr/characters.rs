@@ -20,13 +20,13 @@ use compose_rust::{
     reduced_motion,
 };
 
-pub use crate::ui::characters::{
+pub use crate::app::ui::characters::{
     crown_shown, family_of, svg, CharSpec, CharState, CharStyle, Family,
 };
 
 use super::components::{Label, Txt};
 use super::theme::*;
-use crate::ui::coexist::shared_ui;
+use crate::app::ui::coexist::shared_ui;
 
 thread_local! {
     /// Drawn documents by their text. The toolkit takes `'static` bytes, so each distinct
@@ -97,7 +97,7 @@ pub fn Character(
 ) {
     let theme = ember_theme();
     // The server's value first, this device's choice only as a fallback (FR-L26).
-    let (server, server_overrides) = crate::services::try_services()
+    let (server, server_overrides) = crate::app::services::try_services()
         .map(|s| {
             s.client.read(|st| {
                 st.project(project)
@@ -107,8 +107,8 @@ pub fn Character(
         })
         .unwrap_or((None, None));
     let prefs = shared_ui().prefs.get();
-    let style = crate::ui::project::effective_style(server.as_deref(), prefs.saved_character_style(project));
-    let overrides = crate::ui::characters::effective_character_overrides(
+    let style = crate::app::ui::project::effective_style(server.as_deref(), prefs.saved_character_style(project));
+    let overrides = crate::app::ui::characters::effective_character_overrides(
         server_overrides.as_ref(),
         prefs.saved_character_overrides(project),
     );
@@ -122,7 +122,7 @@ pub fn Character(
         dark: theme.scheme == Scheme::Dark,
         pin: None,
     };
-    let spec = crate::ui::characters::apply_character_override(base, project, overrides.get(name));
+    let spec = crate::app::ui::characters::apply_character_override(base, project, overrides.get(name));
     let anim = if reduced_motion() == ReducedMotion::On {
         None
     } else {
@@ -147,7 +147,7 @@ pub fn Character(
 fn draw_with_modifier(spec: &CharSpec, modifier: Modifier) {
     // The root fills the image box (SVG root sizes are pixels, so a dp number drew small on
     // Android, compose-rust#677); the modifier sets the box.
-    let doc = svg(spec).replacen("width=\"100\" height=\"100\"", crate::ui::shell::FILL_BOX, 1);
+    let doc = svg(spec).replacen("width=\"100\" height=\"100\"", crate::app::ui::shell::FILL_BOX, 1);
     let id = compose_rust::asset(AssetKind::Svg, doc_bytes(doc));
     { use ::compose_rust::ui::Image; Image!(id, modifier = modifier) };
 }
@@ -203,7 +203,7 @@ pub fn style_picker_height(columns: usize) -> f32 {
 /// a radio button; a pick goes to `on_pick`, and the sheet keeps it in its draft and saves it
 /// with 저장 or 만들기 (FR-L26).
 pub fn StylePicker(seed_name: &str, current: CharStyle, on_pick: impl FnMut(CharStyle) + Clone + 'static) {
-    let columns = style_picker_columns(crate::ui::window_size::current_window_size().width_dp);
+    let columns = style_picker_columns(crate::app::ui::window_size::current_window_size().width_dp);
     StyleGrid(seed_name, current, columns, on_pick);
 }
 
@@ -320,7 +320,7 @@ mod tests {
     fn fr_l26_1_card_sends_its_description_lines_and_height_per_column_count() {
         use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
         use compose_rust::PropertyKind;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for (columns, lines, height) in [(3usize, 3i64, 162.0f32), (2, 4, 180.0)] {
             let mut host = Host::new(move || {
                 Box::new(Recomposer::new(move || StyleGrid("ember", CharStyle::Crew, columns, |_| {})))
@@ -353,7 +353,7 @@ mod tests {
     fn fr_l26_1_each_style_is_one_bordered_clickable_card() {
         use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
         use compose_rust::PropertyKind;
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| StyleGrid("ember", CharStyle::Crew, 3, |_| {}))));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let clicks = batch
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn fr_l24_the_style_picker_lists_every_style_label() {
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| StylePicker("ember", CharStyle::Crew, |_| {}))));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let text: String = batch.iter().map(|m| format!("{m:?}")).collect();
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn fr_l22_character_renders_cleanly_for_animated_and_static_states() {
         use compose_rust::protocol::{decode_batch, Mutation};
-        let _guard = crate::services::test_guard();
+        let _guard = crate::app::services::test_guard();
         for state in CharState::ALL {
             let mut host = Host::new(move || {
                 Box::new(Recomposer::new(move || {

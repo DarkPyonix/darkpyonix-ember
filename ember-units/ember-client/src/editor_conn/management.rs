@@ -14,9 +14,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ipc::{IpcClient, IpcValue};
-use crate::uri::UriComponents;
-use crate::Result;
+use crate::editor_conn::ipc::{IpcClient, IpcValue};
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::Result;
 
 pub const ENV_CHANNEL: &str = "remoteextensionsenvironment";
 pub const SCANNER_CHANNEL: &str = "remoteExtensionsScanner";

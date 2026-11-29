@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlDom, NodeId};
 
-use crate::ui::editor_terminals::{Load, StripView};
+use crate::app::ui::editor_terminals::{Load, StripView};
 
 thread_local! {
     static VIEW: RefCell<Option<StripView>> = const { RefCell::new(None) };
@@ -78,7 +78,7 @@ fn fr_l31_23_plus_is_shown_in_every_strip_state() {
 
 #[test]
 fn fr_l31_23_plus_never_scrolls_with_the_tabs() {
-    let css = include_str!("../../assets/editor/editor.css");
+    let css = include_str!("../../../assets/editor/editor.css");
     assert!(css.contains(".ed-tstrip>.ed-tnew{flex:0 0 auto"), "the + keeps its size");
     assert!(css.contains(".ed-tstrip>.ed-tsub{flex:1 1 auto;min-width:0}"), "the tab list takes the room and scrolls");
     assert!(

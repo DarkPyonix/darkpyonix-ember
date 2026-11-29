@@ -23,8 +23,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::connection::{ConnEvent, Connection, ConnectionHandle};
-use crate::{Error, RemoteError, Result};
+use crate::editor_conn::connection::{ConnEvent, Connection, ConnectionHandle};
+use crate::editor_conn::{Error, RemoteError, Result};
 
 /// `DataType` (L242-250).
 mod data_type {
@@ -241,7 +241,7 @@ pub fn decode_message(buf: &[u8]) -> Result<(IpcValue, IpcValue)> {
 /// Connection-level state changes surfaced to the owner (who decides about reconnecting).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcLifecycle {
-    Lost(crate::connection::LostReason),
+    Lost(crate::editor_conn::connection::LostReason),
     Disconnected,
 }
 

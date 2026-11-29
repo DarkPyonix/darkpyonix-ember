@@ -27,5 +27,5 @@ How (fontTools 4.68.0, run with uv):
        --layout-features='*' --name-IDs='*' --name-legacy --name-languages='*' \
        --notdef-outline --output-file=Inter-<Weight>.otf
 
-ember-units/ember-client/app/tests/fonts.rs checks that Inter still draws the Latin it drew and that Inter with
+ember-units/ember-client/tests/fonts.rs checks that Inter still draws the Latin it drew and that Inter with
 Pretendard still draws every code point the unmodified stack drew in the ranges it tests.

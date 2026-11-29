@@ -1,9 +1,9 @@
 //! `EditorSession`: one workspace on one computer's OSE server, driven for one editor window.
 //!
-//! [`EditorSession::connect`] does what `ember-units/ember-client/editor-conn/tests/live_ose.rs` proved works against a
+//! [`EditorSession::connect`] does what `ember-units/ember-client/tests/live_ose.rs` proved works against a
 //! real OSE server (steps 1-4 there):
 //!
-//! 1. `GET /version` → must be `ember_editor_conn::PINNED_COMMIT` (else
+//! 1. `GET /version` → must be `crate::editor_conn::PINNED_COMMIT` (else
 //!    `UnsupportedServerVersion`: fall back to "Open in VS Code").
 //! 2. Management connection → IPC → `getEnvironmentData`, `scanExtensions`, `remoteFilesystem`
 //!    `fileChange` subscription.
@@ -18,7 +18,7 @@
 //!
 //! A lost connection ends the session with [`SessionUpdate::ConnectionLost`]. The window reconnects
 //! by starting a new session and putting its buffers back with [`EditorSession::restore`] (FR-L31.6);
-//! `ember_editor_conn::handshake::reconnect_loop` (resuming the same sockets with the reconnection
+//! `crate::editor_conn::handshake::reconnect_loop` (resuming the same sockets with the reconnection
 //! token) is not used, because the session drops its connection state when the socket goes.
 //! Not yet: several workspace folders, configuration changes at runtime.
 
@@ -27,27 +27,27 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ember_editor_conn::exthost::{self, InitDataParams, WorkspaceData, WorkspaceFolder};
-use ember_editor_conn::handshake::{self, ConnectOptions, ConnectionType, ExtensionHostStartParams, Ticket};
-use ember_editor_conn::ipc::{IpcClient, IpcLifecycle};
-use ember_editor_conn::management::{self, RemoteAgentConnectionContext};
-use ember_editor_conn::remote_fs::{RemoteFs, WatchEvent, WatchOptions, WriteOptions};
-use ember_editor_conn::rpc::{Reply, RpcEvent, RpcPeer};
-use ember_editor_conn::uri::UriComponents;
-use ember_editor_conn::PINNED_VERSION;
+use crate::editor_conn::exthost::{self, InitDataParams, WorkspaceData, WorkspaceFolder};
+use crate::editor_conn::handshake::{self, ConnectOptions, ConnectionType, ExtensionHostStartParams, Ticket};
+use crate::editor_conn::ipc::{IpcClient, IpcLifecycle};
+use crate::editor_conn::management::{self, RemoteAgentConnectionContext};
+use crate::editor_conn::remote_fs::{RemoteFs, WatchEvent, WatchOptions, WriteOptions};
+use crate::editor_conn::rpc::{Reply, RpcEvent, RpcPeer};
+use crate::editor_conn::uri::UriComponents;
+use crate::editor_conn::PINNED_VERSION;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::coords::WidgetPos;
-use crate::engine::{CoreOptions, Effect, Input, SessionCore, SessionUpdate, Token};
-use crate::fallback::{ConnectOutcome, FallbackTarget};
-use crate::highlight::{HighlightJob, Worker};
-use crate::languages::LanguageRegistry;
-use crate::settings::{SettingSchema, SettingsLayer, SettingsScope, SettingsScopes};
-use crate::widget::WidgetEvent;
-use crate::Error;
+use crate::editor::coords::WidgetPos;
+use crate::editor::engine::{CoreOptions, Effect, Input, SessionCore, SessionUpdate, Token};
+use crate::editor::fallback::{ConnectOutcome, FallbackTarget};
+use crate::editor::highlight::{HighlightJob, Worker};
+use crate::editor::languages::LanguageRegistry;
+use crate::editor::settings::{SettingSchema, SettingsLayer, SettingsScope, SettingsScopes};
+use crate::editor::widget::WidgetEvent;
+use crate::editor::Error;
 
 /// How to reach the server and which workspace to open.
 #[derive(Debug, Clone)]
@@ -69,7 +69,7 @@ pub struct SessionConfig {
     pub app_language: String,
     /// The user scope of the settings (FR-L31.17): the client machine's `settings.json`, read by
     /// the caller. Dotted keys (`"json.validate.enable"`) and language blocks.
-    pub user_settings: crate::settings::SettingsLayer,
+    pub user_settings: crate::editor::settings::SettingsLayer,
     /// Files on the client machine the session may open as `vscode-userdata:` documents (the
     /// user's `settings.json` and `keybindings.json`). No other local file is ever read or
     /// written: an extension on the server can ask the session to open any URI.
@@ -92,15 +92,15 @@ pub struct SessionConfig {
     /// to case.
     pub disabled_extensions: Vec<String>,
     /// Backend for `MainThreadSecretState` (`$getPassword`, `$setPassword`, `$deletePassword`).
-    /// When `None`, the session uses [`crate::secret_state::default_secret_store`].
-    pub secret_store: Option<Arc<dyn crate::secret_state::SecretStore>>,
+    /// When `None`, the session uses [`crate::editor::secret_state::default_secret_store`].
+    pub secret_store: Option<Arc<dyn crate::editor::secret_state::SecretStore>>,
     /// Optional local directory for `MainThreadStorage` persistence (`globalState` and
     /// `workspaceState`). When `None` (default), storage persists under the server's
     /// `globalStorageHome` and `workspaceStorageHome` via `RemoteFs`.
     pub storage_dir: Option<std::path::PathBuf>,
     /// Optional shared broadcast bus for propagating `shared = true` (`globalState`) updates
     /// across sessions on the same server/storage scope via `ExtHostStorage.$acceptValue`.
-    pub storage_hub: Option<crate::storage::StorageHub>,
+    pub storage_hub: Option<crate::editor::storage::StorageHub>,
 }
 
 impl SessionConfig {
@@ -116,7 +116,7 @@ impl SessionConfig {
             workspace_path,
             workspace_name,
             app_language: "en".into(),
-            user_settings: crate::settings::SettingsLayer::default(),
+            user_settings: crate::editor::settings::SettingsLayer::default(),
             user_files: Vec::new(),
             server_settings: false,
             core: CoreOptions::default(),
@@ -134,7 +134,7 @@ impl SessionConfig {
         self
     }
 
-    pub fn with_secret_store(mut self, store: Arc<dyn crate::secret_state::SecretStore>) -> Self {
+    pub fn with_secret_store(mut self, store: Arc<dyn crate::editor::secret_state::SecretStore>) -> Self {
         self.secret_store = Some(store);
         self
     }
@@ -185,17 +185,17 @@ async fn read_server_layer(fs: &RemoteFs, uri: &UriComponents) -> (SettingsLayer
 /// The scope a server settings file's bytes hold, and why it is empty when they are not UTF-8 or do
 /// not parse (`None` for a file that parses).
 pub fn server_layer_from_bytes(bytes: &[u8]) -> (SettingsLayer, Option<String>) {
-    let Ok((text, _bom)) = crate::document::decode(bytes) else {
+    let Ok((text, _bom)) = crate::editor::document::decode(bytes) else {
         return (SettingsLayer::default(), Some("UTF-8 텍스트가 아닙니다".to_string()));
     };
-    match crate::settings::parse_layer(&text) {
+    match crate::editor::settings::parse_layer(&text) {
         Ok(layer) => (layer, None),
         Err(e) => (SettingsLayer::default(), Some(e.to_string())),
     }
 }
 
 /// Whether a file-channel error says the file is not there.
-fn is_not_found(error: &ember_editor_conn::Error) -> bool {
+fn is_not_found(error: &crate::editor_conn::Error) -> bool {
     let text = error.to_string().to_lowercase();
     text.contains("entrynotfound") || text.contains("enoent") || text.contains("filenotfound") || text.contains("no such file")
 }
@@ -225,13 +225,13 @@ pub struct EditorSession {
     ipc: IpcClient,
     app_language: String,
     /// Every extension the connect-time scan found, disabled ones included.
-    installed: Vec<crate::extensions::InstalledExtension>,
+    installed: Vec<crate::editor::extensions::InstalledExtension>,
     /// The extensions the extension host was started with (the scan without the disabled ids).
-    running: Vec<crate::extensions::InstalledExtension>,
+    running: Vec<crate::editor::extensions::InstalledExtension>,
     /// The debuggers the running extensions contribute (FR-L31.42).
-    debuggers: Vec<crate::debugger::launch::DebuggerContribution>,
+    debuggers: Vec<crate::editor::debugger::launch::DebuggerContribution>,
     /// The problem matchers of tasks: Code-OSS's and the running extensions' (FR-L31.42).
-    problem_matchers: std::sync::Arc<crate::problem_matcher::Registry>,
+    problem_matchers: std::sync::Arc<crate::editor::problem_matcher::Registry>,
     task: Option<JoinHandle<()>>,
     /// The settings the extension host was started with (FR-L31.17).
     settings: SettingsScopes,
@@ -293,7 +293,7 @@ impl EditorSession {
 
     /// Connect with `dial`, checking the server version at connect time and falling back to the VS
     /// Code target ([`ConnectOutcome::Fallback`]) when the server commit differs from
-    /// [`ember_editor_conn::PINNED_COMMIT`] or is unknown.
+    /// [`crate::editor_conn::PINNED_COMMIT`] or is unknown.
     pub async fn connect_or_fallback<D, F, S>(config: SessionConfig, dial: D) -> Result<ConnectOutcome, Error>
     where
         D: Fn() -> F,
@@ -315,7 +315,7 @@ impl EditorSession {
     }
 
     /// Connect with `dial` opening a fresh byte stream to the server each time it is called (three
-    /// times: `GET /version`, management, extension host). TCP, TLS or an ember-transport stream.
+    /// times: `GET /version`, management, extension host). TCP, TLS or an ember-network transport stream.
     pub async fn connect<D, F, S>(config: SessionConfig, dial: D) -> Result<(Self, mpsc::UnboundedReceiver<SessionUpdate>), Error>
     where
         D: Fn() -> F,
@@ -348,8 +348,8 @@ impl EditorSession {
         let (ipc, ipc_lifecycle) = IpcClient::start(mconn, ctx);
         let env = management::get_environment_data(&ipc, &authority, None).await?;
         let storage_roots = match &config.storage_dir {
-            Some(dir) => crate::storage::StorageRoots::from_local_dir(dir, &authority, &config.workspace_path),
-            None => crate::storage::StorageRoots::from_env(
+            Some(dir) => crate::editor::storage::StorageRoots::from_local_dir(dir, &authority, &config.workspace_path),
+            None => crate::editor::storage::StorageRoots::from_env(
                 &authority,
                 &env.global_storage_home,
                 &env.workspace_storage_home,
@@ -358,20 +358,20 @@ impl EditorSession {
         };
         let local_storage = config.storage_dir.is_some();
         let storage_hub = config.storage_hub.clone();
-        let storage_session_id = storage_hub.as_ref().map_or(0, crate::storage::StorageHub::next_session_id);
-        let storage_rx = storage_hub.as_ref().map(crate::storage::StorageHub::subscribe);
+        let storage_session_id = storage_hub.as_ref().map_or(0, crate::editor::storage::StorageHub::next_session_id);
+        let storage_rx = storage_hub.as_ref().map(crate::editor::storage::StorageHub::subscribe);
         // `IRemoteAgentEnvironment.settingsPath` (remoteAgentEnvironment.ts): the server's Machine settings.json.
         let machine_settings_path =
             env.raw.get("settingsPath").and_then(|u| u.get("path")).and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_owned);
         let scanned = management::scan_extensions(&ipc, &config.app_language).await?;
-        let installed = crate::extensions::parse_installed(&scanned);
+        let installed = crate::editor::extensions::parse_installed(&scanned);
         // A disabled extension is listed but not run: the extension host, the commands, the
         // languages and the grammars below only see the enabled ones (FR-L31.14).
-        let extensions = crate::extensions::enabled_only(&scanned, &config.disabled_extensions);
+        let extensions = crate::editor::extensions::enabled_only(&scanned, &config.disabled_extensions);
         drop(scanned);
-        let running = crate::extensions::parse_installed(&extensions);
-        let debuggers = crate::debugger::launch::contributed_debuggers(&extensions);
-        let problem_matchers = std::sync::Arc::new(crate::problem_matcher::Registry::with_extensions(&extensions));
+        let running = crate::editor::extensions::parse_installed(&extensions);
+        let debuggers = crate::editor::debugger::launch::contributed_debuggers(&extensions);
+        let problem_matchers = std::sync::Arc::new(crate::editor::problem_matcher::Registry::with_extensions(&extensions));
         let fs = Arc::new(RemoteFs::new(ipc.clone()));
         let changes = fs.subscribe_changes().await?;
 
@@ -382,7 +382,7 @@ impl EditorSession {
         // every file below the folder, so `Effect::Watch` asks for nothing more there. A request
         // for one file is served with `fs.watch()`, which the OSE refuses on macOS for every path
         // below `/Volumes/` (#789). A failure is not fatal: files are then watched one by one.
-        let workspace_watch = match fs.watch(&ws_uri, &crate::watch::workspace_watch_options()).await {
+        let workspace_watch = match fs.watch(&ws_uri, &crate::editor::watch::workspace_watch_options()).await {
             Ok(_) => Some(config.workspace_path.clone()),
             Err(e) => {
                 tracing::warn!("ember-editor: cannot watch the workspace folder {}: {e}", ws_uri.path);
@@ -413,7 +413,7 @@ impl EditorSession {
         }
         .to_json();
         let mut init = init;
-        ember_editor_conn::trust::restrict_init_data(&mut init, &extensions, config.workspace_trusted);
+        crate::editor_conn::trust::restrict_init_data(&mut init, &extensions, config.workspace_trusted);
         let (peer, rpc_events) = exthost::initialize(econn, &init).await?;
 
         // The driver answers extension-host requests from here on, including any made while the
@@ -423,14 +423,14 @@ impl EditorSession {
 
         // Settings (FR-L31.17): the defaults every extension and Ember register, the caller's user
         // scope, and the server's two files when asked for.
-        let catalogue = crate::settings::setting_catalogue(&extensions);
+        let catalogue = crate::editor::settings::setting_catalogue(&extensions);
         let mut default_values: Vec<(String, Value)> = Vec::new();
         let mut scope_table: Vec<(String, Option<u8>)> = Vec::new();
         for (key, default, scope) in exthost::contributed_configuration_defaults(&extensions) {
             default_values.push((key.clone(), default));
             scope_table.push((key, scope));
         }
-        for schema in crate::settings::ember_settings() {
+        for schema in crate::editor::settings::ember_settings() {
             // The start-up options stay the defaults of the three settings they cover.
             let default = match schema.key.as_str() {
                 "editor.tabSize" => json!(config.core.tab_width),
@@ -448,19 +448,19 @@ impl EditorSession {
         };
         let (mut workspace_settings_error, mut machine_settings_error) = (None, None);
         if config.server_settings {
-            let workspace_file = format!("{}/{}", workspace_path.trim_end_matches('/'), crate::settings::WORKSPACE_SETTINGS_FILE);
+            let workspace_file = format!("{}/{}", workspace_path.trim_end_matches('/'), crate::editor::settings::WORKSPACE_SETTINGS_FILE);
             (settings.workspace, workspace_settings_error) = read_server_layer(&fs, &UriComponents::remote(&authority, &workspace_file)).await;
             if let Some(path) = &machine_settings_path {
                 (settings.remote, machine_settings_error) = read_server_layer(&fs, &UriComponents::remote(&authority, path)).await;
             }
         }
-        let commands = crate::commands::parse_contributed_commands(&extensions);
+        let commands = crate::editor::commands::parse_contributed_commands(&extensions);
         let mut core = SessionCore::new(LanguageRegistry::from_extensions(&extensions), config.core.clone(), Instant::now());
         core.set_settings(settings.clone());
         core.set_workspace_folder(workspace.folders[0].uri.clone());
-        core.set_grammar_catalog(crate::textmate::GrammarCatalog::from_extensions(&extensions));
-        core.set_workspace_trust(crate::trust::WorkspaceTrust::new(config.workspace_trusted, extensions.clone()));
-        let secrets = config.secret_store.clone().unwrap_or_else(crate::secret_state::default_secret_store);
+        core.set_grammar_catalog(crate::editor::textmate::GrammarCatalog::from_extensions(&extensions));
+        core.set_workspace_trust(crate::editor::trust::WorkspaceTrust::new(config.workspace_trusted, extensions.clone()));
+        let secrets = config.secret_store.clone().unwrap_or_else(crate::editor::secret_state::default_secret_store);
         let global_storage_dir = storage_roots.global_dir.clone();
         let local_storage_watch_dir = local_storage.then(|| std::path::PathBuf::from(&storage_roots.global_dir.path));
         core.set_storage_roots(storage_roots);
@@ -487,7 +487,7 @@ impl EditorSession {
             commands,
             settings: settings.clone(),
             scope_table: scope_table.clone(),
-            user_files: config.user_files.iter().map(|p| crate::settings::user_data_uri(p).key()).collect(),
+            user_files: config.user_files.iter().map(|p| crate::editor::settings::user_data_uri(p).key()).collect(),
         };
         let task = tokio::spawn(driver.run(rx, rpc_events, changes, ipc_lifecycle, storage_rx));
 
@@ -501,26 +501,26 @@ impl EditorSession {
     }
 
     /// Every extension the connect-time scan found, disabled ones included (FR-L31.14).
-    pub fn installed_extensions(&self) -> &[crate::extensions::InstalledExtension] {
+    pub fn installed_extensions(&self) -> &[crate::editor::extensions::InstalledExtension] {
         &self.installed
     }
 
     /// The extensions the extension host was started with: what is running until it restarts.
-    pub fn running_extensions(&self) -> &[crate::extensions::InstalledExtension] {
+    pub fn running_extensions(&self) -> &[crate::editor::extensions::InstalledExtension] {
         &self.running
     }
 
     /// The debuggers the running extensions contribute, for creating `launch.json` (FR-L31.42).
-    pub fn debuggers(&self) -> &[crate::debugger::launch::DebuggerContribution] {
+    pub fn debuggers(&self) -> &[crate::editor::debugger::launch::DebuggerContribution] {
         &self.debuggers
     }
 
     /// Reads the scan again on the management connection (`remoteExtensionsScanner.scanExtensions`),
     /// for the list after an install or an uninstall. The extension host is not told: what it runs
     /// stays [`EditorSession::running_extensions`] until it starts again.
-    pub async fn rescan_extensions(&self) -> Result<Vec<crate::extensions::InstalledExtension>, Error> {
+    pub async fn rescan_extensions(&self) -> Result<Vec<crate::editor::extensions::InstalledExtension>, Error> {
         let scanned = management::scan_extensions(&self.ipc, &self.app_language).await.map_err(Error::Conn)?;
-        Ok(crate::extensions::parse_installed(&scanned))
+        Ok(crate::editor::extensions::parse_installed(&scanned))
     }
 
     /// The settings the extension host was started with: the defaults, the user scope the caller
@@ -538,7 +538,7 @@ impl EditorSession {
     pub fn server_settings_path(&self, file: ServerSettingsFile) -> Option<String> {
         match file {
             ServerSettingsFile::Workspace => {
-                Some(format!("{}/{}", self.workspace_path.trim_end_matches('/'), crate::settings::WORKSPACE_SETTINGS_FILE))
+                Some(format!("{}/{}", self.workspace_path.trim_end_matches('/'), crate::editor::settings::WORKSPACE_SETTINGS_FILE))
             }
             ServerSettingsFile::Machine => self.machine_settings_path.clone(),
         }
@@ -558,7 +558,7 @@ impl EditorSession {
         let Some(path) = self.server_settings_path(file) else { return Ok(None) };
         match self.fs.read_file(&self.uri(&path)).await {
             Ok(bytes) => {
-                let (text, _bom) = crate::document::decode(&bytes)
+                let (text, _bom) = crate::editor::document::decode(&bytes)
                     .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8")))?;
                 Ok(Some(text))
             }
@@ -588,7 +588,7 @@ impl EditorSession {
     pub fn document_uri(&self, path: &str) -> UriComponents {
         self.user_files
             .iter()
-            .map(|file| crate::settings::user_data_uri(file))
+            .map(|file| crate::editor::settings::user_data_uri(file))
             .find(|uri| uri.path == path)
             .unwrap_or_else(|| self.uri(path))
     }
@@ -620,7 +620,7 @@ impl EditorSession {
     }
 
     /// Stat a file or directory on the remote server.
-    pub async fn stat(&self, uri: &UriComponents) -> Result<ember_editor_conn::remote_fs::Stat, Error> {
+    pub async fn stat(&self, uri: &UriComponents) -> Result<crate::editor_conn::remote_fs::Stat, Error> {
         self.fs.stat(uri).await.map_err(Error::Conn)
     }
 
@@ -633,7 +633,7 @@ impl EditorSession {
         }
         let rest = match target_dir.strip_prefix(ws) {
             Some(r) if r.starts_with('/') => &r[1..],
-            _ => return Err(Error::Path(crate::paths::PathError::OutsideFolder)),
+            _ => return Err(Error::Path(crate::editor::paths::PathError::OutsideFolder)),
         };
         let mut current = ws.to_string();
         for part in rest.split('/') {
@@ -643,8 +643,8 @@ impl EditorSession {
             current.push('/');
             current.push_str(part);
             let stat = self.fs.stat(&self.uri(&current)).await.map_err(Error::Conn)?;
-            if stat.file_type & ember_editor_conn::remote_fs::file_type::SYMBOLIC_LINK != 0 {
-                return Err(Error::Path(crate::paths::PathError::Symlink));
+            if stat.file_type & crate::editor_conn::remote_fs::file_type::SYMBOLIC_LINK != 0 {
+                return Err(Error::Path(crate::editor::paths::PathError::Symlink));
             }
         }
         Ok(())
@@ -653,7 +653,7 @@ impl EditorSession {
     /// Creates an empty file named `name` in the directory `parent`. Never overwrites: an existing
     /// file is an error. Returns the new path.
     pub async fn create_file(&self, parent: &str, name: &str) -> Result<String, Error> {
-        let path = crate::paths::child_path(&self.workspace_path, parent, name).map_err(Error::Path)?;
+        let path = crate::editor::paths::child_path(&self.workspace_path, parent, name).map_err(Error::Path)?;
         self.refuse_symlink_ancestors(parent).await?;
         let opts = WriteOptions { create: true, overwrite: false, unlock: false, atomic: false };
         self.fs.write_file(&self.uri(&path), Vec::new(), &opts).await.map_err(Error::Conn)?;
@@ -662,16 +662,16 @@ impl EditorSession {
 
     /// Reads the UTF-8 text of `path` on the remote server.
     pub async fn read_file_text(&self, path: &str) -> Result<String, Error> {
-        let path = crate::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
+        let path = crate::editor::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
         let bytes = self.fs.read_file(&self.uri(&path)).await.map_err(Error::Conn)?;
-        let (text, _bom) = crate::document::decode(&bytes)
+        let (text, _bom) = crate::editor::document::decode(&bytes)
             .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not UTF-8")))?;
         Ok(text)
     }
 
     /// Writes content to `path`. Creates or overwrites the file.
     pub async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), Error> {
-        let path = crate::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
+        let path = crate::editor::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
         let opts = WriteOptions { create: true, overwrite: true, unlock: false, atomic: false };
         self.fs.write_file(&self.uri(&path), content.to_vec(), &opts).await.map_err(Error::Conn)?;
         Ok(())
@@ -679,7 +679,7 @@ impl EditorSession {
 
     /// Creates a directory named `name` in the directory `parent`. Returns the new path.
     pub async fn create_dir(&self, parent: &str, name: &str) -> Result<String, Error> {
-        let path = crate::paths::child_path(&self.workspace_path, parent, name).map_err(Error::Path)?;
+        let path = crate::editor::paths::child_path(&self.workspace_path, parent, name).map_err(Error::Path)?;
         self.refuse_symlink_ancestors(parent).await?;
         self.fs.mkdir(&self.uri(&path)).await.map_err(Error::Conn)?;
         Ok(path)
@@ -688,14 +688,14 @@ impl EditorSession {
     /// Renames `path` to `new_name` in the same directory. Never overwrites. A symbolic link is
     /// renamed itself. Refuses rename if any open document at or below `path` is dirty. Returns the new path.
     pub async fn rename_path(&self, path: &str, new_name: &str) -> Result<String, Error> {
-        let to = crate::paths::renamed_path(&self.workspace_path, path, new_name).map_err(Error::Path)?;
-        let from = crate::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
+        let to = crate::editor::paths::renamed_path(&self.workspace_path, path, new_name).map_err(Error::Path)?;
+        let from = crate::editor::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
         let parent = parent_of_path(&from);
         self.refuse_symlink_ancestors(&parent).await?;
         let (tx, rx) = oneshot::channel();
         self.send(Command::CheckDirty { prefix: from.clone(), reply: tx })?;
         if rx.await.map_err(|_| Error::Closed)? {
-            return Err(Error::Path(crate::paths::PathError::Dirty));
+            return Err(Error::Path(crate::editor::paths::PathError::Dirty));
         }
         self.fs.rename(&self.uri(&from), &self.uri(&to), false).await.map_err(Error::Conn)?;
         Ok(to)
@@ -704,25 +704,25 @@ impl EditorSession {
     /// Deletes one file or directory (a directory with everything in it). There is no trash: it
     /// cannot be undone. A symbolic link is removed itself and never recursed into.
     pub async fn delete_path(&self, path: &str, is_dir: bool) -> Result<(), Error> {
-        let path = crate::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
+        let path = crate::editor::paths::target_path(&self.workspace_path, path).map_err(Error::Path)?;
         let parent = parent_of_path(&path);
         self.refuse_symlink_ancestors(&parent).await?;
         let stat = self.fs.stat(&self.uri(&path)).await.map_err(Error::Conn)?;
-        let is_link = stat.file_type & ember_editor_conn::remote_fs::file_type::SYMBOLIC_LINK != 0;
-        let opts = ember_editor_conn::remote_fs::DeleteOptions { recursive: is_dir && !is_link, use_trash: false, atomic: false };
+        let is_link = stat.file_type & crate::editor_conn::remote_fs::file_type::SYMBOLIC_LINK != 0;
+        let opts = crate::editor_conn::remote_fs::DeleteOptions { recursive: is_dir && !is_link, use_trash: false, atomic: false };
         self.fs.delete(&self.uri(&path), &opts).await.map_err(Error::Conn)
     }
 
     /// Moves a file or directory at `src` into `dest_dir`.
     pub async fn move_path(&self, src: &str, dest_dir: &str) -> Result<String, Error> {
-        let from = crate::paths::target_path(&self.workspace_path, src).map_err(Error::Path)?;
+        let from = crate::editor::paths::target_path(&self.workspace_path, src).map_err(Error::Path)?;
         self.refuse_symlink_ancestors(&parent_of_path(&from)).await?;
         self.refuse_symlink_ancestors(dest_dir).await?;
-        let to = crate::paths::paste_destination(&self.workspace_path, &from, dest_dir, &[], true).map_err(Error::Path)?;
+        let to = crate::editor::paths::paste_destination(&self.workspace_path, &from, dest_dir, &[], true).map_err(Error::Path)?;
         let (tx, rx) = oneshot::channel();
         self.send(Command::CheckDirty { prefix: from.clone(), reply: tx })?;
         if rx.await.map_err(|_| Error::Closed)? {
-            return Err(Error::Path(crate::paths::PathError::Dirty));
+            return Err(Error::Path(crate::editor::paths::PathError::Dirty));
         }
         self.fs.rename(&self.uri(&from), &self.uri(&to), false).await.map_err(Error::Conn)?;
         Ok(to)
@@ -734,10 +734,10 @@ impl EditorSession {
         let opts = WriteOptions { create: true, overwrite: false, unlock: false, atomic: false };
         while let Some((src, dst)) = stack.pop() {
             let stat = self.fs.stat(&self.uri(&src)).await.map_err(Error::Conn)?;
-            if stat.file_type & ember_editor_conn::remote_fs::file_type::SYMBOLIC_LINK != 0 {
-                return Err(Error::Path(crate::paths::PathError::Symlink));
+            if stat.file_type & crate::editor_conn::remote_fs::file_type::SYMBOLIC_LINK != 0 {
+                return Err(Error::Path(crate::editor::paths::PathError::Symlink));
             }
-            if stat.file_type & ember_editor_conn::remote_fs::file_type::DIRECTORY != 0 {
+            if stat.file_type & crate::editor_conn::remote_fs::file_type::DIRECTORY != 0 {
                 self.fs.mkdir(&self.uri(&dst)).await.map_err(Error::Conn)?;
                 let entries = self.fs.readdir(&self.uri(&src)).await.map_err(Error::Conn)?;
                 for (name, _) in entries {
@@ -755,13 +755,13 @@ impl EditorSession {
 
     /// Copies a file or directory at `src` into `dest_dir`.
     pub async fn copy_path(&self, src: &str, dest_dir: &str) -> Result<String, Error> {
-        let from = crate::paths::target_path(&self.workspace_path, src).map_err(Error::Path)?;
-        let dest_norm = crate::paths::folder_path(&self.workspace_path, dest_dir).map_err(Error::Path)?;
+        let from = crate::editor::paths::target_path(&self.workspace_path, src).map_err(Error::Path)?;
+        let dest_norm = crate::editor::paths::folder_path(&self.workspace_path, dest_dir).map_err(Error::Path)?;
         self.refuse_symlink_ancestors(&parent_of_path(&from)).await?;
         self.refuse_symlink_ancestors(&dest_norm).await?;
         let entries = self.fs.readdir(&self.uri(&dest_norm)).await.map_err(Error::Conn)?;
         let existing: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-        let to = crate::paths::paste_destination(&self.workspace_path, &from, &dest_norm, &existing, false).map_err(Error::Path)?;
+        let to = crate::editor::paths::paste_destination(&self.workspace_path, &from, &dest_norm, &existing, false).map_err(Error::Path)?;
         self.copy_entry(&from, &to).await?;
         Ok(to)
     }
@@ -819,7 +819,7 @@ impl EditorSession {
 
     /// Search the workspace folder (FR-E7): answered with [`SessionUpdate::SearchHits`] and one
     /// [`SessionUpdate::SearchDone`] for `id`. A running search is cancelled.
-    pub fn search(&self, id: u64, request: crate::search::SearchRequest) -> Result<(), Error> {
+    pub fn search(&self, id: u64, request: crate::editor::search::SearchRequest) -> Result<(), Error> {
         let folder = self.workspace_uri();
         self.send(Command::Input(Input::Search { id, request, folder }))
     }
@@ -841,19 +841,19 @@ impl EditorSession {
     }
 
     /// Replace the chosen matches (FR-E7); answered with [`SessionUpdate::ReplaceDone`].
-    pub fn replace(&self, id: u64, request: crate::search::ReplaceRequest) -> Result<(), Error> {
+    pub fn replace(&self, id: u64, request: crate::editor::search::ReplaceRequest) -> Result<(), Error> {
         self.send(Command::Input(Input::Replace { id, request }))
     }
 
     /// Change the line ending of an open document (FR-L31.7); answered with
     /// [`SessionUpdate::Format`] and [`SessionUpdate::Dirty`].
-    pub fn set_eol(&self, uri: UriComponents, eol: crate::text_format::Eol) -> Result<(), Error> {
+    pub fn set_eol(&self, uri: UriComponents, eol: crate::editor::text_format::Eol) -> Result<(), Error> {
         self.send(Command::Input(Input::SetEol { uri, eol }))
     }
 
     /// One choice of the indentation pick for an open document; answered with
     /// [`SessionUpdate::Indentation`], and for a conversion the widget's edits.
-    pub fn set_indentation(&self, uri: UriComponents, action: crate::indentation::IndentationAction) -> Result<(), Error> {
+    pub fn set_indentation(&self, uri: UriComponents, action: crate::editor::indentation::IndentationAction) -> Result<(), Error> {
         self.send(Command::Input(Input::SetIndentation { uri, action }))
     }
 
@@ -861,8 +861,8 @@ impl EditorSession {
     pub fn set_encoding(
         &self,
         uri: UriComponents,
-        encoding: crate::text_format::Encoding,
-        mode: crate::text_format::EncodingMode,
+        encoding: crate::editor::text_format::Encoding,
+        mode: crate::editor::text_format::EncodingMode,
     ) -> Result<(), Error> {
         self.send(Command::Input(Input::SetEncoding { uri, encoding, mode }))
     }
@@ -880,37 +880,37 @@ impl EditorSession {
     }
 
     /// Ask for a language feature (FR-L31.13); answered with [`SessionUpdate::Language`].
-    pub fn language(&self, request: crate::language::LanguageRequest) -> Result<(), Error> {
+    pub fn language(&self, request: crate::editor::language::LanguageRequest) -> Result<(), Error> {
         self.send(Command::Input(Input::Language(request)))
     }
 
     /// An event of an extension webview or its host (FR-E8), usually from `WebviewDriver::poll` or
     /// `WebviewDriver::set_view_state`; answered with [`SessionUpdate::Webview`].
-    pub fn webview(&self, event: crate::webview::WebviewEvent) -> Result<(), Error> {
+    pub fn webview(&self, event: crate::editor::webview::WebviewEvent) -> Result<(), Error> {
         self.send(Command::Input(Input::Webview(event)))
     }
 
     /// A request of the debugging window; answered with [`SessionUpdate::Debug`].
-    pub fn debug(&self, request: crate::debugger::DebugRequest) -> Result<(), Error> {
+    pub fn debug(&self, request: crate::editor::debugger::DebugRequest) -> Result<(), Error> {
         self.send(Command::Input(Input::Debug(request)))
     }
 
     /// What the problem matchers of a task found (FR-L31.42): the markers of `owner` per path of
     /// the project, `None` removing them. They join the problems as an extension's would.
-    pub fn task_markers(&self, owner: String, entries: Vec<(String, Option<Vec<ember_editor_conn::exthost::MarkerData>>)>) -> Result<(), Error> {
+    pub fn task_markers(&self, owner: String, entries: Vec<(String, Option<Vec<crate::editor_conn::exthost::MarkerData>>)>) -> Result<(), Error> {
         let entries = entries.into_iter().map(|(path, markers)| (self.document_uri(&path), markers)).collect();
         self.send(Command::Input(Input::TaskMarkers { owner, entries }))
     }
 
     /// The problem matchers Code-OSS ships and the running extensions contribute (FR-L31.42).
-    pub fn problem_matchers(&self) -> &std::sync::Arc<crate::problem_matcher::Registry> {
+    pub fn problem_matchers(&self) -> &std::sync::Arc<crate::editor::problem_matcher::Registry> {
         &self.problem_matchers
     }
 
     /// Start the configuration of `.vscode/launch.json` that `selector` names. Answered with
-    /// [`crate::debugger::DebugUpdate::Sessions`], or [`crate::debugger::DebugUpdate::StartFailed`].
-    pub fn start_debugging(&self, selector: crate::debugger::ConfigSelector) -> Result<(), Error> {
-        self.debug(crate::debugger::DebugRequest::Start {
+    /// [`crate::editor::debugger::DebugUpdate::Sessions`], or [`crate::editor::debugger::DebugUpdate::StartFailed`].
+    pub fn start_debugging(&self, selector: crate::editor::debugger::ConfigSelector) -> Result<(), Error> {
+        self.debug(crate::editor::debugger::DebugRequest::Start {
             selector,
             no_debug: false,
         })
@@ -918,7 +918,7 @@ impl EditorSession {
 
     /// Stop one debug session, or all of them with `None`.
     pub fn stop_debugging(&self, session: Option<String>) -> Result<(), Error> {
-        self.debug(crate::debugger::DebugRequest::Stop { session })
+        self.debug(crate::editor::debugger::DebugRequest::Stop { session })
     }
 
     /// After [`SessionUpdate::Desync`]: re-send the session's text as a new generation.
@@ -946,9 +946,9 @@ struct Driver {
     /// Jobs for the highlighting thread (started in [`Driver::run`]).
     highlight: Option<std::sync::mpsc::SyncSender<HighlightJob>>,
     /// Backend for `MainThreadSecretState` operations.
-    secrets: Arc<dyn crate::secret_state::SecretStore>,
+    secrets: Arc<dyn crate::editor::secret_state::SecretStore>,
     /// FIFO queue for blocking secret-store operations (started in [`Driver::run`]).
-    secret_tx: Option<mpsc::UnboundedSender<(u32, crate::secret_state::SecretOp)>>,
+    secret_tx: Option<mpsc::UnboundedSender<(u32, crate::editor::secret_state::SecretOp)>>,
     peer: RpcPeer,
     fs: Arc<RemoteFs>,
     authority: String,
@@ -956,7 +956,7 @@ struct Driver {
     global_storage_dir: UriComponents,
     shared_storage_watch: Arc<tokio::sync::OnceCell<()>>,
     local_storage_watch_dir: Option<std::path::PathBuf>,
-    storage_hub: Option<crate::storage::StorageHub>,
+    storage_hub: Option<crate::editor::storage::StorageHub>,
     storage_session_id: u64,
     ipc: IpcClient,
     updates: mpsc::UnboundedSender<SessionUpdate>,
@@ -966,7 +966,7 @@ struct Driver {
     watches: Arc<Mutex<HashMap<String, String>>>,
     /// The workspace folder, when its recursive watch was accepted (FR-L31.24).
     workspace_watch: Option<String>,
-    commands: Vec<crate::commands::ContributedCommand>,
+    commands: Vec<crate::editor::commands::ContributedCommand>,
     /// The settings the extension host has (FR-L31.17).
     settings: SettingsScopes,
     /// `configurationScopes`: the scope of every registered key.
@@ -1001,7 +1001,7 @@ async fn write_user_file(path: std::path::PathBuf, bytes: Vec<u8>) -> Result<(),
 }
 
 /// Whether a file-channel error says the directory or file already exists.
-fn is_already_exists(error: &ember_editor_conn::Error) -> bool {
+fn is_already_exists(error: &crate::editor_conn::Error) -> bool {
     let text = error.to_string().to_lowercase();
     text.contains("eexist") || text.contains("fileexists") || text.contains("already exists")
 }
@@ -1085,7 +1085,7 @@ async fn write_remote_storage(
     bytes: Option<Vec<u8>>,
 ) -> Result<(), String> {
     let Some(bytes) = bytes else {
-        let opts = ember_editor_conn::remote_fs::DeleteOptions::default();
+        let opts = crate::editor_conn::remote_fs::DeleteOptions::default();
         return match fs.delete(uri, &opts).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
@@ -1103,7 +1103,7 @@ async fn write_remote_storage(
     let tmp_uri = UriComponents::remote(authority, &tmp_path);
     fs.write_file(&tmp_uri, bytes, &WriteOptions::default()).await.map_err(|e| e.to_string())?;
     if let Err(e) = fs.rename(&tmp_uri, uri, true).await {
-        let _ = fs.delete(&tmp_uri, &ember_editor_conn::remote_fs::DeleteOptions::default()).await;
+        let _ = fs.delete(&tmp_uri, &crate::editor_conn::remote_fs::DeleteOptions::default()).await;
         return Err(e.to_string());
     }
     Ok(())
@@ -1127,7 +1127,7 @@ fn spawn_highlighter(answers: mpsc::UnboundedSender<Input>) -> std::sync::mpsc::
         while let Ok(first) = rx.recv() {
             let mut batch = vec![first];
             batch.extend(rx.try_iter());
-            for output in crate::highlight::guard(&mut worker, batch, Worker::run) {
+            for output in crate::editor::highlight::guard(&mut worker, batch, Worker::run) {
                 if answers.send(Input::Highlighted(output)).is_err() {
                     return;
                 }
@@ -1148,8 +1148,8 @@ async fn recv_opt<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
 }
 
 async fn recv_broadcast_opt(
-    rx: &mut Option<tokio::sync::broadcast::Receiver<crate::storage::SharedStorageChange>>,
-) -> Result<crate::storage::SharedStorageChange, tokio::sync::broadcast::error::RecvError> {
+    rx: &mut Option<tokio::sync::broadcast::Receiver<crate::editor::storage::SharedStorageChange>>,
+) -> Result<crate::editor::storage::SharedStorageChange, tokio::sync::broadcast::error::RecvError> {
     match rx.as_mut() {
         Some(r) => r.recv().await,
         None => std::future::pending().await,
@@ -1204,13 +1204,13 @@ fn spawn_local_storage_watcher(
             let mut changes = Vec::new();
             for (name, sig) in &curr {
                 match prev.get(name) {
-                    None => changes.push(ember_editor_conn::remote_fs::FileChange {
-                        kind: ember_editor_conn::remote_fs::FileChangeType::Added,
+                    None => changes.push(crate::editor_conn::remote_fs::FileChange {
+                        kind: crate::editor_conn::remote_fs::FileChangeType::Added,
                         resource: UriComponents::file(dir.join(name).to_string_lossy().as_ref()),
                         correlation_id: None,
                     }),
-                    Some(old) if old != sig => changes.push(ember_editor_conn::remote_fs::FileChange {
-                        kind: ember_editor_conn::remote_fs::FileChangeType::Updated,
+                    Some(old) if old != sig => changes.push(crate::editor_conn::remote_fs::FileChange {
+                        kind: crate::editor_conn::remote_fs::FileChangeType::Updated,
                         resource: UriComponents::file(dir.join(name).to_string_lossy().as_ref()),
                         correlation_id: None,
                     }),
@@ -1219,8 +1219,8 @@ fn spawn_local_storage_watcher(
             }
             for name in prev.keys() {
                 if !curr.contains_key(name) {
-                    changes.push(ember_editor_conn::remote_fs::FileChange {
-                        kind: ember_editor_conn::remote_fs::FileChangeType::Deleted,
+                    changes.push(crate::editor_conn::remote_fs::FileChange {
+                        kind: crate::editor_conn::remote_fs::FileChangeType::Deleted,
                         resource: UriComponents::file(dir.join(name).to_string_lossy().as_ref()),
                         correlation_id: None,
                     });
@@ -1241,18 +1241,18 @@ impl Driver {
         mut rpc_events: mpsc::UnboundedReceiver<RpcEvent>,
         changes: mpsc::UnboundedReceiver<WatchEvent>,
         ipc_lifecycle: mpsc::UnboundedReceiver<IpcLifecycle>,
-        mut storage_rx: Option<tokio::sync::broadcast::Receiver<crate::storage::SharedStorageChange>>,
+        mut storage_rx: Option<tokio::sync::broadcast::Receiver<crate::editor::storage::SharedStorageChange>>,
     ) {
         let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<Input>();
         self.highlight = Some(spawn_highlighter(internal_tx.clone()));
-        let (secret_tx, mut secret_rx) = mpsc::unbounded_channel::<(u32, crate::secret_state::SecretOp)>();
+        let (secret_tx, mut secret_rx) = mpsc::unbounded_channel::<(u32, crate::editor::secret_state::SecretOp)>();
         {
             let secrets = Arc::clone(&self.secrets);
             let tx = internal_tx.clone();
             tokio::spawn(async move {
                 while let Some((req, op)) = secret_rx.recv().await {
                     let store = Arc::clone(&secrets);
-                    let result = tokio::task::spawn_blocking(move || crate::secret_state::execute_op(store.as_ref(), op))
+                    let result = tokio::task::spawn_blocking(move || crate::editor::secret_state::execute_op(store.as_ref(), op))
                         .await
                         .unwrap_or_else(|e| Err(format!("secret store task failed: {e}")));
                     if tx.send(Input::SecretState { req, result }).is_err() {
@@ -1318,7 +1318,7 @@ impl Driver {
                     Some(WatchEvent::Changes(list)) => Some(Input::FilesChanged(list)),
                     Some(WatchEvent::Error(e)) => {
                         tracing::warn!("ember-editor: file watcher error: {e}");
-                        let _ = self.updates.send(SessionUpdate::FileNotice { uri: None, kind: crate::engine::FileNoticeKind::WatcherError, detail: e });
+                        let _ = self.updates.send(SessionUpdate::FileNotice { uri: None, kind: crate::editor::engine::FileNoticeKind::WatcherError, detail: e });
                         None
                     }
                     None => {
@@ -1371,8 +1371,8 @@ impl Driver {
         }
         self.drain_shutdown(&internal_tx, &mut internal_rx, &mut rpc_events, exthost_alive).await;
         // A save still on the wire (one the drain above started too) finishes before the connections close under it.
-        if !crate::writes::wait_settled(SHUTDOWN_WRITE_WAIT).await {
-            tracing::warn!("ember-editor: {} file write(s) still unfinished at shutdown", crate::writes::in_flight());
+        if !crate::editor::writes::wait_settled(SHUTDOWN_WRITE_WAIT).await {
+            tracing::warn!("ember-editor: {} file write(s) still unfinished at shutdown", crate::editor::writes::in_flight());
         }
         self.peer.connection().close();
         self.ipc.connection().close();
@@ -1438,7 +1438,7 @@ impl Driver {
     /// The local file behind a `vscode-userdata:` URI: `Some(Ok(path))` for one of the caller's
     /// settings files, `Some(Err(..))` for any other file of that scheme, `None` for a server URI.
     fn user_file(&self, uri: &UriComponents) -> Option<Result<std::path::PathBuf, String>> {
-        let path = crate::settings::user_data_path(uri)?;
+        let path = crate::editor::settings::user_data_path(uri)?;
         Some(if self.user_files.contains(&uri.key()) { Ok(path) } else { Err(USER_FILE_REFUSED.to_owned()) })
     }
 
@@ -1502,7 +1502,7 @@ impl Driver {
                             // The thread is far behind: drop the job and have the document built again from the
                             // session's text instead of leaving the colours wrong.
                             if let Some((key, seq)) = job.target() {
-                                let rebuild = crate::highlight::HighlightOutput::rebuild(key, seq);
+                                let rebuild = crate::editor::highlight::HighlightOutput::rebuild(key, seq);
                                 let _ = internal.send(Input::Highlighted(rebuild));
                             }
                         }
@@ -1541,7 +1541,7 @@ impl Driver {
                     // a path on the server, never on this machine, so read it through the same authority.
                     let target = if uri.scheme == "file" { UriComponents::remote(&self.authority, &uri.path) } else { uri.clone() };
                     // A grammar file comes from an extension on the server: ask how big it is before reading it.
-                    let cap = matches!(purpose, crate::engine::ReadPurpose::Grammar { .. }).then_some(crate::textmate::MAX_GRAMMAR_BYTES);
+                    let cap = matches!(purpose, crate::editor::engine::ReadPurpose::Grammar { .. }).then_some(crate::editor::textmate::MAX_GRAMMAR_BYTES);
                     tokio::spawn(async move {
                         let read = async {
                             if let Some(cap) = cap {
@@ -1567,7 +1567,7 @@ impl Driver {
                 Effect::WriteFile { uri, bytes, token, expect } => {
                     if let Some(local) = self.user_file(&uri) {
                         let tx = internal.clone();
-                        let guard = crate::writes::WriteGuard::new();
+                        let guard = crate::editor::writes::WriteGuard::new();
                         tokio::spawn(async move {
                             let _guard = guard;
                             let result = match local {
@@ -1579,7 +1579,7 @@ impl Driver {
                         continue;
                     }
                     let (fs, tx) = (Arc::clone(&self.fs), internal.clone());
-                    let guard = crate::writes::WriteGuard::new();
+                    let guard = crate::editor::writes::WriteGuard::new();
                     tokio::spawn(async move {
                         let _guard = guard;
                         // A save writes over whatever is there: first see that it is what the buffer was
@@ -1609,7 +1609,7 @@ impl Driver {
                         let path = std::path::PathBuf::from(&uri.path);
                         tokio::spawn(async move {
                             let result = tokio::task::spawn_blocking(move || {
-                                crate::storage::read_local_optional(&path).map_err(|e| e.to_string())
+                                crate::editor::storage::read_local_optional(&path).map_err(|e| e.to_string())
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
@@ -1639,7 +1639,7 @@ impl Driver {
                         let path = std::path::PathBuf::from(&uri.path);
                         tokio::spawn(async move {
                             let result = tokio::task::spawn_blocking(move || {
-                                crate::storage::read_local_optional(&path).map_err(|e| e.to_string())
+                                crate::editor::storage::read_local_optional(&path).map_err(|e| e.to_string())
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
@@ -1664,7 +1664,7 @@ impl Driver {
                         let to_path = std::path::PathBuf::from(&to.path);
                         tokio::spawn(async move {
                             let result = tokio::task::spawn_blocking(move || {
-                                crate::storage::quarantine_local(&from_path, &to_path).map_err(|e| e.to_string())
+                                crate::editor::storage::quarantine_local(&from_path, &to_path).map_err(|e| e.to_string())
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
@@ -1688,7 +1688,7 @@ impl Driver {
                         let path = std::path::PathBuf::from(&uri.path);
                         tokio::spawn(async move {
                             let result = tokio::task::spawn_blocking(move || {
-                                crate::storage::write_local_atomic(&path, bytes.as_deref()).map_err(|e| e.to_string())
+                                crate::editor::storage::write_local_atomic(&path, bytes.as_deref()).map_err(|e| e.to_string())
                             })
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()));
@@ -1714,10 +1714,10 @@ impl Driver {
                     }
                 }
                 // A file on the client machine is not watched: only this window writes it.
-                Effect::Watch { uri } | Effect::Unwatch { uri } if uri.scheme == crate::settings::SCHEME_USER_DATA => {}
+                Effect::Watch { uri } | Effect::Unwatch { uri } if uri.scheme == crate::editor::settings::SCHEME_USER_DATA => {}
                 Effect::Watch { uri } => {
                     // FR-L31.24: the workspace folder's recursive watch already reports this file.
-                    if self.workspace_watch.as_deref().is_some_and(|ws| crate::watch::covered_by_workspace_watch(ws, &uri.path)) {
+                    if self.workspace_watch.as_deref().is_some_and(|ws| crate::editor::watch::covered_by_workspace_watch(ws, &uri.path)) {
                         continue;
                     }
                     let (fs, watches, updates) = (Arc::clone(&self.fs), Arc::clone(&self.watches), self.updates.clone());
@@ -1731,7 +1731,7 @@ impl Driver {
                                 // Nothing reports a change to this file now: the window says so.
                                 let _ = updates.send(SessionUpdate::FileNotice {
                                     uri: Some(uri),
-                                    kind: crate::engine::FileNoticeKind::WatchRefused,
+                                    kind: crate::editor::engine::FileNoticeKind::WatchRefused,
                                     detail: e.to_string(),
                                 });
                             }

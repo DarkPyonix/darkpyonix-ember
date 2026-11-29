@@ -3,15 +3,15 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::{ReadPurpose, Token};
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::{
+use ember_client::editor::engine::{ReadPurpose, Token};
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::{
     BridgeAction, CoreOptions, Effect, ExternalChange, FileNoticeKind, Input, SessionCore, SessionUpdate, WidgetBridge, WidgetCommand,
     WidgetEvent, WidgetPos, WidgetRange,
 };
-use ember_editor_conn::remote_fs::{FileChange, FileChangeType};
-use ember_editor_conn::rpc::{Arg, IncomingRequest, Reply};
-use ember_editor_conn::uri::UriComponents;
+use ember_client::editor_conn::remote_fs::{FileChange, FileChangeType};
+use ember_client::editor_conn::rpc::{Arg, IncomingRequest, Reply};
+use ember_client::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
 fn core(t0: Instant) -> SessionCore {
@@ -54,7 +54,7 @@ fn save_effects(c: &mut SessionCore, t0: Instant, u: &UriComponents, generation:
     c.handle(t0, Input::Widget { uri: u.clone(), generation, event: WidgetEvent::CodeSaveRequested { version: 0 } })
 }
 
-fn writes(fx: &[Effect]) -> Vec<(Vec<u8>, Token, Option<ember_editor::DiskBase>)> {
+fn writes(fx: &[Effect]) -> Vec<(Vec<u8>, Token, Option<ember_client::editor::DiskBase>)> {
     fx.iter()
         .filter_map(|e| if let Effect::WriteFile { bytes, token, expect, .. } = e { Some((bytes.clone(), *token, expect.clone())) } else { None })
         .collect()
@@ -353,7 +353,7 @@ fn try_apply_workspace_edit(c: &mut SessionCore, now: Instant, dto: Value) -> Ve
         now,
         Input::ExtHostRequest(IncomingRequest {
             req: 77,
-            rpc_id: ember_editor_conn::rpc_ids::id_of("MainThreadBulkEdits").unwrap(),
+            rpc_id: ember_client::editor_conn::rpc_ids::id_of("MainThreadBulkEdits").unwrap(),
             proxy: Some("MainThreadBulkEdits"),
             method: "$tryApplyWorkspaceEdit".into(),
             args: vec![Arg::Json(dto), Arg::Undefined, Arg::Json(json!(false))],

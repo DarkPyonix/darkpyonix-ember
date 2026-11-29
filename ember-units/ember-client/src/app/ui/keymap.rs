@@ -734,7 +734,7 @@ mod tests {
     fn shell_bytes(chord: &Chord) -> bool {
         match chord {
             Chord::Keys { ctrl, shift, alt, meta, key } => {
-                !*meta && crate::terminal_stream::key_bytes(key, crate::terminal_stream::Modifiers { ctrl: *ctrl, alt: *alt, shift: *shift }).is_some()
+                !*meta && crate::app::terminal_stream::key_bytes(key, crate::app::terminal_stream::Modifiers { ctrl: *ctrl, alt: *alt, shift: *shift }).is_some()
             }
             Chord::DoubleShift => false,
         }
@@ -822,7 +822,7 @@ mod tests {
     fn fr_l31_21_terminal_allow_list_is_code_oss_commands_to_skip_shell() {
         for (action, command) in TERMINAL_SKIPS_SHELL {
             assert!(COMMANDS_TO_SKIP_SHELL.contains(&command), "{action:?} {command}");
-            if let Some(mapped) = crate::ui::editor_settings::command_of(action) {
+            if let Some(mapped) = crate::app::ui::editor_settings::command_of(action) {
                 assert_eq!(mapped, command, "{action:?} has one Code-OSS command");
             }
         }

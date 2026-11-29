@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 
-use ember_client::api::QuestionReply;
-use ember_client::transcript::{Transcript, TranscriptItem};
-use ember_client::wire::{Question, QuestionAnswer};
+use crate::core::api::QuestionReply;
+use crate::core::transcript::{Transcript, TranscriptItem};
+use crate::core::wire::{Question, QuestionAnswer};
 
 /// The limits the server enforces (`ANSWER_VALUES_MAX`, `ANSWER_VALUE_CHARS_MAX` in
 /// `ember-units/ember-server/src/events.rs`).
@@ -84,15 +84,15 @@ impl SkipStep {
 }
 
 /// `text` cleaned of control and bidi characters, whitespace collapsed, and capped to
-/// `SHOWN_CHARS_MAX` characters with an ellipsis (reusing `crate::ui::home::clean_text`).
+/// `SHOWN_CHARS_MAX` characters with an ellipsis (reusing `crate::app::ui::home::clean_text`).
 pub fn shown(text: &str) -> String {
-    crate::ui::home::clean_text(text, SHOWN_CHARS_MAX + 1)
+    crate::app::ui::home::clean_text(text, SHOWN_CHARS_MAX + 1)
 }
 
 /// `header` cleaned of control and bidi characters, whitespace collapsed, and capped to
 /// `SHOWN_HEADER_MAX` characters with an ellipsis.
 pub fn shown_header(header: &str) -> String {
-    crate::ui::home::clean_text(header, SHOWN_HEADER_MAX + 1)
+    crate::app::ui::home::clean_text(header, SHOWN_HEADER_MAX + 1)
 }
 
 /// What the person has picked or typed so far, per question id.
@@ -294,8 +294,8 @@ pub fn debug_first(value: Option<&str>, debug_build: bool) -> bool {
 }
 
 pub fn debug_sample(hook: Option<&str>, debug_build: bool, seq: i64) -> Option<TranscriptItem> {
-    use ember_client::transcript::QuestionState;
-    use ember_client::wire::QuestionOption;
+    use crate::core::transcript::QuestionState;
+    use crate::core::wire::QuestionOption;
     if !debug_build {
         return None;
     }
@@ -330,7 +330,7 @@ pub fn debug_sample(hook: Option<&str>, debug_build: bool, seq: i64) -> Option<T
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_client::wire::{AgentEvent, QuestionOption, StoredEvent, TurnOutcome};
+    use crate::core::wire::{AgentEvent, QuestionOption, StoredEvent, TurnOutcome};
 
     fn q(id: &str, multi: bool, secret: bool, other: bool) -> Question {
         Question {
@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn nfr_l4_question_card_text_has_plain_endings() {
-        use ember_client::api::QuestionCallError as E;
+        use crate::core::api::QuestionCallError as E;
         let errors = [E::Gone, E::Invalid, E::NoAgent, E::NotOwner, E::Unsupported, E::Failed].map(E::text_ko);
         for s in STRINGS.iter().copied().chain(errors) {
             let t = s.trim().trim_end_matches('.');

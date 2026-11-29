@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::terminal_list::{self, TermTab, TerminalTabs};
-use crate::terminal_stream::{self, ChangeCallback, TermReach, TerminalHandle};
+use crate::app::terminal_list::{self, TermTab, TerminalTabs};
+use crate::app::terminal_stream::{self, ChangeCallback, TermReach, TerminalHandle};
 
 /// Where the first list of the folder's terminals is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub fn ensure(reach: TermReach, computer: &str, folder: &str, project: &str, on_
             renaming: None,
         };
         let (b, c, f, pr) = (panel.reach.clone(), panel.computer.clone(), panel.folder.clone(), panel.project.clone());
-        crate::services::services().rt.spawn(async move {
+        crate::app::services::services().rt.spawn(async move {
             let result = async {
                 let list = terminal_list::list_on(&b, &c, &pr).await?;
                 let mut tabs = TerminalTabs::from_list(&list, &pr, &f);
@@ -170,7 +170,7 @@ pub fn new_terminal() {
         };
         let (b, c, f, pr) = (panel.reach.clone(), panel.computer.clone(), panel.folder.clone(), panel.project.clone());
         let (remote, on_change) = (panel.remote.clone(), panel.on_change.clone());
-        crate::services::services().rt.spawn(async move {
+        crate::app::services::services().rt.spawn(async move {
             let result = terminal_list::create_on(&b, &c, &f, &pr, key).await;
             {
                 let mut r = lock(&remote);
@@ -197,7 +197,7 @@ pub fn kill(id: &str) {
         }
         let (b, c, term) = (panel.reach.clone(), panel.computer.clone(), id.to_owned());
         let (remote, on_change) = (panel.remote.clone(), panel.on_change.clone());
-        crate::services::services().rt.spawn(async move {
+        crate::app::services::services().rt.spawn(async move {
             if let Err(e) = terminal_list::kill_on(&b, &c, &term).await {
                 lock(&remote).error = Some(terminal_list::panel_error(terminal_list::TermAction::Kill, &e));
             }

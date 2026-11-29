@@ -3,9 +3,9 @@
 //! Replaced when a server is given. It is on only when `EMBER_DEMO_DATA=1` and `EMBER_SERVER_URL`
 //! is unset, so a single Windows PC without ember-server (the server and node are not Windows
 //! targets yet) can still show every screen. [`active`] is the one place that decides between
-//! this source and the server; [`crate::services::Services::demo`] holds the answer.
+//! this source and the server; [`crate::app::services::Services::demo`] holds the answer.
 //!
-//! The source fills the same places the server fills: the client's [`State`](ember_client::State)
+//! The source fills the same places the server fills: the client's [`State`](crate::core::State)
 //! through [`Input`]s (projects, sessions, computers, transcripts) and the bridge's live signals
 //! (accounts, ChatGPT plan account, usage, agents). Routines and agent settings already fall back
 //! to their local stores when no server answers. Actions that would reach the server (send a
@@ -19,14 +19,14 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use ember_client::Client;
-use ember_client::state::{Computer, ConnectionState, Input, Reachability};
-use ember_client::wire::{
+use crate::core::Client;
+use crate::core::state::{Computer, ConnectionState, Input, Reachability};
+use crate::core::wire::{
     AgentEvent, ApprovalDecision, DailyUsage, DetectedAgent, Project, Push, SessionPatch,
     SessionRecord, SessionStatus, StoredEvent, TurnOutcome,
 };
 
-use crate::server::{Account, ChatGptAccount, CreateSession};
+use crate::app::server::{Account, ChatGptAccount, CreateSession};
 
 /// The switch the demo launch sets (the server and the editor read the same one).
 pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
@@ -51,7 +51,7 @@ pub fn unavailable(demo_active: bool) -> Option<&'static str> {
 
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
-pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::server::IdeLaunch {
+pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::app::server::IdeLaunch {
     ide_launch_with(session, project, cwd, demo_ose_from_env())
 }
 
@@ -59,10 +59,10 @@ pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::server::Ide
 /// for the demo's Ember 에디터 to connect to, since the demo has no node to start one.
 pub const DEMO_OSE_ENV: &str = "EMBER_DEMO_OSE";
 
-fn demo_ose_from_env() -> Option<ember_client::wire::EmberOseConnection> {
+fn demo_ose_from_env() -> Option<crate::core::wire::EmberOseConnection> {
     let raw = std::env::var(DEMO_OSE_ENV).ok()?;
     let raw = raw.trim();
-    (!raw.is_empty()).then(|| ember_client::wire::EmberOseConnection {
+    (!raw.is_empty()).then(|| crate::core::wire::EmberOseConnection {
         endpoint: format!("http://{raw}"),
         // The demo's OSE is dialed directly: there is no server relay in demo mode.
         relay: None,
@@ -77,15 +77,15 @@ pub fn ide_launch_with(
     session: &str,
     project: &str,
     cwd: &str,
-    ose: Option<ember_client::wire::EmberOseConnection>,
-) -> crate::server::IdeLaunch {
-    use crate::server::{IdeComputer, IdeLaunch, IdeTarget};
+    ose: Option<crate::core::wire::EmberOseConnection>,
+) -> crate::app::server::IdeLaunch {
+    use crate::app::server::{IdeComputer, IdeLaunch, IdeTarget};
     let target = |kind: &str, available: bool| IdeTarget {
         kind: kind.to_string(),
         available,
         url: None,
         command: None,
-        launch: (kind == "ember" && ose.is_some()).then(|| ember_client::wire::EmberLaunch {
+        launch: (kind == "ember" && ose.is_some()).then(|| crate::core::wire::EmberLaunch {
             session: session.to_string(),
             project: project.to_string(),
             // No server and no registry in the demo: there is no computer id, so no terminal relay is attempted.
@@ -119,7 +119,7 @@ pub fn ide_launch_with(
 pub fn prepare_folder(data_dir: &Path, project: &str) -> io::Result<PathBuf> {
     let folder = data_dir
         .join("demo")
-        .join(crate::config::safe_file_stem(project));
+        .join(crate::app::config::safe_file_stem(project));
     std::fs::create_dir_all(folder.join("src"))?;
     for (name, contents) in [
         ("README.md", "# 데모 프로젝트\n\nEmber 편집기 예제입니다.\n"),
@@ -218,12 +218,12 @@ pub fn usage(now: i64) -> Vec<DailyUsage> {
 /// The 14-day token summary of `GET /api/usage/summary` for the demo, oldest day first, with
 /// sample numbers. The cost stays unknown, as on the server.
 /// The Home GitHub card's sample in the demo (FR-L35). The card marks it (예시).
-pub fn github_state() -> crate::ui::home::GithubState {
-    crate::ui::home::sample_github_state(crate::ui::home::GithubSampleKind::Ok)
+pub fn github_state() -> crate::app::ui::home::GithubState {
+    crate::app::ui::home::sample_github_state(crate::app::ui::home::GithubSampleKind::Ok)
 }
 
-pub fn usage_summary(now: i64) -> ember_client::api::UsageSummary {
-    use ember_client::api::{AgentUsageRow, UsageDayRow, UsageSummary};
+pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
+    use crate::core::api::{AgentUsageRow, UsageDayRow, UsageSummary};
     let row = |agent: &str, input: u64, output: u64, turns: u64| AgentUsageRow {
         agent: agent.into(),
         input_tokens: input,
@@ -273,8 +273,8 @@ pub fn demo_member_name(name: &str, long: bool) -> String {
 
 /// The second project's team: every demo member has its own name, so the box's deck card reads
 /// `김하늘, 이서연` and not the repeated `second-project-codex`. Demo data only; ids stay stable.
-pub fn second_team() -> ember_client::wire::TeamView {
-    use ember_client::wire::{TeamMember, TeamRole, TeamView};
+pub fn second_team() -> crate::core::wire::TeamView {
+    use crate::core::wire::{TeamMember, TeamRole, TeamView};
     let names = [
         ("demo-s3", "박도윤", "codex"),
         ("demo-s4", "최민준", "claude-code"),
@@ -328,11 +328,11 @@ pub fn projects() -> Vec<Project> {
 
 /// Sample routines for demo mode, including a routine linked to `demo-project` so the project
 /// settings `연결` section and full project view show real linked items in captures.
-pub fn demo_routines() -> Vec<crate::ui::routines::Entry> {
-    use crate::ui::home::{default_mode, default_option, Harness, Selection};
-    use crate::ui::routines::{next_run, Entry, Routine, Run, RunStatus, Trigger};
-    let now = crate::ui::cr::routines::now_local();
-    let mut entries = crate::ui::cr::routines::sample_entries();
+pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
+    use crate::app::ui::home::{default_mode, default_option, Harness, Selection};
+    use crate::app::ui::routines::{next_run, Entry, Routine, Run, RunStatus, Trigger};
+    let now = crate::app::ui::cr::routines::now_local();
+    let mut entries = crate::app::ui::cr::routines::sample_entries();
     entries.push(Entry {
         routine: Routine {
             id: "demo-rt1".into(),
@@ -362,10 +362,10 @@ pub fn demo_routines() -> Vec<crate::ui::routines::Entry> {
 
 /// Sample channels for demo mode, including a channel linked to `demo-project` so the project
 /// settings `연결` section and full project view show real linked items in captures.
-pub fn demo_channels() -> Vec<crate::ui::channels::Room> {
-    use crate::ui::channels::{Member as ChannelMember, Message as ChannelMessage, Room};
-    let now = crate::model::now_ms() / 1000;
-    let mut rooms = crate::ui::cr::channels::sample_rooms();
+pub fn demo_channels() -> Vec<crate::app::ui::channels::Room> {
+    use crate::app::ui::channels::{Member as ChannelMember, Message as ChannelMessage, Room};
+    let now = crate::app::model::now_ms() / 1000;
+    let mut rooms = crate::app::ui::cr::channels::sample_rooms();
     rooms.push(Room {
         id: "demo-r1".into(),
         name: "데모 개발방".into(),
@@ -391,8 +391,8 @@ pub fn demo_channels() -> Vec<crate::ui::channels::Room> {
 /// A plausible metrics sample for the demo computer (FR-L21, `GET /api/computers/{id}/metrics`).
 /// The values move with `now_ms` so the cards and rates change on screen; the network counters
 /// grow steadily, so two samples give a rate. Nothing here is measured.
-pub fn metrics_sample(now_ms: u64) -> ember_client::api::MetricsSample {
-    use ember_client::api::*;
+pub fn metrics_sample(now_ms: u64) -> crate::core::api::MetricsSample {
+    use crate::core::api::*;
     let t = (now_ms / 1000) as f32;
     let wave = |period: f32, lo: f32, hi: f32, phase: f32| lo + (hi - lo) * (0.5 + 0.5 * ((t / period) + phase).sin());
     let cores: Vec<f32> = (0..8).map(|i| wave(7.0 + i as f32, 4.0, 80.0, i as f32)).collect();
@@ -446,8 +446,8 @@ pub fn metrics_sample(now_ms: u64) -> ember_client::api::MetricsSample {
 
 /// The sample one poll interval before `now_ms`. The monitor feed takes it first in demo mode,
 /// so the network card shows a rate from the first frame instead of waiting for a second poll.
-pub fn metrics_previous(now_ms: u64) -> ember_client::api::MetricsSample {
-    metrics_sample(now_ms.saturating_sub(crate::ui::monitor::POLL_SECS * 1000))
+pub fn metrics_previous(now_ms: u64) -> crate::core::api::MetricsSample {
+    metrics_sample(now_ms.saturating_sub(crate::app::ui::monitor::POLL_SECS * 1000))
 }
 
 pub fn computers() -> Vec<Computer> {
@@ -470,10 +470,10 @@ pub fn computers() -> Vec<Computer> {
 /// The listening ports of the demo computer (FR-P7): two LAN ports and one loopback port, so the
 /// 웹 페이지 list shows both an openable row and a note-only row. The demo computer reads as
 /// `DEMO_HOST`, not local.
-pub fn ports() -> ember_client::api::Ports {
-    use ember_client::api::{ListeningPort, PortScope};
+pub fn ports() -> crate::core::api::Ports {
+    use crate::core::api::{ListeningPort, PortScope};
     let lp = |port, scope, process: &str| ListeningPort { port, scope, process: process.into(), ..Default::default() };
-    ember_client::api::Ports {
+    crate::core::api::Ports {
         ports: vec![lp(3000, PortScope::Lan, "node"), lp(6006, PortScope::Lan, "storybook"), lp(5173, PortScope::Loopback, "vite")],
         supported: true,
     }
@@ -560,7 +560,7 @@ fn record(
         agent: agent.into(),
         cwd: data_dir
             .join("demo")
-            .join(crate::config::safe_file_stem(project))
+            .join(crate::app::config::safe_file_stem(project))
             .to_string_lossy()
             .into_owned(),
         model: None,
@@ -625,7 +625,7 @@ fn ask(approval_id: &str, command: &str, description: &str) -> AgentEvent {
 
 /// A sample question marked 예시: answering it calls nothing (FR-T11).
 fn sample_question() -> AgentEvent {
-    use ember_client::wire::{Question, QuestionOption};
+    use crate::core::wire::{Question, QuestionOption};
     let opt = |l: &str, d: &str| QuestionOption { label: l.into(), description: Some(d.into()) };
     AgentEvent::QuestionAsked {
         question_id: "demo-question-1".into(),
@@ -1046,11 +1046,11 @@ impl DemoSource {
         client: &Client,
         id: &str,
         question_id: &str,
-        reply: &ember_client::api::QuestionReply,
+        reply: &crate::core::api::QuestionReply,
     ) {
         let answers = match reply {
-            ember_client::api::QuestionReply::Answers(a) => a.clone(),
-            ember_client::api::QuestionReply::Skip => Vec::new(),
+            crate::core::api::QuestionReply::Answers(a) => a.clone(),
+            crate::core::api::QuestionReply::Skip => Vec::new(),
         };
         self.emit(
             client,
@@ -1116,8 +1116,8 @@ impl DemoSource {
 
     /// The GitHub card's data (`GET /api/integrations/github`, FR-G13): two repositories, one
     /// with a failing run, the numbers a connected `gh` would give.
-    pub fn github_summary(&self) -> ember_client::api::GithubSummary {
-        use ember_client::api::{GithubRepo, GithubState, GithubSummary, GithubTotals};
+    pub fn github_summary(&self) -> crate::core::api::GithubSummary {
+        use crate::core::api::{GithubRepo, GithubState, GithubSummary, GithubTotals};
         let ci = |runs: &[&str]| Some(runs.iter().map(|r| r.to_string()).collect::<Vec<_>>());
         GithubSummary {
             state: GithubState::On,
@@ -1172,10 +1172,10 @@ impl DemoSource {
         &self,
         client: &Client,
         name: &str,
-        patch: &ember_client::wire::ProjectPatch,
-    ) -> Result<Project, ember_client::api::ProjectPatchError> {
+        patch: &crate::core::wire::ProjectPatch,
+    ) -> Result<Project, crate::core::api::ProjectPatchError> {
         let Some(mut project) = client.read(|s| s.project(name).cloned()) else {
-            return Err(ember_client::api::ProjectPatchError::Rejected {
+            return Err(crate::core::api::ProjectPatchError::Rejected {
                 status: 404,
                 code: Some("not_found".into()),
                 message: "not found".into(),
@@ -1184,8 +1184,8 @@ impl DemoSource {
         if let Some(new_name) = &patch.name {
             let trimmed = new_name.trim();
             if trimmed != name {
-                if name == crate::ui::project::DEFAULT_PROJECT_NAME {
-                    return Err(ember_client::api::ProjectPatchError::Rejected {
+                if name == crate::app::ui::project::DEFAULT_PROJECT_NAME {
+                    return Err(crate::core::api::ProjectPatchError::Rejected {
                         status: 403,
                         code: Some("protected_project".into()),
                         message: "protected".into(),
@@ -2286,9 +2286,9 @@ mod tests {
 
     #[test]
     fn fr_l18_demo_ports_show_open_and_note_only_rows() {
-        use crate::ui::session::{web_pages_from, ComputerHost, WebPagesLoad};
-        let host = ComputerHost { host: Some(crate::demo::DEMO_HOST.into()), ..Default::default() };
-        let WebPagesLoad::Ready(pages) = web_pages_from(Ok(crate::demo::ports()), &host) else {
+        use crate::app::ui::session::{web_pages_from, ComputerHost, WebPagesLoad};
+        let host = ComputerHost { host: Some(crate::app::demo::DEMO_HOST.into()), ..Default::default() };
+        let WebPagesLoad::Ready(pages) = web_pages_from(Ok(crate::app::demo::ports()), &host) else {
             panic!("demo ports are ready");
         };
         let urls: Vec<_> = pages.iter().map(|p| p.url.as_deref()).collect();
@@ -2301,7 +2301,7 @@ mod tests {
 
     #[test]
     fn fr_l31_demo_ember_target_carries_the_given_ose_connection() {
-        let ose = ember_client::wire::EmberOseConnection {
+        let ose = crate::core::wire::EmberOseConnection {
             endpoint: "http://127.0.0.1:18765".into(),
             relay: None,
             path: String::new(),
@@ -2309,7 +2309,7 @@ mod tests {
             ose_commit: None,
         };
         let l = ide_launch_with("s", "p", "/w", Some(ose));
-        let c = crate::server::IdeLaunch::editor_connection(Some(&Ok(l)));
+        let c = crate::app::server::IdeLaunch::editor_connection(Some(&Ok(l)));
         assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:18765"));
         assert_eq!(c.computer, None, "the demo has no computer id, so the editor must not try a terminal relay");
         let none = ide_launch_with("s", "p", "/w", None);
@@ -2326,7 +2326,7 @@ mod tests {
         let m = a.memory.as_ref().unwrap();
         assert!(m.used_bytes < m.total_bytes);
         assert!(a.gpu.devices.is_empty() && a.gpu.reason.is_some());
-        let (rx, _) = crate::ui::monitor::net_rates(&a, &b).unwrap();
+        let (rx, _) = crate::app::ui::monitor::net_rates(&a, &b).unwrap();
         assert_eq!(rx, 2_400_000);
     }
 
@@ -2336,22 +2336,22 @@ mod tests {
         assert!(s.chip.is_some() && s.os_name.is_some() && s.os_version.is_some());
         assert!(s.processes.iter().any(|p| p.power_watts.is_some()));
         let claude = s.processes.iter().find(|p| p.name == "claude").unwrap();
-        assert_eq!(s.sessions, vec![ember_client::api::SessionProcess { pid: claude.pid, session: "demo-s1".into() }]);
+        assert_eq!(s.sessions, vec![crate::core::api::SessionProcess { pid: claude.pid, session: "demo-s1".into() }]);
     }
 
     #[test]
     fn fr_l21_demo_feed_has_a_network_rate_after_the_first_poll() {
         let now = 1_000_000u64;
-        let mut f = crate::ui::monitor::MonitorFeed::default();
+        let mut f = crate::app::ui::monitor::MonitorFeed::default();
         f.push(metrics_previous(now));
         f.push(metrics_sample(now));
         let (rx, tx) = f.rates().unwrap();
         assert!(rx > 1 << 20 && tx > 0);
-        let net = crate::ui::monitor::card_view(crate::ui::monitor::Metric::Network, &f).unwrap();
+        let net = crate::app::ui::monitor::card_view(crate::app::ui::monitor::Metric::Network, &f).unwrap();
         assert!(net.headline.contains("MB/s"), "{}", net.headline);
         assert!(metrics_previous(0).at_ms == 0);
     }
-    use ember_client::state::State;
+    use crate::core::state::State;
 
     #[test]
     fn fr_l31_demo_folder_contains_sample_files() {
@@ -2418,7 +2418,7 @@ mod tests {
             l.target("gateway").unwrap().reason.as_deref(),
             Some(UNAVAILABLE)
         );
-        let (p, f) = crate::server::IdeLaunch::editor_target(Some(&Ok(l)));
+        let (p, f) = crate::app::server::IdeLaunch::editor_target(Some(&Ok(l)));
         assert_eq!(
             (p.as_str(), f.as_str()),
             ("demo-project", "C:/demo/demo-project")
@@ -2538,7 +2538,7 @@ mod tests {
         let commits = log["commits"].as_array().unwrap();
         let merge = commits.iter().find(|c| c["parents"].as_array().unwrap().len() == 2).unwrap();
         let v = gs(&d, "commit/show", json!({ "sha": merge["sha"] })).unwrap();
-        let decoded: ember_client::api::GitCommitDetail = serde_json::from_value(v).unwrap();
+        let decoded: crate::core::api::GitCommitDetail = serde_json::from_value(v).unwrap();
         assert_eq!(decoded.parents.len(), 2);
         assert!(!decoded.files.is_empty());
         let renamed = commits.iter().filter_map(|c| gs(&d, "commit/show", json!({ "sha": c["sha"] })).ok())
@@ -2667,7 +2667,7 @@ mod tests {
     fn fr_g9_demo_branches_have_the_node_shape_and_order() {
         let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
         let list = gs(&d, "branches", json!({})).unwrap();
-        let decoded: ember_client::api::GitBranches = serde_json::from_value(list).unwrap();
+        let decoded: crate::core::api::GitBranches = serde_json::from_value(list).unwrap();
         let names: Vec<&str> = decoded.branches.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names[..2], ["feat/git-api", "main"]);
         let cur = &decoded.branches[0];
@@ -2684,11 +2684,11 @@ mod tests {
     fn fr_g13_demo_github_summary_is_connected_with_two_repos_and_a_ci_mix() {
         let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
         let g = d.github_summary();
-        assert_eq!(g.state, ember_client::api::GithubState::On);
+        assert_eq!(g.state, crate::core::api::GithubState::On);
         assert_eq!(g.account.as_deref(), Some("demo-user"));
         assert_eq!(g.repos.len(), 2);
         assert_eq!(g.totals.repos, Some(2));
-        let sum = |f: fn(&ember_client::api::GithubRepo) -> Option<u64>| g.repos.iter().filter_map(f).sum::<u64>();
+        let sum = |f: fn(&crate::core::api::GithubRepo) -> Option<u64>| g.repos.iter().filter_map(f).sum::<u64>();
         assert_eq!(g.totals.open_prs, Some(sum(|r| r.open_prs)));
         assert_eq!(g.totals.review_requested, Some(sum(|r| r.review_requested)));
         let runs: Vec<&str> = g.repos.iter().flat_map(|r| r.ci.iter().flatten().map(String::as_str)).collect();
@@ -2697,7 +2697,7 @@ mod tests {
         assert!(bad > 0 && ok > bad);
         assert_eq!(g.totals.ci_pass_percent, Some((100.0 * ok as f64 / (ok + bad) as f64).round() as u64));
         // It decodes as the server's JSON would.
-        let back: ember_client::api::GithubSummary = serde_json::from_value(serde_json::to_value(&g).unwrap()).unwrap();
+        let back: crate::core::api::GithubSummary = serde_json::from_value(serde_json::to_value(&g).unwrap()).unwrap();
         assert_eq!(back, g);
     }
 
@@ -2717,7 +2717,7 @@ mod tests {
         }
         assert!(first["updated_at"].as_str().unwrap().ends_with('Z'));
         // The client decodes the same JSON.
-        let decoded: ember_client::api::GitPrs = serde_json::from_value(json!({ "prs": list })).unwrap();
+        let decoded: crate::core::api::GitPrs = serde_json::from_value(json!({ "prs": list })).unwrap();
         assert_eq!(decoded.prs.len(), 3);
     }
 
@@ -2762,7 +2762,7 @@ mod tests {
             let c = &p["checks"];
             assert_eq!(c["passed"].as_u64().unwrap() + c["failed"].as_u64().unwrap() + c["pending"].as_u64().unwrap(), 3);
             // The client decodes the same JSON.
-            let decoded: ember_client::api::GitPrDetail = serde_json::from_value(p).unwrap();
+            let decoded: crate::core::api::GitPrDetail = serde_json::from_value(p).unwrap();
             assert_eq!(decoded.pr.number, number);
         }
         let failing = pr_detail(&d, 409);
@@ -3013,10 +3013,10 @@ mod tests {
         for f in &g.files {
             for staged in [false, true] {
                 let text = f.diff(staged);
-                for file in crate::ui::vcs::parse_unified(&text) {
+                for file in crate::app::ui::vcs::parse_unified(&text) {
                     for h in &file.hunks {
-                        let old = h.lines.iter().filter(|l| l.kind != crate::ui::vcs::LineKind::Add).count() as u32;
-                        let new = h.lines.iter().filter(|l| l.kind != crate::ui::vcs::LineKind::Del).count() as u32;
+                        let old = h.lines.iter().filter(|l| l.kind != crate::app::ui::vcs::LineKind::Add).count() as u32;
+                        let new = h.lines.iter().filter(|l| l.kind != crate::app::ui::vcs::LineKind::Del).count() as u32;
                         assert_eq!((old, new), (h.old_len, h.new_len), "{} {}", f.path, h.header);
                         assert!(h.lines.iter().all(|l| !l.text.starts_with("@@ ")), "{} {}", f.path, h.header);
                     }
@@ -3121,8 +3121,8 @@ mod tests {
 
     #[test]
     fn git_state_resets_with_the_demo() {
-        let _g = crate::services::test_guard();
-        let s = crate::services::test_services();
+        let _g = crate::app::services::test_guard();
+        let s = crate::app::services::test_services();
         let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
         gs(&d, "commit", json!({"summary": "x"})).unwrap();
         gs(&d, "checkout", json!({"branch": "main"})).unwrap();
@@ -3150,7 +3150,7 @@ mod tests {
         }
         let s1 = st.session("demo-s1").expect("session");
         assert_eq!(s1.record.project, "demo-project");
-        assert_eq!(s1.status, ember_client::LauncherStatus::WaitingForApproval);
+        assert_eq!(s1.status, crate::core::LauncherStatus::WaitingForApproval);
         assert!(st.session("demo-s2").is_some());
         // The second project has more than the five tiles a box shows before its deck.
         let second = st
@@ -3171,8 +3171,8 @@ mod tests {
     }
 
     /// Replay a demo transcript through the same reducer the server's events go through.
-    fn replay(demo: &DemoSource, id: &str) -> ember_client::transcript::Transcript {
-        let mut t = ember_client::transcript::Transcript::new();
+    fn replay(demo: &DemoSource, id: &str) -> crate::core::transcript::Transcript {
+        let mut t = crate::core::transcript::Transcript::new();
         for ev in demo.events_for(id) {
             t.apply(&ev);
         }
@@ -3181,7 +3181,7 @@ mod tests {
 
     #[test]
     fn demo_source_199_each_demo_session_carries_every_conversation_event_kind() {
-        use ember_client::transcript::{ApprovalState, TranscriptItem};
+        use crate::core::transcript::{ApprovalState, TranscriptItem};
         let demo = DemoSource::new(1_788_000_000_000, std::env::temp_dir());
         for id in ["demo-s1", "demo-s2"] {
             let t = replay(&demo, id);
@@ -3232,7 +3232,7 @@ mod tests {
         let list = projects();
         let primary = list.iter().find(|p| p.name == "demo-project").expect("demo-project");
         assert_eq!(primary.leader_session.as_deref(), Some("demo-s1"));
-        let links = crate::ui::project::project_links_from(
+        let links = crate::app::ui::project::project_links_from(
             "demo-project",
             &demo_routines(),
             &demo_channels(),

@@ -2,7 +2,7 @@
 //!
 //! Code-OSS draws these in the debug viewlet (`variablesView.ts`, `watchExpressionsView.ts`,
 //! `callStackView.ts`, `breakpointsView.ts`) and the panel's `repl.ts`. The session layer
-//! (`ember_editor::debugger`) loads the threads, the stack and the scopes of the top frame when a
+//! (`crate::editor::debugger`) loads the threads, the stack and the scopes of the top frame when a
 //! thread stops; this window asks for the variables of the scopes it shows expanded, evaluates
 //! the watch expressions and the console input, selects frames and threads, sets a variable's
 //! value (Set Value: F2 or a double-click, when the adapter can), and edits the breakpoint
@@ -20,13 +20,13 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::prelude::{Props, component};
 use dioxus_core::{EventHandler, use_hook};
 use dioxus_signals::{ReadableExt, Signal, WritableExt};
-use ember_editor::debugger::launch::{DebuggerContribution, initial_launch_json};
-use ember_editor::debugger::{
+use crate::editor::debugger::launch::{DebuggerContribution, initial_launch_json};
+use crate::editor::debugger::{
     DebugRequest, DebugUpdate, EvalContext, EvalResult, ExceptionFilter, FrameInfo,
     FunctionBreakpoint, ScopeInfo, SessionInfo, SessionState, SourceBreakpoint, ThreadInfo,
     VariableInfo,
 };
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::uri::UriComponents;
 use serde_json::Value;
 
 use super::editor::ToolWindow;
@@ -34,7 +34,7 @@ use super::editor_workbench::{
     PendingGoto, Shared,
     page::{icon, icon_tone},
 };
-use crate::editor_host::HostCommand;
+use crate::app::editor_host::HostCommand;
 
 /// How many lines the console keeps; older ones are dropped first.
 pub(crate) const CONSOLE_LIMIT: usize = 1000;
@@ -1007,13 +1007,13 @@ fn show(s: &Shared, w: ToolWindow) {
     }
 }
 
-pub(crate) fn on_update(s: &Shared, update: &ember_editor::SessionUpdate) {
+pub(crate) fn on_update(s: &Shared, update: &crate::editor::SessionUpdate) {
     let fx = match update {
-        ember_editor::SessionUpdate::Debug(update) => {
+        crate::editor::SessionUpdate::Debug(update) => {
             let mut view = s.debug_view;
             view.write().apply(update)
         }
-        ember_editor::SessionUpdate::ConnectionLost { .. } => {
+        crate::editor::SessionUpdate::ConnectionLost { .. } => {
             let mut view = s.debug_view;
             let keep = {
                 let v = view.read();
@@ -1052,7 +1052,7 @@ pub(crate) fn on_update(s: &Shared, update: &ember_editor::SessionUpdate) {
 
 /// Open `launch.json`, writing `text` first when the folder has none.
 fn open_launch_json(s: &Shared, text: String) {
-    let path = crate::editor_host::launch_json_path(&s.folder);
+    let path = crate::app::editor_host::launch_json_path(&s.folder);
     let mut tabs = s.tabs;
     tabs.write().open(&path);
     s.host.send(HostCommand::OpenLaunchJson { text });

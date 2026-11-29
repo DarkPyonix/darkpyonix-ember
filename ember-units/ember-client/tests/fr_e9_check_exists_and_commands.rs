@@ -8,12 +8,12 @@
 
 use std::time::Instant;
 
-use ember_editor::engine::Token;
-use ember_editor::languages::LanguageRegistry;
-use ember_editor::search::{path_included, relative_to};
-use ember_editor::{CoreOptions, Effect, Input, SessionCore};
-use ember_editor_conn::exthost::Call;
-use ember_editor_conn::rpc::{js_error, Arg, IncomingRequest, Reply};
+use ember_client::editor::engine::Token;
+use ember_client::editor::languages::LanguageRegistry;
+use ember_client::editor::search::{path_included, relative_to};
+use ember_client::editor::{CoreOptions, Effect, Input, SessionCore};
+use ember_client::editor_conn::exthost::Call;
+use ember_client::editor_conn::rpc::{js_error, Arg, IncomingRequest, Reply};
 use serde_json::{json, Value};
 
 const AUTH: &str = "127.0.0.1:9";
@@ -36,7 +36,7 @@ fn core(t0: Instant) -> SessionCore {
 fn request(req: u32, proxy: &'static str, method: &str, args: Vec<Value>) -> Input {
     Input::ExtHostRequest(IncomingRequest {
         req,
-        rpc_id: ember_editor_conn::rpc_ids::id_of(proxy).unwrap(),
+        rpc_id: ember_client::editor_conn::rpc_ids::id_of(proxy).unwrap(),
         proxy: Some(proxy),
         method: method.into(),
         args: args.into_iter().map(Arg::Json).collect(),

@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use crate::widget::DecorationId;
+use crate::editor::widget::DecorationId;
 
 /// Which bridge owns an id (top 8 bits of the id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

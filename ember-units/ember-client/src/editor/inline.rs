@@ -17,7 +17,7 @@
 //! When it fires, any outstanding request is cancelled (RPC `Cancel`) and every matching provider
 //! is asked at the cursor. When all have answered, the first item (provider order, then item order)
 //! that can be shown as ghost text wins; the other lists are freed. The ghost is one
-//! [`crate::widget::DecorationKind::GhostText`] decoration: an empty range at the cursor carrying
+//! [`crate::editor::widget::DecorationKind::GhostText`] decoration: an empty range at the cursor carrying
 //! the text still to insert.
 //!
 //! Which items can be ghost text (Monaco's rule for the simple case): the item's range lies on the
@@ -37,13 +37,13 @@
 
 use std::time::{Duration, Instant};
 
-use ember_editor_conn::exthost::{self, Call};
-use ember_editor_conn::uri::UriComponents;
+use crate::editor_conn::exthost::{self, Call};
+use crate::editor_conn::uri::UriComponents;
 use serde_json::{json, Value};
 
-use crate::codelens::CommandDto;
-use crate::coords::{utf16_to_byte, WidgetPos, WidgetRange};
-use crate::widget::DecorationId;
+use crate::editor::codelens::CommandDto;
+use crate::editor::coords::{utf16_to_byte, WidgetPos, WidgetRange};
+use crate::editor::widget::DecorationId;
 
 /// Monaco's inline-completions debounce (`InlineCompletionsDebounce`, min = max = 50 ms).
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(50);
@@ -268,13 +268,13 @@ impl Ghost {
         }
         match self.text.strip_prefix(text) {
             Some("") => {
-                self.pos = crate::coords::end_of_insert(self.pos, text);
+                self.pos = crate::editor::coords::end_of_insert(self.pos, text);
                 self.text.clear();
                 self.completed = true;
                 TypeThrough::Completed
             }
             Some(rest) => {
-                self.pos = crate::coords::end_of_insert(self.pos, text);
+                self.pos = crate::editor::coords::end_of_insert(self.pos, text);
                 self.text = rest.to_owned();
                 TypeThrough::Continue
             }

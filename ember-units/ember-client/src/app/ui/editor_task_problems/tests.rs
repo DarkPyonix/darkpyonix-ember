@@ -1,6 +1,6 @@
 use super::*;
-use crate::terminal_stream::OutputLines;
-use crate::ui::editor_tasks::{TasksLoad, parse_tasks_json};
+use crate::app::terminal_stream::OutputLines;
+use crate::app::ui::editor_tasks::{TasksLoad, parse_tasks_json};
 
 const TASKS: &str = r#"{
     "version": "2.0.0",
@@ -119,7 +119,7 @@ fn fr_l31_42_the_task_output_is_read_line_by_line() {
 // index changed, and a problem's file name is found in them.
 #[test]
 fn fr_l31_42_a_searching_matcher_gets_the_quick_open_files() {
-    use crate::ui::palette::{file_items, Item, Payload};
+    use crate::app::ui::palette::{file_items, Item, Payload};
     let tasks = r#"{ "version": "2.0.0", "tasks": [
         { "label": "cc", "type": "shell", "command": "make",
           "problemMatcher": { "owner": "cc", "fileLocation": ["search", { "include": ["${workspaceFolder}"] }],

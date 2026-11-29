@@ -215,7 +215,7 @@ pub fn RailItem(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnM
     let tip = menu.label().to_string();
     NamedClickable(
         menu.label(),
-        Modifier::new().size(44.0, 44.0).background(bg).corner_radius(12.0),
+        Modifier::new().size(44.0, 44.0).background(bg).squircle(12.0),
         Alignment::Center,
         on_click,
         move || {
@@ -257,7 +257,7 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
         let tip = a11y.to_string();
         NamedClickable(
             a11y,
-            Modifier::new().size(44.0, 40.0).corner_radius(CORNER_SM),
+            Modifier::new().size(44.0, 40.0).squircle(CORNER_SM),
             Alignment::Center,
             on_click,
             move || {
@@ -269,7 +269,7 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
         return;
     }
     Clickable(
-        Modifier::new().fill_max_width().height(34.0).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(34.0).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         || {
@@ -436,9 +436,13 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     }) };
 }
 
-/// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges.
-/// TODO(compose-rust#300): backdrop blur (Liquid Glass on iOS) and the safe-area inset; only the
-/// 10 px gap is added.
+/// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges. It
+/// floats [`TABBAR_BOTTOM_GAP`] above the window's bottom safe area (`.side{bottom:calc(
+/// var(--tabbar-gap) + env(safe-area-inset-bottom))}`), which the toolkit reports in
+/// `WindowSize::safe_area` (compose-rust#300, #311). On iOS the bar is Liquid Glass (D25,
+/// FR-L28; `:root[data-platform=ios] .side`): `surface` at 52 % over a 24 px blur at 1.9
+/// saturation (`Modifier::backdrop`, which paints the tint opaque where the Renderer cannot blur
+/// or the reader asked for reduced transparency). Everywhere else it is opaque `surface`.
 pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(BottomTab) + Clone + 'static) {
     let theme = ember_theme();
     let p = theme.palette;
@@ -446,10 +450,13 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
-            { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_md())
-                        .weight(1.0)
-                        .height(TABBAR_H)
-                        .background(paint(p.surface))
+            let bar = with_shadows(Modifier::new(), theme.shadow_md()).weight(1.0).height(TABBAR_H);
+            let bar = if tabbar_is_glass(compose_rust::storage::Platform::current()) {
+                bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))
+            } else {
+                bar.background(paint(p.surface))
+            };
+            { use ::compose_rust::ui::Box; Box!(modifier = bar
                         .border(1.0, paint(p.line))
                         .corner_radius(TABBAR_RADIUS), alignment = Alignment::Center, {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -492,8 +499,29 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                 }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
         }) };
-        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(TABBAR_BOTTOM_GAP)) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(tabbar_bottom_room(compose_rust::runtime::current_window_size().safe_area.bottom))) };
     }) };
+}
+
+/// `backdrop-filter: blur(24px) saturate(1.9)` on the iOS bar.
+pub const TABBAR_GLASS_BLUR: f32 = 24.0;
+pub const TABBAR_GLASS_SATURATION: f32 = 1.9;
+
+/// Whether the floating bar is Liquid Glass: on iOS only (D25, FR-L28).
+pub fn tabbar_is_glass(platform: compose_rust::storage::Platform) -> bool {
+    platform == compose_rust::storage::Platform::Ios
+}
+
+/// `color-mix(in srgb, var(--surface) 52%, transparent)`: the colour at 52 % opacity.
+pub fn glass_tint(surface: compose_rust::Color) -> compose_rust::Color {
+    let alpha = (0.52_f32 * 255.0).round() as u32;
+    compose_rust::Color::argb((alpha << 24) | (surface.to_argb() & 0x00ff_ffff))
+}
+
+/// The room under the floating bar: its 10 px gap above the bottom safe area (the home
+/// indicator or gesture bar), never less than the gap.
+pub fn tabbar_bottom_room(safe_area_bottom: f32) -> f32 {
+    TABBAR_BOTTOM_GAP + safe_area_bottom.max(0.0)
 }
 
 /// Whether the phone layout draws its floating bottom bar. A detail view (an open conversation
@@ -535,7 +563,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .width(168.0)
                             .background(paint(p.surface))
                             .border(1.0, paint(p.line))
-                            .corner_radius(CORNER_MD)
+                            .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
                             let (u, o) = (ui.clone(), open.clone());
@@ -581,7 +609,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
 fn menu_item(svg: &'static str, label: &str, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     Clickable(
-        Modifier::new().fill_max_width().height(38.0).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         || {
@@ -862,6 +890,25 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
 mod tests {
     use super::*;
     use crate::app::ui::cr::a11y;
+
+    #[test]
+    fn fr_l28_the_floating_bar_sits_above_the_safe_area_and_is_glass_on_ios_only() {
+        use compose_rust::storage::Platform;
+        // `.side{bottom:calc(var(--tabbar-gap) + env(safe-area-inset-bottom))}`.
+        assert_eq!(tabbar_bottom_room(0.0), TABBAR_BOTTOM_GAP);
+        assert_eq!(tabbar_bottom_room(34.0), TABBAR_BOTTOM_GAP + 34.0);
+        assert_eq!(tabbar_bottom_room(-1.0), TABBAR_BOTTOM_GAP);
+        assert!(tabbar_is_glass(Platform::Ios));
+        for other in [Platform::MacOs, Platform::Windows, Platform::Linux, Platform::Android, Platform::Web] {
+            assert!(!tabbar_is_glass(other), "{other:?}");
+        }
+        // 52 % of `surface`, the colour itself unchanged.
+        let tint = glass_tint(compose_rust::Color::argb(0xff_fbfaf7));
+        assert_eq!(tint.to_argb(), 0x85_fbfaf7);
+        let production = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))"));
+        assert!(!production.contains(concat!("TODO(compose-rust#", "300)")));
+    }
 
     #[test]
     fn fr_l10_choosing_a_menu_changes_the_menu_and_leaves_a_conversation() {

@@ -437,7 +437,7 @@ fn SectionNav(current: Section, shape: NavShape, on_pick: impl FnMut(Section) + 
                             .width(200.0)
                             .height(H_BTN)
                             .background(paint(bg))
-                            .corner_radius(CORNER_SM),
+                            .squircle(CORNER_SM),
                         Alignment::CenterStart,
                         move || on_pick(x),
                         move || {
@@ -758,7 +758,7 @@ fn CardHeaderIcon(svg: &'static str) {
                 .size(30.0, 30.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_SM), alignment = Alignment::Center, {
+                .squircle(CORNER_SM), alignment = Alignment::Center, {
             super::shell::NavIcon(svg, p.text_2.to_argb(), 18.0);
         }) };
 }
@@ -1720,7 +1720,7 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
                 .width(420.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[3]), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
                 Label("계정 추가", Fs::Lg, Weight::Semibold, None, Some(1));

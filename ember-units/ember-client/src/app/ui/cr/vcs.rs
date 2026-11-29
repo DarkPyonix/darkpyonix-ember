@@ -371,14 +371,14 @@ fn ConflictFileRow(path: &str, on_click: impl FnMut() + 'static) {
     let shown = path.to_string();
     NamedClickable(
         path,
-        Modifier::new().fill_max_width().height(CONFLICT_ROW_H).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(CONFLICT_ROW_H).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         move || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = CONFLICT_ROW_GAP, modifier = Modifier::new().fill_max_width().fill_max_height(), {
                 // `.vcs-cflist .vcs-file{padding-left:10px}`; the row gap adds 6.
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0 - CONFLICT_ROW_GAP)) };
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(CONFLICT_TILE, CONFLICT_TILE).background(paint(p.orange.soft)).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(CONFLICT_TILE, CONFLICT_TILE).background(paint(p.orange.soft)).squircle(CORNER_XS), alignment = Alignment::Center, {
                     NavIcon(ICON_WARN_SVG, p.orange.strong.to_argb(), CONFLICT_GLYPH);
                 }) };
                 Txt(&shown, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), Some(1.0), None);
@@ -705,7 +705,7 @@ fn RemoteSubNote(snap: Option<&RepoSnapshot>) {
 fn VcsCard(content: impl FnOnce()) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface))
-        .border(1.0, paint(p.line)).corner_radius(CORNER_LG), {
+        .border(1.0, paint(p.line)).squircle(CORNER_LG), {
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = content) };
     }) };
 }
@@ -799,7 +799,7 @@ fn BranchPopRow(name: &str, current: bool, on_click: impl FnMut() + 'static) {
             .fill_max_width()
             .height(BRANCH_POP_ROW_H)
             .background(fill)
-            .corner_radius(CORNER_SM)
+            .squircle(CORNER_SM)
             .role(cu::Role::MenuItem)
             .selected(current)
             .click_action(true),
@@ -843,7 +843,7 @@ pub(super) fn BranchMenu(open: MutableState<bool>, text: &str, branches: &[Strin
         .width(width)
         .background(paint(p.surface))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_LG)
+        .squircle(CORNER_LG)
         .role(cu::Role::Menu)
         .label(super::a11y::BRANCH_PICKER);
     { use ::compose_rust::ui::Popover; Popover!(
@@ -1113,7 +1113,7 @@ fn SectionListWithSample(
                 .fill_max_width()
                 .height(40.0)
                 .background(bg)
-                .corner_radius(CORNER_SM);
+                .squircle(CORNER_SM);
             if is_active {
                 m = with_shadows(m.border(1.0, paint(p.line)), ember_theme().shadow_sm());
             }
@@ -1355,7 +1355,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
             // Two lines (FR-L19): the path first, the counts and the staging chip below it.
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[2]), spacing = SP[1], {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), alignment = Alignment::CenterStart, spacing = SP[1], {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
                         Label(file.status.letter(), Fs::Xs2, Weight::Semibold, Some(paint(tone_text)), Some(1));
                     }) };
                     Txt(&file.path, TypeRole::Mono, Some(paint(p.text)), Some(1), Some(TextOverflow::Ellipsis), None, None);
@@ -1369,7 +1369,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
         } else {
         // File header row (52 px)
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().height(52.0).padding(SP[2]), alignment = Alignment::CenterStart, spacing = SP[1], {
-            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(paint(tone_fill)).squircle(CORNER_XS), alignment = Alignment::Center, {
                 Label(file.status.letter(), Fs::Xs2, Weight::Semibold, Some(paint(tone_text)), Some(1));
             }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -1627,7 +1627,7 @@ fn FilesTree(
                             Modifier::new()
                                 .fill_max_width()
                                 .height(34.0)
-                                .corner_radius(CORNER_XS),
+                                .squircle(CORNER_XS),
                             Alignment::TopStart,
                             move || {
                                 let mut f = f_state.get();
@@ -1679,7 +1679,7 @@ fn FilesTree(
                                     .fill_max_width()
                                     .height(34.0)
                                     .background(bg)
-                                    .corner_radius(CORNER_XS), alignment = Alignment::CenterStart, content = move || {
+                                    .squircle(CORNER_XS), alignment = Alignment::CenterStart, content = move || {
                                 if depth > 0 {
                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(depth as f32 * 14.0)) };
                                 }
@@ -1713,7 +1713,7 @@ fn FilesTree(
                                                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                                                             .size(18.0, 18.0)
                                                             .background(paint(tone_fill))
-                                                            .corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                                                            .squircle(CORNER_XS), alignment = Alignment::Center, {
                                                         Label(
                                                             letter,
                                                             Fs::Xs2,
@@ -2574,7 +2574,7 @@ fn ConflictBlocks(file: &ConflictFile, layout: PaneLayout, is_busy: bool, state:
                         let side = |label: &str, text: &str, ours_side: bool| {
                             let (bg, fg) = if ours_side { (p.green.soft, p.green.strong) } else { (p.blue.soft, p.blue.strong) };
                             let size = if two { Modifier::new().weight(1.0) } else { Modifier::new().fill_max_width() };
-                            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = size.background(paint(bg)).corner_radius(CORNER_LG).padding(SP[2]), {
+                            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = size.background(paint(bg)).squircle(CORNER_LG).padding(SP[2]), {
                                 Txt(&chip_text(label), TypeRole::Caption, Some(paint(fg)), Some(1), Some(TextOverflow::Ellipsis), None, None);
                                 Txt(text, TypeRole::Mono, Some(paint(p.text)), None, None, None, None);
                             }) };
@@ -2901,7 +2901,7 @@ fn CommitDetailBody(v: &CommitDetailView, ctl: &CommitCtl) {
                     for f in shown {
                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             let (bg, fg) = status_tone(f.status_letter);
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(bg).corner_radius(CORNER_XS), alignment = Alignment::Center, {
+                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(20.0, 20.0).background(bg).squircle(CORNER_XS), alignment = Alignment::Center, {
                                 Label(f.status_letter, Fs::Xs2, Weight::Semibold, Some(fg.clone()), Some(1));
                             }) };
                             let name = match &f.old_path {
@@ -4191,7 +4191,7 @@ pub const ROW_ICON_TILE: f32 = 32.0;
 /// The `.vcs-bico` tile: 32 px, `CORNER_SM`, a 1 px `line` border, the glyph in `text_2`.
 fn RowIconTile(svg: &'static str) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(ROW_ICON_TILE, ROW_ICON_TILE).border(1.0, paint(p.line)).corner_radius(CORNER_SM), alignment = Alignment::Center, content = || NavIcon(svg, p.text_2.to_argb(), 16.0)) };
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(ROW_ICON_TILE, ROW_ICON_TILE).border(1.0, paint(p.line)).squircle(CORNER_SM), alignment = Alignment::Center, content = || NavIcon(svg, p.text_2.to_argb(), 16.0)) };
 }
 
 fn BranchIconTile() {
@@ -4544,7 +4544,7 @@ fn TeamRowView(
                 .fill_max_width()
                 .background(paint(p.surface))
                 .border(1.0, border)
-                .corner_radius(CORNER_LG), {
+                .squircle(CORNER_LG), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[3]), {
                 // Top row: Character, Name + (+N) + Leader, Subtitle (Title · Harness), State Pill
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
@@ -4594,7 +4594,7 @@ fn TeamRowView(
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new()
                                     .fill_max_width()
                                     .background(paint(p.surface_2))
-                                    .corner_radius(CORNER_MD)
+                                    .squircle(CORNER_MD)
                                     .padding(SP[2]), {
                                 // Branch line
                                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
@@ -5511,7 +5511,7 @@ fn VcsSheetHeader(title: &str, subtitle: &str, phone: bool, project: Option<Stri
     let side = if phone { SP[3] } else { SP[4] };
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(SHEET_HEADER_H).background(paint(p.surface)), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(p.ink)).corner_radius(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.ink_text.to_argb(), 18.0)) };
+            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(p.ink)).squircle(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.ink_text.to_argb(), 18.0)) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), {
                 Label(title, Fs::Xl, Weight::Semibold, None, Some(1));
@@ -5554,7 +5554,7 @@ fn SectionRail(
             let mut m = Modifier::new()
                 .size(item_w, item_h)
                 .background(if on { paint(p.surface) } else { Paint::Literal(Color::argb(0)) })
-                .corner_radius(CORNER_MD);
+                .squircle(CORNER_MD);
             if on {
                 m = with_shadows(m.border(1.0, paint(p.line)), ember_theme().shadow_sm());
             }

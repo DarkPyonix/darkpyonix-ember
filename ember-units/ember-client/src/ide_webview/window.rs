@@ -115,7 +115,7 @@ fn spawn_window(
     let nav_origin = session_origin.to_owned();
     let popup_origin = session_origin.to_owned();
     // The VS Code target (`--vscode`) has no proxy in front of the workbench (INTENT D55), so the
-    // window injects tab detach and the workbench defaults itself; behind the proxy the proxy does.
+    // window injects tab detach and the workbench defaults itself; the `--url` mode injects neither.
     let init_js = init_script(&cmd.window_id, chrome_mode, vscode);
 
     let builder = WebViewBuilder::with_web_context(web_context)

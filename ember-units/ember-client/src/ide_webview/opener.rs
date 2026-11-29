@@ -242,7 +242,8 @@ pub fn vscode_init_script(window_id: &str, chrome_mode: ChromeMode) -> String {
 }
 
 /// The initialization script of a window: [`vscode_init_script`] with `--vscode` (no proxy in
-/// front of the page, INTENT D55), else [`bridge_init_script`] (the proxy injects detach itself).
+/// front of the page, INTENT D55), else [`bridge_init_script`] (the `--url` mode, which served
+/// pages behind the deleted VS Code Web proxy; its removal is a follow-up of #1184).
 pub fn init_script(window_id: &str, chrome_mode: ChromeMode, vscode: bool) -> String {
     if vscode {
         vscode_init_script(window_id, chrome_mode)
@@ -371,7 +372,7 @@ mod tests {
 
     /// SPEC FR-L7, INTENT D55 (#1064): with no proxy on the desktop, a window opened with
     /// `--vscode` injects tab detach and the `dragToOpenWindow` default itself, and nothing of the
-    /// proxy's overlay; without the flag (behind the proxy) it injects neither.
+    /// deleted proxy's overlay; without the flag (the `--url` mode) it injects neither.
     #[test]
     fn fr_l7_vscode_flag_injects_detach_and_the_drag_default() {
         let crate::ide_webview::cli::CliAction::Run(cfg) = crate::ide_webview::cli::parse_args_with_env(
@@ -401,7 +402,7 @@ mod tests {
         for overlay in ["__overlay", "overlay.css", "data-xmo", "xmo-", "insertRule", "createElement('style')", "<link", "<style"] {
             assert!(!script.contains(overlay), "the --vscode init script must not carry {overlay:?}");
         }
-        // The `--url` mode (behind the proxy) does not inject them a second time.
+        // The `--url` mode does not inject them.
         let plain = init_script("win-1", ChromeMode::Integrated, false);
         assert_eq!(plain, bridge_init_script("win-1", ChromeMode::Integrated));
         assert!(!plain.contains("tab_detach") && !plain.contains("dragToOpenWindow"));

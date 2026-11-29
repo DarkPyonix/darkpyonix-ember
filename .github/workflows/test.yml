@@ -1,8 +1,8 @@
 # Repository checks. Rust builds and tests run here, not on developer machines.
 #
 #   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5, FR-D2) and its --self-test, when present
-#   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12) and
-#                        check-no-target-os-in-units.sh (SPEC FR-D3), each with --self-test and an allow-list
+#   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12, --self-test, allow-list) and
+#                        check-no-target-os-in-units.sh (SPEC FR-D3, --self-test, strict)
 #   editor-conn-pin      ember-units/ember-client/src/editor_conn/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
 #                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
 #                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT

@@ -45,7 +45,7 @@ async fn fx() -> Fx {
         None,
         Some(dialer),
     );
-    let cid = c.register("box", &node_t.local_addr(), TOKEN).unwrap().id;
+    let cid = c.register("box", &node_t.local_addr()).unwrap().id;
     Fx { app: computers::fs::router(c), store, cid, root, _node_t: node_t, _dir: dir }
 }
 

@@ -10,7 +10,9 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8741";
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
-    /// Bearer token every request except `/health` must carry.
+    /// Bearer token every request on the loopback TCP listener except `/health` must carry, and
+    /// the SOCKS5 listener's password. Never checked over the transport, where the allow-listed
+    /// peer id is the identity (SPEC `FR-X9h`), and never sent off this computer.
     pub token: String,
     /// Allowed roots for file operations and command working directories.
     pub roots: Vec<PathBuf>,
@@ -52,9 +54,10 @@ impl NodeConfig {
         self
     }
 
-    /// - `EMBER_NODE_TOKEN` (non-empty): bearer token. When it is unset or empty, the `node_token`
-    ///   of `<state dir>/enrol.json` is used (written by `ember-node enrol`); the variable wins
-    ///   when both exist. See [`token_from`].
+    /// - `EMBER_NODE_TOKEN` (non-empty): the loopback listener's bearer token. When it is unset or
+    ///   empty, the `node_token` of `<state dir>/enrol.json` is used (written by `ember-node
+    ///   enrol`), else a random token for this run; the variable wins when both exist. See
+    ///   [`token_from`].
     /// - `EMBER_NODE_ROOTS`: colon-separated allowed roots (default `$HOME`).
     /// - `EMBER_NODE_DENY`: colon-separated paths the file API refuses (default none), see
     ///   [`parse_deny`].
@@ -80,6 +83,7 @@ impl NodeConfig {
                 }
             }
             TokenSource::EnrolFile => tracing::info!(source = "enrol.json", "node token source"),
+            TokenSource::Generated => tracing::info!(source = "generated", "node token source"),
         }
         let roots: Vec<PathBuf> = match std::env::var_os("EMBER_NODE_ROOTS") {
             Some(v) if !v.is_empty() => std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect(),
@@ -101,9 +105,10 @@ impl NodeConfig {
     }
 }
 
-/// The bearer token: a non-empty `env_token` (`EMBER_NODE_TOKEN`) wins; otherwise the
-/// `node_token` of `<state dir>/enrol.json`; otherwise an error. A malformed `enrol.json` is an
-/// error that names the file and never quotes it.
+/// The loopback listener's bearer token: a non-empty `env_token` (`EMBER_NODE_TOKEN`) wins;
+/// otherwise the `node_token` of `<state dir>/enrol.json`; otherwise 32 random bytes as 64 hex
+/// characters, made for this run (local programs read it from `local.json`). A malformed
+/// `enrol.json` is an error that names the file and never quotes it.
 pub fn token_from(env_token: Option<String>, state_dir: Option<&Path>) -> anyhow::Result<String> {
     token_with_source(env_token, state_dir).map(|(token, _)| token)
 }
@@ -115,6 +120,8 @@ pub enum TokenSource {
     Env,
     /// `<state dir>/enrol.json`.
     EnrolFile,
+    /// Random, for this run.
+    Generated,
 }
 
 /// [`token_from`] together with the source that supplied the token.
@@ -127,7 +134,14 @@ pub fn token_with_source(env_token: Option<String>, state_dir: Option<&Path>) ->
             return Ok((e.node_token, TokenSource::EnrolFile));
         }
     }
-    anyhow::bail!("EMBER_NODE_TOKEN must be set to a non-empty secret or this node enrolled (ember-node enrol)")
+    Ok((random_token()?, TokenSource::Generated))
+}
+
+/// 32 bytes from the OS random source as 64 lowercase hex characters.
+fn random_token() -> anyhow::Result<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no OS randomness for the node's local token: {e}"))?;
+    Ok(hex::encode(b))
 }
 
 /// Splits an `EMBER_NODE_DENY` value like `PATH` (`:` on Unix, `;` on Windows), dropping empty
@@ -155,8 +169,8 @@ pub fn listen_addr() -> anyhow::Result<SocketAddr> {
 }
 
 /// `<state dir>/local.json`, written by the daemon at start (mode 0600): how local programs of
-/// the same user reach it. The token in it grants nothing the user does not already have on
-/// this computer.
+/// the same user reach its loopback listener. The token in it grants nothing the user does not
+/// already have on this computer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalEndpoint {
     /// `http://127.0.0.1:<port>`.
@@ -273,12 +287,14 @@ mod tests {
     }
 
     #[test]
-    fn fr_c2_node_config_without_env_or_file_keeps_the_error_text() {
+    fn fr_x9h_node_config_without_env_or_file_makes_a_random_local_token() {
         let d = tempfile::tempdir().unwrap();
         for (env, dir) in [(None, Some(d.path())), (Some(String::new()), Some(d.path())), (None, None)] {
-            let err = token_from(env, dir).unwrap_err().to_string();
-            assert!(err.contains("EMBER_NODE_TOKEN"), "{err}");
-            assert!(err.contains("ember-node enrol"), "{err}");
+            let a = token_from(env.clone(), dir).unwrap();
+            let b = token_from(env, dir).unwrap();
+            assert_eq!(a.len(), 64, "{a}");
+            assert!(a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
+            assert_ne!(a, b, "a new token each run");
         }
     }
 
@@ -292,8 +308,8 @@ mod tests {
             ("from-file".to_string(), TokenSource::EnrolFile)
         );
         let empty = tempfile::tempdir().unwrap();
-        assert!(token_with_source(None, Some(empty.path())).is_err());
-        assert!(token_with_source(None, None).is_err());
+        assert_eq!(token_with_source(None, Some(empty.path())).unwrap().1, TokenSource::Generated);
+        assert_eq!(token_with_source(None, None).unwrap().1, TokenSource::Generated);
     }
 
     #[test]

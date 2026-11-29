@@ -74,3 +74,9 @@ DELETE FROM browser_egress
 DELETE FROM computers WHERE peer_json IS NULL;
 ALTER TABLE computers DROP COLUMN url;
 ";
+
+/// Migration for FR-X9h (#1171): the server sends a node no bearer token (the node admits it by
+/// its peer id alone), so the registry keeps none.
+pub const TOKEN_DROP_MIGRATION: &str = "
+ALTER TABLE computers DROP COLUMN token;
+";

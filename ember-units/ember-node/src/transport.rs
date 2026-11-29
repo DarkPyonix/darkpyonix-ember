@@ -1,14 +1,15 @@
 //! Serving the node API over the peer-to-peer transport (SPEC `FR-N1`, `FR-N3`, `FR-N5`).
 //!
-//! The same [`crate::api::router`] that serves TCP is served on transport service
-//! [`NODE_SERVICE`] through [`HttpListener`]: one transport stream = one HTTP/1.1 connection,
+//! The node API is served on transport service [`NODE_SERVICE`] through [`HttpListener`]
+//! ([`crate::api::peer_router`]): one transport stream = one HTTP/1.1 connection,
 //! so WebSockets (exec, events, exec-server, terminal attach) work unchanged.
 //!
 //! **Device authentication (`FR-N3`).** Only peers on the allow-list may connect; others are
 //! closed at accept, before any request is read. The list is the ember server(s) this node
 //! serves, from `EMBER_NODE_ALLOWED_PEERS` and `<state dir>/allowed-peers`. Re-reading the file
 //! (SIGHUP to the daemon) drops connections of peers no longer listed: that is revocation on
-//! the node side. The bearer token is still required on top.
+//! the node side. No bearer token is checked over the transport: the peer id on the allow-list
+//! is the identity (SPEC `FR-X9h`).
 //!
 //! Configuration:
 //! - The transport always runs (SPEC `FR-X9h`): no setting turns it off.
@@ -132,7 +133,7 @@ pub fn serve(
     let listener = transport.listen(NODE_SERVICE).map_err(io::Error::other)?;
     // A backend that enforces admission below the gate is told about every allow and revoke.
     gate.attach(transport);
-    Ok(api::serve(HttpListener::with_gate(listener, gate), node))
+    Ok(api::serve_peer(HttpListener::with_gate(listener, gate), node))
 }
 
 #[cfg(test)]

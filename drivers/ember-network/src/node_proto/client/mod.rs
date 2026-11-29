@@ -4,9 +4,11 @@
 //!
 //! A [`NodeClient`] reaches the node one of two ways, behind the same API:
 //!
-//! - **HTTP** ([`NodeClient::new`]): `http://host:port` over TCP.
+//! - **HTTP** ([`NodeClient::new`]): `http://host:port` over TCP, the node's loopback listener,
+//!   with its bearer token.
 //! - **Transport** ([`NodeClient::over_transport`]): the peer-to-peer transport (SPEC `FR-N1`,
-//!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`]. Each HTTP
+//!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`], with no token:
+//!   the node admits the dialer's peer id by its allow-list (SPEC `FR-X9h`). Each HTTP
 //!   request runs on a fresh stream of one cached connection ([`Dialer`]); each WebSocket
 //!   (events, exec-server, terminal attach, OSE relay) gets its own stream. Commands go over the
 //!   work wire instead (`crate::work::client`, SPEC `FR-X9b`).
@@ -148,9 +150,10 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 /// How the node is reached.
 #[derive(Clone)]
 enum Reach {
-    /// `http://host:port`, no trailing path.
-    Http { base: String, http: reqwest::Client },
-    /// A peer on the transport.
+    /// `http://host:port`, no trailing path, with the bearer token of the node's TCP listener.
+    Http { base: String, http: reqwest::Client, token: String },
+    /// A peer on the transport. The allow-listed peer id is the node's only check, so no
+    /// token is sent (SPEC `FR-X9h`).
     Peer { dialer: Dialer, addr: PeerAddr },
 }
 
@@ -163,7 +166,6 @@ struct Raw {
 #[derive(Clone)]
 pub struct NodeClient {
     reach: Reach,
-    token: String,
     /// Bound on each HTTP request ([`NodeClient::with_deadline`]); `None` waits forever.
     deadline: Option<Duration>,
     /// The HTTP client ignores proxy variables ([`NodeClient::new_local`]); kept across
@@ -194,7 +196,7 @@ impl NodeClient {
         if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(ClientError::Url(base));
         }
-        Ok(Self { reach: Reach::Http { base, http: reqwest::Client::new() }, token: token.into(), deadline: None, no_proxy: false })
+        Ok(Self { reach: Reach::Http { base, http: reqwest::Client::new(), token: token.into() }, deadline: None, no_proxy: false })
     }
 
     /// Like [`NodeClient::new`], but the HTTP client ignores `HTTP_PROXY`, `HTTPS_PROXY` and
@@ -251,9 +253,10 @@ impl NodeClient {
 
     /// A client that reaches the node over the transport: `addr` is the node's identity (plus
     /// optional address hints), dialed through `dialer` for [`NODE_SERVICE`]. Clients sharing a
-    /// dialer share its connection to the node. The bearer token is still sent.
-    pub fn over_transport(dialer: Dialer, addr: impl Into<PeerAddr>, token: impl Into<String>) -> Self {
-        Self { reach: Reach::Peer { dialer, addr: addr.into() }, token: token.into(), deadline: None, no_proxy: false }
+    /// dialer share its connection to the node. No bearer token is sent: the node admits the
+    /// dialer's peer id by its allow-list alone (SPEC `FR-X9h`).
+    pub fn over_transport(dialer: Dialer, addr: impl Into<PeerAddr>) -> Self {
+        Self { reach: Reach::Peer { dialer, addr: addr.into() }, deadline: None, no_proxy: false }
     }
 
     /// The node's transport address, when reached over the transport.
@@ -284,10 +287,10 @@ impl NodeClient {
 
     async fn send_unbounded(&self, method: Method, path: &str, json: Option<Vec<u8>>, auth: bool) -> Result<Raw> {
         match &self.reach {
-            Reach::Http { base, http } => {
+            Reach::Http { base, http, token } => {
                 let mut req = http.request(method, format!("{base}{path}"));
                 if auth {
-                    req = req.bearer_auth(&self.token);
+                    req = req.bearer_auth(token);
                 }
                 if let Some(body) = json {
                     req = req.header(header::CONTENT_TYPE, "application/json").body(body);
@@ -305,9 +308,6 @@ impl NodeClient {
                     .method(method)
                     .uri(format!("http://{PEER_HOST}{path}"))
                     .header(header::HOST, PEER_HOST);
-                if auth {
-                    req = req.header(header::AUTHORIZATION, format!("Bearer {}", self.token));
-                }
                 let body = match json {
                     Some(b) => {
                         req = req.header(header::CONTENT_TYPE, "application/json");
@@ -387,9 +387,11 @@ impl NodeClient {
             Reach::Peer { .. } => format!("ws://{PEER_HOST}{path}"),
         };
         let mut req = url.into_client_request()?;
-        let auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        req.headers_mut().insert("authorization", auth);
+        if let Reach::Http { token, .. } = &self.reach {
+            let auth = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|e| ClientError::Protocol(e.to_string()))?;
+            req.headers_mut().insert("authorization", auth);
+        }
         let io: NodeIo = match &self.reach {
             Reach::Http { .. } => {
                 let uri = req.uri();

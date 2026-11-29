@@ -22,6 +22,8 @@ ember-network = { path = "../../drivers/ember-network", features = ["hub", "tran
 # The platform driver (SPEC FR-D3, #1178): PTY and keeper, exec, fs helpers, fs kind, env, ports.
 ember-platform = { path = "../../drivers/ember-platform" }
 futures = "0.3"
+# The loopback listener's token when none is configured (SPEC FR-X9h).
+getrandom = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"

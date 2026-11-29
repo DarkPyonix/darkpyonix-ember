@@ -754,7 +754,7 @@ pub(crate) mod tests {
     }
 
     fn computer(id: &str) -> Computer {
-        Computer { id: id.into(), name: format!("{id}-name"), token: "t".into(), created_at: 0, peer: None }
+        Computer { id: id.into(), name: format!("{id}-name"), created_at: 0, peer: None }
     }
 
     /// Project mounts over a fake node and a fake mounter; `base` is a temp directory that

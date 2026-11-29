@@ -60,7 +60,7 @@ async fn fr_n2_client_node_traffic_relayed_through_main_server() {
 
     let dialer = ServerTransport::new(client_transport.clone()).dialer;
     let addr = node_transport.local_addr();
-    let client = NodeClient::over_transport(dialer.clone(), addr.clone(), "node-token");
+    let client = NodeClient::over_transport(dialer.clone(), addr.clone());
     tokio::time::timeout(Duration::from_secs(30), async {
         assert!(client.health().await.unwrap().ok);
         let path = root.join("relay.txt");

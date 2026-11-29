@@ -8,7 +8,7 @@
 //! | POST | `/ide/extensions` | `{"id":"publisher.name","version":"1.2.3"}` | the manager's status and body |
 //! | DELETE | `/ide/extensions/{extension}` | none | the manager's status and body |
 //!
-//! All four sit behind the node's bearer token (and the peer allow-list over the transport), like
+//! All four sit behind the peer allow-list over the transport (the bearer token on loopback TCP), like
 //! every route but `/health`. The folder of a launch is checked by the path policy first (400 for a
 //! relative path or a file, 403 outside the roots, 404 when missing).
 //!

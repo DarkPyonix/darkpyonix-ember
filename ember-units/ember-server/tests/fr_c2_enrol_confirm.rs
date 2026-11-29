@@ -598,7 +598,7 @@ async fn fr_c2_post_computers_with_a_duplicate_peer_is_400_and_the_real_confirm_
     let api = ember_server::computers::api::router(computers.clone(), sessions);
     let id = ember_network::transport::SecretKey::generate().peer_id().to_string();
     let (st, _, text) =
-        call(&api, Method::POST, "/api/computers", None, Some(json!({ "name": "one", "peer": id, "token": "t1" }))).await;
+        call(&api, Method::POST, "/api/computers", None, Some(json!({ "name": "one", "peer": id }))).await;
     assert_eq!(st, StatusCode::CREATED, "{text}");
     // The same id again, with a transport address hint, under another name.
     let (st, body, _) = call(
@@ -606,7 +606,7 @@ async fn fr_c2_post_computers_with_a_duplicate_peer_is_400_and_the_real_confirm_
         Method::POST,
         "/api/computers",
         None,
-        Some(json!({ "name": "two", "peer": id, "addrs": ["10.0.0.7:7341"], "token": "t2" })),
+        Some(json!({ "name": "two", "peer": id, "addrs": ["10.0.0.7:7341"] })),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);

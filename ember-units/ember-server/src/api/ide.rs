@@ -122,14 +122,12 @@ const NODE_RELAY_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The `code` of the 502 that says the NODE refused this server's credential (SPEC FR-W4c).
 pub const NODE_AUTH_FAILED: &str = "node_auth_failed";
 
-/// True for a node status that means the node refused this server (its bearer token, or the
-/// peer allow-list), not the request.
+/// True for a node status that means the node refused this server, not the request.
 pub(crate) fn node_refused_server(status: u16) -> bool {
     status == StatusCode::UNAUTHORIZED.as_u16() || status == StatusCode::FORBIDDEN.as_u16()
 }
 
-/// The answer when the node of `computer` refused this server's credential (a stale node token in
-/// the registry): 502, never the node's 401 or 403. Passed on unchanged, that status would read as
+/// The answer when the node of `computer` refused this server: 502, never the node's 401 or 403. Passed on unchanged, that status would read as
 /// the CALLER's credential being refused, and the app would drop its server token or open the
 /// owner sheet. The body names the computer and no token.
 pub(crate) fn node_auth_failed(computer: &str) -> Response {
@@ -140,7 +138,7 @@ pub(crate) fn node_auth_failed(computer: &str) -> Response {
 /// The English message of [`node_auth_failed`]: names the computer, never a token.
 fn node_auth_failed_message(computer: &str) -> String {
     format!(
-        "the server could not authenticate to computer {computer}: the computer refused the node token the server holds; enrol the computer again"
+        "the server could not authenticate to computer {computer}: the computer refused this server; enrol the computer again"
     )
 }
 

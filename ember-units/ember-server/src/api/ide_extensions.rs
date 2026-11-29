@@ -282,7 +282,7 @@ const NODE_INSTALL_TIMEOUT: Duration = Duration::from_secs(150);
 
 fn node_response(computer: &str, res: Result<(u16, Vec<u8>), ember_network::node_proto::client::ClientError>) -> Response {
     match res {
-        // The node refused this server (a stale node token), not the caller: never its 401.
+        // The node refused this server, not the caller: never its 401.
         Ok((status, _)) if super::ide::node_refused_server(status) => super::ide::node_auth_failed(computer),
         Ok((status, bytes)) => (
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),

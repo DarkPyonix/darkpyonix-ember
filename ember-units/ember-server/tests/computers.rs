@@ -247,8 +247,8 @@ async fn fr_s7_switch_compares_observed_files_and_delivers_notice() {
     states.insert(("beta".into(), "/missing".into()), FileState::Missing);
     let (f, calls) = hash_fixture(states);
     let (s, c) = (&f.sessions, &f.computers);
-    let a = c.register("alpha", &peer(), "tok").unwrap();
-    let b = c.register("beta", &peer(), "tok").unwrap();
+    let a = c.register("alpha", &peer()).unwrap();
+    let b = c.register("beta", &peer()).unwrap();
     let id = new_session(s);
     c.switch(s, &id, &a.id).await.unwrap();
     turn(s, &id, "hello").await;
@@ -287,9 +287,9 @@ async fn fr_s7_pending_notice_uses_general_fallback_without_hashing_again() {
     }
     let (f, calls) = hash_fixture(states);
     let (s, c) = (&f.sessions, &f.computers);
-    let a = c.register("alpha", &peer(), "tok").unwrap();
-    let b = c.register("beta", &peer(), "tok").unwrap();
-    let g = c.register("gamma", &peer(), "tok").unwrap();
+    let a = c.register("alpha", &peer()).unwrap();
+    let b = c.register("beta", &peer()).unwrap();
+    let g = c.register("gamma", &peer()).unwrap();
     let id = new_session(s);
     c.switch(s, &id, &a.id).await.unwrap();
     turn(s, &id, "hello").await;
@@ -311,8 +311,8 @@ async fn fr_s7_pending_notice_uses_general_fallback_without_hashing_again() {
 async fn switch_replaces_environment_and_injects_the_notice_once() {
     let f = fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
-    let mac = c.register("mac", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
+    let mac = c.register("mac", &peer()).unwrap();
     let id = new_session(s);
 
     // Before any message: implicit local, no instructions at start.
@@ -393,9 +393,9 @@ async fn switch_replaces_environment_and_injects_the_notice_once() {
 async fn chained_switches_before_a_message_keep_the_computer_the_agent_observed() {
     let f = fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let a = c.register("alpha", &peer(), "tok").unwrap();
-    let b = c.register("beta", &peer(), "tok").unwrap();
-    let g = c.register("gamma", &peer(), "tok").unwrap();
+    let a = c.register("alpha", &peer()).unwrap();
+    let b = c.register("beta", &peer()).unwrap();
+    let g = c.register("gamma", &peer()).unwrap();
     let id = new_session(s);
     c.switch(s, &id, &a.id).await.unwrap();
     turn(s, &id, "hello").await;
@@ -422,8 +422,8 @@ async fn chained_switches_before_a_message_keep_the_computer_the_agent_observed(
 async fn switch_is_refused_mid_turn_unreachable_or_unknown() {
     let f = fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
-    let down = c.register("down", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
+    let down = c.register("down", &peer()).unwrap();
     let id = new_session(s);
 
     s.send(&id, "hello").await.unwrap();
@@ -454,15 +454,14 @@ async fn registration_is_validated() {
     // FR-X9h: at most MAX_ADDRS transport addresses.
     let mut many = peer();
     many.direct = (0..=computers::MAX_ADDRS as u16).map(|p| std::net::SocketAddr::from(([10, 0, 0, 1], 7000 + p))).collect();
-    assert!(matches!(c.register("pi", &many, "t"), Err(ComputerError::BadRequest(_))));
-    assert!(matches!(c.register("pi", &peer(), ""), Err(ComputerError::BadRequest(_))));
-    assert!(matches!(c.register("local", &peer(), "t"), Err(ComputerError::BadRequest(_))));
-    assert!(matches!(c.register("  ", &peer(), "t"), Err(ComputerError::BadRequest(_))));
-    c.register("pi", &peer(), "t").unwrap();
-    assert!(matches!(c.register("pi", &peer(), "t"), Err(ComputerError::BadRequest(_))));
+    assert!(matches!(c.register("pi", &many), Err(ComputerError::BadRequest(_))));
+    assert!(matches!(c.register("local", &peer()), Err(ComputerError::BadRequest(_))));
+    assert!(matches!(c.register("  ", &peer()), Err(ComputerError::BadRequest(_))));
+    c.register("pi", &peer()).unwrap();
+    assert!(matches!(c.register("pi", &peer()), Err(ComputerError::BadRequest(_))));
     // Without a transport no computer can be registered.
     let none = Computers::new(Registry::open_in_memory().unwrap(), fake_connector());
-    assert!(matches!(none.register("pi", &peer(), "t"), Err(ComputerError::BadRequest(_))));
+    assert!(matches!(none.register("pi", &peer()), Err(ComputerError::BadRequest(_))));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -501,7 +500,7 @@ async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_c
     let runtime = tempfile::tempdir().unwrap();
     c.set_runtime_dir(runtime.path().to_path_buf());
     let node = ember_network::transport::PeerAddr::new(net.transport().peer_id());
-    let pi = c.register("pi", &node, "tok").unwrap();
+    let pi = c.register("pi", &node).unwrap();
     c.registry().set_session_computer("s-claude", &pi.id, Some(&env_for("pi")), None).unwrap();
 
     let mut req = StartRequest { cwd: "/home/pi/proj".into(), ..Default::default() };
@@ -527,7 +526,7 @@ async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_c
 
     // Without a shim the start fails rather than silently running Bash on the server.
     let no_shim = Computers::with_transport(Registry::open_in_memory().unwrap(), fake_connector(), None, Some(dialer()));
-    let pi2 = no_shim.register("pi", &peer(), "tok").unwrap();
+    let pi2 = no_shim.register("pi", &peer()).unwrap();
     no_shim.registry().set_session_computer("s", &pi2.id, Some(&env_for("pi")), None).unwrap();
     let mut req = StartRequest::default();
     assert!(no_shim.configure_start(&record("s", AgentKind::ClaudeCode), &mut req).is_err());
@@ -537,7 +536,7 @@ async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_c
 async fn codex_on_a_node_gets_a_loopback_exec_server() {
     let f = fixture();
     let c = &f.computers;
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     c.registry().set_session_computer("s-codex", &pi.id, Some(&env_for("pi")), None).unwrap();
 
     let mut req = StartRequest { cwd: "/home/pi/proj".into(), ..Default::default() };
@@ -588,11 +587,11 @@ async fn http_register_list_and_switch() {
     let app = ember_server::api::router(f.sessions.clone())
         .merge(computers::api::router(f.computers.clone(), f.sessions.clone()));
 
-    let (st, pi) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi", "peer": peer().peer.to_string(), "token": "tok" }))).await;
+    let (st, pi) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi", "peer": peer().peer.to_string() }))).await;
     assert_eq!(st, StatusCode::CREATED);
     assert!(pi.get("token").is_none(), "token never returned: {pi}");
     let pi_id = pi["id"].as_str().unwrap().to_string();
-    call(&app, Method::POST, "/api/computers", Some(json!({ "name": "down", "peer": peer().peer.to_string(), "token": "t" }))).await;
+    call(&app, Method::POST, "/api/computers", Some(json!({ "name": "down", "peer": peer().peer.to_string() }))).await;
 
     let (st, list) = call(&app, Method::GET, "/api/computers", None).await;
     assert_eq!(st, StatusCode::OK);
@@ -638,7 +637,7 @@ fn api_app(f: &Fixture) -> axum::Router {
 async fn fr_x9h_registering_without_a_peer_id_is_400_peer_id_missing() {
     let f = fixture();
     let app = api_app(&f);
-    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi", "token": "tok" }))).await;
+    let (st, body) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "pi" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "peer_id_missing");
     assert!(body["error"].as_str().unwrap().contains("peer id"), "{body}");
@@ -651,12 +650,24 @@ async fn fr_x9h_a_url_in_the_registration_is_refused() {
     let f = fixture();
     let app = api_app(&f);
     for body in [
-        json!({ "name": "pi", "url": "http://pi:8741", "token": "tok" }),
-        json!({ "name": "pi", "url": "http://pi:8741", "peer": peer().peer.to_string(), "token": "tok" }),
+        json!({ "name": "pi", "url": "http://pi:8741" }),
+        json!({ "name": "pi", "url": "http://pi:8741", "peer": peer().peer.to_string() }),
     ] {
         let (st, _) = call_raw(&app, "/api/computers", body).await;
         assert!(st.is_client_error(), "{st}");
     }
+    assert!(f.computers.registry().list().unwrap().is_empty());
+}
+
+/// FR-X9h: registration takes no token; a body that carries one is refused as an unknown field,
+/// and the registry has no token column to put it in.
+#[tokio::test]
+async fn fr_x9h_a_token_in_the_registration_is_refused() {
+    let f = fixture();
+    let app = api_app(&f);
+    let body = json!({ "name": "pi", "peer": peer().peer.to_string(), "token": "node-secret" });
+    let (st, _) = call_raw(&app, "/api/computers", body).await;
+    assert!(st.is_client_error(), "{st}");
     assert!(f.computers.registry().list().unwrap().is_empty());
 }
 
@@ -671,7 +682,7 @@ async fn fr_x9h_addrs_become_direct_dial_hints_and_the_client_address() {
         &app,
         Method::POST,
         "/api/computers",
-        Some(json!({ "name": "lan", "peer": id, "addrs": ["192.168.0.9:7000", "[fd00::9]:7000"], "token": "tok" })),
+        Some(json!({ "name": "lan", "peer": id, "addrs": ["192.168.0.9:7000", "[fd00::9]:7000"] })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
@@ -702,7 +713,7 @@ async fn fr_x9h_more_than_eight_addrs_is_400() {
         &app,
         Method::POST,
         "/api/computers",
-        Some(json!({ "name": "many", "peer": peer().peer.to_string(), "addrs": addrs, "token": "tok" })),
+        Some(json!({ "name": "many", "peer": peer().peer.to_string(), "addrs": addrs })),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
@@ -749,7 +760,7 @@ fn flaky_fixture() -> (Fixture, Arc<Mutex<Vec<String>>>) {
 async fn fr_x3_disconnect_moves_to_main_server_with_a_moved_notice() {
     let (f, down) = flaky_fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     c.designate(&id, Some(&pi.id)).unwrap();
     let out = c.reconcile(s, &id).await.unwrap().expect("moves onto the designated computer");
@@ -777,7 +788,7 @@ async fn fr_t7_move_listeners_hear_the_fall_back_and_the_return() {
     c.on_move(Arc::new(move |out: &ember_server::computers::SwitchOutcome, fell_back: bool| {
         h.lock().unwrap().push((out.previous.name.clone(), out.computer.name.clone(), fell_back));
     }));
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     assert_eq!(c.placement(&id), (None, None));
     c.designate(&id, Some(&pi.id)).unwrap();
@@ -803,7 +814,7 @@ async fn fr_t7_move_listeners_hear_the_fall_back_and_the_return() {
 async fn fr_x3_reconnect_moves_back_with_a_notice() {
     let (f, down) = flaky_fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     c.designate(&id, Some(&pi.id)).unwrap();
     c.reconcile(s, &id).await.unwrap();
@@ -825,7 +836,7 @@ async fn fr_x3_reconnect_moves_back_with_a_notice() {
 async fn fr_s7_moved_notice_never_says_invalid() {
     let (f, down) = flaky_fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     c.designate(&id, Some(&pi.id)).unwrap();
     c.reconcile(s, &id).await.unwrap();
@@ -845,7 +856,7 @@ async fn fr_s7_moved_notice_never_says_invalid() {
 async fn fr_x3_no_designated_computer_means_no_move() {
     let (f, down) = flaky_fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     // Manually switched, never designated: losing the computer does not move the session.
     c.switch(s, &id, &pi.id).await.unwrap();
@@ -859,7 +870,7 @@ async fn fr_x3_short_blips_do_not_flap_the_session() {
     let (f, down) = flaky_fixture();
     let (s, c) = (&f.sessions, &f.computers);
     c.set_debounce(2);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     c.designate(&id, Some(&pi.id)).unwrap();
     assert!(c.reconcile(s, &id).await.unwrap().is_none(), "first sighting waits");
@@ -878,7 +889,7 @@ async fn fr_x3_short_blips_do_not_flap_the_session() {
 async fn fr_x3_current_computer_exposes_the_designated_computer() {
     let (f, _down) = flaky_fixture();
     let (s, c) = (&f.sessions, &f.computers);
-    let pi = c.register("pi", &peer(), "tok").unwrap();
+    let pi = c.register("pi", &peer()).unwrap();
     let id = new_session(s);
     assert_eq!(c.current(s, &id).unwrap().designated_computer_id, None);
     c.designate(&id, Some(&pi.id)).unwrap();

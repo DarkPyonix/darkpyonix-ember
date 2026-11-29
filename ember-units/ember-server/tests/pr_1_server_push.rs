@@ -142,7 +142,7 @@ async fn pr_1_server_probes_registered_computers_when_a_push_client_connects() {
     };
     let added = Client::new()
         .post(format!("http://{base}/api/computers"))
-        .json(&json!({"name":"worker","peer":worker.addr.peer.to_string(),"token":"node"}))
+        .json(&json!({"name":"worker","peer":worker.addr.peer.to_string()}))
         .send()
         .await
         .unwrap();

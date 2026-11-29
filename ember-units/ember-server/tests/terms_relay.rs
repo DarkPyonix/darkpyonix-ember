@@ -203,7 +203,7 @@ async fn register(s: &Server, node: &NodeFx) -> String {
     // Through the computers API, as a client would.
     let r = step(
         "register the computer",
-        reqwest::Client::new().post(http(s, "/api/computers")).json(&json!({ "name": "box", "peer": node.peer, "token": TOKEN })).send(),
+        reqwest::Client::new().post(http(s, "/api/computers")).json(&json!({ "name": "box", "peer": node.peer })).send(),
     )
     .await
     .unwrap();
@@ -394,7 +394,7 @@ async fn fr_p3_errors_keep_the_nodes_status_and_unreachable_nodes_are_502() {
         // A registered computer that is down.
         let r = c
             .post(http(&s, "/api/computers"))
-            .json(&json!({ "name": "down", "peer": mem_node::nobody().peer.to_string(), "token": "t" }))
+            .json(&json!({ "name": "down", "peer": mem_node::nobody().peer.to_string() }))
             .send()
             .await
             .unwrap();

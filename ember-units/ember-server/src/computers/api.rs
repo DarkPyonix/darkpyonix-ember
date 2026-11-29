@@ -4,7 +4,7 @@
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
 //! | GET    | `/api/computers?probe=<bool>` | → `[ComputerStatus]` (`local` first; probe default true) |
-//! | POST   | `/api/computers` | `{name, peer, addrs?, token}` → 201 `Computer` (token never returned); 400 `peer_id_missing` without `peer` |
+//! | POST   | `/api/computers` | `{name, peer, addrs?}` → 201 `Computer`; 400 `peer_id_missing` without `peer` |
 //! | GET    | `/api/computers/{id}` | → `ComputerStatus` with `env` |
 //! | DELETE | `/api/computers/{id}` | → 204 (409 while a session is on it or a browser egresses through it); its project assignments are removed |
 //! | GET    | `/api/sessions/{id}/computer` | → `CurrentComputer` |
@@ -13,8 +13,8 @@
 //!
 //! A computer is registered by its peer id (`FR-X9h`, `FR-N1`): `peer` is 64 hex characters, and
 //! `addrs` an optional list of `host:port` addresses of the node's letify listener (UDP, not
-//! HTTP), dialed as `PeerAddr::direct` on a LAN or without a hub. There is no `url`: an unknown
-//! field is refused.
+//! HTTP), dialed as `PeerAddr::direct` on a LAN or without a hub. There is no `url` and no
+//! `token` (the node admits this server by its peer id alone): an unknown field is refused.
 
 use std::sync::Arc;
 
@@ -97,13 +97,12 @@ struct RegisterBody {
     /// `host:port` of the node's letify listener (FR-X9h).
     #[serde(default)]
     addrs: Vec<SocketAddr>,
-    token: String,
 }
 
 async fn register(State(s): State<AppState>, Json(b): Json<RegisterBody>) -> ApiResult<impl IntoResponse> {
     let peer = b.peer.ok_or(ComputerError::MissingPeerId)?;
     let addr = PeerAddr { peer, relays: Vec::new(), direct: b.addrs };
-    let c = s.computers.register(&b.name, &addr, &b.token)?;
+    let c = s.computers.register(&b.name, &addr)?;
     Ok((StatusCode::CREATED, Json(c)))
 }
 

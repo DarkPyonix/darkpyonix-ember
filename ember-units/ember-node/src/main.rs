@@ -10,8 +10,11 @@ use ember_platform::pty;
 use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
-/// - `EMBER_NODE_TOKEN` (required): bearer token ember server presents
-/// - `EMBER_NODE_LISTEN`: listen address (default `127.0.0.1:8741`)
+/// - `EMBER_NODE_LISTEN`: the loopback TCP listener for programs on this computer (`ember-term`,
+///   the VS Code companion; default `127.0.0.1:8741`)
+/// - `EMBER_NODE_TOKEN`: that listener's bearer token (default: the `node_token` of
+///   `enrol.json`, else random for this run; written to `local.json`). Nothing served over the
+///   transport checks a token: the allow-listed peer id is the identity (FR-X9h)
 /// - `EMBER_NODE_ROOTS`: colon-separated allowed roots (default `$HOME`)
 /// - `EMBER_NODE_DENY`: colon-separated paths inside the roots that the file API refuses (default
 ///   none; a node refuses nothing beyond its roots unless asked)
@@ -34,7 +37,7 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_EGRESS_DENY`: denied egress destinations (`private`, `link-local`, `loopback`,
 ///   CIDRs; default none)
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no
-///   authentication; others use the token as RFC 1929 password)
+///   authentication; others use the local token as RFC 1929 password)
 ///
 /// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.

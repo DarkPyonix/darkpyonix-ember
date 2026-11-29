@@ -420,7 +420,7 @@ async fn fr_w4_ose_data_dir_unknown_computer_404_bad_id_400_unreachable_node_502
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = post(&f.app, "%2E%2E", r#"{"id":"a.b"}"#, Some(&h)).await;
     assert!(st == StatusCode::BAD_REQUEST || st == StatusCode::NOT_FOUND, "{st}");
-    let c = f.computers.registry().insert_peer("peer", &nobody(), "tok").unwrap();
+    let c = f.computers.registry().insert_peer("peer", &nobody()).unwrap();
     // FR-W4c (#896): the install of a registered computer is forwarded to its node; this one does
     // not answer, and the server's own binary never runs for it.
     let (st, body) = post(&f.app, &c.id, r#"{"id":"a.b"}"#, Some(&h)).await;

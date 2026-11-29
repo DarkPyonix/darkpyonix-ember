@@ -6,7 +6,8 @@
 //! | PUT | `/editor/settings` | [`NodeEditorSettings`] | 200 [`ApplyReport`]; 400 for a bad body |
 //! | GET | `/editor/settings` | none | 200 [`EditorSettingsState`] `{settings, applied}` |
 //!
-//! Both sit behind the node's token, like every route but `/health`.
+//! Both sit behind the peer allow-list over the transport (the bearer token on loopback TCP),
+//! like every route but `/health`.
 //!
 //! The server sends the effective settings of this computer (its own record with the node's
 //! overrides on top, without the IDE choice, which is Ember's alone). The node then:

@@ -198,6 +198,7 @@ const MIGRATIONS: &[&str] = &[
     crate::projects::schema::LEADER_SESSION_MIGRATION,
     crate::editor_settings::MIGRATION,
     crate::computers::schema::URL_DROP_MIGRATION,
+    crate::computers::schema::TOKEN_DROP_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

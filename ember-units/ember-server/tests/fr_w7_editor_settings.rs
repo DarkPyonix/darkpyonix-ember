@@ -188,12 +188,12 @@ impl ServerFx {
 
     fn register(&self, name: &str, node: &NodeFx) -> String {
         let addr = self.serve(node);
-        self.computers.registry().insert_peer(name, &addr, NODE_TOKEN).unwrap().id
+        self.computers.registry().insert_peer(name, &addr).unwrap().id
     }
 
     /// A computer no node answers for.
     fn register_gone(&self, name: &str) -> String {
-        self.computers.registry().insert_peer(name, &nobody(), NODE_TOKEN).unwrap().id
+        self.computers.registry().insert_peer(name, &nobody()).unwrap().id
     }
 }
 
@@ -584,12 +584,12 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     assert!(ma.themes().is_empty());
 
     let a_addr = s.serve(&a);
-    let c = s.computers.register("fresh", &a_addr, NODE_TOKEN).unwrap();
+    let c = s.computers.register("fresh", &a_addr).unwrap();
     wait_for("the enrolled node applied its settings", || ma.themes() == ["Enrol Theme"]).await;
     assert_eq!(ma.presets.lock().unwrap()[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
 
     // Asked straight over the transport, not through the server's routes.
-    let node = ember_network::node_proto::client::NodeClient::over_transport(s.mem.dialer(), a_addr, NODE_TOKEN);
+    let node = ember_network::node_proto::client::NodeClient::over_transport(s.mem.dialer(), a_addr);
     let deadline = Instant::now() + WAIT;
     let state = loop {
         let state = node.editor_settings().await.unwrap();

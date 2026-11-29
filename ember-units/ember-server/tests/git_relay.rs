@@ -97,7 +97,7 @@ async fn on_node(cwd: &str) -> (Fixture, Seen) {
     let f = fixture();
     let (addr, seen) = stub_node(&f.mem).await;
     new_session(&f.sessions, "alpha", cwd);
-    let c = f.computers.registry().insert_peer("studio", &addr, "tok").unwrap();
+    let c = f.computers.registry().insert_peer("studio", &addr).unwrap();
     f.sessions.store().assign_computer("alpha", &c.id).unwrap();
     (f, seen)
 }
@@ -220,7 +220,7 @@ async fn fr_g4_unknown_project_op_or_missing_session_is_404_and_a_dead_node_is_5
 
     let f3 = fixture();
     new_session(&f3.sessions, "beta", "/work/beta");
-    let c = f3.computers.registry().insert_peer("down", &nobody(), "t").unwrap();
+    let c = f3.computers.registry().insert_peer("down", &nobody()).unwrap();
     f3.sessions.store().assign_computer("beta", &c.id).unwrap();
     let (st, _) = call(&f3.app, "/api/projects/beta/git/status", Some(json!({}))).await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);

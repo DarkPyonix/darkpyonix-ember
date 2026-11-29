@@ -364,7 +364,7 @@ async fn fr_l31_14_uninstall_on_an_unreachable_computer_is_502_and_an_unknown_on
     let f = fx("").await;
     let (st, _) = uninstall(&f, "nope", "a.b").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let c = f.computers.registry().insert_peer("peer", &nobody(), "tok").unwrap();
+    let c = f.computers.registry().insert_peer("peer", &nobody()).unwrap();
     let (st, body) = uninstall(&f, &c.id, "a.b").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
     assert!(body["error"].as_str().unwrap().starts_with("node unreachable"), "{body}");

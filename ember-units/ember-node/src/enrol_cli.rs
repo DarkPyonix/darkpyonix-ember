@@ -72,7 +72,7 @@ stdin:
   printf '%s\\n' \"$CODE\" | ember-node enrol - --server <url> --server-fingerprint <id> --yes
 With `-` stdin is a pipe, not a terminal: there is no \"Continue?\" prompt (pass --yes) and no
 fingerprint question. Without --server-fingerprint (or --trust-unverified-server) the server's
-transport id is then not added to allowed-peers; only the token over HTTP is set up.
+transport id is then not added to allowed-peers, and this node takes no work until it is.
 With --server-fingerprint the server must prove that identity (a signature over this run's
 one-time key) before this node asks for any credential; a wrong or missing proof stops the run.
 The credential always arrives sealed to that one-time key, never in clear.
@@ -1212,15 +1212,14 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             io.say(UNVERIFIED_WARNING);
         }
         io.say(&format!(
-            "This node accepts commands from server {} over the transport, and from anyone holding the token over HTTP at {}.",
-            delivered_fp.clone().unwrap_or_default(),
-            server.base
+            "This node accepts work only from server {} over the transport.",
+            delivered_fp.clone().unwrap_or_default()
         ));
         if report.peer_added {
             io.say("Restart ember-node, or send it SIGHUP, to load the allowed peer.");
         }
     } else {
-        io.say(&format!("This node accepts commands from anyone holding the token over HTTP at {}.", server.base));
+        io.say("This node accepts no work until the server's transport id is added.");
         if let Some(id) = &delivered {
             io.say(&format!(
                 "The server's transport id was not added. To add it, append this id to {} and restart ember-node, or send it SIGHUP: {id}",

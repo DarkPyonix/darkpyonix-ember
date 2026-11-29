@@ -362,7 +362,7 @@ impl Drop for TotalGuard {
     }
 }
 
-/// `GET /fs/watch` (behind the node's bearer token).
+/// `GET /fs/watch` (behind the peer allow-list, or the bearer token on loopback TCP).
 pub(crate) async fn ws(State(node): State<Node>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(64 * 1024).on_upgrade(move |socket| session(node, socket))
 }

@@ -31,7 +31,7 @@ async fn fr_n1_server_node_over_real_letify_transport() {
 
     let server_transport = ServerTransport::new(server.clone());
     let addr = node_transport.local_addr();
-    let client = NodeClient::over_transport(server_transport.dialer.clone(), addr.clone(), "node-token");
+    let client = NodeClient::over_transport(server_transport.dialer.clone(), addr.clone());
     let work = WorkClient::new(server_transport.dialer.clone(), addr.clone());
     tokio::time::timeout(Duration::from_secs(20), async {
         assert!(client.health().await.unwrap().ok);

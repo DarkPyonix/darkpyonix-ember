@@ -44,7 +44,7 @@ async fn fr_x7_metrics_relay_returns_the_node_sample_and_errors_map() {
         let c = reqwest::Client::new();
         let r = c
             .post(format!("{base}/api/computers"))
-            .json(&json!({ "name": "box", "peer": node.addr.peer.to_string(), "token": TOKEN }))
+            .json(&json!({ "name": "box", "peer": node.addr.peer.to_string() }))
             .send()
             .await
             .unwrap();

@@ -73,7 +73,7 @@ fn drain(rx: &mut Receiver<Push>) -> Vec<Value> {
 async fn fr_l4_assign_and_unassign_computers_is_persisted_and_pushed() {
     let f = fixture();
     new_session(&f.sessions, "alpha");
-    let studio = f.computers.registry().insert_peer("studio", &mem_node::nobody(), "tok").unwrap();
+    let studio = f.computers.registry().insert_peer("studio", &mem_node::nobody()).unwrap();
     let mut rx = f.sessions.subscribe();
 
     let (st, list) = call(&f.app, Method::GET, "/api/projects", None).await;

@@ -165,7 +165,7 @@ async fn register_then_add_a_computer_from_the_hub_device_list() {
 
     // Pick it: only the endpoint id (from the list) and the node's API token.
     let node_id = node_t.peer_id().to_string();
-    let (st, c) = call(&f.app, Method::POST, &format!("/api/hub/devices/{node_id}/computer"), Some(json!({ "token": TOKEN }))).await;
+    let (st, c) = call(&f.app, Method::POST, &format!("/api/hub/devices/{node_id}/computer"), Some(json!({}))).await;
     assert_eq!(st, StatusCode::CREATED, "{c}");
     assert_eq!(c["name"], "gpu box");
     assert_eq!(c["peer"]["peer"], node_id);
@@ -182,10 +182,10 @@ async fn register_then_add_a_computer_from_the_hub_device_list() {
     let (_, list) = call(&f.app, Method::GET, "/api/hub/devices", None).await;
     assert_eq!(list.as_array().unwrap().iter().find(|d| d["name"] == "gpu box").unwrap()["computer_id"], cid);
     let me = f.server_t.peer_id().to_string();
-    let (st, _) = call(&f.app, Method::POST, &format!("/api/hub/devices/{me}/computer"), Some(json!({ "token": TOKEN }))).await;
+    let (st, _) = call(&f.app, Method::POST, &format!("/api/hub/devices/{me}/computer"), Some(json!({}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let stranger = SecretKey::generate().peer_id().to_string();
-    let (st, _) = call(&f.app, Method::POST, &format!("/api/hub/devices/{stranger}/computer"), Some(json!({ "token": TOKEN }))).await;
+    let (st, _) = call(&f.app, Method::POST, &format!("/api/hub/devices/{stranger}/computer"), Some(json!({}))).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(f.computers.registry().list().unwrap().len(), 1);
 }

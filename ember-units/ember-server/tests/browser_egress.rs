@@ -54,7 +54,7 @@ async fn loopback_listener_egresses_through_the_node() {
     let target = echo().await;
     let store = Arc::new(Store::open_in_memory().unwrap());
     let computers = mem.computers(Registry::new(store.clone()));
-    let pi = computers.register("pi", &node.addr, TOKEN).unwrap();
+    let pi = computers.register("pi", &node.addr).unwrap();
 
     // The local computer is direct; a registered one gets a loopback SOCKS5 listener, reused.
     assert_eq!(computers.egress_proxy(LOCAL).unwrap(), None);
@@ -108,7 +108,7 @@ async fn unreachable_node_closes_the_proxied_connection() {
     let dead = echo().await;
     let mem = MemNet::new();
     let computers = mem.computers(Registry::open_in_memory().unwrap());
-    let c = computers.register("gone", &mem_node::nobody(), TOKEN).unwrap();
+    let c = computers.register("gone", &mem_node::nobody()).unwrap();
     let url = computers.egress_proxy(&c.id).unwrap().unwrap();
     within(async {
         let mut s = tokio::net::TcpStream::connect(proxy_addr(&url)).await.unwrap();

@@ -46,7 +46,7 @@ fn fx() -> Fx {
     let registry = Registry::new(store);
     // No node answers for this peer id: since FR-W4c (#896) the Ember target of a registered
     // computer asks its node, and a dial that fails at once keeps these tests fast (FR-X9h).
-    let node = registry.insert_peer("studio", &nobody(), "tok").unwrap();
+    let node = registry.insert_peer("studio", &nobody()).unwrap();
     let mem = MemNet::new();
     let computers = mem.computers(registry);
     Fx { sessions, computers, session, node_id: node.id, _mem: mem }

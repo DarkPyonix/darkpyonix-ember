@@ -46,7 +46,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
         let c = reqwest::Client::new();
         let r = c
             .post(format!("{base}/api/computers"))
-            .json(&json!({ "name": "box", "peer": node.addr.peer.to_string(), "token": TOKEN }))
+            .json(&json!({ "name": "box", "peer": node.addr.peer.to_string() }))
             .send()
             .await
             .unwrap();
@@ -63,7 +63,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
         // A node job that listens shows up through the relay (Linux and macOS, with python3).
         let have_python = std::process::Command::new("python3").arg("--version").output().is_ok();
         if have_python && cfg!(any(target_os = "linux", target_os = "macos")) {
-            let nc = NodeClient::over_transport(mem.dialer(), node.addr.clone(), TOKEN);
+            let nc = NodeClient::over_transport(mem.dialer(), node.addr.clone());
             let script = "python3 -c 'import socket,time;s=socket.socket();s.bind((\"127.0.0.1\",0));s.listen();print(s.getsockname()[1],flush=True);time.sleep(60)'";
             let job = nc.start_job(&JobRequest { command: shell(script, &root), label: None }).await.unwrap();
             let port: u16 = loop {

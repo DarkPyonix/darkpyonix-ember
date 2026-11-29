@@ -303,7 +303,7 @@ async fn start_node() -> NodeFx {
     std::fs::create_dir_all(&root).unwrap();
     let mem = MemNet::new();
     let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap()).addr;
-    let direct = NodeClient::over_transport(mem.dialer(), addr.clone(), NODE_TOKEN);
+    let direct = NodeClient::over_transport(mem.dialer(), addr.clone());
     NodeFx { mem, addr, direct, root, _dir: dir }
 }
 
@@ -327,7 +327,7 @@ async fn fr_n3_revoked_device_terminal_attach_closes_and_the_terminal_keeps_runn
     let node = start_node().await;
     let store = Arc::new(Store::open_in_memory().unwrap());
     let computers = node.mem.computers(Registry::new(store));
-    let computer = computers.register("box", &node.addr, NODE_TOKEN).unwrap();
+    let computer = computers.register("box", &node.addr).unwrap();
     let f = fixture(Some(computers));
 
     let phone_t = f.net.transport();

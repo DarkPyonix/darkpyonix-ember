@@ -90,9 +90,9 @@ async fn start() -> Fx {
         None,
         Some(dialer),
     );
-    let pi = computers.register("pi", &node_t.local_addr(), TOKEN).unwrap();
+    let pi = computers.register("pi", &node_t.local_addr()).unwrap();
     assert!(pi.peer.is_some());
-    let stuck = computers.register("stuck", &stuck_t.local_addr(), TOKEN).unwrap();
+    let stuck = computers.register("stuck", &stuck_t.local_addr()).unwrap();
 
     // The node's listener is registered synchronously; retry briefly anyway.
     let client = computers.client(&pi.id).unwrap().with_deadline(Duration::from_secs(2));
@@ -207,7 +207,7 @@ async fn a_peer_that_is_not_on_the_network_is_unreachable() {
     let f = start().await;
     let gone = f
         .computers
-        .register("gone", &ember_network::transport::SecretKey::generate().peer_id().into(), TOKEN)
+        .register("gone", &ember_network::transport::SecretKey::generate().peer_id().into())
         .unwrap();
     let fs = remote_fs(&f, &gone, Duration::from_secs(2), Duration::from_secs(10));
     let e = within(fs.getattr(ROOT_ID)).await.unwrap_err();

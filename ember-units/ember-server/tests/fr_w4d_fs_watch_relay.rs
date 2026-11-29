@@ -60,7 +60,7 @@ async fn fx(limits: WatchLimits) -> Fx {
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let computers = mem.computers(Registry::new(store.clone()));
-    let cid = computers.register("box", &peer, TOKEN).unwrap().id;
+    let cid = computers.register("box", &peer).unwrap().id;
     let app = computers::fs::router(computers);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("127.0.0.1:{}", l.local_addr().unwrap().port());

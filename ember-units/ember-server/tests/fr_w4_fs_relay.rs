@@ -95,7 +95,7 @@ async fn fx() -> Fx {
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
     let c = reqwest::Client::new();
-    let r = c.post(format!("{base}/api/computers")).json(&json!({ "name": "box", "peer": peer, "token": TOKEN })).send().await.unwrap();
+    let r = c.post(format!("{base}/api/computers")).json(&json!({ "name": "box", "peer": peer })).send().await.unwrap();
     assert_eq!(r.status(), 201);
     let cid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
     Fx { base, cid, root, outside, node_url, c, _mem: mem, _dir: dir }
@@ -516,7 +516,7 @@ async fn fr_w4_fs_relay_errors_map_unknown_404_unreachable_502() {
         let r = f
             .c
             .post(format!("{}/api/computers", f.base))
-            .json(&json!({ "name": "down", "peer": mem_node::nobody().peer.to_string(), "token": "t" }))
+            .json(&json!({ "name": "down", "peer": mem_node::nobody().peer.to_string() }))
             .send()
             .await
             .unwrap();
@@ -716,7 +716,7 @@ async fn limited_server(mem: &MemNet, limits: computers::fs::FsLimits, peer: &st
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let r = reqwest::Client::new()
         .post(format!("{base}/api/computers"))
-        .json(&json!({ "name": "slow", "peer": peer, "token": TOKEN }))
+        .json(&json!({ "name": "slow", "peer": peer }))
         .send()
         .await
         .unwrap();

@@ -100,9 +100,6 @@ pub struct Computer {
     /// that fails revalidation (`FR-N6`): such a computer cannot be reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<PeerAddr>,
-    /// Bearer token for the node API. Never serialised to clients.
-    #[serde(skip_serializing)]
-    pub token: String,
     pub created_at: i64,
 }
 
@@ -374,12 +371,11 @@ impl Registry {
     }
 
     /// A computer reached over the transport at `peer` (FR-X9h).
-    pub fn insert_peer(&self, name: &str, peer: &PeerAddr, token: &str) -> Result<Computer, ComputerError> {
+    pub fn insert_peer(&self, name: &str, peer: &PeerAddr) -> Result<Computer, ComputerError> {
         let c = Computer {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.to_string(),
             peer: Some(peer.clone()),
-            token: token.to_string(),
             created_at: now_ms(),
         };
         let peer_json = c.peer.as_ref().map(serde_json::to_string).transpose().map_err(anyhow::Error::from)?;
@@ -423,9 +419,9 @@ impl Registry {
             }
         }
         let res = conn.execute(
-            "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![c.id, c.name, c.token, c.created_at, peer_json, peer_id],
+            "INSERT INTO computers (id, name, created_at, peer_json, peer_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![c.id, c.name, c.created_at, peer_json, peer_id],
         );
         match res {
             Ok(_) => Ok(c),
@@ -457,7 +453,7 @@ impl Registry {
         let conn = self.store.conn();
         Ok(conn
             .query_row(
-                "SELECT id, name, token, created_at, peer_json FROM computers WHERE id = ?1",
+                "SELECT id, name, created_at, peer_json FROM computers WHERE id = ?1",
                 params![id],
                 row_to_computer,
             )
@@ -467,7 +463,7 @@ impl Registry {
     pub fn list(&self) -> Result<Vec<Computer>, ComputerError> {
         let conn = self.store.conn();
         let mut stmt =
-            conn.prepare("SELECT id, name, token, created_at, peer_json FROM computers ORDER BY name")?;
+            conn.prepare("SELECT id, name, created_at, peer_json FROM computers ORDER BY name")?;
         let rows = stmt.query_map([], row_to_computer)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -604,7 +600,7 @@ impl Registry {
 }
 
 fn row_to_computer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Computer> {
-    let peer_json: Option<String> = r.get(4)?;
+    let peer_json: Option<String> = r.get(3)?;
     let peer = match peer_json {
         // Every stored identity is re-validated (FR-N6): a non-canonical or small-order key
         // written before that rule is refused and logged, and the computer loses its peer
@@ -623,8 +619,7 @@ fn row_to_computer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Computer> {
         id: r.get(0)?,
         name: r.get(1)?,
         peer,
-        token: r.get(2)?,
-        created_at: r.get(3)?,
+        created_at: r.get(2)?,
     })
 }
 
@@ -722,7 +717,7 @@ fn need_dialer<'a>(c: &Computer, dialer: Option<&'a Dialer>) -> anyhow::Result<&
 /// no computer is reachable.
 pub fn node_client(c: &Computer, dialer: Option<&Dialer>) -> anyhow::Result<NodeClient> {
     let addr = peer_addr(c)?;
-    Ok(NodeClient::over_transport(need_dialer(c, dialer)?.clone(), addr, &c.token))
+    Ok(NodeClient::over_transport(need_dialer(c, dialer)?.clone(), addr))
 }
 
 /// The work client of `c` (FR-X9b): its work wire over the server's transport.
@@ -1138,13 +1133,11 @@ impl Computers {
     /// Register a node by its peer address (FR-X9h, `FR-N1`): its peer id and, optionally, the
     /// `host:port` addresses of its letify listener as `direct` hints (at most [`MAX_ADDRS`]).
     /// The node must list this server's peer id among its allowed peers (`FR-N3`).
-    pub fn register(&self, name: &str, peer: &PeerAddr, token: &str) -> Result<Computer, ComputerError> {
+    /// No token is stored or sent: the node admits this server by its peer id alone.
+    pub fn register(&self, name: &str, peer: &PeerAddr) -> Result<Computer, ComputerError> {
         let name = name.trim();
         if name.is_empty() || name == LOCAL || name == LOCAL_NAME {
             return Err(ComputerError::BadRequest(format!("invalid computer name {name:?}")));
-        }
-        if token.is_empty() {
-            return Err(ComputerError::BadRequest("token must not be empty".into()));
         }
         if peer.direct.len() > MAX_ADDRS {
             return Err(ComputerError::BadRequest(format!("at most {MAX_ADDRS} transport addresses")));
@@ -1155,7 +1148,7 @@ impl Computers {
                 crate::transport::ENABLE_ENV
             )));
         };
-        let c = self.registry.insert_peer(name, peer, token)?;
+        let c = self.registry.insert_peer(name, peer)?;
         dialer.transport().allow_peer(peer.peer);
         if !peer.is_empty() {
             dialer.transport().add_peer_addr(peer.clone());
@@ -1717,7 +1710,6 @@ mod tests {
             id: "c".into(),
             name: "n".into(),
             peer: Some(PeerAddr::new(peer)),
-            token: "node-secret".into(),
             created_at: 0,
         };
         let json = serde_json::to_value(&c).unwrap();
@@ -1775,7 +1767,7 @@ mod tests {
             store
                 .conn()
                 .execute(
-                    "INSERT INTO computers (id, name, token, created_at, peer_json) VALUES (?1, ?2, 't', 0, ?3)",
+                    "INSERT INTO computers (id, name, created_at, peer_json) VALUES (?1, ?2, 0, ?3)",
                     params![id, name, peer],
                 )
                 .unwrap();
@@ -1795,15 +1787,12 @@ mod tests {
     fn registry_round_trip_and_unique_names() {
         let r = Registry::open_in_memory().unwrap();
         let key = || PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
-        let a = r.insert_peer("pi", &key(), "t1").unwrap();
+        let a = r.insert_peer("pi", &key()).unwrap();
         assert_eq!(r.get(&a.id).unwrap().unwrap(), a);
-        assert!(matches!(r.insert_peer("pi", &key(), "t"), Err(ComputerError::BadRequest(_))));
-        let b = r.insert_peer("mac", &key(), "t2").unwrap();
+        assert!(matches!(r.insert_peer("pi", &key()), Err(ComputerError::BadRequest(_))));
+        let b = r.insert_peer("mac", &key()).unwrap();
         let names: Vec<_> = r.list().unwrap().into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["mac", "pi"]);
-        // The token never reaches clients.
-        let json = serde_json::to_value(&a).unwrap();
-        assert!(json.get("token").is_none());
         assert!(r.remove(&b.id).unwrap());
         assert!(!r.remove(&b.id).unwrap());
     }
@@ -1817,7 +1806,7 @@ mod tests {
             relays: vec!["https://relay.example".into()],
             direct: vec!["192.0.2.1:7777".parse().unwrap()],
         };
-        let c = r.insert_peer("gpu", &addr, "t").unwrap();
+        let c = r.insert_peer("gpu", &addr).unwrap();
         let back = r.get(&c.id).unwrap().unwrap();
         assert_eq!(back, c);
         assert_eq!(back.peer.as_ref(), Some(&addr));
@@ -1842,7 +1831,6 @@ mod tests {
                 relays: Vec::new(),
                 direct: direct.iter().map(|a| a.parse().unwrap()).collect(),
             }),
-            token: "node-secret-token".into(),
             created_at: 0,
         }
     }
@@ -1863,18 +1851,18 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_computer_address_never_carries_the_port_or_the_token() {
+    fn fr_l18_computer_address_never_carries_the_port() {
         let view = ComputerView::of(&peer_computer(&["192.168.0.20:8740"]));
         let v = serde_json::to_value(&view).unwrap();
         assert_eq!(v["address"], serde_json::json!({ "kind": "host", "host": "192.168.0.20" }));
         let text = v.to_string();
-        for secret in ["8740", "node-secret-token", "token"] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+        for leak in ["8740", "token"] {
+            assert!(!text.contains(leak), "{leak} in {text}");
         }
         // Every wrapper a client reads carries the same view, so the same holds for them.
         let status = serde_json::to_value(not_probed(view)).unwrap();
         assert_eq!(status["address"]["host"], "192.168.0.20", "ComputerStatus flattens the view");
-        assert!(!status.to_string().contains("node-secret-token"));
+        assert!(!status.to_string().contains("8740"));
     }
 
     #[test]
@@ -1891,8 +1879,8 @@ mod tests {
     fn fr_c2_insert_peer_refuses_a_second_computer_with_the_same_peer_id() {
         let r = Registry::open_in_memory().unwrap();
         let id = ember_network::transport::SecretKey::generate().peer_id();
-        let first = r.insert_peer("one", &PeerAddr::new(id), "t1").unwrap();
-        match r.insert_peer("two", &PeerAddr::new(id), "t2") {
+        let first = r.insert_peer("one", &PeerAddr::new(id)).unwrap();
+        match r.insert_peer("two", &PeerAddr::new(id)) {
             Err(ComputerError::BadRequest(m)) => {
                 assert_eq!(m, "a computer with this peer id is already registered");
                 assert!(!m.contains("one"), "{m}");
@@ -1909,8 +1897,8 @@ mod tests {
         let r = Registry::open_in_memory().unwrap();
         let a = ember_network::transport::SecretKey::generate().peer_id();
         let b = ember_network::transport::SecretKey::generate().peer_id();
-        r.insert_peer("one", &PeerAddr::new(a), "t1").unwrap();
-        r.insert_peer("two", &PeerAddr::new(b), "t2").unwrap();
+        r.insert_peer("one", &PeerAddr::new(a)).unwrap();
+        r.insert_peer("two", &PeerAddr::new(b)).unwrap();
         assert_eq!(r.list().unwrap().len(), 2);
     }
 
@@ -1923,12 +1911,12 @@ mod tests {
             relays: vec!["https://relay.example".into()],
             direct: vec!["192.0.2.1:7777".parse().unwrap()],
         };
-        r.insert_peer("one", &PeerAddr::new(id), "t1").unwrap();
-        assert!(matches!(r.insert_peer("two", &with_addrs, "t2"), Err(ComputerError::BadRequest(_))));
+        r.insert_peer("one", &PeerAddr::new(id)).unwrap();
+        assert!(matches!(r.insert_peer("two", &with_addrs), Err(ComputerError::BadRequest(_))));
         // And the other way round.
         let r = Registry::open_in_memory().unwrap();
-        r.insert_peer("one", &with_addrs, "t1").unwrap();
-        assert!(matches!(r.insert_peer("two", &PeerAddr::new(id), "t2"), Err(ComputerError::BadRequest(_))));
+        r.insert_peer("one", &with_addrs).unwrap();
+        assert!(matches!(r.insert_peer("two", &PeerAddr::new(id)), Err(ComputerError::BadRequest(_))));
         assert_eq!(r.list().unwrap().len(), 1);
     }
 
@@ -1939,7 +1927,7 @@ mod tests {
         let wins: usize = (0..8)
             .map(|i| {
                 let r = r.clone();
-                std::thread::spawn(move || r.insert_peer(&format!("c{i}"), &PeerAddr::new(id), "t").is_ok())
+                std::thread::spawn(move || r.insert_peer(&format!("c{i}"), &PeerAddr::new(id)).is_ok())
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -1958,13 +1946,13 @@ mod tests {
         store
             .conn()
             .execute(
-                "INSERT INTO computers (id, name, token, created_at, peer_json) VALUES ('bad', 'bad', 't', 0, ?1)",
+                "INSERT INTO computers (id, name, created_at, peer_json) VALUES ('bad', 'bad', 0, ?1)",
                 params!["{not json"],
             )
             .unwrap();
         let id = ember_network::transport::SecretKey::generate().peer_id();
-        r.insert_peer("fresh", &PeerAddr::new(id), "t").unwrap();
-        match r.insert_peer("again", &PeerAddr::new(id), "t") {
+        r.insert_peer("fresh", &PeerAddr::new(id)).unwrap();
+        match r.insert_peer("again", &PeerAddr::new(id)) {
             Err(ComputerError::BadRequest(m)) => assert_eq!(m, DUPLICATE_PEER),
             other => panic!("{other:?}"),
         }
@@ -1996,7 +1984,7 @@ mod tests {
                 let r = r.clone();
                 let (done_tx, done_rx) = std::sync::mpsc::channel();
                 let h = std::thread::spawn(move || {
-                    let res = r.insert_peer("second", &PeerAddr::new(id), "t");
+                    let res = r.insert_peer("second", &PeerAddr::new(id));
                     let _ = done_tx.send(());
                     res
                 });
@@ -2007,7 +1995,7 @@ mod tests {
             })
         };
         *AFTER_DUP_CHECK.lock().unwrap() = Some(hook);
-        let first = r.insert_peer("first", &PeerAddr::new(id), "t");
+        let first = r.insert_peer("first", &PeerAddr::new(id));
         *AFTER_DUP_CHECK.lock().unwrap() = None;
         let second = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().join().unwrap();
         assert!(fired.load(std::sync::atomic::Ordering::SeqCst), "the hook never ran");
@@ -2029,14 +2017,14 @@ mod tests {
         store
             .conn()
             .execute(
-                "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id)
-                 VALUES ('c1', 'one', 't1', 0, ?1, ?2)",
+                "INSERT INTO computers (id, name, created_at, peer_json, peer_id)
+                 VALUES ('c1', 'one', 0, ?1, ?2)",
                 params![format!(r#"{{"peer":"{id}"}}"#), id.to_string()],
             )
             .unwrap();
         let dup = store.conn().execute(
-            "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id)
-             VALUES ('c2', 'two', 't2', 0, ?1, ?2)",
+            "INSERT INTO computers (id, name, created_at, peer_json, peer_id)
+             VALUES ('c2', 'two', 0, ?1, ?2)",
             params![format!(r#"{{"peer":"{id}"}}"#), id.to_string()],
         );
         assert!(dup.is_err(), "partial UNIQUE index on computers(peer_id) must reject a second row");
@@ -2124,11 +2112,11 @@ mod tests {
         assert_eq!(dups, vec![("dup-a2".to_string(), peer_a.to_string())]);
 
         // Registry::insert_peer refuses both peer_a and peer_b with DUPLICATE_PEER.
-        match r.insert_peer("another-a", &PeerAddr::new(peer_a), "t") {
+        match r.insert_peer("another-a", &PeerAddr::new(peer_a)) {
             Err(ComputerError::BadRequest(m)) => assert_eq!(m, DUPLICATE_PEER),
             other => panic!("{other:?}"),
         }
-        match r.insert_peer("another-b", &PeerAddr::new(peer_b), "t") {
+        match r.insert_peer("another-b", &PeerAddr::new(peer_b)) {
             Err(ComputerError::BadRequest(m)) => assert_eq!(m, DUPLICATE_PEER),
             other => panic!("{other:?}"),
         }
@@ -2194,9 +2182,36 @@ mod tests {
     }
 
     #[test]
+    fn fr_x9h_the_token_migration_drops_the_column_and_keeps_the_computers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let before = crate::store::migration_position(schema::TOKEN_DROP_MIGRATION).unwrap();
+        let peer = ember_network::transport::SecretKey::generate().peer_id();
+        {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            crate::store::migrate_up_to(&mut conn, before).unwrap();
+            conn.execute(
+                "INSERT INTO computers (id, name, token, created_at, peer_json, peer_id) VALUES ('pi', 'pi', 'old-node-token', 1, ?1, ?2)",
+                params![format!(r#"{{"peer":"{peer}"}}"#), peer.to_string()],
+            )
+            .unwrap();
+        }
+        let store = Arc::new(Store::open(&path).unwrap());
+        let r = Registry::new(store.clone());
+        let list = r.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].peer.as_ref().unwrap().peer, peer);
+        let has_token: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM pragma_table_info('computers') WHERE name = 'token'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(has_token, 0);
+    }
+
+    #[test]
     fn session_computer_replaces_and_notice_is_taken_once() {
         let r = Registry::open_in_memory().unwrap();
-        let c = r.insert_peer("pi", &PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id()), "t").unwrap();
+        let c = r.insert_peer("pi", &PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id())).unwrap();
         assert!(r.session_computer("s1").unwrap().is_none());
         r.set_session_computer("s1", &c.id, Some(&sample_env()), Some("moved")).unwrap();
         let sc = r.session_computer("s1").unwrap().unwrap();
@@ -2259,7 +2274,7 @@ mod tests {
         c.set_runtime_dir(runtime.path().to_path_buf());
         c.enable_mounts(f.mounts.clone()).unwrap();
         let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
-        let pi = c.register("pi", &node, "tok").unwrap();
+        let pi = c.register("pi", &node).unwrap();
         for s in ["claude", "codex"] {
             c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
         }

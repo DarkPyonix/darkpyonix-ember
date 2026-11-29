@@ -739,15 +739,9 @@ impl ServerHub {
     }
 
     /// Registers the account's device `id` as a computer (no address is entered: the
-    /// transport resolves it through the hub). `name` defaults to the device's hub name;
-    /// `token` is the node's API bearer token.
-    pub async fn add_computer(
-        &self,
-        computers: &Computers,
-        id: PeerId,
-        name: Option<&str>,
-        token: &str,
-    ) -> Result<Computer, HubApiError> {
+    /// transport resolves it through the hub). `name` defaults to the device's hub name. No token:
+    /// the node admits this server by its peer id (FR-X9h).
+    pub async fn add_computer(&self, computers: &Computers, id: PeerId, name: Option<&str>) -> Result<Computer, HubApiError> {
         if id == self.peer_id() {
             return Err(HubApiError::BadRequest("that device is this server".into()));
         }
@@ -761,7 +755,7 @@ impl ServerHub {
             t.add_peer_addr(rec.to_peer_addr());
         }
         let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&device.name);
-        Ok(computers.register(name, &PeerAddr::new(id), token)?)
+        Ok(computers.register(name, &PeerAddr::new(id))?)
     }
 
     /// Removes one of the account's devices on the hub (it loses its token, record and relay

@@ -51,7 +51,7 @@ async fn setup() -> Fx {
     let c = reqwest::Client::new();
     let r = c
         .post(format!("http://{base}/api/computers"))
-        .json(&json!({ "name": "box", "peer": node.addr.peer.to_string(), "token": TOKEN }))
+        .json(&json!({ "name": "box", "peer": node.addr.peer.to_string() }))
         .send()
         .await
         .unwrap();

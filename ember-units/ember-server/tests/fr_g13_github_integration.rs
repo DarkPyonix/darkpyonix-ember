@@ -67,7 +67,7 @@ async fn fixture() -> Fixture {
     let computers = mem.computers(Registry::new(store));
     let node = stub_node().await;
     let served = mem.serve_router(node.app.clone());
-    let c = computers.registry().insert_peer("studio", &served.addr, "tok").unwrap();
+    let c = computers.registry().insert_peer("studio", &served.addr).unwrap();
     Fixture { sessions, computers, node, computer: c.id, _mem: mem }
 }
 

@@ -616,10 +616,11 @@ pub enum RegisterError {
 pub trait Registrar: Send + Sync {
     /// True when a computer of that name exists (compared without regard to case).
     fn name_taken(&self, name: &str) -> bool;
-    /// Register the computer with the freshly minted `token`; returns its computer id.
-    /// `info` and `observed_addr` are untrusted. The real registrar reaches the node by
-    /// [`NodeInfo::peer_id`] only (FR-X9h).
-    fn register(&self, name: &str, token: &str, info: &NodeInfo, observed_addr: &str) -> Result<String, RegisterError>;
+    /// Register the computer; returns its computer id. `credential` is the node token just minted
+    /// for delivery (FR-C2d): the real registrar neither stores nor sends it, because the server
+    /// reaches the node by [`NodeInfo::peer_id`] alone with no token (FR-X9h); fakes record it so
+    /// tests can look for it in logs and on the wire. `info` and `observed_addr` are untrusted.
+    fn register(&self, name: &str, credential: &str, info: &NodeInfo, observed_addr: &str) -> Result<String, RegisterError>;
     /// Undo a registration (when recording it failed). Best effort.
     fn remove(&self, computer_id: &str);
     /// How [`Registrar::register`] would address this node: `Some("peer")` (every node is reached
@@ -685,10 +686,10 @@ impl Registrar for ComputersRegistrar {
             .unwrap_or(true)
     }
 
-    fn register(&self, name: &str, token: &str, info: &NodeInfo, _observed_addr: &str) -> Result<String, RegisterError> {
+    fn register(&self, name: &str, _credential: &str, info: &NodeInfo, _observed_addr: &str) -> Result<String, RegisterError> {
         let peer = register_target(info, self.computers.dialer().is_some(), self.server_peer_id.as_deref())?;
         let addr = ember_network::transport::PeerAddr { peer, relays: Vec::new(), direct: info.addrs.clone() };
-        let result = self.computers.register(name, &addr, token);
+        let result = self.computers.register(name, &addr);
         match result {
             Ok(c) => {
                 // FR-C2c: probe the registered computer once without blocking confirm.

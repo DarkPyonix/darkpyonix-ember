@@ -136,7 +136,7 @@ async fn fr_a6_1_unknown_computer_is_404_and_a_registered_one_is_501() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert!(body["error"].is_string());
     // Never reached: detection on a registered computer is not implemented.
-    let c = f.computers.registry().insert_peer("studio", &mem_node::nobody(), "tok").unwrap();
+    let c = f.computers.registry().insert_peer("studio", &mem_node::nobody()).unwrap();
     let (st, body) = call(&f.app, Method::POST, &format!("/api/computers/{}/harnesses/detect", c.id)).await;
     assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(body["code"], "not_implemented");

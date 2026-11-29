@@ -95,7 +95,7 @@ async fn start_with(receive: ReceivePolicy) -> Fx {
         None,
         Some(dialer),
     );
-    let pi = computers.register("pi", &node_t.local_addr(), TOKEN).unwrap().id;
+    let pi = computers.register("pi", &node_t.local_addr()).unwrap().id;
     let client = computers.client(&pi).unwrap().with_deadline(Duration::from_secs(2));
     tokio::time::timeout(Duration::from_secs(20), async {
         while client.health().await.is_err() {

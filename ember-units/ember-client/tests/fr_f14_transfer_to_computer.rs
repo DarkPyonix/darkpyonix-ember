@@ -33,7 +33,7 @@ async fn fr_f14_upload_to_a_computer_stores_the_file_on_its_node() {
         None,
         Some(dialer),
     );
-    let pi = comps.register("pi", &node_t.local_addr(), TOKEN).unwrap().id;
+    let pi = comps.register("pi", &node_t.local_addr()).unwrap().id;
 
     let app = computers::transfers::router(comps);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,5 +1,8 @@
-//! The daemon's HTTP/WebSocket API. Routes carry no version prefix; every route except
-//! `/health` requires `Authorization: Bearer <EMBER_NODE_TOKEN>`.
+//! The daemon's HTTP/WebSocket API. Routes carry no version prefix. On the loopback TCP
+//! listener ([`router`]) every route except `/health` requires `Authorization: Bearer <token>`
+//! (the node's local token, see [`crate::config::NodeConfig::token`]). Over the transport
+//! ([`peer_router`]) no route checks a token: the node admits only allow-listed peers before any
+//! request is read, and the peer id is the identity (SPEC `FR-X9h`).
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
@@ -222,7 +225,7 @@ impl Node {
     }
 }
 
-/// Serve the API on any listener until the future is dropped.
+/// Serve the API with its bearer check on a TCP listener until the future is dropped.
 pub async fn serve<L>(listener: L, node: Node) -> std::io::Result<()>
 where
     L: axum::serve::Listener,
@@ -231,8 +234,37 @@ where
     axum::serve(listener, router(node)).await
 }
 
+/// Serve the API without a bearer check on a listener that admits only allow-listed peers (the
+/// transport, SPEC `FR-X9h`) until the future is dropped.
+pub async fn serve_peer<L>(listener: L, node: Node) -> std::io::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: std::fmt::Debug,
+{
+    axum::serve(listener, peer_router(node)).await
+}
+
+/// The API for the loopback TCP listener: every route but `/health` checks the bearer token.
 pub fn router(node: Node) -> Router {
-    let authed = Router::new()
+    let routes = routes().route_layer(middleware::from_fn_with_state(node.clone(), auth));
+    assemble(node, routes)
+}
+
+/// The API for the transport: the peer gate admitted the caller, so no route checks a token.
+pub fn peer_router(node: Node) -> Router {
+    assemble(node, routes())
+}
+
+fn assemble(node: Node, routes: Router<Node>) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .merge(routes)
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
+        .with_state(node)
+}
+
+fn routes() -> Router<Node> {
+    Router::new()
         .route("/env", get(env))
         .route("/metrics", get(metrics))
         .route("/fs/stat", post(stat))
@@ -311,12 +343,6 @@ pub fn router(node: Node) -> Router {
         .merge(crate::ose_api::routes())
         // FR-W7a: the editor settings the server sends, applied through the manager.
         .merge(crate::editor_settings::routes())
-        .route_layer(middleware::from_fn_with_state(node.clone(), auth));
-    Router::new()
-        .route("/health", get(health))
-        .merge(authed)
-        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
-        .with_state(node)
 }
 
 /// Constant-time comparison, so the token cannot be recovered by timing.

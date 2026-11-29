@@ -5,14 +5,15 @@
 //! node open the outbound connection. Pages then see this computer's public IP, its LAN and its
 //! `localhost`.
 //!
-//! # `/egress` (WebSocket, bearer token like every other route)
+//! # `/egress` (WebSocket, admitted like every other route)
 //!
 //! One WebSocket = one proxied TCP connection. The WebSocket carries a **raw SOCKS5 byte
 //! stream** (RFC 1928) in Binary frames (Text frames are treated as bytes too), chunked
 //! arbitrarily. The node runs the SOCKS5 server side; the client (ember server's loopback
 //! listener, [`bridge`]) just copies bytes, so Chrome's own SOCKS5 client does the handshake
 //! end to end. Over this route no SOCKS authentication is offered (method `0x00`): the WebSocket
-//! upgrade already carried the bearer token.
+//! upgrade was already admitted (the peer allow-list over the transport, the bearer token on
+//! loopback TCP).
 //!
 //! - Commands: `CONNECT` only (`BIND` and `UDP ASSOCIATE` get reply `0x07`).
 //! - Address types: IPv4, IPv6, domain name (resolved **on the node**, so DNS is the egress
@@ -25,8 +26,9 @@
 //!
 //! `EMBER_NODE_SOCKS_LISTEN=<addr>` also serves SOCKS5 on a TCP port, for direct use on a LAN.
 //! Clients connecting from loopback need no authentication; anyone else must use
-//! username/password authentication (RFC 1929) with the node token as the password (the username
-//! is ignored).
+//! username/password authentication (RFC 1929) with the node's local token
+//! ([`crate::config::NodeConfig::token`], in `local.json`) as the password (the username is
+//! ignored).
 //!
 //! # Policy
 //!
@@ -176,7 +178,7 @@ impl EgressPolicy {
 /// What a SOCKS5 client must present.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SocksAuth {
-    /// Method `0x00` (loopback clients, and `/egress` whose upgrade carried the token).
+    /// Method `0x00` (loopback clients, and `/egress` whose upgrade was admitted).
     None,
     /// Method `0x02` (RFC 1929): any username, this password.
     Password(String),
@@ -349,7 +351,7 @@ where
 }
 
 /// Serve plain SOCKS5 on `listener` (`EMBER_NODE_SOCKS_LISTEN`): loopback peers need no
-/// authentication, everyone else the node token as RFC 1929 password.
+/// authentication, everyone else the node's local token as RFC 1929 password.
 pub async fn serve_listener(listener: TcpListener, token: String, policy: Arc<EgressPolicy>) {
     loop {
         let (stream, peer) = match listener.accept().await {

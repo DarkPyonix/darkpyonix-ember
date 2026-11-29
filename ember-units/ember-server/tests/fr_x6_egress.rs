@@ -32,7 +32,7 @@ async fn start_node(mem: &MemNet, deny_loopback: bool) -> NodeClient {
         cfg.egress = EgressPolicy::with_deny_list("loopback").unwrap();
     }
     let node = mem.serve(Node::new(cfg).unwrap());
-    NodeClient::over_transport(mem.dialer(), node.addr, TOKEN)
+    NodeClient::over_transport(mem.dialer(), node.addr)
 }
 
 async fn echo() -> SocketAddr {

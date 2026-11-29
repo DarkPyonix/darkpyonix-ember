@@ -495,7 +495,7 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
                 ComputerChipView(c, move || open.set(Some(id.clone())));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             }
-            // The hub's devices, registered with the node's token (FR-X7, #490).
+            // The hub's devices, registered by their peer id (FR-C2, FR-X9h, #490).
             let add = add_computer_chip_frame(p);
             let ui = st.add.clone();
             Clickable(add, Alignment::CenterStart, move || ui.show(), || {

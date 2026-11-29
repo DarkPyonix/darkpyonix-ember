@@ -1284,8 +1284,8 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     node_srv.abort();
 }
 
-/// FR-C2: a revoked computer's old credential is refused, and a fresh code with `--replace`
-/// re-enrols the transport-only node with a new token.
+/// FR-C2: a revoked computer needs a new code; a fresh code with `--replace` re-enrols the node
+/// with a new local token, and the server reaches it again by its peer id (FR-X9h).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     use ember_node::api::Node;
@@ -1296,7 +1296,7 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
     use ember_network::transport::mem::MemNetwork;
-    use ember_network::transport::{Dialer, PeerAddr, PeerGate, SecretKey};
+    use ember_network::transport::{Dialer, PeerGate, SecretKey};
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.
@@ -1423,18 +1423,11 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     assert_ne!(old_token, new_token, "re-enrolment must mint a fresh token");
     assert_ne!(out1.computer_id, out2.computer_id);
 
-    // Start the node with the new token; the old token is rejected (401) and the new one works.
+    // Start the node; the server reaches it over the transport by its peer id (no token, FR-X9h).
     let node_t = net.transport_with_key(node_key.clone());
     let allowed = ember_node::transport::allowed_peers(Some(node_dir.path())).unwrap();
     let node = Node::new(NodeConfig::new(new_token, vec![node_dir.path().to_path_buf()])).unwrap();
     let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list(allowed)).unwrap());
-
-    let stale_client = ember_network::node_proto::client::NodeClient::over_transport(
-        dialer.clone(),
-        PeerAddr::new(node_key.peer_id()),
-        &old_token,
-    );
-    assert!(stale_client.env().await.is_err(), "old token must be refused by the re-enrolled node");
 
     let (st, status) = app_req(&owner_app, "GET", &format!("/api/computers/{}", out2.computer_id), None).await;
     assert_eq!(st, StatusCode::OK, "{status}");

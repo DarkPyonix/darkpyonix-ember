@@ -236,7 +236,7 @@ impl Terms {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (pty, pid) = pty::spawn(&argv, &cwd, &req.env, req.env_clear, size, &id)?;
         let keeper = match (&self.keeper_exe, &self.shared.store) {
-            (Some(exe), Some(store)) => match pty::spawn_keeper(exe, &store.socket_path(&id), &pty, pid) {
+            (Some(exe), Some(store)) => match store.socket_path(&id).and_then(|sock| pty::spawn_keeper(exe, &sock, &pty, pid)) {
                 Ok(k) => Some(k.socket),
                 Err(e) => {
                     tracing::warn!(term = %id, "no PTY keeper; the session will not survive a node restart: {e}");

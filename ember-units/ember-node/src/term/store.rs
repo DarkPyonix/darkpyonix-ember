@@ -1,6 +1,7 @@
-//! Session metadata on disk: `<state dir>/terms/<id>.json` (one [`TermRecord`] per session),
-//! `<id>.snap` (a screen snapshot written on a graceful node shutdown) and the keepers' unix
-//! sockets `<id prefix>.sock`. The directory is created `0700`.
+//! Session metadata on disk: `<state dir>/terms/<id>.json` (one [`TermRecord`] per session) and
+//! `<id>.snap` (a screen snapshot written on a graceful node shutdown). The directory is created
+//! `0700`. The keepers' unix sockets are not here: they are `pty-<id prefix>.sock` in the per-user
+//! socket directory ([`Store::socket_path`], SPEC FR-D3a), short whatever the state dir is.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,9 +33,20 @@ impl Store {
         self.dir.join(format!("{id}.snap"))
     }
 
-    /// Short, because unix socket paths are limited to ~104 bytes.
-    pub fn socket_path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{}.sock", &id[..12.min(id.len())]))
+    /// The keeper socket of session `id`: `pty-<first 12 characters of id>.sock` in the per-user
+    /// socket directory (SPEC FR-D3a). Session ids are random, so the prefix does not collide
+    /// between nodes that share the directory. Fails with an error naming the path and the limit
+    /// when it would not fit `sun_path`.
+    #[cfg(unix)]
+    pub fn socket_path(&self, id: &str) -> io::Result<PathBuf> {
+        let name = format!("pty-{}.sock", &id[..12.min(id.len())]);
+        Ok(ember_platform::socket::socket_path(&name)?)
+    }
+
+    /// Keepers are unix-only.
+    #[cfg(not(unix))]
+    pub fn socket_path(&self, _id: &str) -> io::Result<PathBuf> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "PTY keeper is only supported on Unix"))
     }
 
     fn write_atomic(&self, path: &Path, data: &[u8]) -> io::Result<()> {

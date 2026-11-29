@@ -38,7 +38,6 @@ async fn start() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let root = base.join("root");
-    // Short: keeper sockets live here and unix socket paths are limited to ~104 bytes.
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
     let (client, node) = TermServer::start(config(&root, &state), TOKEN).await;
@@ -481,6 +480,31 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(freed, "a killed session frees its slot");
+    })
+    .await;
+}
+
+/// FR-D3a: a state dir deeper than 100 bytes still gets a PTY keeper, because its socket is in the
+/// short per-user socket directory, not under the state dir.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_d3a_keeper_binds_under_a_deep_state_dir() {
+    within(async {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("root");
+        let state = base.join("d".repeat(60)).join("e".repeat(60));
+        std::fs::create_dir_all(&root).unwrap();
+        let (client, node) = TermServer::start(config(&root, &state), TOKEN).await;
+        let term = client.term_create(&req(&root, &["/bin/sh"])).await.unwrap().term;
+        let socket = node.terms().get(&term.id).unwrap().record().keeper_socket.expect("a keeper started");
+        assert_eq!(socket.parent(), Some(ember_platform::socket::dir().as_path()));
+        assert!(socket.file_name().unwrap().to_str().unwrap().starts_with("pty-"), "{}", socket.display());
+        assert!(socket.as_os_str().len() <= ember_platform::socket::max_path_len());
+        assert!(socket.exists());
+        assert!(state.join("terms").join(format!("{}.json", term.id)).as_os_str().len() > 108);
+        client.term_kill(&term.id, None).await.unwrap();
+        drop((client, node, dir));
     })
     .await;
 }

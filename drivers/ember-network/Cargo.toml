@@ -29,6 +29,10 @@ fake = ["hub", "dep:axum", "letify"]
 # File transfer between the user's devices: offer, answer and cancel over transport streams
 # (SPEC FR-F1..FR-F10). Peers are reached only through transport streams (SPEC FR-F6, FR-N5).
 transfer = ["dep:sha2", "dep:serde_json"]
+# The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
+# The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
+# the types from the descriptors it returns.
+work = ["dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
 
 [dependencies]
 async-trait = "0.1"
@@ -61,11 +65,18 @@ serde_json = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
 # File transfer (`transfer`).
 sha2 = { version = "0.10", optional = true }
+# The node work wire (`work`); zstd compresses its frames (SPEC FR-X9f).
+prost = { version = "0.14", optional = true }
+zstd = { version = "0.13", default-features = false, optional = true }
+
+[build-dependencies]
+prost-build = { version = "0.14", optional = true }
+protox = { version = "0.9", optional = true }
 
 [dev-dependencies]
 # The tests of every layer run in one `cargo test`: the hub tests need the in-process hub
 # (`fake`), the transfer tests the `transfer` module.
-ember-network = { path = ".", features = ["hub", "transfer", "fake"] }
+ember-network = { path = ".", features = ["hub", "transfer", "fake", "work"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 tempfile = "3"

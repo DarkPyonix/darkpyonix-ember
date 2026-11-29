@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ember_work::*;
+use ember_network::work::*;
 
 fn size() -> Option<PtySize> {
     Some(PtySize { rows: 24, cols: 80 })

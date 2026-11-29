@@ -5,10 +5,10 @@
 //! A frame is a varint length followed by a body. The [`Work`] frame's body is always the plain
 //! protobuf message ([`write_frame`], [`read_frame`]); the frames after it are encoded as the
 //! `Work` names ([`compression`], [`FrameWriter`], [`FrameReader`], SPEC `FR-X9f`). The schema
-//! is `proto/work.proto`; `docs/design/NODE-WORK.md` has the rules.
+//! is the crate's `proto/work.proto`; `docs/design/NODE-WORK.md` has the rules.
 //!
-//! This crate belongs to neither unit. It sits in `ember/work/` until the network driver
-//! exists (`FR-D2`), and then moves there.
+//! The schema belongs to neither unit: both reach it through this driver (SPEC `FR-X9`,
+//! `FR-D1`).
 
 use std::io::Write;
 
@@ -33,7 +33,7 @@ pub const MAX_FRAME: usize = 1 << 20;
 
 /// The largest byte payload (output, input, file data) one frame carries; longer payloads are
 /// cut into chunks of this size ([`chunks`]). A frame of one chunk and its fields fits one
-/// letify-link data frame, which carries at most 48 KiB.
+/// data frame of the transport, which carries at most 48 KiB.
 pub const MAX_CHUNK: usize = 48 * 1024 - 64;
 
 /// The encodings this crate reads and writes besides [`Encoding::None`], as

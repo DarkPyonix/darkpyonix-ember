@@ -84,11 +84,11 @@ first. The measurements behind this section are in the D58 schema analysis (prob
 
 ## Schema
 
-The schema is `ember/work/proto/work.proto`, package `ember.work.v1`, compiled with `prost`.
-`protox` parses the `.proto` in Rust, so building needs no `protoc` binary. The crate `ember-work`
-holds the generated types and the framing codec. It sits in `ember/work/` until the network
-driver exists (FR-D2); then it moves there, because FR-X9 has the schema reach both units
-through the driver, not through a unit's crate. Neither ember-node nor ember-server owns it.
+The schema is `drivers/ember-network/proto/work.proto`, package `ember.work.v1`, compiled with
+`prost`. `protox` parses the `.proto` in Rust, so building needs no `protoc` binary. The module
+`ember_network::work` (feature `work`) holds the generated types and the framing codec. It
+lives in the network driver because FR-X9 has the schema reach both units through the driver,
+not through a unit's crate. Neither ember-node nor ember-server owns it.
 
 Rules for changing the schema:
 

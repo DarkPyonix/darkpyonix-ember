@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use ember_work::*;
+use ember_network::work::*;
 
 fn attach() -> work::Kind {
     work::Kind::TermAttach(TermAttach { id: "t1".into(), device: "laptop".into(), ..TermAttach::default() })

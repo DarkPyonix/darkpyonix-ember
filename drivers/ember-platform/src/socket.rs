@@ -179,11 +179,24 @@ pub fn socket_path(name: &str) -> Result<PathBuf, SocketPathError> {
 /// A caller that hides [`dir`] from some processes can let them reach one subdirectory again (the
 /// agent sandbox does so for the sockets agents use, SPEC FR-A11).
 pub fn socket_path_under(sub: &str, name: &str) -> Result<PathBuf, SocketPathError> {
-    let base = dir();
+    socket_path_under_in(&dir(), sub, name)
+}
+
+/// [`socket_path_under`] with the socket directory `base` given (a test's own directory).
+pub fn socket_path_under_in(base: &Path, sub: &str, name: &str) -> Result<PathBuf, SocketPathError> {
     let path = base.join(sub).join(name);
     check_len(&path)?;
-    ensure_private_dir(&base)?;
+    ensure_private_dir(base)?;
     socket_path_in(&base.join(sub), name)
+}
+
+/// `name` in `sockets` when a caller gives its own socket directory (tests do, SPEC FR-D3a),
+/// else in this process's socket directory ([`socket_path`]).
+pub fn socket_path_or_default(sockets: Option<&Path>, name: &str) -> Result<PathBuf, SocketPathError> {
+    match sockets {
+        Some(dir) => socket_path_in(dir, name),
+        None => socket_path(name),
+    }
 }
 
 /// A short, stable socket name for `key`: `<prefix>-<first 12 hex of SHA-256(key)>.sock`. For
@@ -193,12 +206,96 @@ pub fn short_name(prefix: &str, key: &[u8]) -> String {
     format!("{prefix}-{}.sock", hex::encode(&digest[..6]))
 }
 
+/// Test support (feature `test-support`, SPEC FR-D3a): a short socket directory inside the
+/// repository, so no test binds a socket under `/tmp` or the product default.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::OnceLock;
+
+    /// `<main checkout>/.scratch/s`: the main checkout, not the worktree, because a worktree's
+    /// path is often too deep for `sun_path`. Found with `git rev-parse --git-common-dir` from
+    /// this crate's folder, which every worktree shares.
+    pub fn scratch_root() -> &'static Path {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .output()
+                .expect("git rev-parse --git-common-dir runs (tests keep their sockets in the repository)");
+            assert!(out.status.success(), "git rev-parse --git-common-dir: {}", String::from_utf8_lossy(&out.stderr));
+            let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            let main = common.parent().expect("the common git dir has a parent").to_path_buf();
+            main.join(".scratch").join("s")
+        })
+    }
+
+    /// A fresh socket directory `<main checkout>/.scratch/s/<8 hex>`, mode 0700, removed with
+    /// everything in it on drop. Pass [`ScratchSocketDir::path`] where an API takes a socket
+    /// directory, and set it as `EMBER_SOCKET_DIR` only on child processes.
+    pub struct ScratchSocketDir {
+        path: PathBuf,
+    }
+
+    impl ScratchSocketDir {
+        pub fn new() -> ScratchSocketDir {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let root = scratch_root();
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).expect("create .scratch/s");
+            loop {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let tag = (std::process::id().wrapping_mul(2654435761)).wrapping_add(n.wrapping_mul(40503));
+                let path = root.join(format!("{tag:08x}"));
+                match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => return ScratchSocketDir { path },
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("create {}: {e}", path.display()),
+                }
+            }
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Default for ScratchSocketDir {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Drop for ScratchSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tempdir() -> tempfile::TempDir {
-        tempfile::tempdir().unwrap()
+    /// A directory inside the repository for the directory checks (no test writes under `/tmp`).
+    fn tempdir() -> testing::ScratchSocketDir {
+        testing::ScratchSocketDir::new()
+    }
+
+    #[test]
+    fn fr_d3a_test_socket_dir_is_short_private_and_in_the_repository() {
+        let t = tempdir();
+        let path = t.path().to_path_buf();
+        assert!(path.starts_with(testing::scratch_root()));
+        assert!(testing::scratch_root().ends_with(".scratch/s"));
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+        assert!(path.join("agent/mount-0123456789ab.sock").as_os_str().len() <= max_path_len(), "{}", path.display());
+        let other = tempdir();
+        assert_ne!(other.path(), path.as_path());
+        drop(t);
+        assert!(!path.exists(), "removed on drop");
     }
 
     /// Variables with only the override set.

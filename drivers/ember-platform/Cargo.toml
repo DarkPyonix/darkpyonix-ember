@@ -9,6 +9,11 @@ license = "Apache-2.0"
 name = "ember_platform"
 
 # Versions follow ember-units/ember-node/Cargo.toml, so both lock files resolve the same crates.
+[features]
+# A short socket directory inside the repository for tests (SPEC FR-D3a,
+# `socket::testing::ScratchSocketDir`). Units turn it on in their dev-dependencies only.
+test-support = []
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
@@ -23,5 +28,6 @@ sysinfo = { version = "=0.33.1", default-features = false, features = ["system"]
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+ember-platform = { path = ".", features = ["test-support"] }
 serde_json = "1"
 tempfile = "3"

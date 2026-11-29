@@ -34,7 +34,7 @@ pub fn device_addresses(endpoint_id: impl std::fmt::Display) -> String {
 }
 
 /// Every path template the client uses, for tests (placeholders as in the OpenAPI spec). The
-/// pkarr and link paths belong to `ember_transport` / the browser and are listed too.
+/// pkarr and link paths belong to [`crate::transport`] / the browser and are listed too.
 pub const TEMPLATES: &[&str] = &[
     "/config",
     "/device-links",

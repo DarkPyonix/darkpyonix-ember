@@ -3,9 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{HubConfig, Role};
-use ember_transport::{pkarr_signable, HttpPkarrStore, PeerId, PkarrStore, SecretKey, WatchOutcome};
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{HubConfig, Role};
+use ember_network::transport::{pkarr_signable, HttpPkarrStore, PeerId, PkarrStore, SecretKey, WatchOutcome};
 
 /// A signed pkarr payload of `key` with an empty DNS packet at timestamp `ts`.
 fn payload(key: &SecretKey, ts: u64) -> Vec<u8> {

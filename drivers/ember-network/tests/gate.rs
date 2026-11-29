@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use axum::routing::get;
 use axum::Router;
-use ember_transport::http::{http1_handshake, HttpListener};
-use ember_transport::mem::MemNetwork;
-use ember_transport::{CloseReason, Dialer, PeerAddr, PeerGate, Transport};
+use ember_network::transport::http::{http1_handshake, HttpListener};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{CloseReason, Dialer, PeerAddr, PeerGate, Transport};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 
@@ -55,7 +55,7 @@ async fn unknown_peer_is_refused_and_revocation_closes_connections() {
     assert_eq!(gate.revoke(&device.peer_id()), 1);
     let reason = tokio::time::timeout(Duration::from_secs(1), conn.closed()).await.unwrap();
     assert!(
-        matches!(reason, CloseReason::Remote { code: ember_transport::gate::CLOSE_REVOKED, .. }),
+        matches!(reason, CloseReason::Remote { code: ember_network::transport::gate::CLOSE_REVOKED, .. }),
         "{reason:?}"
     );
     assert!(ping(&d, &server).await.is_err());
@@ -98,7 +98,7 @@ async fn open_gate_admits_everyone_until_revoked() {
 /// its alias, and an alias of an allowed device is the same device.
 #[test]
 fn fr_n6_gate_compares_ids_modulo_the_sign_bit() {
-    use ember_transport::{PeerId, SecretKey};
+    use ember_network::transport::{PeerId, SecretKey};
     let device = SecretKey::generate().peer_id();
     let mut flipped = *device.as_bytes();
     flipped[31] ^= 0x80;

@@ -19,11 +19,11 @@
 
 use std::time::Duration;
 
-use ember_transport::SecretKey;
+use crate::transport::SecretKey;
 
-use crate::client::{HubClient, HubError};
-use crate::registration::{now_secs, Registration};
-use crate::types::{ClaimOutcome, LinkRequest, LinkStatus, PendingLink, Role};
+use crate::hub::client::{HubClient, HubError};
+use crate::hub::registration::{now_secs, Registration};
+use crate::hub::types::{ClaimOutcome, LinkRequest, LinkStatus, PendingLink, Role};
 
 /// The bytes signed to claim a link.
 pub fn link_message(link_id: &str, challenge: &str) -> Vec<u8> {

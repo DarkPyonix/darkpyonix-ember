@@ -7,7 +7,7 @@ use ember_node::api::Node;
 use ember_node::client::{NodeClient, NODE_SERVICE};
 use ember_node::config::NodeConfig;
 use ember_server::transport::{with_main_server_roles, ServerTransport};
-use ember_transport::{
+use ember_network::transport::{
     BackendKind, LetifyConfig, MemorySignalHub, PathState, PeerGate, RelayConfig, SecretKey,
     Transport, TransportConfig,
 };

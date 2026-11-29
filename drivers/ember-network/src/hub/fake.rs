@@ -32,17 +32,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
-use ember_transport::PeerId;
+use crate::transport::PeerId;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::link::link_message;
-use crate::registration::now_secs;
-use crate::types::{Device, DeviceApp, Role};
-use crate::z32;
-use crate::HubClient;
+use crate::hub::link::link_message;
+use crate::hub::registration::now_secs;
+use crate::hub::types::{Device, DeviceApp, Role};
+use crate::hub::z32;
+use crate::hub::HubClient;
 
 const ACCOUNT_ID: &str = "a_00000000000000f1";
 const GITHUB_LOGIN: &str = "octocat";
@@ -881,10 +881,10 @@ async fn device_addresses(State(st): State<Shared>, headers: HeaderMap, Path(id)
     let mut direct = Vec::new();
     for (name, txt) in answers {
         // The letify backend publishes one signed binary record under `_letify.<key>`.
-        if ember_transport::is_record_label(&name) {
-            direct.extend(ember_transport::direct_addresses_from_txt(&txt).unwrap_or_default().iter().map(|a| a.to_string()));
+        if crate::transport::is_record_label(&name) {
+            direct.extend(crate::transport::direct_addresses_from_txt(&txt).unwrap_or_default().iter().map(|a| a.to_string()));
             // A main server names its own relay in the record (FR-N2, #1044).
-            relays.extend(ember_transport::relay_urls_from_txt(id, &txt).unwrap_or_default());
+            relays.extend(crate::transport::relay_urls_from_txt(id, &txt).unwrap_or_default());
             continue;
         }
         if name != own && name != "_iroh" {

@@ -10,7 +10,7 @@
 //! authenticated caller.
 //!
 //! Dialing: [`http1_client`] returns a hyper `SendRequest` over a fresh stream. For a
-//! WebSocket, open a stream with [`crate::Connection::open_bi`] and hand it to any client
+//! WebSocket, open a stream with [`crate::transport::Connection::open_bi`] and hand it to any client
 //! handshake (e.g. `tokio_tungstenite::client_async`).
 
 use std::io;
@@ -23,7 +23,7 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::{BiStream, Connection, Listener, PeerGate, PeerId, Result, TransportError};
+use crate::transport::{BiStream, Connection, Listener, PeerGate, PeerId, Result, TransportError};
 
 /// Turns a transport [`Listener`] into an `axum::serve` listener: every bidirectional stream
 /// any peer opens on any accepted connection becomes one HTTP connection.
@@ -114,7 +114,7 @@ where
 }
 
 /// HTTP/1.1 client handshake over an already-open stream (e.g. one from
-/// [`crate::Dialer::open_bi`]). The connection task runs in the background with upgrades
+/// [`crate::transport::Dialer::open_bi`]). The connection task runs in the background with upgrades
 /// enabled.
 pub async fn http1_handshake<B>(stream: BiStream) -> Result<SendRequest<B>>
 where

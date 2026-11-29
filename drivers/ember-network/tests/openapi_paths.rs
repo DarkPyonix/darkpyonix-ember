@@ -1,7 +1,7 @@
 //! Every hub path the client uses exists in the vendored `hub.openapi.yaml` (darkpyonix-core,
 //! commit daa80b5), and none carries a `/v<N>` segment (core NFR-V1: unversioned paths).
 
-use ember_hub::paths;
+use ember_network::hub::paths;
 
 fn spec_paths() -> Vec<String> {
     let spec = include_str!("fixtures/hub.openapi.yaml");

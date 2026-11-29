@@ -23,7 +23,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ember_transport::{PathState, PeerAddr, RelayConfig, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{PathState, PeerAddr, RelayConfig, SecretKey, Transport, TransportConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

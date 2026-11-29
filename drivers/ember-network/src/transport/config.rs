@@ -4,9 +4,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{AddressDirectory, PeerId, PkarrStore, SecretKey, SignalChannel};
+use crate::transport::{AddressDirectory, PeerId, PkarrStore, SecretKey, SignalChannel};
 
-/// Which backend [`crate::Transport::bind`] builds (SPEC `FR-N5`, `INTENT.md` D36). letify-link
+/// Which backend [`crate::transport::Transport::bind`] builds (SPEC `FR-N5`, `INTENT.md` D36). letify-link
 /// is the only one: the legacy iroh backend and its `EMBER_TRANSPORT_BACKEND` selection are
 /// removed (#1163). The type stays so a configuration names its backend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,8 +51,8 @@ impl ObserverAddr {
 #[derive(Clone, Debug)]
 pub struct LetifyConfig {
     /// Run the relay role on this TCP address. Set on the main server only (SPEC `FR-N2`); the
-    /// relay admits the peers it is told about ([`crate::Transport::allow_peer`], or
-    /// [`crate::PeerGate::attach`]) and the server itself.
+    /// relay admits the peers it is told about ([`crate::transport::Transport::allow_peer`], or
+    /// [`crate::transport::PeerGate::attach`]) and the server itself.
     pub relay_listen: Option<SocketAddr>,
     /// Admit every peer that completes the relay handshake, not only allowed ones. Tests only.
     pub relay_open: bool,
@@ -86,7 +86,7 @@ pub struct LetifyConfig {
     /// How long one dial of one candidate path may take before it is retried. A relayed dial
     /// includes the rendezvous round trip.
     pub dial_timeout: Duration,
-    /// How long [`crate::Transport::connect`] tries all candidate paths before it gives up. A
+    /// How long [`crate::transport::Transport::connect`] tries all candidate paths before it gives up. A
     /// dial whose only path is the standing request at the main server's relay gives up after
     /// 8 s when this is longer (SPEC `FR-N9`).
     pub connect_timeout: Duration,
@@ -260,7 +260,7 @@ impl RelayConfig {
 ///   it only once this endpoint is a registered device, so an unregistered endpoint's publishes
 ///   are refused (403) and retried with backoff until it is registered.
 /// - **Resolving** needs this device's hub token (`?token=` on the URL). Without a token, peers are not resolved through the hub. The token can
-///   be set or cleared later with [`crate::Transport::set_directory_token`] (after registration,
+///   be set or cleared later with [`crate::transport::Transport::set_directory_token`] (after registration,
 ///   or when the hub revoked this device).
 ///
 /// The in-memory backend ignores this setting.
@@ -351,7 +351,7 @@ pub struct TransportConfig {
     /// Local socket to bind (IPv4, TCP for letify). `None` = any interface,
     /// random port.
     pub bind_addr: Option<SocketAddr>,
-    /// Which backend [`crate::Transport::bind`] builds.
+    /// Which backend [`crate::transport::Transport::bind`] builds.
     pub backend: BackendKind,
     /// Settings of the letify-link backend.
     pub letify: LetifyConfig,

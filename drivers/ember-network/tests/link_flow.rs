@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{check_registration, DeviceLink, HubError, LinkError, LinkPoll, LinkStatus, RegistrationState, Role};
-use ember_transport::SecretKey;
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{check_registration, DeviceLink, HubError, LinkError, LinkPoll, LinkStatus, RegistrationState, Role};
+use ember_network::transport::SecretKey;
 
 const FAST: Duration = Duration::from_millis(50);
 
@@ -179,7 +179,7 @@ async fn a_removed_key_rejoins_only_after_readmission_approved_in_the_browser() 
     assert!(matches!(server.readmit(&key.peer_id()).await, Err(HubError::Forbidden(_))));
     let r = hub.browser().readmit(&key.peer_id()).await.unwrap();
     assert_eq!(r.endpoint_id, key.peer_id());
-    assert!(r.expires_at > ember_hub::now_secs());
+    assert!(r.expires_at > ember_network::hub::now_secs());
 
     let link = DeviceLink::start(&hub.client(), &key, "node", Role::Computer).await.unwrap().with_poll_interval(FAST);
     // The main server's token cannot approve a re-admitted key's link.

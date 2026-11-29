@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::{Connection, PeerId, Transport};
+use crate::transport::{Connection, PeerId, Transport};
 
 /// Close code for a connection refused at accept (peer not allowed).
 pub const CLOSE_NOT_ALLOWED: u32 = 403;

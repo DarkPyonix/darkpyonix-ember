@@ -122,7 +122,7 @@ fn fx_with(vars: &[(&str, &str)]) -> Fx {
 
 /// A fixture whose `Enrol` holds the server's identity key (FR-C2j), as `main.rs` builds it.
 /// `transport_on` says whether the `joined` answer carries the id (C3b).
-fn fx_with_server_key(vars: &[(&str, &str)], key: Option<ember_transport::SecretKey>, transport_on: bool) -> Fx {
+fn fx_with_server_key(vars: &[(&str, &str)], key: Option<ember_network::transport::SecretKey>, transport_on: bool) -> Fx {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let enrol = Enrol::with_server_key(store, key, transport_on);
     let fake = Arc::new(Fake::default());
@@ -1194,8 +1194,8 @@ async fn fr_c2_the_eleventh_redeem_in_a_minute_from_one_address_is_429() {
 // ---- C3b: the server peer id in the joined answer ----
 
 /// The server's identity key in these tests, and its public id (64 lowercase hex).
-fn server_key() -> (ember_transport::SecretKey, String) {
-    let key = ember_transport::SecretKey::from_bytes([0x5e; 32]);
+fn server_key() -> (ember_network::transport::SecretKey, String) {
+    let key = ember_network::transport::SecretKey::from_bytes([0x5e; 32]);
     let id = key.peer_id().to_string();
     (key, id)
 }
@@ -1269,7 +1269,7 @@ async fn fr_c2j_redeem_answer_carries_the_server_id_and_a_proof_for_this_node_ke
         // another enrolment, and not under another server's id.
         assert!(!verify_proof(&server_id, &id, &NodeKey::generate().public_hex(), proof));
         assert!(!verify_proof(&server_id, "another-enrol", &node, proof));
-        let rogue = ember_transport::SecretKey::generate().peer_id().to_string();
+        let rogue = ember_network::transport::SecretKey::generate().peer_id().to_string();
         assert!(!verify_proof(&rogue, &id, &node, proof));
     }
 }

@@ -6,7 +6,7 @@
 
 use letify_link::NodeId;
 
-use crate::PeerId;
+use crate::transport::PeerId;
 
 /// A relay a node or client registered.
 #[derive(Clone, Debug)]
@@ -38,7 +38,7 @@ pub(super) fn parse_relay_url(url: &str) -> Result<RelayTarget, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SecretKey;
+    use crate::transport::SecretKey;
 
     #[test]
     fn a_relay_url_names_the_relay_peer_and_its_address() {

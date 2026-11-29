@@ -29,8 +29,8 @@ use letify_link::NodeId;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
-use crate::signal::{pkarr_signable, verify_pkarr_payload};
-use crate::{
+use crate::transport::signal::{pkarr_signable, verify_pkarr_payload};
+use crate::transport::{
     PeerId, PkarrStore, PkarrWatch, Result, SecretKey, SignalChannel, TransportError, WatchLimits, WatchOutcome,
 };
 
@@ -410,7 +410,7 @@ pub(super) struct PollPlan {
 }
 
 impl PollPlan {
-    /// The plan of a [`crate::LetifyConfig`]. `idle` is at least `fast`.
+    /// The plan of a [`crate::transport::LetifyConfig`]. `idle` is at least `fast`.
     pub(super) fn new(fast: Duration, idle: Duration, window: Duration) -> Self {
         let fast = fast.max(Duration::from_millis(1));
         Self { fast, idle: idle.max(fast), window }
@@ -966,10 +966,10 @@ mod tests {
         PollPlan::new(d, d, Duration::ZERO)
     }
 
-    /// Counts `GET`s per key on top of a [`crate::MemoryPkarrStore`].
+    /// Counts `GET`s per key on top of a [`crate::transport::MemoryPkarrStore`].
     #[derive(Clone, Debug, Default)]
     struct CountingStore {
-        inner: crate::MemoryPkarrStore,
+        inner: crate::transport::MemoryPkarrStore,
         gets: Arc<Mutex<HashMap<PeerId, usize>>>,
     }
 
@@ -992,7 +992,7 @@ mod tests {
 
     /// The default plan: 1.5 s fast, 25 s idle, 30 s window.
     fn default_plan() -> PollPlan {
-        let c = crate::LetifyConfig::default();
+        let c = crate::transport::LetifyConfig::default();
         PollPlan::new(c.poll_interval, c.idle_poll_interval, c.fast_window)
     }
 
@@ -1063,7 +1063,7 @@ mod tests {
     /// newer than `since`, or waits up to `wait` for one to be published. Counts calls.
     #[derive(Clone)]
     struct LongPollStore {
-        inner: crate::MemoryPkarrStore,
+        inner: crate::transport::MemoryPkarrStore,
         limits: Option<WatchLimits>,
         published: Arc<Notify>,
         /// The keys of each watch call, in order.
@@ -1084,7 +1084,7 @@ mod tests {
     impl LongPollStore {
         fn new(max_keys: Option<usize>) -> Self {
             Self {
-                inner: crate::MemoryPkarrStore::new(),
+                inner: crate::transport::MemoryPkarrStore::new(),
                 limits: max_keys.map(|max_keys| WatchLimits { max_keys, max_wait: Duration::from_secs(25) }),
                 published: Arc::new(Notify::new()),
                 calls: Arc::default(),
@@ -1274,7 +1274,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_reaches_a_watching_peer_through_the_signed_packets() {
-        use crate::MemoryPkarrStore;
+        use crate::transport::MemoryPkarrStore;
         let store = MemoryPkarrStore::new();
         let (ka, kb) = (SecretKey::generate(), SecretKey::generate());
         let none: RecordFn = Arc::new(Vec::<String>::new);
@@ -1294,7 +1294,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_record_is_found_by_the_peer_key_and_must_name_that_peer() {
-        use crate::MemoryPkarrStore;
+        use crate::transport::MemoryPkarrStore;
         let store = MemoryPkarrStore::new();
         let (ka, kb) = (SecretKey::generate(), SecretKey::generate());
         let identity = letify_link::Identity::from_secret_bytes(kb.to_bytes());

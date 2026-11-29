@@ -14,7 +14,7 @@ use ember_server::browser::{agent as browser_agent, BrowserConfig, BrowserManage
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::{self, Devices};
 use ember_server::hub::ServerHub;
-use ember_transport::Transport;
+use ember_network::transport::Transport;
 use ember_server::transport::{self as server_transport, ServerTransport};
 use ember_server::mcp::McpRegistry;
 use ember_server::schedules::{Scheduler, SystemClock};
@@ -205,7 +205,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // Devices allowed over the transport (FR-N3); the table feeds the transport's gate.
     let devices = Devices::open(store.clone())?;
     // The darkpyonix.dev hub (FR-N2): only with the transport, and unless turned off.
-    let hub_config = if server_transport::enabled_from_env() { ember_hub::HubConfig::from_env() } else { None };
+    let hub_config = if server_transport::enabled_from_env() { ember_network::hub::HubConfig::from_env() } else { None };
     let hub = match &hub_config {
         Some(cfg) => Some(ServerHub::new(
             cfg.clone(),
@@ -221,7 +221,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // pins the server and the redeem answer always proves it. A key that cannot be loaded with
     // the transport off is not fatal: enrol then runs without a pin, as before.
     let transport_on = server_transport::enabled_from_env();
-    let mut server_key: Option<ember_transport::SecretKey> = None;
+    let mut server_key: Option<ember_network::transport::SecretKey> = None;
     if !transport_on {
         match server_transport::load_key(&data_dir) {
             Ok(k) => server_key = Some(k),
@@ -242,7 +242,7 @@ async fn serve_main() -> anyhow::Result<()> {
         // The hub's relay and directory from its `/config` (derived when it has none). Asked
         // only when the hub will be used now, so an unregistered server does not contact it.
         let hub_config = match &hub {
-            Some(h) if registered || ember_hub::HubConfig::explicitly_enabled() => Some(h.discover().await),
+            Some(h) if registered || ember_network::hub::HubConfig::explicitly_enabled() => Some(h.discover().await),
             Some(h) => Some(h.config()),
             None => hub_config,
         };

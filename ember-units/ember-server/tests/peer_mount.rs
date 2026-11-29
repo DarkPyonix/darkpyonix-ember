@@ -20,8 +20,8 @@ use ember_server::computers::mount::{ActiveMount, MountSettings, Mounter, Projec
 use ember_server::computers::{self, Computer, Computers, Registry};
 use ember_server::events::SessionStatus;
 use ember_server::store::SessionRecord;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{BiStream, Dialer, PeerGate, Transport};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{BiStream, Dialer, PeerGate, Transport};
 
 const TOKEN: &str = "node-token";
 
@@ -206,7 +206,7 @@ async fn a_peer_that_is_not_on_the_network_is_unreachable() {
     let f = start().await;
     let gone = f
         .computers
-        .register_peer("gone", &ember_transport::SecretKey::generate().peer_id().into(), TOKEN)
+        .register_peer("gone", &ember_network::transport::SecretKey::generate().peer_id().into(), TOKEN)
         .unwrap();
     let fs = remote_fs(&f, &gone, Duration::from_secs(2), Duration::from_secs(10));
     let e = within(fs.getattr(ROOT_ID)).await.unwrap_err();

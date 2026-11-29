@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{AddressRecord, HubConfig, Role};
-use ember_transport::{BackendKind, LetifyConfig, RelayConfig, SecretKey, Transport};
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{AddressRecord, HubConfig, Role};
+use ember_network::transport::{BackendKind, LetifyConfig, RelayConfig, SecretKey, Transport};
 
 #[test]
 fn fr_n2_hub_config_preserves_letify_backend_and_drops_vps_relay() {
@@ -34,7 +34,7 @@ fn fr_n2_relay_comes_from_the_server_device_record() {
     };
     let hub = HubConfig::new("https://api.darkpyonix.dev");
     // EMBER_RELAY_URL is not set by this test; the explicit override is covered by relay_config.
-    if std::env::var_os(ember_transport::RELAY_URL_ENV).is_none() {
+    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() {
         assert_eq!(hub.relay_config_for(Some(&record)), RelayConfig::Custom(vec![url]));
         assert_eq!(hub.relay_config_for(None), RelayConfig::Default);
     }
@@ -79,7 +79,7 @@ async fn fr_n2_the_server_record_names_its_relay() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(record.letify_relays(), vec![relay.clone()]);
-    if std::env::var_os(ember_transport::RELAY_URL_ENV).is_none() {
+    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() {
         assert_eq!(HubConfig::new(hub.url()).relay_config_for(Some(&record)), RelayConfig::Custom(vec![relay]));
     }
 

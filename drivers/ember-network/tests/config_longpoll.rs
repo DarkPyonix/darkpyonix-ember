@@ -6,12 +6,12 @@
 
 use std::time::{Duration, Instant};
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{
     check_registration, ensure_resolve_token, watch_registration_with, DeviceApp, DeviceWatcher, DevicesPoll,
     HubConfig, HubError, HubInfo, Registration, RegistrationState, RelaySource, Role,
 };
-use ember_transport::{RelayConfig, SecretKey};
+use ember_network::transport::{RelayConfig, SecretKey};
 
 #[tokio::test]
 async fn config_is_discovered_from_the_hub() {
@@ -29,7 +29,7 @@ async fn config_is_discovered_from_the_hub() {
     assert_eq!(cfg.relay_urls(), vec!["https://relay-a.example.net", "https://relay-b.example.net"]);
     assert_eq!(cfg.pkarr_url(), format!("{}/pkarr", hub.url()));
     assert!(cfg.supports_devices_wait());
-    if std::env::var_os(ember_transport::RELAY_URL_ENV).is_none() {
+    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() {
         assert_eq!(
             cfg.relay_config(),
             RelayConfig::Custom(vec!["https://relay-a.example.net".into(), "https://relay-b.example.net".into()])
@@ -233,7 +233,7 @@ async fn resolve_tokens_only_in_urls_and_issued_for_old_registrations() {
     let key = SecretKey::generate();
     let peer = key.peer_id();
     let device_token = hub.register(peer, "node", Role::Computer);
-    let pkarr = format!("{}/pkarr/{}", hub.url(), ember_hub::z32::encode(peer.as_bytes()));
+    let pkarr = format!("{}/pkarr/{}", hub.url(), ember_network::hub::z32::encode(peer.as_bytes()));
     let http = reqwest::Client::new();
 
     // A device token in the query is refused (401 invalid_credentials); a resolve token passes
@@ -253,7 +253,7 @@ async fn resolve_tokens_only_in_urls_and_issued_for_old_registrations() {
         device: hub.devices().into_iter().find(|d| d.endpoint_id == peer).unwrap(),
         device_token,
         resolve_token: None,
-        registered_at: ember_hub::now_secs(),
+        registered_at: ember_network::hub::now_secs(),
         revoked_at: None,
     };
     assert!(ensure_resolve_token(&mut reg).await.unwrap());

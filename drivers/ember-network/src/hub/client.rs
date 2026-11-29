@@ -4,14 +4,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_transport::PeerId;
+use crate::transport::PeerId;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::paths;
-use crate::types::{
+use crate::hub::paths;
+use crate::hub::types::{
     AddressRecord, ClaimOutcome, Device, DeviceApp, HubInfo, LinkCodeInfo, LinkInfo, LinkRequest, Me, PendingLink,
     Readmission,
 };
@@ -242,7 +242,7 @@ impl HubClient {
     }
 
     /// `POST /device-links/{link_id}/token` with the hex signature over
-    /// [`crate::link_message`]. `403` (denied) and `404` (expired / claimed) are errors.
+    /// [`crate::hub::link_message`]. `403` (denied) and `404` (expired / claimed) are errors.
     pub async fn claim(&self, link_id: &str, signature_hex: &str) -> Result<ClaimOutcome, HubError> {
         let resp = Self::send(
             self.http
@@ -309,7 +309,7 @@ impl HubClient {
     /// `?wait=<seconds>` (FR-H9): the hub holds the request until the list's version differs
     /// from `etag` (`200`) or `wait` passes (`304`). It notices changes about every 2 s, and a
     /// waiting device that is removed gets `401 device_removed`. A hub older than FR-H9 answers
-    /// `200` at once. See [`crate::DeviceWatcher`].
+    /// `200` at once. See [`crate::hub::DeviceWatcher`].
     pub async fn devices_since(&self, etag: Option<&str>, wait: Option<Duration>) -> Result<DevicesPoll, HubError> {
         let mut req = match wait {
             Some(w) => self

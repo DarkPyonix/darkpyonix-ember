@@ -1,6 +1,6 @@
 //! Ember file transfer between the user's devices (SPEC `FR-F1`..`FR-F10`, `INTENT.md` D24).
 //!
-//! A device-side library. Peers talk only through `ember-transport` streams (`FR-F6`); the Ember
+//! A device-side library. Peers talk only through transport streams ([`crate::transport`]) (`FR-F6`); the Ember
 //! server is not in the path and stores no offer metadata.
 //!
 //! **First unit (status: written, not compiled).** It covers the offer handshake only:
@@ -27,4 +27,4 @@ pub mod wire;
 /// The transport service name a device listens on for transfer offers.
 pub const SERVICE: &str = "ember-transfer/1";
 
-pub use ember_transport::PeerId;
+pub use crate::transport::PeerId;

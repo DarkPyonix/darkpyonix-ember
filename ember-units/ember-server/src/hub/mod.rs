@@ -15,7 +15,7 @@
 //!   codes) means the hub removed this server. That is recorded (`revoked_at`), shown in
 //!   [`HubStatus`], logged, and the token is no longer used. `401 {code: invalid_credentials}`
 //!   is reported but does not revoke. When the hub offers the device-list long-poll the watcher
-//!   holds `GET /devices?wait=` ([`ember_hub::DeviceWatcher`]) and sees a removal at once;
+//!   holds `GET /devices?wait=` ([`ember_network::hub::DeviceWatcher`]) and sees a removal at once;
 //!   otherwise it asks every [`WATCH_PERIOD`].
 //! - **Computers from the hub.** [`ServerHub::add_computer`] registers one of the account's
 //!   devices as a computer by its endpoint id alone: no `PeerAddr` is pasted, the transport
@@ -31,11 +31,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use ember_hub::{
+use ember_network::hub::{
     check_registration, ensure_resolve_token, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
     HubError, LinkCodeInfo, LinkError, PendingLink, Registration, RegistrationState, Role,
 };
-use ember_transport::{PeerAddr, PeerId, SecretKey, Transport};
+use ember_network::transport::{PeerAddr, PeerId, SecretKey, Transport};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use tokio::task::JoinHandle;
@@ -335,7 +335,7 @@ impl ServerHub {
     }
 
     fn mark_revoked(&self) -> Result<Option<i64>, HubApiError> {
-        let now = ember_hub::now_secs();
+        let now = ember_network::hub::now_secs();
         self.store
             .conn()
             .execute("UPDATE hub_registration SET revoked_at = ?1 WHERE id = 1 AND revoked_at IS NULL", params![now])?;
@@ -474,9 +474,9 @@ impl ServerHub {
             relay_url: config.relay_url.clone(),
             relay_urls: config.relay_urls(),
             relay_source: match config.relay_source {
-                ember_hub::RelaySource::Derived => "derived",
-                ember_hub::RelaySource::Explicit => "explicit",
-                ember_hub::RelaySource::Hub => "hub",
+                ember_network::hub::RelaySource::Derived => "derived",
+                ember_network::hub::RelaySource::Explicit => "explicit",
+                ember_network::hub::RelaySource::Hub => "hub",
             },
             pkarr_url: config.pkarr_url(),
             long_poll: config.supports_devices_wait(),
@@ -505,7 +505,7 @@ impl ServerHub {
             }
         }
         let in_progress = self.link.lock().unwrap().pending.clone();
-        if let Some(p) = in_progress.filter(|p| p.expires_at >= ember_hub::now_secs()) {
+        if let Some(p) = in_progress.filter(|p| p.expires_at >= ember_network::hub::now_secs()) {
             return Ok(p);
         }
         let name = if name.trim().is_empty() { default_name() } else { name.trim().to_string() };
@@ -519,7 +519,7 @@ impl ServerHub {
     /// `Ok(None)` when there was none, or it was denied, expired or claimed (then forgotten).
     pub async fn resume_link(self: &Arc<Self>) -> Result<Option<PendingView>, HubApiError> {
         let Some((hub_url, link_id, expires_at)) = self.stored_pending_link()? else { return Ok(None) };
-        if self.is_registered() || expires_at < ember_hub::now_secs() {
+        if self.is_registered() || expires_at < ember_network::hub::now_secs() {
             self.clear_pending_link()?;
             return Ok(None);
         }

@@ -29,12 +29,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ember_hub::{
+use ember_network::hub::{
     check_registration, ensure_resolve_token, Device, DeviceApp, DeviceLink, DeviceWatcher, HubClient, HubConfig,
     HubError, LinkError, PendingLink, Registration, RegistrationFile, RegistrationState, Role,
 };
 use serde::{Deserialize, Serialize};
-use ember_transport::{PeerGate, PeerId, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{PeerGate, PeerId, SecretKey, Transport, TransportConfig};
 use tokio::task::JoinHandle;
 
 /// `1` admits the hub account's main servers over the transport (in addition to the allow-list).
@@ -197,7 +197,7 @@ fn link_error(e: LinkError, id: &PeerId) -> anyhow::Error {
 
 /// The hub of a registration, with `EMBER_HUB_RELAY_URL` applied (not yet discovered).
 pub fn hub_config_for(reg: &Registration) -> HubConfig {
-    HubConfig::parse(&reg.hub_url, std::env::var(ember_hub::HUB_RELAY_URL_ENV).ok().as_deref())
+    HubConfig::parse(&reg.hub_url, std::env::var(ember_network::hub::HUB_RELAY_URL_ENV).ok().as_deref())
         .unwrap_or_else(|| HubConfig::new(&reg.hub_url))
 }
 
@@ -278,7 +278,7 @@ pub async fn leave(state_dir: &Path, local_only: bool) -> anyhow::Result<bool> {
 }
 
 /// The account's main servers (to admit them, `EMBER_NODE_HUB_ALLOW_SERVERS`).
-pub async fn hub_servers(reg: &Registration) -> Result<Vec<PeerId>, ember_hub::HubError> {
+pub async fn hub_servers(reg: &Registration) -> Result<Vec<PeerId>, ember_network::hub::HubError> {
     Ok(main_servers(reg.client().devices().await?))
 }
 
@@ -404,7 +404,7 @@ pub async fn cli(args: &[String]) -> anyhow::Result<()> {
                     other => anyhow::bail!("unknown argument {other:?}"),
                 }
             }
-            let hub = HubConfig::from_env().ok_or_else(|| anyhow::anyhow!("the hub is off ({}=off)", ember_hub::HUB_URL_ENV))?;
+            let hub = HubConfig::from_env().ok_or_else(|| anyhow::anyhow!("the hub is off ({}=off)", ember_network::hub::HUB_URL_ENV))?;
             let key = crate::keystore::load_transport_key(&dir.join(crate::transport::KEY_FILE))?;
             let name = name.unwrap_or_else(default_name);
             let reg = register(&dir, &key, &hub, &name, None, |p| {

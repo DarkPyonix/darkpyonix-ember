@@ -6,7 +6,7 @@
 //! receiver the same way.
 //!
 //! - Files go to `<state_dir>/received`, or `EMBER_NODE_RECEIVED_DIR` after the `FR-F12` check
-//!   against the state folder ([`ember_transfer::received_dir::check`]).
+//!   against the state folder ([`ember_network::transfer::received_dir::check`]).
 //! - Writing is the shared [`ReceiveWriter`]: each chunk's SHA-256 before it is written, each
 //!   file's SHA-256 at the end, `0644`, never overwriting.
 //! - Pending offers and active transfers are kept in `<state_dir>/transfers/ledger.json`. After
@@ -24,10 +24,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ember_transfer::limits::{Limits, DEFAULT_MAX_BYTES};
-use ember_transfer::names::{clean_offer_paths, MAX_OFFER_FILES};
-use ember_transfer::state::OFFER_TTL_MS;
-use ember_transfer::store::{
+use ember_network::transfer::limits::{Limits, DEFAULT_MAX_BYTES};
+use ember_network::transfer::names::{clean_offer_paths, MAX_OFFER_FILES};
+use ember_network::transfer::state::OFFER_TTL_MS;
+use ember_network::transfer::store::{
     DeclaredFile, HistoryRecord, ReceiveWriter, StoreError, StoredFile, TransferDirection, TransferResult,
 };
 use serde::{Deserialize, Serialize};
@@ -321,7 +321,7 @@ impl Receiver {
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::fs::canonicalize(state_dir)?;
         let received_dir = match received_dir {
-            Some(d) => ember_transfer::received_dir::check(&state_dir, d)
+            Some(d) => ember_network::transfer::received_dir::check(&state_dir, d)
                 .map_err(|why| anyhow::anyhow!("EMBER_NODE_RECEIVED_DIR {}: {why}", d.display()))?,
             None => {
                 let d = state_dir.join("received");

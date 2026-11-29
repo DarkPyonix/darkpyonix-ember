@@ -3,10 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use ember_transport::PeerId;
+use crate::transport::PeerId;
 
-use crate::client::{DevicesPoll, HubClient, HubError};
-use crate::types::{Device, HubInfo};
+use crate::hub::client::{DevicesPoll, HubClient, HubError};
+use crate::hub::types::{Device, HubInfo};
 
 /// How long one long-poll asks the hub to hold `GET /devices` (`?wait=`). Below the 30 s
 /// many proxies and the Workers runtime are comfortable with.

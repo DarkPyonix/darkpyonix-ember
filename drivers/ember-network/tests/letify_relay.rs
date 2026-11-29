@@ -8,7 +8,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{echo_roundtrip, spawn_echo};
-use ember_transport::{
+use ember_network::transport::{
     BackendKind, CloseReason, LetifyConfig, MemorySignalHub, ObserverAddr, PathState, PeerAddr, PeerGate, RelayConfig,
     SecretKey, Transport, TransportConfig,
 };

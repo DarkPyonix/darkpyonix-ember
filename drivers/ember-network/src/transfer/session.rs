@@ -1,4 +1,4 @@
-//! The offer handshake over one `ember-transport` stream (SPEC `FR-F3`, `FR-F9`, `FR-F10`).
+//! The offer handshake over one transport stream (SPEC `FR-F3`, `FR-F9`, `FR-F10`).
 //!
 //! One offer is one bidirectional stream. The sender writes Offer; the receiver answers Accept or
 //! Decline; either side may write Cancel. No file bytes move in this unit.
@@ -8,7 +8,7 @@
 //!
 //! 1. [`PeerPolicy`]: only the user's registered devices are served (`FR-F9`, `FR-F10`).
 //! 2. The offer is well formed (files, total equals the sum) and within [`Limits`] (`FR-F10`).
-//! 3. Every name goes through [`crate::names`]; the cleaned name is what the prompt shows.
+//! 3. Every name goes through [`crate::transfer::names`]; the cleaned name is what the prompt shows.
 //! 4. [`decide`] with the receive mode: off refuses, auto-accept skips only the prompt.
 //!
 //! An offer is judged against the clock when the answer arrives (injected [`Clock`]), so an
@@ -20,14 +20,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ember_transport::{BiStream, PeerId, RecvHalf, SendHalf};
+use crate::transport::{BiStream, PeerId, RecvHalf, SendHalf};
 
-use crate::limits::{LimitError, Limits};
-use crate::mode::{decide, Decision, ReceiveMode};
-use crate::names::{clean_offer_paths, MAX_OFFER_FILES};
-use crate::state::{Clock, Event, State, Transfer, TransitionError};
-use crate::store::{DeclaredFile, ReceiveWriter, StoreError, StoredFile, DEFAULT_CHUNK_BYTES};
-use crate::wire::{read_message, write_message, DeclineCode, FileEntry, Message, WireError};
+use crate::transfer::limits::{LimitError, Limits};
+use crate::transfer::mode::{decide, Decision, ReceiveMode};
+use crate::transfer::names::{clean_offer_paths, MAX_OFFER_FILES};
+use crate::transfer::state::{Clock, Event, State, Transfer, TransitionError};
+use crate::transfer::store::{DeclaredFile, ReceiveWriter, StoreError, StoredFile, DEFAULT_CHUNK_BYTES};
+use crate::transfer::wire::{read_message, write_message, DeclineCode, FileEntry, Message, WireError};
 use sha2::{Digest, Sha256};
 
 /// Default time limit for an unanswered offer.
@@ -453,7 +453,7 @@ impl Outgoing {
     /// Writes an offer for `files` on a new stream of `conn`. The total is the sum of the sizes
     /// (a sum that overflows is refused here). The offer expires after `ttl` without an answer.
     pub async fn start(
-        conn: &ember_transport::Connection,
+        conn: &crate::transport::Connection,
         files: Vec<FileEntry>,
         clock: Arc<dyn Clock>,
         ttl: Duration,

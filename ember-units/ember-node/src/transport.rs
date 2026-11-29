@@ -15,7 +15,7 @@
 //!   of TCP (then no `local.json` is written and `ember-term` cannot find the daemon); unset/`0`
 //!   is TCP only.
 //! - `<state dir>/transport.key`: the node's persistent identity (created on first start, 0600).
-//! - `EMBER_RELAY_URL`: relay servers (see `ember_transport::RELAY_URL_ENV`); overrides the hub's.
+//! - `EMBER_RELAY_URL`: relay servers (see `ember_network::transport::RELAY_URL_ENV`); overrides the hub's.
 //! - `<state dir>/hub.json`: the node's darkpyonix.dev registration (`ember-node hub register`,
 //!   [`crate::hub`]). When present, the node publishes its address to the hub's directory and
 //!   uses the hub's relay, so the server finds it by peer id alone (`FR-N2`).
@@ -24,8 +24,8 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ember_transport::http::HttpListener;
-use ember_transport::{PeerGate, PeerId, Transport};
+use ember_network::transport::http::HttpListener;
+use ember_network::transport::{PeerGate, PeerId, Transport};
 
 use crate::api::{self, Node};
 pub use crate::client::NODE_SERVICE;
@@ -158,7 +158,7 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_transport::SecretKey;
+    use ember_network::transport::SecretKey;
 
     #[test]
     fn modes_and_peer_lists_parse() {

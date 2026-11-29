@@ -25,7 +25,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_transport::{Dialer, PeerAddr};
+use ember_network::transport::{Dialer, PeerAddr};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use http::{header, Method, StatusCode};
@@ -287,7 +287,7 @@ impl NodeClient {
             }
             Reach::Peer { dialer, addr } => {
                 let stream = dialer.open_bi(addr, NODE_SERVICE).await.map_err(transport_err)?;
-                let mut sender = ember_transport::http::http1_handshake::<Full<Bytes>>(stream)
+                let mut sender = ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream)
                     .await
                     .map_err(transport_err)?;
                 let mut req = hyper::Request::builder()

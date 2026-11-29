@@ -10,8 +10,8 @@ use ember_node::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::proto::*;
 use ember_node::transport;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{Dialer, PeerGate, Transport};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerGate, Transport};
 
 const TOKEN: &str = "test-token";
 

@@ -3,8 +3,8 @@ mod common;
 use std::time::Duration;
 
 use common::{echo_roundtrip, spawn_echo};
-use ember_transport::mem::MemNetwork;
-use ember_transport::{CloseReason, PathState, TransportError};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{CloseReason, PathState, TransportError};
 
 #[tokio::test]
 async fn round_trip_and_identity() {

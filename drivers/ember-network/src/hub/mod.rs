@@ -3,7 +3,7 @@
 //! darkpyonix-core PR #34, branch `feat/m4-hub-ember-gaps`).
 //!
 //! - [`HubConfig`]: which hub (`EMBER_HUB_URL`, default `https://api.darkpyonix.dev`), its relay and
-//!   its address directory, turned into a [`ember_transport::TransportConfig`].
+//!   its address directory, turned into a [`crate::transport::TransportConfig`].
 //! - [`HubClient`]: typed calls for the part of the hub API Ember uses (device links, link codes,
 //!   devices, addresses, `/me`).
 //! - [`DeviceLink`]: joining the user's GitHub account, OAuth-device-flow style: start a link,
@@ -21,7 +21,7 @@
 //! - `fake` (feature `fake`): an in-process hub for tests.
 //!
 //! Address publishing and resolving are not HTTP calls made here: the hub's `/pkarr` endpoint is
-//! spoken by the transport itself ([`ember_transport::HubDirectory`]), which signs and verifies
+//! spoken by the transport itself ([`crate::transport::HubDirectory`]), which signs and verifies
 //! the records with the endpoint key.
 
 mod client;

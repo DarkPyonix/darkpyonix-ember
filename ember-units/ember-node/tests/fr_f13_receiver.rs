@@ -7,7 +7,7 @@ use base64::Engine;
 use ember_node::api::{self, Node};
 use ember_node::config::NodeConfig;
 use ember_node::transfers::{ChunkBody, OfferBody, ReceivePolicy, Receiver, RecvError, Status};
-use ember_transfer::store::DeclaredFile;
+use ember_network::transfer::store::DeclaredFile;
 use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "node-token";

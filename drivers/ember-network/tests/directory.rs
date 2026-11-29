@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{HubConfig, Role};
-use ember_transport::{Connection, PeerId, RelayConfig, SecretKey, Transport};
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{HubConfig, Role};
+use ember_network::transport::{Connection, PeerId, RelayConfig, SecretKey, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn bind(hub: &FakeHub, key: SecretKey, token: Option<String>) -> Transport {
@@ -116,7 +116,7 @@ async fn unregistered_endpoints_are_not_published_and_tokenless_peers_resolve_no
 
 #[test]
 fn fr_n6_hub_endpoint_id_json_with_a_weak_key_is_rejected() {
-    use ember_hub::LinkRequest;
+    use ember_network::hub::LinkRequest;
     // The identity point, and the same point with the sign bit set (x = 0).
     for h in [
         "0100000000000000000000000000000000000000000000000000000000000000",

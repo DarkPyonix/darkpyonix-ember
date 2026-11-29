@@ -30,8 +30,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, Rea
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
-use crate::gate::CLOSE_REVOKED;
-use crate::{
+use crate::transport::gate::CLOSE_REVOKED;
+use crate::transport::{
     BiStream, CloseReason, Connection, ConnectionBackend, PathState, PeerId, Result, ServiceTable,
     TransportError,
 };

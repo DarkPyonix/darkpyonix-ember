@@ -12,7 +12,7 @@ use std::str::FromStr;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-use crate::TransportError;
+use crate::transport::TransportError;
 
 /// A peer's identity: its Ed25519 public key (32 bytes). Displayed as 64 lowercase hex chars.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

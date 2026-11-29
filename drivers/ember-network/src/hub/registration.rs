@@ -5,14 +5,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ember_transport::PeerId;
+use crate::transport::PeerId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::client::{HubClient, HubError};
-use crate::types::{Device, HubInfo, Me};
-use crate::watch::DeviceWatcher;
+use crate::hub::client::{HubClient, HubError};
+use crate::hub::types::{Device, HubInfo, Me};
+use crate::hub::watch::DeviceWatcher;
 
 /// File name of ember node's registration in its state dir.
 pub const REGISTRATION_FILE: &str = "hub.json";
@@ -336,8 +336,8 @@ pub fn watch_registration_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Role;
-    use ember_transport::SecretKey;
+    use crate::hub::types::Role;
+    use crate::transport::SecretKey;
 
     #[test]
     fn file_round_trip_is_private_and_revocable() {

@@ -1,4 +1,4 @@
-use ember_transport::{fingerprint_hex, PeerId, SecretKey};
+use ember_network::transport::{fingerprint_hex, PeerId, SecretKey};
 
 #[test]
 fn key_file_is_created_0600_and_reloaded() {
@@ -160,7 +160,7 @@ fn fr_n6_hex_is_case_insensitive_and_stored_lowercase() {
 fn fr_n6_alias_of_an_allowed_key_is_not_admitted() {
     let (canonical, alias) = key_with_alias();
     let allowed = PeerId::from_bytes(canonical).unwrap();
-    let gate = ember_transport::PeerGate::allow_list([allowed]);
+    let gate = ember_network::transport::PeerGate::allow_list([allowed]);
     assert!(gate.is_allowed(&allowed));
     // The alias cannot even be named as a PeerId, so it cannot be asked of the gate.
     assert!(PeerId::from_bytes(alias).is_err());
@@ -170,7 +170,7 @@ fn fr_n6_alias_of_an_allowed_key_is_not_admitted() {
 fn fr_n6_alias_of_a_revoked_key_cannot_connect() {
     let (canonical, alias) = key_with_alias();
     let revoked = PeerId::from_bytes(canonical).unwrap();
-    let gate = ember_transport::PeerGate::open();
+    let gate = ember_network::transport::PeerGate::open();
     gate.revoke(&revoked);
     assert!(!gate.is_allowed(&revoked));
     assert!(PeerId::from_bytes(alias).is_err());

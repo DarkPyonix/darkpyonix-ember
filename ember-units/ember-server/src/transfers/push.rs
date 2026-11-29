@@ -55,7 +55,7 @@ impl TransferPush {
 mod tests {
     use super::*;
     use crate::store::Store;
-    use ember_transfer::store::{HistoryRecord, TransferDirection, TransferResult};
+    use ember_network::transfer::store::{HistoryRecord, TransferDirection, TransferResult};
 
     fn update(id: &str, timestamp_ms: i64) -> TransferUpdate {
         TransferUpdate::Ended(HistoryRecord {

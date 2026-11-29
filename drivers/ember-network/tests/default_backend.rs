@@ -1,6 +1,6 @@
 //! SPEC FR-N5, INTENT D36: letify-link is the default backend.
 
-use ember_transport::{BackendKind, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{BackendKind, SecretKey, Transport, TransportConfig};
 
 #[test]
 fn fr_n5_default_backend_is_letify() {

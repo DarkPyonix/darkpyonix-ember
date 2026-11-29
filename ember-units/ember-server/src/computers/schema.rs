@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS session_computer (
 ";
 
 /// Migration from `user_version` 4 to 5: a computer may be addressed by transport peer
-/// (`FR-N1`) instead of an HTTP URL. `peer_json` is an `ember_transport::PeerAddr` as JSON;
+/// (`FR-N1`) instead of an HTTP URL. `peer_json` is an `ember_network::transport::PeerAddr` as JSON;
 /// such rows have an empty `url`.
 pub const PEER_MIGRATION: &str = "
 ALTER TABLE computers ADD COLUMN peer_json TEXT;

@@ -15,8 +15,8 @@ use ember_server::computers::{self, Computers, Registry};
 use ember_server::devices::{Devices, Scope};
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
-use ember_transport::mem::MemNetwork;
-use ember_transport::{Dialer, PeerAddr, Transport};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerAddr, Transport};
 use futures::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
@@ -165,7 +165,7 @@ async fn device_ws(
     device: &Dialer,
     server: &Transport,
     path: &str,
-) -> Result<tokio_tungstenite::WebSocketStream<ember_transport::BiStream>, tokio_tungstenite::tungstenite::Error> {
+) -> Result<tokio_tungstenite::WebSocketStream<ember_network::transport::BiStream>, tokio_tungstenite::tungstenite::Error> {
     let stream = device.open_bi(&PeerAddr::new(server.peer_id()), SERVER_SERVICE).await.expect("stream");
     tokio_tungstenite::client_async(format!("ws://ember-server{path}"), stream).await.map(|(ws, _)| ws)
 }

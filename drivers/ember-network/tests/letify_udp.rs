@@ -20,9 +20,9 @@ use std::time::{Duration, Instant};
 use axum::extract::ConnectInfo;
 use axum::routing::get;
 use axum::Router;
-use ember_transport::gate::{CLOSE_NOT_ALLOWED, CLOSE_REVOKED};
-use ember_transport::http::{http1_client, HttpListener};
-use ember_transport::{
+use ember_network::transport::gate::{CLOSE_NOT_ALLOWED, CLOSE_REVOKED};
+use ember_network::transport::http::{http1_client, HttpListener};
+use ember_network::transport::{
     BackendKind, CloseReason, Connection, LetifyConfig, MemorySignalHub, ObserverAddr, PathState, PeerAddr, PeerGate,
     PeerId, RelayConfig, SecretKey, SignalChannel, Transport, TransportConfig,
 };
@@ -67,11 +67,11 @@ impl CountingSignal {
 
 #[async_trait::async_trait]
 impl SignalChannel for CountingSignal {
-    async fn send(&self, to: PeerId, msg: Vec<u8>) -> ember_transport::Result<()> {
+    async fn send(&self, to: PeerId, msg: Vec<u8>) -> ember_network::transport::Result<()> {
         self.inner.send(to, msg).await
     }
 
-    async fn recv(&self) -> ember_transport::Result<(PeerId, Vec<u8>)> {
+    async fn recv(&self) -> ember_network::transport::Result<(PeerId, Vec<u8>)> {
         let (from, msg) = self.inner.recv().await?;
         if matches!(msg.first(), Some(3 | 5)) {
             self.offers.fetch_add(1, Ordering::SeqCst);

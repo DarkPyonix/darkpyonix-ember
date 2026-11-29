@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use ember_transport::{HubDirectory, PkarrWatch, RelayConfig, SecretKey, TransportConfig, RELAY_URL_ENV};
+use crate::transport::{HubDirectory, PkarrWatch, RelayConfig, SecretKey, TransportConfig, RELAY_URL_ENV};
 use reqwest::Url;
 
-use crate::client::HubClient;
-use crate::types::{AddressRecord, HubInfo};
+use crate::hub::client::HubClient;
+use crate::hub::types::{AddressRecord, HubInfo};
 
 /// The hub's base URL. Unset: [`DEFAULT_HUB_URL`]. `off` / `none` / `disabled`: no hub.
 pub const HUB_URL_ENV: &str = "EMBER_HUB_URL";

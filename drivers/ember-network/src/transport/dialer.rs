@@ -2,7 +2,7 @@
 //! every stream and re-dialed after it closes.
 //!
 //! Ember's HTTP-over-transport mapping opens a fresh stream per HTTP connection
-//! ([`crate::http`]), so clients want one long-lived transport connection per peer and many
+//! ([`crate::transport::http`]), so clients want one long-lived transport connection per peer and many
 //! cheap streams on it. [`Dialer`] is that: [`Dialer::open_bi`] returns a new stream on the
 //! cached connection, dialing (or re-dialing) as needed.
 
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::{BiStream, Connection, PeerAddr, PeerId, Result, Transport};
+use crate::transport::{BiStream, Connection, PeerAddr, PeerId, Result, Transport};
 
 type Key = (PeerId, String);
 

@@ -8,8 +8,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{echo_roundtrip, spawn_echo};
-use ember_transport::gate::{CLOSE_NOT_ALLOWED, CLOSE_REVOKED};
-use ember_transport::{
+use ember_network::transport::gate::{CLOSE_NOT_ALLOWED, CLOSE_REVOKED};
+use ember_network::transport::{
     BackendKind, CloseReason, LetifyConfig, MemoryDirectory, PeerGate, PeerId, SecretKey, Transport,
     TransportConfig, TransportError,
 };
@@ -29,7 +29,7 @@ async fn bind(dir: &MemoryDirectory) -> Transport {
 }
 
 /// Serves `service` on `server` through `gate` and returns the admitted connections.
-fn serve_gated(server: &Transport, service: &str, gate: PeerGate) -> tokio::sync::mpsc::UnboundedReceiver<ember_transport::Connection> {
+fn serve_gated(server: &Transport, service: &str, gate: PeerGate) -> tokio::sync::mpsc::UnboundedReceiver<ember_network::transport::Connection> {
     let mut listener = server.listen(service).unwrap();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {

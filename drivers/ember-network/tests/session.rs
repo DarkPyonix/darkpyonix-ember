@@ -6,16 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ember_transfer::limits::Limits;
-use ember_transfer::mode::ReceiveMode;
-use ember_transfer::session::{
+use ember_network::transfer::limits::Limits;
+use ember_network::transfer::mode::ReceiveMode;
+use ember_network::transfer::session::{
     IncomingOffer, Outgoing, PromptAnswer, Prompter, Reply, Service, DEFAULT_OFFER_TTL,
 };
-use ember_transfer::state::{ManualClock, State};
-use ember_transfer::wire::{DeclineCode, FileEntry};
-use ember_transfer::{PeerId, SERVICE};
-use ember_transport::mem::MemNetwork;
-use ember_transport::{Connection, Transport};
+use ember_network::transfer::state::{ManualClock, State};
+use ember_network::transfer::wire::{DeclineCode, FileEntry};
+use ember_network::transfer::{PeerId, SERVICE};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Connection, Transport};
 use tokio::sync::oneshot;
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -91,7 +91,7 @@ async fn run(
     rig: &Rig,
     svc: &Service,
     files: Vec<FileEntry>,
-) -> (Outgoing, Reply, ember_transfer::session::Handled) {
+) -> (Outgoing, Reply, ember_network::transfer::session::Handled) {
     let sender = async {
         let mut out = Outgoing::start(&rig.a_to_b, files, rig.clock.clone(), DEFAULT_OFFER_TTL)
             .await

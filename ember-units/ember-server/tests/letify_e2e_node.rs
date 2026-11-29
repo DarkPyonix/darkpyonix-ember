@@ -6,7 +6,7 @@ use ember_node::api::Node;
 use ember_node::client::{shell, NodeClient, NODE_SERVICE};
 use ember_node::config::NodeConfig;
 use ember_server::transport::ServerTransport;
-use ember_transport::{BackendKind, PeerGate, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{BackendKind, PeerGate, SecretKey, Transport, TransportConfig};
 
 async fn endpoint() -> Transport {
     let config = TransportConfig::new(SecretKey::generate())

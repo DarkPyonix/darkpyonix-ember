@@ -13,7 +13,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{echo_roundtrip, spawn_echo};
-use ember_transport::{
+use ember_network::transport::{
     BackendKind, LetifyConfig, PathState, PeerAddr, PeerGate, RelayConfig, SecretKey, Transport, TransportConfig,
     TransportError,
 };
@@ -62,7 +62,7 @@ fn reason<T: std::fmt::Debug>(r: Result<T, TransportError>) -> String {
 
 /// Dials the server with only the relay, up to three times (the redial is the stated recovery
 /// while a request from an earlier dial or a revoke still waits at the relay).
-async fn reach(dev: &Transport, server: &Transport) -> ember_transport::Connection {
+async fn reach(dev: &Transport, server: &Transport) -> ember_network::transport::Connection {
     let mut last = String::new();
     for _ in 0..3 {
         match tokio::time::timeout(Duration::from_secs(30), dev.connect(server.peer_id(), "svc")).await {

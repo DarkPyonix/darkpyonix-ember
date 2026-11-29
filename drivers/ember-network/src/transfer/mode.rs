@@ -1,11 +1,11 @@
 //! The receive mode (SPEC `FR-F9`).
 //!
 //! [`decide`] only says what the mode asks for. The caller runs the registered-peer, size and
-//! name checks first (see [`crate::session`]), so auto-accept never skips them.
+//! name checks first (see [`crate::transfer::session`]), so auto-accept never skips them.
 
 use std::collections::HashSet;
 
-use ember_transport::PeerId;
+use crate::transport::PeerId;
 
 /// How a device treats an incoming offer. Default: [`ReceiveMode::Ask`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub fn decide(peer: PeerId, mode: &ReceiveMode) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_transport::SecretKey;
+    use crate::transport::SecretKey;
 
     fn peer() -> PeerId {
         SecretKey::generate().peer_id()

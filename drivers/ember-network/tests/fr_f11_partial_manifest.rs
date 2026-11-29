@@ -2,8 +2,8 @@
 
 use std::fs;
 
-use ember_transfer::limits::Limits;
-use ember_transfer::store::{DeclaredFile, ReceiveWriter};
+use ember_network::transfer::limits::Limits;
+use ember_network::transfer::store::{DeclaredFile, ReceiveWriter};
 
 fn decl(size: u64, sha: Option<&str>) -> Vec<DeclaredFile> {
     vec![DeclaredFile { name: "a.txt".into(), size, sha256: sha.map(String::from) }]

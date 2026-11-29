@@ -11,7 +11,7 @@
 //!   but only when the folder's `offer.json` record names the same offer id, declared sizes and
 //!   hashes; any other partial folder is removed first (`FR-F11`, #773).
 //! - When a file finishes, its SHA-256 digest is checked when expected (`FR-F5`), then it is
-//!   atomically moved to [`resolve_destination`](crate::names::resolve_destination) inside
+//!   atomically moved to [`resolve_destination`](crate::transfer::names::resolve_destination) inside
 //!   `received_dir` with permissions `0644` (stripping execute, setuid, setgid and sticky bits,
 //!   `FR-F9`).
 //! - Declining, cancelling or failing a transfer deletes `<received_dir>/.partial/<offer_id>` so no
@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::limits::Limits;
-use crate::names::{clean_offer_paths, resolve_destination};
+use crate::transfer::limits::Limits;
+use crate::transfer::names::{clean_offer_paths, resolve_destination};
 
 /// Default chunk size for streaming file transfers (32 KiB).
 pub const DEFAULT_CHUNK_BYTES: usize = 32 * 1024;

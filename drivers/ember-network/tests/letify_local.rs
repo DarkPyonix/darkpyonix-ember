@@ -8,7 +8,7 @@ mod common;
 use std::time::Duration;
 
 use common::{echo_roundtrip, letify_config, letify_pair, spawn_echo};
-use ember_transport::{
+use ember_network::transport::{
     CloseReason, MemoryDirectory, MemoryPkarrStore, PathState, PeerAddr, PowerState, Transport, TransportConfig,
     TransportError,
 };
@@ -61,7 +61,7 @@ async fn fr_n5_letify_unknown_service_and_peer_fail() {
         other => panic!("expected a refusal, got {other:?}"),
     }
     // A peer nobody knows an address of.
-    let stranger = ember_transport::SecretKey::generate().peer_id();
+    let stranger = ember_network::transport::SecretKey::generate().peer_id();
     assert!(matches!(a.connect(stranger, "x").await, Err(TransportError::Connect { .. })));
     // Double listen is refused; after dropping the listener it can be registered again.
     let l = b.listen("svc").unwrap();
@@ -167,8 +167,8 @@ async fn fr_n5_letify_transport_close_ends_connections() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n5_letify_explicit_address_hint_without_directory() {
     let cfg = || {
-        TransportConfig::new(ember_transport::SecretKey::generate())
-            .backend(ember_transport::BackendKind::Letify)
+        TransportConfig::new(ember_network::transport::SecretKey::generate())
+            .backend(ember_network::transport::BackendKind::Letify)
             .bind_addr("127.0.0.1:0".parse().unwrap())
     };
     let a = Transport::bind(cfg()).await.unwrap();
@@ -203,12 +203,12 @@ async fn fr_n2_letify_peers_are_found_through_the_pkarr_directory() {
     // directory (here the in-memory hub) and the dialer resolves the peer's record from it.
     let store = MemoryPkarrStore::new();
     let make = || {
-        let letify = ember_transport::LetifyConfig {
+        let letify = ember_network::transport::LetifyConfig {
             pkarr: Some(std::sync::Arc::new(store.clone())),
             ..Default::default()
         };
-        TransportConfig::new(ember_transport::SecretKey::generate())
-            .backend(ember_transport::BackendKind::Letify)
+        TransportConfig::new(ember_network::transport::SecretKey::generate())
+            .backend(ember_network::transport::BackendKind::Letify)
             .bind_addr("127.0.0.1:0".parse().unwrap())
             .letify(letify)
     };

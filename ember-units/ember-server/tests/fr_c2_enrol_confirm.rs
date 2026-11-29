@@ -410,7 +410,7 @@ fn fx_by(by: Option<&'static str>) -> (Fx, Arc<By>) {
 }
 
 fn peer_node(url: Option<&str>) -> (NodeInfo, String) {
-    let id = ember_transport::SecretKey::generate().peer_id().to_string();
+    let id = ember_network::transport::SecretKey::generate().peer_id().to_string();
     let mut i = info();
     i.url = url.map(String::from);
     i.peer_id = Some(id.clone());
@@ -436,7 +436,7 @@ async fn fr_c2_confirm_accepts_a_matching_expect_fingerprint_in_any_case_and_spa
         let (f, reg) = fx_by(Some("url"));
         let (i, id) = peer_node(None);
         let eid = redeem_info(&f, "box", &i);
-        let fp = ember_transport::fingerprint_hex(&id).unwrap();
+        let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
         let given = match style {
             0 => fp.clone(),
             1 => fp.to_ascii_uppercase(),
@@ -461,7 +461,7 @@ async fn fr_c2_confirm_with_a_wrong_fingerprint_is_409_and_nothing_is_registered
     let h = format!("Bearer {}", f.token);
     let (i, _) = peer_node(None);
     let eid = redeem_info(&f, "box", &i);
-    let other = ember_transport::fingerprint_hex(&ember_transport::SecretKey::generate().peer_id().to_string()).unwrap();
+    let other = ember_network::transport::fingerprint_hex(&ember_network::transport::SecretKey::generate().peer_id().to_string()).unwrap();
     let (st, body, _) =
         call(&f.app, Method::POST, &path(&eid, "/confirm"), Some(&h), Some(json!({ "expect_fingerprint": other }))).await;
     assert_eq!(st, StatusCode::CONFLICT);
@@ -521,7 +521,7 @@ async fn fr_c2_the_peer_path_needs_expect_fingerprint_and_a_url_path_does_not() 
     }
     assert_eq!(reg.inner.count(), 0);
     assert_eq!(status_of(&f, &eid).await["status"], "awaiting_confirmation");
-    let fp = ember_transport::fingerprint_hex(&id).unwrap();
+    let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
     let (st, _, text) =
         call(&f.app, Method::POST, &path(&eid, "/confirm"), Some(&h), Some(json!({ "expect_fingerprint": fp }))).await;
     assert_eq!(st, StatusCode::OK, "{text}");
@@ -569,7 +569,7 @@ async fn fr_c2_status_route_carries_registered_by_only_while_awaiting_and_only_w
 
 /// A real `Computers` with a transport dialer on the in-memory network.
 fn computers_with_transport(store: &Arc<Store>) -> Arc<Computers> {
-    let net = ember_transport::mem::MemNetwork::new();
+    let net = ember_network::transport::mem::MemNetwork::new();
     let st = ember_server::transport::ServerTransport::new(net.transport());
     Computers::with_transport(
         Registry::new(store.clone()),
@@ -588,7 +588,7 @@ async fn fr_c2_post_computers_with_a_duplicate_peer_is_400_and_the_real_confirm_
         vec![Arc::new(ember_server::agents::scripted::ScriptedAdapter) as Arc<dyn ember_server::agents::AgentAdapter>],
     );
     let api = ember_server::computers::api::router(computers.clone(), sessions);
-    let id = ember_transport::SecretKey::generate().peer_id().to_string();
+    let id = ember_network::transport::SecretKey::generate().peer_id().to_string();
     let (st, _, text) =
         call(&api, Method::POST, "/api/computers", None, Some(json!({ "name": "one", "peer": id, "token": "t1" }))).await;
     assert_eq!(st, StatusCode::CREATED, "{text}");
@@ -625,7 +625,7 @@ async fn fr_c2_post_computers_with_a_duplicate_peer_is_400_and_the_real_confirm_
     i.peer_id = Some(id.clone());
     let m = enrol.mint("dup", now_ms(), None, BASE).unwrap();
     let eid = enrol.redeem(m.code.expose(), &i, now_ms(), SRC).unwrap().enrol_id;
-    let fp = ember_transport::fingerprint_hex(&id).unwrap();
+    let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
     let (st, body, _) =
         call(&app, Method::POST, &path(&eid, "/confirm"), Some(&h), Some(json!({ "expect_fingerprint": fp }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);

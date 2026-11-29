@@ -13,12 +13,11 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 # The enrol seal's cipher (SPEC FR-C2d, #540); the same crate and version the server already uses.
 chacha20poly1305 = "0.10"
-# The peer-to-peer transport (SPEC FR-N1, FR-N5): serve the API and dial nodes by peer id.
-ember-transport = { path = "../../drivers/ember-network/transport" }
-# The shared receive store for files sent to this computer (SPEC FR-F13).
-ember-transfer = { path = "../../drivers/ember-network/transfer" }
-# The darkpyonix.dev hub: registering this computer to the user's account (SPEC FR-N2).
-ember-hub = { path = "../../drivers/ember-network/hub" }
+# The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N5): serve the API
+# and dial nodes by peer id, with the default features (`letify`, `http`). `transfer`: the shared
+# receive store for files sent to this computer (SPEC FR-F13). `hub`: the darkpyonix.dev hub,
+# registering this computer to the user's account (SPEC FR-N2).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer"] }
 futures = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
@@ -70,9 +69,10 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [features]
-# The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-transport's default features (INTENT D36).
-letify = ["ember-transport/letify"]
+# The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
+letify = ["ember-network/letify"]
 
 [dev-dependencies]
-ember-hub = { path = "../../drivers/ember-network/hub", features = ["fake"] }
+# The in-process hub for the hub tests.
+ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
 tempfile = "3"

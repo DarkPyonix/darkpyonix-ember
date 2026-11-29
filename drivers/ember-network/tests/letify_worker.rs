@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use common::{echo_roundtrip, spawn_echo};
-use ember_transport::{
+use ember_network::transport::{
     BackendKind, Connection, LetifyConfig, MemoryPkarrStore, MemorySignalHub, ObserverAddr, PeerAddr, PeerGate,
     PeerId, RelayConfig, SecretKey, SignalChannel, Transport, TransportConfig,
 };
@@ -206,14 +206,14 @@ struct NoPunchSignal(Arc<dyn SignalChannel>);
 
 #[async_trait::async_trait]
 impl SignalChannel for NoPunchSignal {
-    async fn send(&self, to: PeerId, msg: Vec<u8>) -> ember_transport::Result<()> {
+    async fn send(&self, to: PeerId, msg: Vec<u8>) -> ember_network::transport::Result<()> {
         if matches!(msg.first(), Some(3..=6)) {
             return Ok(());
         }
         self.0.send(to, msg).await
     }
 
-    async fn recv(&self) -> ember_transport::Result<(PeerId, Vec<u8>)> {
+    async fn recv(&self) -> ember_network::transport::Result<(PeerId, Vec<u8>)> {
         self.0.recv().await
     }
 

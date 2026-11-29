@@ -15,12 +15,12 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::letify_pair;
-use ember_transport::{BiStream, Connection};
+use ember_network::transport::{BiStream, Connection};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// First byte of a stream: `E` echoes until end of stream, `S` sinks and answers the byte count.
-fn serve(transport: &ember_transport::Transport, service: &str) {
+fn serve(transport: &ember_network::transport::Transport, service: &str) {
     let mut listener = transport.listen(service).unwrap();
     tokio::spawn(async move {
         while let Some(conn) = listener.accept().await {
@@ -142,7 +142,7 @@ fn report(name: &str, mut samples: Vec<Duration>) {
 }
 
 /// The same measurements on any backend; `backend` prefixes every line.
-async fn measure(backend: &str, a: ember_transport::Transport, b: ember_transport::Transport) {
+async fn measure(backend: &str, a: ember_network::transport::Transport, b: ember_network::transport::Transport) {
     let mib: u64 = std::env::var("LETIFY_PERF_MIB").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
     let bytes = mib << 20;
     serve(&b, "perf");

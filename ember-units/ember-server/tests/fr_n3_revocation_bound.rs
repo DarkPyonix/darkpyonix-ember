@@ -3,7 +3,7 @@
 //! `DELETE /api/devices/{peer}` and a device removed on the hub (`FakeHub`), which the server's
 //! devices sync turns into `Devices::sync_from_hub`, which calls `PeerGate::revoke`.
 //!
-//! The heartbeat is 5 s (the bound `drivers/ember-network/transport/tests/gate.rs` uses for its first backend).
+//! The heartbeat is 5 s (the bound `drivers/ember-network/tests/gate.rs` uses for its first backend).
 //! SPEC also says a device on the default transport sees close code 401 within a second, so the local path
 //! asserts one second. Waits carry larger timeouts, so a slow CI machine fails on the product
 //! bound and not on a hung wait.
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use ember_hub::fake::FakeHub;
-use ember_hub::{HubConfig, Role};
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{HubConfig, Role};
 use ember_server::accounts::secrets::SecretBox;
 use ember_server::accounts::Accounts;
 use ember_server::agents::scripted::ScriptedAdapter;
@@ -25,9 +25,9 @@ use ember_server::hub::ServerHub;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, ServerTransport, SERVER_SERVICE};
-use ember_transport::gate::CLOSE_REVOKED;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{CloseReason, Connection, Dialer, PeerAddr, SecretKey, Transport};
+use ember_network::transport::gate::CLOSE_REVOKED;
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{CloseReason, Connection, Dialer, PeerAddr, SecretKey, Transport};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;

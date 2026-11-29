@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use ember_transport::PeerId;
+use ember_network::transport::PeerId;
 use serde::Deserialize;
 use serde_json::json;
 

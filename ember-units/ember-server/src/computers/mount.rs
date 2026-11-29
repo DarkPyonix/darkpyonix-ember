@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use ember_transport::Dialer;
+use ember_network::transport::Dialer;
 
 use super::Computer;
 

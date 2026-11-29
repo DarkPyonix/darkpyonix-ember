@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{check_registration, watch_registration, HubError, RegistrationState, Role};
-use ember_transport::SecretKey;
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{check_registration, watch_registration, HubError, RegistrationState, Role};
+use ember_network::transport::SecretKey;
 
 #[tokio::test]
 async fn a_removed_device_sees_revoked() {

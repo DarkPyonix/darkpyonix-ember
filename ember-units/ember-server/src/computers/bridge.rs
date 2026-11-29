@@ -17,7 +17,7 @@
 //! so a local process that finds the port gains nothing without the token.
 
 use anyhow::Context;
-use ember_transport::{Dialer, PeerAddr};
+use ember_network::transport::{Dialer, PeerAddr};
 
 use ember_node::client::NODE_SERVICE;
 

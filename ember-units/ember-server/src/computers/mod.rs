@@ -1,7 +1,7 @@
 //! Computers and switching a session between them (SPEC FR-X1–FR-X3, FR-S7 v0).
 //!
 //! A *computer* is an ember node (`ember-units/ember-node/`) this server can reach, with a bearer token, either by
-//! HTTP URL or by transport peer ([`ember_transport::PeerAddr`], SPEC `FR-N1`): a peer-addressed
+//! HTTP URL or by transport peer ([`ember_network::transport::PeerAddr`], SPEC `FR-N1`): a peer-addressed
 //! node is dialed through the server's transport ([`crate::transport`]) for `ember-node`, and
 //! the node admits the server only if the server's peer id is on its allow-list (`FR-N3`). The
 //! server itself is the implicit computer [`LOCAL`]. Each session has a *current computer*; a
@@ -43,7 +43,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ember_node::client::NodeClient;
 use ember_node::proto::{EnvInfo, Health};
-use ember_transport::{Dialer, PeerAddr};
+use ember_network::transport::{Dialer, PeerAddr};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
@@ -366,7 +366,7 @@ pub(crate) static AFTER_DUP_CHECK: std::sync::Mutex<Option<AfterDupCheckHook>> =
 
 /// The hook [`AFTER_DUP_CHECK`] holds.
 #[cfg(test)]
-pub(crate) type AfterDupCheckHook = Arc<dyn Fn(&ember_transport::PeerId) + Send + Sync>;
+pub(crate) type AfterDupCheckHook = Arc<dyn Fn(&ember_network::transport::PeerId) + Send + Sync>;
 
 /// Computers and each session's current computer, in the main [`Store`]'s database (tables
 /// from store migration 3, [`schema::MIGRATION`]).
@@ -1761,7 +1761,7 @@ mod tests {
     fn fr_n6_stored_peer_json_is_revalidated_on_load() {
         let store = Arc::new(Store::open_in_memory().unwrap());
         let r = Registry::new(store.clone());
-        let good = ember_transport::SecretKey::generate().peer_id();
+        let good = ember_network::transport::SecretKey::generate().peer_id();
         let put = |id: &str, name: &str, peer: &str| {
             store
                 .conn()
@@ -1801,7 +1801,7 @@ mod tests {
     #[test]
     fn peer_addressed_computer_round_trips() {
         let r = Registry::open_in_memory().unwrap();
-        let peer = ember_transport::SecretKey::generate().peer_id();
+        let peer = ember_network::transport::SecretKey::generate().peer_id();
         let addr = PeerAddr {
             peer,
             relays: vec!["https://relay.example".into()],
@@ -1875,7 +1875,7 @@ mod tests {
     #[test]
     fn fr_c2_insert_peer_refuses_a_second_computer_with_the_same_peer_id() {
         let r = Registry::open_in_memory().unwrap();
-        let id = ember_transport::SecretKey::generate().peer_id();
+        let id = ember_network::transport::SecretKey::generate().peer_id();
         let first = r.insert_peer("one", &PeerAddr::new(id), "t1").unwrap();
         match r.insert_peer("two", &PeerAddr::new(id), "t2") {
             Err(ComputerError::BadRequest(m)) => {
@@ -1892,8 +1892,8 @@ mod tests {
     #[test]
     fn fr_c2_insert_peer_accepts_a_different_peer_id() {
         let r = Registry::open_in_memory().unwrap();
-        let a = ember_transport::SecretKey::generate().peer_id();
-        let b = ember_transport::SecretKey::generate().peer_id();
+        let a = ember_network::transport::SecretKey::generate().peer_id();
+        let b = ember_network::transport::SecretKey::generate().peer_id();
         r.insert_peer("one", &PeerAddr::new(a), "t1").unwrap();
         r.insert_peer("two", &PeerAddr::new(b), "t2").unwrap();
         // A URL computer has no peer id and never collides.
@@ -1904,7 +1904,7 @@ mod tests {
     #[test]
     fn fr_c2_the_same_peer_id_with_other_addresses_is_still_a_duplicate() {
         let r = Registry::open_in_memory().unwrap();
-        let id = ember_transport::SecretKey::generate().peer_id();
+        let id = ember_network::transport::SecretKey::generate().peer_id();
         let with_addrs = PeerAddr {
             peer: id,
             relays: vec!["https://relay.example".into()],
@@ -1922,7 +1922,7 @@ mod tests {
     #[test]
     fn fr_c2_concurrent_registrations_of_one_peer_id_have_one_winner() {
         let r = Arc::new(Registry::open_in_memory().unwrap());
-        let id = ember_transport::SecretKey::generate().peer_id();
+        let id = ember_network::transport::SecretKey::generate().peer_id();
         let wins: usize = (0..8)
             .map(|i| {
                 let r = r.clone();
@@ -1949,7 +1949,7 @@ mod tests {
                 params!["{not json"],
             )
             .unwrap();
-        let id = ember_transport::SecretKey::generate().peer_id();
+        let id = ember_network::transport::SecretKey::generate().peer_id();
         r.insert_peer("fresh", &PeerAddr::new(id), "t").unwrap();
         match r.insert_peer("again", &PeerAddr::new(id), "t") {
             Err(ComputerError::BadRequest(m)) => assert_eq!(m, DUPLICATE_PEER),
@@ -1969,14 +1969,14 @@ mod tests {
         // insert is done and then sees the duplicate; with two holds both would succeed.
         let _serial = HOOK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let r = Arc::new(Registry::open_in_memory().unwrap());
-        let id = ember_transport::SecretKey::generate().peer_id();
+        let id = ember_network::transport::SecretKey::generate().peer_id();
         let (tx, rx) = std::sync::mpsc::channel::<std::thread::JoinHandle<Result<Computer, ComputerError>>>();
         let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hook: Arc<dyn Fn(&ember_transport::PeerId) + Send + Sync> = {
+        let hook: Arc<dyn Fn(&ember_network::transport::PeerId) + Send + Sync> = {
             let r = r.clone();
             let fired = fired.clone();
             let tx = std::sync::Mutex::new(tx);
-            Arc::new(move |p: &ember_transport::PeerId| {
+            Arc::new(move |p: &ember_network::transport::PeerId| {
                 if *p != id || fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
@@ -2012,7 +2012,7 @@ mod tests {
     fn fr_c2_peer_id_unique_index_enforces_uniqueness_in_sqlite() {
         let store = Arc::new(Store::open_in_memory().unwrap());
         assert!(crate::store::migration_position(schema::PEER_ID_UNIQUE_MIGRATION).is_some());
-        let id = ember_transport::SecretKey::generate().peer_id();
+        let id = ember_network::transport::SecretKey::generate().peer_id();
         store
             .conn()
             .execute(
@@ -2034,8 +2034,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ember.db");
         let before = crate::store::migration_position(schema::PEER_ID_UNIQUE_MIGRATION).unwrap();
-        let peer_a = ember_transport::SecretKey::generate().peer_id();
-        let peer_b = ember_transport::SecretKey::generate().peer_id();
+        let peer_a = ember_network::transport::SecretKey::generate().peer_id();
+        let peer_b = ember_network::transport::SecretKey::generate().peer_id();
         {
             let mut conn = rusqlite::Connection::open(&path).unwrap();
             crate::store::migrate_up_to(&mut conn, before).unwrap();

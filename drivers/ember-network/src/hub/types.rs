@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ember_transport::PeerId;
+use crate::transport::PeerId;
 use serde::{Deserialize, Serialize};
 
 /// A device's role in its account.
@@ -149,8 +149,8 @@ impl AddressRecord {
     }
 
     /// As a transport address (unparsable direct addresses are skipped).
-    pub fn to_peer_addr(&self) -> ember_transport::PeerAddr {
-        ember_transport::PeerAddr {
+    pub fn to_peer_addr(&self) -> crate::transport::PeerAddr {
+        crate::transport::PeerAddr {
             peer: self.endpoint_id,
             relays: self.relay_urls.clone(),
             direct: self.direct_addresses.iter().filter_map(|a| a.parse().ok()).collect(),

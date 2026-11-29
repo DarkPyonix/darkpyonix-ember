@@ -29,7 +29,7 @@
 //!   session on the first path that completes and leaves the relay once a punched path carries
 //!   traffic; a punch that fails (`PunchError`) leaves the session on TCP or the relay, which
 //!   stays Ember's own.
-//! - **Revocation** (`FR-N3`): [`crate::PeerGate`] calls `revoke_peer`, which revokes the key in
+//! - **Revocation** (`FR-N3`): [`crate::transport::PeerGate`] calls `revoke_peer`, which revokes the key in
 //!   the acceptor (handshakes, live sessions) and in the relay (waiting and spliced pairs).
 //! - **Power** (`FR-N5` mobile): `set_power_state` and `resume_now` map to letify-link's
 //!   `PowerState`, `Session::resume_now` and `PathManager::invalidate_paths`.
@@ -79,7 +79,7 @@ type BackendPuncher = Puncher<SignalAdapter, SignalRendezvous>;
 pub use pkarr::{direct_addresses_from_txt, is_record_label, relay_urls_from_txt};
 use relay_url::{parse_relay_url, RelayTarget};
 
-use crate::{
+use crate::transport::{
     AddressDirectory, Connection, HubDirectory, LetifyConfig, PeerAddr, PeerId, PkarrStore, PowerState,
     RelayConfig, Result, SecretKey, ServiceTable, SignalChannel, TransportBackend, TransportConfig,
     TransportError,
@@ -1602,7 +1602,7 @@ impl TransportBackend for LetifyBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BackendKind, MemoryPkarrStore, Transport};
+    use crate::transport::{BackendKind, MemoryPkarrStore, Transport};
 
     /// `FR-N9`: one warning per streak of failures to post a standing request, after five in a
     /// row, and the recovery is worth a line only after a warning.
@@ -1682,7 +1682,7 @@ mod tests {
     /// punch candidate is offered and no offer is answered; the default builds one.
     #[tokio::test]
     async fn em11_udp_punch_off_offers_no_punch() {
-        let hub = crate::MemorySignalHub::new();
+        let hub = crate::transport::MemorySignalHub::new();
         let server = relay("127.0.0.1:7443");
         let bind = |udp_punch: bool| {
             let key = SecretKey::generate();

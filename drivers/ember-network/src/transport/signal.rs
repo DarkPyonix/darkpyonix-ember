@@ -18,7 +18,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::{PeerId, Result, TransportError};
+use crate::transport::{PeerId, Result, TransportError};
 
 /// Largest signal message in bytes. letify-link's rendezvous messages are under 4 KiB; the pkarr
 /// carrier is far smaller (a pkarr packet holds about 1000 bytes), which is enough for a relay
@@ -58,7 +58,7 @@ pub trait PkarrStore: Send + Sync + fmt::Debug + 'static {
     }
     /// Sets or clears the batched watch (the hub's `/config` changed, or the device token did).
     /// No-op by default.
-    fn set_watch(&self, _watch: Option<crate::PkarrWatch>) {}
+    fn set_watch(&self, _watch: Option<crate::transport::PkarrWatch>) {}
     /// Waits up to `wait` until any of `keys` has a packet newer than its timestamp (the
     /// microseconds of the last packet read, `0` for none), and returns the changed packets.
     /// One call covers at most [`WatchLimits::max_keys`] keys (the hub's `GET /pkarr/watch`,

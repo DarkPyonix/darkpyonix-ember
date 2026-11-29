@@ -3,7 +3,7 @@
 //!
 //! ```
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async {
-//! use ember_transport::mem::MemNetwork;
+//! use ember_network::transport::mem::MemNetwork;
 //! let net = MemNetwork::new();
 //! let (a, b) = (net.transport(), net.transport());
 //! let mut listener = b.listen("echo").unwrap();
@@ -26,7 +26,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, watch};
 
-use crate::{
+use crate::transport::{
     BiStream, CloseReason, Connection, ConnectionBackend, PathState, PeerAddr, PeerId, Result,
     SecretKey, ServiceTable, Transport, TransportBackend, TransportError,
 };

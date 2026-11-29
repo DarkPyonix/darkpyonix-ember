@@ -1,4 +1,4 @@
-# Changelog: ember-transport
+# Changelog: ember-network (the transport module, formerly the ember-transport crate)
 
 ## Unreleased
 

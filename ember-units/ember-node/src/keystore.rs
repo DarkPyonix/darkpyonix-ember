@@ -252,8 +252,8 @@ impl KeyStore for MemoryKeyStore {
 }
 
 /// Load the transport key for the file `path` (`transport.key`) through the installed store,
-/// falling back to [`ember_transport::SecretKey::load_or_generate`] on the file.
-pub fn load_transport_key(path: &Path) -> anyhow::Result<ember_transport::SecretKey> {
+/// falling back to [`ember_network::transport::SecretKey::load_or_generate`] on the file.
+pub fn load_transport_key(path: &Path) -> anyhow::Result<ember_network::transport::SecretKey> {
     load_transport_key_with(installed().as_deref(), path)
 }
 
@@ -261,8 +261,8 @@ pub fn load_transport_key(path: &Path) -> anyhow::Result<ember_transport::Secret
 pub fn load_transport_key_with(
     store: Option<&dyn KeyStore>,
     path: &Path,
-) -> anyhow::Result<ember_transport::SecretKey> {
-    use ember_transport::SecretKey;
+) -> anyhow::Result<ember_network::transport::SecretKey> {
+    use ember_network::transport::SecretKey;
     let resolved = resolve(
         store,
         path,

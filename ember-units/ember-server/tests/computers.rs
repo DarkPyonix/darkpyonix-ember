@@ -491,12 +491,12 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
 #[tokio::test]
 async fn fr_x9i_claude_code_on_a_node_gets_the_shim_and_the_bridge_but_no_node_credentials() {
     let net = ember_network::transport::mem::MemNetwork::new();
-    let dialer = ember_network::transport::Dialer::new(net.transport());
+    let node_dialer = ember_network::transport::Dialer::new(net.transport());
     let c = Computers::with_transport(
         Registry::open_in_memory().unwrap(),
         fake_connector(),
         Some("/opt/ember/bin/ember-exec".into()),
-        Some(dialer),
+        Some(node_dialer),
     );
     let runtime = tempfile::tempdir().unwrap();
     c.set_runtime_dir(runtime.path().to_path_buf());

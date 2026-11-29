@@ -20,6 +20,8 @@
 //! sessions do, best effort, through their PTY keepers; see [`term`]); the path
 //! policy confines the file API and working directories, not what a command does.
 //! - [`transfers`]: receiving files the owner sends through the server (SPEC `FR-F13`).
+//! - [`server_cli`]: shims that run the CLIs registered on the server there, with their I/O
+//!   relayed to the node's terminal (SPEC `FR-X8`).
 //! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as `/egress` (one
 //!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
@@ -49,6 +51,7 @@ pub mod ose_api;
 pub mod policy;
 pub mod ports;
 pub mod proto;
+pub mod server_cli;
 pub mod term;
 pub mod transfers;
 pub mod transport;

@@ -27,7 +27,7 @@ use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::shared_ui;
 use crate::app::ui::home::{
     default_option, harness_block, mode_after_harness_change, model_catalog, modes_for,
-    needs_approve_all, Harness, ModelOption, PermMode, Selection,
+    Harness, ModelOption, PermMode, Selection,
 };
 
 /// Width of the option popups, a little under the 560 px sheet's field.
@@ -131,7 +131,7 @@ pub fn build_request(
     computer: Option<String>,
 ) -> (CreateSession, LastUsed) {
     let agent = option.harness.kind().to_string();
-    let model = Some(option.model.to_string());
+    let model = option.model_id();
     let title = title.trim();
     let body = CreateSession {
         project: project.to_string(),
@@ -140,6 +140,10 @@ pub fn build_request(
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
         account: None,
+        // FR-L16a: the server starts the session in this mode (bypass included).
+        mode: Some(mode.key().to_string()),
+        // FR-L16a: the agent gets the picked effort (none for a harness without one).
+        effort: option.effort.map(str::to_string),
     };
     let remember = LastUsed {
         agent,
@@ -314,7 +318,6 @@ fn NewSessionForm(preset: &str) {
             busy.set(true);
             let computer_id = computers.get(computer_index).and_then(|c| c.value.clone());
             let t = title.get_untracked();
-            let bypass = needs_approve_all(effective_mode);
             let (body, remember) = build_request(
                 &effective_project,
                 effective_option,
@@ -337,15 +340,6 @@ fn NewSessionForm(preset: &str) {
                             notice = Some(format!(
                                 "메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"
                             ));
-                        }
-                    }
-                    if bypass {
-                        if let Err(e) = s.set_approve_all(&rec.id, true).await {
-                            let msg = format!("모두 허용을 켜지 못했습니다({e})");
-                            notice = Some(match notice {
-                                Some(prev) => format!("{prev} / {msg}"),
-                                None => msg,
-                            });
                         }
                     }
                     Ok::<_, String>((rec, notice))
@@ -582,6 +576,8 @@ mod tests {
         assert_eq!(body.title.as_deref(), Some("Fix it"));
         assert_eq!(body.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(body.account, None);
+        assert_eq!(body.mode.as_deref(), Some("edits"), "FR-L16a: the mode goes to the server");
+        assert_eq!(body.effort.as_deref(), Some("High"), "FR-L16a: the effort goes to the server");
         assert_eq!(remember.agent, "codex");
         assert_eq!(remember.account, None);
         assert_eq!(remember.model.as_deref(), Some("gpt-5-codex"));
@@ -596,6 +592,17 @@ mod tests {
         assert_eq!(blank.account, None);
         assert_eq!(rem_blank.account, None);
         assert_eq!(rem_blank.mode.as_deref(), Some("ask"));
+    }
+
+    #[test]
+    fn fr_l16a_the_mode_goes_to_the_server() {
+        for mode in [PermMode::Ask, PermMode::Edits, PermMode::Plan, PermMode::Bypass] {
+            let (body, _) = build_request("p", default_option(Harness::ClaudeCode), mode, "/w", "t", None);
+            assert_eq!(body.mode.as_deref(), Some(mode.key()));
+        }
+        let source = include_str!("new_session.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("set_approve_all"), "the server turns bypass on, not a second call");
     }
 
     #[test]

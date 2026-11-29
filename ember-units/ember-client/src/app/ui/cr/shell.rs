@@ -1746,4 +1746,44 @@ mod tests {
         assert_eq!(crate::app::open_editors::window_of(b), None);
         compose_rust::window::reset_window_size();
     }
+    /// Closing the shell's window while an editor is open closes the shell's window only: the
+    /// editor's window stays, as it did when each editor was a process of its own. The process
+    /// then ends with whichever window closes last (`LastWindowClosed::Exit`, which runs the
+    /// FR-L31.1 shutdown; `fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown`).
+    #[test]
+    fn fr_l31_1_closing_the_shell_window_keeps_open_editors() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::schema::{EventPayload, PropertyKind};
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let ui = shared_ui();
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let shell = created_windows(&first)[0];
+        let close_shell = first
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnWindowCloseRequested, value: PropertyValue::Integer(h) }
+                    if *node_id == shell => Some(*h as u64),
+                _ => None,
+            })
+            .expect("the shell's window takes close requests");
+
+        let a = ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "alpha".into(), folder: "/a".into(), ..Default::default() });
+        let _ = host.render_frame(16_000_000).expect("render");
+        let editor = crate::app::open_editors::window_of(a).expect("the editor's window is registered");
+
+        let _ = host.dispatch(HostEvent::new(shell, close_shell, EventPayload::WindowCloseRequested)).expect("close request");
+        let closed = decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode");
+        assert!(closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == shell)), "the shell's window did not close: {closed:?}");
+        assert!(!closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == editor)), "the editor closed with the shell: {closed:?}");
+        assert_eq!(crate::app::open_editors::window_of(a), Some(editor), "the editor is still open");
+        assert_eq!(ui.editors.get_untracked().len(), 1);
+
+        ui.close_editor_key(a);
+        let _ = host.render_frame(48_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(a), None);
+        compose_rust::window::reset_window_size();
+    }
 }

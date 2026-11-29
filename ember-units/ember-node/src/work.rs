@@ -134,16 +134,19 @@ where
         }
         unary => {
             let answer = match id {
-                Some(id) => match works.answer(&id) {
-                    Some(Found::Answer(answer)) => answer,
-                    Some(Found::Exec(_)) => {
-                        wire::refused(RefusalCode::Conflict, "this work id belongs to a running exec")
-                    }
-                    None => {
+                Some(id) => match works.begin(id) {
+                    Unary::Run(running) => {
                         let answer = unary_work(&node, unary).await;
-                        works.keep(id, answer.clone());
+                        running.finish(answer.clone());
                         answer
                     }
+                    Unary::Done(answer) => answer,
+                    // The same work is running for another stream: its result is this one's.
+                    Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
+                        Ok(answer) => answer.clone().expect("waited for a result"),
+                        Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
+                    },
+                    Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
                 },
                 None => unary_work(&node, unary).await,
             };
@@ -309,7 +312,50 @@ struct Works {
 
 enum Entry {
     Exec(Arc<ExecJob>),
+    /// Unary work being carried out; its result arrives on the channel.
+    Running(watch::Receiver<Option<wire::Output>>),
     Answer { output: wire::Output, at: Instant },
+}
+
+/// What to do with unary work that carries an id.
+enum Unary<'a> {
+    /// Carry it out and finish it with the result.
+    Run(RunningUnary<'a>),
+    /// It finished before: this is its result.
+    Done(wire::Output),
+    /// It is running for another stream: wait for its result.
+    Wait(watch::Receiver<Option<wire::Output>>),
+    /// The id names an exec.
+    Exec,
+}
+
+/// Unary work this stream carries out. Dropped without a result, it leaves the table, and the
+/// streams waiting for it are told it ended.
+struct RunningUnary<'a> {
+    works: &'a Works,
+    id: Vec<u8>,
+    result: Option<watch::Sender<Option<wire::Output>>>,
+}
+
+impl RunningUnary<'_> {
+    fn finish(mut self, output: wire::Output) {
+        let mut entries = self.works.entries.lock().unwrap();
+        entries.insert(self.id.clone(), Entry::Answer { output: output.clone(), at: Instant::now() });
+        if let Some(result) = self.result.take() {
+            result.send_replace(Some(output));
+        }
+    }
+}
+
+impl Drop for RunningUnary<'_> {
+    fn drop(&mut self) {
+        if self.result.is_some() {
+            let mut entries = self.works.entries.lock().unwrap();
+            if matches!(entries.get(&self.id), Some(Entry::Running(_))) {
+                entries.remove(&self.id);
+            }
+        }
+    }
 }
 
 /// What a work id names.
@@ -328,6 +374,7 @@ impl Works {
         let keep = self.times.keep_finished;
         entries.retain(|_, entry| match entry {
             Entry::Exec(job) => job.finished_at().is_none_or(|at| at.elapsed() < keep),
+            Entry::Running(_) => true,
             Entry::Answer { at, .. } => at.elapsed() < keep,
         });
     }
@@ -346,6 +393,9 @@ impl Works {
         match entries.get(id) {
             Some(Entry::Exec(job)) => return Found::Exec(job.clone()),
             Some(Entry::Answer { output, .. }) => return Found::Answer(output.clone()),
+            Some(Entry::Running(_)) => {
+                return Found::Answer(wire::refused(RefusalCode::Conflict, "this work id belongs to other running work"))
+            }
             None => {}
         }
         // Started under the lock, so the same Work sent twice at once starts one process.
@@ -361,20 +411,21 @@ impl Works {
         }
     }
 
-    /// What `id` names, if this node still holds it.
-    fn answer(&self, id: &[u8]) -> Option<Found> {
+    /// Unary work with `id`: recorded as running before it runs, so the same work sent again
+    /// meanwhile waits for this result instead of running twice.
+    fn begin(&self, id: Vec<u8>) -> Unary<'_> {
         let mut entries = self.entries.lock().unwrap();
         self.purge(&mut entries);
-        match entries.get(id)? {
-            Entry::Exec(job) => Some(Found::Exec(job.clone())),
-            Entry::Answer { output, .. } => Some(Found::Answer(output.clone())),
+        match entries.get(&id) {
+            Some(Entry::Exec(_)) => Unary::Exec,
+            Some(Entry::Running(result)) => Unary::Wait(result.clone()),
+            Some(Entry::Answer { output, .. }) => Unary::Done(output.clone()),
+            None => {
+                let (result, receiver) = watch::channel(None);
+                entries.insert(id.clone(), Entry::Running(receiver));
+                Unary::Run(RunningUnary { works: self, id, result: Some(result) })
+            }
         }
-    }
-
-    /// Keeps the result of finished unary work under its id.
-    fn keep(&self, id: Vec<u8>, output: wire::Output) {
-        let mut entries = self.entries.lock().unwrap();
-        entries.entry(id).or_insert(Entry::Answer { output, at: Instant::now() });
     }
 }
 

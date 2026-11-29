@@ -700,3 +700,23 @@ async fn fr_x9b_an_exec_whose_server_finishes_its_send_half_keeps_its_stream() {
     assert_eq!(status.code, Some(0), "the exec was killed: {status:?}");
     assert!(stream.frame().await.is_none(), "exit is the last frame");
 }
+
+#[tokio::test]
+async fn fr_x9c_unary_work_sent_twice_at_once_runs_once() {
+    let f = start().await;
+    let create = work::Kind::TermCreate(TermCreate {
+        program: Some(term_create::Program::Argv(Argv { args: vec!["sh".into()] })),
+        cwd: f.root.display().to_string(),
+        ..Default::default()
+    });
+    let (mut a, mut b) = tokio::join!(
+        open_work(&f.server_t, &f.node_t, with_id(create.clone(), 7)),
+        open_work(&f.server_t, &f.node_t, with_id(create, 7)),
+    );
+    let (first, second) = tokio::join!(next(&mut a), next(&mut b));
+    assert!(matches!(first, output::Kind::TermCreated(_)), "{first:?}");
+    assert_eq!(first, second, "one result for both");
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::TermList(TermList::default())).await;
+    let output::Kind::TermList(list) = next(&mut stream).await else { panic!("not a list") };
+    assert_eq!(list.terms.len(), 1, "the create ran twice");
+}

@@ -3521,7 +3521,7 @@ mod tests {
     #[test]
     fn fr_l10_choices_and_selects_carry_their_state_for_assistive_technology() {
         // compose-rust#473 (v0.0.9): the platform hears declared roles and states, so the style
-        // switch says which style is pressed, the fan modes are radios and a select is named.
+        // switch says which style is pressed, a radio choice says so and a select is named.
         let production = include_str!("components.rs").split("#[cfg(test)]").next().unwrap();
         let choice = production.split("pub fn ChoiceButton(").nth(1).unwrap();
         assert!(choice.contains("Choice::Toggle => Modifier::new().selected(chosen)"));
@@ -3536,7 +3536,6 @@ mod tests {
             assert!(chars.contains(&format!("NamedSelect(\"{name}\", &labels[at]")), "{name}");
         }
         let monitor = include_str!("monitor.rs");
-        assert!(monitor.contains("ChoiceButton(mode.label(), Choice::Radio, mode == FanMode::Auto"));
         for src in [chars, monitor] {
             assert!(!src.contains(concat!("TODO(compose-rust#", "473)")));
         }

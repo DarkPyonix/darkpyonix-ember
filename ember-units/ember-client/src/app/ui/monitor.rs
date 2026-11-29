@@ -651,11 +651,9 @@ pub fn card_view(metric: Metric, feed: &MonitorFeed) -> Option<CardView> {
 }
 
 /// What a card says when [`card_view`] has nothing: the computer is offline, the first answer
-/// is pending, the request failed, or (fans) the node does not collect it yet.
-pub fn empty_text(metric: Metric, online: bool, status: FeedStatus) -> &'static str {
-    if metric == Metric::Fans {
-        "준비 중입니다"
-    } else if !online {
+/// is pending, or the request failed.
+pub fn empty_text(_metric: Metric, online: bool, status: FeedStatus) -> &'static str {
+    if !online {
         "연결이 끊겨 값을 읽을 수 없습니다"
     } else if status == FeedStatus::Failed {
         "지표를 읽지 못했습니다"
@@ -1027,32 +1025,33 @@ pub fn power_text(v: Option<f32>) -> String {
     }
 }
 
-/// The fan modes of the mockup's fan card, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FanMode {
-    Auto,
-    Cool,
-    Max,
+/// What the fan card shows (FR-X7c): the fastest fan's RPM and the other fans as lines, or the
+/// reason the node reads none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FanView {
+    Fans { fastest_rpm: u32, fastest_label: String, others: Vec<String> },
+    /// The node reads no fan on this computer.
+    None,
 }
 
-impl FanMode {
-    pub const ALL: [FanMode; 3] = [FanMode::Auto, FanMode::Cool, FanMode::Max];
+/// Why the fan card is empty: the node reads no fan on this OS (macOS, Windows) or found none.
+pub const FANS_NONE: &str = "이 컴퓨터는 팬 속도를 알려주지 않습니다";
 
-    pub fn label(self) -> &'static str {
-        match self {
-            FanMode::Auto => "자동",
-            FanMode::Cool => "냉각",
-            FanMode::Max => "최대",
-        }
-    }
+/// The fan card's view of one sample: fastest fan first, then the others in the node's order.
+pub fn fan_view(s: &crate::core::api::MetricsSample) -> FanView {
+    let Some(i) = s.fans.iter().enumerate().max_by_key(|(i, f)| (f.rpm, std::cmp::Reverse(*i))).map(|(i, _)| i) else {
+        return FanView::None;
+    };
+    let fastest = &s.fans[i];
+    let others = s
+        .fans
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| *j != i)
+        .map(|(_, f)| format!("{} \u{00B7} {} RPM", f.label, f.rpm))
+        .collect();
+    FanView::Fans { fastest_rpm: fastest.rpm, fastest_label: fastest.label.clone(), others }
 }
-
-/// Whether the fan mode can be changed. The node neither reports fan speed nor sets a mode
-/// (FR-X7), so the control is shown disabled. TODO(#389): enable when the node can.
-pub const FAN_MODE_AVAILABLE: bool = false;
-
-/// Why the fan mode control is disabled.
-pub const FAN_MODE_REASON: &str = "이 컴퓨터의 팬 속도와 모드는 아직 읽거나 바꿀 수 없습니다";
 
 /// Height of the card sparkline and area graphs in dp.
 pub const GRAPH_HEIGHT: f32 = 44.0;
@@ -1650,12 +1649,12 @@ mod tests {
     }
 
     #[test]
-    fn fr_l21_first_sample_has_no_network_rate_and_fans_stay_unbuilt() {
+    fn fr_l21_first_sample_has_no_network_rate_and_fans_have_their_own_card() {
         let mut f = MonitorFeed::default();
         f.push(sample(1000, 0, 0));
         assert_eq!(card_view(Metric::Network, &f).unwrap().lines, vec!["속도를 계산하는 중입니다".to_string()]);
-        assert!(card_view(Metric::Fans, &f).is_none());
-        assert_eq!(empty_text(Metric::Fans, true, FeedStatus::Live), "준비 중입니다");
+        assert!(card_view(Metric::Fans, &f).is_none(), "the fan card draws fan_view");
+        assert_eq!(empty_text(Metric::Fans, true, FeedStatus::Failed), "지표를 읽지 못했습니다");
     }
 
     #[test]
@@ -1783,11 +1782,23 @@ mod tests {
     }
 
     #[test]
-    fn fr_l21_fan_modes_match_the_mockup_and_stay_disabled() {
-        let labels: Vec<_> = FanMode::ALL.iter().map(|m| m.label()).collect();
-        assert_eq!(labels, ["자동", "냉각", "최대"]);
-        assert!(!FAN_MODE_AVAILABLE);
-        assert!(FAN_MODE_REASON.ends_with("없습니다"));
+    fn fr_x7c_fan_view_puts_the_fastest_first_and_says_when_there_is_none() {
+        use crate::core::api::FanMetrics;
+        let mut s = MetricsSample::default();
+        assert_eq!(fan_view(&s), FanView::None);
+        s.fans = vec![
+            FanMetrics { label: "CPU Fan".into(), rpm: 950 },
+            FanMetrics { label: "Case".into(), rpm: 1180 },
+            FanMetrics { label: "Rear".into(), rpm: 1180 },
+        ];
+        assert_eq!(
+            fan_view(&s),
+            FanView::Fans {
+                fastest_rpm: 1180,
+                fastest_label: "Case".into(),
+                others: vec!["CPU Fan \u{00B7} 950 RPM".into(), "Rear \u{00B7} 1180 RPM".into()],
+            }
+        );
     }
 
     // ---- #389: chip, OS, power and member rows (FR-L21, FR-X7) ----

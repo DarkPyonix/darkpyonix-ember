@@ -441,6 +441,9 @@ pub fn metrics_sample(now_ms: u64) -> crate::core::api::MetricsSample {
         power_reason: None,
         // The `claude` process is the first demo member's agent.
         sessions: vec![SessionProcess { pid: pid(1), session: "demo-s1".into() }],
+        // A Mac: the node reads no fans there (FR-X7c).
+        fans: Vec::new(),
+        fan_reason: Some("fan speed is not collected: this OS offers no fan reading to an unprivileged process through a public interface".into()),
     }
 }
 

@@ -2214,6 +2214,20 @@ pub struct MetricsSample {
     /// the computer its agents run on.
     #[serde(default)]
     pub sessions: Vec<SessionProcess>,
+    /// Fan speeds the node can read (FR-X7c); empty with `fan_reason` where it cannot.
+    #[serde(default)]
+    pub fans: Vec<FanMetrics>,
+    #[serde(default)]
+    pub fan_reason: Option<String>,
+}
+
+/// One fan and its speed in RPM (FR-X7c).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct FanMetrics {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub rpm: u32,
 }
 
 /// One agent process of a session: the process row with this pid is the member's (FR-L21).
@@ -2320,6 +2334,119 @@ impl Api {
 
 fn metrics_path(computer_id: &str, top: u32) -> String {
     format!("/computers/{}/metrics?top={top}", seg(computer_id))
+}
+
+// ---- computer load and session placement (FR-X7a, FR-X7b) -------------------------------------
+
+/// One computer's load in `GET /api/computers/load` (FR-X7a). A value the node does not report
+/// is `None`; an unreachable computer has `reachable: false` and its error.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ComputerLoad {
+    pub computer_id: String,
+    pub reachable: bool,
+    pub cpu_percent: Option<f32>,
+    pub memory_percent: Option<f32>,
+    pub error: Option<String>,
+}
+
+/// `GET /api/computers/placements` (FR-X7b): the computer of every session that has one
+/// recorded; a session not listed runs on `default` (the main server's computer).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Placements {
+    pub default: String,
+    pub sessions: std::collections::BTreeMap<String, String>,
+}
+
+impl Api {
+    /// CPU and memory load of every computer, the local one first (FR-X7a).
+    pub async fn computer_load(&self) -> ApiResult<Vec<ComputerLoad>> {
+        self.get("/computers/load").await
+    }
+
+    /// Which computer each session runs on (FR-X7b).
+    pub async fn placements(&self) -> ApiResult<Placements> {
+        self.get("/computers/placements").await
+    }
+}
+
+// ---- sub-agent threads (FR-S16) ---------------------------------------------------------------
+
+/// One sub-agent thread of a session. `status` is the harness's own word (`running`,
+/// `completed`, `failed`, ...).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SubAgentThread {
+    pub task_id: String,
+    pub call_id: Option<String>,
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+    pub status: String,
+    pub started_at: i64,
+    pub updated_at: i64,
+}
+
+/// `GET /api/sessions/{id}/subagents`. `supported: false`: the session's harness reports no
+/// sub-agents, so an empty list says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SubAgents {
+    pub session_id: String,
+    pub supported: bool,
+    pub threads: Vec<SubAgentThread>,
+}
+
+impl Api {
+    /// A session's sub-agent threads (FR-S16).
+    pub async fn subagents(&self, session_id: &str) -> ApiResult<SubAgents> {
+        self.get(&format!("/sessions/{}/subagents", seg(session_id))).await
+    }
+}
+
+#[cfg(test)]
+mod load_placement_subagent_tests {
+    use super::*;
+
+    #[test]
+    fn fr_x7a_load_decodes_numbers_and_an_unreachable_computer() {
+        let l: Vec<ComputerLoad> = serde_json::from_value(json!([
+            {"computer_id": "local", "reachable": true, "cpu_percent": 12.5, "memory_percent": 40.0},
+            {"computer_id": "pi", "reachable": false, "cpu_percent": null, "memory_percent": null, "error": "refused"}
+        ]))
+        .unwrap();
+        assert_eq!(l[0].cpu_percent, Some(12.5));
+        assert!(!l[1].reachable && l[1].cpu_percent.is_none());
+        assert_eq!(l[1].error.as_deref(), Some("refused"));
+    }
+
+    #[test]
+    fn fr_x7b_placements_decode() {
+        let p: Placements = serde_json::from_value(json!({"default": "local", "sessions": {"s1": "pi"}})).unwrap();
+        assert_eq!(p.default, "local");
+        assert_eq!(p.sessions.get("s1").map(String::as_str), Some("pi"));
+    }
+
+    #[test]
+    fn fr_s16_sub_agents_decode() {
+        let s: SubAgents = serde_json::from_value(json!({
+            "session_id": "s", "supported": true,
+            "threads": [{"task_id": "t", "call_id": "c", "agent_type": "Explore", "description": "find", "status": "running", "started_at": 1, "updated_at": 2}]
+        }))
+        .unwrap();
+        assert!(s.supported);
+        assert_eq!(s.threads[0].agent_type.as_deref(), Some("Explore"));
+        let none: SubAgents = serde_json::from_value(json!({"session_id": "s"})).unwrap();
+        assert!(!none.supported && none.threads.is_empty());
+    }
+
+    #[test]
+    fn fr_x7c_a_sample_decodes_fans_and_an_older_node_has_none() {
+        let s: MetricsSample = serde_json::from_value(json!({"fans": [{"label": "CPU Fan", "rpm": 950}]})).unwrap();
+        assert_eq!(s.fans, vec![FanMetrics { label: "CPU Fan".into(), rpm: 950 }]);
+        let s: MetricsSample = serde_json::from_value(json!({})).unwrap();
+        assert!(s.fans.is_empty() && s.fan_reason.is_none());
+    }
 }
 
 #[cfg(test)]

@@ -149,7 +149,7 @@ items kept intentionally (`PaneTerminal`, `EmberField` / `BareField`, `model_pop
 
 | Place | Workaround | Toolkit issue | State | Action when it is fixed |
 |---|---|---|---|---|
-| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | The Android Activity calls Ember's `back` itself. | compose-rust#302 | Open | Take the toolkit's BackRequested event and delete the JNI entry. |
+| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | The Android Activity calls Ember's `back` itself. | compose-rust#302 | Removed (#1202) | The shell root takes `BackRequested`; the JNI entry and the Activity's callback are gone. |
 | `src/ui/vcs.rs:18`, `src/ui/cr/vcs.rs:2586` | The history is a list with a dot, with no lane graph. | compose-rust#308 | Open | Draw the graph on a `Canvas` with Path commands. |
 | `src/ui/cr/shell.rs:412` | The bottom bar has no backdrop blur. | compose-rust#300 | Open | Add the blur and the safe-area inset. |
 | `src/ui/cr/vcs.rs:344` `StageCheck` | A painted square lies over an invisible toolkit checkbox; a partial check reports unchecked. | compose-rust#767 | Open | Use the toolkit `Checkbox` with its shape and partial state. |
@@ -344,7 +344,7 @@ dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#
 
 | 위치 | 우회 코드 | 툴킷 이슈 | 상태 | 고쳐지면 할 일 |
 |---|---|---|---|---|
-| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | Android Activity가 Ember의 `back`을 직접 부른다. | compose-rust#302 | 열림 | 툴킷의 BackRequested 이벤트를 받고 JNI 진입점을 지운다. |
+| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | Android Activity가 Ember의 `back`을 직접 부른다. | compose-rust#302 | 제거됨(#1202) | 셸 루트가 `BackRequested`를 받는다. JNI 진입점과 Activity 콜백은 지웠다. |
 | `src/ui/vcs.rs:18`, `src/ui/cr/vcs.rs:2586` | 히스토리는 점이 붙은 목록이고 레인 그래프가 없다. | compose-rust#308 | 열림 | `Canvas`의 Path 명령으로 그래프를 그린다. |
 | `src/ui/cr/shell.rs:412` | 하단 바에 배경 흐림이 없다. | compose-rust#300 | 열림 | 흐림과 안전 영역 여백을 넣는다. |
 | `src/ui/cr/vcs.rs:344` `StageCheck` | 그린 네모 위에 보이지 않는 툴킷 체크박스를 얹는다. 부분 선택은 선택 안 됨으로 읽힌다. | compose-rust#767 | 열림 | 모양과 부분 상태가 있는 툴킷 `Checkbox`를 쓴다. |

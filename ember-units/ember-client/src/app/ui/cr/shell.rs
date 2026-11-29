@@ -667,7 +667,10 @@ pub fn shell() {
         }) };
     };
 
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(theme.palette.bg)), {
+    // The app's back (FR-L36): an open sheet hears it first, then this root takes one step.
+    let back_ui = ui.clone();
+    let on_back = move |event: compose_rust::BackRequested| crate::app::ui::back::on_back_requested(&back_ui, &event);
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(theme.palette.bg)), on_back_requested = Some(on_back), {
             if mode == ShellMode::BottomTabs {
                 let detail = ui.detail_open.get();
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height(), {

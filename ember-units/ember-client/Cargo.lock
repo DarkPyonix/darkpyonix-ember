@@ -1619,15 +1619,19 @@ dependencies = [
 name = "ember-network"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chacha20poly1305",
  "ed25519-dalek 3.0.0",
  "futures",
  "getrandom 0.3.4",
  "hex",
+ "hkdf",
  "hyper",
  "hyper-util",
+ "keyring",
  "letify-link",
  "reqwest",
  "serde",
@@ -1636,6 +1640,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -1646,19 +1652,16 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
- "chacha20poly1305",
  "ember-network",
  "futures",
  "globset",
  "grep-regex",
  "grep-searcher",
  "hex",
- "hkdf",
  "http",
  "http-body-util",
  "hyper",
  "ignore",
- "keyring",
  "libc",
  "notify",
  "portable-pty",
@@ -1677,8 +1680,6 @@ dependencies = [
  "uuid",
  "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
- "x25519-dalek",
- "zeroize",
 ]
 
 [[package]]
@@ -1697,6 +1698,7 @@ dependencies = [
  "ember-node",
  "futures",
  "getrandom 0.3.4",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1705,6 +1707,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",

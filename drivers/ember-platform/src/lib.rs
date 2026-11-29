@@ -4,6 +4,7 @@
 //! is the same on every OS (`NFR-L3`). Units name these modules by their `ember_platform` path.
 //!
 //! - [`pty`]: the PTY of a persistent terminal session and its keeper process ([`pty::keeper_main`]).
+//! - [`console`]: the terminal a process runs in: size, raw mode, resizes (SPEC `FR-X8`).
 //! - [`exec`]: starting commands with pipes or under a PTY, and signalling their process group.
 //! - [`envinfo`]: the description of the computer (OS, host, toolchains on `PATH`).
 //! - [`fs`]: file hashes and portable errno names.
@@ -11,6 +12,7 @@
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
 //! - [`types`]: the value types these take and return.
 
+pub mod console;
 pub mod envinfo;
 pub mod exec;
 pub mod fs;

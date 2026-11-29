@@ -5,17 +5,19 @@
 //! status`, it sends the call to the node over `EMBER_SERVER_CLI_SOCKET` with the token in
 //! `EMBER_SERVER_CLI_TOKEN`; the node passes it to the server, which runs its own `gh` with its
 //! own login. This process relays its standard input, output and error, the terminal size (when
-//! it runs in a terminal, the call gets a server PTY of that size and follows resizes) and exits
+//! it runs in a terminal or the Windows console, it switches it to raw mode and the call gets a
+//! server PTY of that size that follows resizes, through `ember_platform::console`) and exits
 //! with the server process's status (128 + signal when it was killed). A refusal is printed and
 //! ends the shim with 126 (access refused), 127 (the server does not have the command) or 1.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::exit;
 
 use ember_network::work::{self as wire, exec_event, exec_input, input, output, Cancel, Empty, ExecInput, Input, Output, ServerCliCall};
 use ember_node::server_cli::{refusal_exit_code, shim_hello, ENV_SOCKET, ENV_TOKEN};
+use ember_platform::console;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
@@ -58,8 +60,7 @@ async fn run(command: &str, args: Vec<String>, socket: OsString, token: String) 
         }
     };
     let (mut from_node, mut to_node) = tokio::io::split(stream);
-    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let pty = if terminal { tty::size() } else { None };
+    let pty = if console::is_terminal() { console::size().map(wire_size) } else { None };
     let call = ServerCliCall {
         command: command.to_string(),
         args,
@@ -72,14 +73,16 @@ async fn run(command: &str, args: Vec<String>, socket: OsString, token: String) 
         return 1;
     }
     // Raw while the call runs, so keys reach the server's PTY as typed; restored on return.
-    let _raw = pty.and_then(|_| tty::Raw::enter());
+    let _raw = pty.and_then(|_| console::RawMode::enter());
 
     let (inputs, mut pending) = mpsc::channel::<Input>(32);
     read_stdin(inputs.clone(), pty.is_none());
-    #[cfg(unix)]
-    tokio::spawn(forward_signals(inputs, pty.is_some()));
-    #[cfg(not(unix))]
-    drop(inputs);
+    if pty.is_some() {
+        if let Ok(resizes) = console::Resizes::new(console::size()) {
+            tokio::spawn(forward_resizes(inputs.clone(), resizes));
+        }
+    }
+    tokio::spawn(forward_signals(inputs));
     tokio::spawn(async move {
         while let Some(frame) = pending.recv().await {
             if wire::write_frame(&mut to_node, &frame).await.is_err() {
@@ -156,26 +159,33 @@ fn read_stdin(inputs: mpsc::Sender<Input>, pipes: bool) {
     });
 }
 
-/// A resize goes to the server's PTY; an interrupt without a terminal signals the server
-/// process (in a terminal, Ctrl-C is a key the server's PTY turns into the signal); a hangup or
-/// terminate cancels the call, which kills the server process.
+fn wire_size(size: ember_platform::types::PtySize) -> wire::PtySize {
+    wire::PtySize { rows: size.rows.into(), cols: size.cols.into() }
+}
+
+/// Each resize of this terminal resizes the server's PTY.
+async fn forward_resizes(inputs: mpsc::Sender<Input>, mut resizes: console::Resizes) {
+    loop {
+        let size = resizes.next().await;
+        if inputs.send(exec(exec_input::Kind::Resize(wire_size(size)))).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// An interrupt signals the server process (in raw mode Ctrl-C is a key the server's PTY turns
+/// into the signal, so this comes only without a terminal); a hangup or terminate cancels the
+/// call, which kills the server process.
 #[cfg(unix)]
-async fn forward_signals(inputs: mpsc::Sender<Input>, terminal: bool) {
+async fn forward_signals(inputs: mpsc::Sender<Input>) {
     use tokio::signal::unix::{signal, SignalKind};
-    let (Ok(mut winch), Ok(mut int), Ok(mut term), Ok(mut hup)) = (
-        signal(SignalKind::window_change()),
-        signal(SignalKind::interrupt()),
-        signal(SignalKind::terminate()),
-        signal(SignalKind::hangup()),
-    ) else {
+    let (Ok(mut int), Ok(mut term), Ok(mut hup)) =
+        (signal(SignalKind::interrupt()), signal(SignalKind::terminate()), signal(SignalKind::hangup()))
+    else {
         return;
     };
     loop {
         let frame = tokio::select! {
-            _ = winch.recv() => match tty::size() {
-                Some(size) if terminal => exec(exec_input::Kind::Resize(size)),
-                _ => continue,
-            },
             _ = int.recv() => exec(exec_input::Kind::Kill(libc::SIGINT)),
             _ = term.recv() => Input { kind: Some(input::Kind::Cancel(Cancel {})) },
             _ = hup.recv() => Input { kind: Some(input::Kind::Cancel(Cancel {})) },
@@ -186,68 +196,21 @@ async fn forward_signals(inputs: mpsc::Sender<Input>, terminal: bool) {
     }
 }
 
-#[cfg(unix)]
-mod tty {
-    use ember_network::work::PtySize;
-
-    /// The size of the terminal on standard output.
-    pub fn size() -> Option<PtySize> {
-        // SAFETY: TIOCGWINSZ fills a winsize; a failure leaves it unread.
-        unsafe {
-            let mut ws: libc::winsize = std::mem::zeroed();
-            if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) != 0 || ws.ws_row == 0 || ws.ws_col == 0 {
-                return None;
-            }
-            Some(PtySize { rows: ws.ws_row.into(), cols: ws.ws_col.into() })
-        }
-    }
-
-    /// Standard input in raw mode until dropped.
-    pub struct Raw(libc::termios);
-
-    impl Raw {
-        pub fn enter() -> Option<Raw> {
-            // SAFETY: tcgetattr and tcsetattr on stdin with a termios they filled.
-            unsafe {
-                let mut saved: libc::termios = std::mem::zeroed();
-                if libc::tcgetattr(libc::STDIN_FILENO, &mut saved) != 0 {
-                    return None;
-                }
-                let mut raw = saved;
-                libc::cfmakeraw(&mut raw);
-                if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
-                    return None;
-                }
-                Some(Raw(saved))
-            }
-        }
-    }
-
-    impl Drop for Raw {
-        fn drop(&mut self) {
-            // SAFETY: restores the termios read in enter.
-            unsafe {
-                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0);
-            }
-        }
-    }
-}
-
-/// On Windows the call runs with pipes: the console is not put in raw mode and no server PTY is
-/// asked for.
-#[cfg(not(unix))]
-mod tty {
-    use ember_network::work::PtySize;
-
-    pub fn size() -> Option<PtySize> {
-        None
-    }
-
-    pub struct Raw;
-
-    impl Raw {
-        pub fn enter() -> Option<Raw> {
-            None
+/// Ctrl-C without raw mode signals the server process; closing the console window cancels the
+/// call, which kills the server process.
+#[cfg(windows)]
+async fn forward_signals(inputs: mpsc::Sender<Input>) {
+    use tokio::signal::windows::{ctrl_c, ctrl_close};
+    let (Ok(mut int), Ok(mut close)) = (ctrl_c(), ctrl_close()) else {
+        return;
+    };
+    loop {
+        let frame = tokio::select! {
+            _ = int.recv() => exec(exec_input::Kind::Kill(ember_platform::exec::SIGINT)),
+            _ = close.recv() => Input { kind: Some(input::Kind::Cancel(Cancel {})) },
+        };
+        if inputs.send(frame).await.is_err() {
+            return;
         }
     }
 }

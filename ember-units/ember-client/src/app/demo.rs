@@ -1018,6 +1018,21 @@ impl DemoSource {
         sessions
     }
 
+    /// Tokens and turns the demo sessions report today (the Home 팀원별 효율 tile, FR-U7): every
+    /// session that is not archived, with turns and tokens that differ from one to the next.
+    pub fn usage_by_session(&self, now: i64) -> std::collections::BTreeMap<String, crate::core::api::SessionDay> {
+        self.sessions(now)
+            .into_iter()
+            .filter(|r| !r.archived)
+            .enumerate()
+            .map(|(i, r)| {
+                let turns = 2 + (i as u64 % 4);
+                let per_turn = 1_500 + 700 * (i as u64 % 5);
+                (r.id, crate::core::api::SessionDay { total_tokens: turns * per_turn, turns })
+            })
+            .collect()
+    }
+
     /// What the client is told at start: projects, sessions, computers, a live connection.
     pub fn inputs(&self, now: i64) -> Vec<Input> {
         vec![
@@ -2364,6 +2379,26 @@ fn demo_pr_details(now: i64) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn fr_u7_demo_efficiency_tile_shows_values_for_the_demo_sessions() {
+        use crate::app::ui::{home, usage::Load};
+        let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
+        let now = now_ms();
+        let today = day_string(now);
+        let mut summary = usage_summary(now);
+        summary.to = today.clone();
+        summary.by_session = Some(d.usage_by_session(now));
+        let mut state = crate::core::State::new();
+        for input in d.inputs(now) {
+            state.apply(input);
+        }
+        let members = home::members(&state);
+        let rows = home::efficiency_rows(&Load::Ready(summary), &today, &members, 6);
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|r| r.turns > 0 && r.tokens_per_turn > 0));
+        assert!(rows.iter().any(|r| r.member.id == "demo-s1"));
+    }
 
     #[test]
     fn fr_l28_demo_long_member_names_are_only_for_captures() {

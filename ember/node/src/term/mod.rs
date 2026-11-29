@@ -19,7 +19,6 @@
 //! the exit status of a re-adopted process is unknown. Sessions whose PTY cannot be recovered
 //! are listed as `lost`.
 
-pub mod cli;
 pub mod pty;
 pub mod screen;
 pub mod session;

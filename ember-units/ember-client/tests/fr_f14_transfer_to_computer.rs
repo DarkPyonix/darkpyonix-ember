@@ -1,45 +1,26 @@
 //! The transfer client sending to a computer other than the server (SPEC `FR-F14`, `FR-F13`,
-//! #773): the real server relay router in-process, a real ember node behind the in-memory fake
+//! #773): the real `ember-server` binary relaying to a real `ember-node` binary over the
 //! transport.
 
 use std::time::Duration;
 
 use ember_client::core::api::Api;
 use ember_client::core::transfers::{offer_to, prepare, sha256_hex, upload_to, TransferTarget, UploadEnd, UploadOptions};
-use ember_node::api::Node;
-use ember_node::config::NodeConfig;
-use ember_server::computers::{self, Computers, Registry};
-use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate};
 
-const TOKEN: &str = "node-token";
+#[path = "server_bin/mod.rs"]
+mod server_bin;
 
 #[tokio::test]
 async fn fr_f14_upload_to_a_computer_stores_the_file_on_its_node() {
+    // The server's own computer receives on `/api/transfers`, so the target is a second node:
+    // the real `ember-node` binary, enrolled by its peer id and admitting only this server.
+    let Some(server) = server_bin::start(server_bin::Options { transport: true, ..Default::default() }).await else { return };
+    let Some(node) = server_bin::start_node(server.transport_peer().await.peer).await else { return };
+    let pi = server.register_computer("pi", &node).await;
+    let state = node.state_dir.clone();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let root = base.join("root");
-    let state = base.join("node-state");
-    std::fs::create_dir_all(&root).unwrap();
-
-    let net = MemNetwork::new();
-    let (server_t, node_t) = (net.transport(), net.transport());
-    let node = Node::new(NodeConfig { state_dir: Some(state.clone()), ..NodeConfig::new(TOKEN, vec![root]) }).unwrap();
-    tokio::spawn(ember_node::transport::serve(&node_t, node, PeerGate::allow_list([server_t.peer_id()])).unwrap());
-    let dialer = Dialer::new(server_t);
-    let comps = Computers::with_transport(
-        Registry::open_in_memory().unwrap(),
-        computers::connector(Some(dialer.clone())),
-        None,
-        Some(dialer),
-    );
-    let pi = comps.register("pi", &node_t.local_addr()).unwrap().id;
-
-    let app = computers::transfers::router(comps);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let api = Api::with_token(&format!("http://{addr}"), None).unwrap();
+    let api = Api::with_token(&server.url, Some(server.token.clone())).unwrap();
 
     let data: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
     let src = base.join("photo.jpg");

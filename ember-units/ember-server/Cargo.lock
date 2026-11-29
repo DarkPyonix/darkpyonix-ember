@@ -803,16 +803,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "ember-hub"
+name = "ember-network"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
- "ember-transport",
+ "ed25519-dalek 3.0.0",
+ "futures",
+ "getrandom 0.3.4",
  "hex",
+ "hyper",
+ "hyper-util",
+ "letify-link",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -827,9 +834,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chacha20poly1305",
- "ember-hub",
- "ember-transfer",
- "ember-transport",
+ "ember-network",
  "futures",
  "globset",
  "grep-regex",
@@ -875,10 +880,8 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "croner",
- "ember-hub",
+ "ember-network",
  "ember-node",
- "ember-transfer",
- "ember-transport",
  "fuser",
  "futures",
  "getrandom 0.3.4",
@@ -903,42 +906,6 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "ember-transfer"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "ember-transport",
- "getrandom 0.3.4",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "ember-transport"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "ed25519-dalek 3.0.0",
- "futures",
- "getrandom 0.3.4",
- "hex",
- "hyper",
- "hyper-util",
- "letify-link",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
 ]
 
 [[package]]

@@ -154,6 +154,9 @@ jobs:
     name: Editor-conn pin matches OSE
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # The gen-actors scripts download from raw.githubusercontent.com with this token.
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
       - name: Regenerate rpc_ids.rs at the .github/scripts/ose/VERSION tag and compare
@@ -367,8 +370,8 @@ jobs:
           set -o pipefail
           # The previous step's test executables (one per file in tests/, each a full link of
           # the client) and the client's own artifacts are not reused by the feature build.
-          find target/debug/deps -maxdepth 1 -type f -perm -u+x -delete
-          rm -rf target/debug/deps/libember_client-* target/debug/deps/ember_client-* target/debug/incremental
+          # `cargo clean -p` finds them wherever this cargo's build-dir layout puts them.
+          cargo clean -p ember-client
           df -h .
           log="$RUNNER_TEMP/ide-webview-build.log"
           run() {

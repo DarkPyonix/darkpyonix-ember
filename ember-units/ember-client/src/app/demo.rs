@@ -495,6 +495,42 @@ pub fn computer_load(now_ms: u64) -> Vec<crate::core::api::ComputerLoad> {
     ]
 }
 
+/// The demo's latest activity per session (FR-S17), as `GET /api/sessions/activity` would give
+/// it for the demo transcripts: the two members waiting on an approval show its request line,
+/// the others their last message, and `demo-s9` (just added, no message) has none.
+pub fn activities(now: i64) -> Vec<crate::core::wire::SessionActivity> {
+    let act = |id: &str, kind: &str, text: &str, ago: i64| crate::core::wire::SessionActivity {
+        session_id: id.into(),
+        kind: kind.into(),
+        text: text.into(),
+        at: now - ago,
+    };
+    vec![
+        act("demo-s1", "approval", "cargo test --locked", 0),
+        act("demo-s2", "agent_message", "README.md 에 실행 방법을 추가했습니다.", 600_000),
+        act("demo-s3", "agent_message", "스크립트를 확인하고 있습니다.", 60_000),
+        act("demo-s4", "agent_message", "초안을 작성했습니다.", 900_000),
+        act("demo-s5", "agent_message", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
+        act("demo-s6", "approval", "git status", 120_000),
+        act("demo-s7", "agent_message", "의존성을 갱신했습니다.", 1_800_000),
+        act("demo-s8", "agent_message", "캐시 키를 살펴보고 있습니다.", 240_000),
+    ]
+}
+
+/// The activity a demo event sets, as the server's push carries it (FR-S17): a message or an
+/// approval request; other events leave the line as it is.
+fn demo_activity(ev: &StoredEvent) -> Option<crate::core::wire::SessionActivity> {
+    let (kind, text) = match &ev.event {
+        AgentEvent::UserMessage { text } => ("user_message", text.clone()),
+        AgentEvent::AssistantMessage { text } => ("agent_message", text.clone()),
+        AgentEvent::ApprovalRequested { tool, input, .. } => {
+            ("approval", input.get("command").and_then(|c| c.as_str()).map(str::to_string).unwrap_or_else(|| tool.clone()))
+        }
+        _ => return None,
+    };
+    Some(crate::core::wire::SessionActivity { session_id: ev.session_id.clone(), kind: kind.into(), text, at: ev.at })
+}
+
 /// The demo's sub-agent threads (FR-S16): two threads under `demo-s1` (Claude Code), none
 /// elsewhere. A Codex member is not `supported`.
 pub fn subagents(session_id: &str) -> crate::core::api::SubAgents {
@@ -820,14 +856,14 @@ fn seed_events(now: i64) -> HashMap<String, Vec<StoredEvent>> {
     let mut events = HashMap::new();
     events.insert("demo-s1".to_string(), script_waiting(now));
     events.insert("demo-s2".to_string(), script_done(now - 600_000));
-    let brief: [(&str, SessionStatus, &str, &str, i64); 7] = [
+    // demo-s9 was just added and has no transcript yet.
+    let brief: [(&str, SessionStatus, &str, &str, i64); 6] = [
         ("demo-s3", SessionStatus::Running, "빌드 스크립트가 맞는지 점검해 줘", "스크립트를 확인하고 있습니다.", 60_000),
         ("demo-s4", SessionStatus::Finished, "릴리스 노트 초안을 써 줘", "초안을 작성했습니다.", 900_000),
         ("demo-s5", SessionStatus::Failed, "플레이크가 나는 테스트를 조사해 줘", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
         ("demo-s6", SessionStatus::WaitingForApproval, "문서 링크를 정리해 줘", "링크 상태를 확인하겠습니다.", 120_000),
         ("demo-s7", SessionStatus::Finished, "의존성을 업데이트해 줘", "의존성을 갱신했습니다.", 1_800_000),
         ("demo-s8", SessionStatus::Running, "CI 캐시를 정리해 줘", "캐시 키를 살펴보고 있습니다.", 240_000),
-        ("demo-s9", SessionStatus::Finished, "로그 형식을 통일해 줘", "로그 형식을 맞췄습니다.", 2_400_000),
     ];
     for (id, status, prompt, reply, ago) in brief {
         events.insert(id.to_string(), script_brief(id, status, prompt, reply, now - ago));
@@ -976,7 +1012,8 @@ impl DemoSource {
                 "second-project",
                 "codex",
                 "로그 형식 통일",
-                SessionStatus::Finished,
+                // Just added: no message yet, so its row shows no activity (FR-S17).
+                SessionStatus::Idle,
                 now - 2_400_000,
                 n("demo-s9"),
             ),
@@ -990,6 +1027,7 @@ impl DemoSource {
             Input::SessionsLoaded(self.sessions(now)),
             Input::ProjectsLoaded(projects()),
             Input::ComputersLoaded(computers()),
+            Input::ActivitiesLoaded(activities(now)),
             Input::TeamLoaded { session_id: "demo-s3".into(), team: Some(second_team()) },
             Input::Connection(ConnectionState::Connected),
         ]
@@ -1029,7 +1067,8 @@ impl DemoSource {
             .entry(id.to_string())
             .or_default()
             .push(ev.clone());
-        client.apply(Input::Push(Push::Event { status, event: ev, activity: None }));
+        let activity = demo_activity(&ev);
+        client.apply(Input::Push(Push::Event { status, event: ev, activity }));
     }
 
     /// A message the user sent: the demo answers with a fixed line.
@@ -3183,6 +3222,36 @@ mod tests {
         // Each project has its own repository.
         gs(&d, "checkout", json!({"branch": "main"})).unwrap();
         assert_eq!(d.git("second-project", "status", &json!({})).unwrap()["branch"], "feat/git-api");
+    }
+
+    #[test]
+    fn fr_s17_demo_activity_matches_the_demo_sessions() {
+        let now = 1_788_000_000_000;
+        let data = tempfile::tempdir().unwrap();
+        let demo = DemoSource::new(now, data.path().to_path_buf());
+        let mut st = State::new();
+        for i in demo.inputs(now) {
+            st.apply(i);
+        }
+        // The members waiting on an approval show its request; demo-s9 was just added.
+        for id in ["demo-s1", "demo-s6"] {
+            assert_eq!(st.activity(id).unwrap().kind, "approval", "{id}");
+            assert_eq!(st.session(id).unwrap().record.status, SessionStatus::WaitingForApproval);
+        }
+        assert!(st.activity("demo-s9").is_none());
+        assert!(demo.events_for("demo-s9").is_empty(), "no message, so no activity");
+        assert_eq!(st.activity("demo-s3").unwrap().kind, "agent_message");
+        // Each line is what the demo transcript ends with.
+        for a in activities(now) {
+            let ev = demo.events_for(&a.session_id);
+            let last = ev.iter().rev().find_map(|e| match &e.event {
+                AgentEvent::UserMessage { text } | AgentEvent::AssistantMessage { text } => Some(text.clone()),
+                _ => None,
+            });
+            if a.kind != "approval" {
+                assert_eq!(last.as_deref(), Some(a.text.as_str()), "{}", a.session_id);
+            }
+        }
     }
 
     #[test]

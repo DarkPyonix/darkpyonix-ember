@@ -2298,6 +2298,39 @@ mod tests {
     use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
     use compose_rust::{Host, Recomposer};
 
+    /// FR-S17: in demo mode the member rows show the demo's activity: an open approval's
+    /// request line, a last message with its time, and a just-added member with none.
+    #[test]
+    fn fr_s17_demo_member_rows_show_their_activity() {
+        let _guard = crate::app::services::test_guard();
+        let s = crate::app::services::test_services();
+        let now = crate::app::demo::now_ms();
+        let data = tempfile::tempdir().unwrap();
+        crate::app::demo::DemoSource::new(now, data.path().to_path_buf()).reset(&s.client, now);
+        let members: Vec<Member> = s.client.read(|st| {
+            crate::app::ui::project::project_boxes(st)
+                .into_iter()
+                .find(|b| b.id == "second-project")
+                .expect("second project")
+                .members
+        });
+        let row = |id: &str| -> String {
+            let m = members.iter().find(|m| m.session_id == id).cloned().expect(id);
+            let mut host = Host::new(move || {
+                let m = m.clone();
+                Box::new(Recomposer::new(move || MemberRow(&m, "second-project", &services().ui, false)))
+            });
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch.iter().map(|x| format!("{x:?}")).collect()
+        };
+        let waiting = row("demo-s6");
+        assert!(waiting.contains("승인 요청: git status"), "{waiting}");
+        let running = row("demo-s3");
+        assert!(running.contains("스크립트를 확인하고 있습니다."), "{running}");
+        let added = row("demo-s9");
+        assert!(added.contains(crate::app::ui::project::NO_ACTIVITY), "{added}");
+    }
+
     #[test]
     fn fr_c2_add_computer_chip_sub_is_short_enough_to_show_whole() {
         let c = ComputerChip {

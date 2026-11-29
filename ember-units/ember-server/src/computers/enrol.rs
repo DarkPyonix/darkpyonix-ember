@@ -3539,9 +3539,11 @@ mod tests {
         let id = real_id();
         let n = node(None, Some(&id));
         assert_eq!(reg.registers_by(&n, SRC), Some("peer"));
-        assert_eq!(reg.registers_by(&node(Some("http://10.1.1.1:8741"), Some(&id)), SRC), Some("url"));
-        assert_eq!(reg.registers_by(&node(None, None), SRC), Some("observed"));
-        assert_eq!(reg.registers_by(&node(None, None), "unknown"), None);
+        // A reported URL never selects an HTTP path (FR-X9h): the same node is still registered by
+        // its peer id, and a node without one is not registered at all.
+        assert_eq!(reg.registers_by(&node(Some("http://10.1.1.1:8741"), Some(&id)), SRC), Some("peer"));
+        assert_eq!(reg.registers_by(&node(Some("http://10.1.1.1:8741"), None), SRC), None);
+        assert_eq!(reg.registers_by(&node(None, None), SRC), None);
         reg.register("first", "tok", &n, SRC).unwrap();
         match reg.register("second", "tok", &n, SRC) {
             Err(RegisterError::Failed(m)) => assert_eq!(m, "a computer with this peer id is already registered"),
@@ -3551,21 +3553,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fr_c2_without_a_transport_a_peer_only_node_registers_by_its_observed_address() {
-        // Mutation M12: a real registrar over a `Computers` with no dialer. The mirror (the same
-        // node with a dialer gives "peer") is pinned by
-        // `fr_c2_the_real_registrar_maps_a_duplicate_peer_to_failed_and_reports_peer_by`; it is
-        // repeated here only for the stored shape.
+    async fn fr_x9h_without_a_transport_no_node_is_registered() {
+        // Every node is reached over the transport (FR-X9h): a server without one registers no
+        // node, not even by the address the door observed.
         let store = Arc::new(Store::open_in_memory().unwrap());
         let computers = Computers::new(crate::computers::Registry::new(store), crate::computers::connector(None));
         assert!(computers.dialer().is_none());
         let reg = ComputersRegistrar::new(computers.clone());
         let n = node(None, Some(&real_id()));
-        assert_eq!(reg.registers_by(&n, SRC), Some("observed"));
-        let id = reg.register("plain", "tok", &n, SRC).unwrap();
-        let c = computers.registry().get(&id).unwrap().unwrap();
-        assert!(c.peer.is_none(), "{c:?}");
-        assert!(!c.url.is_empty(), "{c:?}");
+        assert_eq!(reg.registers_by(&n, SRC), None);
+        assert!(matches!(reg.register("plain", "tok", &n, SRC), Err(RegisterError::Failed(_))));
+        assert!(computers.registry().list().unwrap().is_empty());
 
         // With the dialer the same node is registered by peer.
         let net = ember_network::transport::mem::MemNetwork::new();

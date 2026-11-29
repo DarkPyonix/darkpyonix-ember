@@ -5,7 +5,7 @@ use std::time::Duration;
 use ember_node::api::Node;
 use ember_network::node_proto::client::NodeClient;
 use ember_network::work::client::WorkClient;
-use ember_network::work::{exec_event, exec_start, Argv, ExecStart};
+use ember_network::work::{exec_event, exec_start, ExecStart};
 use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
 use ember_server::transport::ServerTransport;

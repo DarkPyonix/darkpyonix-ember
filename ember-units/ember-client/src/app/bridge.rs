@@ -215,7 +215,7 @@ pub fn request_usage_summary() {
     s.spawn(async move { fetch_usage_summary(s).await });
 }
 
-pub use crate::app::ui::home::{should_fetch_github, should_poll_github, GITHUB_MIN_GAP};
+use crate::app::ui::github_card::{should_fetch_github, should_poll_github, GITHUB_MIN_GAP};
 static GITHUB_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 #[cfg(test)]
 static GITHUB_REQUEST_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -225,35 +225,38 @@ pub fn github_request_count() -> usize {
     GITHUB_REQUEST_COUNT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Ask for the GitHub card now (Home opened or shown again, FR-L35, #621). Not in the demo, which shows a sample.
+/// Ask for the GitHub card now (the Tools screen opened or shown again, FR-L35, #621; the card
+/// moved from Home to the Tools screen's GitHub row, FR-L38, #1181). Not in the demo, which
+/// shows a sample.
 pub fn request_github_summary() {
     #[cfg(test)]
     GITHUB_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let s = services();
-    if s.demo.is_some() || crate::app::ui::home::github_sample_from_env().is_some() {
+    if s.demo.is_some() || crate::app::ui::github_card::github_sample_from_env().is_some() {
         return;
     }
     s.spawn(async move { fetch_github(services(), true).await });
 }
 
 /// Read `GET /api/integrations/github`. The timer passes `force = false` and is held to the
-/// server cache time (90 s). When `force = true` (Home opened or shown again), the fetch runs at once,
+/// server cache time (90 s). When `force = true` (Tools opened or shown again), the fetch runs at once,
 /// ignoring the cooldown. A failed call keeps the last answer.
 async fn fetch_github(s: &'static Services, force: bool) {
-    if s.demo.is_some() || crate::app::ui::home::github_sample_from_env().is_some() {
+    if s.demo.is_some() || crate::app::ui::github_card::github_sample_from_env().is_some() {
         return;
     }
     {
         let mut last = GITHUB_LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let home = s.ui.menu.get_untracked() == crate::app::ui::shell::NavMenu::Home;
-        if !should_fetch_github(force, home, last.map(|t| t.elapsed()), GITHUB_MIN_GAP, false) {
+        // The card is on the Tools screen (FR-L38), so the timer reads it only while Tools is shown.
+        let shown = s.ui.menu.get_untracked() == crate::app::ui::shell::NavMenu::Tools;
+        if !should_fetch_github(force, shown, last.map(|t| t.elapsed()), GITHUB_MIN_GAP, false) {
             return;
         }
         *last = Some(std::time::Instant::now());
     }
     let got = s.client.api().github_summary().await.map_err(|e| e.to_string());
     let old = s.ui.live.github.get_untracked();
-    let new = crate::app::ui::home::GithubFetch::settle(&old, got.map(|g| crate::app::ui::home::github_state_from(&g)));
+    let new = crate::app::ui::github_card::GithubFetch::settle(&old, got.map(|g| crate::app::ui::github_card::github_state_from(&g)));
     if new != old {
         s.ui.live.github.set(new);
     }
@@ -374,6 +377,35 @@ async fn fetch_project_days(s: &'static Services) {
     }
 }
 
+/// The 에이전트 data the server stores (FR-L20, FR-L20c to FR-L20e): the new-member defaults,
+/// each harness's settings, the profiles and the pickers' model list. A part that fails keeps
+/// what the screen had. Also called after the screen wrote a change.
+pub async fn refresh_agent_settings(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
+    let defaults = s.server.agent_defaults().await.ok();
+    let settings = s.server.agent_settings().await.ok();
+    let profiles = s.server.agent_profiles().await.ok();
+    if let Some(ref d) = defaults {
+        if s.ui.live.agent_defaults.get_untracked() != *d {
+            s.ui.live.agent_defaults.set(d.clone());
+        }
+    }
+    if defaults.is_some() || settings.is_some() || profiles.is_some() {
+        crate::app::ui::cr::agents::sync_from_server(defaults.as_ref(), settings.as_ref(), profiles.as_deref());
+    }
+    match s.server.agent_models().await {
+        Ok(list) => {
+            for a in list.iter().filter(|a| a.error.is_some()) {
+                tracing::debug!(agent = %a.agent, "model list unavailable: {:?}", a.error);
+            }
+            crate::app::ui::home::install_catalog(crate::app::ui::home::catalog_from_server(&list));
+        }
+        Err(e) => tracing::debug!("model list refresh failed: {e}"),
+    }
+}
+
 async fn refresh_slow(s: &'static Services, first: bool) {
     // Demo only (#199): the same signals, filled from the demo source; no request is made.
     if s.demo.is_some() {
@@ -386,6 +418,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         s.ui.live.chatgpt.set(gpt);
         s.ui.live.usage.set(usg);
         s.ui.live.agents.set(agt);
+        crate::app::ui::home::install_catalog(crate::app::ui::home::catalog_from_server(&crate::app::demo::agent_models()));
         fetch_usage_summary(s).await;
         fetch_project_days(s).await;
         return;
@@ -425,16 +458,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         }
         Err(e) => tracing::debug!("agents refresh failed: {e}"),
     }
-    let defaults = s.server.agent_defaults().await.ok();
-    let settings = s.server.agent_settings().await.ok();
-    if let Some(ref d) = defaults {
-        if s.ui.live.agent_defaults.get_untracked() != *d {
-            s.ui.live.agent_defaults.set(d.clone());
-        }
-    }
-    if defaults.is_some() || settings.is_some() {
-        crate::app::ui::cr::agents::sync_from_server(defaults.as_ref(), settings.as_ref());
-    }
+    refresh_agent_settings(s).await;
     // Probing asks every node and can take a while; last.
     match s.server.computers(true).await {
         Ok(list) => {

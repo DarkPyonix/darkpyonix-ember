@@ -2,7 +2,8 @@
 //!
 //! On each message it emits a native-session event (first turn only), one tool call that needs
 //! approval, and (once approved) a tool result, an assistant reply echoing the message, and
-//! `TurnEnded`. A message containing "slow" waits until interrupted.
+//! `TurnEnded`. The tool is `Bash`, or `Write` (a file edit, FR-L16a) when the message contains
+//! "write". A message containing "slow" waits until interrupted.
 
 use std::sync::Arc;
 
@@ -103,20 +104,16 @@ impl AgentRun for ScriptedRun {
         }
         let approval_id = format!("approval-{}", self.turn);
         *self.pending.lock().await = Some((approval_id.clone(), text.to_string()));
+        let (tool, input) = if text.contains("write") {
+            ("Write", serde_json::json!({ "file_path": "notes.txt", "content": "hi" }))
+        } else {
+            ("Bash", serde_json::json!({ "command": "echo hi" }))
+        };
         self.events
-            .send(AgentEvent::ToolCall {
-                call_id: format!("call-{}", self.turn),
-                name: "Bash".into(),
-                input: serde_json::json!({ "command": "echo hi" }),
-            })
+            .send(AgentEvent::ToolCall { call_id: format!("call-{}", self.turn), name: tool.into(), input: input.clone() })
             .await?;
         self.events
-            .send(AgentEvent::ApprovalRequested {
-                approval_id,
-                tool: "Bash".into(),
-                input: serde_json::json!({ "command": "echo hi" }),
-                needs_person: false,
-            })
+            .send(AgentEvent::ApprovalRequested { approval_id, tool: tool.into(), input, needs_person: false })
             .await?;
         Ok(())
     }

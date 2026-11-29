@@ -20,6 +20,7 @@
 //! handling.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -47,6 +48,8 @@ struct NetInner {
     nodes: Mutex<HashMap<PeerId, Weak<MemNode>>>,
     /// Live connection halves per unordered peer pair, for `set_path`.
     links: Mutex<Links>,
+    /// Streams opened with `open_bi_bulk`, over every connection of this network.
+    bulk_streams: Arc<AtomicUsize>,
 }
 
 fn pair_key(a: PeerId, b: PeerId) -> (PeerId, PeerId) {
@@ -78,6 +81,12 @@ impl MemNetwork {
         });
         self.inner.nodes.lock().unwrap().insert(node.peer, Arc::downgrade(&node));
         Transport::from_backend(node)
+    }
+
+    /// How many streams were opened as bulk streams (`Connection::open_bi_bulk`) on this
+    /// network so far. Lets tests check that file transfers use the bulk class.
+    pub fn bulk_streams_opened(&self) -> usize {
+        self.inner.bulk_streams.load(Ordering::SeqCst)
     }
 
     /// Sets the path state reported by every open connection between `a` and `b` (both
@@ -132,7 +141,7 @@ impl TransportBackend for MemNode {
             .sender(service)
             .ok_or_else(|| fail("peer does not accept this service"))?;
 
-        let (local, far) = MemConn::pair();
+        let (local, far) = MemConn::pair(net.bulk_streams.clone());
         net.links
             .lock()
             .unwrap()
@@ -176,10 +185,11 @@ struct MemConn {
     /// Shared close state: `Some((closed_by_side_a, code, reason))`.
     close: Arc<watch::Sender<Option<(bool, u32, String)>>>,
     is_a: bool,
+    bulk_streams: Arc<AtomicUsize>,
 }
 
 impl MemConn {
-    fn pair() -> (Arc<Self>, Arc<Self>) {
+    fn pair(bulk_streams: Arc<AtomicUsize>) -> (Arc<Self>, Arc<Self>) {
         let (a_tx, b_rx) = mpsc::unbounded_channel();
         let (b_tx, a_rx) = mpsc::unbounded_channel();
         let close = Arc::new(watch::channel(None).0);
@@ -190,6 +200,7 @@ impl MemConn {
             path: path(),
             close: close.clone(),
             is_a: true,
+            bulk_streams: bulk_streams.clone(),
         });
         let b = Arc::new(Self {
             incoming: tokio::sync::Mutex::new(b_rx),
@@ -197,6 +208,7 @@ impl MemConn {
             path: path(),
             close,
             is_a: false,
+            bulk_streams,
         });
         (a, b)
     }
@@ -254,6 +266,12 @@ impl ConnectionBackend for MemConn {
             .send(BiStream::new(far_w, far_r))
             .map_err(|_| TransportError::Closed(CloseReason::Lost("peer gone".into())))?;
         Ok(BiStream::new(near_w, near_r))
+    }
+
+    async fn open_bi_bulk(&self) -> Result<BiStream> {
+        let stream = self.open_bi().await?;
+        self.bulk_streams.fetch_add(1, Ordering::SeqCst);
+        Ok(stream)
     }
 
     async fn accept_bi(&self) -> Result<BiStream> {

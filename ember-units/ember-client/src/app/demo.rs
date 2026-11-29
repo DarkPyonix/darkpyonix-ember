@@ -3430,7 +3430,8 @@ mod tests {
         let demo = DemoSource::new(now, std::env::temp_dir());
         for s in demo.sessions(now) {
             let ev = demo.events_for(&s.id);
-            assert!(!ev.is_empty(), "{} has a transcript", s.id);
+            // demo-s9 is the just-added member with no message yet (FR-S17).
+            assert_eq!(ev.is_empty(), s.id == "demo-s9", "{} transcript presence", s.id);
             assert_eq!(ev.len() as i64, s.last_seq, "{}", s.id);
         }
     }

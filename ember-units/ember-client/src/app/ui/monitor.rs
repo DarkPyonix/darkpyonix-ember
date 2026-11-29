@@ -3,7 +3,7 @@
 //! The server serves one metrics sample per request (FR-X7, `GET /api/computers/{id}/metrics`).
 //! The sheet polls it while open and keeps a [`MonitorFeed`]: the last two samples (network
 //! counters become rates by differencing them) and a short rolling series per card. A card
-//! the node cannot fill says why; fans are not collected yet and say "준비 중입니다". The
+//! the node cannot fill says why, and the fan card says when the node reads no fan. The
 //! functions below are pure so that rates, formats, sort and empty states are tested without a
 //! window. The temperature meter shows the hottest sensor on a fixed 0 to 100 degree Celsius
 //! scale (memory and disk meters use their percent).

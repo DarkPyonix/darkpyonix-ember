@@ -756,7 +756,6 @@ mod tests {
     use super::*;
     use compose_rust::{Host, Recomposer};
     use crate::core::state::Reachability;
-    use crate::app::ui::project::SOON;
 
     fn chip() -> ComputerChip {
         ComputerChip {
@@ -778,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l21_the_monitor_sheet_composes_the_computer_and_says_metrics_are_not_ready() {
+    fn fr_l21_the_monitor_sheet_composes_the_computer_and_says_why_metrics_are_missing() {
         let _guard = crate::app::services::test_guard();
         let c = chip();
         let mut host = Host::new(move || {
@@ -787,7 +786,7 @@ mod tests {
         });
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let text: String = batch.iter().map(|m| format!("{m:?}")).collect();
-        for want in ["맥미니", "오프라인", "연결이 끊겼습니다", "이름 (0)", SOON, "상태"] {
+        for want in ["맥미니", "오프라인", "연결이 끊겼습니다", "이름 (0)", "연결이 끊겨 값을 읽을 수 없습니다", "상태"] {
             assert!(text.contains(want), "missing {want}");
         }
     }
@@ -940,7 +939,7 @@ mod tests {
         let text = composed_text(ui);
         // The big value is split into the number and its unit, a percent as a whole number
         // (`hero_parts`, review M1), so each is its own quoted text.
-        for want in ["\"25\"", "\"50\"", "스왑 1.0 GB / 4.0 GB", "\"40\"", "\"여유\"", "60 B 사용 \u{00B7} 60%", "\"2.0\"", "KB/s", "GPU를 읽을 수 없습니다", "프로세스 321개 실행 중입니다", "준비 중입니다", "부하 25%"] {
+        for want in ["\"25\"", "\"50\"", "스왑 1.0 GB / 4.0 GB", "\"40\"", "\"여유\"", "60 B 사용 \u{00B7} 60%", "\"2.0\"", "KB/s", "GPU를 읽을 수 없습니다", "프로세스 321개 실행 중입니다", FANS_NONE, "부하 25%"] {
             assert!(text.contains(want), "missing {want}");
         }
     }

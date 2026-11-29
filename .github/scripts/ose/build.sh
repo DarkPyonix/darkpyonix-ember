@@ -66,7 +66,10 @@ if [ "$PRODUCT_ONLY" = 1 ]; then
   # No clone, no install, no build: safe anywhere (used by CI on pull requests).
   command -v jq >/dev/null && command -v curl >/dev/null || die "jq and curl are required"
   mkdir -p "$WORK/product-check"
-  curl -fsSL "https://raw.githubusercontent.com/microsoft/vscode/$TAG/product.json" \
+  auth=()
+  if [ -n "${GITHUB_TOKEN:-}" ]; then auth=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
+  curl -fsSL --retry 5 --retry-all-errors ${auth[@]+"${auth[@]}"} \
+    "https://raw.githubusercontent.com/microsoft/vscode/$TAG/product.json" \
     -o "$WORK/product-check/product.json"
   log "product.json for $TAG + .github/scripts/ose/product.overrides.json"
   apply_product "$WORK/product-check/product.json"

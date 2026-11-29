@@ -8,6 +8,9 @@
 //! - **Given streams** ([`WorkClient::over_streams`]): each unit of work runs on a stream that an
 //!   [`OpenStream`] opens, such as the `ember-exec` shim's connection to the server's bridge,
 //!   which forwards it to the node (SPEC `FR-X9i`).
+//! - **In process** ([`WorkClient::in_process`]): the node composed into the same binary (SPEC
+//!   `FR-D1` process structure). Each unit of work goes to its [`WorkHandler`] as values over
+//!   channels: nothing is encoded, framed or compressed.
 //!
 //!  The first frame is the [`Work`]; it carries a fresh 16-byte work id
 //! (`FR-X9c`) and names [`Encoding::Zstd`] only when the node's [`NodeDescription`] lists it, so
@@ -27,6 +30,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
 
+use super::handler::{self, WorkHandler, DEPTH};
 use super::{
     compression, exec_event, exec_input, input, output, work, write_frame, Cancel, Compression, Describe, Empty,
     Encoding, ExecInput, ExecStart, FrameError, FrameReader, FrameWriter, Input, NodeDescription, Output, PtySize,
@@ -99,6 +103,7 @@ pub trait OpenStream: Send + Sync {
 enum Reach {
     Peer { dialer: Dialer, addr: PeerAddr },
     Streams(Arc<dyn OpenStream>),
+    InProcess(Arc<dyn WorkHandler>),
 }
 
 /// Sends work to one node. Cheap to clone; clones share the dialer's connection and the node's
@@ -116,6 +121,7 @@ impl std::fmt::Debug for WorkClient {
         match &self.reach {
             Reach::Peer { addr, .. } => write!(f, "WorkClient(peer:{})", addr.peer),
             Reach::Streams(_) => f.write_str("WorkClient(streams)"),
+            Reach::InProcess(_) => f.write_str("WorkClient(in process)"),
         }
     }
 }
@@ -129,6 +135,12 @@ impl WorkClient {
     /// A client whose every unit of work runs on a stream `opener` opens.
     pub fn over_streams(opener: impl OpenStream + 'static) -> Self {
         Self::with_reach(Reach::Streams(Arc::new(opener)))
+    }
+
+    /// A client of the node composed into this process: every unit of work is handed to
+    /// `handler` as values (SPEC `FR-D1`).
+    pub fn in_process(handler: Arc<dyn WorkHandler>) -> Self {
+        Self::with_reach(Reach::InProcess(handler))
     }
 
     fn with_reach(reach: Reach) -> Self {
@@ -146,7 +158,7 @@ impl WorkClient {
     pub fn peer(&self) -> Option<&PeerAddr> {
         match &self.reach {
             Reach::Peer { addr, .. } => Some(addr),
-            Reach::Streams(_) => None,
+            Reach::Streams(_) | Reach::InProcess(_) => None,
         }
     }
 
@@ -168,6 +180,10 @@ impl WorkClient {
 
     /// The encoding for the frames after a `Work`: zstd when both sides speak it.
     async fn encoding(&self) -> Result<Encoding> {
+        if matches!(self.reach, Reach::InProcess(_)) {
+            // Nothing is encoded in process, so nothing is compressed.
+            return Ok(Encoding::None);
+        }
         let description = self.describe().await?;
         let zstd = description.encodings.contains(&(Encoding::Zstd as i32)) && ENCODINGS.contains(&Encoding::Zstd);
         Ok(if zstd { Encoding::Zstd } else { Encoding::None })
@@ -193,6 +209,7 @@ impl WorkClient {
                 let halves = opener.open().await.map_err(transport_err)?;
                 return WorkStream::start(None, halves, &work, compression).await;
             }
+            Reach::InProcess(handler) => return Ok(WorkStream::in_process(handler, work)),
         };
         let mut conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
         let stream = match conn.open_bi().await {
@@ -223,9 +240,9 @@ impl WorkClient {
             }
             other => return Err(WorkError::Protocol(format!("expected the exec to start, got {other:?}"))),
         };
-        let WorkStream { conn, send, recv, writer, reader } = stream;
-        let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(Sending { send, writer })), _conn: conn.clone() };
-        let events = ExecEvents { recv, reader, done: false, _conn: conn };
+        let WorkStream { conn, sending, receiving } = stream;
+        let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(sending)), _conn: conn.clone() };
+        let events = ExecEvents { receiving, done: false, _conn: conn };
         Ok(Exec { pid, work_id, sender, events })
     }
 }
@@ -238,36 +255,58 @@ fn refusal_error(output: Output) -> WorkError {
     }
 }
 
-/// One stream of one unit of work, with the codec of its encoding. `conn` keeps a dialed stream's
-/// connection open.
+/// One unit of work: a stream with the codec of its encoding, or the channels to a handler in
+/// this process. `conn` keeps a dialed stream's connection open.
 struct WorkStream {
     conn: Option<Connection>,
-    send: SendHalf,
-    recv: RecvHalf,
-    writer: FrameWriter,
-    reader: FrameReader,
+    sending: Sending,
+    receiving: Receiving,
 }
 
 impl WorkStream {
     async fn start(conn: Option<Connection>, (mut send, recv): (SendHalf, RecvHalf), work: &Work, compression: Compression) -> Result<Self> {
         write_frame(&mut send, work).await?;
         send.flush().await.map_err(transport_err)?;
-        Ok(Self { conn, send, recv, writer: FrameWriter::new(compression)?, reader: FrameReader::new(compression)? })
+        Ok(Self {
+            conn,
+            sending: Sending::Framed { send, writer: FrameWriter::new(compression)? },
+            receiving: Receiving::Framed { recv, reader: FrameReader::new(compression)? },
+        })
+    }
+
+    /// Hands `work` to `handler` as a value; its inputs and outputs go over channels.
+    fn in_process(handler: &Arc<dyn WorkHandler>, work: Work) -> Self {
+        let (inputs, taken) = tokio::sync::mpsc::channel(DEPTH);
+        let (outputs, produced) = handler::outputs();
+        tokio::spawn(handler.handle(work, taken, outputs));
+        Self { conn: None, sending: Sending::InProcess(inputs), receiving: Receiving::InProcess(produced) }
     }
 
     /// The next output; a refusal is an error and the end of the stream is [`WorkError::Closed`].
     async fn read(&mut self) -> Result<output::Kind> {
-        read_output(&mut self.reader, &mut self.recv).await?.ok_or(WorkError::Closed)
+        self.receiving.next().await?.ok_or(WorkError::Closed)
     }
 }
 
-/// The next output of a stream, `None` when the node finished it. A refusal is an error.
-async fn read_output(reader: &mut FrameReader, recv: &mut RecvHalf) -> Result<Option<output::Kind>> {
-    match reader.read::<_, Output>(recv).await? {
-        None => Ok(None),
-        Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
-        Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
-        Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+/// Where the outputs of one unit of work come from.
+enum Receiving {
+    Framed { recv: RecvHalf, reader: FrameReader },
+    InProcess(tokio::sync::mpsc::Receiver<Output>),
+}
+
+impl Receiving {
+    /// The next output, `None` when the node finished. A refusal is an error.
+    async fn next(&mut self) -> Result<Option<output::Kind>> {
+        let output = match self {
+            Receiving::Framed { recv, reader } => reader.read::<_, Output>(recv).await?,
+            Receiving::InProcess(produced) => produced.recv().await,
+        };
+        match output {
+            None => Ok(None),
+            Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
+            Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
+            Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+        }
     }
 }
 
@@ -306,9 +345,10 @@ impl Exec {
     }
 }
 
-struct Sending {
-    send: SendHalf,
-    writer: FrameWriter,
+/// Where the inputs of one unit of work go.
+enum Sending {
+    Framed { send: SendHalf, writer: FrameWriter },
+    InProcess(tokio::sync::mpsc::Sender<std::result::Result<Input, FrameError>>),
 }
 
 /// The input half of an exec. Cheap to clone; clones send on the same stream, one frame at a
@@ -322,9 +362,15 @@ pub struct ExecSender {
 impl ExecSender {
     async fn input(&self, kind: input::Kind) -> Result<()> {
         let mut sending = self.inner.lock().await;
-        let Sending { send, writer } = &mut *sending;
-        writer.write(send, &Input { kind: Some(kind) }).await?;
-        send.flush().await.map_err(transport_err)?;
+        match &mut *sending {
+            Sending::Framed { send, writer } => {
+                writer.write(send, &Input { kind: Some(kind) }).await?;
+                send.flush().await.map_err(transport_err)?;
+            }
+            Sending::InProcess(inputs) => {
+                inputs.send(Ok(Input { kind: Some(kind) })).await.map_err(|_| WorkError::Closed)?;
+            }
+        }
         Ok(())
     }
 
@@ -334,6 +380,10 @@ impl ExecSender {
 
     /// Writes `data` to the command's stdin, cut into chunks of [`super::MAX_CHUNK`].
     pub async fn stdin(&self, data: &[u8]) -> Result<()> {
+        if matches!(&*self.inner.lock().await, Sending::InProcess(_)) {
+            // In process nothing is framed, so the bytes go as one value.
+            return self.exec_input(exec_input::Kind::Stdin(data.to_vec())).await;
+        }
         for chunk in super::chunks(data) {
             self.exec_input(exec_input::Kind::Stdin(chunk.to_vec())).await?;
         }
@@ -363,8 +413,7 @@ impl ExecSender {
 
 /// The event half of an exec.
 pub struct ExecEvents {
-    recv: RecvHalf,
-    reader: FrameReader,
+    receiving: Receiving,
     done: bool,
     _conn: Option<Connection>,
 }
@@ -377,7 +426,7 @@ impl ExecEvents {
         if self.done {
             return Ok(None);
         }
-        let kind = match read_output(&mut self.reader, &mut self.recv).await {
+        let kind = match self.receiving.next().await {
             Ok(Some(output::Kind::Exec(super::ExecEvent { kind: Some(kind) }))) => kind,
             Ok(Some(other)) => return Err(WorkError::Protocol(format!("expected an exec event, got {other:?}"))),
             Ok(None) => {

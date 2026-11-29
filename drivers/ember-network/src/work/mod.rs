@@ -25,6 +25,11 @@ pub use v1::*;
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 
+/// The node's side as values, and the framed adapter that carries it over a stream.
+pub mod handler;
+
+pub use handler::{serve_stream, Inputs, Outputs, WorkHandler};
+
 /// The schema package this crate speaks, as [`NodeDescription::versions`] lists it.
 pub const VERSION: &str = "ember.work.v1";
 

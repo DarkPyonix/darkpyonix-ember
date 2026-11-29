@@ -10,7 +10,7 @@ use ember_node::config::NodeConfig;
 use ember_node::proto::TermListQuery;
 use ember_node::work as node_work;
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerGate, RecvHalf, SendHalf, Transport};
+use ember_network::transport::{Connection, PeerGate, RecvHalf, SendHalf, Transport};
 use ember_network::work::*;
 
 struct Fixture {
@@ -54,6 +54,8 @@ async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
 
 /// The server's end of one unit of work: the stream and the codec of its encoding.
 struct Stream {
+    // Dropping a connection closes its streams, so the stream keeps its connection.
+    _conn: Connection,
     send: SendHalf,
     recv: RecvHalf,
     writer: FrameWriter,
@@ -89,7 +91,7 @@ async fn open_untimed(from: &Transport, node: &Transport, work: Work) -> Stream 
     write_frame(&mut send, &work).await.unwrap();
     let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe {}));
     let compression = compression(&work, &kind).unwrap_or(Compression::None);
-    Stream { send, recv, writer: FrameWriter::new(compression).unwrap(), reader: FrameReader::new(compression).unwrap() }
+    Stream { _conn: conn, send, recv, writer: FrameWriter::new(compression).unwrap(), reader: FrameReader::new(compression).unwrap() }
 }
 
 async fn next(stream: &mut Stream) -> output::Kind {

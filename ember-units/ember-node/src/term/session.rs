@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::pty::{self, Pty};
-use super::screen::Screen;
+use super::screen::{Screen, SNAPSHOT_BYTES};
 use super::Shared;
 use crate::exec::{kill_group, DRAIN_GRACE};
 use crate::jobs::now_ms;
@@ -298,7 +298,7 @@ impl Session {
         let mut g = self.inner.lock().unwrap();
         let size = g.rec.size;
         let screen = g.screen.as_mut()?;
-        Some(TermSnapshot { size, data: screen.snapshot(), text: screen.text() })
+        Some(TermSnapshot { size, data: screen.snapshot_within(SNAPSHOT_BYTES), text: screen.text() })
     }
 
     /// Snapshot bytes for a graceful node shutdown (running sessions only).
@@ -444,7 +444,7 @@ impl Session {
             None if hello.snapshot => {
                 let size = g.rec.size;
                 if let Some(screen) = g.screen.as_mut() {
-                    let _ = tx.try_send(TermEvent::Snapshot { size, data: screen.snapshot() });
+                    let _ = tx.try_send(TermEvent::Snapshot { size, data: screen.snapshot_within(SNAPSHOT_BYTES) });
                 }
             }
             None => {}

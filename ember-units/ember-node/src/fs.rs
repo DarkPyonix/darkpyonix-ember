@@ -40,6 +40,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+// Used only by the non-Unix stat and setattr paths.
+#[cfg(not(unix))]
 use std::time::UNIX_EPOCH;
 
 use globset::{Glob, GlobMatcher};
@@ -47,7 +49,10 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::Lossy;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 
-use ember_platform::fs::{io_errno, mtime_ms, sha256_bytes, sha256_file, sha256_reader};
+use ember_platform::fs::{io_errno, mtime_ms, sha256_bytes, sha256_reader};
+// Used only by the non-Unix write path.
+#[cfg(not(unix))]
+use ember_platform::fs::sha256_file;
 
 use crate::policy::PathPolicy;
 use ember_network::node_proto::*;

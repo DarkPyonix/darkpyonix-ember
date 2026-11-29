@@ -30,10 +30,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember/app
+          workspaces: ember-units/ember-client
       # A debug build: the EMBER_CR_* review hooks that open each screen exist in debug builds only.
       - name: Build ember-app (debug)
-        run: cd ember/app && cargo build --locked
+        run: cd ember-units/ember-client && cargo build --locked
       # The mockup render (Playwright, with the runner's Google Chrome) and the join (Pillow) run
       # through uv.
       - uses: astral-sh/setup-uv@v6

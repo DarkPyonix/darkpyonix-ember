@@ -1,7 +1,7 @@
 # TOOLKIT-WORKAROUNDS.md: Ember workarounds for toolkit gaps (#673)
 
 Status: **marker pass done on 2026-11-15, not compiled.** The table is read from the source of
-`ember/app/` on branch `feat/673-marker-pass`. Line numbers are that branch's. No row here was
+`ember-units/ember-client/src/app/` on branch `feat/673-marker-pass`. Line numbers are that branch's. No row here was
 checked on a display. Branch `feat/673-drop-in-pin` then removes the base screens' workarounds
 whose fix is in the pin; those rows are in their own table and name functions, not lines.
 Branch `feat/673-editor-in-pin` does the same for the editor window, in a table of its own.
@@ -10,7 +10,7 @@ compose-rust issue closed in the current pin; it has a table of its own, and the
 name functions, not lines. Branch `feat/673-app-todos-and-workarounds` (2026-11-22, #673, not
 compiled) then clears the remaining `TODO(#673)` items on the current pin (compose-rust
 `a85f02de`, dioxus-compose `3758928b`), removing `DataNamedOverlay` and wiring the remaining
-in-pin features in its own table; zero `TODO(#673)` markers remain in `ember/app/src/`.
+in-pin features in its own table; zero `TODO(#673)` markers remain in `ember-units/ember-client/src/app/`.
 
 Korean follows the English section with the same content.
 
@@ -55,7 +55,7 @@ dioxus-compose#256 was closed after the pinned commit while its API is in the pi
 
 The counts above are the marker pass's; `feat/673-drop-in-pin`, `feat/673-editor-in-pin`, the
 closed-issue pass, and `feat/673-app-todos-and-workarounds` have not recounted them. Zero
-`TODO(#673)` markers remain in `ember/app/src/`.
+`TODO(#673)` markers remain in `ember-units/ember-client/src/app/`.
 
 The first grep of this pass found 186 lines that name a toolkit issue. The rest of them are
 references to a fix that is already in use (for example `compose-rust#372` beside a container
@@ -132,7 +132,7 @@ files that carried them.
 
 Branch `feat/673-app-todos-and-workarounds` (2026-11-22, against compose-rust `a85f02de` and
 dioxus-compose `3758928b`) removes the workarounds and completes the `#673` items below. None of
-it is compiled or seen on a display yet. Zero `TODO(#673)` markers remain in `ember/app/src/`:
+it is compiled or seen on a display yet. Zero `TODO(#673)` markers remain in `ember-units/ember-client/src/app/`:
 items kept intentionally (`PaneTerminal`, `EmberField` / `BareField`, `model_popover`,
 `CHIP_WRAP_WIDTH`, `PaneLayout::Two`) carry factual comments explaining their layout invariants.
 
@@ -185,7 +185,7 @@ behaves, so a capture or a run decides it.
 
 ### Ember tasks with no toolkit issue
 
-Zero `TODO(#673)` markers remain in `ember/app/src/`. `CodeText` moved to `ScrollRow` on
+Zero `TODO(#673)` markers remain in `ember-units/ember-client/src/app/`. `CodeText` moved to `ScrollRow` on
 `feat/673-app-todos-and-workarounds` (table above).
 
 | Place | Note | Action |
@@ -251,7 +251,7 @@ API는 핀에 있다.
 | 툴킷 이슈 없는 Ember 일(`TODO(#673)`) | 2 |
 
 위 개수는 표시 작업 때의 값이다. `feat/673-drop-in-pin`, `feat/673-editor-in-pin`, 닫힌 이슈
-정리, `feat/673-app-todos-and-workarounds`에서는 다시 세지 않았다. `ember/app/src/`에
+정리, `feat/673-app-todos-and-workarounds`에서는 다시 세지 않았다. `ember-units/ember-client/src/app/`에
 `TODO(#673)` 표시는 하나도 남아 있지 않다.
 
 이번 작업의 첫 grep은 툴킷 이슈를 적은 줄 186개를 찾았다. 나머지는 이미 쓰고 있는 수정을
@@ -327,7 +327,7 @@ API는 핀에 있다.
 
 `feat/673-app-todos-and-workarounds` 브랜치(2026-11-22, compose-rust `a85f02de`와
 dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#673` 항목을 마친다. 아직
-컴파일하지 않았고 화면에서 보지도 않았다. `ember/app/src/`에는 `TODO(#673)` 표시가 하나도 남아
+컴파일하지 않았고 화면에서 보지도 않았다. `ember-units/ember-client/src/app/`에는 `TODO(#673)` 표시가 하나도 남아
 있지 않다. 의도적으로 남긴 항목(`PaneTerminal`, `EmberField` / `BareField`, `model_popover`,
 `CHIP_WRAP_WIDTH`, `PaneLayout::Two`)에는 레이아웃 불변 조건을 설명하는 사실 주석을 두었다.
 
@@ -379,7 +379,7 @@ dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#
 
 ### 툴킷 이슈 없는 Ember 일
 
-`ember/app/src/`에 `TODO(#673)` 표시는 하나도 남아 있지 않다. `CodeText`는
+`ember-units/ember-client/src/app/`에 `TODO(#673)` 표시는 하나도 남아 있지 않다. `CodeText`는
 `feat/673-app-todos-and-workarounds`에서 `ScrollRow`로 옮겼다(위 표 참고).
 
 | 위치 | 메모 | 할 일 |

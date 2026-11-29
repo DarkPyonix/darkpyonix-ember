@@ -50,7 +50,7 @@
   'use strict';
 
   // ---------------------------------------------------------------------------------------
-  // Protocol constants: keep in sync with ember/bridge/src/messages.rs
+  // Protocol constants: keep in sync with ember-units/ember-client/bridge/src/messages.rs
   // ---------------------------------------------------------------------------------------
   var KINDS = { tab_detach: true, sibling_window_closed: true, open_window: true };
   var HANDLER_NAME = 'emberBridge';
@@ -289,8 +289,8 @@
   //   `:line:column` (1-based) is split off the URI path and becomes the selection start.
   // src/vs/workbench/browser/layout.ts: when files are passed this way, the workspace's
   //   previously open editors are NOT restored (unless window.restoreWindows = preserve).
-  // Keep in sync with OpenWindow::vscode_web_path in ember/bridge/src/messages.rs; both are
-  // checked against ember/vectors/bridge/detach_vectors.json.
+  // Keep in sync with OpenWindow::vscode_web_path in ember-units/ember-client/bridge/src/messages.rs; both are
+  // checked against ember-units/ember-server/vectors/bridge/detach_vectors.json.
   // ---------------------------------------------------------------------------------------
   function buildWorkspaceQuery(target) {
     if (!target || !target.folder) return null;

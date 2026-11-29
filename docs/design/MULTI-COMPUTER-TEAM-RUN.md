@@ -1,8 +1,8 @@
 # Multi-computer and multi-account team run (FR-T7, #82)
 
-Status: **server wiring and scripted tests are in place (`ember/server/src/a2a/team.rs`,
-`ember/server/tests/a2a_team.rs`, `ember/server/tests/accounts_flow.rs`), and so is the runner
-skeleton (`ember/server/tests/live_team.rs`, tier T0 in CI). The runner's real-agent tiers are not
+Status: **server wiring and scripted tests are in place (`ember-units/ember-server/src/a2a/team.rs`,
+`ember-units/ember-server/tests/a2a_team.rs`, `ember-units/ember-server/tests/accounts_flow.rs`), and so is the runner
+skeleton (`ember-units/ember-server/tests/live_team.rs`, tier T0 in CI). The runner's real-agent tiers are not
 built yet (V2 of `docs/design/POST-1-0-REAL-TEAMS.md`), so the real two-computer, two-account run
 still follows the manual steps in section 3. It is not yet verified and requires the owner.**
 
@@ -13,14 +13,14 @@ tool calls run on its assigned computer and under its assigned account.
 
 ---
 
-## 0. The runner (`ember/server/scripts/team-run.sh`)
+## 0. The runner (`ember-units/ember-server/scripts/team-run.sh`)
 
 The manual steps below are to become one command (`docs/design/POST-1-0-REAL-TEAMS.md` 4.2):
 
 ```sh
 EMBER_E2E_TEAM_LEAD_ACCOUNT=<claude account id> EMBER_E2E_TEAM_MATE_ACCOUNT=<codex account id> \
   EMBER_E2E_TEAM_COMPUTER=<computer B id> EMBER_E2E_TEAM_DIR=<path on both computers> \
-  ember/server/scripts/team-run.sh
+  ember-units/ember-server/scripts/team-run.sh
 ```
 
 What exists today:
@@ -53,7 +53,7 @@ hardware and interactive vendor sign-ins:
      computer B is refused, with the reason, when the leader's directory is missing there
      (FR-T7 (b), #82). Alternatively, enable `EMBER_MOUNT` when using remote file mounts.
 2. **`[OWNER ACTION REQUIRED]` Two isolated accounts logged into the vendor CLIs (`FR-U1`)**:
-   - Ember never automates vendor login or copies credentials (`ember/server/src/accounts/mod.rs`).
+   - Ember never automates vendor login or copies credentials (`ember-units/ember-server/src/accounts/mod.rs`).
    - After creating two account slots via `POST /api/accounts` (for example one `claude-code`
      account `cc-acct-1` and one `codex` account `cx-acct-2`, or two accounts per harness), run the
      login command printed in `login.command` of the response on the main server host:
@@ -88,7 +88,7 @@ Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
   `ember-a2a team spawn`:
   1. `Sessions::create_with_account` binds the teammate session to `<account-id>` (`FR-U1`/`FR-U2`),
      injecting `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at process start.
-  2. `a2a.set_computer_setter` (`ember/server/src/main.rs`) calls
+  2. `a2a.set_computer_setter` (`ember-units/ember-server/src/main.rs`) calls
      `Computers::switch(&sessions, &session_id, &computer_id)` (`FR-X3`), placing the teammate's
      tool execution and egress proxy on `<computer-id>`. It also designates that computer, so the
      D20 fallback applies: when computer B stops answering, the teammate continues on the main
@@ -107,8 +107,8 @@ Assume `BASE="http://127.0.0.1:8740"` (or `18740` under `real-server-smoke.sh`) 
 `ember-server`, `ember-shim`, `ember-a2a`, and `ember-exec` must sit in the same binary directory:
 
 ```sh
-(cd ember/server && CARGO_BUILD_JOBS=2 cargo build --release --bins)
-(cd ember/node   && CARGO_BUILD_JOBS=2 cargo build --release)
+(cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)
+(cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)
 ```
 
 ### Step 2: Create and sign in two accounts (`[OWNER ACTION REQUIRED]`)

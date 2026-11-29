@@ -50,7 +50,7 @@ the matching tag (`ose-v<the tag in VERSION>`); running `./install-ose.sh` besid
 the archive for the machine with curl, checks it against the release's `SHA256SUMS`, unpacks it into
 `~/.local/share` and prints the launcher path. The OSE manager finds it there without
 `EMBER_OSE_SERVER`. When no OSE is found, the IDE target's reason and the extension routes say so and
-name this step. In a checkout, `ember/server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
+name this step. In a checkout, `ember-units/ember-server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
 
 Old "OSE build" runs with no jobs (2026-11-06 to 11-14, all `pull_request` on `release`): the
 release-sync pull requests (#964 and earlier) were opened by `github-actions[bot]`, and the
@@ -61,8 +61,8 @@ gone since development CI became dispatch-only (`ci.yml` calls this workflow), s
 After the build, the **Live checks** job runs once per target on the same runner type
 (`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
 checksum, unpacks it, and runs the Ember editor session's live tests against it
-(`ember/editor-conn/tests/live_ose.rs`, `ember/editor/tests/live_session.rs`,
-`ember/editor/tests/fr_l31_14_live_extensions.rs`), then the extension regression. A failing live
+(`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,
+`ember-units/ember-client/tests/fr_l31_14_live_extensions.rs`), then the extension regression. A failing live
 test fails the run, so `publish-ose.yml` publishes nothing from it. In CI run 45000437147
 (2026-11-22, `ci/em-train-6`), all five build targets, all four Unix Live checks and NFR-W1
 regression legs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`), and **Smoke
@@ -120,12 +120,12 @@ into this OSE build and activate in its extension host without an error (NFR-W1,
   is copied for each run and never built.
 
 The extension host starts only when a client connects, so the run needs one. The client is
-Ember's own editor session, `ember/editor/tests/nfr_w1_extension_regression.rs`: it connects, opens
+Ember's own editor session, `ember-units/ember-client/tests/nfr_w1_extension_regression.rs`: it connects, opens
 every `open` file and stays connected for `OSE_REGRESS_SETTLE` seconds (default 30).
 
 ```sh
-export EMBER_OSE_SERVER="$(ember/editor-conn/scripts/fetch-ose-artifact.sh)"
-export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
+export EMBER_OSE_SERVER="$(ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
+export OSE_REGRESS_CLIENT='cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture'
 OSE_REGRESS_OUT=.scratch/regress .github/scripts/ose/regress.sh "$(dirname "$(dirname "$EMBER_OSE_SERVER")")"
 ```
 
@@ -208,7 +208,7 @@ OSE_REGRESS_MODE=deep OSE_REGRESS_OUT=.scratch/regress-deep .github/scripts/ose/
   (`$startDASession` L597, `$sendDAMessage` L697) and
   [`mainThreadDebugService.ts`](https://github.com/microsoft/vscode/blob/1.139.1/src/vs/workbench/api/browser/mainThreadDebugService.ts)
   (the resolve calls L197-295, the adapter L508-517). Actor ids: `MainThreadDebugService` 14,
-  `ExtHostDebugService` 92 (`ember/editor-conn/src/rpc_ids.rs`).
+  `ExtHostDebugService` 92 (`ember-units/ember-client/src/editor_conn/rpc_ids.rs`).
 
 What the run does not show: behaviour after activation (a language server answering, a formatter
 formatting), an activation that starts and never finishes, and a comparison with the same
@@ -225,7 +225,7 @@ tag=ose-v1.139.1    # the release to check
 
 # 1. Download the published archive for this machine, check it against the release's SHA256SUMS,
 #    unpack it into .scratch/ose. Prints the launcher path.
-server="$(OSE_RELEASE=$tag ember/editor-conn/scripts/fetch-ose-artifact.sh)"
+server="$(OSE_RELEASE=$tag ember-units/ember-client/scripts/fetch-ose-artifact.sh)"
 
 # 2. The automated part: product.json, start, Open VSX search, install.
 .github/scripts/ose/smoke.sh "$(dirname "$(dirname "$server")")"
@@ -322,7 +322,7 @@ Server flags used here (from upstream `src/vs/server/node/serverEnvironmentServi
 
 ## Known limits when `ember-server` or `ember-node` runs it
 
-The OSE manager (`ember/node/src/ose.rs`, SPEC FR-W4a) starts one `dpx-ose-server` per project
+The OSE manager (`ember-units/ember-node/src/ose.rs`, SPEC FR-W4a) starts one `dpx-ose-server` per project
 folder. Two limits are known and not fixed (#896):
 
 - **OSE children are killed only on a graceful stop.** The manager kills them when it is dropped.

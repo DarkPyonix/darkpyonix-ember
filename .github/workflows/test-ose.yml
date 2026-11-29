@@ -30,6 +30,10 @@ jobs:
     name: Check product.json
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      # Downloads from raw.githubusercontent.com send this token (a higher rate limit than
+      # anonymous requests, which failed with 429).
+      GITHUB_TOKEN: ${{ github.token }}
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       node: ${{ steps.version.outputs.node }}
@@ -42,7 +46,7 @@ jobs:
         name: Resolve Code-OSS tag and its Node version
         run: |
           tag="$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
-          node="$(curl -fsSL "https://raw.githubusercontent.com/microsoft/vscode/$tag/.nvmrc" | tr -d '[:space:]v')"
+          node="$(curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $GITHUB_TOKEN" "https://raw.githubusercontent.com/microsoft/vscode/$tag/.nvmrc" | tr -d '[:space:]v')"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "node=$node" >> "$GITHUB_OUTPUT"
           echo "Code-OSS $tag, Node $node"

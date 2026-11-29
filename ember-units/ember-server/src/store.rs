@@ -211,6 +211,8 @@ const MIGRATIONS: &[&str] = &[
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
     crate::accounts::schema::USAGE_MIGRATION,
+    crate::api::tools::MIGRATION,
+    crate::api::tools::access::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

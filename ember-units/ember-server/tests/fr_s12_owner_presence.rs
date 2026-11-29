@@ -1151,6 +1151,26 @@ mod door {
         drop(door);
     }
 
+    /// FR-D3a: a data dir too deep for `sun_path` fails the bind with an error naming the path
+    /// and the limit, before anything is created.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_owner_door_in_a_too_deep_data_dir_names_the_limit() {
+        let f = fx();
+        let max = ember_platform::socket::max_path_len();
+        let deep = f.dir.path().join("d".repeat(max));
+        let (cfg, _) = config(Confirm::Strict, vec![], 1);
+        let err = match OwnerDoor::bind(&deep, f.owner.clone(), cfg) {
+            Ok(_) => panic!("an over-long socket path cannot bind"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let text = err.to_string();
+        assert!(text.contains(&socket_path(&deep).display().to_string()), "{text}");
+        assert!(text.contains(&format!("limit of {max} bytes")), "{text}");
+        assert!(!deep.exists());
+    }
+
     /// #924: only a refused connection shows that no server listens on a socket file. A probe
     /// that fails for another reason (here no permission to connect; under load also no file
     /// descriptor left) says nothing, so the bind stops instead of taking over a live socket.

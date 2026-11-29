@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{Dialer, PeerGate, Transport};
-use ember_network::work::client::{WorkClient, WorkError};
+use ember_network::transport::{Connection, Dialer, PeerGate, RecvHalf, SendHalf, Transport};
+use ember_network::work::client::{OpenStream, WorkClient, WorkError};
 use ember_network::work::{exec_event, exec_start, Argv, Encoding, ExecStart, ExitStatus, VERSION};
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
@@ -17,7 +17,8 @@ use ember_node::work as node_work;
 struct Fixture {
     client: WorkClient,
     root: PathBuf,
-    _node_t: Transport,
+    server_t: Transport,
+    node_t: Transport,
     _net: MemNetwork,
     _dir: tempfile::TempDir,
 }
@@ -32,8 +33,8 @@ async fn start() -> Fixture {
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
     tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
-    let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id()).serving("test-agent", "test-session");
-    Fixture { client, root, _node_t: node_t, _net: net, _dir: dir }
+    let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id()).serving("test-agent", "test-session");
+    Fixture { client, root, server_t, node_t, _net: net, _dir: dir }
 }
 
 async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -151,4 +152,34 @@ async fn fr_x9b_client_runs_execs_side_by_side_on_one_connection() {
     let (_, mut b) = b.unwrap().into_split();
     assert_eq!(run_to_exit(&mut a).await.0, b"a\n");
     assert_eq!(run_to_exit(&mut b).await.0, b"b\n");
+}
+
+/// Opens each unit of work's stream on a connection of its own, as a bridge would.
+struct OwnStreams {
+    from: Transport,
+    node: Transport,
+    conns: std::sync::Mutex<Vec<Connection>>,
+}
+
+impl OpenStream for OwnStreams {
+    fn open(&self) -> futures::future::BoxFuture<'_, std::io::Result<(SendHalf, RecvHalf)>> {
+        Box::pin(async move {
+            let conn = self.from.connect(self.node.peer_id(), ember_network::work::SERVICE).await.map_err(std::io::Error::other)?;
+            let stream = conn.open_bi().await.map_err(std::io::Error::other)?;
+            // Dropping a connection closes its streams: keep it for the test.
+            self.conns.lock().unwrap().push(conn);
+            Ok(stream.into_split())
+        })
+    }
+}
+
+#[tokio::test]
+async fn fr_x9i_client_runs_work_over_given_streams() {
+    let f = start().await;
+    let client = WorkClient::over_streams(OwnStreams { from: f.server_t.clone(), node: f.node_t.clone(), conns: Default::default() });
+    assert!(client.peer().is_none());
+    let (_, mut events) = within(client.exec(exec(&f.root, &["sh", "-c", "echo given; exit 4"]))).await.unwrap().into_split();
+    let (stdout, _, status) = run_to_exit(&mut events).await;
+    assert_eq!(stdout, b"given\n");
+    assert_eq!(status.code, Some(4));
 }

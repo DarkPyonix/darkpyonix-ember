@@ -1,8 +1,15 @@
 //! The server's side of the work wire (SPEC `FR-X9a`, `FR-X9b`): a [`WorkClient`] sends units of
-//! work to one node over the transport and reads what the node answers.
+//! work to one node and reads what the node answers.
 //!
-//! Each unit of work opens its own stream on service [`SERVICE`] of one cached connection to the
-//! node ([`Dialer`]). The first frame is the [`Work`]; it carries a fresh 16-byte work id
+//! A client reaches the node one of two ways, behind the same API:
+//!
+//! - **Transport** ([`WorkClient::new`]): each unit of work opens its own stream on service
+//!   [`SERVICE`] of one cached connection to the node ([`Dialer`]).
+//! - **Given streams** ([`WorkClient::over_streams`]): each unit of work runs on a stream that an
+//!   [`OpenStream`] opens, such as the `ember-exec` shim's connection to the server's bridge,
+//!   which forwards it to the node (SPEC `FR-X9i`).
+//!
+//!  The first frame is the [`Work`]; it carries a fresh 16-byte work id
 //! (`FR-X9c`) and names [`Encoding::Zstd`] only when the node's [`NodeDescription`] lists it, so
 //! an older node gets plain frames (`FR-X9f`). The description is asked once per client and kept;
 //! clones share it.
@@ -15,6 +22,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use futures::future::BoxFuture;
 use tokio::io::AsyncWriteExt;
 
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
@@ -79,12 +87,25 @@ fn transport_err(error: impl std::fmt::Display) -> WorkError {
 
 pub type Result<T, E = WorkError> = std::result::Result<T, E>;
 
-/// Sends work to one node, reached over the transport by its peer address. Cheap to clone;
-/// clones share the dialer's connection and the node's description.
+/// Opens one stream to a node's work service for each unit of work, for a client that does not
+/// dial the node itself ([`WorkClient::over_streams`]).
+pub trait OpenStream: Send + Sync {
+    /// A new stream, ready for the `Work` frame.
+    fn open(&self) -> BoxFuture<'_, std::io::Result<(SendHalf, RecvHalf)>>;
+}
+
+/// How a [`WorkClient`] reaches its node.
+#[derive(Clone)]
+enum Reach {
+    Peer { dialer: Dialer, addr: PeerAddr },
+    Streams(Arc<dyn OpenStream>),
+}
+
+/// Sends work to one node. Cheap to clone; clones share the dialer's connection and the node's
+/// description.
 #[derive(Clone)]
 pub struct WorkClient {
-    dialer: Dialer,
-    addr: PeerAddr,
+    reach: Reach,
     agent: String,
     session: String,
     description: Arc<Mutex<Option<NodeDescription>>>,
@@ -92,20 +113,26 @@ pub struct WorkClient {
 
 impl std::fmt::Debug for WorkClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "WorkClient(peer:{})", self.addr.peer)
+        match &self.reach {
+            Reach::Peer { addr, .. } => write!(f, "WorkClient(peer:{})", addr.peer),
+            Reach::Streams(_) => f.write_str("WorkClient(streams)"),
+        }
     }
 }
 
 impl WorkClient {
     /// A client for the node at `addr`, dialed through `dialer` for [`SERVICE`].
     pub fn new(dialer: Dialer, addr: impl Into<PeerAddr>) -> Self {
-        Self {
-            dialer,
-            addr: addr.into(),
-            agent: String::new(),
-            session: String::new(),
-            description: Arc::default(),
-        }
+        Self::with_reach(Reach::Peer { dialer, addr: addr.into() })
+    }
+
+    /// A client whose every unit of work runs on a stream `opener` opens.
+    pub fn over_streams(opener: impl OpenStream + 'static) -> Self {
+        Self::with_reach(Reach::Streams(Arc::new(opener)))
+    }
+
+    fn with_reach(reach: Reach) -> Self {
+        Self { reach, agent: String::new(), session: String::new(), description: Arc::default() }
     }
 
     /// The agent and the session the work serves, sent in each work's context for the node's log.
@@ -115,9 +142,12 @@ impl WorkClient {
         self
     }
 
-    /// The node's transport address.
-    pub fn peer(&self) -> &PeerAddr {
-        &self.addr
+    /// The node's transport address, when the client dials the node itself.
+    pub fn peer(&self) -> Option<&PeerAddr> {
+        match &self.reach {
+            Reach::Peer { addr, .. } => Some(addr),
+            Reach::Streams(_) => None,
+        }
     }
 
     /// The node's description (`Describe`), asked on first use and kept.
@@ -157,18 +187,25 @@ impl WorkClient {
 
     /// Opens one stream and sends `work` as its first frame.
     async fn open(&self, work: Work, compression: Compression) -> Result<WorkStream> {
-        let mut conn = self.dialer.connection(&self.addr, SERVICE).await.map_err(transport_err)?;
+        let (dialer, addr) = match &self.reach {
+            Reach::Peer { dialer, addr } => (dialer, addr),
+            Reach::Streams(opener) => {
+                let halves = opener.open().await.map_err(transport_err)?;
+                return WorkStream::start(None, halves, &work, compression).await;
+            }
+        };
+        let mut conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
         let stream = match conn.open_bi().await {
             Ok(stream) => stream,
             Err(error) => {
                 // A cached connection that cannot open a stream is gone: dial once more.
-                tracing::debug!(peer = %self.addr.peer.fmt_short(), "work stream open failed ({error}); re-dialing");
-                self.dialer.forget(&self.addr.peer, SERVICE);
-                conn = self.dialer.connection(&self.addr, SERVICE).await.map_err(transport_err)?;
+                tracing::debug!(peer = %addr.peer.fmt_short(), "work stream open failed ({error}); re-dialing");
+                dialer.forget(&addr.peer, SERVICE);
+                conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
                 conn.open_bi().await.map_err(transport_err)?
             }
         };
-        WorkStream::start(conn, stream.into_split(), &work, compression).await
+        WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
     }
 
     /// Starts a command on the node and returns its live handle once the node reports it started.
@@ -201,9 +238,10 @@ fn refusal_error(output: Output) -> WorkError {
     }
 }
 
-/// One stream of one unit of work, with the codec of its encoding.
+/// One stream of one unit of work, with the codec of its encoding. `conn` keeps a dialed stream's
+/// connection open.
 struct WorkStream {
-    conn: Connection,
+    conn: Option<Connection>,
     send: SendHalf,
     recv: RecvHalf,
     writer: FrameWriter,
@@ -211,7 +249,7 @@ struct WorkStream {
 }
 
 impl WorkStream {
-    async fn start(conn: Connection, (mut send, recv): (SendHalf, RecvHalf), work: &Work, compression: Compression) -> Result<Self> {
+    async fn start(conn: Option<Connection>, (mut send, recv): (SendHalf, RecvHalf), work: &Work, compression: Compression) -> Result<Self> {
         write_frame(&mut send, work).await?;
         send.flush().await.map_err(transport_err)?;
         Ok(Self { conn, send, recv, writer: FrameWriter::new(compression)?, reader: FrameReader::new(compression)? })
@@ -278,7 +316,7 @@ struct Sending {
 #[derive(Clone)]
 pub struct ExecSender {
     inner: Arc<tokio::sync::Mutex<Sending>>,
-    _conn: Connection,
+    _conn: Option<Connection>,
 }
 
 impl ExecSender {
@@ -328,7 +366,7 @@ pub struct ExecEvents {
     recv: RecvHalf,
     reader: FrameReader,
     done: bool,
-    _conn: Connection,
+    _conn: Option<Connection>,
 }
 
 impl ExecEvents {

@@ -494,6 +494,22 @@ pub fn computer_chips(state: &State, boxes: &[ProjectBox]) -> Vec<ComputerChip> 
         .collect()
 }
 
+/// No activity yet (the mockup's `activity()` fallback).
+pub const NO_ACTIVITY: &str = "아직 활동 없음";
+
+/// A member row's activity line (FR-S17, the mockup's `.act`): the text (an open approval as
+/// `승인 요청: <line>`, else the last message) and its time relative to `now_ms` ("방금", "5분"),
+/// or [`NO_ACTIVITY`] and no time.
+pub fn activity_line(a: Option<&crate::core::wire::SessionActivity>, now_ms: i64) -> (String, String) {
+    match a {
+        None => (NO_ACTIVITY.to_string(), String::new()),
+        Some(a) => {
+            let text = if a.kind == "approval" { format!("승인 요청: {}", a.text) } else { a.text.clone() };
+            (text, crate::app::model::relative_time(now_ms, a.at))
+        }
+    }
+}
+
 /// The icon of a computer in the settings' computer list (`.ps-ic`, FR-X10a): the main server's
 /// own computer is the server, a node that takes only Browser Use work a globe, any other node a
 /// PC (Common Agent, Computer Use).
@@ -1862,6 +1878,17 @@ mod tests {
         let running: Vec<(&str, usize)> = chips.iter().map(|c| (c.id.as_str(), c.running)).collect();
         assert_eq!(running, [("local", 2), ("pi", 1)]);
         assert_eq!(session_computer_name(&state, "s3"), "pi");
+    }
+
+    #[test]
+    fn fr_s17_the_activity_line_names_an_approval_and_its_time() {
+        use crate::core::wire::SessionActivity;
+        let now = 10_000_000_000;
+        assert_eq!(activity_line(None, now), (NO_ACTIVITY.to_string(), String::new()));
+        let a = SessionActivity { session_id: "s".into(), kind: "approval".into(), text: "cargo test".into(), at: now - 5 * 60_000 };
+        assert_eq!(activity_line(Some(&a), now), ("승인 요청: cargo test".to_string(), "5분".to_string()));
+        let m = SessionActivity { kind: "agent_message".into(), text: "done".into(), at: now - 1000, ..a };
+        assert_eq!(activity_line(Some(&m), now), ("done".to_string(), "방금".to_string()));
     }
 
     #[test]

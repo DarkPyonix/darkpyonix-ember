@@ -1230,9 +1230,18 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
     }
     // The task line names the computer the member's session runs on (FR-X7b), as the mockup's
-    // `title · agent · computer`. The mockup's activity line (the last message or the pending
-    // approval's request) is not drawn: the client holds no per-session last activity.
-    let computer = services().client.read(|s| crate::app::ui::project::session_computer_name(s, &m.session_id));
+    // `title · agent · computer`; under it the `.act` line: the open approval's request or the
+    // last message, with its time (FR-S17), kept live by the event pushes.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let (computer, (act, act_time)) = services().client.read(|s| {
+        (
+            crate::app::ui::project::session_computer_name(s, &m.session_id),
+            crate::app::ui::project::activity_line(s.activity(&m.session_id), now),
+        )
+    });
     Clickable(Modifier::new().fill_max_width().padding(SP[0]), Alignment::CenterStart, move || u.open_conversation(&id), || {
         { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             Character(&m.agent, m.leader, 36.0, &m.name, project_id, CharState::from_status(m.status), None);
@@ -1243,6 +1252,12 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
                 }) };
                 let line = format!("{} \u{b7} {} \u{b7} {computer}", m.task, m.agent);
                 Label(&fit_label(&line, 520.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    Label(&fit_label(&act, 460.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
+                    if !act_time.is_empty() {
+                        Label(&act_time, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                }) };
             }) };
         }) };
     });

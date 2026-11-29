@@ -897,6 +897,7 @@ mod tests {
         s.apply(Input::Push(Push::Event {
             status: SessionStatus::Finished,
             event: StoredEvent { session_id: "a".into(), seq: 1, at: 1, event: AgentEvent::TurnEnded { outcome: TurnOutcome::Completed } },
+            activity: None,
         }));
         let al = HashMap::new();
         assert_eq!(project_cards(&s)[0].summary.unread, 1);

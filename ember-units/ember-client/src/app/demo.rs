@@ -1029,7 +1029,7 @@ impl DemoSource {
             .entry(id.to_string())
             .or_default()
             .push(ev.clone());
-        client.apply(Input::Push(Push::Event { status, event: ev }));
+        client.apply(Input::Push(Push::Event { status, event: ev, activity: None }));
     }
 
     /// A message the user sent: the demo answers with a fixed line.

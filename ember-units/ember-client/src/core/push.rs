@@ -35,6 +35,8 @@ struct SessionCreatedBody {
 struct EventBody {
     status: SessionStatus,
     event: StoredEvent,
+    #[serde(default)]
+    activity: Option<crate::core::wire::SessionActivity>,
 }
 
 #[derive(Deserialize)]
@@ -126,7 +128,7 @@ pub fn decode(text: &str) -> Result<Push, DecodeError> {
         }
         "event" => {
             let b: EventBody = serde_json::from_value(value).map_err(malformed)?;
-            Ok(Push::Event { status: b.status, event: b.event })
+            Ok(Push::Event { status: b.status, event: b.event, activity: b.activity })
         }
         "session_updated" => {
             let b: SessionCreatedBody = serde_json::from_value(value).map_err(malformed)?;
@@ -231,6 +233,18 @@ mod tests {
     use crate::core::wire::AgentEvent;
 
     #[test]
+    fn fr_s17_an_event_push_carries_the_activity() {
+        let p = decode(
+            r#"{"type":"event","status":"waiting_for_approval",
+                "event":{"session_id":"s","seq":3,"at":9,"event":{"kind":"approval_requested","approval_id":"a","tool":"Bash","input":{}}},
+                "activity":{"session_id":"s","kind":"approval","text":"cargo test","at":9}}"#,
+        )
+        .unwrap();
+        let Push::Event { activity: Some(a), .. } = p else { panic!("{p:?}") };
+        assert_eq!((a.kind.as_str(), a.text.as_str(), a.at), ("approval", "cargo test", 9));
+    }
+
+    #[test]
     fn decodes_event_and_lagged() {
         let p = decode(
             r#"{"type":"event","status":"running",
@@ -247,6 +261,7 @@ mod tests {
                     at: 5,
                     event: AgentEvent::UserMessage { text: "hi".into() },
                 },
+                activity: None,
             }
         );
         assert_eq!(decode(r#"{"type":"lagged","missed":3}"#).unwrap(), Push::Lagged { missed: 3 });

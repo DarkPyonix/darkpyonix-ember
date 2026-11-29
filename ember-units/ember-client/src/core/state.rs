@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::core::transcript::{Applied, Transcript};
-use crate::core::wire::{AgentEvent, ForkInfo, Project, Push, SessionRecord, SessionStatus, StoredEvent, TeamView};
+use crate::core::wire::{AgentEvent, ForkInfo, Project, Push, SessionActivity, SessionRecord, SessionStatus, StoredEvent, TeamView};
 
 /// Session status as the launcher shows it (FR-L2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +88,8 @@ pub enum Input {
     Closed(String),
     Connection(ConnectionState),
     ComputersLoaded(Vec<Computer>),
+    /// `GET /sessions/activity` answered (FR-S17): every session's latest activity.
+    ActivitiesLoaded(Vec<SessionActivity>),
     /// `GET /computers/placements` answered (FR-X7b): `default` and each session's computer.
     PlacementsLoaded { default: String, sessions: HashMap<String, String> },
     /// `GET /projects` answered (FR-L4).
@@ -218,6 +220,9 @@ pub struct State {
     /// `default_computer`. Not cached: loaded with the computers and kept by push.
     placements: HashMap<String, String>,
     default_computer: String,
+    /// Each session's latest activity (FR-S17). Not cached: loaded with the lists and kept by
+    /// the event pushes.
+    activity: HashMap<String, SessionActivity>,
     connection: ConnectionState,
     revision: u64,
 }
@@ -239,6 +244,7 @@ impl Default for State {
             fork_info: HashMap::new(),
             placements: HashMap::new(),
             default_computer: LOCAL_COMPUTER.to_string(),
+            activity: HashMap::new(),
             connection: ConnectionState::Offline,
             revision: 0,
         }
@@ -324,6 +330,11 @@ impl State {
         self.project_records.get(name)
     }
 
+    /// The latest activity of `session_id` (FR-S17), when it has one.
+    pub fn activity(&self, session_id: &str) -> Option<&SessionActivity> {
+        self.activity.get(session_id)
+    }
+
     /// The id of the computer `session_id` runs on (FR-X7b): its recorded computer, else the main
     /// server's own.
     pub fn session_computer(&self, session_id: &str) -> &str {
@@ -403,7 +414,23 @@ impl State {
                 }
                 self.upsert(session, &mut ch);
             }
-            Input::Push(Push::Event { status, event }) => self.on_event(Some(status), event, &mut ch),
+            Input::Push(Push::Event { status, event, activity }) => {
+                // FR-S17: the event's push carries the session's new activity line.
+                if let Some(a) = activity {
+                    if self.activity.get(&a.session_id) != Some(&a) {
+                        ch.projects = true;
+                        self.activity.insert(a.session_id.clone(), a);
+                    }
+                }
+                self.on_event(Some(status), event, &mut ch)
+            }
+            Input::ActivitiesLoaded(list) => {
+                let map: HashMap<String, SessionActivity> = list.into_iter().map(|a| (a.session_id.clone(), a)).collect();
+                if map != self.activity {
+                    self.activity = map;
+                    ch.projects = true;
+                }
+            }
             Input::Push(Push::Lagged { .. }) => ch.resync_all = true,
             Input::Push(Push::SessionUpdated { session }) => match self.sessions.get_mut(&session.id) {
                 Some(cur) => {
@@ -762,6 +789,7 @@ mod tests {
         Input::Push(Push::Event {
             status,
             event: StoredEvent { session_id: id.into(), seq, at: seq, event },
+            activity: None,
         })
     }
 
@@ -853,6 +881,7 @@ mod tests {
         s.apply(Input::Push(Push::Event {
             status: SessionStatus::Running,
             event: StoredEvent { session_id: "a".into(), seq: 4, at: 100, event: AgentEvent::Unknown },
+            activity: None,
         }));
         assert_eq!(s.projects()[1].sessions, vec!["a".to_string(), "c".to_string()]);
     }
@@ -977,6 +1006,25 @@ mod tests {
 
         // An update for a session we never saw: reload the list.
         assert!(s.apply(Input::Push(Push::SessionUpdated { session: rec("ghost", "p", SessionStatus::Idle, 0) })).resync_all);
+    }
+
+    #[test]
+    fn fr_s17_the_pushed_activity_replaces_the_loaded_one() {
+        let mut s = State::new();
+        let act = |kind: &str, text: &str, at: i64| SessionActivity { session_id: "a".into(), kind: kind.into(), text: text.into(), at };
+        assert!(s.activity("a").is_none());
+        assert!(s.apply(Input::ActivitiesLoaded(vec![act("user_message", "hi", 1)])).projects);
+        assert_eq!(s.activity("a").unwrap().text, "hi");
+        let ch = s.apply(Input::Push(Push::Event {
+            status: SessionStatus::WaitingForApproval,
+            event: StoredEvent { session_id: "a".into(), seq: 2, at: 2, event: AgentEvent::Unknown },
+            activity: Some(act("approval", "cargo test", 2)),
+        }));
+        assert!(ch.projects);
+        assert_eq!(s.activity("a").unwrap().kind, "approval");
+        // A push without an activity keeps the line.
+        s.apply(push("a", 3, SessionStatus::Running, AgentEvent::AssistantDelta { text: "x".into() }));
+        assert_eq!(s.activity("a").unwrap().text, "cargo test");
     }
 
     #[test]

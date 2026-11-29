@@ -560,11 +560,26 @@ pub struct NewSession {
     pub title: Option<String>,
 }
 
+/// A session's latest activity (FR-S17): the open approval's request line, else a preview of the
+/// last message. `kind` is `approval`, `user_message` or `agent_message`; an unknown kind from a
+/// newer server is shown as a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionActivity {
+    pub session_id: String,
+    pub kind: String,
+    pub text: String,
+    /// Unix milliseconds of its event.
+    pub at: i64,
+}
+
 /// A decoded push message (server `Push`, plus the `lagged` notice the push loop sends itself).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Push {
     SessionCreated { session: SessionRecord },
-    Event { status: SessionStatus, event: StoredEvent },
+    /// One stored event, with the session's latest activity after it when the event changed it
+    /// (FR-S17).
+    Event { status: SessionStatus, event: StoredEvent, activity: Option<SessionActivity> },
     /// The server dropped `missed` messages for this client; it must resync from the store.
     Lagged { missed: u64 },
     /// A session's title, pin or archive mark changed (FR-L9). Only those fields are taken

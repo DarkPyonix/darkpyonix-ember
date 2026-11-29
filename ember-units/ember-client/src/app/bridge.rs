@@ -452,6 +452,19 @@ async fn fetch_subagents(s: &'static Services, id: &str) {
     }
 }
 
+/// Every session's latest activity (FR-S17); the event pushes keep it after that.
+async fn fetch_activities(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
+    match s.client.api().session_activities().await {
+        Ok(list) => {
+            s.client.apply(Input::ActivitiesLoaded(list));
+        }
+        Err(e) => tracing::debug!("activity refresh failed: {e}"),
+    }
+}
+
 /// Which computer each session runs on (FR-X7b), read with the computer list.
 async fn fetch_placements(s: &'static Services) {
     if s.demo.is_some() {
@@ -503,8 +516,9 @@ async fn refresh_slow(s: &'static Services, first: bool) {
             s.client.apply(Input::ComputersLoaded(merged));
         }
     }
-    // Every slow round: a switch push missed while disconnected is caught here.
+    // Every slow round: a switch or activity push missed while disconnected is caught here.
     fetch_placements(s).await;
+    fetch_activities(s).await;
     refresh_watched_metrics(s).await;
     match s.server.accounts().await {
         Ok(a) => {

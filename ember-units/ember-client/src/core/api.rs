@@ -2398,6 +2398,11 @@ pub struct SubAgents {
 }
 
 impl Api {
+    /// Every session's latest activity (FR-S17).
+    pub async fn session_activities(&self) -> ApiResult<Vec<crate::core::wire::SessionActivity>> {
+        self.get("/sessions/activity").await
+    }
+
     /// A session's sub-agent threads (FR-S16).
     pub async fn subagents(&self, session_id: &str) -> ApiResult<SubAgents> {
         self.get(&format!("/sessions/{}/subagents", seg(session_id))).await

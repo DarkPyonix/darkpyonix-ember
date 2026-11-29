@@ -146,12 +146,6 @@ pub fn apply_answer(devices: &mut [DeviceRecord], answer: DeviceRecord) {
     }
 }
 
-/// `true` for a 403 `scope_denied` from `ember_client`.
-// TODO(#784): use `ApiError::is_scope_denied` once it exists.
-pub fn is_scope_denied(e: &ApiError) -> bool {
-    matches!(e, ApiError::Status { status: 403, code: Some(c), .. } if c == "scope_denied")
-}
-
 /// `true` for error text that carries a 403 `scope_denied`: the code itself, or the server's
 /// message (`this device's scope (...) does not allow this route`) behind a 403, as
 /// `ServerError` and `ApiError` print them.
@@ -170,7 +164,7 @@ pub fn failure_text(text: &str) -> String {
 
 /// The failure of a scope change, in Korean.
 pub fn set_error_text(e: &ApiError) -> &'static str {
-    if is_scope_denied(e) {
+    if e.is_scope_denied() {
         SCOPE_DENIED
     } else {
         SET_FAILED
@@ -283,10 +277,10 @@ mod tests {
             message: "this device's scope (read_only) does not allow this route".into(),
             code: Some("scope_denied".into()),
         };
-        assert!(is_scope_denied(&denied));
+        assert!(denied.is_scope_denied());
         assert_eq!(set_error_text(&denied), SCOPE_DENIED);
         let other = ApiError::Status { status: 403, message: "x".into(), code: Some("forbidden".into()) };
-        assert!(!is_scope_denied(&other));
+        assert!(!other.is_scope_denied());
         assert_eq!(set_error_text(&other), SET_FAILED);
         assert_eq!(failure_text(&denied.to_string()), SCOPE_DENIED);
         let server = "server answered 403: this device's scope (read_only) does not allow this route";

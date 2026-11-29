@@ -2,10 +2,9 @@
 # Packs the client app with Velopack for one OS and architecture (SPEC NFR-R1, NFR-R2, #880),
 # through compose-rust's scripts/package-velopack.py, and copies what the release needs into
 # OUT_DIR: Setup.exe (Windows), the .dmg and portable .zip (macOS), the .AppImage (Linux), every
-# .nupkg of the channel and releases.<channel>.json.
+# .nupkg of the channel and releases.<channel>.json; on Windows (channel win-*) also the .msi.
 #
-# compose-rust's script is still being revised; its call is kept here, in one place, with the
-# inputs at the top. Run from the repository root by the `client` job of publish-release.yml.
+# The call to compose-rust's script is in this one place, with the inputs at the top. Run from the repository root by the `client` job of publish-release.yml.
 set -euo pipefail
 
 # ---- inputs (environment) -------------------------------------------------------------------
@@ -54,6 +53,8 @@ args=(
     --output-dir "$out"
 )
 [ -n "$ICON" ] && args+=(--icon "$ICON")
+# The .msi is a Windows format (vpk pack --msi).
+case "$CHANNEL" in win-*) args+=(--msi) ;; esac
 # package-velopack.py expects a delta whenever --delta-dir is given, so only with a previous feed.
 [ -f "$prev/releases.$CHANNEL.json" ] && args+=(--delta-dir "$prev")
 
@@ -65,7 +66,7 @@ echo "+ $py $script ${args[*]}"
 shopt -s nullglob
 copied=0
 for f in "$out"/*.nupkg "$out/releases.$CHANNEL.json" "$out"/*-Setup.exe "$out"/*-Portable.zip \
-         "$out"/*.AppImage "$out"/*.dmg; do
+         "$out"/*.AppImage "$out"/*.dmg "$out"/*.msi; do
     cp "$f" "$OUT_DIR/"
     copied=$((copied + 1))
 done

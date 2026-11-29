@@ -7,19 +7,16 @@
 //! conversation plus a right panel) and **상태** (kanban).
 //!
 //! The decisions (view persistence, panes per row per size class, section order, kanban
-//! bucketing, pane order and tabs, the IDE list, which leases a view opens) are plain
+//! bucketing, pane rows and tabs, the IDE list, which leases a view opens) are plain
 //! functions and types at the top of this file, tested without a renderer. The components
-//! below draw them.
+//! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
 //! What the pinned toolkit or the server cannot do yet, with the workaround used
 //! (`GAPS-WORKLIST.md`):
-//! - no drag and drop between panes (GAPS: 앱 내부 드래그 앤 드롭): a pane's menu moves it left
-//!   or right, and a member picked in the side list is added as a pane. TODO: drag to swap and
-//!   split on an edge when the toolkit has drag sources and targets;
 //! - no back stack (GAPS: 뒤로 가기 스택): the side list sheet and the right panel sheet close
 //!   with their own buttons;
-//! - only three size classes (GAPS: 창 폭 레이아웃): expanded shows the side list as a column
-//!   and two panes per row; medium and compact use a sheet and one pane at a time;
+//! - only three size classes (GAPS: 창 폭 레이아웃): expanded shows the side list as a column,
+//!   medium and compact use a sheet;
 //! - the Terminal toggle is read-only (`term_pane`) and says "no terminal" for a member until
 //!   there is a way to attach to an agent session's terminal (TODO(#325));
 //! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
@@ -658,40 +655,6 @@ pub fn view_from_saved(saved: Option<&str>) -> SessionView {
 // Layout per size class
 // ---------------------------------------------------------------------------------------------
 
-/// How panes are placed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaneLayout {
-    pub per_row: usize,
-    /// One pane per screen width in a sideways-scrolling strip (the swipe of the design).
-    pub paged: bool,
-}
-
-/// Two panes per row on expanded, one at a time otherwise.
-/// TODO(GAPS: 창 폭 레이아웃): the design allows up to four per row at wide widths and breaks at
-/// 1279 and 900; the toolkit reports only its three classes.
-pub fn pane_layout(class: WindowSizeClass) -> PaneLayout {
-    match class {
-        WindowSizeClass::Expanded => PaneLayout {
-            per_row: 2,
-            paged: false,
-        },
-        WindowSizeClass::Medium | WindowSizeClass::Compact => PaneLayout {
-            per_row: 1,
-            paged: true,
-        },
-    }
-}
-
-/// Pane indexes grouped into rows of `per_row`.
-pub fn pane_rows(n: usize, per_row: usize) -> Vec<Vec<usize>> {
-    let per_row = per_row.max(1);
-    (0..n)
-        .collect::<Vec<_>>()
-        .chunks(per_row)
-        .map(<[usize]>::to_vec)
-        .collect()
-}
-
 /// The page after a previous or next press, never past either end.
 pub fn page_step(current: usize, count: usize, forward: bool) -> usize {
     if count == 0 {
@@ -705,18 +668,16 @@ pub fn page_step(current: usize, count: usize, forward: bool) -> usize {
     }
 }
 
-/// The multi view's layout for a window width (mockup `session.css`): two panes per row
-/// from 700 dp, panes stacked one per row above 560 dp (`.mv` is a column there), and the
-/// sideways strip only at 560 dp and below. An unreported width falls back to the size class.
-pub fn multi_pane_layout(window_dp: f32, class: WindowSizeClass) -> PaneLayout {
-    if window_dp >= 700.0 {
-        PaneLayout { per_row: 2, paged: false }
-    } else if window_dp > 560.0 {
-        PaneLayout { per_row: 1, paged: false }
-    } else if window_dp > 0.0 {
-        PaneLayout { per_row: 1, paged: true }
+/// Whether the multi view is the sideways strip, one pane per screen width (mockup
+/// `session.css` at 560 px: `.mv` scrolls sideways, `.mvrow` is `display:contents`). Above
+/// 560 dp the tab's saved rows are the layout at every width (FR-L18.2); no width changes how
+/// many panes a row holds. An unreported width falls back to the size class: only an expanded
+/// window shows the rows.
+pub fn multi_view_paged(window_dp: f32, class: WindowSizeClass) -> bool {
+    if window_dp > 0.0 {
+        window_dp <= 560.0
     } else {
-        pane_layout(class)
+        class != WindowSizeClass::Expanded
     }
 }
 
@@ -1118,56 +1079,124 @@ pub fn can_move(order: &[String], id: &str, dir: PaneMove) -> bool {
     }
 }
 
-/// One tab of panes. `members: None` shows every member of the project; the first edit pins the
-/// list.
+/// One tab of panes. `rows: None` shows every member of the project, `AUTO_PER_ROW` to a row;
+/// the first edit pins the layout as rows, which a drag can then swap and split. The rows are
+/// the layout at every width above 560 dp (FR-L18.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedPaneTab")]
 pub struct PaneTab {
     pub name: String,
     #[serde(default)]
-    pub members: Option<Vec<String>>,
+    pub rows: Option<Vec<Vec<String>>>,
+}
+
+/// A tab as the prefs file holds it. Before FR-L18.2 a tab saved one flat `members` list; it is
+/// read once as rows of `AUTO_PER_ROW` and written back as `rows`. The `members` field is read
+/// until the removal date in SPEC FR-L18.2 (2026-12-31).
+#[derive(Deserialize)]
+struct SavedPaneTab {
+    name: String,
+    #[serde(default)]
+    rows: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    members: Option<Vec<String>>,
+}
+
+/// Panes to a row of an automatic tab, and of an old flat list read as rows (the two the
+/// expanded layout showed before FR-L18.2).
+pub const AUTO_PER_ROW: usize = 2;
+
+impl From<SavedPaneTab> for PaneTab {
+    fn from(saved: SavedPaneTab) -> PaneTab {
+        let rows = saved
+            .rows
+            .or_else(|| saved.members.map(|m| chunk_rows(&m, AUTO_PER_ROW)));
+        PaneTab { name: saved.name, rows }
+    }
 }
 
 impl PaneTab {
     pub fn all(name: impl Into<String>) -> PaneTab {
         PaneTab {
             name: name.into(),
-            members: None,
+            rows: None,
         }
     }
 }
 
-/// The panes a tab shows now: members that still exist, in the tab's order.
-pub fn visible_panes(tab: &PaneTab, all: &[String]) -> Vec<String> {
-    match &tab.members {
-        None => all.to_vec(),
-        Some(v) => v.iter().filter(|id| all.contains(id)).cloned().collect(),
+fn chunk_rows(ids: &[String], per_row: usize) -> Vec<Vec<String>> {
+    ids.chunks(per_row.max(1)).map(<[String]>::to_vec).collect()
+}
+
+/// The rows a tab shows now: members that still exist, in the tab's rows, with rows left empty
+/// dropped. An automatic tab puts `AUTO_PER_ROW` members to a row.
+pub fn tab_rows(tab: &PaneTab, all: &[String]) -> Vec<Vec<String>> {
+    match &tab.rows {
+        None => chunk_rows(all, AUTO_PER_ROW),
+        Some(rows) => rows
+            .iter()
+            .map(|r| r.iter().filter(|id| all.contains(id)).cloned().collect::<Vec<_>>())
+            .filter(|r| !r.is_empty())
+            .collect(),
     }
 }
 
-pub fn close_pane(tab: &mut PaneTab, all: &[String], id: &str) {
-    let mut v = visible_panes(tab, all);
-    v.retain(|x| x != id);
-    tab.members = Some(v);
+/// The panes a tab shows now, row by row.
+pub fn visible_panes(tab: &PaneTab, all: &[String]) -> Vec<String> {
+    tab_rows(tab, all).into_iter().flatten().collect()
 }
 
+pub fn close_pane(tab: &mut PaneTab, all: &[String], id: &str) {
+    let mut rows = tab_rows(tab, all);
+    for r in &mut rows {
+        r.retain(|x| x != id);
+    }
+    rows.retain(|r| !r.is_empty());
+    tab.rows = Some(rows);
+}
+
+/// Adds `id` at the end: to the last row while it has room (`MAX_PER_ROW`), else in a new row.
 pub fn add_pane(tab: &mut PaneTab, all: &[String], id: &str) {
     if !all.iter().any(|x| x == id) {
         return;
     }
-    let mut v = visible_panes(tab, all);
-    if !v.iter().any(|x| x == id) {
-        v.push(id.to_string());
+    let mut rows = tab_rows(tab, all);
+    if !rows.iter().flatten().any(|x| x == id) {
+        match rows.last_mut() {
+            Some(last) if last.len() < crate::app::ui::pane_drag::MAX_PER_ROW => last.push(id.to_string()),
+            _ => rows.push(vec![id.to_string()]),
+        }
     }
-    tab.members = Some(v);
+    tab.rows = Some(rows);
 }
 
+/// Swaps `id` with the pane before or after it in reading order; the rows keep their shape.
 pub fn reorder_pane(tab: &mut PaneTab, all: &[String], id: &str, dir: PaneMove) -> bool {
-    let mut v = visible_panes(tab, all);
-    if !move_pane(&mut v, id, dir) {
+    let rows = tab_rows(tab, all);
+    let mut flat: Vec<String> = rows.iter().flatten().cloned().collect();
+    if !move_pane(&mut flat, id, dir) {
         return false;
     }
-    tab.members = Some(v);
+    let mut it = flat.into_iter();
+    let rows = rows
+        .iter()
+        .map(|r| it.by_ref().take(r.len()).collect())
+        .collect();
+    tab.rows = Some(rows);
     true
+}
+
+/// Drops `source` on `zone` of `target` in the tab's rows (FR-L18.2) and pins them.
+pub fn drop_pane(
+    tab: &mut PaneTab,
+    all: &[String],
+    source: &str,
+    target: &str,
+    zone: crate::app::ui::pane_drag::DropZone,
+) -> Result<(), crate::app::ui::pane_drag::DropRefused> {
+    let rows = tab_rows(tab, all);
+    tab.rows = Some(crate::app::ui::pane_drag::apply_drop(&rows, source, target, zone)?);
+    Ok(())
 }
 
 /// The tabs of one project and the selected one. Saved per project in the prefs.
@@ -1206,8 +1235,8 @@ impl ProjectPanes {
         &mut self.tabs[i]
     }
 
-    /// A new tab holding the panes shown now, selected.
-    pub fn add_tab(&mut self, current: &[String]) {
+    /// A new tab holding the panes shown now, in their rows, selected.
+    pub fn add_tab(&mut self, current: &[Vec<String>]) {
         let mut n = self.tabs.len() + 1;
         let name = loop {
             let candidate = format!("탭 {n}");
@@ -1218,7 +1247,7 @@ impl ProjectPanes {
         };
         self.tabs.push(PaneTab {
             name,
-            members: Some(current.to_vec()),
+            rows: Some(current.to_vec()),
         });
         self.active = self.tabs.len() - 1;
     }
@@ -1854,13 +1883,17 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_multi_layout_stacks_at_600_and_strips_only_at_phone_width() {
+    fn fr_l18_2_saved_rows_show_above_560_and_the_strip_at_phone_width() {
         let c = WindowSizeClass::Compact;
-        assert_eq!(super::multi_pane_layout(600.0, c), PaneLayout { per_row: 1, paged: false });
-        assert_eq!(super::multi_pane_layout(561.0, c), PaneLayout { per_row: 1, paged: false });
-        assert_eq!(super::multi_pane_layout(560.0, c), PaneLayout { per_row: 1, paged: true });
-        assert_eq!(super::multi_pane_layout(390.0, c), PaneLayout { per_row: 1, paged: true });
-        assert_eq!(super::multi_pane_layout(1024.0, c), PaneLayout { per_row: 2, paged: false });
+        assert!(!super::multi_view_paged(600.0, c));
+        assert!(!super::multi_view_paged(561.0, c));
+        assert!(super::multi_view_paged(560.0, c));
+        assert!(super::multi_view_paged(390.0, c));
+        assert!(!super::multi_view_paged(1024.0, c));
+        // An unreported width: the size class decides.
+        assert!(!super::multi_view_paged(0.0, WindowSizeClass::Expanded));
+        assert!(super::multi_view_paged(0.0, WindowSizeClass::Medium));
+        assert!(super::multi_view_paged(0.0, WindowSizeClass::Compact));
     }
 
     #[test]
@@ -1944,7 +1977,7 @@ mod tests {
         let mut p = Prefs::default();
         p.session_view = Some(SessionView::Single.key().to_string());
         let mut panes = ProjectPanes::default();
-        panes.add_tab(&strings(&["a", "b"]));
+        panes.add_tab(&[strings(&["a", "b"])]);
         panes.select(1);
         p.panes.insert("ember".into(), panes.clone());
         save(&path, &p).unwrap();
@@ -1960,38 +1993,13 @@ mod tests {
         assert!(old.session_view.is_none() && old.panes.is_empty());
     }
 
-    // ---- FR-L18: layout per size class -------------------------------------------------------
-
     #[test]
-    fn fr_l18_panes_two_per_row_on_expanded_one_at_a_time_otherwise() {
-        assert_eq!(
-            pane_layout(WindowSizeClass::Expanded),
-            PaneLayout {
-                per_row: 2,
-                paged: false
-            }
-        );
-        assert_eq!(
-            pane_layout(WindowSizeClass::Medium),
-            PaneLayout {
-                per_row: 1,
-                paged: true
-            }
-        );
-        assert_eq!(
-            pane_layout(WindowSizeClass::Compact),
-            PaneLayout {
-                per_row: 1,
-                paged: true
-            }
-        );
-    }
-
-    #[test]
-    fn fr_l18_pane_rows_chunk_by_columns() {
-        assert_eq!(pane_rows(5, 2), vec![vec![0, 1], vec![2, 3], vec![4]]);
-        assert_eq!(pane_rows(0, 2), Vec::<Vec<usize>>::new());
-        assert_eq!(pane_rows(3, 0), vec![vec![0], vec![1], vec![2]]);
+    fn fr_l18_2_automatic_tab_rows_are_two_to_a_row() {
+        let t = PaneTab::all("탭");
+        let all = strings(&["a", "b", "c", "d", "e"]);
+        assert_eq!(tab_rows(&t, &all), vec![strings(&["a", "b"]), strings(&["c", "d"]), strings(&["e"])]);
+        assert_eq!(tab_rows(&t, &[]), Vec::<Vec<String>>::new());
+        assert_eq!(AUTO_PER_ROW, 2, "no window width changes it");
     }
 
     #[test]
@@ -2352,6 +2360,7 @@ mod tests {
         let mut t = PaneTab::all("탭");
         close_pane(&mut t, &all, "b");
         assert_eq!(visible_panes(&t, &all), ["a", "c"]);
+        assert_eq!(t.rows, Some(vec![strings(&["a"]), strings(&["c"])]), "the rows shown are pinned");
         // A member created later is not forced into a tab that was edited.
         let later = strings(&["a", "b", "c", "d"]);
         assert_eq!(visible_panes(&t, &later), ["a", "c"]);
@@ -2362,21 +2371,27 @@ mod tests {
         let all = strings(&["a", "b", "c"]);
         let mut t = PaneTab {
             name: "탭".into(),
-            members: Some(strings(&["a"])),
+            rows: Some(vec![strings(&["a"])]),
         };
         add_pane(&mut t, &all, "c");
         add_pane(&mut t, &all, "c");
         add_pane(&mut t, &all, "gone");
         assert_eq!(visible_panes(&t, &all), ["a", "c"]);
+        assert_eq!(t.rows, Some(vec![strings(&["a", "c"])]), "into the last row while it has room");
+        let all = strings(&["a", "b", "c", "d", "e"]);
+        let mut full = PaneTab { name: "탭".into(), rows: Some(vec![strings(&["a", "b", "c", "d"])]) };
+        add_pane(&mut full, &all, "e");
+        assert_eq!(full.rows, Some(vec![strings(&["a", "b", "c", "d"]), strings(&["e"])]), "a full row starts a new one");
     }
 
     #[test]
     fn fr_l18_removed_members_drop_out_of_a_saved_tab() {
         let t = PaneTab {
             name: "탭".into(),
-            members: Some(strings(&["a", "x", "b"])),
+            rows: Some(vec![strings(&["a", "x"]), strings(&["y"]), strings(&["b"])]),
         };
         assert_eq!(visible_panes(&t, &strings(&["a", "b"])), ["a", "b"]);
+        assert_eq!(tab_rows(&t, &strings(&["a", "b"])), vec![strings(&["a"]), strings(&["b"])], "an emptied row goes");
     }
 
     #[test]
@@ -2385,6 +2400,40 @@ mod tests {
         let mut t = PaneTab::all("탭");
         assert!(reorder_pane(&mut t, &all, "c", PaneMove::Left));
         assert_eq!(visible_panes(&t, &all), ["a", "c", "b"]);
+        assert_eq!(t.rows, Some(vec![strings(&["a", "c"]), strings(&["b"])]), "the rows keep their shape");
+        assert!(!reorder_pane(&mut t, &all, "a", PaneMove::Left));
+    }
+
+    #[test]
+    fn fr_l18_2_a_drop_pins_the_rows_and_a_refused_one_keeps_them() {
+        use crate::app::ui::pane_drag::{DropRefused, DropZone};
+        let all = strings(&["a", "b", "c"]);
+        let mut t = PaneTab::all("탭");
+        assert_eq!(drop_pane(&mut t, &all, "c", "a", DropZone::Right), Ok(()));
+        assert_eq!(t.rows, Some(vec![strings(&["a", "c", "b"])]));
+        assert_eq!(drop_pane(&mut t, &all, "b", "a", DropZone::Bottom), Ok(()));
+        assert_eq!(t.rows, Some(vec![strings(&["a", "c"]), strings(&["b"])]));
+        assert_eq!(drop_pane(&mut t, &all, "a", "b", DropZone::Center), Ok(()));
+        assert_eq!(t.rows, Some(vec![strings(&["b", "c"]), strings(&["a"])]));
+        let all = strings(&["a", "b", "c", "d"]);
+        let mut three = PaneTab { name: "탭".into(), rows: Some(vec![strings(&["a", "b"]), strings(&["c"]), strings(&["d"])]) };
+        let before = three.clone();
+        assert_eq!(drop_pane(&mut three, &all, "a", "b", DropZone::Top), Err(DropRefused::TooManyRows));
+        assert_eq!(three, before);
+    }
+
+    #[test]
+    fn fr_l18_2_a_flat_members_list_is_read_once_as_rows() {
+        let old: PaneTab = serde_json::from_str(r#"{"name":"탭 1","members":["a","b","c"]}"#).unwrap();
+        assert_eq!(old.rows, Some(vec![strings(&["a", "b"]), strings(&["c"])]));
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(!saved.contains("members"), "written back as rows: {saved}");
+        let again: PaneTab = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again, old);
+        let auto: PaneTab = serde_json::from_str(r#"{"name":"탭 1"}"#).unwrap();
+        assert_eq!(auto.rows, None, "an automatic tab stays automatic");
+        let both: PaneTab = serde_json::from_str(r#"{"name":"t","rows":[["x"]],"members":["a"]}"#).unwrap();
+        assert_eq!(both.rows, Some(vec![strings(&["x"])]), "rows win over the old list");
     }
 
     #[test]
@@ -2392,11 +2441,11 @@ mod tests {
         let mut p = ProjectPanes::default();
         assert_eq!(p.tabs.len(), 1);
         assert_eq!(p.active, 0);
-        p.add_tab(&strings(&["a"]));
+        p.add_tab(&[strings(&["a"])]);
         assert_eq!((p.tabs.len(), p.active), (2, 1), "a new tab is selected");
         assert_eq!(
-            p.tabs[1].members,
-            Some(strings(&["a"])),
+            p.tabs[1].rows,
+            Some(vec![strings(&["a"])]),
             "it saves the panes shown now"
         );
         p.select(9);

@@ -13,6 +13,10 @@ pub const SETTINGS: &str = "설정";
 pub const PLATFORM: &str = "플랫폼 미리보기 전환";
 pub const DEMO_RESET: &str = "데모 초기화";
 pub const SIDEBAR_TOGGLE: &str = "사이드바 접기/펼치기";
+/// The app bar's DarkPyonix mark and the 오늘의 팀 pill (FR-L39, #1179; mockup `aria-label`).
+pub const DASH_OPEN: &str = crate::ui::dash_pull::OPEN_NAME;
+/// The Home dashboard's close button and the pill at its foot (FR-L39, #1179).
+pub const DASH_CLOSE: &str = crate::ui::dash_pull::CLOSE_NAME;
 pub const MENU: &str = "메뉴";
 pub const NEW_CHANNEL: &str = "새 채널";
 pub const MEMBERS: &str = "멤버";
@@ -61,11 +65,11 @@ pub const BASE_PICKER: &str = "기준 브랜치 선택";
 
 /// The reviewed Korean names of the icon-only controls outside the nav menus (those take
 /// `NavMenu::label`).
-pub fn rail_labels() -> [&'static str; 24] {
+pub fn rail_labels() -> [&'static str; 26] {
     [
         THEME, SEARCH, SETTINGS, PLATFORM, DEMO_RESET, SIDEBAR_TOGGLE, MENU, NEW_CHANNEL, MEMBERS,
         MORE, ATTACH, EMOJI, VERSION_CONTROL, PROJECT_SETTINGS, OPEN_SESSION, CLOSE, SEND, SHARE,
-        OTHER_IDE, SESSION_MENU, OPEN_SCREEN, BACK, SCROLL_LEFT, SCROLL_RIGHT,
+        OTHER_IDE, SESSION_MENU, OPEN_SCREEN, BACK, SCROLL_LEFT, SCROLL_RIGHT, DASH_OPEN, DASH_CLOSE,
     ]
 }
 

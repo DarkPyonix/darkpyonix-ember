@@ -15,6 +15,7 @@ pub mod back;
 pub mod channel_owner;
 pub mod channels;
 pub mod components;
+pub mod dash_pull;
 pub mod conversation;
 pub mod editor;
 pub mod editor_actions;

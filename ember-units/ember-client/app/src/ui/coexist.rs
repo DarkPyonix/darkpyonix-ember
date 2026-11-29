@@ -149,6 +149,9 @@ pub struct SharedUi {
     /// A shell navigation (another menu or global search) intercepted while [`routine_form_dirty`]
     /// is true; the 루틴 screen shows the discard confirmation sheet for it (FR-L25, #596).
     pub routine_pending_leave: MutableState<Option<crate::ui::routines::Leave>>,
+    /// Where the Home dashboard is (FR-L39, #1179): pulled down from the top of Home, or opened
+    /// by the app bar's DarkPyonix mark, which lives in the shell, not in Home.
+    pub dash: MutableState<crate::ui::dash_pull::DashPull>,
 }
 
 impl SharedUi {
@@ -174,6 +177,7 @@ impl SharedUi {
             self_update: mutable_state_of(crate::self_update::UpdateState::NotInstalled),
             routine_form_dirty: mutable_state_of(false),
             routine_pending_leave: mutable_state_of(None),
+            dash: mutable_state_of(crate::ui::dash_pull::initial_from_env()),
         }
     }
 

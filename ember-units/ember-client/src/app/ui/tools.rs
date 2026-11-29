@@ -48,6 +48,8 @@ pub const PROJECT_SCOPE_INTRO: &str = "누르면 바로 적용됩니다. 같은 
 pub const SESSION_SCOPE_INTRO: &str = "이 대화에만 적용합니다. 실제 적용 값은 프로젝트, 에이전트, 이 세션 설정 가운데 가장 엄격한 값입니다. 프로젝트나 에이전트가 차단하거나 확인으로 정한 도구는 여기서 더 느슨하게 풀 수 없습니다. 같은 값을 다시 누르면 설정을 지웁니다.";
 pub const SESSION_FOLLOWS: &str = "이 세션은 프로젝트와 에이전트 설정을 따릅니다";
 pub const SESSION_OPEN: &str = "설정";
+/// The conversation top bar's shield button (mockup `data-act="tasheet"`).
+pub const SESSION_TOOLS_BUTTON: &str = "이 세션의 도구 접근";
 pub const OPEN_IN_TOOLS: &str = "도구 화면에서 보기";
 
 /// The section title of a kind (mockup `TL_KIND`).
@@ -492,11 +494,6 @@ pub fn session_tri(a: &ToolAccess, s: &Member) -> Tri {
     }
 }
 
-/// The caption under a row (kept for the callers that only hold the control).
-pub fn tri_caption(t: &Tri) -> String {
-    t.caption.clone()
-}
-
 /// What pressing `pressed` on a control sends, or `None` when nothing changes. The default takes
 /// a new mode only; a project, agent or session pressed on its own mode resets it to unset
 /// (mockup `tlSetLevel`: the same value again clears it). A read-only view, a locked row and a
@@ -813,16 +810,16 @@ mod tests {
         let d = dir();
         let core = project_tri(&a, "core", &d);
         assert_eq!(core.explicit, None);
-        assert_eq!(tri_caption(&core), "설정 안 함 · 기본값 요청 시 확인");
+        assert_eq!(core.caption, "설정 안 함 · 기본값 요청 시 확인");
         let ember = project_tri(&a, "ember", &d);
         assert_eq!(ember.explicit, Some(Allow));
-        assert_eq!(tri_caption(&ember), "세션 1개에 허용");
-        assert_eq!(tri_caption(&project_tri(&a, "site", &d)), "세션 1개에 차단");
+        assert_eq!(ember.caption, "세션 1개에 허용");
+        assert_eq!(project_tri(&a, "site", &d).caption, "세션 1개에 차단");
         let codex = agent_tri(&a, "codex", &d);
         assert_eq!(codex.explicit, Some(Ask));
-        assert_eq!(tri_caption(&codex), "이 에이전트의 세션 1개에 최소 확인");
-        assert_eq!(tri_caption(&agent_tri(&a, "claude-code", &d)), "설정 안 함 · 세션 2개");
-        assert_eq!(tri_caption(&default_tri(&a)), DEFAULT_HINT);
+        assert_eq!(codex.caption, "이 에이전트의 세션 1개에 최소 확인");
+        assert_eq!(agent_tri(&a, "claude-code", &d).caption, "설정 안 함 · 세션 2개");
+        assert_eq!(default_tri(&a).caption, DEFAULT_HINT);
     }
 
     #[test]
@@ -835,7 +832,7 @@ mod tests {
         assert_eq!(t3.explicit, None);
         assert_eq!(t3.follow, Some(Deny));
         assert_eq!(press(true, &t3, Deny), None);
-        assert_eq!(tri_caption(&t3), "프로젝트 차단");
+        assert_eq!(t3.caption, "프로젝트 차단");
         // s2 has an agent ask: allow is not offered, ask and deny are.
         let t2 = session_tri(&a, &d.sessions[1]);
         assert!(!t2.locked);
@@ -1014,7 +1011,7 @@ mod tests {
             TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
-            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN,
+            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON,
         ];
         for k in ToolKind::ALL {
             all.extend([kind_label(k), kind_hint(k), kind_intro(k)]);

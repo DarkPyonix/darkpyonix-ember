@@ -1,16 +1,12 @@
-//! The GitHub card of `FR-L35` and the integration constants of the former Home 연동 area
-//! (`FR-L23`, #498). Moved here from `ui::home` unchanged (FR-L38, #1181): the card is drawn on
-//! the Tools screen's GitHub row (`ui::cr::tools`), and Home no longer has a 연동 area. `ui::home`
-//! re-exports these names so its older callers keep working.
+//! The GitHub card of `FR-L35`, drawn on the Tools screen's GitHub row (`ui::cr::tools`,
+//! FR-L38, #1181). Home has no 연동 area.
 
 use std::time::Duration;
 
 use crate::app::ui::home::UNAVAILABLE;
 
-/// The Home integrations area (FR-L23, #498). Owner decision (2026-11-06): GitHub is the one
-/// integration in scope for November, its auth reuses the session computer's `gh` (Ember stores
-/// no token). Slack, Discord, Linear, calendar and mail come in December or later.
-pub const INTEGRATIONS_TITLE: &str = "연동";
+/// The GitHub integration's card. Its auth reuses the session computer's `gh` (Ember stores no
+/// token).
 pub const GITHUB_NAME: &str = "GitHub";
 pub const GITHUB_NO_INFO: &str = "아직 정보가 없습니다";
 /// A value the server gave as null while GitHub is connected (FR-L35): asked, not known.
@@ -31,25 +27,6 @@ pub const GITHUB_SAMPLE_OFF_REASON: &str = "gh에 로그인되어 있지 않습�
 pub const GITHUB_MAX_REPOS: usize = 3;
 /// CI cells per repository, newest first.
 pub const GITHUB_MAX_CI: usize = 14;
-pub const LATER_PILL: &str = "준비 중입니다";
-pub const LATER_LINE: &str = "12월 이후에 지원합니다";
-/// The services that come after GitHub, in the mockup order.
-pub const LATER_INTEGRATIONS: [&str; 5] = ["Slack", "Discord", "Linear", "캘린더", "메일"];
-
-/// How the 연동 area is laid out at a window width (mockup `.int-grid`, FR-L23, #498).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IntegrationsLayout {
-    /// Above 1279: the wide GitHub card (span 6, two rows) beside the small cards (span 3 each),
-    /// three columns in all. At 1279 and below the GitHub card takes the whole width.
-    pub github_beside: bool,
-    /// Columns of the small 준비 중 cards: two (span 6) above 560, one at 560 and below.
-    pub later_cols: usize,
-}
-
-pub fn integrations_layout(width_dp: f32) -> IntegrationsLayout {
-    IntegrationsLayout { github_beside: width_dp > 1279.0, later_cols: if width_dp > 560.0 { 2 } else { 1 } }
-}
-
 /// The GitHub card's rule row (mockup `.int-rule`, data `develop CI 실패 -> 루틴 'CI 고치기'`).
 /// Event routines (`ScheduleKind::Event { on: EventOn::CiFailed, repository, branch }`) run on a
 /// connected server when a GitHub workflow run fails for the configured repository and branch (not
@@ -849,17 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn fr_l23_integrations_grid_follows_the_mockup_breakpoints() {
-        assert_eq!(integrations_layout(1440.0), IntegrationsLayout { github_beside: true, later_cols: 2 });
-        assert_eq!(integrations_layout(1280.0).github_beside, true);
-        assert_eq!(integrations_layout(1279.0), IntegrationsLayout { github_beside: false, later_cols: 2 });
-        assert_eq!(integrations_layout(1024.0), IntegrationsLayout { github_beside: false, later_cols: 2 });
-        assert_eq!(integrations_layout(768.0), IntegrationsLayout { github_beside: false, later_cols: 2 });
-        assert_eq!(integrations_layout(560.0), IntegrationsLayout { github_beside: false, later_cols: 1 });
-        assert_eq!(integrations_layout(390.0), IntegrationsLayout { github_beside: false, later_cols: 1 });
-    }
-
-    #[test]
     fn fr_l23_ci_rule_links_to_routines_and_states_it_runs_on_ci_failure() {
         assert_eq!(CI_RULE_WHEN, "CI 실패");
         assert_eq!(CI_RULE_LINK, "루틴 보기");
@@ -868,17 +834,6 @@ mod tests {
         assert!(CI_RULE_NOTE.contains("서버에 연결된"));
         assert!(!CI_RULE_NOTE.contains("준비 중"));
         for s in [CI_RULE_WHEN, CI_RULE_THEN, CI_RULE_NOTE, CI_RULE_LINK] {
-            assert!(!s.contains('\u{2014}'));
-        }
-    }
-
-    #[test]
-    fn fr_l23_other_integrations_are_coming_soon() {
-        assert_eq!(LATER_INTEGRATIONS, ["Slack", "Discord", "Linear", "캘린더", "메일"]);
-        assert_eq!(LATER_PILL, "준비 중입니다");
-        assert_eq!(LATER_LINE, "12월 이후에 지원합니다");
-        assert_eq!(INTEGRATIONS_TITLE, "연동");
-        for s in [LATER_LINE, GITHUB_LOGIN_HINT, GITHUB_INSTALL_HINT, GITHUB_NO_INFO, GITHUB_NO_ACTIVITY] {
             assert!(!s.contains('\u{2014}'));
         }
     }

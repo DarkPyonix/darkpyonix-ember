@@ -559,7 +559,6 @@ impl ToolKind {
 
     /// The `{kind}` segment of `PUT /api/tools/{kind}/{id}/access`: the section's key in the
     /// `GET /api/tools` body.
-    // contract: #1169 (the path segment is assumed to be the section key of the GET body)
     pub fn path_segment(self) -> &'static str {
         match self {
             ToolKind::Integration => "integrations",
@@ -580,7 +579,6 @@ pub struct ToolAccess {
     pub projects: std::collections::BTreeMap<String, ToolMode>,
     #[serde(default)]
     pub agents: std::collections::BTreeMap<String, ToolMode>,
-    // contract: #1169 (the session level is being added on the server)
     #[serde(default)]
     pub sessions: std::collections::BTreeMap<String, ToolMode>,
 }
@@ -615,7 +613,6 @@ impl ToolAccess {
 /// One row of `GET /api/tools`. `id`, `name` and `access` are the contract; the other fields are
 /// optional display details the screen shows when the server sends them, and unknown fields are
 /// ignored.
-// contract: #1169 (only id, name, access and the GitHub row's status_path are agreed)
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ToolEntry {
     pub id: String,
@@ -676,7 +673,6 @@ pub enum AccessScope {
 /// The body of `PUT /api/tools/{kind}/{id}/access` (owner only): one scoped mode. `id` names the
 /// project, the agent kind or the session and is absent for the default; `mode` null resets that
 /// entry to unset.
-// contract: #1169 ({ scope: default|project|agent|session, id?, mode | null })
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolAccessEdit {
     pub scope: AccessScope,

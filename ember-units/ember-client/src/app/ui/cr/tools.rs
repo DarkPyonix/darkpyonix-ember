@@ -53,18 +53,23 @@ pub enum Load {
     Failed(String),
 }
 
+/// Demo mode (`crate::app::demo`): the only time the screen shows the sample catalog.
 fn is_demo() -> bool {
-    try_services().is_none_or(|s| s.demo.is_some())
+    try_services().is_some_and(|s| s.demo.is_some())
 }
 
-/// Read `GET /api/tools` into `state`. The demo and a capture show the mockup's sample.
+/// Read `GET /api/tools` into `state`. Demo mode shows the demo's catalog.
 fn load(state: MutableState<Load>, sample: bool) {
-    if sample || try_services().is_none() {
+    if sample {
         state.set(Load::Ready(crate::app::demo::tools_catalog()));
         return;
     }
+    let Some(s) = try_services() else {
+        state.set(Load::Failed(LOAD_FAILED.to_string()));
+        return;
+    };
     run_shared(
-        async move { crate::app::services::services().client.api().tools().await.map_err(|e| e.to_string()) },
+        async move { s.client.api().tools().await.map_err(|e| e.to_string()) },
         move |r| {
             state.set(match r {
                 Ok(c) => Load::Ready(c),
@@ -75,10 +80,10 @@ fn load(state: MutableState<Load>, sample: bool) {
 }
 
 fn load_who(who: MutableState<Option<crate::core::api::Whoami>>) {
-    if is_demo() {
+    let Some(s) = try_services().filter(|s| s.demo.is_none()) else {
         return;
-    }
-    run_shared(async move { crate::app::services::services().whoami().await }, move |w| who.set(w));
+    };
+    run_shared(async move { s.whoami().await }, move |w| who.set(w));
 }
 
 /// Apply one edit to the held catalog at once, then send it. A failed call says so and reads the
@@ -90,13 +95,17 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
         catalog.set(Load::Ready(c));
     }
     error.set(None);
-    if sample || try_services().is_none() {
+    if sample {
         return;
     }
+    let Some(s) = try_services() else {
+        error.set(Some(SAVE_FAILED.to_string()));
+        load(catalog, false);
+        return;
+    };
     run_shared(
         async move {
-            crate::app::services::services()
-                .client
+            s.client
                 .api()
                 .set_tool_access(target.kind, &target.id, &edit)
                 .await
@@ -115,10 +124,10 @@ fn send_edit(catalog: MutableState<Load>, error: MutableState<Option<String>>, t
 }
 
 /// The projects, agent kinds and sessions the sheets list, from the client's state (archived
-/// sessions left out). Without a client (a probe), the demo's two projects.
+/// sessions left out).
 pub fn directory() -> Directory {
     let Some(s) = try_services() else {
-        return Directory { projects: vec!["demo-project".into(), "second-project".into()], ..Default::default() };
+        return Directory::default();
     };
     let _ = s.ui.live.launcher.get();
     s.client.read(|st| {
@@ -148,8 +157,8 @@ pub fn member_of(r: &crate::core::wire::SessionRecord) -> Member {
 /// The catalog for a list outside the Tools screen (the project settings, the session sheet and
 /// card): read once per mount, the demo's sample in demo mode.
 pub fn remember_catalog(key: &str) -> MutableState<Load> {
-    let sample = is_demo() || try_services().is_none();
-    // The sample is there at once, so a demo list and a probe never show 불러오는 중.
+    let sample = is_demo();
+    // In demo mode the demo's catalog is there at once, so the list never shows 불러오는 중.
     let catalog = remember_with_key(key.to_string(), || {
         mutable_state_of(if sample { Load::Ready(crate::app::demo::tools_catalog()) } else { Load::Loading })
     });

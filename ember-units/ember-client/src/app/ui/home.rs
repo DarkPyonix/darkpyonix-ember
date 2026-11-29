@@ -21,9 +21,6 @@ pub const UNAVAILABLE: &str = "준비 중입니다";
 /// The built-in project that holds Home chats by default (FR-L13).
 pub const DEFAULT_PROJECT: &str = "기본 프로젝트";
 
-/// The GitHub card and the old 연동 area moved to `ui::github_card` (FR-L38, #1181); these
-/// names stay reachable from here for the callers that use them.
-pub use crate::app::ui::github_card::*;
 
 /// A local file reference staged for the next Home message. No file data is uploaded.
 #[derive(Clone, Debug, PartialEq, Eq)]

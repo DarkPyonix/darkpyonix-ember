@@ -2078,8 +2078,9 @@ fn env_row_icon(key: &str) -> &'static str {
     }
 }
 
-/// The right panel of the single view (environment, context, outputs, changes).
-pub fn InfoPanel(session: &str) {
+/// The right panel of the single view (environment, 도구 접근, context, outputs, changes).
+/// `tools_open` is the conversation's 도구 접근 sheet, opened by the card's 설정.
+pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     let ui = shared_ui().clone();
     let p = ember_theme().palette;
     let sid = session.to_string();
@@ -2138,11 +2139,8 @@ pub fn InfoPanel(session: &str) {
     );
     let mode_str = mode_chip_label(approve_all);
     let comp_str = comp_now.unwrap_or_else(|| "mac-mini".to_string());
-    // 도구 접근 (FR-L38, owner 2026-11-29): the card's counts and the sheet that sets this
-    // session's own level. `EMBER_CR_SESSION_TOOLS=1` opens the sheet for captures.
+    // 도구 접근 (FR-L38, owner 2026-11-29): the card's counts; its 설정 opens the sheet.
     let tools_member = super::tools::session_member(&sid);
-    let tools_open = remember_with_key(sid.clone(), || mutable_state_of(crate::app::ui::tools::session_sheet_from_env()));
-    let (sheet_member, sheet_open) = (tools_member.clone(), tools_open.clone());
 
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new()
                 .fill_max_width()
@@ -2359,9 +2357,6 @@ pub fn InfoPanel(session: &str) {
                     }
                 }) };
         }) };
-    if let Some(m) = &sheet_member {
-        super::tools::SessionToolsSheet(m, sheet_open);
-    }
 }
 
 /// One member's conversation with the right panel (inline on expanded, a sheet elsewhere).
@@ -2377,6 +2372,13 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let panel_visible = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() != Some("0"))
     });
+    // The conversation's 도구 접근 sheet (FR-L38, mockup `taOpen`): opened by the top bar's shield
+    // button and by the right panel card's 설정. `EMBER_CR_SESSION_TOOLS=1` opens it for captures.
+    let tools_open = remember_with_key(format!("{sid}:tools"), || {
+        mutable_state_of(crate::app::ui::tools::session_sheet_from_env())
+    });
+    let tools_member = super::tools::session_member(&sid);
+    let tools_sheet_open = tools_open.clone();
     use_leases_cr(std::slice::from_ref(&sid), focus.as_deref());
     let wide = window.class == compose_rust::WindowSizeClass::Expanded;
 
@@ -2402,6 +2404,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
             let sid_sh = sid.clone();
             let info_btn = info_open.clone();
             let pv_btn = panel_visible.clone();
+            let tools_btn = tools_open.clone();
+            let (tools_p, tools_sh) = (tools_open.clone(), tools_open.clone());
             let show_inline = wide && panel_visible.get();
             let back_cb = on_back.clone();
             let m_opt = member_info.clone();
@@ -2449,6 +2453,20 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                     }
                                     super::conversation::SessionComputerMenu(&sid_comp, true);
                                     super::conversation::ConversationActionsMenu(&sid_actions);
+                                    // `data-act="tasheet"`: this session's 도구 접근.
+                                    let to = tools_btn.clone();
+                                    NamedClickable(
+                                        crate::app::ui::tools::SESSION_TOOLS_BUTTON,
+                                        Modifier::new()
+                                            .size(H_CTL, H_CTL)
+                                            .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
+                                            .background(paint(p.surface))
+                                            .border(1.0, paint(p.line))
+                                            .shape_role(ShapeRole::Full),
+                                        Alignment::Center,
+                                        move || to.set(true),
+                                        || NavIcon(ICON_SHIELD_SVG, p.text_2.to_argb(), 16.0),
+                                    );
                                     let io = info_btn.clone();
                                     let pv = pv_btn.clone();
                                     IconButton(IconRole::Sidebar, true, move || {
@@ -2472,7 +2490,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                 .fill_max_height()
                                 .background(paint(p.line))) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(INFO_PANEL_W).fill_max_height(), content = move || {
-                                InfoPanel(&sid_p);
+                                InfoPanel(&sid_p, tools_p.clone());
                             }) };
                     }
                 }) };
@@ -2486,12 +2504,15 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                     None,
                     move || {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(PANE_H), content = move || {
-                                InfoPanel(&sid_sh);
+                                InfoPanel(&sid_sh, tools_sh.clone());
                             }) };
                     },
                 );
             }
         }) };
+    if let Some(m) = &tools_member {
+        super::tools::SessionToolsSheet(m, tools_sheet_open);
+    }
 }
 
 fn KpiCard(title: &str, value: &str, sub: &str, tone: Option<Color>) {

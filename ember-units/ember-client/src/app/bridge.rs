@@ -215,7 +215,7 @@ pub fn request_usage_summary() {
     s.spawn(async move { fetch_usage_summary(s).await });
 }
 
-pub use crate::app::ui::home::{should_fetch_github, should_poll_github, GITHUB_MIN_GAP};
+use crate::app::ui::github_card::{should_fetch_github, should_poll_github, GITHUB_MIN_GAP};
 static GITHUB_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 #[cfg(test)]
 static GITHUB_REQUEST_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -232,7 +232,7 @@ pub fn request_github_summary() {
     #[cfg(test)]
     GITHUB_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let s = services();
-    if s.demo.is_some() || crate::app::ui::home::github_sample_from_env().is_some() {
+    if s.demo.is_some() || crate::app::ui::github_card::github_sample_from_env().is_some() {
         return;
     }
     s.spawn(async move { fetch_github(services(), true).await });
@@ -242,7 +242,7 @@ pub fn request_github_summary() {
 /// server cache time (90 s). When `force = true` (Tools opened or shown again), the fetch runs at once,
 /// ignoring the cooldown. A failed call keeps the last answer.
 async fn fetch_github(s: &'static Services, force: bool) {
-    if s.demo.is_some() || crate::app::ui::home::github_sample_from_env().is_some() {
+    if s.demo.is_some() || crate::app::ui::github_card::github_sample_from_env().is_some() {
         return;
     }
     {
@@ -256,7 +256,7 @@ async fn fetch_github(s: &'static Services, force: bool) {
     }
     let got = s.client.api().github_summary().await.map_err(|e| e.to_string());
     let old = s.ui.live.github.get_untracked();
-    let new = crate::app::ui::home::GithubFetch::settle(&old, got.map(|g| crate::app::ui::home::github_state_from(&g)));
+    let new = crate::app::ui::github_card::GithubFetch::settle(&old, got.map(|g| crate::app::ui::github_card::github_state_from(&g)));
     if new != old {
         s.ui.live.github.set(new);
     }

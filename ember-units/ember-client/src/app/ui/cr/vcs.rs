@@ -6889,21 +6889,21 @@ mod tests {
         // 1. Author of PR 412 is "BREW". When signed in as "BREW", self-approval is blocked.
         let mut gh = crate::app::demo::github_state();
         gh.account = Some("BREW".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh));
         let text = text_of(prs_sample_wide);
         assert!(text.contains(PR_SELF_APPROVAL_DISALLOWED), "{text}");
 
         // 2. Leading @ and case-insensitive: "@brew" is also blocked.
         let mut gh2 = crate::app::demo::github_state();
         gh2.account = Some("@brew".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh2));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh2));
         let text2 = text_of(prs_sample_wide);
         assert!(text2.contains(PR_SELF_APPROVAL_DISALLOWED), "{text2}");
 
         // 3. Different user: approval is allowed, no error message displayed.
         let mut gh3 = crate::app::demo::github_state();
         gh3.account = Some("other_user".to_string());
-        s.ui.live.github.set(crate::app::ui::home::GithubFetch::Loaded(gh3));
+        s.ui.live.github.set(crate::app::ui::github_card::GithubFetch::Loaded(gh3));
         let text3 = text_of(prs_sample_wide);
         assert!(!text3.contains(PR_SELF_APPROVAL_DISALLOWED), "{text3}");
 

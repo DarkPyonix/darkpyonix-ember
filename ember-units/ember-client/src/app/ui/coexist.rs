@@ -59,7 +59,7 @@ pub struct SharedLive {
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
     /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
-    pub github: MutableState<crate::app::ui::home::GithubFetch>,
+    pub github: MutableState<crate::app::ui::github_card::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
     pub project_day: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<UsageSummary>>>,
 }

@@ -1,6 +1,6 @@
-"""Runs the dpx/agents transcript parsers over the shared vectors in ember/vectors/transcripts/.
+"""Runs the dpx/agents transcript parsers over the shared vectors in ember-units/ember-server/vectors/transcripts/.
 
-The vectors' expected.json is the normalised form (ember/vectors/transcripts/SCHEMA.md). These
+The vectors' expected.json is the normalised form (ember-units/ember-server/vectors/transcripts/SCHEMA.md). These
 adapters are display parsers that summarise tool calls instead of keeping them, so the
 comparison is a projection of it: the ordered (role, text) of plain user/assistant messages,
 the cwd, and the title where the file names one.

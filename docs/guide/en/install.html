@@ -117,7 +117,7 @@ git checkout develop</code></pre>
     <h2 id="server">ember server, on the main server</h2>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/server
+<pre><code><span class="k">cd</span> ember-units/ember-server
 cargo build --release --locked
 ./target/release/ember-server</code></pre>
     </figure>
@@ -294,7 +294,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
     </div>
     <p>
       The full list, with every variable the server reads, is the comment at the top of
-      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember/server/src/main.rs"><code>ember/server/src/main.rs</code></a>.
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-server/src/main.rs"><code>ember-units/ember-server/src/main.rs</code></a>.
     </p>
 
     <h3 id="server-outside">A device outside your network</h3>
@@ -354,7 +354,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/node
+<pre><code><span class="k">cd</span> ember-units/ember-node
 cargo build --release --locked
 <span class="k">export</span> EMBER_NODE_TOKEN=<span class="s">"$(openssl rand -hex 32)"</span>   <span class="c"># keep it: the server needs it</span>
 ./target/release/ember-node</code></pre>
@@ -391,7 +391,7 @@ cargo build --release --locked
       The state directory holds <code>local.json</code> (how programs on this computer find the
       node), <code>transport.key</code> (its peer identity), <code>allowed-peers</code> and, once
       registered, <code>hub.json</code>. The full list of variables is the comment at the top of
-      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember/node/src/main.rs"><code>ember/node/src/main.rs</code></a>.
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-node/src/main.rs"><code>ember-units/ember-node/src/main.rs</code></a>.
     </p>
 
     <h2 id="client">The client</h2>
@@ -403,7 +403,7 @@ cargo build --release --locked
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/app
+<pre><code><span class="k">cd</span> ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
@@ -418,7 +418,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
         <tbody>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>The main server.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS data dir&gt;/ember</code></td><td>The client's cache (<code>client-cache.json</code>), preferences (<code>prefs.json</code>) and <code>exports/</code>. The OS data directory is <code>~/Library/Application Support</code> on macOS and <code>~/.local/share</code> on Linux.</td></tr>
-          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_app=info,ember_client=info</code></td><td>Log filter.</td></tr>
+          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>Log filter.</td></tr>
           <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
         </tbody>
       </table>

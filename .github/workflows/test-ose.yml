@@ -30,6 +30,10 @@ jobs:
     name: Check product.json
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      # Downloads from raw.githubusercontent.com send this token (a higher rate limit than
+      # anonymous requests, which failed with 429).
+      GITHUB_TOKEN: ${{ github.token }}
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       node: ${{ steps.version.outputs.node }}
@@ -42,7 +46,7 @@ jobs:
         name: Resolve Code-OSS tag and its Node version
         run: |
           tag="$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
-          node="$(curl -fsSL "https://raw.githubusercontent.com/microsoft/vscode/$tag/.nvmrc" | tr -d '[:space:]v')"
+          node="$(curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $GITHUB_TOKEN" "https://raw.githubusercontent.com/microsoft/vscode/$tag/.nvmrc" | tr -d '[:space:]v')"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "node=$node" >> "$GITHUB_OUTPUT"
           echo "Code-OSS $tag, Node $node"
@@ -172,11 +176,15 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.product.outputs.live_matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # 60 was enough for the editor crates alone; the tests now build the whole client crate.
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The D58 client crate links Compose. The live OSE tests do not open a native window.
+      # Compose publishes no Intel Mac renderer, so use its mock renderer on that runner.
+      OSE_LIVE_CARGO_ARGS: ${{ matrix.target == 'darwin-x64' && '--features=compose-rust/mock-renderer' || '' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -200,15 +208,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            ember/editor-conn
-            ember/editor
+          workspaces: ember-units/ember-client
+
+      # The live tests are tests of the one client crate (INTENT D58), so their binaries link
+      # the whole library: the compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
+      - name: Renderer system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
 
       - name: Live connection test (handshake, management, files, extension host)
-        run: cargo test --locked --manifest-path ember/editor-conn/Cargo.toml --test live_ose -- --ignored --nocapture
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_ose -- --ignored --nocapture
 
       - name: Live session tests (diagnostics, save, external change, explorer)
-        run: cargo test --locked --manifest-path ember/editor/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1 --skip live_session_probe_hover_codelens_inline
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1 --skip live_session_probe_hover_codelens_inline
 
       - name: Editor bridges and window flow, live (FR-E12)
         # #32 phase A steps 2 and 3: hover, CodeLens and inline completion from the probe extension,
@@ -216,8 +228,8 @@ jobs:
         # run (gates change in their own PR).
         continue-on-error: true
         run: |
-          cargo test --locked --manifest-path ember/editor/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1 live_session_probe_hover_codelens_inline
-          cargo test --locked --manifest-path ember/editor/Cargo.toml --test live_window_flow -- --ignored --nocapture --test-threads 1
+          cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_session -- --ignored --nocapture --test-threads 1 live_session_probe_hover_codelens_inline
+          cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test live_window_flow -- --ignored --nocapture --test-threads 1
 
       - uses: actions/setup-python@v6
         with:
@@ -228,10 +240,10 @@ jobs:
         # Open VSX, a variable is read and the run continues. Not a gate until its first green run
         # (gates change in their own PR); the leader flips it after that run.
         continue-on-error: true
-        run: cargo test --locked --manifest-path ember/editor/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_42_live_debug -- --ignored --nocapture
 
       - name: Live extension scan (FR-L31.14)
-        run: cargo test --locked --manifest-path ember/editor/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
+        run: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test fr_l31_14_live_extensions -- --ignored --nocapture
 
       - uses: actions/setup-node@v5
         with:
@@ -253,7 +265,7 @@ jobs:
         continue-on-error: true
         env:
           OSE_REGRESS_OUT: ${{ runner.temp }}/regress-out
-          OSE_REGRESS_CLIENT: cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
+          OSE_REGRESS_CLIENT: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
         run: .github/scripts/ose/regress.sh "${{ steps.ose.outputs.dir }}"
 
       - name: Extension deep checks (NFR-W1)
@@ -263,7 +275,7 @@ jobs:
         env:
           OSE_REGRESS_MODE: deep
           OSE_REGRESS_OUT: ${{ runner.temp }}/regress-deep-out
-          OSE_REGRESS_CLIENT: cargo test --locked --manifest-path ember/editor/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
+          OSE_REGRESS_CLIENT: cargo test --locked ${{ env.OSE_LIVE_CARGO_ARGS }} --manifest-path ember-units/ember-client/Cargo.toml --test nfr_w1_extension_regression -- --ignored --nocapture
         run: .github/scripts/ose/regress.sh "${{ steps.ose.outputs.dir }}"
 
       - name: Keep the regression results

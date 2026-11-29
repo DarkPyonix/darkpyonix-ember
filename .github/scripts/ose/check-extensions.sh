@@ -61,4 +61,7 @@ done
 theme_id="$(jq -r '.publisher + "." + .name' "$repo/extensions/vscode-darkpyonix-theme/package.json")"
 grep -qF "pub const THEME_EXTENSION: &str = \"$theme_id\";" "$server_rs" \
   || fail "THEME_EXTENSION in $server_rs is not the theme's id $theme_id"
+theme_version="$(jq -r '.version' "$repo/extensions/vscode-darkpyonix-theme/package.json")"
+grep -qF "pub const THEME_VERSION: &str = \"$theme_version\";" "$server_rs" \
+  || fail "THEME_VERSION in $server_rs is not the theme's version $theme_version (the shipped VSIX is named by it)"
 echo "check-extensions: PASS"

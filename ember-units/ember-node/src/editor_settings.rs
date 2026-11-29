@@ -24,9 +24,12 @@
 //!    2026-11-30), except what the runtime has built in ([`OSE_BUILTIN_EXTENSIONS`] for `ose`);
 //!    with a DarkPyonix colour theme, its light and dark pair as the preferred themes. The
 //!    manager puts the theme and settings in the runtime's defaults, so a user's own setting
-//!    wins. When the manager refuses the extensions (422 `extension_failed`, or 409 while it
-//!    takes none for that runtime) the extensions field fails with its reason and the theme and
-//!    settings are sent again without the extensions.
+//!    wins. An extension the server shipped a VSIX for ([`BundledVsix`], the DarkPyonix theme)
+//!    names it by SHA-256 (`vsix`); the node checks the file's hash and stores it in the manager
+//!    first (`PUT /api/editor/vsix/{sha256}`), and on a 422 `vsix_missing` stores it again and
+//!    sends the presets once more (core FR-M10, #172). When the manager refuses the extensions
+//!    (422, or 409) the extensions field fails with its reason and the theme and settings are
+//!    sent again without the extensions.
 //! 3. answers an [`ApplyReport`]: per field whether it was applied and why not.
 //!
 //! The last settings and report are kept in `<state dir>/editor-settings.json` (0600) and applied
@@ -50,7 +53,8 @@ use serde_json::{Map, Value};
 use crate::api::{ApiError, Node};
 use crate::client::{ClientError, NodeClient};
 use crate::editor_manager::{
-    tail, EditorExtension, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource, OSE_RELEASE,
+    tail, valid_sha256, EditorExtension, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource,
+    OSE_RELEASE, VSIX_MAX,
 };
 use crate::proto::ErrorCode;
 
@@ -148,6 +152,43 @@ pub struct NodeEditorSettings {
     /// Further editor defaults, passed as the presets' `settings`.
     #[serde(default)]
     pub settings: Map<String, Value>,
+    /// The VSIX files the server ships for extensions of the set that are on no gallery (the
+    /// DarkPyonix theme, SPEC FR-W6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vsix: Vec<BundledVsix>,
+}
+
+/// A VSIX the server ships, sent to the node on the settings channel (SPEC FR-W6): the
+/// extension id, the SHA-256 of the file (64 lower-case hex) and the file, base64.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundledVsix {
+    pub id: String,
+    pub sha256: String,
+    pub data: String,
+}
+
+impl std::fmt::Debug for BundledVsix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BundledVsix").field("id", &self.id).field("sha256", &self.sha256).field("data", &self.data.len()).finish()
+    }
+}
+
+/// The most VSIX files in one record.
+pub const VSIX_COUNT_MAX: usize = 8;
+
+impl BundledVsix {
+    /// The file's bytes, once their SHA-256 is the one named (SPEC FR-W6).
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(self.data.as_bytes())
+            .map_err(|e| format!("{}의 VSIX를 읽을 수 없습니다: {e}", self.id))?;
+        if hex::encode(Sha256::digest(&bytes)) != self.sha256 {
+            return Err(format!("{}의 VSIX 해시가 맞지 않습니다", self.id));
+        }
+        Ok(bytes)
+    }
 }
 
 /// Checks the parts of a record both the server and the node refuse: extension ids and versions,
@@ -163,6 +204,9 @@ pub fn validate_parts(
     }
     for e in extensions {
         crate::ose::extension_spec(&e.id, e.version.as_deref()).map_err(|m| format!("{}: {m}", e.id))?;
+        if e.vsix.is_some() {
+            return Err(format!("{}: vsix is set by the node, not in the record", e.id));
+        }
     }
     if let Some(t) = theme {
         if t.trim().is_empty() || t.chars().count() > THEME_MAX || t.chars().any(char::is_control) {
@@ -183,7 +227,20 @@ pub fn validate_parts(
 impl NodeEditorSettings {
     /// See [`validate_parts`].
     pub fn validate(&self) -> Result<(), String> {
-        validate_parts(self.editor_server, self.script.as_deref(), &self.extensions, self.theme.as_deref())
+        validate_parts(self.editor_server, self.script.as_deref(), &self.extensions, self.theme.as_deref())?;
+        if self.vsix.len() > VSIX_COUNT_MAX {
+            return Err(format!("at most {VSIX_COUNT_MAX} VSIX files"));
+        }
+        for v in &self.vsix {
+            crate::ose::extension_spec(&v.id, None).map_err(|m| format!("{}: {m}", v.id))?;
+            if !valid_sha256(&v.sha256) {
+                return Err(format!("{}: sha256 must be 64 lower-case hex characters", v.id));
+            }
+            if v.data.len() > VSIX_MAX / 3 * 4 + 4 {
+                return Err(format!("{}: the VSIX is over {VSIX_MAX} bytes", v.id));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -322,6 +379,7 @@ fn manager_reason(e: &ManagerError) -> String {
         ManagerError::NotInstalled(_) => NO_MANAGER.to_string(),
         ManagerError::Unreachable(m) => format!("DarkPyonix 매니저에 연결할 수 없습니다: {m}"),
         ManagerError::Refused { status, error } => format!("DarkPyonix 매니저가 거절했습니다 ({status}): {error}"),
+        ManagerError::VsixMissing(error) => format!("DarkPyonix 매니저에 VSIX가 없습니다: {error}"),
     }
 }
 
@@ -399,8 +457,8 @@ async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSett
 /// FR-W7a). Pure, for tests.
 ///
 /// - `extensions`: the set the server sent, for every runtime, without the ones `ose` has built
-///   in ([`OSE_BUILTIN_EXTENSIONS`]), so the manager never fetches the DarkPyonix theme from a
-///   gallery for OSE.
+///   in ([`OSE_BUILTIN_EXTENSIONS`]); an extension the server shipped a VSIX for carries its
+///   `vsix` (the SHA-256), so the manager installs that file instead of asking a gallery.
 /// - `theme`: as sent (the manager makes it the `workbench.colorTheme` default).
 /// - `settings`: as sent; with a DarkPyonix theme, [`PREFERRED_DARK`] and [`PREFERRED_LIGHT`]
 ///   default to its dark and light labels unless the settings name them, as OSE's built-in copy
@@ -409,7 +467,16 @@ pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
     let builtin = |id: &str| {
         s.editor_server == EditorServer::CodeOse && OSE_BUILTIN_EXTENSIONS.iter().any(|b| b.eq_ignore_ascii_case(id))
     };
-    let extensions = s.extensions.iter().filter(|e| !builtin(e.id.as_str())).cloned().collect();
+    let extensions = s
+        .extensions
+        .iter()
+        .filter(|e| !builtin(e.id.as_str()))
+        .map(|e| {
+            let mut e = e.clone();
+            e.vsix = s.vsix.iter().find(|v| v.id.eq_ignore_ascii_case(&e.id)).map(|v| v.sha256.clone());
+            e
+        })
+        .collect();
     let mut settings = s.settings.clone();
     if matches!(s.theme.as_deref(), Some(DARK_THEME | LIGHT_THEME)) {
         settings.entry(PREFERRED_DARK).or_insert_with(|| Value::from(DARK_THEME));
@@ -418,16 +485,57 @@ pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
     EditorPresets { extensions: Some(extensions), theme: s.theme.clone(), settings: Some(settings) }
 }
 
-/// Sends the presets of `s` (step 2) and answers the extensions, theme and settings fields.
+/// Stores in the manager every VSIX the presets name (`PUT /api/editor/vsix/{sha256}`), after
+/// checking each file's hash. An extension whose VSIX fails is taken out of `presets`, and the
+/// reasons are answered.
+async fn upload_vsix(client: &ManagerClient, s: &NodeEditorSettings, presets: &mut EditorPresets) -> Vec<String> {
+    let mut failed = Vec::new();
+    let Some(list) = presets.extensions.as_mut() else { return failed };
+    let mut keep = Vec::with_capacity(list.len());
+    for e in list.drain(..) {
+        let Some(sha) = e.vsix.as_deref() else {
+            keep.push(e);
+            continue;
+        };
+        let Some(b) = s.vsix.iter().find(|v| v.sha256 == sha) else {
+            keep.push(e);
+            continue;
+        };
+        let stored = match b.bytes() {
+            Ok(bytes) => client.put_vsix(sha, bytes).await.map_err(|err| format!("{}의 VSIX를 넘기지 못했습니다: {}", e.id, manager_reason(&err))),
+            Err(m) => Err(m),
+        };
+        match stored {
+            Ok(()) => keep.push(e),
+            Err(m) => failed.push(m),
+        }
+    }
+    *list = keep;
+    failed
+}
+
+/// Sends the presets of `s` (step 2) and answers the extensions, theme and settings fields. The
+/// VSIX files go first; a 422 `vsix_missing` stores them again and sends the presets once more.
 async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (FieldReport, FieldReport, FieldReport) {
     let runtime = s.editor_server.runtime();
-    let mut extensions = FieldReport::ok();
-    let presets = presets_for(s);
-    let first = client.put_presets(runtime, &presets).await;
-    match first {
-        Ok(_) => (extensions, FieldReport::ok(), FieldReport::ok()),
-        Err(ManagerError::Refused { status: 409 | 422, error }) if presets.extensions.as_ref().is_some_and(|e| !e.is_empty()) => {
-            extensions = FieldReport::failed(format!("확장을 설치하지 못했습니다: {error}"));
+    let mut presets = presets_for(s);
+    let mut problems = upload_vsix(client, s, &mut presets).await;
+    let mut result = client.put_presets(runtime, &presets).await;
+    if matches!(result, Err(ManagerError::VsixMissing(_))) {
+        problems.extend(upload_vsix(client, s, &mut presets).await);
+        result = client.put_presets(runtime, &presets).await;
+    }
+    let has_extensions = presets.extensions.as_ref().is_some_and(|e| !e.is_empty());
+    let failed = |problems: &[String], more: Option<String>| {
+        let mut all = problems.to_vec();
+        all.extend(more);
+        FieldReport::failed(format!("확장을 설치하지 못했습니다: {}", all.join("; ")))
+    };
+    match result {
+        Ok(_) if problems.is_empty() => (FieldReport::ok(), FieldReport::ok(), FieldReport::ok()),
+        Ok(_) => (failed(&problems, None), FieldReport::ok(), FieldReport::ok()),
+        Err(ManagerError::Refused { status: 409 | 422, error } | ManagerError::VsixMissing(error)) if has_extensions => {
+            let extensions = failed(&problems, Some(error));
             // The theme and settings do not depend on the extensions: send them again alone.
             let rest = EditorPresets { extensions: None, ..presets };
             match client.put_presets(runtime, &rest).await {
@@ -440,10 +548,7 @@ async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (Field
         }
         Err(e) => {
             let r = FieldReport::failed(manager_reason(&e));
-            if extensions.applied {
-                extensions = r.clone();
-            }
-            (extensions, r.clone(), r)
+            (r.clone(), r.clone(), r)
         }
     }
 }
@@ -651,7 +756,7 @@ mod tests {
 
     #[test]
     fn fr_w7a_validate_refuses_bad_ids_and_a_missing_script() {
-        let ext = |id: &str| EditorExtension { id: id.into(), version: None };
+        let ext = |id: &str| EditorExtension { id: id.into(), version: None, vsix: None };
         assert!(validate_parts(EditorServer::CodeOse, None, &[ext("redhat.vscode-yaml")], Some("DarkPyonix Dark")).is_ok());
         assert!(validate_parts(EditorServer::CodeOse, None, &[ext("../x")], None).is_err());
         assert!(validate_parts(EditorServer::ManualScript, None, &[], None).is_err());
@@ -666,7 +771,7 @@ mod tests {
     /// settings name them.
     #[test]
     fn fr_w6_presets_carry_the_set_to_every_runtime() {
-        let ext = |id: &str| EditorExtension { id: id.into(), version: None };
+        let ext = |id: &str| EditorExtension { id: id.into(), version: None, vsix: None };
         let set = vec![ext("DarkPyonix.vscode-darkpyonix-theme"), ext("redhat.vscode-yaml")];
         let s = |server: EditorServer| NodeEditorSettings {
             editor_server: server,
@@ -689,6 +794,16 @@ mod tests {
         assert_eq!(presets_for(&own).settings.unwrap()[PREFERRED_LIGHT], "Quiet Light");
         let other = NodeEditorSettings { theme: Some("Solarized Light".into()), ..s(EditorServer::Vscode) };
         assert!(presets_for(&other).settings.unwrap().is_empty());
+
+        // A shipped VSIX names its file by SHA-256 in the entry, except where OSE has it built in.
+        let sha = "a".repeat(64);
+        let vsix = vec![BundledVsix { id: "darkpyonix.VSCODE-darkpyonix-theme".into(), sha256: sha.clone(), data: String::new() }];
+        let with = NodeEditorSettings { vsix: vsix.clone(), ..s(EditorServer::Vscode) };
+        let ext = presets_for(&with).extensions.unwrap();
+        assert_eq!(ext[0].vsix.as_deref(), Some(sha.as_str()));
+        assert_eq!(ext[1].vsix, None);
+        let ose = NodeEditorSettings { vsix, ..s(EditorServer::CodeOse) };
+        assert!(presets_for(&ose).extensions.unwrap().iter().all(|e| e.vsix.is_none()));
     }
 
     #[cfg(unix)]

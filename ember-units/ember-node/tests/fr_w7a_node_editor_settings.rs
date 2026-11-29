@@ -2,9 +2,11 @@
 //! through its DarkPyonix manager, reports per field, keeps them, and applies them again at start.
 //!
 //! The manager is a fake: an axum server with `GET /api/editor` (the installed runtimes the test
-//! sets) and `PUT /api/editor/{runtime}/presets` (which records the body, answers 422
-//! `extension_failed` for the extension `fail.ext`, and 409 for any extension sent to `vsc`,
-//! as darkpyonix-core FR-M10 answers today). The DarkPyonix CLI is a fake too: a shell
+//! sets), `PUT /api/editor/vsix/{sha256}` (stores the body after checking its hash, 400
+//! `vsix_hash_mismatch` otherwise, as core #172) and `PUT /api/editor/{runtime}/presets` (which
+//! records the body, answers 422 `vsix_missing` for an extension whose `vsix` is not stored, 422
+//! `extension_failed` for the extension `fail.ext`, and, with `refuse_vsc` set, 409 for any
+//! extension sent to `vsc` as a manager from before #172 does). The DarkPyonix CLI is a fake too: a shell
 //! script given with `Node::with_darkpyonix_bin` (the same thing `DARKPYONIX_BIN` names) that
 //! appends its arguments to a log and fails when an argument is `--fail-me` or the runtime is
 //! `script` with a script containing `FAIL`. Not covered: a real manager and CLI, and an install
@@ -42,6 +44,27 @@ struct FakeManager {
     /// `(runtime, body)` of every presets request.
     presets: Arc<Mutex<Vec<(String, Value)>>>,
     status_calls: Arc<Mutex<usize>>,
+    /// The VSIX files stored, by SHA-256.
+    vsix: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Every VSIX upload's SHA-256, in order.
+    uploads: Arc<Mutex<Vec<String>>>,
+    /// Answer 409 to extensions for `vsc` (a manager from before core #172).
+    refuse_vsc: Arc<Mutex<bool>>,
+    /// Forget the stored VSIX files before the next presets request (a manager that restarted).
+    forget_once: Arc<Mutex<bool>>,
+}
+
+async fn fake_vsix(State(m): State<FakeManager>, AxPath(sha): AxPath<String>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    use sha2::{Digest, Sha256};
+    if !bearer_ok(&h) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    m.uploads.lock().unwrap().push(sha.clone());
+    if hex::encode(Sha256::digest(&body)) != sha {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "vsix_hash_mismatch", "message": "hash mismatch" } }))).into_response();
+    }
+    let new = m.vsix.lock().unwrap().insert(sha, body.to_vec()).is_none();
+    (if new { StatusCode::CREATED } else { StatusCode::NO_CONTENT }).into_response()
 }
 
 fn bearer_ok(h: &HeaderMap) -> bool {
@@ -69,7 +92,21 @@ async fn fake_presets(State(m): State<FakeManager>, AxPath(runtime): AxPath<Stri
     }
     m.presets.lock().unwrap().push((runtime.clone(), body.clone()));
     let exts = body.get("extensions").and_then(Value::as_array).cloned().unwrap_or_default();
-    if runtime == "vsc" && !exts.is_empty() {
+    if std::mem::take(&mut *m.forget_once.lock().unwrap()) {
+        m.vsix.lock().unwrap().clear();
+    }
+    for e in &exts {
+        if let Some(sha) = e.get("vsix").and_then(Value::as_str) {
+            if !m.vsix.lock().unwrap().contains_key(sha) {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": { "code": "vsix_missing", "message": format!("no VSIX {sha}") } })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    if runtime == "vsc" && !exts.is_empty() && *m.refuse_vsc.lock().unwrap() {
         return (StatusCode::CONFLICT, Json(json!({ "error": { "code": "conflict", "message": "vsc takes no extensions" } }))).into_response();
     }
     if exts.iter().any(|e| e["id"] == "fail.ext") {
@@ -89,10 +126,15 @@ async fn start_manager(installed: &[&str], default_runtime: &str) -> (String, Fa
         default_runtime: Arc::new(Mutex::new(default_runtime.to_string())),
         presets: Arc::new(Mutex::new(Vec::new())),
         status_calls: Arc::new(Mutex::new(0)),
+        vsix: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        uploads: Arc::new(Mutex::new(Vec::new())),
+        refuse_vsc: Arc::new(Mutex::new(false)),
+        forget_once: Arc::new(Mutex::new(false)),
     };
     let app = Router::new()
         .route("/api/editor", get(fake_status))
         .route("/api/editor/{runtime}/presets", put(fake_presets))
+        .route("/api/editor/vsix/{sha256}", put(fake_vsix))
         .with_state(m.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -235,12 +277,13 @@ async fn fr_w7a_node_does_not_reinstall_an_installed_runtime() {
 
 /// FR-W7a, FR-W6: VS Code is installed only with the licence accepted (else the editor server
 /// field fails with that reason and the presets are not sent). Its presets carry the server's
-/// extension set, the DarkPyonix theme included (owner, 2026-11-30); a manager that refuses
-/// extensions for `vsc` (409) fails the extensions field with its reason, and the theme and
+/// extension set, the DarkPyonix theme included (owner, 2026-11-30); a manager from before core
+/// #172 that refuses extensions for `vsc` (409) fails the extensions field with its reason, and the theme and
 /// settings are sent again without them and apply.
 #[tokio::test]
 async fn fr_w7a_node_vscode_needs_the_licence_and_gets_the_extension_set() {
     let (url, m) = start_manager(&[], "").await;
+    *m.refuse_vsc.lock().unwrap() = true;
     let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
 
     let report = f.client.put_editor_settings(&settings(json!({ "editor_server": "vscode", "theme": "T" }))).await.unwrap();
@@ -486,10 +529,15 @@ async fn fr_w7a_node_reapply_waits_for_the_manager() {
         default_runtime: Arc::new(Mutex::new("ose".into())),
         presets: Arc::new(Mutex::new(Vec::new())),
         status_calls: Arc::new(Mutex::new(0)),
+        vsix: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        uploads: Arc::new(Mutex::new(Vec::new())),
+        refuse_vsc: Arc::new(Mutex::new(false)),
+        forget_once: Arc::new(Mutex::new(false)),
     };
     let app = Router::new()
         .route("/api/editor", get(fake_status))
         .route("/api/editor/{runtime}/presets", put(fake_presets))
+        .route("/api/editor/vsix/{sha256}", put(fake_vsix))
         .with_state(m.clone());
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -499,4 +547,103 @@ async fn fr_w7a_node_reapply_waits_for_the_manager() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(m.presets.lock().unwrap().len(), 1);
+}
+
+/// A VSIX as the server ships it: its SHA-256 and the record entry.
+fn bundled(bytes: &[u8]) -> (String, Value) {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let sha = hex::encode(Sha256::digest(bytes));
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    (sha.clone(), json!({ "id": "DarkPyonix.vscode-darkpyonix-theme", "sha256": sha, "data": data }))
+}
+
+/// FR-W6 (core #172): for `vsc` the node checks the theme VSIX's hash, stores it in the manager
+/// with `PUT /api/editor/vsix/{sha256}` before the presets, and names it by SHA-256 in the
+/// extension entry; every field applies. OSE has the theme built in: no upload, no entry.
+#[tokio::test]
+async fn fr_w6_node_uploads_the_theme_vsix_and_names_it_in_the_presets() {
+    let (url, m) = start_manager(&["vsc"], "vsc").await;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    let bytes = b"PK fake theme vsix".to_vec();
+    let (sha, entry) = bundled(&bytes);
+    let s = settings(json!({
+        "editor_server": "vscode", "vscode_license_accepted": true,
+        "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }, { "id": "redhat.vscode-yaml" }],
+        "theme": "DarkPyonix Dark", "vsix": [entry]
+    }));
+    let report = f.client.put_editor_settings(&s).await.unwrap();
+    assert!(report.all_applied(), "{report:?}");
+    assert_eq!(*m.uploads.lock().unwrap(), [sha.clone()]);
+    assert_eq!(m.vsix.lock().unwrap().get(&sha), Some(&bytes));
+    let sent = m.presets.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].1["extensions"],
+        json!([{ "id": "DarkPyonix.vscode-darkpyonix-theme", "vsix": sha }, { "id": "redhat.vscode-yaml" }])
+    );
+
+    m.uploads.lock().unwrap().clear();
+    m.presets.lock().unwrap().clear();
+    m.installed.lock().unwrap().push("ose".into());
+    let ose = settings(json!({
+        "editor_server": "code_ose", "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }],
+        "theme": "DarkPyonix Dark", "vsix": [bundled(&bytes).1]
+    }));
+    assert!(f.client.put_editor_settings(&ose).await.unwrap().all_applied());
+    assert!(m.uploads.lock().unwrap().is_empty());
+    assert_eq!(m.presets.lock().unwrap()[0].1["extensions"], json!([]));
+}
+
+/// FR-W6 (core #172): a 422 `vsix_missing` (the manager lost the file) makes the node store the
+/// VSIX again and send the presets once more.
+#[tokio::test]
+async fn fr_w6_node_stores_the_vsix_again_on_vsix_missing() {
+    let (url, m) = start_manager(&["vsc"], "vsc").await;
+    *m.forget_once.lock().unwrap() = true;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    let (sha, entry) = bundled(b"theme bytes");
+    let s = settings(json!({
+        "editor_server": "vscode", "vscode_license_accepted": true,
+        "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark", "vsix": [entry]
+    }));
+    let report = f.client.put_editor_settings(&s).await.unwrap();
+    assert!(report.all_applied(), "{report:?}");
+    assert_eq!(*m.uploads.lock().unwrap(), [sha.clone(), sha]);
+    assert_eq!(m.presets.lock().unwrap().len(), 2);
+}
+
+/// FR-W6: a VSIX whose bytes do not match its SHA-256 is never sent; the theme leaves the
+/// extension list, the extensions field fails with the reason, and the theme default applies.
+#[tokio::test]
+async fn fr_w6_node_refuses_a_vsix_with_the_wrong_hash() {
+    let (url, m) = start_manager(&["vsc"], "vsc").await;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    let (_, mut entry) = bundled(b"theme bytes");
+    entry["sha256"] = json!("0".repeat(64));
+    let s = settings(json!({
+        "editor_server": "vscode", "vscode_license_accepted": true,
+        "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark", "vsix": [entry]
+    }));
+    let report = f.client.put_editor_settings(&s).await.unwrap();
+    assert!(!report.fields.extensions.applied);
+    assert!(report.fields.extensions.reason.as_deref().unwrap().contains("해시가 맞지 않습니다"), "{report:?}");
+    assert!(report.fields.theme.applied && report.fields.settings.applied, "{report:?}");
+    assert!(m.uploads.lock().unwrap().is_empty());
+    assert_eq!(m.presets.lock().unwrap()[0].1["extensions"], json!([]));
+}
+
+/// FR-W6: the body refuses a `vsix` in an extension entry (only the node sets it) and a bad
+/// SHA-256 in a shipped VSIX.
+#[tokio::test]
+async fn fr_w6_node_refuses_vsix_fields_it_does_not_set() {
+    let (url, _m) = start_manager(&[], "").await;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    for bad in [
+        json!({ "editor_server": "code_ose", "extensions": [{ "id": "a.b", "vsix": "0".repeat(64) }] }),
+        json!({ "editor_server": "code_ose", "vsix": [{ "id": "a.b", "sha256": "XYZ", "data": "" }] }),
+    ] {
+        let (status, _) = f.client.request_raw(axum::http::Method::PUT, "/editor/settings", Some(&bad)).await.unwrap();
+        assert_eq!(status, 400, "{bad}");
+    }
 }

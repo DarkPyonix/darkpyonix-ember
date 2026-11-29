@@ -610,11 +610,34 @@ async fn serve_main() -> anyhow::Result<()> {
     let editor = Arc::new(ember_node::editor_manager::EditorRelays::new(
         ember_node::editor_manager::ManagerSource::discover(local_node_options.state_dir.clone()),
     ));
+    // FR-W6: the DarkPyonix theme VSIX the release puts next to this program (EMBER_THEME_VSIX
+    // instead, for a dev build), shipped to every node with its editor settings.
+    let theme_vsix = match ember_server::editor_settings::find_theme_vsix(
+        std::env::var_os(ember_server::editor_settings::ENV_THEME_VSIX),
+        std::env::current_exe().ok(),
+    ) {
+        Some(path) => match ember_server::editor_settings::load_vsix(ember_server::editor_settings::THEME_EXTENSION, &path) {
+            Ok(v) => vec![v],
+            Err(e) => {
+                tracing::warn!("cannot read the theme VSIX {}: {e}", path.display());
+                Vec::new()
+            }
+        },
+        None => {
+            tracing::warn!(
+                "theme VSIX not found ({} or {} next to ember-server): nodes get the theme only where it is built in (OSE)",
+                ember_server::editor_settings::ENV_THEME_VSIX,
+                ember_server::editor_settings::theme_vsix_name()
+            );
+            Vec::new()
+        }
+    };
     // FR-W7, FR-W7a (D56): the editor settings, applied to each computer through its manager; the
     // local computer through the manager above, in this process.
     let editor_settings = Arc::new(
         ember_server::editor_settings::EditorSettingsService::new(store_for_editor, computers.clone(), editor.clone())
-            .with_local_state_dir(local_node_options.state_dir.clone()),
+            .with_local_state_dir(local_node_options.state_dir.clone())
+            .with_shipped_vsix(theme_vsix),
     );
     // FR-W7a: a computer registered or enrolled from now on gets its effective settings at once.
     editor_settings.apply_on_registration();

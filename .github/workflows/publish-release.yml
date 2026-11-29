@@ -78,6 +78,14 @@ jobs:
         run: |
           (cd ember-units/ember-server && cargo build --release --locked)
           (cd ember-units/ember-node && cargo build --release --locked)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Package the DarkPyonix theme VSIX
+        # SPEC FR-W6: the server ships it to every node (the same files OSE stages); vsce names it
+        # vscode-darkpyonix-theme-<version>.vsix, the name ember-server looks for next to itself.
+        working-directory: extensions/vscode-darkpyonix-theme
+        run: npx --yes @vscode/vsce@3 package
       - name: Ad hoc sign macOS binaries
         if: runner.os == 'macOS'
         run: |
@@ -102,6 +110,7 @@ jobs:
             mkdir -p "stage/$name"
             for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
             cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
+            if [ "$crate" = server ]; then cp extensions/vscode-darkpyonix-theme/vscode-darkpyonix-theme-*.vsix "stage/$name/"; fi
             echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")

@@ -21,7 +21,11 @@
 //!   the runtime does not take one, as for `vsc`).
 //! - `GET {url}/api/editor` answers the installed runtimes ([`EditorStatus`]), and
 //!   `PUT {url}/api/editor/{runtime}/presets` ([`EditorPresets`]) installs missing extensions and
-//!   sets the default theme and settings (SPEC FR-W7a, `INTENT.md` D56, core FR-M8, FR-M10).
+//!   sets the default theme and settings (SPEC FR-W7a, `INTENT.md` D56, core FR-M8, FR-M10). An
+//!   extension with `vsix` (a SHA-256) is installed from a VSIX the node stored first with
+//!   `PUT {url}/api/editor/vsix/{sha256}` (the file's bytes, at most [`VSIX_MAX`]); the presets
+//!   answer 422 `vsix_missing` ([`ManagerError::VsixMissing`]) when it is not stored (SPEC FR-W6,
+//!   core FR-M10 and #172).
 //!
 //! **The relay.** [`EditorRelays`] keeps the launches this process handed out, by an opaque id,
 //! with the relay limits of FR-W4b (16 per launch, 64 in all, 120 s idle). A relay opens a TCP
@@ -102,6 +106,25 @@ pub enum ManagerError {
     /// The manager answered a status other than 2xx, with its `error` text.
     #[error("{error}")]
     Refused { status: u16, error: String },
+    /// The presets name a VSIX the manager has not stored (422 `vsix_missing`, core #172).
+    #[error("{0}")]
+    VsixMissing(String),
+}
+
+/// The largest VSIX the manager stores (core FR-M10, #172).
+pub const VSIX_MAX: usize = 64 * 1024 * 1024;
+/// Longest wait for one VSIX upload.
+pub const VSIX_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// True for a SHA-256 as the manager names a VSIX: 64 lower-case hex characters.
+pub fn valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The `error.code` of a manager's error body, if it has one.
+fn code_of(body: &[u8]) -> Option<String> {
+    let v = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    v.get("error")?.get("code")?.as_str().map(String::from)
 }
 
 /// Where a process finds its manager.
@@ -287,6 +310,11 @@ pub struct EditorExtension {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The SHA-256 of a VSIX stored with `PUT /api/editor/vsix/{sha256}`, installed instead of
+    /// asking a gallery (SPEC FR-W6, core #172). Only the node sets it; the server's record
+    /// refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsix: Option<String>,
 }
 
 /// The body and answer of `PUT /api/editor/{runtime}/presets` (`EditorPresets`). An absent field
@@ -481,6 +509,9 @@ impl ManagerClient {
             .map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
         let status = res.status().as_u16();
         let body = res.bytes().await.map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
+        if status == 422 && code_of(&body).as_deref() == Some("vsix_missing") {
+            return Err(ManagerError::VsixMissing(reason_of(status, &body)));
+        }
         if !(200..300).contains(&status) {
             return Err(ManagerError::Refused { status, error: reason_of(status, &body) });
         }
@@ -490,6 +521,33 @@ impl ManagerClient {
         }
         serde_json::from_slice(&body)
             .map_err(|e| ManagerError::Unreachable(format!("the manager answered invalid presets: {e}")))
+    }
+
+    /// `PUT /api/editor/vsix/{sha256}` with the VSIX `bytes` (SPEC FR-W6, core #172): 201 stored,
+    /// 204 already stored. The manager checks the hash (400 `vsix_hash_mismatch`).
+    pub async fn put_vsix(&self, sha256: &str, bytes: Vec<u8>) -> Result<(), ManagerError> {
+        if !valid_sha256(sha256) {
+            return Err(ManagerError::Refused { status: 400, error: format!("invalid VSIX hash: {sha256:?}") });
+        }
+        if bytes.len() > VSIX_MAX {
+            return Err(ManagerError::Refused { status: 413, error: format!("the VSIX is over {VSIX_MAX} bytes") });
+        }
+        let res = self
+            .http
+            .put(self.route(&format!("/api/editor/vsix/{sha256}")))
+            .bearer_auth(&self.endpoint.token)
+            .header("content-type", "application/octet-stream")
+            .body(bytes)
+            .timeout(VSIX_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
+        let status = res.status().as_u16();
+        let body = res.bytes().await.map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
+        if !(200..300).contains(&status) {
+            return Err(ManagerError::Refused { status, error: reason_of(status, &body) });
+        }
+        Ok(())
     }
 
     /// A byte stream to the manager's `host:port`: plain TCP for `http`, TLS for `https`.

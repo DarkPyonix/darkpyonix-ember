@@ -558,6 +558,9 @@ pub fn manager_launch_error(e: ManagerError) -> VscodeLaunchError {
         ManagerError::Refused { status, error } => {
             VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_ERROR, format!("the manager answered {status}: {error}"))
         }
+        ManagerError::VsixMissing(error) => {
+            VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_ERROR, format!("the manager answered 422: {error}"))
+        }
         ManagerError::Unreachable(m) => VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE, m),
     }
 }

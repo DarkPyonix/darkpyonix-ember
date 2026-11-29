@@ -48,7 +48,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use ember_node::client::ClientError;
 use ember_node::editor_manager::{EditorExtension, EditorRelays};
-use ember_node::editor_settings::{validate_parts, ApplyReport, Cli, EditorServer, NodeEditorSettings};
+use ember_node::editor_settings::{validate_parts, ApplyReport, BundledVsix, Cli, EditorServer, NodeEditorSettings};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -76,6 +76,50 @@ pub const DEFAULT_THEME: &str = "DarkPyonix Dark";
 /// every computer's extension set (SPEC FR-W6). `.github/scripts/ose/check-extensions.sh` checks
 /// it against the extension's manifest.
 pub const THEME_EXTENSION: &str = "DarkPyonix.vscode-darkpyonix-theme";
+/// The theme's version (`extensions/vscode-darkpyonix-theme/package.json`, the same files OSE
+/// stages; `.github/scripts/ose/check-extensions.sh` checks it).
+pub const THEME_VERSION: &str = "0.0.2";
+/// The theme VSIX to ship instead of the one next to the program (a dev build, tests).
+pub const ENV_THEME_VSIX: &str = "EMBER_THEME_VSIX";
+
+/// The file name of the theme VSIX the release puts next to `ember-server` (`vsce package`'s
+/// own name, `<name>-<version>.vsix`, SPEC FR-W6).
+pub fn theme_vsix_name() -> String {
+    format!("vscode-darkpyonix-theme-{THEME_VERSION}.vsix")
+}
+
+/// The theme VSIX: [`ENV_THEME_VSIX`] when set and not empty, else [`theme_vsix_name`] next to
+/// `exe`; `None` when that file is not there. Pure, for tests.
+pub fn find_theme_vsix(env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Option<PathBuf> {
+    let path = match env.filter(|v| !v.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => exe?.parent()?.join(theme_vsix_name()),
+    };
+    path.is_file().then_some(path)
+}
+
+/// Reads a VSIX for `id` into what the node is sent: its SHA-256 and its bytes, base64 (SPEC
+/// FR-W6). A file over the manager's limit is refused.
+pub fn load_vsix(id: &str, path: &std::path::Path) -> std::io::Result<BundledVsix> {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path)?;
+    if bytes.len() > ember_node::editor_manager::VSIX_MAX {
+        return Err(std::io::Error::other(format!("{} is over {} bytes", path.display(), ember_node::editor_manager::VSIX_MAX)));
+    }
+    let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    Ok(BundledVsix { id: id.to_string(), sha256, data: base64::engine::general_purpose::STANDARD.encode(&bytes) })
+}
+
+/// `body` with the shipped VSIX files of the extensions it names (SPEC FR-W6).
+pub fn with_vsix(mut body: NodeEditorSettings, shipped: &[BundledVsix]) -> NodeEditorSettings {
+    body.vsix = shipped
+        .iter()
+        .filter(|v| body.extensions.iter().any(|e| e.id.eq_ignore_ascii_case(&v.id)))
+        .cloned()
+        .collect();
+    body
+}
 /// Longest wait for a node's apply: an install downloads the editor server (the node's CLI
 /// limit is 10 minutes).
 pub const NODE_APPLY_TIMEOUT: Duration = Duration::from_secs(11 * 60);
@@ -159,7 +203,7 @@ pub struct EditorOverrides {
 /// the gallery does); an entry already there, with its version, stays where it is (SPEC FR-W6).
 pub fn with_theme_extension(mut list: Vec<EditorExtension>) -> Vec<EditorExtension> {
     if !list.iter().any(|e| e.id.eq_ignore_ascii_case(THEME_EXTENSION)) {
-        list.insert(0, EditorExtension { id: THEME_EXTENSION.to_string(), version: None });
+        list.insert(0, EditorExtension { id: THEME_EXTENSION.to_string(), version: None, vsix: None });
     }
     list
 }
@@ -337,6 +381,8 @@ pub struct EditorSettingsService {
     cli: Cli,
     /// Where the local computer's script is written.
     local_state_dir: Option<PathBuf>,
+    /// The VSIX files the server ships to nodes (the DarkPyonix theme, SPEC FR-W6).
+    shipped_vsix: Vec<BundledVsix>,
     /// One apply per computer at a time; each reads the effective record when it starts, so the
     /// last one applies the latest record.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -350,6 +396,7 @@ impl EditorSettingsService {
             local,
             cli: Cli::from_env(),
             local_state_dir: None,
+            shipped_vsix: Vec::new(),
             locks: Mutex::new(HashMap::new()),
         }
     }
@@ -357,6 +404,12 @@ impl EditorSettingsService {
     /// Writes the local computer's script under `dir` (the local node's state dir).
     pub fn with_local_state_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.local_state_dir = dir;
+        self
+    }
+
+    /// Ships `vsix` to every node whose set names its extension (SPEC FR-W6).
+    pub fn with_shipped_vsix(mut self, vsix: Vec<BundledVsix>) -> Self {
+        self.shipped_vsix = vsix;
         self
     }
 
@@ -386,7 +439,7 @@ impl EditorSettingsService {
         let lock = self.lock_of(id);
         let _one = lock.lock().await;
         let body = match effective_for(&self.store, id) {
-            Ok(e) => node_settings(&e),
+            Ok(e) => with_vsix(node_settings(&e), &self.shipped_vsix),
             Err(e) => return ApplyReport::all_failed(format!("에디터 설정을 읽을 수 없습니다: {e:#}")),
         };
         let report = if id == LOCAL {
@@ -673,7 +726,7 @@ mod tests {
     /// a computer whose override leaves it out, so every node is sent it.
     #[test]
     fn fr_w6_the_theme_extension_is_always_in_the_set() {
-        let ext = |id: &str, v: Option<&str>| EditorExtension { id: id.into(), version: v.map(String::from) };
+        let ext = |id: &str, v: Option<&str>| EditorExtension { id: id.into(), version: v.map(String::from), vsix: None };
         assert_eq!(EditorSettings::default().extensions, [ext(THEME_EXTENSION, None)]);
         assert_eq!(
             with_theme_extension(vec![ext("redhat.vscode-yaml", None)]),
@@ -688,6 +741,33 @@ mod tests {
         assert_eq!(node_settings(&e).extensions, [ext(THEME_EXTENSION, None)]);
         let server = EditorSettings { extensions: vec![], ..EditorSettings::default() };
         assert_eq!(node_settings(&effective(&server, &EditorOverrides::default())).extensions, [ext(THEME_EXTENSION, None)]);
+    }
+
+    /// SPEC FR-W6: the theme VSIX is the one the environment names, else the release's file next
+    /// to the program; it is read with its SHA-256 and goes only to a set that names the theme.
+    #[test]
+    fn fr_w6_the_theme_vsix_is_found_read_and_shipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("ember-server");
+        assert_eq!(find_theme_vsix(None, Some(exe.clone())), None, "no file next to the program");
+        let next = dir.path().join(theme_vsix_name());
+        std::fs::write(&next, b"abc").unwrap();
+        assert_eq!(find_theme_vsix(None, Some(exe.clone())), Some(next.clone()));
+        assert_eq!(find_theme_vsix(Some("".into()), Some(exe.clone())), Some(next.clone()));
+        let other = dir.path().join("dev.vsix");
+        std::fs::write(&other, b"abc").unwrap();
+        assert_eq!(find_theme_vsix(Some(other.clone().into_os_string()), Some(exe)), Some(other.clone()));
+        assert_eq!(theme_vsix_name(), "vscode-darkpyonix-theme-0.0.2.vsix");
+
+        let v = load_vsix(THEME_EXTENSION, &other).unwrap();
+        assert_eq!(v.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(v.data, "YWJj");
+        assert_eq!(v.bytes().unwrap(), b"abc");
+
+        let body = node_settings(&EditorSettings::default());
+        assert_eq!(with_vsix(body.clone(), std::slice::from_ref(&v)).vsix, [v.clone()]);
+        let none = NodeEditorSettings { extensions: vec![], ..body };
+        assert!(with_vsix(none, &[v]).vsix.is_empty());
     }
 
     #[test]

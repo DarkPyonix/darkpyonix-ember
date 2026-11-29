@@ -131,6 +131,9 @@ fn manager_error(e: ManagerError) -> ApiError {
         ManagerError::Refused { status, error } => {
             ApiError::new(StatusCode::BAD_GATEWAY, ErrorCode::ManagerError, format!("the manager answered {status}: {error}"))
         }
+        ManagerError::VsixMissing(error) => {
+            ApiError::new(StatusCode::BAD_GATEWAY, ErrorCode::ManagerError, format!("the manager answered 422: {error}"))
+        }
         ManagerError::Unreachable(m) => ApiError::new(StatusCode::BAD_GATEWAY, ErrorCode::ManagerUnreachable, m),
     }
 }

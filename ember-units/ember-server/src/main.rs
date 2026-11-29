@@ -678,6 +678,14 @@ async fn serve_main() -> anyhow::Result<()> {
         None => None,
     };
     // Device management, the hub and Antigravity's approval hook are local only (TCP).
+    // Test hooks for subprocess tests (SPEC FR-D1 test hooks): local TCP only, off unless
+    // EMBER_TEST_HOOKS=1.
+    let app = if ember_server::test_hooks::enabled(std::env::var(ember_server::test_hooks::ENV).ok().as_deref()) {
+        tracing::warn!("{} is on: test hooks are served", ember_server::test_hooks::ENV);
+        app.merge(ember_server::test_hooks::router(sessions.clone()))
+    } else {
+        app
+    };
     let local_app = app
         .merge(devices::api::router(devices.clone()))
         .merge(antigravity::router(agy_hooks))

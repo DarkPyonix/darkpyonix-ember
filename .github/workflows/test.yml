@@ -360,12 +360,23 @@ jobs:
         # --offline`, which needs the crates of every platform on disk, not only Linux's.
         working-directory: ember-units/ember-client
         run: cargo fetch --locked
+      # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
+      # `local-node` (a default feature) and export its path; the tests fail in CI without it.
+      - name: cargo build (ember-server for the client tests)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
+        working-directory: ember-units/ember-server
+        run: |
+          cargo build --locked --bin ember-server
+          bin="$PWD/target/debug/ember-server"
+          test -x "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
+          echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
       # The default features. For the client that is everything but the IDE window host, and
       # for the network crate its own dev-dependency turns on `hub`, `transfer` and `fake`.
       - name: cargo test
         if: steps.present.outputs.yes == 'true'
         working-directory: ${{ matrix.dir }}
         run: |
+          if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and

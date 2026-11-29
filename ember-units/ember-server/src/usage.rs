@@ -11,6 +11,10 @@
 //!
 //! Not recorded yet: cache read and write tokens (the `Usage` event carries input and output
 //! only), and the account and model per turn beyond what the session record holds.
+//!
+//! [`Store::usage_members`] (SPEC FR-U7a) gives the same counts per member (session) over a run
+//! of days, with the turns each one completed and failed, for the Session screen's token block
+//! and Home's 팀원별 효율 tile.
 
 use std::collections::BTreeMap;
 
@@ -85,6 +89,33 @@ pub struct UsageSummary {
     #[serde(flatten)]
     pub totals: Tokens,
     pub by_agent: Vec<AgentUsage>,
+    pub cost_note: &'static str,
+}
+
+/// One member's (session's) totals over a run of days (FR-U7a).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MemberUsage {
+    pub session_id: String,
+    pub project: String,
+    pub agent: String,
+    pub title: String,
+    #[serde(flatten)]
+    pub tokens: Tokens,
+    /// `false` when the harness reported no tokens in the run: the counts are unknown.
+    pub reported: bool,
+    /// Turns that ended `completed` in the run.
+    pub completed: u64,
+    /// Turns that ended `failed` in the run. An interrupted turn counts in neither.
+    pub failed: u64,
+}
+
+/// Totals per member over a run of days (FR-U7a).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MembersUsage {
+    pub from: String,
+    pub to: String,
+    /// Most tokens first, then by session id.
+    pub members: Vec<MemberUsage>,
     pub cost_note: &'static str,
 }
 
@@ -202,6 +233,59 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Per-member totals for the `days` UTC days ending on the day of `now` (FR-U7a): every
+    /// session that reported usage or ended a turn in the run, most tokens first. With `project`,
+    /// only that project's sessions.
+    pub fn usage_members(&self, now: i64, days: i64, project: Option<&str>) -> anyhow::Result<MembersUsage> {
+        let days = days.clamp(1, 366);
+        let today = now - now.rem_euclid(DAY_MS);
+        let first = today - (days - 1) * DAY_MS;
+        let conn = self.conn();
+        let day_of = |ms: i64| -> rusqlite::Result<String> {
+            conn.query_row("SELECT date(?1 / 1000, 'unixepoch')", params![ms], |r| r.get(0))
+        };
+        let (from, to) = (day_of(first)?, day_of(today)?);
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.project, s.agent, s.title,
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'usage'
+                             THEN json_extract(e.event, '$.input_tokens') END),
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'usage'
+                             THEN json_extract(e.event, '$.output_tokens') END),
+                    SUM(json_extract(e.event, '$.kind') = 'usage'),
+                    SUM(json_extract(e.event, '$.kind') = 'turn_ended'
+                        AND json_extract(e.event, '$.outcome') = 'completed'),
+                    SUM(json_extract(e.event, '$.kind') = 'turn_ended'
+                        AND json_extract(e.event, '$.outcome') = 'failed')
+             FROM events e JOIN sessions s ON s.id = e.session_id
+             WHERE json_extract(e.event, '$.kind') IN ('usage', 'turn_ended')
+               AND e.at >= ?1 AND e.at < ?2 AND (?3 IS NULL OR s.project = ?3)
+             GROUP BY s.id",
+        )?;
+        let rows = stmt.query_map(params![first, today + DAY_MS, project], |r| {
+            let n = |i: usize| -> rusqlite::Result<u64> { Ok(r.get::<_, Option<i64>>(i)?.unwrap_or(0).max(0) as u64) };
+            let mut tokens = Tokens::default();
+            let turns = n(6)?;
+            tokens.add(n(4)?, n(5)?, turns);
+            Ok(MemberUsage {
+                session_id: r.get(0)?,
+                project: r.get(1)?,
+                agent: r.get(2)?,
+                title: r.get(3)?,
+                tokens,
+                reported: turns > 0,
+                completed: n(7)?,
+                failed: n(8)?,
+            })
+        })?;
+        let mut members = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        members.sort_by(|a, b| {
+            b.tokens.total_tokens.cmp(&a.tokens.total_tokens).then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        Ok(MembersUsage { from, to, members, cost_note: COST_NOTE })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +323,67 @@ mod tests {
         assert_eq!(s.totals.cost_usd, None);
         assert_eq!(store.day_start_ms("2026-11-05").unwrap(), Some(d5_start));
         assert_eq!(store.day_start_ms("2026-02-31").unwrap(), None);
+    }
+
+    fn ended(outcome: crate::events::TurnOutcome) -> crate::events::AgentEvent {
+        crate::events::AgentEvent::TurnEnded { outcome }
+    }
+
+    #[test]
+    fn fr_u7a_members_sum_the_window_count_turns_and_order_by_tokens() {
+        use crate::agents::AgentKind;
+        use crate::events::TurnOutcome::{Completed, Failed, Interrupted};
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("p", AgentKind::Scripted, "/", None, "alpha").unwrap();
+        let b = store.create_session("p", AgentKind::Scripted, "/", None, "beta").unwrap();
+        let c = store.create_session("q", AgentKind::Scripted, "/", None, "gamma").unwrap();
+        let quiet = store.create_session("p", AgentKind::Scripted, "/", None, "quiet").unwrap();
+        // 2026-11-05 12:00 UTC is "now"; 2026-11-03 is outside a two-day window.
+        let now = 1_793_880_000_000;
+        let old = now - 2 * 86_400_000;
+        // a: 2 usage reports and a completed turn today; one report on an old day.
+        store.append(&a.id, &usage(100, 10)).unwrap();
+        store.append(&a.id, &ended(Completed)).unwrap();
+        store.append(&a.id, &usage(200, 20)).unwrap();
+        store.append(&a.id, &usage(5000, 5000)).unwrap();
+        for seq in 1..=3 {
+            set_at(&store, &a.id, seq, now);
+        }
+        set_at(&store, &a.id, 4, old);
+        // b: more tokens, one completed, one failed, one interrupted.
+        store.append(&b.id, &usage(1000, 0)).unwrap();
+        store.append(&b.id, &ended(Completed)).unwrap();
+        store.append(&b.id, &ended(Failed)).unwrap();
+        store.append(&b.id, &ended(Interrupted)).unwrap();
+        for seq in 1..=4 {
+            set_at(&store, &b.id, seq, now);
+        }
+        // c (another project): a failed turn and no usage: listed, tokens unknown.
+        store.append(&c.id, &ended(Failed)).unwrap();
+        set_at(&store, &c.id, 1, now);
+        // quiet: only a message, no usage and no turn end: not listed.
+        store.append(&quiet.id, &crate::events::AgentEvent::UserMessage { text: "hi".into() }).unwrap();
+        set_at(&store, &quiet.id, 1, now);
+
+        let m = store.usage_members(now, 2, None).unwrap();
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("2026-11-04", "2026-11-05"));
+        let ids: Vec<&str> = m.members.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, [b.id.as_str(), a.id.as_str(), c.id.as_str()]);
+        let (rb, ra, rc) = (&m.members[0], &m.members[1], &m.members[2]);
+        assert_eq!((ra.tokens.input_tokens, ra.tokens.output_tokens, ra.tokens.turns), (300, 30, 2));
+        assert_eq!((ra.completed, ra.failed, ra.reported), (1, 0, true));
+        assert_eq!((rb.tokens.total_tokens, rb.completed, rb.failed), (1000, 1, 1));
+        assert_eq!((rc.reported, rc.tokens.total_tokens, rc.failed), (false, 0, 1));
+        assert_eq!((ra.project.as_str(), ra.title.as_str()), ("p", "alpha"));
+        assert_eq!(ra.tokens.cost_usd, None);
+
+        let only_q = store.usage_members(now, 2, Some("q")).unwrap();
+        assert_eq!(only_q.members.len(), 1);
+        assert_eq!(only_q.members[0].session_id, c.id);
+        // The old day joins when the window covers it.
+        let three = store.usage_members(now, 3, None).unwrap();
+        let ra3 = three.members.iter().find(|r| r.session_id == a.id).unwrap();
+        assert_eq!(ra3.tokens.total_tokens, 10_330);
     }
 
     #[test]

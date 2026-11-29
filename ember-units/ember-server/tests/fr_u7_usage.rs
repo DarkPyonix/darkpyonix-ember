@@ -144,3 +144,35 @@ async fn fr_u7_cost_is_null_with_a_reason_not_an_estimate() {
     assert!(v["cost_usd"].is_null());
     assert!(v["cost_note"].is_string());
 }
+
+/// FR-U7a: tokens and completed turns per member, most tokens first, with a project filter.
+#[tokio::test]
+async fn fr_u7a_members_route_lists_each_session_with_its_turns() {
+    let s = sessions();
+    let app = ember_server::api::router(s.clone());
+    let a = s.create(new_session("acme")).unwrap();
+    let b = s.create(new_session("other")).unwrap();
+    turn(&s, &a.id, "x", 1).await;
+    turn(&s, &b.id, "y", 1).await;
+    turn(&s, &b.id, "z", 2).await;
+
+    let (st, v) = get(&app, "/api/usage/members?days=1").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let members = v["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["session_id"], b.id.as_str(), "most tokens first");
+    assert_eq!(members[0]["total_tokens"], 30);
+    assert_eq!(members[0]["completed"], 2);
+    assert_eq!(members[0]["failed"], 0);
+    assert_eq!(members[0]["reported"], true);
+    assert_eq!(members[0]["agent"], "scripted");
+    assert_eq!(members[0]["project"], "other");
+    assert_eq!(members[1]["session_id"], a.id.as_str());
+    assert!(members[1]["cost_usd"].is_null());
+    assert_eq!(v["from"], v["to"]);
+
+    let (_, v) = get(&app, "/api/usage/members?project=acme").await;
+    let members = v["members"].as_array().unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0]["completed"], 1);
+}

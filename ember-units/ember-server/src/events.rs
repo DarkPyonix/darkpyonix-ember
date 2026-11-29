@@ -63,6 +63,20 @@ pub enum AgentEvent {
     /// The agent withdrew a pending approval or question before anyone answered it (Claude Code's
     /// `control_cancel_request`). Neither denied nor answered; the prompt just stops waiting.
     PromptWithdrawn { prompt_id: String },
+    /// A sub-agent thread of the session started or changed status (FR-S16). `task_id` names the
+    /// thread across its updates; `call_id` is the tool call that started it, and `agent_type`
+    /// and `description` are known from the start only. `status` is the harness's own word
+    /// (`running`, `completed`, `failed`, ...). Leaves the session status alone.
+    SubAgent {
+        task_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        status: String,
+    },
 }
 
 /// One question of a [`AgentEvent::QuestionAsked`].

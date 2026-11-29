@@ -91,6 +91,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
         .route("/api/usage/summary", get(usage_summary))
+        .route("/api/usage/approval-wait", get(approval_wait))
         .route("/api/sessions/{id}/usage", get(session_usage))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{name}", get(get_project).patch(patch_project).delete(delete_project))
@@ -396,6 +397,12 @@ async fn usage_summary(
         None => (now_ms(), q.days.unwrap_or(7)),
     };
     Ok(Json(s.store().usage_summary(now, days, q.project.as_deref())?))
+}
+
+async fn approval_wait(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
+    let summary = tokio::task::spawn_blocking(move || s.store().approval_wait(now_ms()))
+        .await.map_err(anyhow::Error::from)??;
+    Ok(Json(summary))
 }
 
 /// FR-L9: rename, pin, archive.

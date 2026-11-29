@@ -88,7 +88,14 @@ pub struct UsageSummary {
     pub cost_note: &'static str,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ApprovalWait {
+    pub median_ms: Option<u64>,
+    pub buckets: [u64; 5],
+}
+
 const DAY_MS: i64 = 86_400_000;
+const APPROVAL_BUCKET_LIMITS_MS: [u64; 4] = [60_000, 180_000, 600_000, 1_800_000];
 
 /// `true` for the shape `YYYY-MM-DD`; [`Store::day_start_ms`] then rejects impossible dates.
 pub fn valid_day(s: &str) -> bool {
@@ -98,6 +105,50 @@ pub fn valid_day(s: &str) -> bool {
 }
 
 impl Store {
+    /// Recorded approval response times over the seven days ending at `now`.
+    pub fn approval_wait(&self, now: i64) -> anyhow::Result<ApprovalWait> {
+        let conn = self.conn();
+        let mut query = conn.prepare(
+            "SELECT reply.at - opening.at
+             FROM events reply
+             JOIN sessions s ON s.id = reply.session_id
+             JOIN projects p ON p.name = s.project
+             JOIN events opening ON opening.session_id = reply.session_id AND opening.seq = (
+                 SELECT prior.seq FROM events prior
+                 WHERE prior.session_id = reply.session_id AND prior.seq < reply.seq
+                   AND json_extract(prior.event, '$.kind') IN (
+                       'turn_ended', 'approval_requested', 'approval_resolved',
+                       'question_asked', 'question_answered', 'prompt_withdrawn'
+                   )
+                   AND (
+                       json_extract(prior.event, '$.kind') = 'turn_ended'
+                       OR json_extract(prior.event, '$.approval_id') = json_extract(reply.event, '$.approval_id')
+                       OR json_extract(prior.event, '$.prompt_id') = json_extract(reply.event, '$.approval_id')
+                   )
+                 ORDER BY prior.seq DESC LIMIT 1
+             )
+             WHERE s.archived = 0 AND p.archived = 0
+               AND reply.at BETWEEN ?1 AND ?2 AND reply.at >= opening.at
+               AND json_extract(reply.event, '$.kind') = 'approval_resolved'
+               AND json_extract(opening.event, '$.kind') = 'approval_requested'
+             ORDER BY reply.at - opening.at",
+        )?;
+        let durations = query
+            .query_map(params![now - 7 * DAY_MS, now], |r| r.get::<_, u64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut buckets = [0; 5];
+        for duration in &durations {
+            let i = APPROVAL_BUCKET_LIMITS_MS.partition_point(|limit| duration >= limit);
+            buckets[i] += 1;
+        }
+        let median_ms = (!durations.is_empty()).then(|| {
+            let lower = durations[(durations.len() - 1) / 2];
+            let upper = durations[durations.len() / 2];
+            lower + (upper - lower) / 2
+        });
+        Ok(ApprovalWait { median_ms, buckets })
+    }
+
     /// Unix milliseconds at the start of the UTC day `day` (`YYYY-MM-DD`); `None` when it is not
     /// a real date.
     pub fn day_start_ms(&self, day: &str) -> anyhow::Result<Option<i64>> {
@@ -239,6 +290,54 @@ mod tests {
         assert_eq!(s.totals.cost_usd, None);
         assert_eq!(store.day_start_ms("2026-11-05").unwrap(), Some(d5_start));
         assert_eq!(store.day_start_ms("2026-02-31").unwrap(), None);
+    }
+
+    #[test]
+    fn fr_l23_approval_wait_counts_only_resolved_prompts_within_the_window() {
+        use crate::agents::AgentKind::Scripted;
+        use crate::events::{AgentEvent, ApprovalDecision, TurnOutcome};
+
+        let store = Store::open_in_memory().unwrap();
+        let session = store.create_session("p", Scripted, "/", None, "a").unwrap();
+        let other = store.create_session("p", Scripted, "/", None, "b").unwrap();
+        let now = 1_793_840_000_000;
+        let request = |id: &str| AgentEvent::ApprovalRequested {
+            approval_id: id.into(),
+            tool: "edit".into(),
+            input: serde_json::Value::Null,
+            needs_person: false,
+        };
+        let answer = |id: &str| AgentEvent::ApprovalResolved {
+            approval_id: id.into(),
+            decision: ApprovalDecision::AllowOnce,
+        };
+        let event = |session: &str, at, event| {
+            let (row, _) = store.append(session, &event).unwrap();
+            set_at(&store, session, row.seq, at);
+        };
+
+        event(&session.id, now - 1_200_000, request("cross"));
+        event(&other.id, now - 1_100_000, answer("cross"));
+        event(&session.id, now - 900_000, answer("cross"));
+
+        event(&session.id, now - 200_000, request("reused"));
+        event(&session.id, now - 190_000, answer("reused"));
+        event(&session.id, now - 189_000, answer("reused"));
+        event(&session.id, now - 180_000, request("reused"));
+        event(&session.id, now - 170_000, AgentEvent::TurnEnded { outcome: TurnOutcome::Failed });
+        event(&session.id, now - 160_000, answer("reused"));
+
+        event(&session.id, now - 140_000, request("withdrawn"));
+        event(&session.id, now - 130_000, AgentEvent::PromptWithdrawn { prompt_id: "withdrawn".into() });
+        event(&session.id, now - 120_000, answer("withdrawn"));
+        event(&session.id, now - 70_000, request("pending"));
+
+        let old = now - 8 * DAY_MS;
+        event(&other.id, old - 10_000, request("old"));
+        event(&other.id, old, answer("old"));
+        let rollup = store.approval_wait(now).unwrap();
+        assert_eq!(rollup.median_ms, Some(155_000));
+        assert_eq!(rollup.buckets, [1, 0, 1, 0, 0]);
     }
 
     #[test]

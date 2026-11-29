@@ -3,9 +3,8 @@
 //! project, model, mode and computer choices, suggestion chips) and "오늘의 팀" below it.
 //!
 //! The decisions (harnesses, models, modes, the selection rules, KPIs, counts, ring and bar
-//! arithmetic) are `ui::home`'s plain functions, used as they are. Only numbers the client
-//! holds are shown; what the server cannot report yet (approval wait, per-member efficiency,
-//! computer load) is a tile that says "준비 중입니다", never an estimate.
+//! arithmetic) are `ui::home`'s plain functions. Dashboard analytics use observations reported
+//! by the server.
 
 #![allow(non_snake_case)]
 
@@ -1696,7 +1695,16 @@ fn Suggestions(c: &Composer, width_dp: f32) {
 fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip) {
     let week = services().client.read(|s| weekday_usage(s, now_ms()));
     let p = ember_theme().palette;
-    let k = kpis(&d.counts, d.online, d.computers);
+    let _requested = remember(|| {
+        crate::app::bridge::request_approval_wait();
+        0u8
+    });
+    let approval_wait = ui.live.approval_wait.get();
+    let median = match &approval_wait {
+        usage::Load::Ready(summary) => summary.median_ms,
+        _ => None,
+    };
+    let k = kpis(&d.counts, d.online, d.computers, median);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
         if skip.show(EST_HEAD) {
             { use ::compose_rust::ui::Column; Column!({
@@ -1732,13 +1740,13 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip) {
         } else if l.wide {
             Weighted(false, GAP_CARD, vec![
                 (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
-                (1.0, Box::new(|| UnavailableH(ICON_CLOCK, "승인 대기 시간", Some(ROW_TILE_H)))),
+                (1.0, Box::new(|| ApprovalWaitTile(&approval_wait, Some(ROW_TILE_H)))),
                 (1.0, Box::new(|| UnavailableH(shell::ICON_CPU_SVG, "컴퓨터 부하", Some(ROW_TILE_H)))),
             ]);
         } else {
             Weighted(!l.pair_mid, GAP_CARD, vec![
                 (1.0, Box::new(|| SuccessTile(&d.counts)) as Part),
-                (1.0, Box::new(|| UnavailableH(ICON_CLOCK, "승인 대기 시간", if l.pair_mid { Some(ROW_TILE_H) } else { None }))),
+                (1.0, Box::new(|| ApprovalWaitTile(&approval_wait, l.pair_mid.then_some(ROW_TILE_H)))),
             ]);
             Unavailable(shell::ICON_CPU_SVG, "컴퓨터 부하");
         }
@@ -1936,8 +1944,39 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
     }) };
 }
 
-/// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7, FR-X7): approval wait, per-member efficiency and computer load.
+fn ApprovalWaitTile(load: &usage::Load<crate::core::api::ApprovalWait>, height: Option<f32>) {
+    let p = ember_theme().palette;
+    TileH(height, || {
+        CardHead(ICON_CLOCK, "승인 대기 시간", || {});
+        match load {
+            usage::Load::Loading => Label(usage::LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None),
+            usage::Load::Failed(message) => Label(message, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None),
+            usage::Load::Ready(summary) => {
+                if let Some(ms) = summary.median_ms {
+                    let minutes = crate::app::ui::home::approval_wait_minutes(ms);
+                    Label(&format!("중앙값 {minutes}분"), Fs::Lg, Weight::Semibold, None, None);
+                    let max = summary.buckets.into_iter().max().unwrap_or(1).max(1) as f32;
+                    let buckets = ["1분 미만", "1~3분", "3~10분", "10~30분", "30분 이상"];
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                        for (i, (label, count)) in buckets.into_iter().zip(summary.buckets).enumerate() {
+                            { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().weight(1.0), {
+                                Label(&format!("{count}건"), Fs::Xs, Weight::Regular, None, Some(1));
+                                let bar_h = 38.0 * count as f32 / max;
+                                let color = if i >= 3 { p.orange.strong } else { p.blue.strong };
+                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(bar_h).background(paint(color)).corner_radius(2.0)) };
+                                Label(label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                            }) };
+                        }
+                    }) };
+                } else {
+                    Label("기록된 승인 응답이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+                }
+            }
+        }
+    });
+}
+
+/// TODO(server, FR-U7, FR-X7): per-member efficiency and computer load.
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableH(icon, title, None);
 }
@@ -2183,8 +2222,8 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// The last seven UTC days ending at `now_ms`, oldest first, with the sessions last updated on
-/// each day per harness. A session count, not tokens (TODO(server, FR-U7): token usage).
+/// Session counts for the footnote under the token chart, grouped by last update on each of the
+/// last seven UTC days.
 pub fn weekday_usage(state: &crate::core::State, now_ms: i64) -> Vec<WeekDay> {
     const DAY: i64 = 86_400_000;
     let today = now_ms.div_euclid(DAY);

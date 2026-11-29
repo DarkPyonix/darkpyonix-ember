@@ -59,17 +59,16 @@ fn main() {
         for (name, msg) in &cases {
             let mut out = Vec::with_capacity(2 << 20);
             codec.encode(msg, &mut out);
-            assert_eq!(codec.decode(msg, &out), msg.sum(), "{} {name}: decode does not read back", codec.name());
+            let frame = bytes::Bytes::copy_from_slice(&out);
+            assert_eq!(codec.decode(msg, &frame), msg.sum(), "{} {name}: decode does not read back", codec.name());
             let size = out.len();
             let enc = time(|| {
                 out.clear();
                 codec.encode(black_box(msg), &mut out);
                 black_box(&out);
             });
-            out.clear();
-            codec.encode(msg, &mut out);
             let dec = time(|| {
-                black_box(codec.decode(msg, black_box(&out)));
+                black_box(codec.decode(msg, black_box(&frame)));
             });
             println!("| {} | {name} | {size} | {} | {} |", codec.name(), fmt_ns(enc), fmt_ns(dec));
             println!("BENCHROW\t{}\t{name}\t{size}\t{enc:.1}\t{dec:.1}", codec.name());

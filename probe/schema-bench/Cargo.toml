@@ -7,7 +7,7 @@ description = "Probe for the D58 node schema analysis: encode/decode cost, wire 
 
 [features]
 default = ["prost", "capnp", "flatbuffers", "postcard", "bincode", "rmp", "cbor", "json", "hand"]
-prost = ["dep:prost", "dep:bytes", "dep:prost-build", "dep:protox"]
+prost = ["dep:prost", "dep:prost-build", "dep:protox"]
 capnp = ["dep:capnp", "dep:capnpc"]
 flatbuffers = ["dep:flatbuffers"]
 postcard = ["dep:postcard", "serde"]
@@ -20,7 +20,8 @@ hand = []
 
 [dependencies]
 prost = { version = "0.14", optional = true }
-bytes = { version = "1", optional = true }
+# The frame buffer every decoder gets, as a stream reader hands frames over.
+bytes = "1"
 capnp = { version = "=0.28.2", optional = true }
 flatbuffers = { version = "=25.12.19", optional = true }
 postcard = { version = "=1.1.3", optional = true, features = ["use-std"] }

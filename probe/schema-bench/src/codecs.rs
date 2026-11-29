@@ -7,7 +7,9 @@ use crate::model::*;
 pub trait Codec {
     fn name(&self) -> &'static str;
     fn encode(&self, msg: &Msg, out: &mut Vec<u8>);
-    fn decode(&self, kind: &Msg, buf: &[u8]) -> u64;
+    /// `frame` is the frame as the stream reader holds it; a format that can keep slices of it
+    /// (prost's `Bytes` fields) does not copy the payload again.
+    fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64;
 }
 
 pub fn all() -> Vec<Box<dyn Codec>> {
@@ -118,7 +120,8 @@ mod sd {
         fn encode(&self, msg: &Msg, out: &mut Vec<u8>) {
             each!(msg, |m| { *out = postcard::to_extend(m, std::mem::take(out)).unwrap() })
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             fn de<T: serde::de::DeserializeOwned>(buf: &[u8]) -> T {
                 postcard::from_bytes(buf).unwrap()
             }
@@ -142,7 +145,8 @@ mod sd {
         fn encode(&self, msg: &Msg, out: &mut Vec<u8>) {
             each!(msg, |m| { bincode::serde::encode_into_std_write(m, out, bincode::config::standard()).unwrap(); })
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             fn de<T: serde::de::DeserializeOwned>(buf: &[u8]) -> T {
                 bincode::serde::decode_from_slice(buf, bincode::config::standard()).unwrap().0
             }
@@ -166,7 +170,8 @@ mod sd {
         fn encode(&self, msg: &Msg, out: &mut Vec<u8>) {
             each!(msg, |m| { rmp_serde::encode::write(out, m).unwrap(); })
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             fn de<T: serde::de::DeserializeOwned>(buf: &[u8]) -> T {
                 rmp_serde::from_slice(buf).unwrap()
             }
@@ -190,7 +195,8 @@ mod sd {
         fn encode(&self, msg: &Msg, out: &mut Vec<u8>) {
             each!(msg, |m| { ciborium::into_writer(m, &mut *out).unwrap(); })
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             fn de<T: serde::de::DeserializeOwned>(buf: &[u8]) -> T {
                 ciborium::from_reader(buf).unwrap()
             }
@@ -214,7 +220,8 @@ mod sd {
         fn encode(&self, msg: &Msg, out: &mut Vec<u8>) {
             each!(msg, |m| { serde_json::to_writer(&mut *out, m).unwrap(); })
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             fn de<T: serde::de::DeserializeOwned>(buf: &[u8]) -> T {
                 serde_json::from_slice(buf).unwrap()
             }
@@ -300,9 +307,10 @@ mod pb {
             }
             .unwrap()
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
-            // From a `Bytes` buffer, as a stream reader hands frames over: payloads are slices of it.
-            let buf = bytes::Bytes::copy_from_slice(buf);
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
+            // Payloads become slices of the frame: no copy.
+            let buf = frame.clone();
             match kind {
                 Msg::Exec(_) => {
                     let m = gen::ExecStart::decode(buf).unwrap();
@@ -445,7 +453,8 @@ mod cp {
             }
             serialize::write_message(&mut *out, &message).unwrap();
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             let mut slice = buf;
             let options = ReaderOptions { traversal_limit_in_words: None, nesting_limit: 64 };
             let message = serialize::read_message_from_flat_slice(&mut slice, options).unwrap();
@@ -613,7 +622,8 @@ mod fb {
             }
             out.extend_from_slice(b.finished_data());
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             match kind {
                 Msg::Exec(_) => {
                     let r = flatbuffers::root::<g::ExecStart>(buf).unwrap();
@@ -775,7 +785,8 @@ mod hand {
                 }
             }
         }
-        fn decode(&self, kind: &Msg, buf: &[u8]) -> u64 {
+        fn decode(&self, kind: &Msg, frame: &bytes::Bytes) -> u64 {
+            let buf: &[u8] = frame;
             let mut r = R(buf);
             match kind {
                 Msg::Exec(_) => {

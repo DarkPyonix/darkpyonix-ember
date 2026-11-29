@@ -247,7 +247,6 @@ impl Server {
         v["closed"].as_u64().expect("closed is a count")
     }
 
-    /// The `HOME` the binary runs with (inside its temp dir).
     /// The server's `HOME`, canonical, so paths compare equal to the ones its local node reports.
     pub fn home(&self) -> PathBuf {
         self._dir.path().join("home").canonicalize().expect("the server home exists")

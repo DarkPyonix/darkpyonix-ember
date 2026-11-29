@@ -112,7 +112,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use async_trait::async_trait;
-use crate::computers::node_client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -949,7 +949,7 @@ impl RpcError {
         RpcError::new(code, format!("{what}: {e}"))
     }
 
-    fn node(e: &crate::computers::node_client::ClientError, what: &str) -> RpcError {
+    fn node(e: &ember_network::node_proto::client::ClientError, what: &str) -> RpcError {
         let code = if e.errno() == Some("ENOENT") { RESOURCE_NOT_FOUND } else { INTERNAL_ERROR };
         RpcError::new(code, format!("{what}: {e}"))
     }
@@ -2125,8 +2125,8 @@ impl Host {
             Some(node) => {
                 let mut argv = vec![command];
                 argv.extend(args);
-                let spec = ember_network::node_proto::CommandSpec {
-                    program: ember_network::node_proto::Program::Argv(argv),
+                let spec = ember_platform::types::CommandSpec {
+                    program: ember_platform::types::Program::Argv(argv),
                     cwd,
                     env: env.into_iter().collect(),
                     env_clear: false,
@@ -2212,8 +2212,9 @@ async fn drive_local_terminal(
     term.exit.send_replace(Some(exit));
 }
 
-async fn drive_node_terminal(term: Arc<Term>, session: crate::computers::node_client::ExecSession) {
-    use ember_network::node_proto::{ExecEvent, ExecInput};
+async fn drive_node_terminal(term: Arc<Term>, session: ember_network::node_proto::client::ExecSession) {
+    use ember_network::node_proto::ExecInput;
+    use ember_platform::types::ExecEvent;
     let (mut tx, mut rx) = session.into_split();
     let _ = tx.send(ExecInput::CloseStdin).await;
     let exit = loop {

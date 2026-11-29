@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use base64::Engine;
-use crate::computers::node_client::NodeClient;
-use crate::computers::node_client::bridge;
+use ember_network::node_proto::client::NodeClient;
+use ember_network::node_proto::client::bridge;
 use ember_network::node_proto::socks5::{self, reply, Target};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};

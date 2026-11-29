@@ -294,7 +294,7 @@ pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc
 /// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
 /// over HTTP for a URL, over the transport through `dialer` for a peer-addressed computer,
 /// with every request bounded by the deadline
-/// ([`crate::computers::node_client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
+/// ([`ember_network::node_proto::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
 /// get one with the server's own dialer.
 pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {

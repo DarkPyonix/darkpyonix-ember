@@ -4,8 +4,8 @@
 //! **No OSE is started here** (`INTENT.md` D55, #1064). The editor server of every computer is the
 //! DarkPyonix manager's ([`crate::editor_manager`]): the manager installs it and runs it on a 0700
 //! Unix socket, and Ember only asks it for a launch ticket and relays bytes to it. What stays here
-//! is the server's local extension install and uninstall (`ember_server::ose` re-exports this
-//! module), which still runs the OSE binary found by `EMBER_OSE_SERVER` or under
+//! is the server's local extension install and uninstall (ember-server imports this module as
+//! `ember_node::ose`), which runs the OSE binary found by `EMBER_OSE_SERVER` or under
 //! `~/.local/share/dpx-ose-*`, until those routes go to the manager too.
 //!
 //! Each computer has its own OSE data dir, `<data root>/<computer id>`, passed as
@@ -24,8 +24,7 @@ use std::time::{Duration, Instant};
 mod process;
 use process::ManagedChild;
 
-/// The check of an extension id and version, in the network driver since #1182 (SPEC FR-D1).
-pub use ember_network::node_proto::editor::extension_spec;
+use ember_network::node_proto::editor::extension_spec;
 
 /// The message of an extension command refused because there is no OSE binary on the server's
 /// machine. It names the install step (SPEC FR-W4 acceptance step 6, #83).
@@ -82,10 +81,10 @@ pub const NETWORK_WATCH_POLL_MS: u32 = 5000;
 /// #789). A local disk, wherever it is mounted, uses native file events and gets no flag. Only a
 /// real network filesystem is polled, because native events do not report what another machine
 /// changes on a share.
-pub fn watcher_args(kind: crate::fs_kind::FsKind) -> Vec<String> {
+pub fn watcher_args(kind: ember_platform::fs_kind::FsKind) -> Vec<String> {
     match kind {
-        crate::fs_kind::FsKind::Local => Vec::new(),
-        crate::fs_kind::FsKind::Network => vec![FLAG_WATCHER_POLLING.to_string(), NETWORK_WATCH_POLL_MS.to_string()],
+        ember_platform::fs_kind::FsKind::Local => Vec::new(),
+        ember_platform::fs_kind::FsKind::Network => vec![FLAG_WATCHER_POLLING.to_string(), NETWORK_WATCH_POLL_MS.to_string()],
     }
 }
 
@@ -736,7 +735,7 @@ mod tests {
 
     #[test]
     fn fr_l31_24_only_a_network_share_makes_the_ose_poll() {
-        use crate::fs_kind::FsKind;
+        use ember_platform::fs_kind::FsKind;
         assert!(watcher_args(FsKind::Local).is_empty());
         assert_eq!(watcher_args(FsKind::Network), ["--file-watcher-polling", "5000"]);
     }

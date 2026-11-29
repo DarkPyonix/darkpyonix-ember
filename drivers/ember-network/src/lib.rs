@@ -7,7 +7,7 @@
 //!   `FR-F1`..`FR-F10`).
 //! - [`node_proto`] (feature `node-proto`): what ember-server and ember-node share to talk to each
 //!   other: the node API's wire types, the node service name, the key store and the enrolment seal
-//!   (SPEC `FR-D1`, #1182).
+//!   (SPEC `FR-D1`, #1182); with the feature `node-client`, the one typed client of the node API.
 //!
 //! A transport library is named only under `src/transport/`
 //! (`.github/scripts/checks/check-transport-isolation.sh`).

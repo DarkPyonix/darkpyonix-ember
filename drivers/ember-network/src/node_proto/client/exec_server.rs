@@ -1,5 +1,5 @@
 //! Client side of the node's `/exec-server` (SPEC FR-X5, #1047): a byte stream to a fresh codex
-//! exec-server on the node. It came from ember-node's `exec_server` module in #1182.
+//! exec-server on the node.
 
 use super::{ClientError, NodeClient, NodeIo};
 

@@ -1,8 +1,6 @@
-//! The node's own typed client of its API, for the `ember-term` binary and the node's API tests.
-//!
-//! ember server no longer uses this module: its client is `computers::node_client` in
-//! ember-server (SPEC FR-D1, #1182). The message types come from the network driver
-//! (`ember_network::node_proto`). This copy goes away with the HTTP routes (SPEC FR-X9).
+//! The one typed client of the ember node API (SPEC FR-D1, #1182), behind the feature
+//! `node-client`. ember-server and ember-node's `ember-term` both use it; its messages are
+//! [`crate::node_proto`]'s.
 //!
 //! A [`NodeClient`] reaches the node one of two ways, behind the same API:
 //!
@@ -17,8 +15,8 @@
 //! not bounded.
 //!
 //! ```no_run
-//! # async fn demo() -> Result<(), ember_node::client::ClientError> {
-//! use ember_node::client::NodeClient;
+//! # async fn demo() -> Result<(), ember_network::node_proto::client::ClientError> {
+//! use ember_network::node_proto::client::NodeClient;
 //! let node = NodeClient::new("http://127.0.0.1:8741", "secret")?;
 //! let file = node.read_file("/home/me/project/README.md").await?;
 //! println!("{} bytes, sha256 {:?}", file.size, file.sha256);
@@ -29,7 +27,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_network::transport::{Dialer, PeerAddr};
+use crate::transport::{Dialer, PeerAddr};
+use ember_platform::types::{CommandSpec, EnvInfo, ExecEvent, Program};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use http::{header, Method, StatusCode};
@@ -43,10 +42,17 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::proto::*;
+use crate::node_proto::wire::*;
+use crate::node_proto::NODE_SERVICE;
 
-/// Transport service name of the node API (`FR-N5`), in the network driver since #1182.
-pub use ember_network::node_proto::NODE_SERVICE;
+mod editor_settings;
+mod egress;
+mod exec_server;
+mod ose;
+
+pub use egress::{bridge, EgressStream};
+pub use exec_server::ExecServerStream;
+pub use ose::OseRelayStream;
 
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";
@@ -291,7 +297,7 @@ impl NodeClient {
             }
             Reach::Peer { dialer, addr } => {
                 let stream = dialer.open_bi(addr, NODE_SERVICE).await.map_err(transport_err)?;
-                let mut sender = ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream)
+                let mut sender = crate::transport::http::http1_handshake::<Full<Bytes>>(stream)
                     .await
                     .map_err(transport_err)?;
                 let mut req = hyper::Request::builder()
@@ -584,7 +590,7 @@ impl NodeClient {
     }
 
     /// Open the file watch socket (`GET /fs/watch`, SPEC `FR-W4d`, #460). The frames are the
-    /// JSON text frames of [`crate::fs_watch`]; the server relays them unchanged, so this hands
+    /// JSON text frames of the node's `fs_watch` module; the server relays them unchanged, so this hands
     /// out the raw socket.
     pub async fn fs_watch_socket(&self) -> Result<FsWatchSocket> {
         self.websocket("/fs/watch").await

@@ -69,7 +69,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use crate::computers::node_client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_network::node_proto::{
     GlobRequest, GrepRequest, MkdirRequest, PathRequest, PwriteRequest, ReadRequest, RemoveRequest, RenameRequest,
     SetAttrRequest, SymlinkRequest, WriteRequest,
@@ -385,7 +385,7 @@ async fn run(r: Relay, id: String, op: &str, v: Value) -> Response {
 }
 
 /// Sends one operation to the node. Dropping this future drops the node request.
-async fn call(node: &crate::computers::node_client::NodeClient, op: &str, v: Value) -> Response {
+async fn call(node: &ember_network::node_proto::client::NodeClient, op: &str, v: Value) -> Response {
     match op {
         "stat" => match body::<PathRequest>(v) {
             Ok(r) => out(node.stat(&r.path).await),

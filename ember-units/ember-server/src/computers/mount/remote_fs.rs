@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
-use crate::computers::node_client::{ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_network::node_proto::{
     ErrorCode, Expect, FileKind, MkdirRequest, ReadRequest, RenameRequest, SetAttrRequest, SetTime, Stat,
     WriteRequest,

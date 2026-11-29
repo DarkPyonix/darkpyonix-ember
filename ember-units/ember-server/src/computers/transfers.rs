@@ -35,7 +35,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crate::computers::node_client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use serde_json::{json, Value};
 
 use super::{Computers, LOCAL};

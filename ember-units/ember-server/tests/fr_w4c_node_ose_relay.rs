@@ -36,7 +36,7 @@ use ember_server::computers::{self, Computers, Registry};
 use ember_server::channels::guest::guest_router;
 use ember_server::devices::{Devices, Scope};
 use ember_server::guest_door::GuestDoor;
-use ember_server::ose::OseManager;
+use ember_node::ose::OseManager;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};

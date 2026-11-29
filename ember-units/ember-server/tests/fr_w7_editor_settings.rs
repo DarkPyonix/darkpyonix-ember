@@ -573,7 +573,7 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     wait_for("the enrolled node applied its settings", || ma.themes() == ["Enrol Theme"]).await;
     assert_eq!(ma.presets.lock().unwrap()[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
 
-    let node = ember_server::computers::node_client::NodeClient::new(&a.url, NODE_TOKEN).unwrap();
+    let node = ember_network::node_proto::client::NodeClient::new(&a.url, NODE_TOKEN).unwrap();
     let deadline = Instant::now() + WAIT;
     let state = loop {
         let state = node.editor_settings().await.unwrap();

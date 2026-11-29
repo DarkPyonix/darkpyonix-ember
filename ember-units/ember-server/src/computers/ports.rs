@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use crate::computers::node_client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_network::node_proto::PortsResponse;
 use serde_json::json;
 

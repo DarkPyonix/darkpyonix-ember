@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use ember_node::api::{self as node_api, Node};
-use ember_server::computers::node_client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_node::egress::EgressPolicy;
 use ember_server::agents::{AcpName, AgentKind};

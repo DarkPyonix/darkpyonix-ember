@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ember_node::api::Node;
-use ember_server::computers::node_client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::FileKind;

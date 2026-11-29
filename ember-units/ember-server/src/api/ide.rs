@@ -62,9 +62,9 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crate::computers::node_client::ClientError;
+use ember_network::node_proto::client::ClientError;
 use ember_node::editor_manager::{EditorRelays, ManagerError, ManagerSource, RelayLookupError, OSE_RUNTIME};
-use crate::computers::node_client::OseRelayStream;
+use ember_network::node_proto::client::OseRelayStream;
 use ember_node::ose_api::pump_ose_relay;
 use ember_network::node_proto::editor::{OseLaunchResponse, OseTarget};
 use ember_network::node_proto::ErrorCode;
@@ -73,7 +73,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::computers::{Computer, Computers, LOCAL, LOCAL_NAME};
-use crate::ose::valid_computer_id;
+use ember_node::ose::valid_computer_id;
 use crate::session::Sessions;
 use crate::store::SessionRecord;
 

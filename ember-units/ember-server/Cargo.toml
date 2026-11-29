@@ -7,17 +7,16 @@ license = "Apache-2.0"
 
 [dependencies]
 anyhow = "1"
-# The node run in this process for the local computer, its editor manager and OSE code. The unit cut
-# removes this dependency in its next step (SPEC FR-D1, B3).
+# The node run in this process for the local computer, its editor manager and the OSE code.
 ember-node = { path = "../ember-node" }
 # The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
 ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
 # address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
-# streams (SPEC FR-F1..FR-F10, #487). `node-proto`: the messages the server and the node exchange,
-# the key store and the enrolment seal (SPEC FR-D1, #1182).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-proto"] }
+# streams (SPEC FR-F1..FR-F10, #487). `node-client`: the node API's messages, the key store, the
+# enrolment seal and the one typed node client (SPEC FR-D1, #1182).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -29,16 +28,12 @@ chrono-tz = "0.10"
 croner = "2"
 futures = "0.3"
 getrandom = "0.3"
-# The node client builds its requests with `http` types (already in the tree through axum and hyper).
-http = "1"
 libc = "0.2"
 # Sign in with ChatGPT (FR-U4): OAuth token endpoint and the Responses API over HTTPS.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The query string of the node client's terminal list (already in the tree through axum and reqwest).
-serde_urlencoded = "0.7"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 # In-process node for the local computer (git relay, FR-G4).
@@ -48,8 +43,7 @@ tokio-tungstenite = "0.29"
 # The guest door's own HTTP/1 server (header-read timeout, which axum::serve lacks): both are
 # already in the tree through axum, no new crate. Features checked in the registry sources
 # (hyper 1.11.1, hyper-util 0.1.21): `server-graceful` is hyper-util's graceful shutdown helper.
-# `client`: the node client sends HTTP/1 requests over transport streams (#1182).
-hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio", "http1"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

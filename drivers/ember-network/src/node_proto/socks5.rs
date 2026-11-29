@@ -2,8 +2,7 @@
 //! client that speaks them.
 //!
 //! One `/egress` WebSocket carries a raw SOCKS5 byte stream. The node runs the SOCKS5 server
-//! side; the server's proxy and the tests run [`client_connect`]. They came from ember-node's
-//! `egress` module in #1182, which re-exports them.
+//! side; the server's proxy and the tests run [`client_connect`].
 
 use std::net::SocketAddr;
 use std::time::Duration;

@@ -25,8 +25,6 @@ use ember_network::transport::{BackendKind, Dialer, PeerAddr, PeerGate, SecretKe
 
 /// Transport service name of the server API for clients.
 pub const SERVER_SERVICE: &str = "ember-server";
-/// Transport service name of the node API (re-exported for convenience).
-pub use ember_network::node_proto::NODE_SERVICE;
 
 pub const ENABLE_ENV: &str = "EMBER_TRANSPORT";
 pub const KEY_FILE: &str = "transport.key";

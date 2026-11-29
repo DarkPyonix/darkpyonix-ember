@@ -24,7 +24,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::routing::get;
 use ember_node::api::{self, Node};
-use ember_server::computers::node_client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;

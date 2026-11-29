@@ -41,17 +41,12 @@ use axum::routing::get;
 use axum::{Json, Router};
 
 use crate::api::{ApiError, Node};
-use crate::client::{ClientError, NodeClient};
 use crate::editor_manager::{
     tail, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource, OSE_RELEASE,
 };
-use crate::proto::ErrorCode;
-
-/// The bodies of `/editor/settings` and their checks, in the network driver since #1182 (SPEC
-/// FR-D1).
-pub use ember_network::node_proto::editor::{
-    validate_parts, ApplyFields, ApplyReport, EditorExtension, EditorServer, EditorSettingsState, FieldReport, NodeEditorSettings,
-    EXTENSIONS_MAX, SCRIPT_MAX, THEME_MAX,
+use ember_network::node_proto::ErrorCode;
+use ember_network::node_proto::editor::{
+    ApplyFields, ApplyReport, EditorServer, EditorSettingsState, FieldReport, NodeEditorSettings,
 };
 
 /// The file in the state dir that keeps the last settings and report (mode 0600).
@@ -432,22 +427,10 @@ async fn put_settings(State(n): State<Node>, body: Bytes) -> Response {
     Json(n.editor_settings().apply(&source, s).await).into_response()
 }
 
-impl NodeClient {
-    /// `GET /editor/settings`: the node's last settings and report.
-    pub async fn editor_settings(&self) -> Result<EditorSettingsState, ClientError> {
-        self.get("/editor/settings").await
-    }
-
-    /// `PUT /editor/settings`: applies `s` on the node and answers its report. An install can take
-    /// minutes: give the client a deadline to match.
-    pub async fn put_editor_settings(&self, s: &NodeEditorSettings) -> Result<ApplyReport, ClientError> {
-        self.put("/editor/settings", s).await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_network::node_proto::editor::{validate_parts, EditorExtension};
 
     #[test]
     fn fr_w7a_runtimes_map_from_the_editor_server() {

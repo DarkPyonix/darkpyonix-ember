@@ -18,14 +18,10 @@ pub mod egress_proxy;
 pub mod enrol_door;
 pub mod events;
 pub mod fork;
-/// Local disk or network share (SPEC FR-L31.24): the code is `ember_platform::fs_kind` (the
-/// platform driver, SPEC FR-D3, #1178), which the OSE manager uses on both sides (#896).
-pub use ember_platform::fs_kind;
 pub mod guest_door;
 pub mod history;
 pub mod mcp;
 pub mod members;
-pub mod ose;
 pub mod owner;
 pub mod projects;
 pub mod runtime_dir;

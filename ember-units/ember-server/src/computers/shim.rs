@@ -33,8 +33,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::computers::node_client::NodeClient;
-use ember_network::node_proto::{CommandSpec, ExecEvent, ExecInput, ExecRequest, Program};
+use ember_network::node_proto::client::NodeClient;
+use ember_network::node_proto::{ExecInput, ExecRequest};
+use ember_platform::types::{CommandSpec, ExecEvent, Program};
 
 /// Node API base URL (`http://host:port`).
 pub const ENV_NODE_URL: &str = "EMBER_EXEC_NODE_URL";

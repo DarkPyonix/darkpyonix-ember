@@ -9,8 +9,8 @@
 //! - [`screen`]: the terminal model (alacritty_terminal): snapshot on attach, 10,000 lines of
 //!   scrollback.
 //! - [`session`]: one session: PTY threads, clients, input order, control, size policy.
-//! - [`pty`]: PTY spawn and the keeper process that lets a session outlive a node restart (in
-//!   the platform driver, `ember_platform::pty`, since #1178).
+//! - `ember_platform::pty` (the platform driver, SPEC FR-D3): PTY spawn and the keeper process
+//!   that lets a session outlive a node restart.
 //! - [`store`]: metadata on disk, so a restarted node re-adopts or reports what died.
 //!
 //! Lifetimes: a session survives client disconnects and ember server restarts (ember server is
@@ -20,8 +20,6 @@
 //! the exit status of a re-adopted process is unknown. Sessions whose PTY cannot be recovered
 //! are listed as `lost`.
 
-/// The PTY layer and its keeper live in the platform driver (SPEC FR-D3, #1178).
-pub use ember_platform::pty;
 pub mod screen;
 pub mod session;
 pub mod store;
@@ -31,11 +29,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use ember_platform::pty;
+use ember_platform::types::PtySize;
+
 use crate::jobs::{now_ms, Jobs, Removal};
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 #[cfg(unix)]
-use self::pty::Pty;
+use ember_platform::pty::Pty;
 use self::session::{Child, Session, TermRecord};
 use self::store::Store;
 
@@ -228,7 +229,7 @@ impl Terms {
             return Err(TermLimit(max).into());
         }
         let argv = match &req.program {
-            Some(p) => crate::exec::argv(p)?,
+            Some(p) => ember_platform::exec::argv(p)?,
             None => default_argv(),
         };
         let size = req.size.filter(|s| s.rows > 0 && s.cols > 0).unwrap_or(DEFAULT_SIZE);

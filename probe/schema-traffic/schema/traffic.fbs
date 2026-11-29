@@ -1,0 +1,6 @@
+namespace traffic;
+table TermOutput { term: string; seq: ulong; data: [ubyte]; }
+table Progress { work: ulong; done: ulong; total: ulong; message: string; }
+table FileChunk { transfer: ulong; offset: ulong; data: [ubyte]; }
+table DirEntry { name: string; kind: ubyte; size: ulong; mtime_ms: ulong; mode: uint; }
+table DirListing { path: string; entries: [DirEntry]; }

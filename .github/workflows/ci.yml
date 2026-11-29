@@ -1,54 +1,43 @@
+# Probe branch only (never merged): CI runs the D58 schema traffic probe and nothing else.
 name: CI
 
 on:
   workflow_dispatch:
-    inputs:
-      browser_loop:
-        description: "Run only the 50-repeat tests/browser.rs matrix (#344)"
-        type: boolean
-        required: false
-        default: false
-      browser_runs_per_shard:
-        description: "Runs per shard when browser_loop is true (5 shards x 10 = 50)"
-        type: string
-        required: false
-        default: "10"
-
-concurrency:
-  group: dev-ci
-  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test.yml
-    secrets: inherit
-  test_ose:
-    if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test-ose.yml
-    secrets: inherit
-  test_windows_preview:
-    if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test-windows-preview.yml
-    secrets: inherit
-  test_vscode_extension:
-    if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test-vscode-extension.yml
-    secrets: inherit
-  test_intellij_plugin:
-    if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test-intellij-plugin.yml
-    secrets: inherit
-  test_previews:
-    if: ${{ !inputs.browser_loop }}
-    uses: ./.github/workflows/test-previews.yml
-    secrets: inherit
-  test_browser_loop:
-    if: ${{ inputs.browser_loop }}
-    uses: ./.github/workflows/test-browser-loop.yml
-    with:
-      runs_per_shard: ${{ inputs.browser_runs_per_shard }}
-    secrets: inherit
+  traffic:
+    name: Schema traffic probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            flatc: Linux.flatc.binary.g++-13.zip
+          - os: macos-15
+            flatc: Mac.flatc.binary.zip
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cap'n Proto tool
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y capnproto; else brew install capnp; fi
+      - name: flatc 25.12.19 (matches the flatbuffers crate)
+        run: |
+          mkdir -p "$RUNNER_TEMP/flatc" && cd "$RUNNER_TEMP/flatc"
+          curl -sSLo flatc.zip "https://github.com/google/flatbuffers/releases/download/v25.12.19/${{ matrix.flatc }}"
+          unzip -o flatc.zip && chmod +x flatc
+          echo "FLATC=$RUNNER_TEMP/flatc/flatc" >> "$GITHUB_ENV"
+      - name: Run the probe
+        shell: bash
+        working-directory: probe/schema-traffic
+        run: |
+          set -o pipefail
+          cargo run --release --quiet | tee "$RUNNER_TEMP/traffic.txt"
+      - name: Summary
+        if: always()
+        run: grep -c '^ROW' "$RUNNER_TEMP/traffic.txt" >> "$GITHUB_STEP_SUMMARY" || true

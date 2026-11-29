@@ -706,7 +706,8 @@ pub struct LocalNode {
 #[async_trait]
 impl NodeApi for LocalNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(Health { ok: true, version: env!("CARGO_PKG_VERSION").into() })
+        // The in-process node announces what an ember-node on this machine would (FR-X10a).
+        Ok(ember_node::metrics::health())
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {

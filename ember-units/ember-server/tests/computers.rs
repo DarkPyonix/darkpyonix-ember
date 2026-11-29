@@ -50,7 +50,7 @@ struct FakeNode {
 impl NodeApi for FakeNode {
     async fn health(&self) -> anyhow::Result<Health> {
         anyhow::ensure!(self.up, "connection refused");
-        Ok(Health { ok: true, version: "test".into() })
+        Ok(Health { ok: true, version: "test".into(), ..Default::default() })
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
@@ -175,7 +175,7 @@ struct HashNode {
 #[async_trait]
 impl NodeApi for HashNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(Health { ok: true, version: "test".into() })
+        Ok(Health { ok: true, version: "test".into(), ..Default::default() })
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {

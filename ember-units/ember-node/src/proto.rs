@@ -85,10 +85,43 @@ pub enum ErrorCode {
 // ---------------------------------------------------------------------------------------------
 // Health and environment
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The node's health answer. Besides `ok` and the version it announces what the computer is
+/// and which kinds of agent work it takes (SPEC FR-X10a): the server copies these into every
+/// probed computer status. A field the node does not send stays empty, never guessed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Health {
     pub ok: bool,
     pub version: String,
+    /// `std::env::consts::OS`: `macos`, `linux`, `windows`, ...
+    #[serde(default)]
+    pub os: Option<String>,
+    /// The OS name (`macOS`, the `NAME` of `/etc/os-release`), as the metrics sample reads it.
+    #[serde(default)]
+    pub os_name: Option<String>,
+    /// The OS version (`15.2`, `VERSION_ID`).
+    #[serde(default)]
+    pub os_version: Option<String>,
+    /// `std::env::consts::ARCH`: `aarch64`, `x86_64`, ...
+    #[serde(default)]
+    pub arch: Option<String>,
+    /// The kinds of agent work this node takes (FR-X10).
+    #[serde(default)]
+    pub kinds: Vec<NodeKind>,
+}
+
+/// The kinds of agent work a node takes (SPEC FR-X10). The work wire's `Describe` (FR-X9a)
+/// names the same four.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    /// Files, terminals and commands on a computer.
+    CommonAgent,
+    /// The desktop: screen, pointer and keyboard.
+    ComputerUse,
+    /// A phone.
+    MobileUse,
+    /// A browser.
+    BrowserUse,
 }
 
 /// Description of the computer, for the agent's replaceable environment block (FR-X3, FR-S7).
@@ -158,6 +191,19 @@ pub struct MetricsSample {
     /// empty; the server fills it for the computer its agents run on (FR-X7, #389).
     #[serde(default)]
     pub sessions: Vec<SessionProcess>,
+    /// Fans the OS lets the node read, in RPM (FR-X7c); empty where it cannot.
+    #[serde(default)]
+    pub fans: Vec<FanMetrics>,
+    /// Why `fans` is empty, when it is.
+    #[serde(default)]
+    pub fan_reason: Option<String>,
+}
+
+/// One fan and its speed (FR-X7c).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FanMetrics {
+    pub label: String,
+    pub rpm: u32,
 }
 
 /// One agent process of an Ember session (FR-X7): the client marks the process row with that

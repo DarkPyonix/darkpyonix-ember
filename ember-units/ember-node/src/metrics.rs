@@ -16,6 +16,10 @@
 //! the sampler keeps each pid's last reading and reports watts from the change between two
 //! samples; a pid's first sample, a counter that went down, and a process the call is refused
 //! for (another user's) stay `None`. Other OSes keep `None` and say why ([`POWER_UNAVAILABLE`]).
+//!
+//! Fans (FR-X7c) are read on Linux from the hwmon sysfs interface (`fan<N>_input`, RPM); other
+//! OSes give none and say why ([`FANS_UNAVAILABLE`]). [`health`] is the node's health answer with
+//! its OS and kinds of work (FR-X10a).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -122,7 +126,7 @@ fn sw_vers(arg: &str) -> Option<String> {
 }
 
 /// The OS name and version of this computer, where the node knows how to read them.
-fn os_about() -> (Option<String>, Option<String>) {
+pub fn os_about() -> (Option<String>, Option<String>) {
     if cfg!(target_os = "macos") {
         return (sw_vers("-productName"), sw_vers("-productVersion"));
     }
@@ -136,6 +140,90 @@ fn os_about() -> (Option<String>, Option<String>) {
 }
 
 static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
+
+/// The OS name and version, read once per process (the health answer is probed every 30 s).
+static OS_ABOUT: std::sync::OnceLock<(Option<String>, Option<String>)> = std::sync::OnceLock::new();
+
+/// The kinds of agent work ember-node takes (SPEC FR-X10a): Common Agent only. Computer Use,
+/// Mobile Use and Browser Use are not built in the node.
+pub const NODE_KINDS: &[NodeKind] = &[NodeKind::CommonAgent];
+
+/// This node's health answer (SPEC FR-X10a): healthy, its version, what the computer is and the
+/// kinds of work it takes.
+pub fn health() -> Health {
+    let (os_name, os_version) = OS_ABOUT.get_or_init(os_about).clone();
+    Health {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION").into(),
+        os: Some(std::env::consts::OS.to_string()),
+        os_name,
+        os_version,
+        arch: Some(std::env::consts::ARCH.to_string()),
+        kinds: NODE_KINDS.to_vec(),
+    }
+}
+
+/// Why `fans` is empty on an OS where the node has no fan reading (FR-X7c).
+pub const FANS_UNAVAILABLE: &str =
+    "fan speed is not collected: this OS offers no fan reading to an unprivileged process through a public interface";
+
+/// Why `fans` is empty on Linux with no readable `fan<N>_input`.
+pub const FANS_NONE_ON_LINUX: &str = "no readable fan<N>_input under /sys/class/hwmon on this Linux node";
+
+/// The fans of this computer and, when there are none, why (FR-X7c).
+pub fn fan_report() -> (Vec<FanMetrics>, Option<String>) {
+    #[cfg(target_os = "linux")]
+    {
+        let fans = fans_at(std::path::Path::new("/sys/class/hwmon"));
+        let reason = fans.is_empty().then(|| FANS_NONE_ON_LINUX.to_string());
+        (fans, reason)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (Vec::new(), Some(FANS_UNAVAILABLE.into()))
+    }
+}
+
+/// Every `fan<N>_input` (RPM) under a hwmon class directory, in the kernel's hwmon sysfs
+/// interface: `hwmon<M>/fan<N>_input`, labelled by `fan<N>_label`, else by the chip's `name` and N.
+/// An input that cannot be read or parsed is left out. Ordered by hwmon index, then fan index.
+#[cfg(any(test, target_os = "linux"))]
+fn fans_at(hwmon: &std::path::Path) -> Vec<FanMetrics> {
+    let mut out: Vec<(u32, u32, FanMetrics)> = Vec::new();
+    for entry in std::fs::read_dir(hwmon).into_iter().flatten().filter_map(Result::ok) {
+        let dir_name = entry.file_name();
+        let Some(m) = dir_name.to_str().and_then(|n| n.strip_prefix("hwmon")).and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let dir = entry.path();
+        let chip = std::fs::read_to_string(dir.join("name")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        for file in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+            let file_name = file.file_name();
+            let Some(n) = file_name
+                .to_str()
+                .and_then(|f| f.strip_prefix("fan"))
+                .and_then(|f| f.strip_suffix("_input"))
+                .and_then(|f| f.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(rpm) = std::fs::read_to_string(file.path()).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
+                continue;
+            };
+            let label = std::fs::read_to_string(dir.join(format!("fan{n}_label")))
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| match &chip {
+                    Some(c) => format!("{c} fan{n}"),
+                    None => format!("fan{n}"),
+                });
+            out.push((m, n, FanMetrics { label, rpm }));
+        }
+    }
+    out.sort_by_key(|(m, n, _)| (*m, *n));
+    out.into_iter().map(|(_, _, f)| f).collect()
+}
 
 /// Clamp a percent into 0 to 100, mapping NaN to 0.
 pub fn clamp_percent(v: f32) -> f32 {
@@ -301,6 +389,7 @@ pub fn sample(top: usize) -> MetricsSample {
     sampler.energy = energy;
     let any_power = all.iter().any(|p| p.power_watts.is_some());
     let process_count = all.len() as u32;
+    let (fans, fan_reason) = fan_report();
     MetricsSample {
         at_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
         cpu: CpuMetrics { total_percent, cores },
@@ -316,12 +405,82 @@ pub fn sample(top: usize) -> MetricsSample {
         os_version: sampler.os_version.clone(),
         power_reason: power_reason(any_power),
         sessions: Vec::new(),
+        fans,
+        fan_reason,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_x7c_hwmon_fans_give_rpm_and_label() {
+        let root = tempfile::tempdir().unwrap();
+        let h1 = root.path().join("hwmon1");
+        let h0 = root.path().join("hwmon0");
+        std::fs::create_dir_all(&h1).unwrap();
+        std::fs::create_dir_all(&h0).unwrap();
+        std::fs::write(h0.join("name"), "nct6775\n").unwrap();
+        std::fs::write(h0.join("fan2_input"), "1180\n").unwrap();
+        std::fs::write(h0.join("fan1_input"), "950\n").unwrap();
+        std::fs::write(h0.join("fan1_label"), "CPU Fan\n").unwrap();
+        // Unreadable values are left out, and other files are not fans.
+        std::fs::write(h0.join("fan3_input"), "n/a\n").unwrap();
+        std::fs::write(h0.join("temp1_input"), "41000\n").unwrap();
+        std::fs::write(h1.join("fan1_input"), "2400\n").unwrap();
+        // A directory that is not `hwmon<N>` is skipped.
+        std::fs::create_dir_all(root.path().join("other")).unwrap();
+        std::fs::write(root.path().join("other/fan1_input"), "1\n").unwrap();
+
+        let fans = fans_at(root.path());
+        assert_eq!(
+            fans,
+            vec![
+                FanMetrics { label: "CPU Fan".into(), rpm: 950 },
+                FanMetrics { label: "nct6775 fan2".into(), rpm: 1180 },
+                FanMetrics { label: "fan1".into(), rpm: 2400 },
+            ]
+        );
+    }
+
+    #[test]
+    fn fr_x7c_no_hwmon_gives_no_fans() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(fans_at(root.path()).is_empty());
+        assert!(fans_at(&root.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn fr_x7c_a_sample_has_fans_or_says_why() {
+        let (fans, reason) = fan_report();
+        assert_eq!(fans.is_empty(), reason.is_some());
+        if cfg!(not(target_os = "linux")) {
+            assert_eq!(reason.as_deref(), Some(FANS_UNAVAILABLE));
+        }
+    }
+
+    #[test]
+    fn fr_x10a_health_names_the_os_and_common_agent() {
+        let h = health();
+        assert!(h.ok);
+        assert_eq!(h.os.as_deref(), Some(std::env::consts::OS));
+        assert_eq!(h.arch.as_deref(), Some(std::env::consts::ARCH));
+        assert_eq!(h.kinds, vec![NodeKind::CommonAgent]);
+        let v = serde_json::to_value(&h).unwrap();
+        assert_eq!(v["kinds"], serde_json::json!(["common_agent"]));
+        if cfg!(target_os = "macos") {
+            assert_eq!(h.os_name.as_deref(), Some("macOS"));
+        }
+    }
+
+    #[test]
+    fn fr_x10a_a_health_without_the_announcement_decodes_empty() {
+        let h: Health = serde_json::from_str(r#"{"ok":true,"version":"0.1.0"}"#).unwrap();
+        assert_eq!(h, Health { ok: true, version: "0.1.0".into(), ..Default::default() });
+        let h: Health = serde_json::from_str(r#"{"ok":true,"version":"x","kinds":["common_agent","browser_use"]}"#).unwrap();
+        assert_eq!(h.kinds, vec![NodeKind::CommonAgent, NodeKind::BrowserUse]);
+    }
 
     #[test]
     fn fr_x7_a_metrics_sample_reads_current_amdgpu_counters() {

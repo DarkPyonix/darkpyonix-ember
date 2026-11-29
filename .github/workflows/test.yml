@@ -1,6 +1,8 @@
 # Repository checks. Rust builds and tests run here, not on developer machines.
 #
-#   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5), when present
+#   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5, FR-D2) and its --self-test, when present
+#   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12) and
+#                        check-no-target-os-in-units.sh (SPEC FR-D3), each with --self-test and an allow-list
 #   editor-conn-pin      ember-units/ember-client/src/editor_conn/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
 #                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
 #                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT
@@ -51,6 +53,23 @@ jobs:
           else
             echo ".github/scripts/checks/check-transport-isolation.sh not present on this ref; skipping"
           fi
+      - name: Self-test .github/scripts/checks/check-transport-isolation.sh (FR-D2, must fail on a plant)
+        run: bash .github/scripts/checks/check-transport-isolation.sh --self-test
+
+  unit-isolation:
+    name: Unit isolation (FR-A12, FR-D3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run .github/scripts/checks/check-no-agent-launch.sh
+        run: bash .github/scripts/checks/check-no-agent-launch.sh
+      - name: Self-test .github/scripts/checks/check-no-agent-launch.sh
+        run: bash .github/scripts/checks/check-no-agent-launch.sh --self-test
+      - name: Run .github/scripts/checks/check-no-target-os-in-units.sh
+        run: bash .github/scripts/checks/check-no-target-os-in-units.sh
+      - name: Self-test .github/scripts/checks/check-no-target-os-in-units.sh
+        run: bash .github/scripts/checks/check-no-target-os-in-units.sh --self-test
 
   sync-release:
     name: Release sync script

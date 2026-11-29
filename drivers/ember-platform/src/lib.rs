@@ -9,6 +9,8 @@
 //! - [`fs`]: file hashes and portable errno names.
 //! - [`fs_kind`]: local disk or network share (SPEC FR-L31.24).
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
+//! - [`socket`] (unix): the per-user unix socket directory and the length check before a bind
+//!   (SPEC FR-D3a).
 //! - [`types`]: the value types these take and return.
 
 pub mod envinfo;
@@ -17,4 +19,6 @@ pub mod fs;
 pub mod fs_kind;
 pub mod ports;
 pub mod pty;
+#[cfg(unix)]
+pub mod socket;
 pub mod types;

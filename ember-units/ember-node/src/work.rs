@@ -22,8 +22,7 @@ use std::time::Duration;
 use ember_network::transport::{PeerGate, Transport};
 use ember_network::work as wire;
 use ember_network::work::{input, output, work, RefusalCode};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::api::Node;
@@ -72,72 +71,72 @@ pub fn serve_with(
     times: WorkTimes,
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
     let mut listener = transport.listen(wire::SERVICE).map_err(io::Error::other)?;
-    let works = Arc::new(Works::new(times));
+    let handler = handler_with(node, times);
     // The gate is attached to the transport once, by `transport::serve`, which still serves the
     // HTTP routes beside this; it moves here with the last of them.
     Ok(async move {
         while let Some(conn) = listener.accept().await {
             // A peer that is not on the allow-list is closed here, before any frame is read.
             let Some(conn) = gate.admit(conn) else { continue };
-            let (node, works) = (node.clone(), works.clone());
+            let handler = handler.clone();
             tokio::spawn(async move {
                 while let Ok(stream) = conn.accept_bi().await {
-                    tokio::spawn(handle(node.clone(), works.clone(), stream));
+                    tokio::spawn(wire::serve_stream(handler.clone(), stream));
                 }
             });
         }
     })
 }
 
-/// Carries out the one unit of work `stream` holds, then finishes the stream.
-async fn handle<S>(node: Node, works: Arc<Works>, stream: S)
-where
-    S: AsyncRead + AsyncWrite + Send + 'static,
-{
-    let (mut reader, writer) = tokio::io::split(stream);
-    let first = match wire::read_frame::<_, wire::Work>(&mut reader).await {
-        Ok(Some(first)) => first,
-        Ok(None) => return,
-        Err(error) => return refuse_plain(writer, &error.refusal()).await,
-    };
+/// This node as a [`wire::WorkHandler`]: what a binary that composes the server and the node in
+/// one process hands the server (SPEC `FR-D1` process structure), and what [`serve`] carries
+/// over the transport.
+pub fn handler(node: Node) -> Arc<dyn wire::WorkHandler> {
+    handler_with(node, WorkTimes::default())
+}
+
+/// As [`handler`], with the times work outlives its stream.
+pub fn handler_with(node: Node, times: WorkTimes) -> Arc<dyn wire::WorkHandler> {
+    Arc::new(NodeWork { node, works: Arc::new(Works::new(times)) })
+}
+
+struct NodeWork {
+    node: Node,
+    works: Arc<Works>,
+}
+
+impl wire::WorkHandler for NodeWork {
+    fn handle(&self, first: wire::Work, inputs: Inputs, out: Outputs) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(handle(self.node.clone(), self.works.clone(), first, inputs, out))
+    }
+}
+
+type Inputs = wire::Inputs;
+type Outputs = wire::Outputs;
+
+/// Carries out one unit of work given as values.
+async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: Inputs, mut out: Outputs) {
     let kind = match wire::work_kind(&first) {
         Ok(kind) => kind.clone(),
-        Err(refusal) => return refuse_plain(writer, &refusal).await,
-    };
-    // Until the encoding is known to be one this node speaks, answers go plain.
-    let compression = match wire::compression(&first, &kind) {
-        Ok(compression) => compression,
-        Err(refusal) => return refuse_plain(writer, &refusal).await,
-    };
-    let (frames, input_frames) = match (wire::FrameWriter::new(compression), wire::FrameReader::new(compression)) {
-        (Ok(frames), Ok(input_frames)) => (frames, input_frames),
-        (Err(error), _) | (_, Err(error)) => {
-            return refuse_plain(writer, &wire::refused(RefusalCode::Internal, error.to_string())).await
+        Err(refusal) => {
+            let _ = out.send(&refusal).await;
+            return;
         }
     };
-    let mut out = Out { writer, frames };
     // A Work without an id is never matched with another.
     let id = first.context.as_ref().map(|context| context.work_id.clone()).filter(|id| !id.is_empty());
     match kind {
-        work::Kind::Exec(start) => {
-            let (mut inputs, reading) = read_inputs(reader, input_frames);
-            match works.exec(&node, id.as_deref(), start) {
-                Found::Exec(job) => {
-                    let resume = first.context.as_ref().and_then(|context| context.resume_offset);
-                    stream_exec(&job, works.times, id.is_some(), resume, &mut inputs, &mut out).await;
-                }
-                Found::Answer(answer) => {
-                    let _ = out.send(&answer).await;
-                }
+        work::Kind::Exec(start) => match works.exec(&node, id.as_deref(), start) {
+            Found::Exec(job) => {
+                let resume = first.context.as_ref().and_then(|context| context.resume_offset);
+                stream_exec(&job, works.times, id.is_some(), resume, &mut inputs, &mut out).await;
             }
-            reading.abort();
-        }
+            Found::Answer(answer) => {
+                let _ = out.send(&answer).await;
+            }
+        },
         // An attach is never deduplicated: re-attaching resumes by output offset instead.
-        work::Kind::TermAttach(attach) => {
-            let (mut inputs, reading) = read_inputs(reader, input_frames);
-            attach_work(&node, attach, &mut inputs, &mut out).await;
-            reading.abort();
-        }
+        work::Kind::TermAttach(attach) => attach_work(&node, attach, &mut inputs, &mut out).await,
         unary => {
             let answer = match id {
                 Some(id) => match works.begin(id) {
@@ -159,57 +158,6 @@ where
             let _ = out.send(&answer).await;
         }
     }
-    let _ = out.writer.shutdown().await;
-}
-
-/// Answers a stream whose `Work` frame was not taken, in plain protobuf, and finishes it.
-async fn refuse_plain<W: AsyncWrite + Unpin>(mut writer: W, refusal: &wire::Output) {
-    let _ = wire::write_frame(&mut writer, refusal).await;
-    let _ = writer.flush().await;
-    let _ = writer.shutdown().await;
-}
-
-/// The node's half of a stream: every `Output` after the `Work` frame, in the stream's encoding.
-struct Out<W> {
-    writer: W,
-    frames: wire::FrameWriter,
-}
-
-impl<W: AsyncWrite + Unpin> Out<W> {
-    async fn send(&mut self, output: &wire::Output) -> Result<(), wire::FrameError> {
-        self.frames.write(&mut self.writer, output).await?;
-        self.writer.flush().await?;
-        Ok(())
-    }
-}
-
-/// The server's inputs on a streaming kind, read by a task of their own so that a frame is never
-/// cut in half when an event is sent first. The channel ends when the server finishes or drops
-/// its half; a frame that does not read is the last item.
-type Inputs = mpsc::Receiver<Result<wire::Input, wire::FrameError>>;
-
-fn read_inputs<R>(mut reader: R, mut frames: wire::FrameReader) -> (Inputs, tokio::task::JoinHandle<()>)
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    let (sender, inputs) = mpsc::channel(16);
-    let reading = tokio::spawn(async move {
-        loop {
-            match frames.read::<_, wire::Input>(&mut reader).await {
-                Ok(Some(input)) => {
-                    if sender.send(Ok(input)).await.is_err() {
-                        return;
-                    }
-                }
-                Ok(None) => return,
-                Err(error) => {
-                    let _ = sender.send(Err(error)).await;
-                    return;
-                }
-            }
-        }
-    });
-    (inputs, reading)
 }
 
 fn out(kind: output::Kind) -> wire::Output {
@@ -619,16 +567,14 @@ impl ExecJob {
 /// writing an output does) detaches the command,
 /// which a stream with the same work id can re-attach to within [`WorkTimes::detach_grace`];
 /// a command without a work id cannot be re-attached and is killed at once.
-async fn stream_exec<W>(
+async fn stream_exec(
     job: &Arc<ExecJob>,
     times: WorkTimes,
     has_id: bool,
     resume: Option<u64>,
     inputs: &mut Inputs,
-    writer: &mut Out<W>,
-) where
-    W: AsyncWrite + Unpin,
-{
+    writer: &mut Outputs,
+) {
     let skip = resume.unwrap_or(0);
     let number = job.attach();
     let mut changes = job.changed.subscribe();
@@ -819,7 +765,7 @@ impl<K: Copy + PartialEq> Merge<K> {
 }
 
 /// Sends the waiting exec output, if any.
-async fn flush_exec<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<Pipe>) -> bool {
+async fn flush_exec(writer: &mut Outputs, merge: &mut Merge<Pipe>) -> bool {
     let Some(pending) = merge.take() else { return true };
     let sent = send_exec_output(writer, pending).await;
     merge.sent();
@@ -827,7 +773,7 @@ async fn flush_exec<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merg
 }
 
 /// Sends the waiting terminal output, if any.
-async fn flush_term<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<()>) -> bool {
+async fn flush_term(writer: &mut Outputs, merge: &mut Merge<()>) -> bool {
     let Some(pending) = merge.take() else { return true };
     let mut offset = pending.offset;
     let mut sent = true;
@@ -843,7 +789,7 @@ async fn flush_term<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merg
 }
 
 /// Sends exec output cut into chunks of [`ember_network::work::MAX_CHUNK`], each with its offset.
-async fn send_exec_output<W: AsyncWrite + Unpin>(writer: &mut Out<W>, pending: Pending<Pipe>) -> bool {
+async fn send_exec_output(writer: &mut Outputs, pending: Pending<Pipe>) -> bool {
     let mut offset = pending.offset;
     for chunk in wire::chunks(&pending.data) {
         if writer.send(&exec_output(pending.kind, offset, chunk.to_vec())).await.is_err() {
@@ -855,7 +801,7 @@ async fn send_exec_output<W: AsyncWrite + Unpin>(writer: &mut Out<W>, pending: P
 }
 
 /// Sends one exec event other than output.
-async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::ExecEvent) -> bool {
+async fn send_exec_event(writer: &mut Outputs, event: proto::ExecEvent) -> bool {
     writer.send(&exec_event(event)).await.is_ok()
 }
 
@@ -863,10 +809,7 @@ async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: prot
 /// that drops the stream detaches; the session keeps running. Output carries the offset of its
 /// first byte in the session's output (`FR-X9e`); an attach that names an offset the session
 /// still holds, in the session's current epoch, resumes from it with no snapshot.
-async fn attach_work<W>(node: &Node, attach: wire::TermAttach, inputs: &mut Inputs, writer: &mut Out<W>)
-where
-    W: AsyncWrite + Unpin,
-{
+async fn attach_work(node: &Node, attach: wire::TermAttach, inputs: &mut Inputs, writer: &mut Outputs) {
     let id = attach.id.clone();
     let Some(session) = node.terms().get(&id) else {
         let _ = writer.send(&term_event(proto::TermEvent::Error { message: format!("no terminal session {id}") })).await;

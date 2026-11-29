@@ -893,6 +893,10 @@ pub struct Computers {
     /// (FR-W4, #455). Dropping it closes the loopback port.
     local_node: Mutex<Option<local_node::LocalNode>>,
     local_node_options: Mutex<local_node::LocalNodeOptions>,
+    /// One work client per registered computer, with the peer it was made for, so clones share
+    /// the node's description (FR-X9j). Dropped when the computer is removed; replaced when its
+    /// peer changes.
+    works: Mutex<HashMap<String, (PeerAddr, WorkClient)>>,
 }
 
 /// Probes in a row that must agree before a fallback or return happens (FR-X3).
@@ -964,6 +968,7 @@ impl Computers {
             register_listeners: Mutex::new(Vec::new()),
             local_node: Mutex::new(None),
             local_node_options: Mutex::new(local_node::LocalNodeOptions::default()),
+            works: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1037,7 +1042,16 @@ impl Computers {
         let c = self.resolve(id)?.ok_or_else(|| {
             ComputerError::BadRequest("the local computer has no work client over the transport".into())
         })?;
-        Ok(work_client(&c, self.dialer.as_ref())?)
+        let peer = peer_addr(&c)?;
+        let mut works = self.works.lock().unwrap();
+        if let Some((cached, client)) = works.get(&c.id) {
+            if *cached == peer {
+                return Ok(client.clone());
+            }
+        }
+        let client = work_client(&c, self.dialer.as_ref())?;
+        works.insert(c.id.clone(), (peer, client.clone()));
+        Ok(client)
     }
 
     /// The work client of any computer a relay route serves: this machine's in-process node for
@@ -1215,6 +1229,7 @@ impl Computers {
             }
         }
         self.relays.lock().unwrap().remove(id);
+        self.works.lock().unwrap().remove(id);
         if let (Some(c), Some(b)) = (existing_peer, self.bridge.lock().unwrap().as_ref()) {
             b.revoke_peer(&c);
         }
@@ -1856,6 +1871,24 @@ mod tests {
         // FR-L18 (#519): the host is the IP of its first transport address, never the port.
         assert_eq!(view["address"], serde_json::json!({ "kind": "host", "host": "192.0.2.1" }));
         assert!(!view.to_string().contains("7777"), "{view}");
+    }
+
+    /// FR-X9j: one work client per computer, so its node is described once; removing the computer
+    /// drops it.
+    #[tokio::test]
+    async fn fr_x9j_relay_work_client_is_kept_per_computer_until_removed() {
+        let net = ember_network::transport::mem::MemNetwork::new();
+        let dialer = Dialer::new(net.transport());
+        let computers =
+            Computers::with_transport(Registry::open_in_memory().unwrap(), connector(Some(dialer.clone())), None, Some(dialer));
+        let node = net.transport();
+        let c = computers.register("pi", &PeerAddr::new(node.peer_id())).unwrap();
+        computers.relay_work(&c.id).unwrap();
+        computers.relay_work(&c.id).unwrap();
+        assert_eq!(computers.works.lock().unwrap().len(), 1, "one cached client for the computer");
+        computers.remove(&c.id).unwrap();
+        assert!(computers.works.lock().unwrap().is_empty(), "removing the computer drops its client");
+        assert!(computers.relay_work(&c.id).is_err());
     }
 
     // ---- The address clients see (FR-L18, #519) ----------------------------------------------

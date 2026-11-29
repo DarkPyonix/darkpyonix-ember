@@ -7,7 +7,10 @@
 //! reattaches, replaying everything after the last acknowledged offset.
 //!
 //! Files in the shim directory, per session `<id>`:
-//! - `<id>.sock`: the shim's control socket.
+//!
+//! The shim's control socket is not in the shim directory: it is
+//! `shim-<12 hex of the shim directory and id>.sock` in the per-user unix socket directory
+//! ([`socket_path`], SPEC FR-D3a), whose path is short whatever the shim directory or `TMPDIR` is.
 //! - `<id>.json`: [`ShimMeta`], written by the shim.
 //! - `<id>.log`: the agent's stderr, line by line through the upstream redaction (mode 0600, #544),
 //!   kept after the shim ends and removed by [`sweep_old_logs`] after [`LOG_RETENTION`].
@@ -61,6 +64,10 @@ pub const BUFFER_CAP: usize = 64 * 1024 * 1024;
 /// The line a shim writes on its stdout once its socket listens (#924). [`spawn_shim`] waits for
 /// it instead of trying to connect for a fixed time.
 pub const READY_LINE: &str = "ember-shim ready";
+
+/// The start of the line a shim writes on its stdout instead of [`READY_LINE`] when it fails
+/// before it is ready; [`spawn_shim`] puts the rest in its error.
+pub const SHIM_ERROR_PREFIX: &str = "ember-shim: ";
 
 /// How long [`spawn_shim`] waits for [`READY_LINE`] before it kills the shim. Only a hung shim
 /// reaches it: a slow one is waited for, and one that ends first is reported at once.
@@ -124,8 +131,18 @@ pub struct ShimMeta {
     pub agent_pid: u32,
 }
 
-fn sock_path(dir: &Path, id: &str) -> PathBuf {
-    dir.join(format!("{id}.sock"))
+/// The control socket of session `id`'s shim under the shim directory `dir`: a short name from the
+/// canonical `dir` and `id` in the per-user socket directory (SPEC FR-D3a), so two servers with
+/// their own shim directories never share a socket. Fails with the driver's error naming the path
+/// and the limit when it would not fit `sun_path`.
+#[cfg(unix)]
+pub fn socket_path(dir: &Path, id: &str) -> Result<PathBuf, ember_platform::socket::SocketPathError> {
+    use std::os::unix::ffi::OsStrExt;
+    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut key = canonical.as_os_str().as_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(id.as_bytes());
+    ember_platform::socket::socket_path(&ember_platform::socket::short_name("shim", &key))
 }
 fn meta_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
@@ -220,7 +237,11 @@ async fn copy_stderr_redacted(stderr: tokio::process::ChildStderr, mut log: std:
 }
 
 fn cleanup(dir: &Path, id: &str) {
-    for p in [sock_path(dir, id), meta_path(dir, id), spec_path(dir, id)] {
+    #[cfg(unix)]
+    if let Ok(sock) = socket_path(dir, id) {
+        let _ = std::fs::remove_file(sock);
+    }
+    for p in [meta_path(dir, id), spec_path(dir, id)] {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -258,6 +279,8 @@ impl Shared {
 /// `ember-shim` binary.
 #[cfg(unix)]
 pub async fn run_shim(dir: &Path, id: &str) -> anyhow::Result<()> {
+    // The socket path first: one that does not fit fails before the agent starts (FR-D3a).
+    let sock = socket_path(dir, id)?;
     let spec: ShimSpec = serde_json::from_slice(&std::fs::read(spec_path(dir, id))?)?;
     let _ = std::fs::remove_file(spec_path(dir, id));
     private_dir(dir)?;
@@ -290,8 +313,8 @@ pub async fn run_shim(dir: &Path, id: &str) -> anyhow::Result<()> {
 
     let meta = ShimMeta { session: id.to_string(), shim_pid: std::process::id(), agent_pid };
     std::fs::write(meta_path(dir, id), serde_json::to_vec(&meta)?)?;
-    let _ = std::fs::remove_file(sock_path(dir, id));
-    let listener = UnixListener::bind(sock_path(dir, id))?;
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock)?;
     signal_ready();
 
     // stdout reader
@@ -688,7 +711,7 @@ impl ShimClient {
 /// Connect to a running shim and replay output from `from_offset`.
 #[cfg(unix)]
 pub async fn attach(dir: &Path, id: &str, from_offset: u64) -> anyhow::Result<ShimClient> {
-    let stream = UnixStream::connect(sock_path(dir, id)).await?;
+    let stream = UnixStream::connect(socket_path(dir, id)?).await?;
     let (r, mut w) = stream.into_split();
     w.write_all(format!("ATTACH {from_offset}\n").as_bytes()).await?;
     let (tx, rx) = mpsc::channel(256);
@@ -738,6 +761,9 @@ pub async fn spawn_shim(
     private_dir(dir)?;
     sweep_old_logs(dir, LOG_RETENTION);
     let id = spec.session.clone();
+    // A socket path that does not fit fails the start here with the driver's error naming the
+    // path and the limit, not later as a shim that ends before it is ready (FR-D3a).
+    socket_path(dir, &id)?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -784,6 +810,10 @@ pub async fn spawn_shim(
     let log = log_path(dir, &id);
     match tokio::time::timeout(READY_LIMIT, ready).await {
         Ok(Ok(Ok(line))) if line.trim_end() == READY_LINE => {}
+        // The shim reports a start-up error on stdout as `ember-shim: <error>`.
+        Ok(Ok(Ok(line))) if line.starts_with(SHIM_ERROR_PREFIX) => {
+            anyhow::bail!("shim for session {id} failed to start: {}", line[SHIM_ERROR_PREFIX.len()..].trim())
+        }
         Ok(Ok(Ok(_))) | Ok(Ok(Err(_))) | Ok(Err(_)) => {
             anyhow::bail!("shim for session {id} ended before it was ready (see {})", log.display())
         }

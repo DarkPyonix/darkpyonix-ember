@@ -208,7 +208,7 @@ async fn fr_s8_claude_adapter_runs_under_the_shim() {
         .await
         .unwrap();
     assert!(
-        std::fs::read_dir(shims.path()).unwrap().flatten().any(|e| e.file_name() == "s-claude.sock"),
+        ember_server::session_shim::socket_path(shims.path(), "s-claude").unwrap().exists(),
         "the agent runs under a shim"
     );
     run.send("hello").await.unwrap();

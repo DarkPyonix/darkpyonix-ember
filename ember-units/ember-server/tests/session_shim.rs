@@ -315,6 +315,26 @@ async fn fr_s8_a_shim_that_ends_before_ready_is_an_error() {
     assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
 }
 
+/// FR-D3a: a shim directory deeper than 100 bytes, which made the old `<dir>/<id>.sock` longer
+/// than `sun_path`, still gets a working shim: its socket is in the short socket directory.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_d3a_shim_binds_under_a_deep_shim_dir() {
+    let deep = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fr-d3a").join("d".repeat(60)).join("e".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    let dir = tempfile::Builder::new().prefix("shims").tempdir_in(&deep).unwrap();
+    let id = "0123456789abcdef0123456789abcdef";
+    assert!(dir.path().join(format!("{id}.sock")).as_os_str().len() > 108, "the old path would not fit");
+    let _guard = ShimGuard::new(&[dir.path()]);
+    let mut c = spawn_shim(&shim_bin(), dir.path(), &spec(id, dir.path())).await.expect("the shim starts");
+    read_until(&mut c, "tick 1").await;
+    let sock = ember_server::session_shim::socket_path(dir.path(), id).unwrap();
+    assert!(sock.exists(), "{}", sock.display());
+    assert!(sock.as_os_str().len() <= ember_platform::socket::max_path_len());
+    assert!(!sock.starts_with(dir.path()));
+    stop(c).await;
+}
+
 /// #923: a shim whose agent was ended by `KILL` exits shortly after the end even when nobody
 /// acknowledges it (the client that killed it stopped waiting), instead of lingering for its
 /// configured time (60 s here, an hour by default). This was the shim the leak guard found after

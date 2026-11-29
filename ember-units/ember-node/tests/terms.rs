@@ -10,6 +10,7 @@ use std::time::Duration;
 use ember_network::node_proto::client::{NodeClient, TermAttachment};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
+use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
 mod term_server;

@@ -42,7 +42,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ember_network::node_proto::client::NodeClient;
-use ember_network::node_proto::{EnvInfo, Health};
+use ember_network::node_proto::Health;
+use ember_platform::types::EnvInfo;
 use ember_network::transport::{Dialer, PeerAddr};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -1741,7 +1742,7 @@ mod tests {
         let mut toolchains = BTreeMap::new();
         toolchains.insert(
             "cargo".to_string(),
-            ember_network::node_proto::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
+            ember_platform::types::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
         );
         EnvInfo {
             os: "linux".into(),

@@ -13,6 +13,7 @@ use ember_node::api::Node;
 use ember_network::node_proto::client::{shell, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::wire::*;
+use ember_platform::types::{Program, PtySize};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
 use ember_server::computers::{self, Computers, Registry};

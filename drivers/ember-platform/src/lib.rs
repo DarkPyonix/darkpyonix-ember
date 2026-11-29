@@ -1,8 +1,7 @@
 //! ember-platform: the OS abstraction each Ember unit takes as a driver (SPEC `FR-D3`).
 //!
 //! OS differences (`cfg(unix)`, `cfg(windows)`, `cfg(target_os)`) live here, so a unit's logic
-//! is the same on every OS (`NFR-L3`). The modules came from ember-node in #1178 (the first cut
-//! toward `FR-D1`); ember-node re-exports them under their old paths for now.
+//! is the same on every OS (`NFR-L3`). Units name these modules by their `ember_platform` path.
 //!
 //! - [`pty`]: the PTY of a persistent terminal session and its keeper process ([`pty::keeper_main`]).
 //! - [`exec`]: starting commands with pipes or under a PTY, and signalling their process group.

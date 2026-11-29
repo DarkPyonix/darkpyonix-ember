@@ -87,12 +87,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ember_platform::exec::{self, kill_group};
+use ember_platform::types::{EnvInfo, ExecEvent, PortOwner, PortOwnerKind};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::NodeConfig;
-use crate::exec::{self, kill_group};
 use crate::fs::{self, FsError};
 use crate::git::{self, *};
 use crate::git::git_commit;
@@ -379,7 +380,7 @@ impl From<PolicyError> for ApiError {
             // the slash, handled in `resolve_existing`); like ENAMETOOLONG and ELOOP it is the
             // caller's path, not the node's fault.
             PolicyError::Io(_, io)
-                if matches!(crate::fs::io_errno(io), Some("ENOTDIR" | "EINVAL" | "ENAMETOOLONG" | "ELOOP")) =>
+                if matches!(ember_platform::fs::io_errno(io), Some("ENOTDIR" | "EINVAL" | "ENAMETOOLONG" | "ELOOP")) =>
             {
                 ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, e.to_string())
             }
@@ -567,7 +568,7 @@ async fn health() -> Json<Health> {
 }
 
 async fn env(State(n): State<Node>) -> Json<EnvInfo> {
-    Json(crate::envinfo::describe(n.0.policy.roots().to_vec()).await)
+    Json(ember_platform::envinfo::describe(n.0.policy.roots().to_vec()).await)
 }
 
 async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
@@ -899,7 +900,7 @@ async fn exec_session(node: Node, mut ws: WebSocket) {
     let pid = running.pid;
     tracing::debug!(pid, pty = req.pty.is_some(), "exec started");
     if !send_json(&mut ws, &ExecEvent::Started { pid }).await {
-        kill_group(pid, crate::exec::SIGKILL);
+        kill_group(pid, ember_platform::exec::SIGKILL);
         return;
     }
 
@@ -929,7 +930,7 @@ async fn exec_session(node: Node, mut ws: WebSocket) {
                     Ok(ExecInput::Stdin { data }) => running.control.write_stdin(data).await,
                     Ok(ExecInput::CloseStdin) => { running.control.close_stdin(); Ok(()) }
                     Ok(ExecInput::Resize { size }) => running.control.resize(size),
-                    Ok(ExecInput::Kill { signal }) => { kill_group(pid, signal.unwrap_or(crate::exec::SIGTERM)); Ok(()) }
+                    Ok(ExecInput::Kill { signal }) => { kill_group(pid, signal.unwrap_or(ember_platform::exec::SIGTERM)); Ok(()) }
                     Err(e) => Err(anyhow::anyhow!("bad input: {e}")),
                 };
                 if let Err(e) = res {
@@ -941,7 +942,7 @@ async fn exec_session(node: Node, mut ws: WebSocket) {
     if !finished {
         // The controlling connection went away: a foreground command does not outlive it.
         tracing::debug!(pid, "exec connection closed; killing process group");
-        kill_group(pid, crate::exec::SIGKILL);
+        kill_group(pid, ember_platform::exec::SIGKILL);
     }
     let _ = sink.close().await;
     // Read whatever the client still sends until it answers the close. Dropping the socket with
@@ -1026,16 +1027,16 @@ async fn list_ports(State(n): State<Node>) -> Json<PortsResponse> {
     let mut roots = Vec::new();
     for t in n.0.terms.list(&TermListQuery::default()) {
         if let (Some(pid), TermState::Running) = (t.pid, t.state) {
-            roots.push(crate::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Term, id: t.id } });
+            roots.push(ember_platform::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Term, id: t.id } });
         }
     }
     for j in n.0.jobs.list() {
         if let (Some(pid), JobState::Running) = (j.pid, j.state) {
-            roots.push(crate::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: j.id } });
+            roots.push(ember_platform::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: j.id } });
         }
     }
-    let ports = crate::ports::listening(roots).await;
-    Json(PortsResponse { ports, supported: crate::ports::ports_supported() })
+    let ports = ember_platform::ports::listening(roots).await;
+    Json(PortsResponse { ports, supported: ember_platform::ports::ports_supported() })
 }
 
 async fn list_terms(State(n): State<Node>, Query(q): Query<TermListQuery>) -> Json<Vec<TermInfo>> {

@@ -81,10 +81,10 @@ pub const NETWORK_WATCH_POLL_MS: u32 = 5000;
 /// #789). A local disk, wherever it is mounted, uses native file events and gets no flag. Only a
 /// real network filesystem is polled, because native events do not report what another machine
 /// changes on a share.
-pub fn watcher_args(kind: crate::fs_kind::FsKind) -> Vec<String> {
+pub fn watcher_args(kind: ember_platform::fs_kind::FsKind) -> Vec<String> {
     match kind {
-        crate::fs_kind::FsKind::Local => Vec::new(),
-        crate::fs_kind::FsKind::Network => vec![FLAG_WATCHER_POLLING.to_string(), NETWORK_WATCH_POLL_MS.to_string()],
+        ember_platform::fs_kind::FsKind::Local => Vec::new(),
+        ember_platform::fs_kind::FsKind::Network => vec![FLAG_WATCHER_POLLING.to_string(), NETWORK_WATCH_POLL_MS.to_string()],
     }
 }
 
@@ -735,7 +735,7 @@ mod tests {
 
     #[test]
     fn fr_l31_24_only_a_network_share_makes_the_ose_poll() {
-        use crate::fs_kind::FsKind;
+        use ember_platform::fs_kind::FsKind;
         assert!(watcher_args(FsKind::Local).is_empty());
         assert_eq!(watcher_args(FsKind::Network), ["--file-watcher-polling", "5000"]);
     }

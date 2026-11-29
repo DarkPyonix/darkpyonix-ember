@@ -16,9 +16,9 @@
 //! - [`NODE_SERVICE`]: the transport service name of the node API.
 //!
 //! The value types of the platform driver (`CommandSpec`, `ExecEvent`, `PtySize`, `EnvInfo`,
-//! `ListeningPort` and the rest of `ember_platform::types`) stay in ember-platform, because its exec,
-//! PTY, environment and ports code takes and returns them. They are part of the wire, so [`wire`]
-//! re-exports them and a unit reads the whole message set from here.
+//! `ListeningPort` and the rest of `ember_platform::types`) live in ember-platform, because its
+//! exec, PTY, environment and ports code takes and returns them. [`wire`]'s messages embed them,
+//! and callers name them by their `ember_platform::types` path.
 
 #[cfg(feature = "node-client")]
 pub mod client;

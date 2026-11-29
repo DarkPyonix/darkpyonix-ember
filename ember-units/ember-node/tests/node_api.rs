@@ -9,6 +9,7 @@ use ember_node::api::{self, Node};
 use ember_network::node_proto::client::{shell, ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
+use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 
 const TOKEN: &str = "test-token";
 

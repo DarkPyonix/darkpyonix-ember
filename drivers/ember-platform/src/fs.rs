@@ -1,6 +1,5 @@
 //! File helpers that need no path policy: SHA-256 of a file, a reader or bytes, the modification
-//! time in milliseconds, and the portable name of an OS error number (moved from ember-node's
-//! `fs` in #1178; ember-node's `fs` re-exports them).
+//! time in milliseconds, and the portable name of an OS error number.
 //!
 //! All functions are blocking.
 

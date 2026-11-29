@@ -25,18 +25,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            ember-units/ember-client/app
+            ember-units/ember-client
       - name: Fetch the renderer
         shell: pwsh
-        run: ./.github/scripts/preview/fetch-renderer.ps1 -Version $env:COMPOSE_RUST_RENDERER_VERSION -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/app/Cargo.lock
+        run: ./.github/scripts/preview/fetch-renderer.ps1 -Version $env:COMPOSE_RUST_RENDERER_VERSION -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock
       - name: Build ember-app
         env:
           COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer
-        run: cd ember-units/ember-client/app && cargo build --release --locked
+        run: cd ember-units/ember-client && cargo build --release --locked
       # Windows' default main-thread stack is 1 MiB and the renderer overflowed it (#880).
       - name: The main thread stack is 64 MiB
         shell: bash
-        run: python .github/scripts/checks/pe-stack-reserve.py ember-units/ember-client/app/target/release/ember-app.exe --min-bytes 67108864
+        run: python .github/scripts/checks/pe-stack-reserve.py ember-units/ember-client/target/release/ember-app.exe --min-bytes 67108864
       - name: Package
         shell: pwsh
         run: ./.github/scripts/preview/package-windows.ps1 -Renderer "$env:RUNNER_TEMP\renderer" -Out dist/ember-preview-windows-x64.zip

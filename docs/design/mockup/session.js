@@ -182,7 +182,7 @@ document.addEventListener("keydown",function(e){var i=e.target.closest&&e.target
 /* ---------- single view: conversation plus the right panel (environment, context, outputs, changes) ---------- */
 function renderConv(){
  var s=cur, p=proj(s.project), d=$(".detail");
- d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+pill(s.status)+'<div class="spacer"></div><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
+ d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+pill(s.status)+'<div class="spacer"></div><button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
  '<div class="scroll"><div class="doc">'+s.msgs.map(msgHtml).join("")+'</div></div>'+
  '<div class="composer"><textarea id="msg" placeholder="무엇이든 물어보세요. @로 파일, /로 명령"></textarea><div class="flex"><button class="pickchip" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button><span class="smodel" data-msid="'+cur.id+'">'+sModeChip(cur)+'</span><div class="spacer"></div><span class="smodel" data-msid="'+s.id+'">'+sPicker(s)+'</span>'+
  (s.status==="run"||s.status==="wait"?'<button class="stop" title="중단" aria-label="중단" data-act="stop"><i></i></button>':'<button class="icon-btn sm" style="background:var(--ink);color:var(--ink-text)" data-act="send" title="보내기" aria-label="보내기">'+I("send")+'</button>')+'</div></div>';
@@ -223,9 +223,18 @@ function renderRPanel(){
  var ch=rpChanges(s), add=ch.reduce(function(a,f){return a+f[1]},0), del=ch.reduce(function(a,f){return a+f[2]},0), made=lsGet("ember-mock-pr:"+s.id,"");
  var prBtn=branch?'<a class="btn sm" href="vcs.html#'+p.id+'">PR #'+branch.num+' 보기</a>':made?'<a class="btn sm" href="vcs.html#'+p.id+'">PR #'+made+' 열림</a>':(ch.length?'<button class="btn primary sm" data-act="mkpr">PR 생성</button>':"");
  var chg=ch.length?'<div class="rprow">'+I("edit")+'<span class="spacer"><span class="add">+'+add+'</span> <span class="del">-'+del+'</span> <span class="muted">· 파일 '+ch.length+'개</span></span>'+prBtn+'</div>'+ch.map(function(f){return '<div class="rpfile"><span class="mono ellipsis spacer" title="'+esc(f[0])+'">'+esc(f[0])+'</span><span class="mono add">+'+f[1]+'</span><span class="mono del">-'+f[2]+'</span></div>'}).join(""):'<div class="small muted">바뀐 파일이 없습니다</div>';
+ var tc=tlSessCounts(s), own=tlKeys().filter(function(k){return tlLevel(k,"session",s.id)}).length;
+ var tools='<div class="ta-sum">'+["allow","ask","deny"].map(function(k){return '<span class="tl-eff o-'+k+'"><i></i><b>'+TL_SHORT[k]+'</b><span>'+tc[k]+'</span></span>'}).join("")+'</div>'+
+  '<div class="rprow">'+I("shield")+'<span class="spacer ellipsis small muted">'+(own?"이 세션에서 정한 도구 "+own+"개":"이 세션은 프로젝트와 에이전트 설정을 따릅니다")+'</span><button class="btn sm" data-act="tasheet">설정</button></div>';
  rp.innerHTML='<div class="rp-h"><b>세션 정보</b><div class="spacer"></div><button class="icon-btn sm" data-act="rptoggle" title="패널 닫기" aria-label="패널 닫기">'+I("close")+'</button></div>'+
-  rpSec("env","환경",env)+rpSec("ctx","컨텍스트 구성",ctx,'<span class="small muted">'+pct+'%</span>')+rpSec("out","결과물",out,'<span class="small muted">'+outs.length+'</span>')+rpSec("chg","변경 사항",chg,ch.length?'<span class="small"><span class="add">+'+add+'</span> <span class="del">-'+del+'</span></span>':"");
+  rpSec("env","환경",env)+rpSec("tools","도구 접근",tools,'<span class="small muted">'+tlKeys().length+'</span>')+rpSec("ctx","컨텍스트 구성",ctx,'<span class="small muted">'+pct+'%</span>')+rpSec("out","결과물",out,'<span class="small muted">'+outs.length+'</span>')+rpSec("chg","변경 사항",chg,ch.length?'<span class="small"><span class="add">+'+add+'</span> <span class="del">-'+del+'</span></span>':"");
 }
+/* ---------- 도구 접근 for this session (owner 2026-11-29). Model in toolacc.js. Hash: conversation.html#<sessionId>/tools ---------- */
+function taOpen(s){s=s||cur; if(!s) return; var m=$(".modal.tamodal"), keep=m?m.querySelector(".sheet").scrollTop:0, p=proj(s.project);
+ sheet('<div class="sheet-h ta-top">'+bot(s,30)+'<div class="col" style="min-width:0;gap:0;flex:1"><b class="sheet-t ellipsis ta-t">'+esc(mname(s))+' 도구 접근</b><span class="small muted ellipsis">'+esc(p?p.name:"")+' · '+esc(s.agent)+' · '+esc(s.title)+'</span></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div>'+
+  '<div class="ta-body" data-tasid="'+s.id+'"><p class="ta-intro">이 대화에만 적용합니다. 실제 적용 값은 프로젝트, 에이전트, 이 세션 설정 가운데 가장 엄격한 값입니다. 프로젝트나 에이전트가 차단하거나 확인으로 정한 도구는 여기서 더 느슨하게 풀 수 없습니다. 같은 값을 다시 누르면 설정을 지웁니다.</p>'+tlScopeList("session",s.id)+'</div>',"tamodal");
+ m=$(".modal.tamodal"); if(m) m.querySelector(".sheet").scrollTop=keep;
+ if(history.replaceState&&location.hash!=="#"+s.id+"/tools") history.replaceState(null,"","#"+s.id+"/tools")}
 function renderSingle(){
  $("#sb").innerHTML='<div class="sgl'+(lsGet("ember-mock-rpoff","0")==="1"?" rp-off":"")+'"><section class="detail"></section><aside class="rpanel" id="rp" aria-label="세션 정보"></aside></div>';
  renderConv();
@@ -345,7 +354,7 @@ function setView(v){sessView=v; lsSet("ember-mock-view:"+sessP.id,v); sDropClose
  history.replaceState(null,"",v==="single"&&cur?"#"+cur.id:"#p:"+sessP.id)}
 function sLastView(){var l=lsGet("ember-mock-view-last:"+sessP.id,"multi"); return l==="single"?"multi":l}
 function conversation(){
- var h=location.hash.slice(1), forced=null;
+ var h=location.hash.slice(1), forced=null, taWant=/\/tools$/.test(h); if(taWant) h=h.replace(/\/tools$/,"");
  if(h.indexOf("p:")===0){sessP=proj(h.slice(2))||D.projects[0]; cur=sLeadFirst(members())[0]}
  else {cur=sess(h)||sorted()[0]; sessP=proj(cur.project); if(sess(h)) forced="single"}
  if(cur&&cur.status==="unread") cur.status="done";
@@ -360,6 +369,7 @@ function conversation(){
  $("#stq").addEventListener("input",function(){stQ=this.value; renderSTab()});
  setView(forced||lsGet("ember-mock-view:"+sessP.id,"multi"));
  save();
+ if(taWant&&sess(h)) taOpen(sess(h)); else if($(".modal.tamodal")) closeSheet("tamodal");
  if(cur&&cur.id[0]==="n"&&cur.status==="run"&&cur.msgs.length&&cur.msgs[cur.msgs.length-1].k==="working") finishTurn(cur,"기본 프로젝트에서 시작했습니다. 요청을 확인했고 이어서 진행할 수 있습니다.");
 }
 document.addEventListener("change",function(e){if(e.target.matches&&e.target.matches("[data-projsw]")){location.hash="p:"+e.target.value}});
@@ -405,10 +415,12 @@ function vcsOpen(){
  if(Ember.vcs&&Ember.vcs.mount) Ember.vcs.mount(el,sessP.id,{compact:true,onClose:function(){vcsClose(m)}});
  else el.innerHTML='<div class="empty">버전 관리 화면을 불러오지 못했습니다 (Ember.vcs 없음)<br><button class="btn sm" data-act="vcsclose">닫기</button></div>'}
 function vcsClose(m){m=m||$(".modal.svcs"); if(!m) return; var el=m.querySelector("#svcsb"); if(el&&Ember.vcs&&Ember.vcs.unmount) Ember.vcs.unmount(el); m.remove()}
-Ember.screens.conversation={render:conversation,onHash:conversation,onModalClose:function(m){if(m.classList.contains("svcs")){var el=m.querySelector("#svcsb"); if(el&&Ember.vcs&&Ember.vcs.unmount) Ember.vcs.unmount(el)}},click:function(e,t){var a;
+Ember.screens.conversation={render:conversation,onHash:conversation,onModalClose:function(m){if(m.classList.contains("tamodal")&&/\/tools$/.test(location.hash)&&history.replaceState) history.replaceState(null,"",location.hash.replace(/\/tools$/,""));
+ if(m.classList.contains("svcs")){var el=m.querySelector("#svcsb"); if(el&&Ember.vcs&&Ember.vcs.unmount) Ember.vcs.unmount(el)}},click:function(e,t){var a;
  if(Date.now()-sDragEnd<250) return true;
  if(!t.closest(".sdrop-wrap")) sDropClose();
  var sidEl=t.closest&&t.closest("[data-sid]"); if(sidEl&&sess(sidEl.dataset.sid)) cur=sess(sidEl.dataset.sid);
+ if((a=t.closest("[data-taset]"))){if(a.disabled) return true; var tv=a.dataset.taset.split("|"), ts=sess(tv[1]); tlSetLevel(tv[2],tv[0],tv[1],a.dataset.v); taOpen(ts); if(cur===ts) renderRPanel(); var tm=tlLevel(tv[2],"session",tv[1]), te=tlEff(tv[2],ts); toast(tlTool(tv[2]).name+": "+(tm?"세션 "+TL_ST[tm][0]:"세션 설정 해제")+" · 실제 "+TL_ST[te.mode][0]); return true}
  if((a=t.closest("button[data-view]"))){setView(a.dataset.view); return true}
  if((a=t.closest("[data-back]"))&&sessView==="single"){document.body.classList.remove("view-detail"); setView(sLastView()); return true}
  if((a=t.closest("[data-act=backsess]"))&&sessView==="single"){e.preventDefault(); setView(sLastView()); return true}
@@ -433,6 +445,7 @@ Ember.screens.conversation={render:conversation,onHash:conversation,onModalClose
   refreshConv(); toast(how==="deny"?"거부했습니다":"승인했습니다"); return true}
  if((a=t.closest("[data-act]"))){var act=a.dataset.act;
   if(act==="newin"){snewOpen(); return true}
+  if(act==="tasheet"){taOpen(cur); return true}
   if(act==="focus"){setView("single"); return true}
   if(act==="vcsopen"){vcsOpen(); return true}
   if(act==="vcsclose"){vcsClose(); return true}

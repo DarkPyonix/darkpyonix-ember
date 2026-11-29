@@ -132,7 +132,7 @@ window.EMBER_DEMO = {
 /* ---- appended data blocks: one block per owner, never edit another block ----
    window.EMBER_DEMO.vcs = {...};          // version-control agent
    window.EMBER_DEMO.integrations = {...}; // integrations, shown on the Tools screen (tools.js)
-   window.EMBER_DEMO.tools = {...};        // MCP servers, server CLIs and per-project, per-agent access (tools.js)
+   window.EMBER_DEMO.tools = {...};        // MCP servers, server CLIs and access per project, agent and session (toolacc.js)
    Screens read them as Ember.data.vcs / Ember.data.integrations (Ember.data is the live state). */
 
 /* ===== integrations block (tools.js since 2026-11-27, D58; was on the Home dashboard). Do not edit from other screens. ===== */
@@ -531,9 +531,13 @@ window.EMBER_DEMO.modes = {
  E.profileFor=function(h){var S=src(), id=(S.A.harnessProfile||{})[h], p=S.A.profiles.filter(function(x){return x.id===id})[0]; return p?shape(p,S):null};
  window.emberProfileFor=E.profileFor})();
 
-/* ===== tools block (tools.js, INTENT D58, owner 2026-11-27). Integrations stay in EMBER_DEMO.integrations above.
-   access[toolKey] = {def, projects:{projectId:state}, agents:{sessionId:state}}; state is allow, ask or deny.
-   toolKey is "int:<id>", "mcp:<id>" or "cli:<id>". A member without an entry follows its project; the stricter side wins. ===== */
+/* ===== tools block (tools.js and toolacc.js, INTENT D58, owner 2026-11-27 and 2026-11-29). Integrations stay in
+   EMBER_DEMO.integrations above.
+   clis: CLIs registered on ember-server. They run on the server with the server's install and login (auth); a node never
+   installs or logs in to them. A node's terminal that meets the name runs it on the server and gets its I/O relayed.
+   access[toolKey] = {def, projects:{projectId:mode}, agents:{agentKind:mode}, sessions:{sessionId:mode}}; mode is allow,
+   ask or deny. toolKey is "int:<id>", "mcp:<id>" or "cli:<id>". A session gets the most restrictive of its project's, its
+   agent's and its own setting; unset levels take no part, and with all three unset def applies. ===== */
 window.EMBER_DEMO.tools = {
  mcp: [
   {id:"playwright", name:"Playwright", transport:"stdio", cmd:"npx @playwright/mcp", tools:21, state:"on", note:"브라우저를 열고 페이지를 다룹니다"},
@@ -542,27 +546,27 @@ window.EMBER_DEMO.tools = {
   {id:"figma", name:"Figma", transport:"http", cmd:"http://127.0.0.1:3845/mcp", tools:7, state:"off", note:"Figma 데스크톱 앱이 켜져 있어야 합니다"}
  ],
  clis: [
-  {id:"gh", name:"gh", ver:"2.62.0", path:"/opt/homebrew/bin/gh", auth:"DarkPyonix 로그인", state:"on", nodes:{"mac-mini":"PATH","macbook-pro":"PATH","ws-linux-01":"PATH","win-desktop":"없음"}},
-  {id:"gcloud", name:"gcloud", ver:"497.0.0", path:"~/google-cloud-sdk/bin/gcloud", auth:"ncmnd13 · darkpyonix-prod", state:"on", nodes:{"mac-mini":"PATH","macbook-pro":"없음","ws-linux-01":"EMBER_TOOL_GCLOUD","win-desktop":"없음"}},
-  {id:"docker", name:"docker", ver:"27.3.1", path:"/usr/local/bin/docker", auth:"로그인 없음", state:"on", nodes:{"mac-mini":"PATH","macbook-pro":"PATH","ws-linux-01":"PATH","win-desktop":"PATH"}},
-  {id:"kubectl", name:"kubectl", ver:"1.31.2", path:"/opt/homebrew/bin/kubectl", auth:"컨텍스트 dev-cluster", state:"warn", nodes:{"mac-mini":"PATH","macbook-pro":"없음","ws-linux-01":"없음","win-desktop":"없음"}},
-  {id:"uv", name:"uv", ver:"0.5.4", path:"~/.local/bin/uv", auth:"인증 필요 없음", state:"on", nodes:{"mac-mini":"PATH","macbook-pro":"PATH","ws-linux-01":"PATH","win-desktop":"PATH"}}
+  {id:"gh", name:"gh", ver:"2.62.0", path:"/opt/homebrew/bin/gh", auth:"서버 로그인 · DarkPyonix", state:"on"},
+  {id:"gcloud", name:"gcloud", ver:"497.0.0", path:"~/google-cloud-sdk/bin/gcloud", auth:"서버 로그인 · ncmnd13 · darkpyonix-prod", state:"on"},
+  {id:"docker", name:"docker", ver:"27.3.1", path:"/usr/local/bin/docker", auth:"서버의 Docker 엔진", state:"on"},
+  {id:"kubectl", name:"kubectl", ver:"1.31.2", path:"/opt/homebrew/bin/kubectl", auth:"서버 컨텍스트 dev-cluster", state:"warn"},
+  {id:"uv", name:"uv", ver:"0.5.4", path:"~/.local/bin/uv", auth:"인증 필요 없음", state:"on"}
  ],
  access: {
-  "int:github": {def:"ask", projects:{ember:"allow", core:"allow", pyx:"allow", site:"ask", unsorted:"deny"}, agents:{s12:"ask", s17:"deny"}},
-  "int:calendar": {def:"deny", projects:{ember:"allow", unsorted:"allow"}, agents:{s9:"allow"}},
-  "int:slack": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{}},
-  "int:discord": {def:"deny", projects:{}, agents:{}},
-  "int:mail": {def:"deny", projects:{unsorted:"ask"}, agents:{s9:"allow"}},
-  "int:linear": {def:"deny", projects:{}, agents:{}},
-  "mcp:playwright": {def:"ask", projects:{ember:"allow", site:"allow"}, agents:{s5:"deny"}},
-  "mcp:github-mcp": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{}},
-  "mcp:postgres": {def:"deny", projects:{core:"ask"}, agents:{s7:"allow"}},
-  "mcp:figma": {def:"deny", projects:{ember:"ask"}, agents:{s2:"allow"}},
-  "cli:gh": {def:"allow", projects:{unsorted:"ask"}, agents:{s12:"ask"}},
-  "cli:gcloud": {def:"deny", projects:{site:"allow", core:"ask"}, agents:{s17:"allow"}},
-  "cli:docker": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{}},
-  "cli:kubectl": {def:"deny", projects:{core:"ask"}, agents:{}},
-  "cli:uv": {def:"allow", projects:{}, agents:{}}
+  "int:github": {def:"ask", projects:{ember:"allow", core:"allow", pyx:"allow", site:"ask", unsorted:"deny"}, agents:{"Gemini CLI":"ask"}, sessions:{s17:"deny", s4:"ask"}},
+  "int:calendar": {def:"deny", projects:{ember:"ask", unsorted:"allow"}, agents:{}, sessions:{s9:"allow", s14:"deny"}},
+  "int:slack": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Codex":"ask"}, sessions:{}},
+  "int:discord": {def:"deny", projects:{}, agents:{}, sessions:{}},
+  "int:mail": {def:"deny", projects:{unsorted:"ask"}, agents:{"Claude Code":"ask"}, sessions:{s9:"allow"}},
+  "int:linear": {def:"deny", projects:{}, agents:{}, sessions:{}},
+  "mcp:playwright": {def:"ask", projects:{ember:"allow", site:"allow"}, agents:{}, sessions:{s5:"deny", s1:"allow"}},
+  "mcp:github-mcp": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Gemini CLI":"deny"}, sessions:{}},
+  "mcp:postgres": {def:"deny", projects:{core:"ask"}, agents:{"Codex":"deny"}, sessions:{s7:"allow"}},
+  "mcp:figma": {def:"deny", projects:{ember:"ask"}, agents:{}, sessions:{s2:"allow"}},
+  "cli:gh": {def:"allow", projects:{unsorted:"ask"}, agents:{"Gemini CLI":"ask"}, sessions:{s12:"allow"}},
+  "cli:gcloud": {def:"deny", projects:{site:"allow", core:"ask", ember:"deny"}, agents:{}, sessions:{s17:"allow", s1:"allow"}},
+  "cli:docker": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Codex":"ask"}, sessions:{s6:"allow"}},
+  "cli:kubectl": {def:"deny", projects:{core:"ask"}, agents:{}, sessions:{}},
+  "cli:uv": {def:"allow", projects:{}, agents:{}, sessions:{}}
  }
 };

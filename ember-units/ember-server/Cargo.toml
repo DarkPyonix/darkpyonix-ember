@@ -76,9 +76,11 @@ windows-sys = { version = "0.61", features = [
 
 [features]
 # Mount a Claude Code session's project directory from its computer (src/computers/mount.rs).
-# macOS: `mount-nfs`; Linux: `mount-fuse` (or `mount-nfs`, which needs root to mount there).
+# macOS: `mount-nfs`; Linux: `mount-fuse` (or `mount-nfs`, which needs root to mount there);
+# Windows: `mount-projfs` (a ProjFS projection, SPEC FR-X8; the Windows feature Client-ProjFS).
 mount-nfs = ["dep:nfsserve"]
 mount-fuse = ["dep:fuser"]
+mount-projfs = ["ember-platform/projfs"]
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
 

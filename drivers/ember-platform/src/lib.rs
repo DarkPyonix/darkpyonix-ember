@@ -10,6 +10,9 @@
 //! - [`fs`]: file hashes and portable errno names.
 //! - [`fs_kind`]: local disk or network share (SPEC FR-L31.24).
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
+//! - [`vfs`]: a filesystem this process serves to the OS (the project mount, SPEC `FR-X8`).
+//! - [`projfs`] (feature `projfs`): a [`vfs::Filesystem`] projected into a Windows directory
+//!   through the Projected File System.
 //! - [`types`]: the value types these take and return.
 
 pub mod console;
@@ -18,5 +21,8 @@ pub mod exec;
 pub mod fs;
 pub mod fs_kind;
 pub mod ports;
+#[cfg(feature = "projfs")]
+pub mod projfs;
 pub mod pty;
 pub mod types;
+pub mod vfs;

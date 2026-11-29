@@ -2,11 +2,17 @@
 name = "ember-platform"
 version = "0.1.0"
 edition = "2021"
-description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): PTY and keeper, commands, filesystem kind and hashes, environment, listening ports"
+description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): PTY and keeper, commands, filesystem kind and hashes, environment, listening ports, the served filesystem and its ProjFS projection"
 license = "Apache-2.0"
 
 [lib]
 name = "ember_platform"
+
+[features]
+# The project mount on a Windows server (SPEC FR-X8): a `vfs::Filesystem` projected through the
+# Projected File System (`projfs`). ProjectedFSLib.dll is loaded at run time; elsewhere the module
+# answers `Unsupported`. ember-server's `mount-projfs` turns it on.
+projfs = ["windows-sys/Win32_Storage_ProjectedFileSystem", "windows-sys/Win32_System_LibraryLoader"]
 
 # Versions follow ember-units/ember-node/Cargo.toml, so both lock files resolve the same crates.
 [dependencies]

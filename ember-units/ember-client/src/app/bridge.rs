@@ -223,7 +223,7 @@ pub fn request_approval_wait() {
 
 async fn fetch_approval_wait(s: &'static Services) {
     let load = if s.demo.is_some() {
-        Load::Ready(Default::default())
+        Load::Ready(crate::app::demo::approval_wait())
     } else {
         match s.client.api().approval_wait().await {
             Ok(summary) => Load::Ready(summary),

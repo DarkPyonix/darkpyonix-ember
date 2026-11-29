@@ -78,7 +78,7 @@ Client work that needs no server or node change: multi-root, a tasks runner over
 - **Can a remote device use the endpoint?** Not as built (blocker 2).
 - **Token properties.** Random (two v4 UUIDs), per folder, stable for the life of the child, returned on every `GET /ide` for that folder, plain text in the JSON (`Debug` redacts it); no rotation, no per-client token, no revocation short of killing the child; the child's stdout and stderr go to null.
 - **Transport.** Plain TCP on loopback, no TLS.
-- **The VS Code Web path is weaker:** `--without-connection-token`; its protection is the proxy's own auth (`ember/proxy/dpx/auth`), not reviewed here (unknown).
+- **The VS Code Web path is weaker:** `--without-connection-token`; its protection was the VS Code Web proxy's own auth, not reviewed here; the proxy was deleted (#1184), and the desktop VS Code target now goes through the server relay (INTENT D55).
 
 ### Task 6, built (#459, FR-W4)
 
@@ -131,7 +131,7 @@ C plus B: draw markdown preview, image files and text/image notebook outputs nat
 
 ## Notes
 
-- The fallback `Open in VS Code` (`ember-units/ember-client/src/editor/fallback.rs`, the proxy-wrapped web workbench in `ember/proxy`) is the only path today where every row works, at the price of a webview; it stays the fallback, not the design (`INTENT.md` D9a).
+- The fallback `Open in VS Code` (`ember-units/ember-client/src/editor/fallback.rs`, the web workbench opened in `ember-ide-webview --vscode` through the server relay, INTENT D55) is the only path today where every row works, at the price of a webview; it stays the fallback, not the design (`INTENT.md` D9a).
 - Version risk: proxy ids and signatures change per Code-OSS release; each typed call is checked at the pinned commit (CI job `editor-conn-pin`).
 - Unknown (not inspected): the contents of a built OSE archive; whether settings sync, remote tunnel or the webview host work in a built OSE.
 - The umbrella issue is #32. Rows are not closed by this file: each issue states its own done condition.

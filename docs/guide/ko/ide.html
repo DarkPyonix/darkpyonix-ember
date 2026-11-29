@@ -80,7 +80,7 @@
         <thead><tr><th scope="col">선택지</th><th scope="col">열리는 것</th><th scope="col">상태</th></tr></thead>
         <tbody>
           <tr><td><strong>Ember IDE</strong></td><td>dioxus-compose가 네이티브로 그리는 Ember 자체 에디터입니다. 웹뷰도 JavaScript 엔진도 없습니다.</td><td><span class="pill planned">계획</span> <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/32">#32</a></td></tr>
-          <tr><td><strong>VS Code</strong></td><td>컴퓨터에서 도는 VS Code Web을 Ember의 프록시로 감싼 것입니다. 기본 브라우저에서 열립니다.</td><td><span class="pill partial">부분</span></td></tr>
+          <tr><td><strong>VS Code</strong></td><td>컴퓨터에서 도는 VS Code Web(OSE)을 서버의 릴레이를 거쳐 Ember의 IDE 창에서 엽니다.</td><td><span class="pill partial">부분</span></td></tr>
           <tr><td><strong>JetBrains Gateway</strong></td><td><code>jetbrains-gateway://</code> 링크입니다. 지금 쓰는 기기에 설치된 Gateway를 띄우고, SSH로 컴퓨터에 접속합니다.</td><td><span class="pill partial">부분</span></td></tr>
         </tbody>
       </table>
@@ -140,7 +140,7 @@
 
     <dl>
       <dt><code>ide_url</code></dt>
-      <dd>그 컴퓨터에서 감싼 VS Code Web, 즉 프록시가 알려 주는 URL입니다(아래 참고).</dd>
+      <dd>그 컴퓨터에서 직접 띄운 VS Code Web 주소입니다. 예를 들어 VSC라면 <code>code serve-web</code> 입니다.</dd>
       <dt><code>ssh_host</code>, <code>ssh_user</code>, <code>ssh_port</code></dt>
       <dd>Gateway가 접속할 곳입니다. <code>ssh_host</code> 가 없으면 Gateway 대상은 쓸 수 없습니다. 포트 기본값은 22입니다.</dd>
       <dt><code>jetbrains_ide_path</code></dt>
@@ -157,9 +157,11 @@
 
     <h2 id="vscode">VS Code Web <span class="pill partial">부분</span></h2>
     <p>
-      VS Code 선택지는 컴퓨터 자체에서 서비스하는 VS Code Web을 Ember의 프록시
-      (<code>ember/proxy/</code>)로 감싼 것입니다. 프록시는 수정하지 않은 VS Code 빌드 위에, 좁은
-      창을 위한 타이틀 바와 터치 레이아웃을 더합니다. 넓은 창에서는 순정 VS Code가 보입니다.
+      VS Code 선택지는 컴퓨터 자체에서 서비스하는 VS Code Web입니다. DarkPyonix 매니저가 각
+      컴퓨터에서 OSE를 띄우고, Ember의 IDE 창은 Ember 서버의 릴레이를 거쳐 거기에 닿습니다. 화면은
+      순정 VS Code이고, Ember의 디자인은 DarkPyonix 색 테마로만 들어갑니다. 이전 버전이 앞에 두던
+      VS Code Web 프록시는 2026-11-29에 삭제되었습니다
+      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
       런타임은 두 가지입니다.
     </p>
 
@@ -182,34 +184,9 @@
       지정합니다.
     </p>
     <p>
-      각 컴퓨터에서 <code>ember/proxy</code> 로 가서 명령 하나로 런타임과 프록시를 띄웁니다.
-      <code>--root</code> (또는 <code>DPX_FOLDER_ROOTS</code>) 가 적어도 하나 필요하고, 어느 루트에도 속하지 않는 폴더는 403으로
-      거절합니다.
+      VSC라면 컴퓨터에서 <code>code serve-web</code> 을 직접 띄우고 그 주소를 <code>ide_url</code> 로
+      줍니다. 두 런타임의 설정과 확장은 따로 두므로, 두 마켓플레이스가 섞이지 않습니다.
     </p>
-
-    <figure class="codeblock" data-copy="복사" data-copied="복사됨">
-      <figcaption>셸, 컴퓨터에서</figcaption>
-<pre><code>cd ember/proxy
-export DPX_USERNAME=<span class="s">&lt;user&gt;</span> DPX_PASSWORD=<span class="s">&lt;password&gt;</span>   <span class="c"># 처음 한 번만: 프록시 로그인 계정을 만듭니다</span>
-uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --root ~/work
-<span class="c"># {"event": "ready", "url": "http://127.0.0.1:53817/", ...}</span></code></pre>
-    </figure>
-
-    <p>
-      ready 줄의 <code>url</code> 이 그 컴퓨터의 <code>ide_url</code> 입니다.
-      <code>--runtime vsc --check</code> 는 아무것도 띄우지 않고 <code>code</code> 설치 여부와
-      버전만 출력합니다. 설정과 확장은 <code>~/.ember/vscode-web/&lt;runtime&gt;</code> 에 런타임마다
-      따로 두므로, 두 마켓플레이스가 섞이지 않습니다.
-    </p>
-
-    <div class="warn">
-      <span class="label">루트는 샌드박스가 아닙니다</span>
-      <p>
-        <code>--root</code> 는 URL이 열 수 있는 폴더만 제한합니다. 확장 호스트와 터미널은 여전히
-        프록시를 띄운 운영체제 사용자로 실행되고, 프록시에 로그인할 수 있는 사람은 그 사용자의
-        파일을 볼 수 있습니다.
-      </p>
-    </div>
 
     <h2 id="gateway">JetBrains Gateway <span class="pill partial">부분</span></h2>
     <p>
@@ -265,18 +242,17 @@ uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --
           맡깁니다.</li>
     </ul>
     <p>
-      일반 브라우저에서는 새 창이 그 파일과 커서 위치로 열린 브라우저 창입니다. 선택 영역과
-      스크롤 위치는 넘어가지 않습니다. 브라우저가 팝업을 막으면 Open 버튼이 있는 알림이 뜹니다.
-      전체 상태(커서, 선택 영역, 스크롤)를 <code>ember_client::bridge</code> 메시지로 받는 네이티브 IDE
-      창은 설계되어 있지만, 네이티브 웹뷰 창은 아직 없습니다. VS Code의 탭 드래그는 HTML5 드래그
-      앤 드롭이고 휴대폰은 이것을 만들지 않으므로, 터치 화면은 지원하지 않습니다. 프록시에서
-      <code>DPX_TAB_DETACH=0</code> 으로 이 기능을 끕니다. 진행은
+      Ember의 IDE 창이 VS Code 워크벤치에 탭 분리를 주입하고(<code>ember-ide-webview
+      --vscode</code>), <code>ember_client::bridge</code> 메시지로 새 창을 엽니다. 사람이 화면에서 확인하지는 않았습니다. VS Code Web
+      프록시가 삭제된 뒤로(#1184) 일반 브라우저 탭에는 탭 분리가 없습니다. VS Code의 탭 드래그는
+      HTML5 드래그 앤 드롭이고 휴대폰은 이것을 만들지 않으므로, 터치 화면은 지원하지 않습니다. 진행은
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/30">#30</a> 에서 확인합니다.
     </p>
 
     <h2 id="phones">휴대폰과 태블릿 <span class="pill planned">계획</span></h2>
     <p>
-      프록시의 터치 레이아웃은 지금도 휴대폰과 태블릿 브라우저에서 동작합니다. 다만 확장
+      프록시의 터치 레이아웃은 프록시와 함께 삭제되어, 휴대폰과 태블릿 브라우저에서는 VS Code Web
+      자체 레이아웃이 보입니다. 확장
       패널(웹뷰)은 보안 컨텍스트가 필요해서, LAN 주소로 일반 HTTP 접속을 하면 빈 화면이 됩니다.
       컴퓨터 자신의 <code>localhost</code> 에서는 동작합니다. 다른 기기에서의 보안 연결은 Ember의
       P2P 전송 계층과 함께 들어올 예정입니다

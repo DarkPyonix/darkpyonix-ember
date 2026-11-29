@@ -80,7 +80,7 @@
         <thead><tr><th scope="col">Choice</th><th scope="col">What opens</th><th scope="col">Status</th></tr></thead>
         <tbody>
           <tr><td><strong>Ember IDE</strong></td><td>Ember's own editor, drawn natively by dioxus-compose. No webview and no JavaScript engine.</td><td><span class="pill planned">Planned</span> <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/32">#32</a></td></tr>
-          <tr><td><strong>VS Code</strong></td><td>VS Code Web running on the computer, wrapped by Ember's proxy, opened in your default browser.</td><td><span class="pill partial">Partial</span></td></tr>
+          <tr><td><strong>VS Code</strong></td><td>VS Code Web (OSE) running on the computer, opened in Ember's IDE window through the server's relay.</td><td><span class="pill partial">Partial</span></td></tr>
           <tr><td><strong>JetBrains Gateway</strong></td><td>A <code>jetbrains-gateway://</code> link that starts the Gateway installed on your machine and connects to the computer over SSH.</td><td><span class="pill partial">Partial</span></td></tr>
         </tbody>
       </table>
@@ -142,7 +142,7 @@
 
     <dl>
       <dt><code>ide_url</code></dt>
-      <dd>The wrapped VS Code Web on that computer, the URL its proxy announces (see below).</dd>
+      <dd>A VS Code Web address on that computer that you serve yourself, for example <code>code serve-web</code> for VSC.</dd>
       <dt><code>ssh_host</code>, <code>ssh_user</code>, <code>ssh_port</code></dt>
       <dd>Where Gateway connects. Without <code>ssh_host</code> the Gateway target is unavailable. The port defaults to 22.</dd>
       <dt><code>jetbrains_ide_path</code></dt>
@@ -159,9 +159,11 @@
 
     <h2 id="vscode">VS Code Web <span class="pill partial">Partial</span></h2>
     <p>
-      The VS Code choice is VS Code Web served on the computer itself and wrapped by Ember's
-      proxy (<code>ember/proxy/</code>). The proxy adds a title bar and a touch layout for narrow
-      windows on top of an unmodified VS Code build; on a wide window you see stock VS Code.
+      The VS Code choice is VS Code Web served on the computer itself. The DarkPyonix manager runs
+      OSE on each computer, and Ember's IDE window reaches it through the Ember server's relay.
+      You see stock VS Code; Ember's design reaches it only as the DarkPyonix colour theme. The
+      VS Code Web proxy that earlier versions put in front of it was removed on 2026-11-29
+      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
       There are two runtimes:
     </p>
 
@@ -184,35 +186,10 @@
       OSE build you have.
     </p>
     <p>
-      On each computer, start the runtime and the proxy with one command from
-      <code>ember/proxy</code>. It needs at least one <code>--root</code> (or <code>DPX_FOLDER_ROOTS</code>): a folder outside every
-      root is refused with 403.
-    </p>
-
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the computer</figcaption>
-<pre><code>cd ember/proxy
-export DPX_USERNAME=<span class="s">&lt;user&gt;</span> DPX_PASSWORD=<span class="s">&lt;password&gt;</span>   <span class="c"># first run only: creates the proxy's login</span>
-uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --root ~/work
-<span class="c"># {"event": "ready", "url": "http://127.0.0.1:53817/", ...}</span></code></pre>
-    </figure>
-
-    <p>
-      The <code>url</code> in the ready line is the <code>ide_url</code> for that computer.
-      <code>--runtime vsc --check</code> prints whether <code>code</code> is installed and its
-      version, without starting anything. Settings and extensions live in
-      <code>~/.ember/vscode-web/&lt;runtime&gt;</code>, one folder per runtime, so the two
+      For VSC you start <code>code serve-web</code> on the computer yourself and give its address
+      as <code>ide_url</code>. Settings and extensions of the two runtimes stay apart, so the two
       marketplaces never mix.
     </p>
-
-    <div class="warn">
-      <span class="label">Roots are not a sandbox</span>
-      <p>
-        <code>--root</code> limits which folder a URL may open. The extension host and the
-        terminal still run as the operating-system user who started the proxy, and anyone who
-        can log in to the proxy sees that user's files.
-      </p>
-    </div>
 
     <h2 id="gateway">JetBrains Gateway <span class="pill partial">Partial</span></h2>
     <p>
@@ -270,19 +247,18 @@ uv run --with-requirements requirements.txt python -m dpx.serve --runtime vsc --
           to VS Code.</li>
     </ul>
     <p>
-      In a plain browser the new window is a browser window opened at the file and cursor; the
-      selection and scroll position do not carry over. If the browser blocks the popup, a toast
-      offers an Open button. A native IDE window that receives the full state (cursor, selection,
-      scroll) through the <code>ember_client::bridge</code> message is designed, but no native webview
-      window exists yet. Touch screens are not supported, because VS Code's tab drag uses HTML5
-      drag and drop, which phones do not produce. Set <code>DPX_TAB_DETACH=0</code> on the proxy to
-      turn the feature off. Track it in
+      Ember's IDE window injects tab detach into the VS Code workbench (<code>ember-ide-webview
+      --vscode</code>) and opens the new window from the <code>ember_client::bridge</code> message;
+      a person has not checked this on screen yet. A plain browser tab has no tab detach since the VS
+      Code Web proxy was removed (#1184). Touch screens are not supported, because VS Code's tab
+      drag uses HTML5 drag and drop, which phones do not produce. Track it in
       <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/30">#30</a>.
     </p>
 
     <h2 id="phones">Phones and tablets <span class="pill planned">Planned</span></h2>
     <p>
-      The proxy's touch layout works in a phone or tablet browser today. Extension panels
+      The proxy's touch layout was removed with the proxy; a phone or tablet browser shows VS Code
+      Web's own layout. Extension panels
       (webviews) need a secure context, though: over plain HTTP to a LAN address they are blank.
       <code>localhost</code> on the computer itself works. Secure connections from other devices
       are expected to come with Ember's peer-to-peer transport

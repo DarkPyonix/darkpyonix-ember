@@ -38,7 +38,7 @@ use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
-use crate::app::ide::{open_external, open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
+use crate::app::ide::{open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
 use crate::app::server::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
@@ -1013,7 +1013,7 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
         }
         IdeAction::OpenUrl(url) => run_shared(
             async move {
-                tokio::task::spawn_blocking(move || open_external(&url))
+                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| e.to_string()))

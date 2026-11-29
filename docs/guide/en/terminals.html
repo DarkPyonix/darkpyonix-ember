@@ -255,7 +255,8 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="api">For client authors</h2>
     <p>
-      Every client uses the same node API, authenticated with the node token. Through the proxy
+      Every client uses the same node API: on this computer with the token in <code>local.json</code>,
+      and from the main server over the transport, where the server's peer id is its identity. Through the proxy
       the same routes are under <code>/__terms</code> and use the proxy's session cookie instead.
     </p>
     <div class="tablewrap">

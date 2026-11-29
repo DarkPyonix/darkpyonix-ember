@@ -1210,6 +1210,43 @@ fn BareField(o: FieldOptions) {
         }) };
 }
 
+/// A new text for a live field, asked for from a callback that runs off the UI thread (a
+/// server answer through `run_shared` or a channel feed). The toolkit's `TextFieldHandle` is
+/// the UI thread's own (it is not `Send`, and `set_text` reaches the composition only there), so
+/// the callback sets this state, which is `Send`, and [`ApplyFieldReset`] in the composition
+/// hands the text to the handle.
+#[derive(Clone)]
+pub struct FieldReset(compose_rust::runtime::MutableState<(u64, String)>);
+
+impl FieldReset {
+    pub fn new() -> Self {
+        FieldReset(compose_rust::runtime::mutable_state_of((0, String::new())))
+    }
+
+    /// Asks for `text` in the field; the last request before the next composition wins.
+    pub fn set(&self, text: impl Into<String>) {
+        let (revision, _) = self.0.get_untracked();
+        self.0.set((revision.wrapping_add(1), text.into()));
+    }
+}
+
+impl Default for FieldReset {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Gives `field` the text [`FieldReset::set`] last asked for, once per request, on the UI thread.
+pub fn ApplyFieldReset(reset: &FieldReset, field: &cu::TextFieldHandle) {
+    let (revision, text) = reset.0.get();
+    let field = field.clone();
+    compose_rust::runtime::launched_effect(revision, move || async move {
+        if revision > 0 {
+            field.set_text(&text);
+        }
+    });
+}
+
 /// The toolkit field with every option but the frame, which `modifier` carries.
 fn FieldNode(o: FieldOptions, modifier: Modifier) {
     // compose-rust#444 (v0.0.8): the placeholder and the typed text break Korean only at spaces,
@@ -3065,7 +3102,7 @@ mod tests {
             ("CloseButton", || CloseButton(|| {})),
             ("AppButton", || AppButton("저장", None, ButtonKind::Default, false, true, false, || {})),
             ("AppButton primary small", || AppButton("저장", None, ButtonKind::Primary, true, true, false, || {})),
-            ("IconButton", || IconButton(super::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
+            ("IconButton", || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
             ("InkIconButton", || InkIconButton(IconRole::Add, || {})),
             ("PickChip", || PickChip("프로젝트", Some(IconRole::Close), false, false, || {})),
         ];
@@ -5610,7 +5647,7 @@ mod tests {
         // `.icon-btn`: the circle itself takes the click (compose-rust#372) and carries the
         // mockup's `aria-label`; the glyph is the mockup's SVG, not a toolkit `Button` glyph.
         let _guard = crate::app::services::test_guard();
-        let nodes = emitted_nodes(|| IconButton(super::super::shell::ICON_PLUS_SVG, crate::app::ui::cr::a11y::ATTACH, true, || {}));
+        let nodes = emitted_nodes(|| IconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, crate::app::ui::cr::a11y::ATTACH, true, || {}));
         assert!(!nodes.iter().any(|n| n.widget == "Button"), "{:?}", nodes.iter().map(|n| &n.widget).collect::<Vec<_>>());
         let ring = clicked(&nodes);
         assert!(ring.mods.iter().chain(ring.props.iter()).any(|m| m.contains("첨부")), "named: {:?} {:?}", ring.mods, ring.props);
@@ -5627,8 +5664,8 @@ mod tests {
         // emit MinTouchTarget(44.0) while keeping their drawn width and height unchanged.
         let _guard = crate::app::services::test_guard();
         let cases: [(&str, f32, fn()); 4] = [
-            ("IconButton small", H_CTL, || IconButton(super::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, true, || {})),
-            ("IconButton default", H_BTN, || IconButton(super::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
+            ("IconButton small", H_CTL, || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, true, || {})),
+            ("IconButton default", H_BTN, || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
             ("BackButton", H_CTL, || BackButton(|| {})),
             ("CloseButton", H_CTL, || CloseButton(|| {})),
         ];

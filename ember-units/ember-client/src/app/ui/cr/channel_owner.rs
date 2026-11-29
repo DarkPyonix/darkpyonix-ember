@@ -16,7 +16,7 @@ use compose_rust::{Alignment, SpaceRole};
 use crate::core::channels::{CreatedInvite, Guest, GuestDoorState, Invite};
 
 use super::components::{
-    AppButton, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheet, FieldOptions, Label, Pill, PillTone, SheetFooter, COPY_LABEL,
+    AppButton, ApplyFieldReset, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheet, FieldOptions, FieldReset, Label, Pill, PillTone, SheetFooter, COPY_LABEL,
 };
 use super::notice;
 use super::theme::*;
@@ -46,9 +46,10 @@ pub struct OwnerState {
     /// The hours the next allowance gets: a preset, or the valid custom value.
     hours: MutableState<u32>,
     custom: MutableState<String>,
-    /// The custom field's handle: the field is uncontrolled (it starts from `custom`), and a
-    /// preset or a reset clears it in place with `set_text("")` (compose-rust#1075).
-    custom_field: cu::TextFieldHandle,
+    /// Clears the custom field in place (compose-rust#1075). The field is uncontrolled (it
+    /// starts from `custom`); a reset can come from a server answer off the UI thread, so it goes
+    /// through a [`FieldReset`] that the sheet hands to the field's handle.
+    custom_reset: FieldReset,
     /// An action is in flight: the buttons wait, so one tap is one request.
     busy: MutableState<bool>,
     /// The last action's outcome sentence (a fixed text, never the server's).
@@ -168,7 +169,7 @@ impl OwnerState {
             load: mutable_state_of(if sample.is_some() { OwnerLoad::Ready } else { OwnerLoad::Idle }),
             hours: mutable_state_of(DEFAULT_TTL_HOURS),
             custom: mutable_state_of(String::new()),
-            custom_field: cu::TextFieldHandle::new(),
+            custom_reset: FieldReset::new(),
             busy: mutable_state_of(false),
             confirm: mutable_state_of(Confirm::None),
             armed_at: mutable_state_of(0),
@@ -197,7 +198,7 @@ impl OwnerState {
         self.armed_at.set(0);
         self.create_armed.set(false);
         self.custom.set(String::new());
-        self.custom_field.set_text("");
+        self.custom_reset.set("");
     }
 
     /// Reads invites and guests; a failure keeps what is shown and says so.
@@ -526,11 +527,14 @@ fn GuestList(channel: &str, st: &OwnerState) {
     let current = st.hours.get();
     let hours = st.hours.clone();
     let st_c = st.clone();
+    let custom_field = cu::use_text_field_handle();
+    ApplyFieldReset(&st.custom_reset, &custom_field);
+    let preset_field = custom_field.clone();
     HourChips(&ALLOW_PRESETS, current, move |h| {
         // A preset replaces a typed value: `custom` and the field are cleared.
         st_c.confirm.set(Confirm::None);
         st_c.custom.set(String::new());
-        st_c.custom_field.set_text("");
+        preset_field.set_text("");
         hours.set(h)
     });
     let custom = st.custom.get();
@@ -539,7 +543,7 @@ fn GuestList(channel: &str, st: &OwnerState) {
         EmberField(FieldOptions {
             weight: Some(1.0),
             text: Some(custom.clone()),
-            text_handle: Some(st.custom_field.clone()),
+            text_handle: Some(custom_field.clone()),
             placeholder: format!("직접 입력 ({MIN_HOURS}~{MAX_HOURS}시간)"),
             on_value_change: Some(Box::new(move |v| {
                 if let Some((h, _)) = clamp_hours(&v) {

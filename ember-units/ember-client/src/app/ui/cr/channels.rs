@@ -27,7 +27,7 @@ pub use crate::app::ui::channels::{
     LIST_HEAD_PAD_TOP, LIST_PANE_INSET, ROOM_HEAD_H, ROOM_HEAD_ICON, ROOM_HEAD_PAD, ROOM_ROW_GAP, ROOM_ROW_PAD_H,
 };
 use super::components::{
-    pill_colors, AppButton, ButtonKind, EmberField, FieldOptions, Label, Pill, PillTone, SearchField,
+    pill_colors, AppButton, ApplyFieldReset, ButtonKind, EmberField, FieldOptions, FieldReset, Label, Pill, PillTone, SearchField,
 };
 use super::theme::*;
 use super::notice;
@@ -624,23 +624,27 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
     // took gives it the text left over through its handle (compose-rust#1075), on the same node.
     let draft = remember_with_key(room_id.to_string(), || mutable_state_of(String::new()));
     let field = remember_with_key(room_id.to_string(), cu::TextFieldHandle::new);
+    // The send's answer comes off the UI thread, so it asks for the leftover text through a
+    // `FieldReset`, which the composition hands to the field's handle.
+    let reset = remember_with_key(room_id.to_string(), FieldReset::new);
+    ApplyFieldReset(&reset, &field);
     let state = remember_with_key(room_id.to_string(), || mutable_state_of(SendState::Idle));
     // The draft stays until the server answers Ok; on failure it is left as typed.
     let send = {
-        let (draft, field, live, id, state) =
-            (draft.clone(), field.clone(), live.clone(), room_id.to_string(), state.clone());
+        let (draft, reset, live, id, state) =
+            (draft.clone(), reset.clone(), live.clone(), room_id.to_string(), state.clone());
         move |text: String| {
             if let Some(f) = &live {
                 if state.get_untracked().can_send(&text) {
                     state.set(SendState::Sending);
-                    let (draft, field, state) = (draft.clone(), field.clone(), state.clone());
+                    let (draft, reset, state) = (draft.clone(), reset.clone(), state.clone());
                     let sent = text.clone();
                     f.send(&id, &text, move |ok| {
                         state.set(SendState::Idle);
                         let now = draft.get_untracked();
                         let next = draft_after_send(ok, &now, sent.trim());
                         if next != now {
-                            field.set_text(&next);
+                            reset.set(next.clone());
                             draft.set(next);
                         }
                     });
@@ -1158,7 +1162,7 @@ mod review_tests {
         let bar = production.split("fn InputBar(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(bar.contains("with_shadows(Modifier::new(), ember_theme().shadow_lg())"), "{bar}");
         assert!(bar.contains("text_handle: Some(field.clone())"));
-        assert!(bar.contains("field.set_text(&next)"));
+        assert!(bar.contains("reset.set(next.clone())") && bar.contains("ApplyFieldReset(&reset, &field);"));
         assert!(!bar.contains("generation"));
         assert!(!production.contains(concat!("workaround kept", " until")));
     }

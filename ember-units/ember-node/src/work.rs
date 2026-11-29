@@ -117,7 +117,8 @@ where
             let (mut inputs, reading) = read_inputs(reader, input_frames);
             match works.exec(&node, id.as_deref(), start) {
                 Found::Exec(job) => {
-                    stream_exec(&job, works.times, id.is_some(), &mut inputs, &mut out).await;
+                    let resume = first.context.as_ref().and_then(|context| context.resume_offset);
+                    stream_exec(&job, works.times, id.is_some(), resume, &mut inputs, &mut out).await;
                 }
                 Found::Answer(answer) => {
                     let _ = out.send(&answer).await;
@@ -387,12 +388,24 @@ struct ExecJob {
     changed: watch::Sender<u64>,
 }
 
+/// One kept event: its sequence number and, for output, the offset of its first byte in the
+/// command's output (stdout and stderr counted together).
+#[derive(Clone)]
+struct Logged {
+    seq: u64,
+    offset: u64,
+    event: proto::ExecEvent,
+}
+
 struct ExecLog {
-    /// The events in order, each with its sequence number: the start, the output that fits in
-    /// [`EXEC_BUFFER`], and the exit once it came.
-    events: VecDeque<(u64, proto::ExecEvent)>,
+    /// The events in order: the start, the output that fits in [`EXEC_BUFFER`], and the exit
+    /// once it came.
+    events: VecDeque<Logged>,
     next: u64,
+    /// The bytes of output kept in `events`.
     output_bytes: usize,
+    /// The bytes of output so far: the offset one past the last byte.
+    output_end: u64,
     finished_at: Option<Instant>,
     /// The stream attached now, by its attach number; 0 when none is.
     attached: u64,
@@ -434,9 +447,10 @@ impl ExecJob {
             pid,
             control: tokio::sync::Mutex::new(running.control),
             log: Mutex::new(ExecLog {
-                events: VecDeque::from([(0, proto::ExecEvent::Started { pid })]),
+                events: VecDeque::from([Logged { seq: 0, offset: 0, event: proto::ExecEvent::Started { pid } }]),
                 next: 1,
                 output_bytes: 0,
+                output_end: 0,
                 finished_at: None,
                 attached: 0,
                 attaches: 0,
@@ -466,23 +480,27 @@ impl ExecJob {
             if log.finished_at.is_some() {
                 return;
             }
+            let offset = log.output_end;
             if let proto::ExecEvent::Stdout { data } | proto::ExecEvent::Stderr { data } = &event {
                 log.output_bytes += data.len();
+                log.output_end += data.len() as u64;
             }
             if is_last(&event) {
                 log.finished_at = Some(Instant::now());
             }
             let seq = log.next;
             log.next += 1;
-            log.events.push_back((seq, event));
+            log.events.push_back(Logged { seq, offset, event });
             // Drop the oldest output past the bound; the start and the exit stay.
             while log.output_bytes > EXEC_BUFFER {
-                let Some(at) = log.events.iter().position(|(_, event)| {
-                    matches!(event, proto::ExecEvent::Stdout { .. } | proto::ExecEvent::Stderr { .. })
+                let Some(at) = log.events.iter().position(|logged| {
+                    matches!(logged.event, proto::ExecEvent::Stdout { .. } | proto::ExecEvent::Stderr { .. })
                 }) else {
                     break;
                 };
-                if let Some((_, proto::ExecEvent::Stdout { data } | proto::ExecEvent::Stderr { data })) = log.events.remove(at) {
+                if let Some(Logged { event: proto::ExecEvent::Stdout { data } | proto::ExecEvent::Stderr { data }, .. }) =
+                    log.events.remove(at)
+                {
                     log.output_bytes -= data.len();
                 }
             }
@@ -507,12 +525,12 @@ impl ExecJob {
     }
 
     /// The events from sequence number `from` on, or `None` when stream `number` was replaced.
-    fn since(&self, from: u64, number: u64) -> Option<Vec<(u64, proto::ExecEvent)>> {
+    fn since(&self, from: u64, number: u64) -> Option<Vec<Logged>> {
         let log = self.log.lock().unwrap();
         if log.attached != number {
             return None;
         }
-        Some(log.events.iter().filter(|(seq, _)| *seq >= from).cloned().collect())
+        Some(log.events.iter().filter(|logged| logged.seq >= from).cloned().collect())
     }
 
     /// Stream `number` is gone. Returns whether the command is still running with no stream.
@@ -537,13 +555,21 @@ impl ExecJob {
 }
 
 /// Streams an exec to one stream, as `GET /exec` does: the buffered events, then the live ones,
-/// then the exit. Only `Cancel` kills the command. A stream lost without it detaches the command,
+/// then the exit. With `resume`, output up to that offset is not sent again; the start and the
+/// exit always are. Only `Cancel` kills the command. A stream lost without it detaches the command,
 /// which a stream with the same work id can re-attach to within [`WorkTimes::detach_grace`];
 /// a command without a work id cannot be re-attached and is killed at once.
-async fn stream_exec<W>(job: &Arc<ExecJob>, times: WorkTimes, has_id: bool, inputs: &mut Inputs, writer: &mut Out<W>)
-where
+async fn stream_exec<W>(
+    job: &Arc<ExecJob>,
+    times: WorkTimes,
+    has_id: bool,
+    resume: Option<u64>,
+    inputs: &mut Inputs,
+    writer: &mut Out<W>,
+) where
     W: AsyncWrite + Unpin,
 {
+    let skip = resume.unwrap_or(0);
     let number = job.attach();
     let mut changes = job.changed.subscribe();
     let stream_kind = work::Kind::Exec(wire::ExecStart::default());
@@ -552,11 +578,11 @@ where
     let ending = 'stream: loop {
         let _ = changes.borrow_and_update();
         let Some(events) = job.since(cursor, number) else { break 'stream Ending::Replaced };
-        for (seq, event) in events {
+        for Logged { seq, offset, event } in events {
             cursor = seq + 1;
-            let earlier = match event {
-                proto::ExecEvent::Stdout { data } => merge.push(Pipe::Stdout, data),
-                proto::ExecEvent::Stderr { data } => merge.push(Pipe::Stderr, data),
+            let (pipe, data) = match event {
+                proto::ExecEvent::Stdout { data } => (Pipe::Stdout, data),
+                proto::ExecEvent::Stderr { data } => (Pipe::Stderr, data),
                 other => {
                     let last = is_last(&other);
                     if !flush_exec(writer, &mut merge).await || !send_exec_event(writer, other).await {
@@ -569,9 +595,15 @@ where
                     continue;
                 }
             };
-            // Output of the other pipe goes first, so the order between them holds.
-            if let Some(earlier) = earlier {
-                if !send_exec_event(writer, earlier.into_event()).await {
+            // Output the server already has is not sent again.
+            let end = offset + data.len() as u64;
+            if end <= skip {
+                continue;
+            }
+            let (offset, data) = if offset < skip { (skip, data[(skip - offset) as usize..].to_vec()) } else { (offset, data) };
+            // Waiting output that does not continue into this goes first, so the order holds.
+            if let Some(earlier) = merge.push(pipe, offset, data) {
+                if !send_exec_output(writer, earlier).await {
                     break 'stream Ending::Lost;
                 }
                 merge.sent();
@@ -663,19 +695,11 @@ enum Pipe {
     Stderr,
 }
 
-/// Output waiting to be sent, all of one kind `K`.
+/// Output waiting to be sent, all of one kind `K`, starting at `offset`.
 struct Pending<K> {
     kind: K,
+    offset: u64,
     data: Vec<u8>,
-}
-
-impl Pending<Pipe> {
-    fn into_event(self) -> proto::ExecEvent {
-        match self.kind {
-            Pipe::Stdout => proto::ExecEvent::Stdout { data: self.data },
-            Pipe::Stderr => proto::ExecEvent::Stderr { data: self.data },
-        }
-    }
 }
 
 /// Merges output only while a stream is busy: a frame sent less than [`MERGE_WINDOW`] ago holds
@@ -691,14 +715,15 @@ impl<K: Copy + PartialEq> Merge<K> {
         Self { pending: None, last_sent: None }
     }
 
-    /// Adds output of `kind`. Returns waiting output of another kind, which must be sent first.
-    fn push(&mut self, kind: K, data: Vec<u8>) -> Option<Pending<K>> {
+    /// Adds output of `kind` starting at `offset`. Returns waiting output that it does not
+    /// continue (another kind, or a gap), which must be sent first.
+    fn push(&mut self, kind: K, offset: u64, data: Vec<u8>) -> Option<Pending<K>> {
         match &mut self.pending {
-            Some(pending) if pending.kind == kind => {
+            Some(pending) if pending.kind == kind && pending.offset + pending.data.len() as u64 == offset => {
                 pending.data.extend(data);
                 None
             }
-            _ => self.pending.replace(Pending { kind, data }),
+            _ => self.pending.replace(Pending { kind, offset, data }),
         }
     }
 
@@ -732,46 +757,48 @@ impl<K: Copy + PartialEq> Merge<K> {
 /// Sends the waiting exec output, if any.
 async fn flush_exec<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<Pipe>) -> bool {
     let Some(pending) = merge.take() else { return true };
-    let sent = send_exec_event(writer, pending.into_event()).await;
+    let sent = send_exec_output(writer, pending).await;
     merge.sent();
     sent
 }
 
-/// Sends the waiting terminal output, if any; `offset` is where it starts.
-async fn flush_term<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<()>, offset: &mut u64) -> bool {
+/// Sends the waiting terminal output, if any.
+async fn flush_term<W: AsyncWrite + Unpin>(writer: &mut Out<W>, merge: &mut Merge<()>) -> bool {
     let Some(pending) = merge.take() else { return true };
-    let sent = send_term_event(writer, proto::TermEvent::Output { data: pending.data }, offset).await;
+    let mut offset = pending.offset;
+    let mut sent = true;
+    for chunk in wire::chunks(&pending.data) {
+        if writer.send(&term_output(offset, chunk.to_vec())).await.is_err() {
+            sent = false;
+            break;
+        }
+        offset += chunk.len() as u64;
+    }
     merge.sent();
     sent
 }
 
-/// Sends one exec event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`].
-async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::ExecEvent) -> bool {
-    match event {
-        proto::ExecEvent::Stdout { data } => {
-            for chunk in wire::chunks(&data) {
-                if writer.send(&exec_event(proto::ExecEvent::Stdout { data: chunk.to_vec() })).await.is_err() {
-                    return false;
-                }
-            }
-            true
+/// Sends exec output cut into chunks of [`ember_network::work::MAX_CHUNK`], each with its offset.
+async fn send_exec_output<W: AsyncWrite + Unpin>(writer: &mut Out<W>, pending: Pending<Pipe>) -> bool {
+    let mut offset = pending.offset;
+    for chunk in wire::chunks(&pending.data) {
+        if writer.send(&exec_output(pending.kind, offset, chunk.to_vec())).await.is_err() {
+            return false;
         }
-        proto::ExecEvent::Stderr { data } => {
-            for chunk in wire::chunks(&data) {
-                if writer.send(&exec_event(proto::ExecEvent::Stderr { data: chunk.to_vec() })).await.is_err() {
-                    return false;
-                }
-            }
-            true
-        }
-        other => writer.send(&exec_event(other)).await.is_ok(),
+        offset += chunk.len() as u64;
     }
+    true
+}
+
+/// Sends one exec event other than output.
+async fn send_exec_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::ExecEvent) -> bool {
+    writer.send(&exec_event(event)).await.is_ok()
 }
 
 /// Attaches to a terminal session and streams it, as `GET /terms/{id}/attach` does. A server
 /// that drops the stream detaches; the session keeps running. Output carries the offset of its
 /// first byte in the session's output (`FR-X9e`); an attach that names an offset the session
-/// still holds resumes from it with no snapshot.
+/// still holds, in the session's current epoch, resumes from it with no snapshot.
 async fn attach_work<W>(node: &Node, attach: wire::TermAttach, inputs: &mut Inputs, writer: &mut Out<W>)
 where
     W: AsyncWrite + Unpin,
@@ -781,9 +808,9 @@ where
         let _ = writer.send(&term_event(proto::TermEvent::Error { message: format!("no terminal session {id}") })).await;
         return;
     };
-    let from = attach.from_offset;
-    let (client, mut events, mut offset) = match session.attach_at(term_hello(attach), from) {
-        Ok(attached) => (attached.client, attached.events, attached.offset),
+    let from = attach.from_offset.zip(attach.from_epoch).map(|(offset, epoch)| (epoch, offset));
+    let (client, mut events, mut offset, epoch) = match session.attach_at(term_hello(attach), from) {
+        Ok(attached) => (attached.client, attached.events, attached.offset, attached.epoch),
         Err(message) => {
             let _ = writer.send(&term_event(proto::TermEvent::Error { message })).await;
             return;
@@ -799,14 +826,17 @@ where
             event = events.recv() => {
                 let Some(event) = event else { dropped = true; break };
                 if let proto::TermEvent::Output { data } = event {
-                    merge.push((), data);
-                    if merge.ready() && !flush_term(writer, &mut merge, &mut offset).await {
+                    let at = offset;
+                    offset += data.len() as u64;
+                    // The session's output is contiguous, so nothing waits ahead of it.
+                    let _ = merge.push((), at, data);
+                    if merge.ready() && !flush_term(writer, &mut merge).await {
                         break;
                     }
                     continue;
                 }
                 let last = matches!(event, proto::TermEvent::Exit { .. } | proto::TermEvent::Error { .. });
-                if !flush_term(writer, &mut merge, &mut offset).await || !send_term_event(writer, event, &mut offset).await {
+                if !flush_term(writer, &mut merge).await || writer.send(&term_event_in(event, epoch)).await.is_err() {
                     break;
                 }
                 merge.sent();
@@ -816,7 +846,7 @@ where
                 }
             }
             _ = tokio::time::sleep_until(due), if merge.waiting() => {
-                if !flush_term(writer, &mut merge, &mut offset).await {
+                if !flush_term(writer, &mut merge).await {
                     break;
                 }
             }
@@ -862,23 +892,6 @@ where
     if !saw_last && dropped && session.is_running() {
         let message = "dropped: this client fell behind; re-attach for a fresh snapshot".to_string();
         let _ = writer.send(&term_event(proto::TermEvent::Error { message })).await;
-    }
-}
-
-/// Sends one terminal event, its output cut into chunks of [`ember_network::work::MAX_CHUNK`],
-/// each with its offset; `offset` is where the next output starts.
-async fn send_term_event<W: AsyncWrite + Unpin>(writer: &mut Out<W>, event: proto::TermEvent, offset: &mut u64) -> bool {
-    match event {
-        proto::TermEvent::Output { data } => {
-            for chunk in wire::chunks(&data) {
-                if writer.send(&term_output(*offset, chunk.to_vec())).await.is_err() {
-                    return false;
-                }
-                *offset += chunk.len() as u64;
-            }
-            true
-        }
-        other => writer.send(&term_event(other)).await.is_ok(),
     }
 }
 
@@ -1034,10 +1047,22 @@ fn exec_event(event: proto::ExecEvent) -> wire::Output {
     use wire::exec_event::Kind;
     let kind = match event {
         proto::ExecEvent::Started { pid } => Kind::Started(pid),
-        proto::ExecEvent::Stdout { data } => Kind::Stdout(data),
-        proto::ExecEvent::Stderr { data } => Kind::Stderr(data),
+        proto::ExecEvent::Stdout { .. } | proto::ExecEvent::Stderr { .. } => {
+            unreachable!("output is sent with its offset, by exec_output")
+        }
         proto::ExecEvent::Exit { code, signal } => Kind::Exit(exit_status(code, signal)),
         proto::ExecEvent::Error { message } => Kind::Error(message),
+    };
+    out(output::Kind::Exec(wire::ExecEvent { kind: Some(kind) }))
+}
+
+/// Exec output whose first byte is at `offset` in the command's output.
+fn exec_output(pipe: Pipe, offset: u64, data: Vec<u8>) -> wire::Output {
+    use wire::exec_event::Kind;
+    let chunk = wire::ExecOutput { offset, data };
+    let kind = match pipe {
+        Pipe::Stdout => Kind::Stdout(chunk),
+        Pipe::Stderr => Kind::Stderr(chunk),
     };
     out(output::Kind::Exec(wire::ExecEvent { kind: Some(kind) }))
 }
@@ -1049,10 +1074,15 @@ fn term_output(offset: u64, data: Vec<u8>) -> wire::Output {
 }
 
 fn term_event(event: proto::TermEvent) -> wire::Output {
+    term_event_in(event, 0)
+}
+
+/// A terminal event of an attach whose output offsets count in `epoch`.
+fn term_event_in(event: proto::TermEvent, epoch: u64) -> wire::Output {
     use wire::term_event::Kind;
     let kind = match event {
         proto::TermEvent::Attached { client, term } => {
-            Kind::Attached(wire::TermAttached { client, term: Some(term_info(&term)) })
+            Kind::Attached(wire::TermAttached { client, term: Some(term_info(&term)), epoch })
         }
         proto::TermEvent::Snapshot { size, data } => {
             Kind::Snapshot(wire::TermSnapshot { size: Some(wire_size(size)), data, text: String::new() })

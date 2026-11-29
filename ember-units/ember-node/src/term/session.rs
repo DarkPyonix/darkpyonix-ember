@@ -131,12 +131,22 @@ pub struct Attached {
     pub client: u64,
     pub events: mpsc::Receiver<TermEvent>,
     pub offset: u64,
+    /// The session's epoch, in which `offset` counts.
+    pub epoch: u64,
 }
 
 pub struct Session {
     pub id: String,
+    /// Chosen at random whenever this node starts counting the session's output offsets (a new
+    /// session, or one adopted or reloaded after a node restart), so an offset from another
+    /// count is never taken for one of this.
+    epoch: u64,
     inner: Mutex<Inner>,
     shared: Arc<Shared>,
+}
+
+fn new_epoch() -> u64 {
+    uuid::Uuid::new_v4().as_u64_pair().0
 }
 
 fn valid(size: PtySize) -> bool {
@@ -158,6 +168,7 @@ impl Session {
         let pid = rec.pid;
         let session = Arc::new(Session {
             id: rec.id.clone(),
+            epoch: new_epoch(),
             inner: Mutex::new(Inner {
                 rec,
                 screen: Some(screen),
@@ -238,6 +249,7 @@ impl Session {
     pub fn inert(shared: Arc<Shared>, rec: TermRecord) -> Arc<Self> {
         Arc::new(Session {
             id: rec.id.clone(),
+            epoch: new_epoch(),
             inner: Mutex::new(Inner {
                 rec,
                 screen: None,
@@ -384,9 +396,10 @@ impl Session {
         self.attach_at(hello, None).map(|attached| (attached.client, attached.events))
     }
 
-    /// As [`Session::attach`], resuming from output offset `from` when the session still holds
-    /// the output from there: then the queue has that output in place of the snapshot.
-    pub fn attach_at(&self, hello: TermHello, from: Option<u64>) -> Result<Attached, String> {
+    /// As [`Session::attach`], resuming from `from`, an (epoch, output offset) pair, when the
+    /// epoch is this session's and the session still holds the output from that offset: then
+    /// the queue has that output in place of the snapshot.
+    pub fn attach_at(&self, hello: TermHello, from: Option<(u64, u64)>) -> Result<Attached, String> {
         let mut g = self.inner.lock().unwrap();
         if g.rec.state == TermState::Lost {
             return Err(format!("terminal session {} was lost when ember node restarted", self.id));
@@ -416,6 +429,7 @@ impl Session {
         let _ = tx.try_send(TermEvent::Attached { client: id, term: info });
         let ring_start = g.output_end - g.ring.len() as u64;
         let mut offset = g.output_end;
+        let from = from.filter(|(epoch, _)| *epoch == self.epoch).map(|(_, offset)| offset);
         match from.filter(|from| (ring_start..=g.output_end).contains(from)) {
             Some(from) => {
                 let tail: Vec<u8> = g.ring.range((from - ring_start) as usize..).copied().collect();
@@ -434,7 +448,7 @@ impl Session {
         }
         if !running {
             let _ = tx.try_send(TermEvent::Exit { code: g.rec.exit_code, signal: g.rec.signal });
-            return Ok(Attached { client: id, events: rx, offset });
+            return Ok(Attached { client: id, events: rx, offset, epoch: self.epoch });
         }
         if let Some(controller) = g.controller_client() {
             let _ = tx.try_send(TermEvent::Control { controller: Some(controller) });
@@ -444,7 +458,7 @@ impl Session {
         }
         let clients = g.public_clients();
         g.broadcast(TermEvent::Clients { clients });
-        Ok(Attached { client: id, events: rx, offset })
+        Ok(Attached { client: id, events: rx, offset, epoch: self.epoch })
     }
 
     /// Keystrokes from `client`. Refusals are reported on that client's own stream.

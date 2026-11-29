@@ -117,8 +117,8 @@ async fn run_to_exit(stream: &mut Stream) -> (u32, String, String, ExitStatus) {
         match next(stream).await {
             output::Kind::Exec(ExecEvent { kind: Some(kind) }) => match kind {
                 exec_event::Kind::Started(p) => pid = p,
-                exec_event::Kind::Stdout(data) => stdout.extend(data),
-                exec_event::Kind::Stderr(data) => stderr.extend(data),
+                exec_event::Kind::Stdout(output) => stdout.extend(output.data),
+                exec_event::Kind::Stderr(output) => stderr.extend(output.data),
                 exec_event::Kind::Exit(status) => {
                     return (pid, String::from_utf8_lossy(&stdout).into(), String::from_utf8_lossy(&stderr).into(), status)
                 }
@@ -360,10 +360,10 @@ async fn fr_x9c_an_exec_whose_stream_is_dropped_keeps_running_and_re_attaches() 
     let command = exec(&f.root, &["sh", "-c", "echo one; sleep 1; echo two"]);
     let mut first = open_work(&f.server_t, &f.node_t, with_id(command.clone(), 2)).await;
     let pid = started(&mut first).await;
-    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(data)) }) = next(&mut first).await else {
+    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(output)) }) = next(&mut first).await else {
         panic!("no output")
     };
-    assert_eq!(data, b"one\n");
+    assert_eq!(output.data, b"one\n");
     drop(first);
     tokio::time::sleep(Duration::from_millis(100)).await;
     // SAFETY: signal 0 only checks that the process exists.
@@ -438,8 +438,16 @@ async fn create_term(f: &Fixture, script: &str) -> String {
     created.term.unwrap().id
 }
 
-fn attach_from(id: &str, from_offset: Option<u64>) -> work::Kind {
-    work::Kind::TermAttach(TermAttach { id: id.into(), device: "test".into(), from_offset, ..Default::default() })
+/// An attach to terminal `id`, resuming from `from`, an (epoch, offset) pair, if given.
+fn attach_term(id: &str, from: Option<(u64, u64)>, snapshot: Option<bool>) -> work::Kind {
+    work::Kind::TermAttach(TermAttach {
+        id: id.into(),
+        device: "test".into(),
+        from_epoch: from.map(|(epoch, _)| epoch),
+        from_offset: from.map(|(_, offset)| offset),
+        snapshot,
+        ..Default::default()
+    })
 }
 
 /// What one attach received.
@@ -451,6 +459,8 @@ struct Received {
     start: Option<u64>,
     end: u64,
     snapshot: bool,
+    /// The epoch the attached event named.
+    epoch: Option<u64>,
 }
 
 /// Reads terminal events until `done` holds for what was received. Every output must start where
@@ -472,12 +482,23 @@ async fn receive_until(stream: &mut Stream, id: &str, received: &mut Received, d
                     received.data.extend(output.data);
                 }
                 output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Snapshot(_)) }) => received.snapshot = true,
+                output::Kind::TermEvent(TermEvent { kind: Some(term_event::Kind::Attached(attached)) }) => {
+                    received.epoch = Some(attached.epoch)
+                }
                 output::Kind::TermEvent(_) => {}
                 other => panic!("not a terminal event: {other:?}"),
             }
         }
     })
     .await
+}
+
+/// The epoch of terminal `id`, from an attach that takes no snapshot.
+async fn term_epoch(f: &Fixture, id: &str) -> u64 {
+    let mut stream = open(&f.server_t, &f.node_t, attach_term(id, None, Some(false))).await;
+    let mut received = Received::default();
+    receive_until(&mut stream, id, &mut received, |r| r.epoch.is_some()).await;
+    received.epoch.unwrap()
 }
 
 fn contains(received: &Received, needle: &str) -> bool {
@@ -487,17 +508,18 @@ fn contains(received: &Received, needle: &str) -> bool {
 #[tokio::test]
 async fn fr_x9e_re_attaching_at_the_last_offset_yields_exactly_the_following_bytes() {
     let f = start().await;
-    let id = create_term(&f, "printf 'first\\n'; sleep 1; printf 'second\\n'; sleep 30").await;
-    // From offset 0, so the first output is not folded into a snapshot.
-    let mut stream = open(&f.server_t, &f.node_t, attach_from(&id, Some(0))).await;
+    // The script waits before writing, so the first attach (with no snapshot) sees all output.
+    let id = create_term(&f, "sleep 0.5; printf 'first\\n'; sleep 1; printf 'second\\n'; sleep 30").await;
+    let mut stream = open(&f.server_t, &f.node_t, attach_term(&id, None, Some(false))).await;
     let mut before = Received::default();
     receive_until(&mut stream, &id, &mut before, |r| contains(r, "first\r\n")).await;
     assert_eq!(before.start, Some(0), "the first output of the session starts at 0");
+    let epoch = before.epoch.expect("the attached event");
     drop(stream);
 
     // "second" is written while nothing is attached.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let mut stream = open(&f.server_t, &f.node_t, attach_from(&id, Some(before.end))).await;
+    let mut stream = open(&f.server_t, &f.node_t, attach_term(&id, Some((epoch, before.end)), None)).await;
     let mut after = Received::default();
     receive_until(&mut stream, &id, &mut after, |r| contains(r, "second\r\n")).await;
     assert!(!after.snapshot, "a resumed attach sends no snapshot");
@@ -525,7 +547,8 @@ async fn fr_x9e_an_offset_the_ring_no_longer_holds_yields_a_snapshot_then_live_o
     })
     .await;
 
-    let mut stream = open(&f.server_t, &f.node_t, attach_from(&id, Some(0))).await;
+    let epoch = term_epoch(&f, &id).await;
+    let mut stream = open(&f.server_t, &f.node_t, attach_term(&id, Some((epoch, 0)), None)).await;
     let mut again = Received::default();
     receive_until(&mut stream, &id, &mut again, |r| r.snapshot).await;
     assert!(again.data.is_empty(), "output before the snapshot");
@@ -555,7 +578,7 @@ async fn fr_x9f_a_keystroke_echo_after_an_idle_gap_is_sent_without_waiting() {
         panic!("not created")
     };
     let id = created.term.unwrap().id;
-    let attach = Work { kind: Some(attach_from(&id, None)), ..Default::default() };
+    let attach = Work { kind: Some(attach_term(&id, None, None)), ..Default::default() };
     let mut stream = open_untimed(&f.server_t, &f.node_t, attach).await;
     // `cat` writes nothing until it reads: the attach is done once the client list arrives.
     while !matches!(term_kind(stream.frame_untimed().await), term_event::Kind::Clients(_)) {}
@@ -582,9 +605,10 @@ async fn fr_x9f_a_burst_of_small_chunks_arrives_as_a_few_frames() {
     let (mut frames, mut stdout) = (0, Vec::new());
     loop {
         match next(&mut stream).await {
-            output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(data)) }) => {
+            output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(output)) }) => {
                 frames += 1;
-                stdout.extend(data);
+                assert_eq!(output.offset, stdout.len() as u64, "a gap or a repeat in the output");
+                stdout.extend(output.data);
             }
             output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Exit(_)) }) => break,
             output::Kind::Exec(_) => {}
@@ -594,4 +618,70 @@ async fn fr_x9f_a_burst_of_small_chunks_arrives_as_a_few_frames() {
     let expected: String = (0..100).map(|i| format!("{i:03},")).collect();
     assert_eq!(String::from_utf8(stdout).unwrap(), expected);
     assert!(frames <= 8, "100 writes took {frames} frames");
+}
+
+#[tokio::test]
+async fn fr_x9e_an_offset_of_another_epoch_yields_a_snapshot() {
+    let f = start().await;
+    let id = create_term(&f, "printf hello; sleep 30").await;
+    let epoch = term_epoch(&f, &id).await;
+    // Wait until the output is in the ring: resuming at 0 in the right epoch replays it.
+    within(async {
+        loop {
+            let mut stream = open(&f.server_t, &f.node_t, attach_term(&id, Some((epoch, 0)), None)).await;
+            let mut received = Received::default();
+            receive_until(&mut stream, &id, &mut received, |r| r.epoch.is_some()).await;
+            assert!(!received.snapshot, "a resume in the session's epoch sends no snapshot");
+            if tokio::time::timeout(Duration::from_millis(500), receive_until(&mut stream, &id, &mut received, |r| contains(r, "hello")))
+                .await
+                .is_ok()
+            {
+                assert_eq!(received.start, Some(0));
+                return;
+            }
+        }
+    })
+    .await;
+
+    let mut stream = open(&f.server_t, &f.node_t, attach_term(&id, Some((epoch ^ 1, 0)), None)).await;
+    let mut received = Received::default();
+    receive_until(&mut stream, &id, &mut received, |r| r.snapshot).await;
+    assert!(received.data.is_empty(), "output of the stale offset before the snapshot");
+    assert_eq!(received.epoch, Some(epoch), "the attached event names the session's own epoch");
+}
+
+#[tokio::test]
+async fn fr_x9c_an_exec_re_attached_with_its_resume_offset_gets_exactly_the_following_bytes() {
+    let f = start().await;
+    let command = exec(&f.root, &["sh", "-c", "echo one; sleep 1; echo two; echo three >&2"]);
+    let mut first = open_work(&f.server_t, &f.node_t, with_id(command.clone(), 6)).await;
+    let pid = started(&mut first).await;
+    let output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(output)) }) = next(&mut first).await else {
+        panic!("no output")
+    };
+    assert_eq!((output.offset, output.data.as_slice()), (0, &b"one\n"[..]));
+    let received = output.offset + output.data.len() as u64;
+    drop(first);
+
+    let mut work = with_id(command, 6);
+    work.context.as_mut().unwrap().resume_offset = Some(received);
+    let mut second = open_work(&f.server_t, &f.node_t, work).await;
+    assert_eq!(started(&mut second).await, pid);
+    let mut end = received;
+    let mut bytes = Vec::new();
+    loop {
+        match next(&mut second).await {
+            output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Stdout(output) | exec_event::Kind::Stderr(output)) }) => {
+                assert_eq!(output.offset, end, "a gap or a repeat in the output");
+                end += output.data.len() as u64;
+                bytes.extend(output.data);
+            }
+            output::Kind::Exec(ExecEvent { kind: Some(exec_event::Kind::Exit(status)) }) => {
+                assert_eq!(status.code, Some(0));
+                break;
+            }
+            other => panic!("not an exec event: {other:?}"),
+        }
+    }
+    assert_eq!(bytes, b"two\nthree\n");
 }

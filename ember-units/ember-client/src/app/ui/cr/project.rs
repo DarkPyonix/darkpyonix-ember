@@ -39,7 +39,7 @@ use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
 use crate::app::ide::{open_external, open_ide_relay, open_ide_window, plan, IdeAction, IdeKind};
-use crate::app::server::IdeLaunch;
+use crate::core::api::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
     archive_patch, danger_hint, danger_rows_for, delete_armed, delete_error_message, delete_step, full_after_removal,
@@ -1024,7 +1024,7 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
             },
         ),
         IdeAction::EmberPlaceholder => {
-            let c = IdeLaunch::editor_connection(launch.as_ref());
+            let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).
             if c.endpoint.as_deref().map_or(true, str::is_empty) && c.relay.as_deref().map_or(true, str::is_empty) {
                 notice::post("Ember 에디터: 서버가 OSE 런타임을 시작하지 못했습니다");
@@ -1059,7 +1059,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
         } else {
             let ide = ide.clone();
             run_shared(
-                async move { services().server.ide_targets(&sid, None).await.map_err(|e| e.to_string()) },
+                async move { services().client.api().ide_targets(&sid, None).await.map_err(|e| e.to_string()) },
                 move |r| ide.set(Some(r)),
             );
         }

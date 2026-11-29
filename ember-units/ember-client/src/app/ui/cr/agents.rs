@@ -36,7 +36,7 @@ use super::components::{
     InsetPanelSized, Label, NameThenPillLines, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
 };
 use super::theme::*;
-use crate::app::server::{Account, ChatGptAccount};
+use crate::core::api::{Account, ChatGptAccount};
 use crate::app::ui::home::UNAVAILABLE;
 use crate::app::ui::usage::{self, Load};
 use crate::core::api::UsageSummary;
@@ -74,8 +74,8 @@ fn local_save(store: LocalStore) {
 /// Apply the server's stored `AgentDefaults` and `AgentSettingsResponse` into the local store
 /// and wake any mounted `AgentsScreen` (FR-L20, #481, #670).
 pub fn sync_from_server(
-    defaults: Option<&crate::app::server::AgentDefaults>,
-    settings: Option<&crate::app::server::AgentSettingsResponse>,
+    defaults: Option<&crate::core::api::AgentDefaults>,
+    settings: Option<&crate::core::api::AgentSettingsResponse>,
 ) {
     let mut cur = local_load();
     let before = cur.clone();
@@ -94,7 +94,7 @@ pub fn sync_from_server(
 }
 
 /// Persist the current default harness, model, effort and mode to `PUT /api/agents/defaults`.
-fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
+fn save_server_defaults(defaults: crate::core::api::AgentDefaults) {
     if crate::app::services::try_services().is_none() {
         return;
     }
@@ -104,7 +104,7 @@ fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
             if s.demo.is_some() {
                 return None;
             }
-            match s.server.put_agent_defaults(&defaults).await {
+            match s.client.api().put_agent_defaults(&defaults).await {
                 Ok(saved) => {
                     s.ui.live.agent_defaults.set(saved);
                     None
@@ -136,7 +136,7 @@ fn save_server_mem_limit(h: AgentHarness, mem_limit_mb: Option<u32>) {
                 return None;
             }
             let mb = mem_limit_mb.map(u64::from);
-            s.server.put_agent_mem_limit(&agent, mb).await.err().map(|e| crate::app::ui::agents::server_error_status(&e))
+            s.client.api().put_agent_mem_limit(&agent, mb).await.err().map(|e| crate::app::ui::agents::server_error_status(&e))
         },
         |failed| {
             if let Some(status) = failed {
@@ -1501,7 +1501,7 @@ fn set_default_account(id: String) {
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            match s.server.set_default_account(&id).await {
+            match s.client.api().set_default_account(&id).await {
                 Ok(_) => {
                     reload_accounts().await;
                     None
@@ -1519,7 +1519,7 @@ fn set_default_account(id: String) {
 
 async fn reload_accounts() {
     let s = crate::app::services::services();
-    if let Ok(a) = s.server.accounts().await {
+    if let Ok(a) = s.client.api().accounts().await {
         s.ui.live.accounts.set(a);
     }
 }
@@ -1813,7 +1813,7 @@ fn create_account(add: &MutableState<crate::app::ui::agents::AddAccount>, exampl
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            let r = s.server.create_account(kind, &label).await.map_err(|e| crate::app::ui::agents::server_error_status(&e));
+            let r = s.client.api().create_account(kind, &label).await.map_err(|e| crate::app::ui::agents::server_error_status(&e));
             if r.is_ok() {
                 reload_accounts().await;
             }
@@ -1847,7 +1847,7 @@ fn check_login(add: &MutableState<crate::app::ui::agents::AddAccount>, id: Strin
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            let r = s.server.check_account(&id).await.map(|a| a.account.status).map_err(|e| crate::app::ui::agents::server_error_status(&e));
+            let r = s.client.api().check_account(&id).await.map(|a| a.account.status).map_err(|e| crate::app::ui::agents::server_error_status(&e));
             if r.is_ok() {
                 reload_accounts().await;
             }

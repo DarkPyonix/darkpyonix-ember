@@ -7,7 +7,7 @@
 //! - [`config`]: server URL and data paths.
 //! - [`device_link`]: the app as a device of a server over the transport (FR-N9, #856).
 //! - [`demo`]: the data served inside the app when no server is given (demo only, #199).
-//! - [`services`]: tokio runtime, `crate::core::Client`, extra server API, outbox.
+//! - [`services`]: tokio runtime, `crate::core::Client`, outbox.
 //! - [`bridge`]: client changes → UI signals.
 //! - [`model`]: pure view models (tested).
 //! - [`owner_claim`]: the owner-presence claim at start (FR-S12, #842).
@@ -31,7 +31,6 @@ pub mod owner_claim;
 pub mod owner_handoff;
 pub mod prefs;
 pub mod self_update;
-pub mod server;
 pub mod services;
 pub mod terminal_input;
 pub mod terminal_reconnect;
@@ -47,7 +46,6 @@ use crate::core::Client;
 
 use crate::app::config::AppConfig;
 use crate::app::model::Outbox;
-use crate::app::server::ServerApi;
 use crate::app::services::{Services, install, services};
 
 /// Build the services, start the client, open the window. Returns when the window closes.
@@ -116,7 +114,7 @@ pub(crate) fn prepare() {
         .expect("tokio runtime");
 
     // Over the transport (FR-N9): bind with this device's key; the client and the app's own
-    // `ServerApi` both call through the one `Api` (it keeps the transport alive).
+    // calls both go through the one `Api` (it keeps the transport alive).
     let link = config.server_peer.as_ref().map(|setting| {
         let Some(dir) = config.data_dir.as_deref() else {
             eprintln!("ember-app: no data directory for the device key; set EMBER_DATA_DIR");
@@ -183,23 +181,11 @@ pub(crate) fn prepare() {
     }
 
     let shared_ui = ui::coexist::SharedUi::new(initial_prefs.clone());
-    let server = match &link {
-        Some(l) => ServerApi::over_transport(l.api()),
-        None => ServerApi::new(&config.server_url),
-    };
-    let server = match server {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("ember-app: {e}");
-            std::process::exit(2);
-        }
-    };
     let check = link.as_ref().filter(|_| demo.is_none() && !vscode_helper).map(|l| l.api());
     install(Services {
         config,
         rt,
         client,
-        server,
         demo,
         outbox: Arc::new(Mutex::new(Outbox::default())),
         initial_prefs,
@@ -308,7 +294,7 @@ fn start_owner_claim(name: String) {
     }
     #[cfg(any(unix, windows))]
     if let Some(endpoint) = endpoint {
-        let hooks = Arc::new(AppClaimHooks { api: api.clone(), server: s.server.clone() });
+        let hooks = Arc::new(AppClaimHooks { api: api.clone() });
         owner_claim::install(owner_claim::spawn(s.rt.handle(), endpoint, name, hooks, owner_claim::Backoff::default()));
     }
 }
@@ -325,17 +311,14 @@ fn start_self_update() {
     });
 }
 
-/// The claim's key goes to both HTTP clients of the app; its state goes to the screens.
+/// The claim's key goes to the app's `Api`; its state goes to the screens.
 struct AppClaimHooks {
     api: crate::core::api::Api,
-    server: ServerApi,
 }
 
 impl owner_claim::ClaimHooks for AppClaimHooks {
     fn set_key(&self, key: Option<&crate::core::owner::OwnerKey>) -> bool {
-        let client = self.api.set_owner_key(key);
-        let server = self.server.set_owner_key(key);
-        client && server
+        self.api.set_owner_key(key)
     }
 
     fn view(&self, view: owner_claim::ClaimView) {
@@ -418,13 +401,11 @@ mod shutdown_tests {
         let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data), None);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
-        let server = crate::app::server::ServerApi::new(&config.server_url).unwrap();
         let initial_prefs = crate::app::prefs::Prefs::default();
         let s = crate::app::services::install(crate::app::services::Services {
             config,
             rt,
             client,
-            server,
             demo: None,
             outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),

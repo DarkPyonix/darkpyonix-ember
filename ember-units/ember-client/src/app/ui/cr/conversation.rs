@@ -46,7 +46,7 @@ pub fn item_key(item: &TranscriptItem) -> String {
 
 use crate::app::ide::IdeKind;
 use crate::app::model::{self, Tone};
-use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
 use crate::app::ui::question::{self as qv, QuestionDraft};
@@ -570,7 +570,8 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .session_computer(&a)
                         .await
                         .map_err(|e| e.to_string())
@@ -635,7 +636,8 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .switch_computer(&s_id, &cid)
                         .await
                         .map_err(|e| e.to_string())
@@ -827,7 +829,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .session_computer(&a)
                         .await
                         .map_err(|e| e.to_string())
@@ -842,7 +845,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .ide_targets(&b, None)
                         .await
                         .map_err(|e| e.to_string())

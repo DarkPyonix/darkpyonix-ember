@@ -1,6 +1,7 @@
-//! Everything below the UI that the app owns: the tokio runtime, the [`Client`], the extra
-//! server API, and the message outbox. Built once in [`crate::app::launch`] before the window
-//! opens, then reachable from any component through [`services`].
+//! Everything below the UI that the app owns: the tokio runtime, the [`Client`] (whose
+//! [`crate::core::api::Api`] makes every server call), and the message outbox. Built once in
+//! [`crate::app::launch`] before the window opens, then reachable from any component through
+//! [`services`].
 //!
 //! Threads (dioxus-compose PR-3): the VirtualDom runs on the renderer's UI thread, which must
 //! never do I/O. All network and file work runs on this runtime's worker threads. Results come
@@ -23,13 +24,11 @@ use crate::core::Client;
 
 use crate::app::config::AppConfig;
 use crate::app::model::Outbox;
-use crate::app::server::ServerApi;
 
 pub struct Services {
     pub config: AppConfig,
     pub rt: Runtime,
     pub client: Client,
-    pub server: ServerApi,
     /// Demo only (#199): `Some` when the app serves itself (no server). The one place the
     /// app decides between the demo source and the server.
     pub demo: Option<crate::app::demo::DemoSource>,
@@ -200,11 +199,11 @@ impl Services {
     }
 
     /// Create a session: on the server, or in the demo state (#199).
-    pub async fn create_session(&self, body: &crate::app::server::CreateSession) -> Result<crate::core::wire::SessionRecord, String> {
+    pub async fn create_session(&self, body: &crate::core::wire::NewSession) -> Result<crate::core::wire::SessionRecord, String> {
         if let Some(d) = &self.demo {
             return Ok(d.create_session(&self.client, body));
         }
-        let rec = self.server.create_session(body).await.map_err(|e| e.to_string())?;
+        let rec = self.client.api().create_session(body).await.map_err(|e| e.to_string())?;
         self.client.apply(crate::core::Input::SessionLoaded(rec.clone()));
         Ok(rec)
     }
@@ -331,12 +330,10 @@ pub fn test_services() -> &'static Services {
             client.apply(input);
         }
         let initial_prefs = crate::app::prefs::Prefs::default();
-        let server = crate::app::server::ServerApi::new(&config.server_url).expect("server api");
         install(Services {
             config,
             rt,
             client,
-            server,
             demo: Some(source),
             outbox: Arc::new(Mutex::new(crate::app::model::Outbox::default())),
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),

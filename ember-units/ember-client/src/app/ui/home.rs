@@ -916,7 +916,7 @@ pub fn mode_after_harness_change(h: Harness, current: PermMode) -> PermMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelOption {
     pub harness: Harness,
-    /// The id handed to the agent (`CreateSession.model`).
+    /// The id handed to the agent (`NewSession.model`).
     pub model: &'static str,
     pub name: &'static str,
     pub effort: Option<&'static str>,
@@ -1234,7 +1234,7 @@ impl Selection {
     }
 
     /// Like [`Selection::initial`], applying any global new-member defaults (`새 팀원 기본값`, FR-L20, #481, #670).
-    pub fn initial_with_defaults(defaults: &crate::app::server::AgentDefaults) -> Selection {
+    pub fn initial_with_defaults(defaults: &crate::core::api::AgentDefaults) -> Selection {
         let mut sel = Selection::initial();
         let harness = defaults
             .agent
@@ -1362,7 +1362,7 @@ pub fn can_send(message: &str, busy: bool) -> bool {
     !busy && !message.trim().is_empty()
 }
 
-/// The folder a new session starts in. The server needs one (`CreateSession.cwd`) and Home has
+/// The folder a new session starts in. The server needs one (`NewSession.cwd`) and Home has
 /// no folder field, so the order is: what was last used in the project, the project's latest
 /// session, then the latest session anywhere. `None` means Home cannot decide and the new-session
 /// dialog takes over.

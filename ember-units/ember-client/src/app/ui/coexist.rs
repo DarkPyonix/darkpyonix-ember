@@ -10,7 +10,7 @@ use crate::core::wire::{DailyUsage, DetectedAgent};
 
 use crate::app::model::{self, RowContext};
 use crate::app::prefs::Prefs;
-use crate::app::server::{Account, ChatGptAccount};
+use crate::core::api::{Account, ChatGptAccount};
 use crate::app::services::{save_prefs, services, try_services};
 use crate::app::ui::editor::EditorTarget;
 use crate::app::ui::shell::NavMenu;
@@ -51,7 +51,7 @@ pub struct SharedLive {
     /// When the agent detection last answered (ms since epoch); `None` before the first answer.
     pub agents_checked_ms: MutableState<Option<u64>>,
     /// Global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
-    pub agent_defaults: MutableState<crate::app::server::AgentDefaults>,
+    pub agent_defaults: MutableState<crate::core::api::AgentDefaults>,
     /// Revision counter incremented when server-stored agent defaults or settings change.
     pub agent_store_rev: MutableState<u64>,
     /// Tokens per account per UTC day, last 14 days (FR-U7); empty until loaded.
@@ -247,12 +247,12 @@ impl SharedUi {
     /// shell is a Compose root and the editor an HTML page, and a Compose root does not yet deliver
     /// events to the editor's `WidgetView`s inside an `HtmlView` (#161; see `open_window` in lib.rs).
     pub fn open_editor(&self, project: String, folder: String) {
-        self.open_editor_connection(crate::app::server::EditorConnection { project, folder, ..Default::default() });
+        self.open_editor_connection(crate::app::ide::EditorConnection { project, folder, ..Default::default() });
     }
 
     /// Open an editor with the remote connection when one is available: the relay route, the
     /// DarkPyonix manager's path and ticket (FR-W4c (1), INTENT D55), or the demo's endpoint.
-    pub fn open_editor_connection(&self, c: crate::app::server::EditorConnection) {
+    pub fn open_editor_connection(&self, c: crate::app::ide::EditorConnection) {
         // The VS Code target travels as its relay launch (route, manager's path and ticket, and
         // folder; the server is the editor's own), an old server's URL, or the session whose
         // launch the button asks for (SPEC FR-E10, FR-W4c (1c)).
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn editor_connection_is_retained_in_target() {
         let ui = SharedUi::new(Prefs::default());
-        ui.open_editor_connection(crate::app::server::EditorConnection {
+        ui.open_editor_connection(crate::app::ide::EditorConnection {
             project: "project".into(),
             folder: "/work".into(),
             endpoint: None,

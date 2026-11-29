@@ -25,7 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::app::server::IdeTarget;
+use crate::core::api::{EditorDefaultIde, IdeLaunch, IdeTarget};
 use crate::app::ui::editor::EditorTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,13 +60,99 @@ impl IdeKind {
     }
 }
 
+/// The same IDE as the chooser names it (`default_ide`, FR-W7b).
+impl From<EditorDefaultIde> for IdeKind {
+    fn from(d: EditorDefaultIde) -> IdeKind {
+        match d {
+            EditorDefaultIde::Ember => IdeKind::Ember,
+            EditorDefaultIde::Vscode => IdeKind::VsCode,
+            EditorDefaultIde::Gateway => IdeKind::Gateway,
+        }
+    }
+}
+
 /// The computer's effective `default_ide` (FR-W7, FR-W7b, INTENT D56): the server's editor
 /// settings, unless the node of the listing's computer overrides it. The server works it out
 /// and sends it with the IDE listing (`GET /api/sessions/{id}/ide`, `default_ide`) the header
 /// already loads, so this reads that listing. A project with no pick of its own launches this
-/// one; `None` (no listing yet, a failed one, or an older server) opens the chooser.
-pub fn effective_default_ide(listing: Option<&Result<crate::app::server::IdeLaunch, String>>) -> Option<IdeKind> {
-    listing?.as_ref().ok()?.default_ide_kind()
+/// one; `None` (no listing yet, or a failed one) opens the chooser.
+pub fn effective_default_ide(listing: Option<&Result<IdeLaunch, String>>) -> Option<IdeKind> {
+    listing?.as_ref().ok().map(|l| IdeKind::from(l.default_ide))
+}
+
+/// The `(project, folder)` the Ember editor opens (FR-L31); empty until the launch data arrives.
+pub fn editor_target(launch: Option<&Result<IdeLaunch, String>>) -> (String, String) {
+    launch
+        .and_then(|r| r.as_ref().ok())
+        .map(|l| (l.project.clone(), l.folder.clone()))
+        .unwrap_or_default()
+}
+
+/// What the Ember editor window needs to connect: project, folder, the relay route, the
+/// manager's path and ticket (`FR-W4c` (1), INTENT D55), and the demo's direct `host:port`.
+pub fn editor_connection(launch: Option<&Result<IdeLaunch, String>>) -> EditorConnection {
+    let Some(Ok(l)) = launch else {
+        return EditorConnection::default();
+    };
+    let ember = l.target("ember").and_then(|t| t.launch.as_ref());
+    let ose = ember.and_then(|e| e.ose.as_ref());
+    EditorConnection {
+        project: l.project.clone(),
+        folder: l.folder.clone(),
+        endpoint: ose.map(|o| crate::core::api::host_port(&o.endpoint)).filter(|e| !e.is_empty()),
+        ose_path: ose.map(|o| o.path.clone()).filter(|p| !p.is_empty()),
+        ticket: ose.map(|o| o.ticket.clone()).filter(|t| !t.is_empty()),
+        relay: ose.and_then(|o| o.relay.clone()).filter(|r| !r.is_empty()),
+        // The relay path takes the computer's registry id. The display name (`l.computer.name`) is not
+        // an id, and writing it into `/api/computers/{id}/terminal` asked for a computer that does not exist.
+        computer: ember.map(|e| e.computer.clone()).filter(|c| !c.is_empty()),
+        server_url: ember
+            .and_then(|e| e.server_url.clone())
+            .filter(|u| !u.is_empty())
+            .or_else(|| crate::app::services::try_services().map(|s| s.config.server_url.clone()).filter(|u| !u.is_empty())),
+        vscode: VsCodeFallback::of_target(l.target("vscode"), &l.session),
+    }
+}
+
+/// The editor window's connection data (`endpoint` is `host:port`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct EditorConnection {
+    pub project: String,
+    pub folder: String,
+    /// The demo's direct `host:port`, dialed only without a relay route.
+    pub endpoint: Option<String>,
+    /// The editor server's base path at the DarkPyonix manager (`/ide/ose/`, `FR-W4c` (1)).
+    pub ose_path: Option<String>,
+    /// The manager's ticket, sent as `Cookie: dpx-editor=<ticket>` (D55). A credential.
+    pub ticket: Option<String>,
+    /// The server's relay route to the OSE (`/api/computers/{id}/ide/relay/{launch}`, FR-W4),
+    /// which the editor dials instead of `endpoint` when it is set (FR-N9.1).
+    pub relay: Option<String>,
+    /// The computer's id for the terminal relay.
+    pub computer: Option<String>,
+    /// The ember server's base URL for the terminal relay.
+    pub server_url: Option<String>,
+    /// The VS Code target, offered by the editor window when the server is a Code-OSS commit it
+    /// does not support (SPEC FR-E10, #32): its relay launch (FR-W4c, INTENT D55), else an old
+    /// server's `url`.
+    pub vscode: Option<VsCodeFallback>,
+}
+
+impl std::fmt::Debug for EditorConnection {
+    // The ticket authorises the editor connection, so it never reaches logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditorConnection")
+            .field("project", &self.project)
+            .field("folder", &self.folder)
+            .field("endpoint", &self.endpoint)
+            .field("ose_path", &self.ose_path)
+            .field("ticket", &self.ticket.as_ref().map(|_| "[REDACTED]"))
+            .field("relay", &self.relay)
+            .field("computer", &self.computer)
+            .field("server_url", &self.server_url)
+            .field("vscode", &self.vscode)
+            .finish()
+    }
 }
 
 /// What choosing a target does.
@@ -195,7 +281,7 @@ fn checked_relay(relay: IdeRelay) -> Result<IdeRelay, String> {
 }
 
 /// The relay launch of the on-pick route's answer, checked as [`plan`] checks one.
-pub fn relay_of_launch(launch: &crate::app::server::VsCodeLaunch) -> Result<IdeRelay, String> {
+pub fn relay_of_launch(launch: &crate::core::api::VsCodeLaunch) -> Result<IdeRelay, String> {
     checked_relay(IdeRelay {
         relay: launch.ose.relay.clone(),
         path: launch.ose.path.clone(),
@@ -232,7 +318,7 @@ pub async fn pick_vscode<S, F>(
 ) -> Result<(), String>
 where
     S: FnOnce(String, Option<String>) -> F,
-    F: std::future::Future<Output = Result<crate::app::server::VsCodeLaunch, String>>,
+    F: std::future::Future<Output = Result<crate::core::api::VsCodeLaunch, String>>,
 {
     let launch = start(session.to_owned(), computer.map(str::to_owned)).await?;
     open(relay_of_launch(&launch)?)
@@ -240,9 +326,9 @@ where
 
 /// The text of a failed on-pick call: the server's `error` for an answered status, else the
 /// error as it reads.
-fn start_error_text(e: crate::app::server::ServerError) -> String {
+fn start_error_text(e: crate::core::api::ApiError) -> String {
     match e {
-        crate::app::server::ServerError::Status { message, .. } => message,
+        crate::core::api::ApiError::Status { message, .. } => message,
         other => other.to_string(),
     }
 }
@@ -258,7 +344,7 @@ pub async fn start_vscode(session: String, computer: Option<String>) -> Result<(
         &session,
         computer.as_deref(),
         |sid, computer| async move {
-            s.server.ide_vscode(&sid, computer.as_deref()).await.map_err(start_error_text)
+            s.client.api().ide_vscode(&sid, computer.as_deref()).await.map_err(start_error_text)
         },
         |relay| open_ide_relay(&relay),
     )
@@ -1035,14 +1121,15 @@ mod tests {
         assert_eq!((t.url.as_deref(), t.launch.as_ref(), t.reason.as_deref()), (None, None, None));
         assert_eq!(plan(IdeKind::VsCode, Some(&t)), IdeAction::StartVsCode);
 
-        let launch: crate::app::server::IdeLaunch = serde_json::from_value(serde_json::json!({
+        let launch: IdeLaunch = serde_json::from_value(serde_json::json!({
             "session": "s", "project": "p", "folder": "/work/repo",
             "computer": { "name": "local", "local": true },
             "targets": [
                 { "kind": "ember", "available": false, "reason": "no OSE" },
                 { "kind": "vscode" },
                 { "kind": "gateway", "available": false, "reason": "no ssh_host" }
-            ]
+            ],
+            "default_ide": "ember"
         }))
         .unwrap();
         assert!(launch.target("vscode").unwrap().available);
@@ -1059,7 +1146,7 @@ mod tests {
         assert!(!row.danger && !row.spinner);
     }
 
-    fn vscode_launch() -> crate::app::server::VsCodeLaunch {
+    fn vscode_launch() -> crate::core::api::VsCodeLaunch {
         serde_json::from_value(serde_json::json!({
             "session": "s1", "project": "p", "computer": "node-a", "computer_name": "studio",
             "folder": "/work/repo", "server_url": "http://127.0.0.1:8740",
@@ -1151,7 +1238,7 @@ mod tests {
         assert_eq!(err, "node unreachable: connection refused");
         assert!(!opened);
         assert_eq!(
-            start_error_text(crate::app::server::ServerError::Status { status: 502, message: "no OSE binary".into() }),
+            start_error_text(crate::core::api::ApiError::Status { status: 502, message: "no OSE binary".into(), code: None }),
             "no OSE binary"
         );
 
@@ -1810,5 +1897,179 @@ mod tests {
         let file = EditorTarget { vscode_url: "file:///etc/passwd".into(), ..Default::default() };
         assert_eq!(VsCodeFallback::for_editor(&file), None);
         assert_eq!(VsCodeFallback::for_editor(&EditorTarget::default()), None);
+    }
+}
+
+#[cfg(test)]
+mod editor_connection_tests {
+    use super::*;
+
+    /// `ose` is `(endpoint, ticket)`; the path is the manager's when there is a ticket.
+    fn launch(ose: Option<(&str, &str)>) -> Result<IdeLaunch, String> {
+        launch_with_relay(ose, None)
+    }
+
+    fn launch_with_relay(ose: Option<(&str, &str)>, relay: Option<&str>) -> Result<IdeLaunch, String> {
+        Ok(IdeLaunch {
+            session: "s".into(),
+            project: "p".into(),
+            folder: "/w".into(),
+            computer: crate::core::api::IdeComputer { name: "c".into(), local: true, computer_name: None },
+            default_ide: EditorDefaultIde::Ember,
+            targets: vec![IdeTarget {
+                kind: "ember".into(),
+                available: true,
+                url: None,
+                command: None,
+                launch: Some(crate::core::wire::EmberLaunch {
+                    session: "s".into(),
+                    project: "p".into(),
+                    computer: "c".into(),
+                    folder: "/w".into(),
+                    server_url: Some("http://srv:7".into()),
+                    ose: ose.map(|(e, t)| crate::core::wire::EmberOseConnection {
+                        endpoint: e.into(),
+                        relay: relay.map(str::to_owned),
+                        path: if t.is_empty() { String::new() } else { "/ide/ose/".into() },
+                        ticket: t.into(),
+                        ose_commit: None,
+                    }),
+                }),
+                reason: None,
+            }],
+        })
+    }
+
+    /// SPEC FR-E10 (#32), FR-W4c, INTENT D55: the editor connection carries the VS Code target,
+    /// which the window offers on a fallback: a relay launch in the listing, an old server's
+    /// `url`, or (the current server) the session whose launch the button asks for.
+    #[test]
+    fn fr_e10_editor_connection_carries_the_vscode_target() {
+        let relay_target = |available: bool| -> IdeTarget {
+            serde_json::from_value(serde_json::json!({
+                "kind": "vscode", "available": available,
+                "launch": {
+                    "session": "s", "project": "p", "computer": "c", "folder": "/w",
+                    "server_url": "http://srv:7",
+                    "ose": { "relay": "/api/computers/c/ide/relay/v1", "path": "/ide/ose/", "ticket": "tk-v1" }
+                }
+            }))
+            .unwrap()
+        };
+        let mut l = launch(Some(("http://127.0.0.1:9000/", "tok"))).unwrap();
+        assert_eq!(editor_connection(Some(&Ok(l.clone()))).vscode, None);
+        l.targets.push(relay_target(true));
+        assert_eq!(
+            editor_connection(Some(&Ok(l.clone()))).vscode,
+            Some(VsCodeFallback::Relay(IdeRelay {
+                relay: "/api/computers/c/ide/relay/v1".into(),
+                path: "/ide/ose/".into(),
+                ticket: "tk-v1".into(),
+                folder: "/w".into(),
+                server_url: "http://srv:7".into(),
+            }))
+        );
+        // VS Code is always offered (FR-W4c (1b)): `available` is not read.
+        l.targets.pop();
+        l.targets.push(relay_target(false));
+        assert!(matches!(editor_connection(Some(&Ok(l.clone()))).vscode, Some(VsCodeFallback::Relay(_))));
+
+        // The current server lists `{kind: "vscode"}` alone: the button asks for the session's launch.
+        l.targets.pop();
+        l.targets.push(serde_json::from_value(serde_json::json!({ "kind": "vscode" })).unwrap());
+        assert_eq!(editor_connection(Some(&Ok(l.clone()))).vscode, Some(VsCodeFallback::Start { session: "s".into() }));
+
+        // A target with `url` and no relay launch still offers the URL.
+        l.targets.pop();
+        l.targets.push(IdeTarget {
+            kind: "vscode".into(),
+            available: true,
+            url: Some("http://c:8890/?folder=%2Fw".into()),
+            command: None,
+            launch: None,
+            reason: None,
+        });
+        assert_eq!(editor_connection(Some(&Ok(l))).vscode, Some(VsCodeFallback::Url("http://c:8890/?folder=%2Fw".into())));
+    }
+
+    #[test]
+    fn fr_l31_editor_connection_strips_scheme_and_carries_the_ticket() {
+        let c = editor_connection(Some(&launch(Some(("http://127.0.0.1:9000/", "tok")))));
+        assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:9000"));
+        assert_eq!(c.ticket.as_deref(), Some("tok"));
+        assert!(!format!("{c:?}").contains("tok\""), "{c:?}");
+        assert_eq!((c.project.as_str(), c.folder.as_str()), ("p", "/w"));
+        assert_eq!(c.computer.as_deref(), Some("c"));
+        assert_eq!(c.server_url.as_deref(), Some("http://srv:7"));
+    }
+
+    #[test]
+    fn fr_n9_editor_connection_carries_the_relay_path() {
+        let relay = "/api/computers/local/ide/relay/abc";
+        let c = editor_connection(Some(&launch_with_relay(Some(("", "tk")), Some(relay))));
+        assert_eq!(c.relay.as_deref(), Some(relay));
+        assert_eq!(c.endpoint, None, "the server's launch has no endpoint");
+        assert_eq!(c.ose_path.as_deref(), Some("/ide/ose/"));
+        assert_eq!(c.ticket.as_deref(), Some("tk"));
+        // A launch with no relay, or an empty one, is no relay.
+        assert_eq!(editor_connection(Some(&launch(Some(("http://127.0.0.1:9000/", "t"))))).relay, None);
+        let empty = editor_connection(Some(&launch_with_relay(Some(("http://127.0.0.1:9000/", "t")), Some(""))));
+        assert_eq!(empty.relay, None);
+    }
+
+    #[test]
+    fn fr_l31_editor_connection_never_uses_the_display_name_as_the_computer_id() {
+        let mut l = launch(None).unwrap();
+        l.targets[0].launch.as_mut().unwrap().computer = String::new();
+        l.computer.name = "이 컴퓨터".into();
+        let c = editor_connection(Some(&Ok(l)));
+        assert_eq!(c.computer, None, "the terminal relay path takes an id; a display name asks for a computer that does not exist");
+    }
+
+    #[test]
+    fn fr_l31_editor_connection_without_ose_has_no_endpoint() {
+        let c = editor_connection(Some(&launch(None)));
+        assert_eq!(c.endpoint, None);
+        assert_eq!(editor_connection(None), EditorConnection::default());
+    }
+
+    /// SPEC FR-W4c (1), INTENT D55: the Ember target's launch carries the relay, the manager's
+    /// path and the ticket, and the editor connection takes them as they are.
+    #[test]
+    fn fr_l7_fr_l31_fr_w4_decodes_editor_connection() {
+        let ide: IdeLaunch = serde_json::from_value(serde_json::json!({
+            "session": "s", "project": "p", "folder": "/w",
+            "computer": { "name": "local", "local": true },
+            "targets": [{ "kind": "ember", "available": true, "launch": {
+                "session": "s", "project": "p", "computer": "local", "folder": "/w",
+                "server_url": "http://localhost:8740",
+                "ose": { "relay": "/api/computers/local/ide/relay/l1", "path": "/ide/ose/", "ticket": "secret" }
+            }}],
+            "default_ide": "ember"
+        }))
+        .unwrap();
+        let connection = ide.target("ember").unwrap().launch.as_ref().unwrap().ose.as_ref().unwrap();
+        assert_eq!(connection.endpoint, "");
+        assert_eq!((connection.path.as_str(), connection.ticket.as_str()), ("/ide/ose/", "secret"));
+        let c = editor_connection(Some(&Ok(ide)));
+        assert_eq!(c.relay.as_deref(), Some("/api/computers/local/ide/relay/l1"));
+        assert_eq!((c.ose_path.as_deref(), c.ticket.as_deref(), c.endpoint.as_deref()), (Some("/ide/ose/"), Some("secret"), None));
+    }
+
+    /// SPEC FR-W7b: the listing's `default_ide` is the IDE the chooser names; no listing, or a
+    /// failed one, has none.
+    #[test]
+    fn fr_w7b_the_listings_default_ide_is_the_choosers_kind() {
+        let mut l = launch(None).unwrap();
+        for (d, k) in [
+            (EditorDefaultIde::Ember, IdeKind::Ember),
+            (EditorDefaultIde::Vscode, IdeKind::VsCode),
+            (EditorDefaultIde::Gateway, IdeKind::Gateway),
+        ] {
+            l.default_ide = d;
+            assert_eq!(effective_default_ide(Some(&Ok(l.clone()))), Some(k));
+        }
+        assert_eq!(effective_default_ide(None), None);
+        assert_eq!(effective_default_ide(Some(&Err("down".into()))), None);
     }
 }

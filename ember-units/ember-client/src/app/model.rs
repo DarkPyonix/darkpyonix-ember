@@ -10,7 +10,7 @@ use crate::core::transcript::{Transcript, TranscriptItem};
 use crate::core::wire::{ForkInfo, ForkOrigin, MentionCandidate, TurnOutcome, SearchHit, SessionStatus, TaskStatus, TeamRole, TeamTask, TeamView};
 use crate::core::LauncherStatus;
 
-use crate::app::server::{Account, ChatGptAccount, ComputerStatus};
+use crate::core::api::{Account, ChatGptAccount, ComputerStatus};
 
 // ---- status ------------------------------------------------------------------------------------
 
@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn fr_u4_usage_line_shows_the_weekly_cap() {
-        use crate::app::server::WeeklyCap;
+        use crate::core::api::WeeklyCap;
         let mut a = ChatGptAccount {
             id: "g".into(),
             label: "me".into(),

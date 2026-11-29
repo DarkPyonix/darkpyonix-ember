@@ -558,6 +558,31 @@ pub struct NewSession {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The account (FR-U2); `None` lets the server's router choose (FR-U3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+#[cfg(test)]
+mod new_session_tests {
+    use super::*;
+
+    #[test]
+    fn create_body_omits_unset_fields() {
+        let b = NewSession {
+            project: "p".into(),
+            agent: "codex".into(),
+            cwd: "/w".into(),
+            model: None,
+            title: None,
+            account: Some("a1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&b).unwrap(),
+            serde_json::json!({ "project": "p", "agent": "codex", "cwd": "/w", "account": "a1" })
+        );
+        assert_eq!(crate::core::api::seg("a b/c"), "a%20b%2Fc");
+    }
 }
 
 /// A decoded push message (server `Push`, plus the `lagged` notice the push loop sends itself).

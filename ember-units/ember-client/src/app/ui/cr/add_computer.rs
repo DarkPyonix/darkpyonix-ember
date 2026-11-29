@@ -303,7 +303,7 @@ fn apply_poll(ui: &AddUi, run: &Run, r: Result<crate::core::api::EnrolStatus, cr
 fn refresh_computers() {
     run_shared(
         async move {
-            if let Ok(list) = services().server.computers(false).await {
+            if let Ok(list) = services().client.api().computers(false).await {
                 let merged = services().client.read(|st| crate::app::model::merge_computers(st.computers(), &list));
                 services().client.apply(crate::core::state::Input::ComputersLoaded(merged));
             }

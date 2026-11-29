@@ -378,26 +378,19 @@ fn server_machine_host(server_url: &str) -> ComputerHost {
 
 /// How to reach the session's computer. The server's own computer is the server machine
 /// ([`server_machine_host`]): on another machine its loopback ports stay closed and its other
-/// ports use the server's host. A registered computer uses the host the server reports (from
-/// `url` for an older server); a loopback host there is the server machine again, never this
-/// device. A computer registered by peer only has no host.
-pub fn computer_host(computer: &crate::app::server::ComputerView, server_url: &str) -> ComputerHost {
-    use crate::app::server::ComputerAddress;
+/// ports use the server's host. A registered computer uses the host the server reports in
+/// `address`; a loopback host there is the server machine again, never this device. A computer
+/// registered by peer only has no host, and neither has one the server cannot place.
+pub fn computer_host(computer: &crate::core::api::ComputerView, server_url: &str) -> ComputerHost {
+    use crate::core::api::ComputerAddress;
     if computer.local || computer.address == ComputerAddress::Server {
         return server_machine_host(server_url);
     }
-    let host = match &computer.address {
-        ComputerAddress::Host { host } if !host.is_empty() => Some(host.clone()),
-        ComputerAddress::Peer => None,
-        _ => url_host(&computer.url),
-    };
-    match host {
-        Some(h) if is_loopback_host(&h) => server_machine_host(server_url),
-        Some(h) => ComputerHost { host: Some(h), ..Default::default() },
-        None if computer.address == ComputerAddress::Peer || computer.peer.is_some() => {
-            ComputerHost { no_host: NoHost::PeerComputer, ..Default::default() }
-        }
-        None => ComputerHost::default(),
+    match &computer.address {
+        ComputerAddress::Host { host } if is_loopback_host(host) => server_machine_host(server_url),
+        ComputerAddress::Host { host } if !host.is_empty() => ComputerHost { host: Some(host.clone()), ..Default::default() },
+        ComputerAddress::Peer => ComputerHost { no_host: NoHost::PeerComputer, ..Default::default() },
+        _ => ComputerHost::default(),
     }
 }
 
@@ -1010,7 +1003,7 @@ pub fn ide_menu_folder(cwd: &str) -> String {
 /// to (the IDE answer's `computer_name`, e.g. a node), once that answer has arrived; before that,
 /// the session's own computer. A session with no computer of its own runs on the server, but its
 /// IDE may go to the default computer, so the session's name ("this server") would be wrong.
-pub fn ide_menu_computer(launch: Option<&Result<crate::app::server::IdeLaunch, String>>, session_computer: Option<&str>) -> Option<String> {
+pub fn ide_menu_computer(launch: Option<&Result<crate::core::api::IdeLaunch, String>>, session_computer: Option<&str>) -> Option<String> {
     let routed = launch.and_then(|r| r.as_ref().ok()).and_then(|l| {
         let c = &l.computer;
         c.computer_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
@@ -1046,7 +1039,7 @@ pub fn ide_description(kind: IdeKind) -> &'static str {
 /// its fallback and offer VS Code. `None` when the launch is not loaded, failed, has no Ember
 /// target, or reports no commit (an older server leaves it out; unknown is not unsupported, and the
 /// window handles that case itself).
-pub fn ember_ide_notice(launch: Option<&Result<crate::app::server::IdeLaunch, String>>) -> Option<String> {
+pub fn ember_ide_notice(launch: Option<&Result<crate::core::api::IdeLaunch, String>>) -> Option<String> {
     let commit = launch?
         .as_ref()
         .ok()?
@@ -2207,7 +2200,7 @@ mod tests {
         }
     }
 
-    fn launch_with_commit(commit: Option<&str>) -> crate::app::server::IdeLaunch {
+    fn launch_with_commit(commit: Option<&str>) -> crate::core::api::IdeLaunch {
         crate::app::demo::ide_launch_with(
             "s",
             "p",
@@ -2232,7 +2225,7 @@ mod tests {
         assert_eq!(ember_ide_notice(Some(&pinned)), None);
         let unknown = Ok(launch_with_commit(None));
         assert_eq!(ember_ide_notice(Some(&unknown)), None);
-        let failed: Result<crate::app::server::IdeLaunch, String> = Err("down".into());
+        let failed: Result<crate::core::api::IdeLaunch, String> = Err("down".into());
         assert_eq!(ember_ide_notice(Some(&failed)), None);
         assert_eq!(ember_ide_notice(None), None);
         let mut no_ember = launch_with_commit(Some(other));
@@ -2271,13 +2264,13 @@ mod tests {
         // #1064: the head names the computer the IDE is routed to (a node), not the session's
         // "this server", once the IDE answer is in; before it, the session's computer.
         let launch = |computer_name: Option<&str>| {
-            Ok(crate::app::server::IdeLaunch {
+            Ok(crate::core::api::IdeLaunch {
                 session: "s".into(),
                 project: "p".into(),
                 folder: "/w/demo".into(),
-                computer: crate::app::server::IdeComputer { name: "3759f352".into(), local: false, computer_name: computer_name.map(str::to_string) },
+                computer: crate::core::api::IdeComputer { name: "3759f352".into(), local: false, computer_name: computer_name.map(str::to_string) },
                 targets: vec![],
-                default_ide: None,
+                default_ide: crate::core::api::EditorDefaultIde::Ember,
             })
         };
         assert_eq!(ide_menu_computer(Some(&launch(Some("mac-node"))), Some("this server")).as_deref(), Some("mac-node"));
@@ -2580,7 +2573,7 @@ mod tests {
         }
     }
 
-    use crate::app::server::{ComputerAddress, ComputerView};
+    use crate::core::api::{ComputerAddress, ComputerView};
 
     fn view(local: bool, address: ComputerAddress) -> ComputerView {
         ComputerView { id: "c1".into(), name: "box".into(), local, url: String::new(), peer: None, address }
@@ -2782,16 +2775,15 @@ mod tests {
         assert_eq!(computer_host(&view(false, ComputerAddress::Unknown), "http://127.0.0.1:8740"), no_host(NoHost::Unknown));
     }
 
-    /// An older server sends no `address`: the host comes from `url`, and a computer with only a
-    /// peer id is peer-only.
+    /// The host is the one the server reports in `address`, never one read from `url` or `peer`:
+    /// a computer the server cannot place has no host, and a peer-only one is peer-only.
     #[test]
-    fn fr_l18_web_computer_host_from_an_older_server() {
-        let mut by_url = view(false, ComputerAddress::Unknown);
-        by_url.url = "http://user:pw@192.168.0.20:8740/x".into();
-        assert_eq!(computer_host(&by_url, ""), remote("192.168.0.20"));
-        let mut by_peer = view(false, ComputerAddress::Unknown);
-        by_peer.peer = Some("abcd".into());
-        assert_eq!(computer_host(&by_peer, ""), no_host(NoHost::PeerComputer));
+    fn fr_l18_web_computer_host_is_the_reported_address() {
+        let mut lost = view(false, ComputerAddress::Unknown);
+        lost.url = "http://user:pw@192.168.0.20:8740/x".into();
+        lost.peer = Some("abcd".into());
+        assert_eq!(computer_host(&lost, ""), no_host(NoHost::Unknown));
+        assert_eq!(computer_host(&view(false, ComputerAddress::Peer), ""), no_host(NoHost::PeerComputer));
     }
 
     /// A node registered on the server machine's own loopback is the server machine: its host is

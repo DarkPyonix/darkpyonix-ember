@@ -26,7 +26,8 @@ use crate::core::wire::{
     SessionRecord, SessionStatus, StoredEvent, TurnOutcome,
 };
 
-use crate::app::server::{Account, ChatGptAccount, CreateSession};
+use crate::core::api::{Account, ChatGptAccount};
+use crate::core::wire::NewSession;
 
 /// The switch the demo launch sets (the server and the editor read the same one).
 pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
@@ -51,7 +52,7 @@ pub fn unavailable(demo_active: bool) -> Option<&'static str> {
 
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
-pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::app::server::IdeLaunch {
+pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::core::api::IdeLaunch {
     ide_launch_with(session, project, cwd, demo_ose_from_env())
 }
 
@@ -78,8 +79,8 @@ pub fn ide_launch_with(
     project: &str,
     cwd: &str,
     ose: Option<crate::core::wire::EmberOseConnection>,
-) -> crate::app::server::IdeLaunch {
-    use crate::app::server::{IdeComputer, IdeLaunch, IdeTarget};
+) -> crate::core::api::IdeLaunch {
+    use crate::core::api::{EditorDefaultIde, IdeComputer, IdeLaunch, IdeTarget};
     let target = |kind: &str, available: bool| IdeTarget {
         kind: kind.to_string(),
         available,
@@ -110,8 +111,9 @@ pub fn ide_launch_with(
             target("vscode", false),
             target("gateway", false),
         ],
-        // The demo has no editor settings record: the chooser opens until a pick (FR-W7b).
-        default_ide: None,
+        // The demo has no editor settings record, so its computer has a fresh server's
+        // `default_ide`, as the server sends it then (FR-W7b).
+        default_ide: EditorDefaultIde::Ember,
     }
 }
 
@@ -1061,7 +1063,7 @@ impl DemoSource {
     }
 
     /// A new session, kept in this run only.
-    pub fn create_session(&self, client: &Client, body: &CreateSession) -> SessionRecord {
+    pub fn create_session(&self, client: &Client, body: &NewSession) -> SessionRecord {
         let n = {
             let mut c = self.created.lock().unwrap();
             *c += 1;
@@ -2309,7 +2311,7 @@ mod tests {
             ose_commit: None,
         };
         let l = ide_launch_with("s", "p", "/w", Some(ose));
-        let c = crate::app::server::IdeLaunch::editor_connection(Some(&Ok(l)));
+        let c = crate::app::ide::editor_connection(Some(&Ok(l)));
         assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:18765"));
         assert_eq!(c.computer, None, "the demo has no computer id, so the editor must not try a terminal relay");
         let none = ide_launch_with("s", "p", "/w", None);
@@ -2418,7 +2420,7 @@ mod tests {
             l.target("gateway").unwrap().reason.as_deref(),
             Some(UNAVAILABLE)
         );
-        let (p, f) = crate::app::server::IdeLaunch::editor_target(Some(&Ok(l)));
+        let (p, f) = crate::app::ide::editor_target(Some(&Ok(l)));
         assert_eq!(
             (p.as_str(), f.as_str()),
             ("demo-project", "C:/demo/demo-project")

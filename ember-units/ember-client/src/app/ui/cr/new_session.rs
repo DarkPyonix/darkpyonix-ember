@@ -22,7 +22,8 @@ use super::notice;
 use super::theme::*;
 use crate::app::model::{self, index_of};
 use crate::app::prefs::LastUsed;
-use crate::app::server::{AgentDefaults, CreateSession};
+use crate::core::api::AgentDefaults;
+use crate::core::wire::NewSession;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::shared_ui;
 use crate::app::ui::home::{
@@ -129,11 +130,11 @@ pub fn build_request(
     cwd: &str,
     title: &str,
     computer: Option<String>,
-) -> (CreateSession, LastUsed) {
+) -> (NewSession, LastUsed) {
     let agent = option.harness.kind().to_string();
     let model = Some(option.model.to_string());
     let title = title.trim();
-    let body = CreateSession {
+    let body = NewSession {
         project: project.to_string(),
         agent: agent.clone(),
         cwd: cwd.to_string(),
@@ -331,7 +332,7 @@ fn NewSessionForm(preset: &str) {
                     // The demo (#199) has one computer and no node to switch.
                     if let Some(cid) = computer_id.filter(|_| s.demo.is_none()) {
                         // A session starts on the main server; move it before the first message.
-                        if let Err(e) = s.server.switch_computer(&rec.id, &cid).await {
+                        if let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
                             notice = Some(format!(
                                 "메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"
                             ));

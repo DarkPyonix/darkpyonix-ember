@@ -100,8 +100,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # `net` and `io-util` for the owner claim over the server's claim socket (FR-S12, #842); the
 # same features ember-client already turns on.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "macros", "net", "io-util"] }
-# The HTTP stack of the core and the app (the endpoints the core does not wrap yet: accounts,
-# computers, IDE targets) and the terminal relay. `rustls-tls` (webpki roots, as in
+# The HTTP stack of the core's `Api` (every server call, the app's accounts, computers, IDE
+# targets and settings included) and the terminal relay. `rustls-tls` (webpki roots, as in
 # ember-units/ember-node and ember-units/ember-server) gives https with certificate verification (FR-L31.19, #333).
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

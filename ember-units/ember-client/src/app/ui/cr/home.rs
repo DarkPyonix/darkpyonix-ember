@@ -35,7 +35,7 @@ use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model;
 use crate::app::prefs::LastUsed;
-use crate::app::server::CreateSession;
+use crate::core::wire::NewSession;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{shared_ui, SharedUi};
 use crate::app::ui::usage;
@@ -616,7 +616,7 @@ impl Composer {
             return;
         };
         self.busy.set(true);
-        let body = CreateSession {
+        let body = NewSession {
             project: sel.project.clone(),
             agent: sel.option.harness.kind().to_string(),
             cwd: cwd.clone(),
@@ -642,7 +642,7 @@ impl Composer {
                 let mut note = None;
                 // The demo (#199) has one computer and no node to switch.
                 if let Some(cid) = computer_id.filter(|_| s.demo.is_none()) {
-                    if let Err(e) = s.server.switch_computer(&rec.id, &cid).await {
+                    if let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
                         note = Some(format!("메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"));
                     }
                 }

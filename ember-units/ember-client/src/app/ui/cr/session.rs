@@ -45,7 +45,7 @@ pub use crate::app::ui::session::{
 };
 
 use crate::app::ide::{IdeAction, IdeKind, open_external, open_ide_relay, open_ide_window, plan};
-use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
 use crate::app::ui::project::{Member, display_name, project_boxes, project_boxes_with_archived, status_pill};
@@ -244,7 +244,7 @@ pub fn launch_ide_shared(
             },
         ),
         IdeAction::EmberPlaceholder => {
-            let c = IdeLaunch::editor_connection(launch.as_ref());
+            let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).
             if c.endpoint.as_deref().map_or(true, str::is_empty) && c.relay.as_deref().map_or(true, str::is_empty) {
                 notice::post("Ember 에디터: 서버가 OSE 런타임을 시작하지 못했습니다");
@@ -682,7 +682,7 @@ pub(crate) fn load_session_computer(session: String, into: MutableState<Option<S
         return;
     }
     run_shared(
-        async move { services().server.session_computer(&session).await.map_err(|e| e.to_string()) },
+        async move { services().client.api().session_computer(&session).await.map_err(|e| e.to_string()) },
         move |r: Result<CurrentComputer, String>| {
             if let Ok(c) = r {
                 into.set(Some(c.computer.name));
@@ -734,7 +734,8 @@ pub fn IdeMenu(session: &str) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .ide_targets(&s_id, None)
                         .await
                         .map_err(|e| e.to_string())
@@ -1293,7 +1294,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
             launched_effect(sid.clone(), move || async move {
                 let (s_id, c_st) = (sid.clone(), computer.clone());
                 run_shared(
-                    async move { services().server.session_computer(&s_id).await.map_err(|e| e.to_string()) },
+                    async move { services().client.api().session_computer(&s_id).await.map_err(|e| e.to_string()) },
                     move |r: Result<CurrentComputer, String>| {
                         if let Ok(c) = r {
                             c_st.set(Some(c.computer.id));
@@ -2100,7 +2101,8 @@ pub fn InfoPanel(session: &str) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .session_computer(&s_id)
                         .await
                         .map_err(|e| e.to_string())
@@ -4133,7 +4135,7 @@ pub(super) fn NewMemberSheet(
                 .client
                 .read(|s| crate::app::model::latest_cwd(s, &proj_c))
                 .unwrap_or_else(|| "/work".to_string());
-            let body = crate::app::server::CreateSession {
+            let body = crate::core::wire::NewSession {
                 project: proj_c.clone(),
                 agent: chosen_opt.harness.kind().to_string(),
                 cwd,
@@ -4699,7 +4701,7 @@ pub fn SessionScreen(focus: Option<String>) {
             };
             run_shared(
                 async move {
-                    let c = services().server.session_computer(&sid).await.map_err(|e| e.to_string())?;
+                    let c = services().client.api().session_computer(&sid).await.map_err(|e| e.to_string())?;
                     let host = computer_host(&c.computer, &services().config.server_url);
                     let ports = services().client.api().computer_ports(&c.computer.id).await.map_err(|e| e.to_string())?;
                     Ok::<_, String>((ports, host, c.computer.name))
@@ -5680,22 +5682,22 @@ mod tests {
     }
 
     /// The IDE listing of a session on a computer whose effective `default_ide` is `default`.
-    fn listing_with_default(default: Option<&str>) -> Option<Result<crate::app::server::IdeLaunch, String>> {
+    fn listing_with_default(default: crate::core::api::EditorDefaultIde) -> Option<Result<crate::core::api::IdeLaunch, String>> {
         let mut l = crate::app::demo::ide_launch_with("s", "p", "/w", None);
-        l.default_ide = default.map(str::to_string);
+        l.default_ide = default;
         Some(Ok(l))
     }
 
     /// SPEC FR-W7b acceptance: with `default_ide = vscode` in the listing and no pick, the
     /// header's button launches VS Code at once (the VS Code plan asks the server for its launch);
     /// a listing from a node that overrides it to `ember` opens the Ember 에디터. No listing yet,
-    /// a failed one, or an older server's opens the chooser.
+    /// or a failed one opens the chooser.
     #[test]
     fn fr_w7b_the_listings_default_ide_launches_with_no_pick() {
         use crate::app::ide::{effective_default_ide, plan, IdeAction};
         let _guard = crate::app::services::test_guard();
         let p = crate::app::prefs::Prefs::default();
-        let vscode = listing_with_default(Some("vscode"));
+        let vscode = listing_with_default(crate::core::api::EditorDefaultIde::Vscode);
         let remembered = p.ide_for("A", effective_default_ide(vscode.as_ref()));
         assert_eq!(remembered, Some(IdeKind::VsCode));
         let open = mutable_state_of(false);
@@ -5706,10 +5708,10 @@ mod tests {
         let target = vscode.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| l.target("vscode"));
         assert_eq!(plan(IdeKind::VsCode, target), IdeAction::StartVsCode);
 
-        let node = listing_with_default(Some("ember"));
+        let node = listing_with_default(crate::core::api::EditorDefaultIde::Ember);
         assert_eq!(ide_click(p.ide_for("A", effective_default_ide(node.as_ref()))), IdeClick::Launch(IdeKind::Ember));
 
-        for none in [None, listing_with_default(None), Some(Err("down".to_string()))] {
+        for none in [None, Some(Err("down".to_string()))] {
             assert_eq!(ide_click(p.ide_for("A", effective_default_ide(none.as_ref()))), IdeClick::Choose);
         }
     }
@@ -5723,14 +5725,14 @@ mod tests {
         let ui = crate::app::ui::coexist::shared_ui().clone();
         let before = ui.prefs.get_untracked();
         ui.update_prefs(|p| p.ide_targets.clear());
-        let listing = listing_with_default(Some("vscode"));
+        let listing = listing_with_default(crate::core::api::EditorDefaultIde::Vscode);
         let default = effective_default_ide(listing.as_ref());
         record_ide_pick(&ui, "proj-a", IdeKind::Gateway);
         let p = ui.prefs.get_untracked();
         assert_eq!(ide_click(p.ide_for("proj-a", default)), IdeClick::Launch(IdeKind::Gateway));
         assert_eq!(ide_click(p.ide_for("proj-b", default)), IdeClick::Launch(IdeKind::VsCode));
         // The listing changes (the owner set another default): B follows it, A keeps its pick.
-        let later = effective_default_ide(listing_with_default(Some("ember")).as_ref());
+        let later = effective_default_ide(listing_with_default(crate::core::api::EditorDefaultIde::Ember).as_ref());
         assert_eq!(p.ide_for("proj-a", later), Some(IdeKind::Gateway));
         assert_eq!(p.ide_for("proj-b", later), Some(IdeKind::Ember));
         ui.update_prefs(move |p| *p = before);

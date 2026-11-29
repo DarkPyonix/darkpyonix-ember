@@ -148,7 +148,7 @@ pub fn apply_answer(devices: &mut [DeviceRecord], answer: DeviceRecord) {
 
 /// `true` for error text that carries a 403 `scope_denied`: the code itself, or the server's
 /// message (`this device's scope (...) does not allow this route`) behind a 403, as
-/// `ServerError` and `ApiError` print them.
+/// `ApiError` prints it.
 pub fn text_is_scope_denied(text: &str) -> bool {
     text.contains("scope_denied") || (text.contains("403") && text.contains("does not allow this route"))
 }

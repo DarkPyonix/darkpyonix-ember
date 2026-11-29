@@ -130,7 +130,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     run_shared(
         async move {
             tokio::time::sleep(std::time::Duration::from_millis(DEMO_RUN_MS)).await;
-            let body = crate::app::server::CreateSession {
+            let body = crate::core::wire::NewSession {
                 project: r.sel.project.clone(),
                 agent: r.sel.option.harness.kind().to_string(),
                 cwd: String::new(),

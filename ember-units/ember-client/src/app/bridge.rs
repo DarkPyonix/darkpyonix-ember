@@ -393,19 +393,19 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     // Computers: list at once without probing so the list renders before reachability is
     // known (FR-L3), then probe and update in place.
     if first {
-        if let Ok(list) = s.server.computers(false).await {
+        if let Ok(list) = s.client.api().computers(false).await {
             crate::app::ui::files_service::note_computers(&list);
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));
             s.client.apply(Input::ComputersLoaded(merged));
         }
     }
-    match s.server.accounts().await {
+    match s.client.api().accounts().await {
         Ok(a) => {
             s.ui.live.accounts.set(a);
         }
         Err(e) => tracing::debug!("accounts refresh failed: {e}"),
     }
-    let g = s.server.chatgpt_accounts().await.unwrap_or_default();
+    let g = s.client.api().chatgpt_accounts().await.unwrap_or_default();
     s.ui.live.chatgpt.set(g);
     match s.client.api().usage(Some(14)).await {
         Ok(u) => {
@@ -426,8 +426,8 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         }
         Err(e) => tracing::debug!("agents refresh failed: {e}"),
     }
-    let defaults = s.server.agent_defaults().await.ok();
-    let settings = s.server.agent_settings().await.ok();
+    let defaults = s.client.api().agent_defaults().await.ok();
+    let settings = s.client.api().agent_settings().await.ok();
     if let Some(ref d) = defaults {
         if s.ui.live.agent_defaults.get_untracked() != *d {
             s.ui.live.agent_defaults.set(d.clone());
@@ -437,7 +437,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         crate::app::ui::cr::agents::sync_from_server(defaults.as_ref(), settings.as_ref());
     }
     // Probing asks every node and can take a while; last.
-    match s.server.computers(true).await {
+    match s.client.api().computers(true).await {
         Ok(list) => {
             crate::app::ui::files_service::note_computers(&list);
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));

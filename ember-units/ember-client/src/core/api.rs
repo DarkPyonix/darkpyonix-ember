@@ -29,6 +29,9 @@ use crate::core::wire::{
 use crate::core::channels::{Allowance, AllowanceBody, Channel, ChannelMessage, CreatedInvite, Guest, Invite, FeedAnswer, FeedDecision, FeedItem, MentionPreview, MentionPreviewRequest, MessagesQuery, NewChannel, NewChannelMessage, ReadBody};
 use crate::core::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
 
+mod admin;
+pub use admin::*;
+
 /// Transport service name of the server API (matches `ember_server::transport::SERVER_SERVICE`).
 pub const SERVER_SERVICE: &str = "ember-server";
 
@@ -999,9 +1002,14 @@ impl Api {
             return Ok(raw);
         }
         let body = String::from_utf8_lossy(&raw.body).into_owned();
+        // Ember's `{error: "<text>"}`, or the DarkPyonix manager's `{error: {code, message}}`
+        // passed through by a node (FR-M10).
         let message = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .and_then(|v| {
+                let e = v.get("error")?;
+                e.as_str().or_else(|| e.get("message").and_then(|m| m.as_str())).map(str::to_string)
+            })
             .unwrap_or_else(|| body.clone());
         if raw.status == StatusCode::UNAUTHORIZED {
             return Err(ApiError::Unauthorized(message));
@@ -1044,9 +1052,10 @@ impl Api {
     }
 
     /// One request below `/api` (`path` may carry a query string), answered with the status and
-    /// the body as they came, whatever the status. For the app's calls this crate does not wrap
-    /// yet (`ember-units/ember-client/src/app/server.rs`), so they take the same reach, over plain HTTP with the
-    /// token and owner key rules of every other call, or over the transport (SPEC `FR-N9`).
+    /// the body as they came, whatever the status: for a caller that reads the status itself
+    /// (the terminal relay's create, `crate::app::terminal_stream`). It takes the same reach as
+    /// every other call, over plain HTTP with the token and owner key rules, or over the
+    /// transport (SPEC `FR-N9`).
     pub async fn raw_request(
         &self,
         method: Method,

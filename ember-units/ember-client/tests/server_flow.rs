@@ -111,6 +111,7 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            account: None,
         })
         .await
         .unwrap()
@@ -283,6 +284,7 @@ async fn metadata_and_assignment_reach_a_second_client_by_push() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            account: None,
         })
         .await
         .unwrap()
@@ -360,6 +362,7 @@ async fn fr_l26_archive_and_delete_through_the_client() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: None,
+            account: None,
         })
         .await
         .unwrap()

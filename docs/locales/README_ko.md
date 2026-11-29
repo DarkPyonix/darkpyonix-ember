@@ -130,8 +130,8 @@ HTTP 리스너에는 로그인이 없습니다. 그래서 루프백(기본값)�
 
 | 구성 요소 | 설명 |
 | --------- | ---- |
-| **ember** | 이 저장소입니다. `ember-server`, `ember-node`, 클라이언트, IDE 창으로 이루어집니다. IDE 창은 `ember/proxy/` 로 VS Code Web 을 감쌉니다. |
-| **vscode-darkpyonix** | DarkPyonix 노트북을 렌더링하는 VS Code 확장입니다. 가짜 매니저로 테스트했고, 실제 매니저로는 아직입니다. Ember 의 VS Code 런타임에 기본으로 설치됩니다. |
+| **ember** | 이 저장소입니다. `ember-server`, `ember-node`, 클라이언트, IDE 창으로 이루어집니다. IDE 창은 서버의 릴레이를 거쳐 VS Code Web (OSE) 을 엽니다. |
+| **vscode-darkpyonix** | DarkPyonix 노트북을 렌더링하고 Ember 의 영구 터미널을 담는 VS Code 확장입니다. 가짜 매니저로 테스트했고, 실제 매니저로는 아직입니다. Ember 의 VS Code 런타임에 기본으로 설치됩니다. |
 | **vscode-darkpyonix-theme** | DarkPyonix(phoenix) 디자인 언어의 VS Code 테마입니다. 진행 중입니다. |
 | **intellij-darkpyonix** | 같은 노트북 기능을 제공하는 IntelliJ, PyCharm 플러그인입니다. 진행 중이며 CI 에서 빌드하고 테스트합니다. |
 
@@ -166,7 +166,6 @@ darkpyonix-ember/
 │  └─ ember-network/     크레이트 하나 (ember-network). src/ 아래 모듈: transport
 │                        (letify-link 와 메모리 내 가짜), hub (darkpyonix.dev 허브
 │                        클라이언트, hub 기능), transfer (기기 간 파일, transfer 기능)
-├─ ember/proxy/          VS Code Web 래핑 계층 (Python, FastAPI). 위치는 미정
 ├─ .github/scripts/ose/  OSE 빌드 파이프라인: DarkPyonix 가 빌드한 Code-OSS, IDE 창의 기본 런타임
 ├─ docs/
 │  └─ guide/             사용자 가이드, darkpyonix.dev/darkpyonix-ember 에서 제공

@@ -5,7 +5,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$root"
-hits="$(git ls-files '*.css' | grep -v '/pristine/' | grep -v '^docs/' | grep -v '^ember/proxy/' \
+hits="$(git ls-files '*.css' | grep -v '/pristine/' | grep -v '^docs/' \
   | xargs -r grep -n ':has(' || true)"
 if [ -n "$hits" ]; then
   echo "':has(' found in Ember-owned CSS; use a state class instead:" >&2

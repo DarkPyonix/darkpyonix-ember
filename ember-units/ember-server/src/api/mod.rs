@@ -24,10 +24,6 @@
 //! | POST   | `/api/sessions/{id}/questions/{question_id}/answer` | `{answers:[{question_id, values}]}` or `{decline:true}` (exactly one; unknown field 422) → `{status: "answered"\|"declined"}`; 404 unknown session or question not pending, 400 invalid answers or both/neither, 409 no running agent (FR-A5; owner token only) |
 //! | PUT    | `/api/sessions/{id}/approve-all` | `{enabled}` → `{approve_all}` (FR-A5; `GET /sessions/{id}` carries `approve_all`; push `approve_all`) |
 //! | POST   | `/api/sessions/{id}/fork` | `{turn_seq?, title?}` → 201 new session; 409 without a completed turn |
-//! | GET    | `/api/agents/settings` | → `{settings: {<agent>: {mem_limit_mb}}}`, only harnesses with a stored value (FR-L20, FR-S8) |
-//! | PUT    | `/api/agents/{agent}/settings` | `{mem_limit_mb: 256..=262144 \| 0 \| null}` → `{agent, mem_limit_mb, applies: "next_session"}`; unknown field or missing key 422, bad value 400, unknown agent or `scripted` 404 |
-//! | GET    | `/api/agents/defaults` | → `{agent, model, effort, mode}` (new-member defaults, FR-L20, #481, #670) |
-//! | PUT    | `/api/agents/defaults` | `{agent?, model?, effort?, mode?}` → `{agent, model, effort, mode}`; unknown field or non-object 422, bad value 400 |
 //!
 //! Tokens (FR-U7; cost is always `null`, the response says why in `cost_note`):
 //!
@@ -45,6 +41,7 @@
 //! Project names are path segments: clients percent-encode them. Assignment and metadata
 //! changes are pushed (`project_updated`, `session_updated`).
 
+pub mod agents;
 pub mod git;
 pub mod harnesses;
 pub mod ide;
@@ -69,11 +66,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::agents::AgentKind;
 use crate::events::ApprovalDecision;
 use crate::projects::ProjectError;
-use crate::session::{
-    NewSession, Push, QuestionAnswerBody, QuestionError, SessionError, Sessions, DEFAULT_AGENT_KEY,
-    DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY, DEFAULT_MODE_KEY, EFFORT_LEVELS, MEM_LIMIT_KEY,
-    MEM_LIMIT_MAX_MB, MEM_LIMIT_MIN_MB, MEM_LIMIT_RANGE_MESSAGE,
-};
+use crate::session::{NewSession, Push, QuestionAnswerBody, QuestionError, SessionError, Sessions};
 use crate::store::{now_ms, SessionPatch};
 
 pub fn router(sessions: Arc<Sessions>) -> Router {
@@ -81,11 +74,8 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
         .route("/api/whoami", get(crate::devices::scope::whoami))
         .route("/api/agents", get(agents))
-        .route("/api/agents/shims", get(agent_shims))
-        // `/api/agents/settings` has three segments, `/api/agents/{agent}/settings` four: no overlap.
-        .route("/api/agents/settings", get(get_agent_settings))
-        .route("/api/agents/defaults", get(get_agent_defaults).put(put_agent_defaults))
-        .route("/api/agents/{agent}/settings", put(put_agent_settings))
+        // Settings, defaults, profiles and models (FR-L20, FR-L20c to FR-L20e).
+        .merge(agents::routes())
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).patch(patch_session))
         .route("/api/sessions/{id}/export", get(export_session))
@@ -154,160 +144,6 @@ async fn agents(State(s): State<Arc<Sessions>>) -> impl IntoResponse {
     Json(s.probe_agents().await)
 }
 
-async fn agent_shims() -> ApiResult<impl IntoResponse> {
-    let running = crate::agents::proc::running_shim_count().await?;
-    Ok(Json(json!({ "running": running })))
-}
-
-/// `GET /api/agents/settings`: the stored per-harness settings (FR-L20, FR-S8), only for
-/// harnesses with a value.
-async fn get_agent_settings(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
-    let mut settings = serde_json::Map::new();
-    for (harness, value) in s.store().harness_settings_with_key(MEM_LIMIT_KEY)? {
-        // Rows of a harness that is gone, or values the loader would ignore, are not reported.
-        let (Some(_), Ok(mb)) = (AgentKind::parse(&harness), value.parse::<u64>()) else { continue };
-        if (MEM_LIMIT_MIN_MB..=MEM_LIMIT_MAX_MB).contains(&mb) {
-            settings.insert(harness, json!({ "mem_limit_mb": mb }));
-        }
-    }
-    Ok(Json(json!({ "settings": settings })))
-}
-
-/// `PUT /api/agents/{agent}/settings` with exactly `{"mem_limit_mb": <u64> | null}`. The value
-/// applies to agents started after the change (`applies: "next_session"`).
-async fn put_agent_settings(
-    State(s): State<Arc<Sessions>>,
-    Path(agent): Path<String>,
-    Json(body): Json<serde_json::Value>,
-) -> ApiResult<impl IntoResponse> {
-    let kind = match AgentKind::parse(&agent) {
-        Some(k) if k != AgentKind::Scripted => k,
-        _ => return Err(ApiError(StatusCode::NOT_FOUND, format!("unknown agent {agent}"))),
-    };
-    let unprocessable =
-        |m: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, m.to_string());
-    let obj = body.as_object().ok_or_else(|| unprocessable("body must be an object"))?;
-    if let Some(k) = obj.keys().find(|k| k.as_str() != MEM_LIMIT_KEY) {
-        return Err(unprocessable(&format!("unknown field {k}")));
-    }
-    let value = obj.get(MEM_LIMIT_KEY).ok_or_else(|| unprocessable("missing field mem_limit_mb"))?;
-    let range = || ApiError(StatusCode::BAD_REQUEST, MEM_LIMIT_RANGE_MESSAGE.to_string());
-    let limit = match value {
-        serde_json::Value::Null => None,
-        v => Some(v.as_u64().ok_or_else(range)?),
-    };
-    if limit.is_some_and(|mb| mb != 0 && !(MEM_LIMIT_MIN_MB..=MEM_LIMIT_MAX_MB).contains(&mb)) {
-        return Err(range());
-    }
-    s.set_mem_limit_persisted(kind, limit)?;
-    let stored = limit.filter(|mb| *mb > 0);
-    tracing::info!(harness = kind.as_str(), mem_limit_mb = ?stored, "agent memory limit set");
-    Ok(Json(json!({ "agent": kind.as_str(), "mem_limit_mb": stored, "applies": "next_session" })))
-}
-
-/// `GET /api/agents/defaults`: the stored global new-member defaults (FR-L20, #481, #670).
-async fn get_agent_defaults(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
-    Ok(Json(s.agent_defaults()?))
-}
-
-/// `PUT /api/agents/defaults` with optional `agent`, `model`, `effort` and `mode` (FR-L20, #481, #670).
-async fn put_agent_defaults(
-    State(s): State<Arc<Sessions>>,
-    Json(body): Json<serde_json::Value>,
-) -> ApiResult<impl IntoResponse> {
-    let unprocessable = |m: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, m.to_string());
-    let bad = |m: &str| ApiError(StatusCode::BAD_REQUEST, m.to_string());
-    let obj = body.as_object().ok_or_else(|| unprocessable("body must be an object"))?;
-    const KNOWN_KEYS: &[&str] =
-        &[DEFAULT_AGENT_KEY, DEFAULT_MODEL_KEY, DEFAULT_EFFORT_KEY, DEFAULT_MODE_KEY];
-    if let Some(k) = obj.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
-        return Err(unprocessable(&format!("unknown field {k}")));
-    }
-
-    let parse_opt_str = |v: &serde_json::Value, field: &str| -> Result<Option<String>, ApiError> {
-        match v {
-            serde_json::Value::Null => Ok(None),
-            serde_json::Value::String(s) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(trimmed.to_string()))
-                }
-            }
-            _ => Err(bad(&format!("{field} must be a string or null"))),
-        }
-    };
-
-    let agent_patch = match obj.get(DEFAULT_AGENT_KEY) {
-        None => None,
-        Some(v) => {
-            let parsed = parse_opt_str(v, DEFAULT_AGENT_KEY)?;
-            if let Some(ref a) = parsed {
-                match AgentKind::parse(a) {
-                    Some(k) if k != AgentKind::Scripted => {}
-                    _ => return Err(bad(&format!("unknown agent {a}"))),
-                }
-            }
-            Some(parsed)
-        }
-    };
-    let model_patch = match obj.get(DEFAULT_MODEL_KEY) {
-        None => None,
-        Some(v) => {
-            let parsed = parse_opt_str(v, DEFAULT_MODEL_KEY)?;
-            if let Some(ref m) = parsed {
-                if m.chars().count() > 128 || m.chars().any(char::is_control) {
-                    return Err(bad("invalid model"));
-                }
-            }
-            Some(parsed)
-        }
-    };
-    let effort_patch = match obj.get(DEFAULT_EFFORT_KEY) {
-        None => None,
-        Some(v) => {
-            let parsed = parse_opt_str(v, DEFAULT_EFFORT_KEY)?;
-            if let Some(ref e) = parsed {
-                if !EFFORT_LEVELS.contains(&e.as_str()) {
-                    return Err(bad(&format!("invalid effort {e}")));
-                }
-            }
-            Some(parsed)
-        }
-    };
-    let mode_patch = match obj.get(DEFAULT_MODE_KEY) {
-        None => None,
-        Some(v) => {
-            let parsed = parse_opt_str(v, DEFAULT_MODE_KEY)?;
-            if let Some(ref m) = parsed {
-                if !crate::projects::PERMISSION_MODES.contains(&m.as_str()) {
-                    return Err(bad(&format!("invalid mode {m}")));
-                }
-            }
-            Some(parsed)
-        }
-    };
-
-    if let Some(ref a) = agent_patch {
-        s.set_agent_default_key(DEFAULT_AGENT_KEY, a.as_deref())?;
-        if a.is_none() && model_patch.is_none() {
-            s.set_agent_default_key(DEFAULT_MODEL_KEY, None)?;
-        }
-    }
-    if let Some(ref m) = model_patch {
-        s.set_agent_default_key(DEFAULT_MODEL_KEY, m.as_deref())?;
-    }
-    if let Some(ref e) = effort_patch {
-        s.set_agent_default_key(DEFAULT_EFFORT_KEY, e.as_deref())?;
-    }
-    if let Some(ref m) = mode_patch {
-        s.set_agent_default_key(DEFAULT_MODE_KEY, m.as_deref())?;
-    }
-
-    Ok(Json(s.agent_defaults()?))
-}
-
 #[derive(Deserialize)]
 struct ListQuery {
     project: Option<String>,
@@ -329,6 +165,10 @@ struct CreateBody {
     title: Option<String>,
     /// Account id (FR-U2); omitted = the router chooses.
     account: Option<String>,
+    /// Permission mode (FR-L16a); omitted = the agent's stored mode, else `ask`.
+    mode: Option<String>,
+    /// Effort, `Low`, `Medium` or `High` (FR-L16a); omitted = the agent's stored effort.
+    effort: Option<String>,
 }
 
 async fn create_session(
@@ -337,17 +177,37 @@ async fn create_session(
 ) -> ApiResult<impl IntoResponse> {
     let agent = AgentKind::parse(&b.agent)
         .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, format!("unknown agent {}", b.agent)))?;
-    let rec = s.create_with_account(
-        NewSession {
-            project: b.project,
-            agent,
-            cwd: b.cwd,
-            model: b.model,
-            title: b.title.unwrap_or_else(|| "New conversation".into()),
-        },
-        b.account.as_deref(),
-    )?;
-    Ok((StatusCode::CREATED, Json(rec)))
+    if let Some(m) = b.mode.as_deref() {
+        if !crate::agents::catalog::supports_mode(agent, m) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} has no {m} mode", agent.as_str())));
+        }
+    }
+    if let Some(e) = b.effort.as_deref() {
+        if !crate::session::EFFORT_LEVELS.contains(&e) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("invalid effort {e}")));
+        }
+        if !crate::agents::catalog::takes_effort(agent) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} takes no effort", agent.as_str())));
+        }
+    }
+    let (rec, mode, effort) = s
+        .create_with_mode(
+            NewSession {
+                project: b.project,
+                agent,
+                cwd: b.cwd,
+                model: b.model,
+                title: b.title.unwrap_or_else(|| "New conversation".into()),
+            },
+            b.account.as_deref(),
+            b.mode.as_deref(),
+            b.effort.as_deref(),
+        )
+        .await?;
+    let mut body = serde_json::to_value(&rec).map_err(anyhow::Error::from)?;
+    body["mode"] = json!(mode);
+    body["effort"] = json!(effort);
+    Ok((StatusCode::CREATED, Json(body)))
 }
 
 async fn get_session(
@@ -365,6 +225,8 @@ async fn get_session(
         "fork_turns": turns,
         "fork_of": s.store().fork_origin(&id)?,
         "approve_all": s.approve_all(&id),
+        "mode": s.store().session_mode(&id)?.unwrap_or_else(|| "ask".to_string()),
+        "effort": s.store().session_effort(&id)?,
         "usage": s.store().session_usage(&id)?,
     })))
 }

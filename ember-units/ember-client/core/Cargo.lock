@@ -862,6 +862,7 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "ember-hub",
+ "ember-platform",
  "ember-transfer",
  "ember-transport",
  "futures",
@@ -898,6 +899,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ember-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures",
+ "hex",
+ "libc",
+ "portable-pty",
+ "serde",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
+]
+
+[[package]]
 name = "ember-server"
 version = "0.1.0"
 dependencies = [
@@ -911,6 +928,7 @@ dependencies = [
  "croner",
  "ember-hub",
  "ember-node",
+ "ember-platform",
  "ember-transfer",
  "ember-transport",
  "futures",

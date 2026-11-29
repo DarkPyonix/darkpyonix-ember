@@ -21,12 +21,15 @@ if [ "${1:-}" = "--check" ]; then check=1; shift; fi
 commit="$(sed -n 's/^pub const PINNED_COMMIT: &str = "\([0-9a-f]\{40\}\)";$/\1/p' "$conn/src/editor_conn/mod.rs")"
 [ -n "$commit" ] || { echo "PINNED_COMMIT not found in $conn/src/editor_conn/mod.rs" >&2; exit 1; }
 
+# GitHub serves raw files with a lower rate limit to anonymous clients; CI passes its token.
+auth=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then auth=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
 proto="${1:-}"
 if [ -z "$proto" ]; then
   mkdir -p "$root/.scratch/gen-actors"
   proto="$root/.scratch/gen-actors/extHost.protocol.$commit.ts"
   if [ ! -s "$proto" ]; then
-    curl -sSfL -o "$proto.part" \
+    curl -sSfL --retry 5 --retry-all-errors ${auth[@]+"${auth[@]}"} -o "$proto.part" \
       "https://raw.githubusercontent.com/microsoft/vscode/$commit/src/vs/workbench/api/common/extHost.protocol.ts"
     mv "$proto.part" "$proto"
   fi

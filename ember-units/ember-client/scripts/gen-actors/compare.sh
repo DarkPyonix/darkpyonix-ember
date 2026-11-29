@@ -19,9 +19,12 @@ root="$(git -C "$conn" rev-parse --show-toplevel)"
 work="$root/.scratch/gen-actors"
 mkdir -p "$work"
 
+# GitHub serves raw files with a lower rate limit to anonymous clients; CI passes its token.
+auth=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then auth=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
 proto="$work/extHost.protocol.$commit.ts"
 if [ ! -s "$proto" ]; then
-  curl -sSfL -o "$proto.part" \
+  curl -sSfL --retry 5 --retry-all-errors ${auth[@]+"${auth[@]}"} -o "$proto.part" \
     "https://raw.githubusercontent.com/microsoft/vscode/$commit/src/vs/workbench/api/common/extHost.protocol.ts"
   mv "$proto.part" "$proto"
 fi

@@ -85,6 +85,25 @@ async fn put(app: &Router, agent: &str, body: &str) -> (StatusCode, Value) {
     call(app, Method::PUT, &format!("/api/agents/{agent}/settings"), Some(body)).await
 }
 
+/// The PUT answer (FR-L20c): every key, `null` when unset, plus `agent` and `applies`.
+fn answer(agent: &str, set: Value) -> Value {
+    let mut v = json!({
+        "agent": agent,
+        "mem_limit_mb": null,
+        "shim": null,
+        "sandbox": null,
+        "default_profile": null,
+        "model": null,
+        "effort": null,
+        "mode": null,
+        "applies": "next_session",
+    });
+    for (k, x) in set.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    v
+}
+
 async fn get_settings(app: &Router) -> Value {
     let (st, body) = call(app, Method::GET, "/api/agents/settings", None).await;
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -98,7 +117,7 @@ async fn fr_l20_put_then_get() {
     assert_eq!(get_settings(&app).await, json!({ "settings": {} }), "nothing stored, nothing listed");
     let (st, body) = put(&app, "codex", r#"{"mem_limit_mb": 2048}"#).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({ "agent": "codex", "mem_limit_mb": 2048, "applies": "next_session" }));
+    assert_eq!(body, answer("codex", json!({ "mem_limit_mb": 2048 })));
     assert_eq!(get_settings(&app).await, json!({ "settings": { "codex": { "mem_limit_mb": 2048 } } }));
     assert_eq!(s.mem_limit_mb(AgentKind::Codex), Some(2048), "the running server sees it at once");
     let (st, _) = put(&app, "claude-code", r#"{"mem_limit_mb": 1024}"#).await;
@@ -117,7 +136,7 @@ async fn fr_l20_null_and_zero_clear() {
         put(&app, "codex", r#"{"mem_limit_mb": 512}"#).await;
         let (st, body) = put(&app, "codex", clear).await;
         assert_eq!(st, StatusCode::OK, "{clear}: {body}");
-        assert_eq!(body, json!({ "agent": "codex", "mem_limit_mb": null, "applies": "next_session" }));
+        assert_eq!(body, answer("codex", json!({})));
         assert_eq!(get_settings(&app).await, json!({ "settings": {} }), "{clear}");
         assert_eq!(s.mem_limit_mb(AgentKind::Codex), None, "{clear}");
         // Clearing what is not set is fine.

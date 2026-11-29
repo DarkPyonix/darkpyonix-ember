@@ -1,5 +1,12 @@
 //! Schema for accounts, routing and API-key providers (store migration 2).
 
+/// The latest usage an agent reported for the account (FR-L20d): the fullest window in percent
+/// and when that window resets (Unix ms, `NULL` when the agent did not say).
+pub const USAGE_MIGRATION: &str = "
+ALTER TABLE accounts ADD COLUMN used_percent INTEGER;
+ALTER TABLE accounts ADD COLUMN usage_resets_at INTEGER;
+";
+
 /// Migration from `user_version` 1 to 2. See [`crate::store`] for the mechanism.
 pub const MIGRATION: &str = "
 CREATE TABLE accounts (

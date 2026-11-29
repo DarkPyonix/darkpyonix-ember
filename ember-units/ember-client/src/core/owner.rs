@@ -36,6 +36,8 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/accounts/{id}/check"),
     ("POST", "/api/accounts/{id}/clear-limit"),
     ("POST", "/api/accounts/{id}/default"),
+    ("DELETE", "/api/agents/profiles/{id}"),
+    ("PUT", "/api/agents/profiles/{id}"),
     ("PUT", "/api/agents/{agent}/settings"),
     ("PUT", "/api/browsers/{project}/egress"),
     ("POST", "/api/channels/{id}/feed/{approval_id}/answer"),

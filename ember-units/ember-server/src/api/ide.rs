@@ -42,8 +42,8 @@
 //! [?computer=<name>]` (the same computer resolution) answers the launch or `{code, error}`, the
 //! only place a VS Code failure appears. A computer known only from
 //! `EMBER_IDE_COMPUTERS` and not local has no OSE to relay to: its Ember target is unavailable and
-//! picking VS Code there is an error. `ide_url` (and `EMBER_IDE_URL`) no longer makes a VS Code
-//! URL; `ide_url` is still accepted so an existing configuration parses.
+//! picking VS Code there is an error. `EMBER_IDE_URL` is not read, and an `ide_url` field is a
+//! parse error that names it (#1184).
 //!
 //! Link formats:
 //! - Gateway: `jetbrains-gateway://connect#type=ssh&host=…&port=…&user=…&projectPath=…`
@@ -142,15 +142,15 @@ fn node_auth_failed_message(computer: &str) -> String {
     )
 }
 
-/// One computer's IDE endpoints.
+/// One computer's IDE endpoints. An unknown field (such as the removed `ide_url`) is a parse
+/// error that names it, so a configuration never silently carries a setting that does nothing
+/// (#1184).
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ComputerIde {
     /// The computer the main server runs on.
     #[serde(default)]
     pub local: bool,
-    /// Ignored since D55 (#1064): the VS Code target goes through the relay and no longer uses a
-    /// pre-set address. Still parsed, so an existing `EMBER_IDE_COMPUTERS` stays valid.
-    pub ide_url: Option<String>,
     /// SSH destination host for Gateway.
     pub ssh_host: Option<String>,
     pub ssh_user: Option<String>,
@@ -176,6 +176,7 @@ pub struct ComputerIde {
 /// `server_url` (what the Ember editor connects to) defaults to `EMBER_PUBLIC_URL`, else the
 /// request's `Host`.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct IdeConfig {
     pub default_computer: String,
     #[serde(default)]
@@ -1236,12 +1237,29 @@ mod tests {
     #[test]
     fn config_parse_inline_and_default_check() {
         let cfg = IdeConfig::parse(
-            r#"{"default_computer":"mini","computers":{"mini":{"local":true,"ide_url":"http://x/"}}}"#,
+            r#"{"default_computer":"mini","computers":{"mini":{"local":true,"os":"macos"}}}"#,
         )
         .unwrap();
         assert!(cfg.computers["mini"].local);
-        assert_eq!(cfg.computers["mini"].ide_url.as_deref(), Some("http://x/"));
+        assert_eq!(cfg.computers["mini"].os.as_deref(), Some("macos"));
         assert!(IdeConfig::parse(r#"{"default_computer":"nope","computers":{}}"#).is_err());
         assert!(IdeConfig::parse("{not json").is_err());
+    }
+
+    /// #1184: `ide_url` is gone. A configuration that still sets it (or any other unknown field,
+    /// on a computer or at the top) fails to parse with an error naming the field, which stops
+    /// the server at start (`IdeConfig::from_env` in `main`).
+    #[test]
+    fn config_rejects_ide_url_and_other_unknown_fields() {
+        let err = IdeConfig::parse(
+            r#"{"default_computer":"mini","computers":{"mini":{"local":true,"ide_url":"http://x/"}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("EMBER_IDE_COMPUTERS") && err.contains("ide_url"), "{err}");
+        let err = IdeConfig::parse(r#"{"default_computer":"mini","ide_url":"http://x/","computers":{"mini":{}}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ide_url"), "{err}");
     }
 }

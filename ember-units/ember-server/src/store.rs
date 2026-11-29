@@ -128,6 +128,17 @@ CREATE TABLE IF NOT EXISTS harness_settings (
 );
 ";
 
+/// The permission mode each session was created in (FR-L16a): `ask`, `edits`, `plan` or
+/// `bypass`, and its effort (`Low`, `Medium`, `High`, `NULL` for the agent's own). A session
+/// from before the table has no row and reads as `ask` with the agent's own effort.
+pub(crate) const SESSION_MODES_MIGRATION: &str = "
+CREATE TABLE IF NOT EXISTS session_modes (
+    session_id TEXT PRIMARY KEY,
+    mode       TEXT NOT NULL,
+    effort     TEXT
+);
+";
+
 /// Partial index over prompt and turn-end events per session (`idx_events_prompt_turn`), so
 /// resolving a prompt or reading pending prompts walks only the current turn's prompt rows instead
 /// of scanning the session's full event history (#909).
@@ -197,6 +208,9 @@ const MIGRATIONS: &[&str] = &[
     PROMPT_EVENTS_INDEX_MIGRATION,
     crate::projects::schema::LEADER_SESSION_MIGRATION,
     crate::editor_settings::MIGRATION,
+    SESSION_MODES_MIGRATION,
+    crate::accounts::profiles::MIGRATION,
+    crate::accounts::schema::USAGE_MIGRATION,
     crate::computers::schema::URL_DROP_MIGRATION,
     crate::computers::schema::TOKEN_DROP_MIGRATION,
 ];
@@ -361,6 +375,33 @@ impl Store {
             params![harness, key],
         )?;
         Ok(())
+    }
+
+    /// Store the permission mode and effort a session was created with (FR-L16a).
+    pub fn set_session_mode(&self, session_id: &str, mode: &str, effort: Option<&str>) -> anyhow::Result<()> {
+        self.conn().execute(
+            "INSERT INTO session_modes (session_id, mode, effort) VALUES (?1, ?2, ?3)
+             ON CONFLICT (session_id) DO UPDATE SET mode = excluded.mode, effort = excluded.effort",
+            params![session_id, mode, effort],
+        )?;
+        Ok(())
+    }
+
+    /// The effort a session was created with; `None` for the agent's own.
+    pub fn session_effort(&self, session_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT effort FROM session_modes WHERE session_id = ?1", params![session_id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// The permission mode a session was created in; `None` for a session without one (`ask`).
+    pub fn session_mode(&self, session_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT mode FROM session_modes WHERE session_id = ?1", params![session_id], |r| r.get(0))
+            .optional()?)
     }
 
     /// Every `(harness, value)` stored under `key`, ordered by harness name.

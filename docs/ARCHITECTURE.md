@@ -33,7 +33,7 @@
   ┌──────────────────────────┐             │          │ tool calls (wrapped shell, D4)          │        ┌──────────────────────────┐
   │ IDE window                  │             │          ▼                                          │◀─────▶│ Computer B (e.g. Linux GPU) │
   │  Ember IDE: webview +        │             │  ┌───────────────────────────────────────────┐  │  P2P   │  ember node (exec daemon)   │
-  │  VS Code Web via ember/proxy/   │             │  │ Execution router: sends each tool action   │  │        └──────────────────────────┘
+  │  VS Code via the server relay   │             │  │ Execution router: sends each tool action   │  │        └──────────────────────────┘
   │  - or VS Code / Gateway       │             │  │ to the session's CURRENT computer (FR-X3)  │  │
   │  (FR-L7, §W)                  │             │  └───────────────────────────────────────────┘  │
   └──────────────────────────┘             │  A2A broker (§T) · account/usage router (§U)       │
@@ -81,23 +81,18 @@ accounts or computer switching.
 | `drivers/ember-platform/` | the platform driver (FR-D3, #1178): PTY and keeper, exec, environment description, fs kind, file hashes, listening ports |
 | `drivers/ember-network/src/node_proto/` | the messages ember server and ember node exchange, the key store, the enrolment seal (feature `node-proto`) and the one typed node client (feature `node-client`, FR-D1, #1182); both units use it |
 | `ember-units/ember-client/src/core/` | the client core below the dioxus-compose UI |
-| `ember/proxy/` | the IDE window wrapping layer (Python) |
 | `ember-units/ember-client/src/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember_client::bridge`, FR-B1–B4) |
 | `extensions/` | editor extensions: `vscode-darkpyonix`, `vscode-darkpyonix-theme`, `intellij-darkpyonix` |
 
-### 1.4 Relationship to `ember/proxy/` today
+### 1.4 The VS Code Web proxy (deleted)
 
-`ember/proxy/` (merged in #1) is a FastAPI service in front of `code serve-web`. Its parts map onto this
-topology as follows (`INTENT.md` D13, *[provisional]*):
-
-| `ember/proxy/` part | Role in the target architecture |
-| ------------- | ------------------------------- |
-| `dpx/vscode/`, `static/overlay.*`, `static/frame.html`, `static/webview-kb.js` | The IDE window's wrapping layer (`FR-W2`), kept |
-| `dpx/agents/` (Claude Code / Codex transcript parsers) | Kept and moved to the main server, where the transcripts now are |
-| `dpx/auth/` | Login for the IDE window; superseded by device authentication (`FR-N3`) once M5 lands |
-| `static/home.html`, `dpx/home/` | Transitional web home; replaced by the native client (E1) |
-| `dpx/hub/` (per-computer connectors reporting local transcripts) | Transitional; replaced by the main server holding transcripts (E3) |
-
+A Python service in front of `code serve-web` (#1) carried the IDE window's wrapping layer
+(`FR-W2`), the 09-22 transcript parsers, a login and a transitional web home. The owner deleted it
+on 2026-11-29 ("2번 지워", #1184), and `FR-W2` is retired. The desktop VS Code target already had no
+proxy in its path (`INTENT.md` D55): the server relays the IDE window to the DarkPyonix manager's
+OSE, and `ember-ide-webview` injects tab detach itself. Existing transcripts are read by
+the Rust importers on the server. What serves `/__terms` for VS Code's persistent terminals is an
+open question with the owner (`docs/design/TERMINALS.md` section 0, #1184).
 
 ### 1.5 Connections on the transport (M5)
 
@@ -211,7 +206,7 @@ API, not a generic transport:
 }
 ```
 
-Implemented as `ember/proxy/static/detach.js` (webview) and the `ember-units/ember-client/src/bridge/` crate (native; message
+Implemented as `ember-units/ember-client/assets/ide-webview/detach.js` (webview, injected by `ember-ide-webview`) and the `ember-units/ember-client/src/bridge/` crate (native; message
 types, `WebviewBridge`). Concretely: positions are **0-based**; the payload
 crosses as a JSON string; there is no `version` (D15); `tab_detach` also carries the additive fields `workspace.folder`,
 `screen`, `label`, `editor` and `sentAtMs`; the WKWebView handler is named `emberBridge`, and

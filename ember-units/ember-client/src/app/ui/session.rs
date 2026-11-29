@@ -1736,7 +1736,7 @@ pub fn token_rows(
     let mut rows: Vec<_> = members
         .iter()
         .filter_map(|member| {
-            let &total = by_session.get(&member.session_id)?;
+            let total = by_session.get(&member.session_id)?.total_tokens;
             Some(TokenRow { member: member.clone(), total })
         })
         .collect();
@@ -3191,12 +3191,13 @@ mod tests {
         let mut members = two_members();
         members.push(member("c", LauncherStatus::Idle, false, 3));
         let day = "2026-11-06";
+        use crate::core::api::SessionDay;
         let usage = Load::Ready(crate::core::api::UsageSummary {
             to: day.into(),
             by_session: Some([
-                (members[0].session_id.clone(), 0),
-                (members[1].session_id.clone(), 820),
-                ("former".into(), 42_000),
+                (members[0].session_id.clone(), SessionDay { total_tokens: 0, turns: 1 }),
+                (members[1].session_id.clone(), SessionDay { total_tokens: 820, turns: 2 }),
+                ("former".into(), SessionDay { total_tokens: 42_000, turns: 9 }),
             ].into_iter().collect()),
             ..Default::default()
         });

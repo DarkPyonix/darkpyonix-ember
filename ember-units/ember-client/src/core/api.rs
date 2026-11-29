@@ -2899,11 +2899,20 @@ pub struct UsageDayRow {
     pub by_agent: Vec<AgentUsageRow>,
 }
 
+/// What one session reported on one UTC day (`by_session` of `GET /api/usage/summary`, FR-U7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionDay {
+    pub total_tokens: u64,
+    pub turns: u64,
+}
+
 /// `GET /api/usage/summary`. `cost_usd` is `null` today: the SPEC has no price table.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct UsageSummary {
-    pub by_session: Option<std::collections::BTreeMap<String, u64>>,
+    /// One-day summaries: what each session reported that day.
+    pub by_session: Option<std::collections::BTreeMap<String, SessionDay>>,
     pub from: String,
     pub to: String,
     pub days: Vec<UsageDayRow>,

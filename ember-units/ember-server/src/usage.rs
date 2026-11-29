@@ -55,6 +55,15 @@ pub struct SessionUsage {
     pub cost_note: &'static str,
 }
 
+/// What one session reported on one UTC day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionDay {
+    /// Input plus output tokens.
+    pub total_tokens: u64,
+    /// Number of `usage` reports (about one per turn).
+    pub turns: u64,
+}
+
 /// One harness's totals on one day.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AgentUsage {
@@ -78,9 +87,10 @@ pub struct DayUsage {
 /// Totals over a run of days.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageSummary {
-    /// One-day project summaries cover only sessions that reported usage.
+    /// One-day summaries only: each session that reported usage that day (all projects, or the
+    /// `project` asked for). Absent for a longer window.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub by_session: Option<BTreeMap<String, u64>>,
+    pub by_session: Option<BTreeMap<String, SessionDay>>,
     pub from: String,
     pub to: String,
     /// Oldest first, every day in the range present (zeros for days with no report).
@@ -193,17 +203,18 @@ impl Store {
             totals.add(input, output, turns);
             agents.entry(agent).or_default().add(input, output, turns);
         }
-        let by_session = if let (1, Some(project)) = (days, project) {
+        let by_session = if days == 1 {
             let mut stmt = conn.prepare(
                 "SELECT s.id, SUM(COALESCE(json_extract(e.event, '$.input_tokens'), 0)
-                                 + COALESCE(json_extract(e.event, '$.output_tokens'), 0))
+                                 + COALESCE(json_extract(e.event, '$.output_tokens'), 0)),
+                        COUNT(*)
                  FROM sessions s JOIN events e ON e.session_id = s.id
-                 WHERE s.project = ?1 AND e.at >= ?2 AND e.at < ?3
+                 WHERE (?1 IS NULL OR s.project = ?1) AND e.at >= ?2 AND e.at < ?3
                    AND json_extract(e.event, '$.kind') = 'usage'
                  GROUP BY s.id",
             )?;
             let rows = stmt.query_map(params![project, first, today + DAY_MS], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
+                Ok((r.get::<_, String>(0)?, SessionDay { total_tokens: r.get(1)?, turns: r.get(2)? }))
             })?;
             Some(rows.collect::<rusqlite::Result<_>>()?)
         } else {

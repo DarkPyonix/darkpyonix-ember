@@ -227,7 +227,7 @@ async fn fr_g4_unknown_project_op_or_missing_session_is_404_and_a_dead_node_is_5
 /// binary that reads `HOME`, and the node is built on first use).
 #[tokio::test]
 async fn fr_g4_the_local_node_serves_status_without_a_remote_computer() {
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch").join(format!("git-relay-local-{}", std::process::id()));
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch").join(format!("git-relay-local-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let repo = base.join("repo");
     std::fs::create_dir_all(&repo).unwrap();

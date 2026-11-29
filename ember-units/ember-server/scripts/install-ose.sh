@@ -8,7 +8,7 @@
 # It downloads dpx-ose-<tag>-<target>.tar.gz and SHA256SUMS from the GitHub release with curl (no
 # gh, no login), refuses an archive SHA256SUMS does not list or match, and unpacks it into
 # ~/.local/share, where ember-server and ember-node look when EMBER_OSE_SERVER is unset
-# (ember-units/ember-node/node/src/ose.rs, server_binary). The launcher path is the only line on stdout.
+# (ember-units/ember-node/src/ose.rs, server_binary). The launcher path is the only line on stdout.
 #
 # Environment (all optional):
 #   OSE_RELEASE      the release tag (default: OSE_VERSION beside this script, else ose-v<.github/scripts/ose/VERSION>)
@@ -32,8 +32,8 @@ release="${OSE_RELEASE:-}"
 if [ -z "$release" ]; then
   if [ -f "$here/OSE_VERSION" ]; then
     release="$(tr -d '[:space:]' < "$here/OSE_VERSION")"
-  elif [ -f "$here/../../../../.github/scripts/ose/VERSION" ]; then
-    release="ose-v$(tr -d '[:space:]' < "$here/../../../../.github/scripts/ose/VERSION")"
+  elif [ -f "$here/../../../.github/scripts/ose/VERSION" ]; then
+    release="ose-v$(tr -d '[:space:]' < "$here/../../../.github/scripts/ose/VERSION")"
   else
     die "no OSE_VERSION beside this script and no .github/scripts/ose/VERSION; set OSE_RELEASE=ose-v<tag>"
   fi

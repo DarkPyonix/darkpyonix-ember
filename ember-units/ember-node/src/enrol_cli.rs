@@ -6,7 +6,7 @@
 //!
 //! N2 is merged (#614, compiled and tested by CI). The follow-up N2b (the preflight before the
 //! redeem, the Ctrl-C handling in the poll loop, the NotSynced output, the help wording and the
-//! new tests in `ember-units/ember-server/server/tests/fr_c2_enrol_node.rs`) is written and not yet compiled.
+//! new tests in `ember-units/ember-server/tests/fr_c2_enrol_node.rs`) is written and not yet compiled.
 //!
 //! Sealed delivery (#540) and the server proof (#541) are written, not compiled: each run makes a
 //! one-time key ([`crate::enrol_seal::NodeKey`]), the credential arrives sealed to it and is

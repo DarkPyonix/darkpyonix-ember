@@ -22,7 +22,7 @@ struct Fixture {
 }
 
 fn scratch() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-subfolder-tests");
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-subfolder-tests");
     std::fs::create_dir_all(&p).unwrap();
     p.canonicalize().unwrap()
 }

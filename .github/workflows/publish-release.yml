@@ -72,18 +72,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            ember-units/ember-server/server
-            ember-units/ember-node/node
+            ember-units/ember-server
+            ember-units/ember-node
       - name: Build server and node
         run: |
-          (cd ember-units/ember-server/server && cargo build --release --locked)
-          (cd ember-units/ember-node/node && cargo build --release --locked)
+          (cd ember-units/ember-server && cargo build --release --locked)
+          (cd ember-units/ember-node && cargo build --release --locked)
       - name: Ad hoc sign macOS binaries
         if: runner.os == 'macOS'
         run: |
-          for b in ember-units/ember-server/server/target/release/ember-server ember-units/ember-server/server/target/release/ember-exec \
-                   ember-units/ember-server/server/target/release/ember-a2a ember-units/ember-node/node/target/release/ember-node \
-                   ember-units/ember-node/node/target/release/ember-term; do
+          for b in ember-units/ember-server/target/release/ember-server ember-units/ember-server/target/release/ember-exec \
+                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node \
+                   ember-units/ember-node/target/release/ember-term; do
             codesign --force --deep -s - "$b"
             codesign --verify --verbose "$b"
           done
@@ -100,15 +100,15 @@ jobs:
             crate="$1"; shift
             name="ember-${crate}-${TAG}-${TARGET}"
             mkdir -p "stage/$name"
-            for p in "$@"; do cp "ember-units/ember-$crate/$crate/target/release/$p" "stage/$name/"; done
-            cp ember-units/ember-server/server/scripts/install-ose.sh "stage/$name/"
+            for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
+            cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
             echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
           # ember-term ships next to ember-server too: the server puts that folder on the
           # OSE's PATH for VS Code tasks (SPEC FR-P5, #26).
-          cp ember-units/ember-node/node/target/release/ember-term ember-units/ember-server/server/target/release/ember-term
+          cp ember-units/ember-node/target/release/ember-term ember-units/ember-server/target/release/ember-term
           pack server ember-server ember-exec ember-a2a ember-term
           pack node ember-node ember-term
           ls -l dist

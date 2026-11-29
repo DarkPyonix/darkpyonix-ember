@@ -1,6 +1,6 @@
 //! File transfer client (SPEC `FR-F3`, `FR-F4`, `FR-F5`, `FR-F8`, `FR-F10`, `FR-L27.8`, #487).
 //!
-//! The wire types of the server's `/api/transfers*` (see `ember-units/ember-server/server/src/transfers.rs`) and
+//! The wire types of the server's `/api/transfers*` (see `ember-units/ember-server/src/transfers.rs`) and
 //! the sending side built on them: [`prepare`] reads the local files' sizes and SHA-256,
 //! [`offer`] offers them, and [`upload`] waits for the answer and streams the bytes in chunks.
 //!

@@ -224,7 +224,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn vectors_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vectors/transcripts")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors/transcripts")
     }
 
     /// Runs `agent`'s importer over every vector under `ember-units/ember-server/vectors/transcripts/<dir>/`.

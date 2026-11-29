@@ -8,13 +8,13 @@ license = "Apache-2.0"
 [dependencies]
 anyhow = "1"
 # The ember node API types and typed client (computers, FR-X1–FR-X3).
-ember-node = { path = "../../ember-node/node" }
+ember-node = { path = "../ember-node" }
 # The peer-to-peer transport (SPEC FR-N1, FR-N3, FR-N5).
-ember-transport = { path = "../../../drivers/ember-network/transport" }
+ember-transport = { path = "../../drivers/ember-network/transport" }
 # The darkpyonix.dev hub: registration, device list, address directory (SPEC FR-N2).
-ember-hub = { path = "../../../drivers/ember-network/hub" }
+ember-hub = { path = "../../drivers/ember-network/hub" }
 # Device-to-device file transfer over ember-transport streams (SPEC FR-F1..FR-F10, #487).
-ember-transfer = { path = "../../../drivers/ember-network/transfer" }
+ember-transfer = { path = "../../drivers/ember-network/transfer" }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -81,7 +81,7 @@ mount-fuse = ["dep:fuser"]
 letify = ["ember-transport/letify"]
 
 [dev-dependencies]
-ember-hub = { path = "../../../drivers/ember-network/hub", features = ["fake"] }
+ember-hub = { path = "../../drivers/ember-network/hub", features = ["fake"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 hyper = { version = "1", features = ["client", "http1"] }

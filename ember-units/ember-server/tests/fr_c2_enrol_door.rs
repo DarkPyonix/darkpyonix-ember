@@ -5,7 +5,7 @@
 //! `fr_c2_enrol_redeem.rs`.
 //!
 //! NONE of these tests has been run (nothing was compiled when this file was written). Every
-//! expected value was read from `ember-units/ember-server/server/src/enrol_door.rs` and the shared `door/` code.
+//! expected value was read from `ember-units/ember-server/src/enrol_door.rs` and the shared `door/` code.
 //! Modelled on `fr_t14_guest_door*.rs` and `fr_t14_guest_limits.rs`: the guards are driven in
 //! process with `oneshot` (a `ConnectInfo` put in the request, as the serve loop does), the accept
 //! loop over `127.0.0.1:0` sockets. No fixed sleeps: bounded polling only. No tracing capture here

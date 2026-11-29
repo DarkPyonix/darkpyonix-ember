@@ -14,11 +14,11 @@ base64 = "0.22"
 # The enrol seal's cipher (SPEC FR-C2d, #540); the same crate and version the server already uses.
 chacha20poly1305 = "0.10"
 # The peer-to-peer transport (SPEC FR-N1, FR-N5): serve the API and dial nodes by peer id.
-ember-transport = { path = "../../../drivers/ember-network/transport" }
+ember-transport = { path = "../../drivers/ember-network/transport" }
 # The shared receive store for files sent to this computer (SPEC FR-F13).
-ember-transfer = { path = "../../../drivers/ember-network/transfer" }
+ember-transfer = { path = "../../drivers/ember-network/transfer" }
 # The darkpyonix.dev hub: registering this computer to the user's account (SPEC FR-N2).
-ember-hub = { path = "../../../drivers/ember-network/hub" }
+ember-hub = { path = "../../drivers/ember-network/hub" }
 futures = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
@@ -74,5 +74,5 @@ windows-sys = { version = "0.61", features = [
 letify = ["ember-transport/letify"]
 
 [dev-dependencies]
-ember-hub = { path = "../../../drivers/ember-network/hub", features = ["fake"] }
+ember-hub = { path = "../../drivers/ember-network/hub", features = ["fake"] }
 tempfile = "3"

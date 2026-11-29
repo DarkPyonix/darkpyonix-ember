@@ -1,6 +1,6 @@
 //! The door-agnostic hardening pieces: the request timeout, the Host and Origin guard parts, the
 //! response headers and the bare 404. Moved without change from `guest_door.rs`; the tests in
-//! `ember-units/ember-server/server/tests/fr_t14_guest_door_characterization.rs` pin them.
+//! `ember-units/ember-server/tests/fr_t14_guest_door_characterization.rs` pin them.
 
 use std::collections::HashSet;
 use std::sync::Arc;

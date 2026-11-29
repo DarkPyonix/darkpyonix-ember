@@ -1,5 +1,5 @@
 //! The door-agnostic configuration parsing. Moved without change from `guest_door.rs`; the tests
-//! in `ember-units/ember-server/server/tests/fr_t14_guest_door_characterization.rs` pin it.
+//! in `ember-units/ember-server/tests/fr_t14_guest_door_characterization.rs` pin it.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};

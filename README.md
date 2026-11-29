@@ -99,7 +99,7 @@ cd darkpyonix-ember
 git checkout develop
 
 # main server
-cd ember-units/ember-server/server
+cd ember-units/ember-server
 cargo build --release --locked
 ./target/release/ember-server
 

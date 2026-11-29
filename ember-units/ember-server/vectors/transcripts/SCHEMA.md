@@ -2,7 +2,7 @@
 
 Shared vectors for every parser that reads an agent's **native transcript file** (Claude Code's
 `~/.claude/projects/*/*.jsonl`, Codex's `~/.codex/sessions/**/rollout-*.jsonl`): the Python
-adapters in `ember/proxy/dpx/agents/` and the Rust importers in `ember-units/ember-server/server/src/history/`.
+adapters in `ember/proxy/dpx/agents/` and the Rust importers in `ember-units/ember-server/src/history/`.
 
 ```
 ember-units/ember-server/vectors/transcripts/<agent>/<case>/input.jsonl     native file, synthetic content
@@ -75,7 +75,7 @@ Run both suites with `.github/scripts/checks/test-transcript-vectors.sh`.
 
 ## How each implementation is checked
 
-* **Rust** (`ember-units/ember-server/server/src/history/`) must reproduce `expected.json` exactly.
+* **Rust** (`ember-units/ember-server/src/history/`) must reproduce `expected.json` exactly.
 * **Python** (`ember/proxy/dpx/agents/`) is a display parser that summarises tools instead of keeping
   them, so `ember/proxy/tests/test_transcript_vectors.py` compares a projection: the ordered
   `(role, text)` of user/assistant messages without `tool_name`, against the adapter's

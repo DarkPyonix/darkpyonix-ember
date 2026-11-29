@@ -37,8 +37,8 @@ VS Code questions. Kernel, manager and hub APIs belong to `darkpyonix-core`; Emb
   `.claude/worktrees/<name>/`.
 - Crates depend on each other by path, and CI runs `cargo test --locked` per crate. When a
   dependency changes, rebuild the dependants so their `Cargo.lock` files update, and commit them
-  in the same PR. Today `ember-units/ember-server/server/` still depends on
-  `ember-units/ember-node/node/`, and the client crates use both in tests; D58 removes every
+  in the same PR. Today `ember-units/ember-server/` still depends on
+  `ember-units/ember-node/`, and the client crates use both in tests; D58 removes every
   unit-to-unit dependency (FR-D1, lane B of the D58 plan).
 
 ## Where files go

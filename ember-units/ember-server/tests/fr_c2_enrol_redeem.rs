@@ -2,8 +2,8 @@
 //! enrol door, `POST /enrol/redeem` and `GET /enrol/status/{enrol_id}`.
 //!
 //! NONE of these tests has been run (nothing was compiled when this file was written). Every
-//! expected value was read from `ember-units/ember-server/server/src/enrol_door.rs` and
-//! `ember-units/ember-server/server/src/computers/enrol.rs`. The door is driven in process with `oneshot` through the
+//! expected value was read from `ember-units/ember-server/src/enrol_door.rs` and
+//! `ember-units/ember-server/src/computers/enrol.rs`. The door is driven in process with `oneshot` through the
 //! real `EnrolDoor::app` / `wrap_limited` (so the limit layer, the timeout, the guard and the body
 //! limit are in the path), with the `ConnectInfo` put in the request as the serve loop does. A fake
 //! `Registrar` stands in for the registry, over a real in-memory `Store`. No tracing capture here:

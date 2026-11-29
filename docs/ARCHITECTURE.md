@@ -74,8 +74,8 @@ accounts or computer switching.
 
 | Path | What |
 | ---- | ---- |
-| `ember-units/ember-server/server/` | ember server (Rust) |
-| `ember-units/ember-node/node/` | ember node, the execution daemon (Rust) |
+| `ember-units/ember-server/` | ember server (Rust) |
+| `ember-units/ember-node/` | ember node, the execution daemon (Rust) |
 | `drivers/ember-network/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
 | `drivers/ember-network/transfer/` | device-side file transfer over `ember-transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
 | `ember-units/ember-client/core/` | the client core below the dioxus-compose UI |
@@ -119,9 +119,9 @@ backend; tests use the in-memory `MemNetwork`.
 | `PeerGate` | `ember-transport` | Allow-list checked at accept (before any request); revoking closes the peer's open connections |
 | `Dialer` | `ember-transport` | One cached connection per (peer, service), a fresh stream per request/WebSocket, re-dial after close |
 | `HttpListener::with_gate` | `ember-transport` | `axum::serve` over a gated transport listener |
-| `NodeClient` | `ember-units/ember-node/node/src/client.rs` | Same API over HTTP (`new`) or the transport (`over_transport`) |
-| Devices | `ember-units/ember-server/server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
-| Computers by peer | `ember-units/ember-server/server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
+| `NodeClient` | `ember-units/ember-node/src/client.rs` | Same API over HTTP (`new`) or the transport (`over_transport`) |
+| Devices | `ember-units/ember-server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
+| Computers by peer | `ember-units/ember-server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
 | `Api` | `ember-units/ember-client/core/src/api.rs` | Same API and push socket over HTTP (`new`) or the transport (`over_transport`) |
 
 On the default letify backend, the main server runs the TCP relay and UDP QAD address

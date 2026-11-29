@@ -87,7 +87,7 @@ copies the device's peer id to the server by hand:
    and the line for the device:
 
    ```sh
-   cd ember-units/ember-server/server
+   cd ember-units/ember-server
    EMBER_TRANSPORT=1 EMBER_TRANSPORT_LISTEN=0.0.0.0:7444 cargo run
    # ember server peer id: 6f1c...
    # ember server peer addr: {"peer":"6f1c...","relays":[...],"direct":["192.168.0.10:7444"]}
@@ -120,7 +120,7 @@ copies the device's peer id to the server by hand:
 3. On the server's computer, allow the device:
 
    ```sh
-   cd ember-units/ember-server/server
+   cd ember-units/ember-server
    cargo run -- owner devices add <peer id> phone
    ```
 

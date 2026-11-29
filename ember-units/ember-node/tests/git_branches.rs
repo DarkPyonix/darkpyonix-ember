@@ -34,7 +34,7 @@ async fn serve(root: &Path) -> (String, reqwest::Client) {
 }
 
 async fn fixture() -> Fx {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-branches-tests");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-branches-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     // The scratch directory sits inside this checkout's work tree; stop git's upward search there so
     // a plain directory is not found to be part of the checkout's own repository.

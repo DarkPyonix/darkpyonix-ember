@@ -50,7 +50,7 @@ the matching tag (`ose-v<the tag in VERSION>`); running `./install-ose.sh` besid
 the archive for the machine with curl, checks it against the release's `SHA256SUMS`, unpacks it into
 `~/.local/share` and prints the launcher path. The OSE manager finds it there without
 `EMBER_OSE_SERVER`. When no OSE is found, the IDE target's reason and the extension routes say so and
-name this step. In a checkout, `ember-units/ember-server/server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
+name this step. In a checkout, `ember-units/ember-server/scripts/install-ose.sh` reads `.github/scripts/ose/VERSION`.
 
 Old "OSE build" runs with no jobs (2026-11-06 to 11-14, all `pull_request` on `release`): the
 release-sync pull requests (#964 and earlier) were opened by `github-actions[bot]`, and the
@@ -322,7 +322,7 @@ Server flags used here (from upstream `src/vs/server/node/serverEnvironmentServi
 
 ## Known limits when `ember-server` or `ember-node` runs it
 
-The OSE manager (`ember-units/ember-node/node/src/ose.rs`, SPEC FR-W4a) starts one `dpx-ose-server` per project
+The OSE manager (`ember-units/ember-node/src/ose.rs`, SPEC FR-W4a) starts one `dpx-ose-server` per project
 folder. Two limits are known and not fixed (#896):
 
 - **OSE children are killed only on a graceful stop.** The manager kills them when it is dropped.

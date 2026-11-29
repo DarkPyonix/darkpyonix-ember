@@ -31,7 +31,7 @@ struct Fixture {
 }
 
 fn scratch() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.scratch/git-timeout-tests");
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-timeout-tests");
     std::fs::create_dir_all(&p).unwrap();
     p.canonicalize().unwrap()
 }

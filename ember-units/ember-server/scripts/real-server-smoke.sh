@@ -25,7 +25,7 @@ set -euo pipefail
 export EMBER_KEYSTORE="${EMBER_KEYSTORE:-file}"
 
 D="$(cd "$(dirname "$0")" && pwd)"
-R="$(cd "$D/../../../.." && pwd)"
+R="$(cd "$D/../../.." && pwd)"
 SMOKE_DIR="${SMOKE_DIR:-$R/.scratch/real-server-smoke}"
 MODEL="${SMOKE_CLAUDE_MODEL:-haiku}"
 PROJECT_LIVE="smoke-real"
@@ -76,8 +76,8 @@ build_help() {
 
 Build them once (one build at a time, AGENTS.md), from $R:
 
-  (cd ember-units/ember-server/server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
-  (cd ember-units/ember-node/node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
+  (cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
+  (cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
   (cd ember-units/ember-client/app    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
 
 Or point at existing binaries: EMBER_SERVER_BIN, EMBER_NODE_BIN, EMBER_APP_BIN.
@@ -440,7 +440,7 @@ cmd_check() {
   # agents stop, all three sessions are rejoined, and every turn completes without losing ticks.
   local sdir; sdir="$(dirname "$SERVER_BIN")"
   if [ -x "$sdir/ember-shim" ]; then
-    SMOKE_CLAUDE_BIN="$R/ember-units/ember-server/server/tests/fixtures/claude/fake-claude-ticks.sh"
+    SMOKE_CLAUDE_BIN="$R/ember-units/ember-server/tests/fixtures/claude/fake-claude-ticks.sh"
     stop_pid "$RUN/server.pid" ember-server >/dev/null
     start_server >/dev/null
     local S1 S2 S3 m pid1 pid2 pid3

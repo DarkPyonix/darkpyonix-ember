@@ -7,7 +7,7 @@
 //! does not trust the write: it executes the script once with a marker argument that makes it exit
 //! at once, retries while that fails with ETXTBSY, and only then moves it into place.
 //!
-//! This is a copy of `ember-units/ember-server/server/tests/common/mod.rs` (the crates share no test support).
+//! This is a copy of `ember-units/ember-server/tests/common/mod.rs` (the crates share no test support).
 #![allow(dead_code)]
 
 use std::io::Write;

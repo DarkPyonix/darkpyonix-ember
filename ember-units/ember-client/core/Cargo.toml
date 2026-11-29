@@ -38,8 +38,8 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots", "reqwest/rustls-tls"]
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
-ember-node = { path = "../../ember-node/node" }
-ember-server = { path = "../../ember-server/server" }
+ember-node = { path = "../../ember-node" }
+ember-server = { path = "../../ember-server" }
 ember-transport = { path = "../../../drivers/ember-network/transport", default-features = false, features = ["http", "letify"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

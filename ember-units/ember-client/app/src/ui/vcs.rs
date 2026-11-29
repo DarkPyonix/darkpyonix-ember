@@ -2333,7 +2333,7 @@ pub fn review_button_label(action: GitPrReviewAction, armed: bool) -> &'static s
 }
 
 /// The node's Korean line for a merge refused because the head moved (409). Copied from
-/// `ember-units/ember-node/node/src/git_prs.rs` (the `GitError::Conflict` of the merge); a test pins the stem.
+/// `ember-units/ember-node/src/git_prs.rs` (the `GitError::Conflict` of the merge); a test pins the stem.
 pub const STALE_HEAD_TEXT: &str = "풀 리퀘스트가 바뀌었습니다";
 
 /// Whether an error line says the head moved since the detail was read.
@@ -5869,11 +5869,11 @@ rename to new.txt
 
     #[test]
     fn fr_g11_a_stale_head_error_is_recognised() {
-        // The node's line, from ember-units/ember-node/node/src/git_prs.rs (the merge's head check).
+        // The node's line, from ember-units/ember-node/src/git_prs.rs (the merge's head check).
         let node = "풀 리퀘스트가 바뀌었습니다. 다시 불러온 뒤 병합하세요.";
         assert!(is_stale_head(node));
         assert!(!is_stale_head("CI 체크가 실패했습니다."));
-        assert!(include_str!("../../../../ember-node/node/src/git_prs.rs").contains(STALE_HEAD_TEXT));
+        assert!(include_str!("../../../../ember-node/src/git_prs.rs").contains(STALE_HEAD_TEXT));
     }
 
     #[test]

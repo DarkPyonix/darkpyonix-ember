@@ -2,8 +2,8 @@
 //! and a session's current computer (FR-X3), "Open IDE" targets (FR-L7), and session creation
 //! with an account. Projects and computer assignment (FR-L4), session metadata, search and
 //! export (FR-L9, FR-S4) go through `ember_client` (`Client::patch_session`,
-//! `Client::assign_computer`, `Client::search`, `Api::export_session`). Shapes mirror `ember-units/ember-server/server/src/{accounts,computers}/api.rs` and
-//! `ember-units/ember-server/server/src/api/ide.rs`, decoded tolerantly (unknown fields ignored, optional ones
+//! `Client::assign_computer`, `Client::search`, `Api::export_session`). Shapes mirror `ember-units/ember-server/src/{accounts,computers}/api.rs` and
+//! `ember-units/ember-server/src/api/ide.rs`, decoded tolerantly (unknown fields ignored, optional ones
 //! defaulted) like `ember_client::wire`.
 //!
 //! TODO(ember-client): move these into `ember_client::api` once the client crate grows them;
@@ -201,7 +201,7 @@ pub struct SwitchOutcome {
     pub notice: Option<String>,
 }
 
-/// One "Open IDE" target (`ember-units/ember-server/server/src/api/ide.rs` `Target`).
+/// One "Open IDE" target (`ember-units/ember-server/src/api/ide.rs` `Target`).
 ///
 /// The VS Code target comes as `{kind: "vscode"}` with no `available`, no `reason` and no launch
 /// (SPEC `FR-W4c` (1b), INTENT D55): VS Code is always offered, its OSE starts when it is picked
@@ -921,7 +921,7 @@ pub struct GallerySearch {
     pub extensions: Vec<GalleryExtension>,
 }
 
-/// Extension management for the Ember 에디터 (FR-L31.14, `ember-units/ember-server/server/src/api/ide_extensions.rs`).
+/// Extension management for the Ember 에디터 (FR-L31.14, `ember-units/ember-server/src/api/ide_extensions.rs`).
 impl ServerApi {
     /// `GET /api/ide/extensions/search`: the server asks Open VSX; the client never does.
     pub async fn ide_extension_search(&self, q: &str, offset: u64) -> ServerResult<GallerySearch> {

@@ -150,9 +150,9 @@ hub's `GET /devices/{id}/addresses` lists it in `relay_urls`
 | `drivers/ember-network/transport/src/iroh_backend.rs` | `enable_hub` (iroh `PkarrPublisher` + token-switchable `HubResolver`), `set_directory_token`, `set_relays`. |
 | `drivers/ember-network/transport/src/key.rs` | `SecretKey::sign`, `PeerId::verify` (the link proof of possession). |
 | `drivers/ember-network/hub/` (`ember-hub`, new) | `HubConfig` (`EMBER_HUB_URL`, default `https://api.darkpyonix.dev`; relay and directory from `/config` via `discover`, else no relay (none is derived any more); override `EMBER_HUB_RELAY_URL`; `EMBER_RELAY_URL` wins), `HubInfo`, `HubClient` (`config`, `devices_since`), `DeviceWatcher`, `DeviceLink`, `Registration` / `RegistrationFile` (0600), `check_registration` / `watch_registration` / `watch_registration_with`, `z32`, `fake::FakeHub` (the PR #34 contract: `/config`, versioned weak `ETag` + `?wait=0..25`, `device_removed` / `invalid_credentials`, resolve tokens, `PATCH`, self-removal, readmit, link status, `client` role). |
-| `ember-units/ember-server/server/src/hub/` | `ServerHub`: link as `main_server` (resumed after a restart), device and resolve tokens sealed with `secret.key` in `hub_registration` (migrations 10 and 11), revocation watch (long-poll, else 60 s), app record, device list, add computer, approve codes, devices sync, leave. `api::router` (status, devices, add computer: also over the transport) and `api::admin_router` (link, check, forget, remove, codes, sync: TCP only). |
-| `ember-units/ember-server/server/src/devices/` | `source` column (`local` / `hub`), `Devices::sync_from_hub`. |
-| `ember-units/ember-node/node/src/hub.rs` | `ember-node hub register|status|forget [--local]`, `<state dir>/hub.json` (+ `hub-link.json` while waiting), app record, transport config from the registration, watch (revocation → `revoked_at`, token cleared), `EMBER_NODE_HUB_ALLOW_SERVERS=1` admits the account's main servers. SIGHUP picks up a new registration. |
+| `ember-units/ember-server/src/hub/` | `ServerHub`: link as `main_server` (resumed after a restart), device and resolve tokens sealed with `secret.key` in `hub_registration` (migrations 10 and 11), revocation watch (long-poll, else 60 s), app record, device list, add computer, approve codes, devices sync, leave. `api::router` (status, devices, add computer: also over the transport) and `api::admin_router` (link, check, forget, remove, codes, sync: TCP only). |
+| `ember-units/ember-server/src/devices/` | `source` column (`local` / `hub`), `Devices::sync_from_hub`. |
+| `ember-units/ember-node/src/hub.rs` | `ember-node hub register|status|forget [--local]`, `<state dir>/hub.json` (+ `hub-link.json` while waiting), app record, transport config from the registration, watch (revocation → `revoked_at`, token cleared), `EMBER_NODE_HUB_ALLOW_SERVERS=1` admits the account's main servers. SIGHUP picks up a new registration. |
 
 ### Server API
 
@@ -195,7 +195,7 @@ A revoked registration answers `410 Gone`; the hub being off (no `EMBER_TRANSPOR
   `/pkarr` and dial by peer id alone (resolving with resolve tokens); an unregistered endpoint is
   not stored, a tokenless one or one with a device token resolves nothing, the resolve token set
   at runtime works.
-- `ember-units/ember-server/server/tests/hub.rs`: link via API (sealed token), add a computer from the device list and
+- `ember-units/ember-server/tests/hub.rs`: link via API (sealed token), add a computer from the device list and
   reach it over the (fake) transport, approve a node's code, devices sync + revocation through
   it, revocation detected by `check`, by any hub call, and the watcher; the long-poll watcher
   (60 s period) syncs a new device and stops on removal within 2 s; a rejected token is not a
@@ -203,7 +203,7 @@ A revoked registration answers `410 Gone`; the hub being off (no `EMBER_TRANSPOR
   `main_server` code answers 403 with the browser link; leaving removes the server on the hub
   (`?local=1` does not); a link pending at restart is resumed; a removed server relinks after
   readmission; 503 when off.
-- `ember-units/ember-node/node/tests/hub.rs`: `register` writes 0600 `hub.json` and configures the transport (and the
+- `ember-units/ember-node/tests/hub.rs`: `register` writes 0600 `hub.json` and configures the transport (and the
   discovered legacy relay, with no derived relay when `/config` is `404`), resolving with the resolve
   token, reporting its app; removal marks `revoked_at` and drops hub-admitted servers (through
   the long-poll); re-registering is refused until readmitted, then works; an old registration

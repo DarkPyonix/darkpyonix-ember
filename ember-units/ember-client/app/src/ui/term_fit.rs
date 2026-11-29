@@ -243,7 +243,7 @@ mod tests {
     fn fr_l31_20_fitted_size_goes_out_as_the_node_resize_message() {
         let (cols, rows) = fit(1000.0, 300.0, PANEL_CELL, PANEL_PADDING).unwrap();
         let frame: serde_json::Value = serde_json::from_str(&crate::terminal_stream::resize_frame(cols, rows)).unwrap();
-        // `TermInput::Resize { size: PtySize }` in ember-units/ember-node/node/src/proto.rs, tagged by `type`.
+        // `TermInput::Resize { size: PtySize }` in ember-units/ember-node/src/proto.rs, tagged by `type`.
         assert_eq!(frame, serde_json::json!({ "type": "resize", "size": { "rows": 12, "cols": 124 } }));
     }
 }

@@ -790,9 +790,8 @@ impl std::error::Error for Said {}
 /// `ember-node enrol …`: parse, run on the real terminal.
 pub async fn cli(args: &[String]) -> anyhow::Result<()> {
     let mut opts = parse_args(args, crate::config::default_state_dir())?;
-    if !opts.transport && crate::transport::TransportMode::from_env()?.transport() {
-        opts.transport = true;
-    }
+    // Every node is on the transport (FR-X9h), so an enrolment always reports its peer id.
+    opts.transport = true;
     let mut io = StdIo;
     match run(opts, &mut io).await {
         Ok(_) => Ok(()),
@@ -1223,7 +1222,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             ));
         }
     }
-    io.say("Start the node with: ember-node (add EMBER_NODE_TRANSPORT=1 to serve over the transport).");
+    io.say("Start the node with: ember-node.");
     if let Some(text) = sync_warning {
         return Err(anyhow::Error::new(Said(text)));
     }

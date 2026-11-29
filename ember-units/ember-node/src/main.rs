@@ -19,9 +19,9 @@ use ember_network::transport::PeerGate;
 ///   `$HOME/.ember/node`)
 /// - `EMBER_NODE_KEEP_PTY=0`: do not start PTY keepers (terminal sessions end with the daemon)
 /// - `EMBER_NODE_CODEX_BIN`: codex binary for `/exec-server` (default `codex` on `PATH`)
-/// - `EMBER_NODE_TRANSPORT`: `1` also serves the API over the peer-to-peer transport (service
-///   `ember-node`, key in `<state dir>/transport.key`), `only` serves it there instead of TCP;
-///   the peer id and address are printed at start
+/// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work` and the API on
+///   `ember-node`, key in `<state dir>/transport.key`; the peer id and address are printed at
+///   start. `EMBER_NODE_TRANSPORT=only` drops the TCP listener; no value turns the transport off
 /// - `EMBER_NODE_ALLOWED_PEERS` and `<state dir>/allowed-peers`: peer ids (ember servers) allowed
 ///   to connect over the transport (FR-N3); SIGHUP reloads the file and disconnects removed peers
 /// - `EMBER_RELAY_URL`: relay server(s) for the transport (overrides the hub's relay)
@@ -82,7 +82,7 @@ async fn serve() -> anyhow::Result<()> {
     let cfg = NodeConfig::from_env()?;
     let state_dir = cfg.state_dir.clone();
     let token = cfg.token.clone();
-    let mode = transport::TransportMode::from_env_or_state(state_dir.as_deref())?;
+    let mode = transport::TransportMode::from_env();
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
@@ -113,7 +113,8 @@ async fn serve() -> anyhow::Result<()> {
     }
 
     let mut bound = None;
-    if mode.transport() {
+    // Every node is on the transport (FR-X9h): it takes work only from its enrolled server.
+    {
         let dir = state_dir.clone().ok_or_else(|| {
             anyhow::anyhow!("{} needs a state dir for its key (EMBER_NODE_STATE_DIR or HOME)", transport::ENABLE_ENV)
         })?;
@@ -179,7 +180,7 @@ async fn serve() -> anyhow::Result<()> {
                 }
             });
         }
-        // The work receiver (FR-X9a) beside the HTTP routes while their callers move to it.
+        // The work receiver (FR-X9a), beside the HTTP routes of the groups that have not moved.
         let taking_work = ember_node::work::serve(&t, node.clone(), gate.clone())?;
         servers.push(Box::pin(async move {
             taking_work.await;

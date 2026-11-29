@@ -11,9 +11,10 @@
 //! the node side. The bearer token is still required on top.
 //!
 //! Configuration:
-//! - `EMBER_NODE_TRANSPORT`: `1`/`on` serves the transport in addition to TCP, `only` instead
-//!   of TCP (then no `local.json` is written and `ember-term` cannot find the daemon); unset/`0`
-//!   is TCP only.
+//! - The transport always runs (SPEC `FR-X9h`): no setting turns it off.
+//!   `EMBER_NODE_TRANSPORT=only` serves it instead of the TCP listener (then no `local.json` is
+//!   written and `ember-term` cannot find the daemon); anything else keeps the TCP listener of
+//!   the routes that are not work yet beside it.
 //! - `<state dir>/transport.key`: the node's persistent identity (created on first start, 0600).
 //! - `EMBER_RELAY_URL`: relay servers (see `ember_network::transport::RELAY_URL_ENV`); overrides the hub's.
 //! - `<state dir>/hub.json`: the node's darkpyonix.dev registration (`ember-node hub register`,
@@ -36,61 +37,40 @@ pub const ALLOWED_PEERS_ENV: &str = "EMBER_NODE_ALLOWED_PEERS";
 pub const ALLOWED_PEERS_FILE: &str = "allowed-peers";
 pub const KEY_FILE: &str = "transport.key";
 
-/// Which listeners the daemon runs.
+/// Which listeners the daemon runs beside its transport, which always runs (SPEC `FR-X9h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportMode {
-    /// TCP only (default).
-    Off,
-    /// TCP and the transport.
+    /// The transport and the TCP listener (default).
     Also,
     /// The transport only.
     Only,
 }
 
 impl TransportMode {
-    pub fn parse(value: &str) -> anyhow::Result<Self> {
-        Ok(match value.trim().to_ascii_lowercase().as_str() {
-            "" | "0" | "off" | "false" | "no" => Self::Off,
-            "1" | "on" | "true" | "yes" => Self::Also,
+    /// `only` is [`TransportMode::Only`]; every other value, including one that used to turn
+    /// the transport off, is [`TransportMode::Also`], because a node always runs its transport.
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
             "only" => Self::Only,
-            other => anyhow::bail!("{ENABLE_ENV}={other:?}: expected 0, 1 or only"),
-        })
-    }
-
-    pub fn from_env() -> anyhow::Result<Self> {
-        Self::parse(&std::env::var(ENABLE_ENV).unwrap_or_default())
-    }
-
-    /// Reads [`ENABLE_ENV`]; when it is unset (empty, not explicitly `0`/`off`/`false`/`no`) and
-    /// `state_dir` holds both an enrolment with a `server_peer_id` and a `transport.key`, enables
-    /// the transport automatically (`Also`) so a transport-enrolled node serves over the transport
-    /// without needing `EMBER_NODE_TRANSPORT=1` on every start.
-    pub fn from_env_or_state(state_dir: Option<&Path>) -> anyhow::Result<Self> {
-        let raw = std::env::var(ENABLE_ENV).unwrap_or_default();
-        if !raw.trim().is_empty() {
-            return Self::parse(&raw);
-        }
-        if let Some(dir) = state_dir {
-            // A key moved to the OS keystore leaves `transport.key.migrated` (FR-S13).
-            let has_key = dir.join(KEY_FILE).is_file()
-                || ember_network::node_proto::keystore::migrated_marker(&dir.join(KEY_FILE)).is_file();
-            let has_server_peer = crate::enrol::read_enrolment(dir)
-                .ok()
-                .flatten()
-                .is_some_and(|e| e.server_peer_id.is_some());
-            if has_key && has_server_peer {
-                return Ok(Self::Also);
+            "" | "1" | "on" | "true" | "yes" => Self::Also,
+            other => {
+                tracing::warn!("{ENABLE_ENV}={other:?} does not turn the transport off (FR-X9h); serving it beside TCP");
+                Self::Also
             }
         }
-        Ok(Self::Off)
+    }
+
+    pub fn from_env() -> Self {
+        Self::parse(&std::env::var(ENABLE_ENV).unwrap_or_default())
     }
 
     pub fn tcp(self) -> bool {
         self != Self::Only
     }
 
+    /// Always true: no mode turns the transport off (SPEC `FR-X9h`).
     pub fn transport(self) -> bool {
-        self != Self::Off
+        true
     }
 }
 
@@ -161,11 +141,18 @@ mod tests {
     use ember_network::transport::SecretKey;
 
     #[test]
+    fn fr_x9h_no_setting_turns_the_transport_off() {
+        for value in ["", "0", "off", "false", "no", "1", "on", "only", "maybe"] {
+            assert!(TransportMode::parse(value).transport(), "{value:?} turned the transport off");
+        }
+        assert!(TransportMode::parse("").tcp());
+        assert!(!TransportMode::parse("only").tcp());
+    }
+
+    #[test]
     fn modes_and_peer_lists_parse() {
-        assert_eq!(TransportMode::parse("").unwrap(), TransportMode::Off);
-        assert_eq!(TransportMode::parse("1").unwrap(), TransportMode::Also);
-        assert_eq!(TransportMode::parse("only").unwrap(), TransportMode::Only);
-        assert!(TransportMode::parse("maybe").is_err());
+        assert_eq!(TransportMode::parse("1"), TransportMode::Also);
+        assert_eq!(TransportMode::parse("only"), TransportMode::Only);
 
         let a = SecretKey::generate().peer_id();
         let b = SecretKey::generate().peer_id();
@@ -177,24 +164,5 @@ mod tests {
         assert!(allowed_peers(Some(dir.path())).unwrap().is_empty() || std::env::var(ALLOWED_PEERS_ENV).is_ok());
         std::fs::write(allowed_peers_file(dir.path()), format!("{b}\n")).unwrap();
         assert!(allowed_peers(Some(dir.path())).unwrap().contains(&b));
-
-        // When EMBER_NODE_TRANSPORT is unset, a state dir with transport.key and an enrol.json
-        // carrying server_peer_id enables the transport automatically.
-        if std::env::var(ENABLE_ENV).unwrap_or_default().trim().is_empty() {
-            assert_eq!(TransportMode::from_env_or_state(Some(dir.path())).unwrap(), TransportMode::Off);
-            let _ = SecretKey::load_or_generate(dir.path().join(KEY_FILE)).unwrap();
-            let lock = crate::enrol::lock_state_dir(dir.path()).unwrap();
-            let sid = a.to_string();
-            let enrol = crate::enrol::Enrolment {
-                server: "http://127.0.0.1:8742".into(),
-                node_token: "tok_test_token_1234567890".into(),
-                server_peer_id: Some(sid.clone()),
-                name: "nat-box".into(),
-                computer_id: "c-1".into(),
-                enrolled_ms: 1,
-            };
-            crate::enrol::write_enrolment(&lock, &enrol, Some(&sid), false).unwrap();
-            assert_eq!(TransportMode::from_env_or_state(Some(dir.path())).unwrap(), TransportMode::Also);
-        }
     }
 }

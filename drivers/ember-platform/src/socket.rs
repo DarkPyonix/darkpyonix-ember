@@ -206,90 +206,21 @@ pub fn short_name(prefix: &str, key: &[u8]) -> String {
     format!("{prefix}-{}.sock", hex::encode(&digest[..6]))
 }
 
-/// Test support (feature `test-support`, SPEC FR-D3a): a short socket directory inside the
-/// repository, so no test binds a socket under `/tmp` or the product default.
-#[cfg(feature = "test-support")]
-pub mod testing {
-    use std::os::unix::fs::DirBuilderExt;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::OnceLock;
-
-    /// `<main checkout>/.scratch/s`: the main checkout, not the worktree, because a worktree's
-    /// path is often too deep for `sun_path`. Found with `git rev-parse --git-common-dir` from
-    /// this crate's folder, which every worktree shares.
-    pub fn scratch_root() -> &'static Path {
-        static ROOT: OnceLock<PathBuf> = OnceLock::new();
-        ROOT.get_or_init(|| {
-            let out = std::process::Command::new("git")
-                .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .output()
-                .expect("git rev-parse --git-common-dir runs (tests keep their sockets in the repository)");
-            assert!(out.status.success(), "git rev-parse --git-common-dir: {}", String::from_utf8_lossy(&out.stderr));
-            let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            let main = common.parent().expect("the common git dir has a parent").to_path_buf();
-            main.join(".scratch").join("s")
-        })
-    }
-
-    /// A fresh socket directory `<main checkout>/.scratch/s/<8 hex>`, mode 0700, removed with
-    /// everything in it on drop. Pass [`ScratchSocketDir::path`] where an API takes a socket
-    /// directory, and set it as `EMBER_SOCKET_DIR` only on child processes.
-    pub struct ScratchSocketDir {
-        path: PathBuf,
-    }
-
-    impl ScratchSocketDir {
-        pub fn new() -> ScratchSocketDir {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let root = scratch_root();
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).expect("create .scratch/s");
-            loop {
-                let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                let tag = (std::process::id().wrapping_mul(2654435761)).wrapping_add(n.wrapping_mul(40503));
-                let path = root.join(format!("{tag:08x}"));
-                match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-                    Ok(()) => return ScratchSocketDir { path },
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => panic!("create {}: {e}", path.display()),
-                }
-            }
-        }
-
-        pub fn path(&self) -> &Path {
-            &self.path
-        }
-    }
-
-    impl Default for ScratchSocketDir {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl Drop for ScratchSocketDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A directory inside the repository for the directory checks (no test writes under `/tmp`).
-    fn tempdir() -> testing::ScratchSocketDir {
-        testing::ScratchSocketDir::new()
+    fn tempdir() -> crate::test_support::ScratchSocketDir {
+        crate::test_support::ScratchSocketDir::new()
     }
 
     #[test]
     fn fr_d3a_test_socket_dir_is_short_private_and_in_the_repository() {
         let t = tempdir();
         let path = t.path().to_path_buf();
-        assert!(path.starts_with(testing::scratch_root()));
-        assert!(testing::scratch_root().ends_with(".scratch/s"));
+        assert!(path.starts_with(crate::test_support::scratch_root()));
+        assert!(crate::test_support::scratch_root().ends_with(".scratch/s"));
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
         assert!(path.join("agent/mount-0123456789ab.sock").as_os_str().len() <= max_path_len(), "{}", path.display());
         let other = tempdir();

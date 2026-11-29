@@ -11,6 +11,8 @@
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
 //! - [`socket`] (unix): the per-user unix socket directory and the length check before a bind
 //!   (SPEC FR-D3a).
+//! - `test_support` (feature `test-support`): a short socket directory inside the repository
+//!   for tests (SPEC FR-D3a).
 //! - [`types`]: the value types these take and return.
 
 pub mod envinfo;
@@ -21,4 +23,6 @@ pub mod ports;
 pub mod pty;
 #[cfg(unix)]
 pub mod socket;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod types;

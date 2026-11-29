@@ -172,7 +172,7 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, Respon
 async fn update_access(
     State(tools): State<Tools>,
     Path((kind, id)): Path<(ToolKind, String)>,
-    parts: axum::http::request::Parts,
+    ext: axum::http::Extensions,
     Json(change): Json<AccessChange>,
 ) -> Result<Json<AccessPolicy>, Response> {
     if !change.valid() {
@@ -200,7 +200,7 @@ async fn update_access(
     if !exists {
         return Err(error(StatusCode::NOT_FOUND, "not_found", "Tool not found"));
     }
-    let actor = crate::editor_settings::caller_name(&parts.extensions);
+    let actor = crate::editor_settings::caller_name(&ext);
     let policy = access::update(&tools.store, kind, &id, change, &actor).map_err(storage_error)?;
     Ok(Json(policy))
 }

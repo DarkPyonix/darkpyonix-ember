@@ -27,7 +27,9 @@ async fn request(app: &Router, method: Method, uri: &str, body: Value) -> (Statu
         .unwrap();
     let status = response.status();
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&body).unwrap())
+    let value = serde_json::from_slice(&body)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&body).into_owned()));
+    (status, value)
 }
 
 #[tokio::test]
@@ -68,8 +70,12 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
     assert_eq!(catalogue["integrations"][0]["id"], "github");
     assert_eq!(catalogue["mcp_servers"][0]["command"], "mcp-example");
     assert_eq!(catalogue["mcp_servers"][0]["transport"], "stdio");
+    assert_eq!(catalogue["mcp_servers"][0]["detail"], "stdio · mcp-example");
+    assert_eq!(catalogue["mcp_servers"][0]["access"]["default"], "allow");
     assert_eq!(catalogue["clis"][0]["command"], "gh");
     assert_eq!(catalogue["clis"][0]["node_override"], "NODE_GH");
+    assert_eq!(catalogue["clis"][0]["detail"], "/opt/tools/bin/gh");
+    assert_eq!(catalogue["clis"][0]["access"]["default"], "ask");
     assert!(!catalogue
         .to_string()
         .contains("must-not-appear-in-the-tools-catalogue"));
@@ -111,8 +117,8 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
     let (status, policy) = request(
         &app,
         Method::PUT,
-        "/api/tools/integration/github/access",
-        json!({"scope": "project", "project": "alpha", "mode": "deny"}),
+        "/api/tools/integrations/github/access",
+        json!({"scope": "project", "id": "alpha", "mode": "deny"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -131,6 +137,40 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
     assert_eq!(actor, "Tools operator");
     assert!(serde_json::from_str::<Value>(&before).unwrap()["projects"]["alpha"].is_null());
     assert_eq!(serde_json::from_str::<Value>(&after).unwrap(), policy);
+
+    let uri = "/api/tools/integrations/github/access";
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            uri,
+            json!({"scope": "project", "id": "alpha"})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            uri,
+            json!({"scope": "default", "mode": null})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    let (status, policy) = request(
+        &app,
+        Method::PUT,
+        uri,
+        json!({"scope": "project", "id": "alpha", "mode": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(policy["projects"], json!({}));
+    assert_eq!(policy["default"], "ask");
 }
 
 #[tokio::test]
@@ -183,12 +223,12 @@ async fn fr_s14_only_the_allowed_project_agent_pair_gets_mcp_at_start() {
     );
     mcp.install(&sessions);
     let app = tools::router(store, mcp);
-    let uri = format!("/api/tools/mcp/{}/access", entry.id);
+    let uri = format!("/api/tools/mcp_servers/{}/access", entry.id);
 
     for policy in [
         json!({"scope": "default", "mode": "ask"}),
-        json!({"scope": "project", "project": "alpha", "mode": "allow"}),
-        json!({"scope": "agent", "agent": "scripted", "mode": "allow"}),
+        json!({"scope": "project", "id": "alpha", "mode": "allow"}),
+        json!({"scope": "agent", "id": "scripted", "mode": "allow"}),
     ] {
         assert_eq!(
             request(&app, Method::PUT, &uri, policy).await.0,
@@ -220,7 +260,7 @@ async fn fr_s14_only_the_allowed_project_agent_pair_gets_mcp_at_start() {
         &app,
         Method::PUT,
         &uri,
-        json!({"scope": "agent", "agent": "scripted", "mode": "deny"}),
+        json!({"scope": "agent", "id": "scripted", "mode": "deny"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

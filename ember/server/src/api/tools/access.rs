@@ -65,10 +65,12 @@ impl AccessPolicy {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum ToolKind {
+    #[serde(rename = "integrations")]
     Integration,
+    #[serde(rename = "mcp_servers")]
     Mcp,
+    #[serde(rename = "clis")]
     Cli,
 }
 
@@ -98,21 +100,27 @@ pub(crate) enum AccessChange {
         mode: AccessMode,
     },
     Project {
-        project: String,
+        id: String,
+        #[serde(deserialize_with = "required_mode")]
         mode: Option<AccessMode>,
     },
     Agent {
-        agent: String,
+        id: String,
+        #[serde(deserialize_with = "required_mode")]
         mode: Option<AccessMode>,
     },
+}
+
+// JSON null resets an override. An omitted field is an invalid request.
+fn required_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AccessMode>, D::Error> {
+    Option::deserialize(d)
 }
 
 impl AccessChange {
     pub fn valid(&self) -> bool {
         let subject = match self {
             Self::Default { .. } => return true,
-            Self::Project { project, .. } => project,
-            Self::Agent { agent, .. } => agent,
+            Self::Project { id, .. } | Self::Agent { id, .. } => id,
         };
         !subject.trim().is_empty() && subject.len() <= 256 && !subject.chars().any(char::is_control)
     }
@@ -127,8 +135,8 @@ impl AccessChange {
         }
         match self {
             Self::Default { mode } => policy.default = mode,
-            Self::Project { project, mode } => set(&mut policy.projects, project, mode),
-            Self::Agent { agent, mode } => set(&mut policy.agents, agent, mode),
+            Self::Project { id, mode } => set(&mut policy.projects, id, mode),
+            Self::Agent { id, mode } => set(&mut policy.agents, id, mode),
         }
     }
 }

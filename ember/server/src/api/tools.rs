@@ -68,6 +68,10 @@ struct WithAccess<T> {
     #[serde(flatten)]
     entry: T,
     access: AccessPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -125,6 +129,8 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, Respon
     for entry in mcp_entries {
         let policy = with_access(ToolKind::Mcp, &entry.id)?;
         mcp_servers.push(WithAccess {
+            state: (!entry.enabled).then_some("off"),
+            detail: Some(format!("stdio · {}", entry.command)),
             entry: McpTool {
                 id: entry.id,
                 name: entry.name,
@@ -139,9 +145,16 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, Respon
     let mut registered = Vec::with_capacity(clis.len());
     for cli in clis {
         let policy = with_access(ToolKind::Cli, &cli.id)?;
+        let detail = match (&cli.version, &cli.server_path) {
+            (Some(version), Some(path)) => Some(format!("{version} · {path}")),
+            (Some(detail), None) | (None, Some(detail)) => Some(detail.clone()),
+            (None, None) => None,
+        };
         registered.push(WithAccess {
             entry: cli,
             access: policy,
+            state: None,
+            detail,
         });
     }
     Ok(Json(Catalogue {
@@ -152,6 +165,8 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, Respon
                 status_path: "/api/integrations/github",
             },
             access: with_access(ToolKind::Integration, "github")?,
+            state: None,
+            detail: None,
         }],
         mcp_servers,
         clis: registered,

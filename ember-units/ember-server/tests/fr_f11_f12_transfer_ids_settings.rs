@@ -9,7 +9,7 @@ use base64::Engine;
 use ember_server::devices::Devices;
 use ember_server::store::Store;
 use ember_server::transfers::{self, TransferManager};
-use ember_transport::{PeerId, SecretKey};
+use ember_network::transport::{PeerId, SecretKey};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;

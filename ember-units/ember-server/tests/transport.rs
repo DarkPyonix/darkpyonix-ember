@@ -21,9 +21,9 @@ use ember_server::events::SessionStatus;
 use ember_server::session::Sessions;
 use ember_server::store::{SessionRecord, Store};
 use ember_server::transport::{self as server_transport, ServerTransport, SERVER_SERVICE};
-use ember_transport::http::http1_handshake;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{Dialer, PeerAddr, PeerGate, Transport};
+use ember_network::transport::http::http1_handshake;
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerAddr, PeerGate, Transport};
 use http_body_util::{BodyExt, Full};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -141,7 +141,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(gpu["url"], "");
     let gpu_id = gpu["id"].as_str().unwrap().to_string();
     // … or by bare peer id (another peer: the same peer id twice is refused, C5); url and peer together are refused.
-    let other_peer = ember_transport::SecretKey::generate().peer_id().to_string();
+    let other_peer = ember_network::transport::SecretKey::generate().peer_id().to_string();
     let (st, _) = call(&app, Method::POST, "/api/computers", Some(json!({ "name": "gpu2", "peer": other_peer, "token": TOKEN }))).await;
     assert_eq!(st, StatusCode::CREATED);
     // The node's own peer id is already registered as "gpu": a second computer with it is a 400.

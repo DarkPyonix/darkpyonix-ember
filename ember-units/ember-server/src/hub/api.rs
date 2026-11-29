@@ -32,8 +32,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_hub::{HubError, LinkError, RegistrationState};
-use ember_transport::PeerId;
+use ember_network::hub::{HubError, LinkError, RegistrationState};
+use ember_network::transport::PeerId;
 use serde::Deserialize;
 use serde_json::json;
 

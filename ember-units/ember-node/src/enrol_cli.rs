@@ -428,7 +428,7 @@ pub(crate) fn parse_pin(raw: &str) -> anyhow::Result<Pin> {
 /// The pin as four groups of four, for display.
 fn pin_fingerprint(pin: &Pin) -> String {
     match pin {
-        Pin::Full(p) => ember_transport::fingerprint_hex(p).unwrap_or_default(),
+        Pin::Full(p) => ember_network::transport::fingerprint_hex(p).unwrap_or_default(),
         Pin::Short(s) => (0..4).map(|i| &s[i * 4..i * 4 + 4]).collect::<Vec<_>>().join(" "),
     }
 }
@@ -453,7 +453,7 @@ pub(crate) fn check_pin(delivered: Option<&str>, pin: &Pin) -> PinResult {
                 PinResult::Mismatch
             }
         }
-        Pin::Short(s) => match ember_transport::fingerprint_hex(id) {
+        Pin::Short(s) => match ember_network::transport::fingerprint_hex(id) {
             Some(fp) if fp.replace(' ', "") == *s => PinResult::Match { short: true },
             _ => PinResult::Mismatch,
         },
@@ -919,7 +919,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             let key = crate::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
                 .map_err(|e| anyhow!("cannot load the transport key: {e}"))?;
             let id = key.peer_id().to_string();
-            own_fingerprint = ember_transport::fingerprint_hex(&id);
+            own_fingerprint = ember_network::transport::fingerprint_hex(&id);
             obj.insert("peer_id".into(), json!(id));
         }
     }
@@ -1000,7 +1000,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
         io.say(&format!(
             "Server fingerprint: {}",
             match &identity {
-                Identity::Proven(id) => ember_transport::fingerprint_hex(id).unwrap_or_default(),
+                Identity::Proven(id) => ember_network::transport::fingerprint_hex(id).unwrap_or_default(),
                 Identity::None => "(none)".into(),
                 Identity::Invalid => "(not proven)".into(),
             }
@@ -1018,7 +1018,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     if let (true, Some(id)) = (server_verified, &proven) {
         io.say(&format!(
             "The server proved the pinned identity: {}",
-            ember_transport::fingerprint_hex(id).unwrap_or_default()
+            ember_network::transport::fingerprint_hex(id).unwrap_or_default()
         ));
     }
 
@@ -1120,7 +1120,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
         ));
         bail!("the server sent an invalid credential ({e}); nothing was written");
     }
-    let delivered_fp = delivered.as_deref().and_then(ember_transport::fingerprint_hex);
+    let delivered_fp = delivered.as_deref().and_then(ember_network::transport::fingerprint_hex);
     if let Some(fp) = &delivered_fp {
         io.say(&format!("The server's transport id: {fp}"));
     }
@@ -1238,7 +1238,7 @@ mod tests {
     use std::collections::VecDeque;
 
     fn id() -> String {
-        ember_transport::SecretKey::generate().peer_id().to_string()
+        ember_network::transport::SecretKey::generate().peer_id().to_string()
     }
 
     fn args(v: &[&str]) -> Vec<String> {
@@ -1355,7 +1355,7 @@ mod tests {
         assert_eq!(parse_pin(&full).unwrap(), Pin::Full(full.clone()));
         assert_eq!(parse_pin(&format!(" {full} ")).unwrap(), Pin::Full(full.clone()));
         let short = &full[..16];
-        let spaced = ember_transport::fingerprint_hex(&full).unwrap();
+        let spaced = ember_network::transport::fingerprint_hex(&full).unwrap();
         assert_eq!(parse_pin(short).unwrap(), Pin::Short(short.to_string()));
         assert_eq!(parse_pin(&spaced).unwrap(), Pin::Short(short.to_string()));
         assert_eq!(parse_pin(&spaced.to_uppercase()).unwrap(), Pin::Short(short.to_string()));
@@ -1387,11 +1387,11 @@ mod tests {
     fn fr_c2_node_cli_check_pin_table() {
         let a = id();
         let b = id();
-        let fa = ember_transport::fingerprint_hex(&a).unwrap().replace(' ', "");
+        let fa = ember_network::transport::fingerprint_hex(&a).unwrap().replace(' ', "");
         assert_eq!(check_pin(Some(&a), &Pin::Full(a.clone())), PinResult::Match { short: false });
         assert_eq!(check_pin(Some(&a), &Pin::Short(fa.clone())), PinResult::Match { short: true });
         assert_eq!(check_pin(Some(&a), &Pin::Full(b.clone())), PinResult::Mismatch);
-        let fb = ember_transport::fingerprint_hex(&b).unwrap().replace(' ', "");
+        let fb = ember_network::transport::fingerprint_hex(&b).unwrap().replace(' ', "");
         assert_eq!(check_pin(Some(&a), &Pin::Short(fb)), PinResult::Mismatch);
         assert_eq!(check_pin(None, &Pin::Full(a.clone())), PinResult::NoIdDelivered);
         assert_eq!(check_pin(None, &Pin::Short(fa.clone())), PinResult::NoIdDelivered);
@@ -1764,14 +1764,14 @@ mod tests {
     #[test]
     fn fr_c2j_node_cli_check_identity_table() {
         use crate::enrol_seal::sign_proof;
-        let server = ember_transport::SecretKey::generate();
+        let server = ember_network::transport::SecretKey::generate();
         let sid = server.peer_id().to_string();
         let key = NodeKey::generate().public_hex();
         let proof = sign_proof(&server, "enrol-1", &key).unwrap();
         assert_eq!(check_identity(None, None, "enrol-1", &key), Identity::None);
         assert_eq!(check_identity(Some(&sid), Some(&proof), "enrol-1", &key), Identity::Proven(sid.clone()));
         // A rogue server that claims the real server's id cannot make its signature.
-        let rogue = ember_transport::SecretKey::generate();
+        let rogue = ember_network::transport::SecretKey::generate();
         let forged = sign_proof(&rogue, "enrol-1", &key).unwrap();
         assert_eq!(check_identity(Some(&sid), Some(&forged), "enrol-1", &key), Identity::Invalid);
         // A proof recorded for another enrolment or another run's key is of no use.

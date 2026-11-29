@@ -2,7 +2,7 @@
 //! observer without further configuration.
 
 use ember_server::transport::{with_main_server_roles, DEFAULT_RELAY_PORT};
-use ember_transport::{BackendKind, LetifyConfig, ObserverAddr, SecretKey, Transport, TransportConfig};
+use ember_network::transport::{BackendKind, LetifyConfig, ObserverAddr, SecretKey, Transport, TransportConfig};
 use std::time::{Duration, Instant};
 
 #[test]

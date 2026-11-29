@@ -7,7 +7,7 @@ use ember_node::config::{self, LocalEndpoint, NodeConfig};
 use ember_node::term::pty;
 use ember_node::hub;
 use ember_node::transport;
-use ember_transport::PeerGate;
+use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
 /// - `EMBER_NODE_TOKEN` (required): bearer token ember server presents

@@ -78,7 +78,7 @@ Build them once (one build at a time, AGENTS.md), from $R:
 
   (cd ember-units/ember-server && CARGO_BUILD_JOBS=2 cargo build --release --bins)   # ember-server, ember-shim, ember-a2a, ember-exec
   (cd ember-units/ember-node   && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-node
-  (cd ember-units/ember-client/app    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
+  (cd ember-units/ember-client    && CARGO_BUILD_JOBS=2 cargo build --release)          # ember-app
 
 Or point at existing binaries: EMBER_SERVER_BIN, EMBER_NODE_BIN, EMBER_APP_BIN.
 SMOKE_ALLOW_DEBUG=1 also accepts target/debug builds.

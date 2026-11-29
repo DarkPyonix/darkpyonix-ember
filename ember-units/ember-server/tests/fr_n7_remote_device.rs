@@ -17,9 +17,9 @@ use ember_server::devices::Devices;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use ember_server::transport::{self as server_transport, SERVER_SERVICE};
-use ember_transport::http::http1_handshake;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{Dialer, PeerAddr, Transport};
+use ember_network::transport::http::http1_handshake;
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerAddr, Transport};
 use http_body_util::{BodyExt, Full};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -173,7 +173,7 @@ async fn fr_n7_revoked_device_is_dropped_within_one_heartbeat_and_cannot_call_ag
 /// fail.
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n7_letify_localhost_route_call_and_revocation() {
-    use ember_transport::{BackendKind, LetifyConfig, MemoryDirectory, SecretKey, TransportConfig};
+    use ember_network::transport::{BackendKind, LetifyConfig, MemoryDirectory, SecretKey, TransportConfig};
 
     let dir = MemoryDirectory::new();
     let bind_letify = |dir: &MemoryDirectory| {
@@ -240,7 +240,7 @@ fn serve_scoped_server(net: &MemNetwork) -> (Transport, Arc<Devices>) {
 }
 
 /// A device with `scope`, dialing `server_t`.
-fn device_with(net: &MemNetwork, devices: &Devices, scope: Scope) -> (Dialer, ember_transport::PeerId) {
+fn device_with(net: &MemNetwork, devices: &Devices, scope: Scope) -> (Dialer, ember_network::transport::PeerId) {
     let t = net.transport();
     let peer = t.peer_id();
     devices.add(peer, "phone").unwrap();

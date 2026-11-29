@@ -512,7 +512,7 @@ async fn tr_accept(State(node): State<Node>, Path(id): Path<String>) -> Result<J
 async fn tr_decline(
     State(node): State<Node>,
     Path(id): Path<String>,
-) -> Result<Json<ember_transfer::store::HistoryRecord>, ApiError> {
+) -> Result<Json<ember_network::transfer::store::HistoryRecord>, ApiError> {
     Ok(Json(on_receiver(&node, move |r| r.decline(&id)).await?))
 }
 
@@ -549,11 +549,11 @@ async fn tr_resume(State(node): State<Node>, Path(id): Path<String>) -> Result<J
 async fn tr_cancel(
     State(node): State<Node>,
     Path(id): Path<String>,
-) -> Result<Json<ember_transfer::store::HistoryRecord>, ApiError> {
+) -> Result<Json<ember_network::transfer::store::HistoryRecord>, ApiError> {
     Ok(Json(on_receiver(&node, move |r| r.cancel(&id)).await?))
 }
 
-async fn tr_history(State(node): State<Node>) -> Result<Json<Vec<ember_transfer::store::HistoryRecord>>, ApiError> {
+async fn tr_history(State(node): State<Node>) -> Result<Json<Vec<ember_network::transfer::store::HistoryRecord>>, ApiError> {
     Ok(Json(on_receiver(&node, |r| r.history()).await?))
 }
 

@@ -374,7 +374,7 @@ impl NodeInfo {
     /// A short, readable form of the peer id for the owner to compare, `None` without one.
     pub fn fingerprint(&self) -> Option<String> {
         // `peer_id` passed validation as 64 hex digits of either case; the shared function wants lowercase.
-        ember_transport::fingerprint_hex(&self.peer_id.as_ref()?.to_ascii_lowercase())
+        ember_network::transport::fingerprint_hex(&self.peer_id.as_ref()?.to_ascii_lowercase())
     }
 }
 
@@ -657,7 +657,7 @@ pub trait Registrar: Send + Sync {
 #[derive(Debug, PartialEq)]
 pub enum Target {
     Url(String),
-    Peer(ember_transport::PeerId),
+    Peer(ember_network::transport::PeerId),
 }
 
 /// The address rule for a confirmed node (FR-C2c), pure so it is testable without a transport.
@@ -675,7 +675,7 @@ fn register_target(
     transport_on: bool,
     server_id: Option<&str>,
 ) -> Result<Target, RegisterError> {
-    let peer = info.peer_id.as_ref().map(|p| p.parse::<ember_transport::PeerId>().ok());
+    let peer = info.peer_id.as_ref().map(|p| p.parse::<ember_network::transport::PeerId>().ok());
     if let (Some(Some(p)), Some(own)) = (&peer, server_id) {
         if p.to_string() == own.to_ascii_lowercase() {
             return Err(RegisterError::Failed("the node's peer id is this server's own".into()));
@@ -729,7 +729,7 @@ impl Registrar for ComputersRegistrar {
         let target = register_target(info, observed_addr, self.computers.dialer().is_some(), self.server_peer_id.as_deref())?;
         let result = match target {
             Target::Url(url) => self.computers.register(name, &url, token),
-            Target::Peer(peer) => self.computers.register_peer(name, &ember_transport::PeerAddr::from(peer), token),
+            Target::Peer(peer) => self.computers.register_peer(name, &ember_network::transport::PeerAddr::from(peer), token),
         };
         match result {
             Ok(c) => {
@@ -913,7 +913,7 @@ pub struct Enrol {
     /// The server's identity key (its Ed25519 transport key), set once at construction by
     /// [`Enrol::with_server_key`]. It signs the proof in each redeem answer (FR-C2j, #541) and
     /// its public id is the pin in the minted command. `None`: no identity, no pin, no proof.
-    server_key: Option<ember_transport::SecretKey>,
+    server_key: Option<ember_network::transport::SecretKey>,
     /// The public id of `server_key` (64 lowercase hex). Never per request.
     server_identity: Option<String>,
     /// The id the `joined` delivery carries for the node's `allowed-peers`: `server_identity`
@@ -951,7 +951,7 @@ impl Enrol {
     /// cannot be malformed and cannot name a key the server does not hold.
     pub fn with_server_key(
         store: Arc<Store>,
-        server_key: Option<ember_transport::SecretKey>,
+        server_key: Option<ember_network::transport::SecretKey>,
         transport_on: bool,
     ) -> Arc<Enrol> {
         let identity = server_key.as_ref().map(|k| k.peer_id().to_string());
@@ -1675,7 +1675,7 @@ async fn mint(AxumState(s): AxumState<AppState>, Json(b): Json<MintBody>) -> Res
     // the server holds no identity key.
     if let (Some(id), Some(map)) = (s.enrol.server_peer_id(), body.as_object_mut()) {
         map.insert("server_peer_id".into(), json!(id));
-        if let Some(short) = ember_transport::fingerprint_hex(id) {
+        if let Some(short) = ember_network::transport::fingerprint_hex(id) {
             map.insert("server_fingerprint".into(), json!(short));
         }
     }
@@ -1824,8 +1824,8 @@ mod tests {
     }
 
     /// The identity key made from `seed`, and its public id (64 lowercase hex).
-    fn server_key(seed: u8) -> (ember_transport::SecretKey, String) {
-        let key = ember_transport::SecretKey::from_bytes([seed; 32]);
+    fn server_key(seed: u8) -> (ember_network::transport::SecretKey, String) {
+        let key = ember_network::transport::SecretKey::from_bytes([seed; 32]);
         let id = key.peer_id().to_string();
         (key, id)
     }
@@ -1861,7 +1861,7 @@ mod tests {
     #[test]
     fn fr_c2j_the_identity_is_derived_from_the_key_and_the_joined_id_needs_the_transport() {
         let (key, id) = server_key(0x11);
-        assert!(ember_transport::fingerprint_hex(&id).is_some(), "{id}");
+        assert!(ember_network::transport::fingerprint_hex(&id).is_some(), "{id}");
         let store = Arc::new(Store::open_in_memory().unwrap());
         let off = Enrol::with_server_key(store, Some(key.clone()), false);
         assert_eq!(off.server_peer_id(), Some(id.as_str()));
@@ -1985,7 +1985,7 @@ mod tests {
         for id in ["ab".repeat(32), format!("0123456789abcdef{}", "e".repeat(48))] {
             let mut i = info();
             i.peer_id = Some(id.clone());
-            assert_eq!(ember_transport::fingerprint_hex(&id), i.fingerprint());
+            assert_eq!(ember_network::transport::fingerprint_hex(&id), i.fingerprint());
             assert!(i.fingerprint().is_some());
         }
         assert_eq!(info().fingerprint(), None);
@@ -2091,7 +2091,7 @@ mod tests {
         let c = m.code.expose();
         assert_eq!(m.command, format!("ember-node enrol {c} --server {BASE} --server-fingerprint {id}"));
         // The full 64 hex, never the short human form.
-        let short = ember_transport::fingerprint_hex(&id).unwrap();
+        let short = ember_network::transport::fingerprint_hex(&id).unwrap();
         assert!(!m.command.contains(&short), "{}", m.command);
         assert_eq!(m.command.rsplit(' ').next().unwrap().len(), 64);
     }
@@ -2160,7 +2160,7 @@ mod tests {
         assert_eq!(b["door"], "on");
         assert_eq!(b["server"], door);
         assert_eq!(b["server_peer_id"], id);
-        assert_eq!(b["server_fingerprint"], ember_transport::fingerprint_hex(&id).unwrap());
+        assert_eq!(b["server_fingerprint"], ember_network::transport::fingerprint_hex(&id).unwrap());
         let cmd = b["command"].as_str().unwrap();
         assert!(cmd.starts_with("ember-node enrol dpe_"), "{cmd}");
         assert!(cmd.contains(&format!(" --server {door} ")), "{cmd}");
@@ -3233,7 +3233,7 @@ mod tests {
     // ---- C4: register by the node's peer id (FR-C2c) ----
 
     fn real_id() -> String {
-        ember_transport::SecretKey::generate().peer_id().to_string()
+        ember_network::transport::SecretKey::generate().peer_id().to_string()
     }
 
     fn node(url: Option<&str>, peer: Option<&str>) -> NodeInfo {
@@ -3256,7 +3256,7 @@ mod tests {
     fn fr_c2_target_peer_only_with_transport_registers_by_peer() {
         let id = real_id();
         let i = node(None, Some(&id));
-        let want: ember_transport::PeerId = id.parse().unwrap();
+        let want: ember_network::transport::PeerId = id.parse().unwrap();
         assert_eq!(register_target(&i, SRC, true, Some(&real_id())).unwrap(), Target::Peer(want));
         // Upper-case hex from the node parses to the same peer.
         let up = node(None, Some(&id.to_ascii_uppercase()));
@@ -3332,7 +3332,7 @@ mod tests {
         let r = e.redeem(m.code.expose(), &node(None, Some(&id)), T0 + 1, SRC).unwrap();
         let d = e.status_detail(&r.enrol_id, T0 + 2).unwrap();
         assert_eq!(d.status, EnrolStatus::AwaitingConfirmation);
-        assert_eq!(d.fingerprint, ember_transport::fingerprint_hex(&id));
+        assert_eq!(d.fingerprint, ember_network::transport::fingerprint_hex(&id));
         assert_eq!(d.node_info.unwrap().peer_id.as_deref(), Some(id.as_str()));
         e.deny(&r.enrol_id, T0 + 3).unwrap();
         let d = e.status_detail(&r.enrol_id, T0 + 4).unwrap();
@@ -3374,7 +3374,7 @@ mod tests {
     #[test]
     fn fr_c2_confirm_with_a_matching_fingerprint_ignores_case_and_spaces() {
         let id = real_id();
-        let fp = ember_transport::fingerprint_hex(&id).unwrap();
+        let fp = ember_network::transport::fingerprint_hex(&id).unwrap();
         for given in [fp.clone(), fp.to_ascii_uppercase(), fp.replace(' ', ""), format!("  {}  ", fp.to_ascii_uppercase())] {
             let (_, e) = svc();
             let reg = by(Some("url"));
@@ -3390,7 +3390,7 @@ mod tests {
         let (_, e) = svc();
         let reg = by(Some("url"));
         let (eid, secret) = open_node(&e, &node(None, Some(&real_id())), T0);
-        let other = ember_transport::fingerprint_hex(&real_id()).unwrap();
+        let other = ember_network::transport::fingerprint_hex(&real_id()).unwrap();
         let r = e.confirm(&eid, None, Some(&other), T0 + 10, &reg);
         assert!(matches!(r, Err(EnrolError::FingerprintMismatch)), "{r:?}");
         assert_eq!(reg.inner.count(), 0);
@@ -3407,7 +3407,7 @@ mod tests {
         let (_, e) = svc();
         let reg = by(Some("url"));
         let (eid, _) = open_node(&e, &node(Some("http://10.1.1.1:8741"), None), T0);
-        let fp = ember_transport::fingerprint_hex(&real_id()).unwrap();
+        let fp = ember_network::transport::fingerprint_hex(&real_id()).unwrap();
         let r = e.confirm(&eid, None, Some(&fp), T0 + 10, &reg);
         assert!(matches!(r, Err(EnrolError::FingerprintMismatch)), "{r:?}");
         assert_eq!(reg.inner.count(), 0);
@@ -3420,7 +3420,7 @@ mod tests {
         let reg = by(Some("url"));
         let id = real_id();
         let (eid, _) = open_node(&e, &node(None, Some(&id)), T0);
-        let good = ember_transport::fingerprint_hex(&id).unwrap();
+        let good = ember_network::transport::fingerprint_hex(&id).unwrap();
         let too_long = format!("{good}0");
         let too_short = good[..good.len() - 1].to_string();
         let bad = ["", "abab", "zzzz zzzz zzzz zzzz", too_long.as_str(), too_short.as_str(), "ab ab"];
@@ -3444,7 +3444,7 @@ mod tests {
         assert!(e.pending.lock().unwrap().is_empty());
         assert_eq!(e.status(&eid, T0 + 11).unwrap(), EnrolStatus::AwaitingConfirmation);
         assert!(matches!(e.take_delivery(&eid, &secret, T0 + 12).unwrap(), Delivery::Pending));
-        let fp = ember_transport::fingerprint_hex(&id).unwrap().to_ascii_uppercase();
+        let fp = ember_network::transport::fingerprint_hex(&id).unwrap().to_ascii_uppercase();
         assert!(e.confirm(&eid, None, Some(&fp), T0 + 13, &reg).is_ok());
         assert_eq!(reg.inner.count(), 1);
     }
@@ -3553,7 +3553,7 @@ mod tests {
     #[tokio::test]
     async fn fr_c2_the_real_registrar_maps_a_duplicate_peer_to_failed_and_reports_peer_by() {
         // A `Computers` with a transport dialer, so the peer path is live.
-        let net = ember_transport::mem::MemNetwork::new();
+        let net = ember_network::transport::mem::MemNetwork::new();
         let st = crate::transport::ServerTransport::new(net.transport());
         let store = Arc::new(Store::open_in_memory().unwrap());
         let computers = Computers::with_transport(
@@ -3595,7 +3595,7 @@ mod tests {
         assert!(!c.url.is_empty(), "{c:?}");
 
         // With the dialer the same node is registered by peer.
-        let net = ember_transport::mem::MemNetwork::new();
+        let net = ember_network::transport::mem::MemNetwork::new();
         let st = crate::transport::ServerTransport::new(net.transport());
         let store = Arc::new(Store::open_in_memory().unwrap());
         let on = Computers::with_transport(

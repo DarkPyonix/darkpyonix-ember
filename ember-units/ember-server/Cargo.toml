@@ -9,12 +9,11 @@ license = "Apache-2.0"
 anyhow = "1"
 # The ember node API types and typed client (computers, FR-X1–FR-X3).
 ember-node = { path = "../ember-node" }
-# The peer-to-peer transport (SPEC FR-N1, FR-N3, FR-N5).
-ember-transport = { path = "../../drivers/ember-network/transport" }
-# The darkpyonix.dev hub: registration, device list, address directory (SPEC FR-N2).
-ember-hub = { path = "../../drivers/ember-network/hub" }
-# Device-to-device file transfer over ember-transport streams (SPEC FR-F1..FR-F10, #487).
-ember-transfer = { path = "../../drivers/ember-network/transfer" }
+# The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
+# default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
+# address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
+# streams (SPEC FR-F1..FR-F10, #487).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
@@ -77,11 +76,12 @@ windows-sys = { version = "0.61", features = [
 # macOS: `mount-nfs`; Linux: `mount-fuse` (or `mount-nfs`, which needs root to mount there).
 mount-nfs = ["dep:nfsserve"]
 mount-fuse = ["dep:fuser"]
-# The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-transport's default features (INTENT D36).
-letify = ["ember-transport/letify"]
+# The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
+letify = ["ember-network/letify"]
 
 [dev-dependencies]
-ember-hub = { path = "../../drivers/ember-network/hub", features = ["fake"] }
+# The in-process hub for the hub tests.
+ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 hyper = { version = "1", features = ["client", "http1"] }

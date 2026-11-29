@@ -625,9 +625,9 @@ fn fr_s12_main_wires_both_doors() {
 mod transport_door {
     use super::*;
     use ember_server::transport::{self as server_transport, SERVER_SERVICE};
-    use ember_transport::http::http1_handshake;
-    use ember_transport::mem::MemNetwork;
-    use ember_transport::{Dialer, PeerAddr, Transport};
+    use ember_network::transport::http::http1_handshake;
+    use ember_network::transport::mem::MemNetwork;
+    use ember_network::transport::{Dialer, PeerAddr, Transport};
     use http_body_util::Full;
 
     /// The transport door as `main.rs` serves it: the shared app, without the devices router.

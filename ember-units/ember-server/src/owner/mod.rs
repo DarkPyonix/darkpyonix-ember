@@ -159,7 +159,7 @@ pub struct Owner {
 
 /// The claim pipe for the data folder whose canonical path is `canonical` (Windows, #815):
 /// [`PIPE_PREFIX`] plus the first 8 bytes of the SHA-256 of the lower-cased path, in hex.
-/// Lower case, because Windows paths ignore case. `ember-units/ember-client/core` computes the same name; the
+/// Lower case, because Windows paths ignore case. `ember-units/ember-client/src/core` computes the same name; the
 /// test `fr_s12_client_pipe_name_matches_the_server` compares the two.
 pub fn pipe_name_of(canonical: &str) -> String {
     let digest = Sha256::digest(canonical.to_lowercase().as_bytes());

@@ -38,7 +38,7 @@ VS Code questions. Kernel, manager and hub APIs belong to `darkpyonix-core`; Emb
 - Crates depend on each other by path, and CI runs `cargo test --locked` per crate. When a
   dependency changes, rebuild the dependants so their `Cargo.lock` files update, and commit them
   in the same PR. Today `ember-units/ember-server/` still depends on
-  `ember-units/ember-node/`, and the client crates use both in tests; D58 removes every
+  `ember-units/ember-node/`, and the client crate uses both in tests; D58 removes every
   unit-to-unit dependency (FR-D1, lane B of the D58 plan).
 
 ## Where files go
@@ -57,8 +57,9 @@ date and the user's quote. `ember-units/` and `drivers/` are approved root folde
 2026-11-27, INTENT D58: "ember-units 폴더 (유닛 간은 절대 참조해서는 안됨)", "drivers 폴더",
 "extentions 폴더"]: the units (ember-client, ember-server, ember-node, which never reference each
 other) live in `ember-units/`, the shared drivers (ember-network, ember-platform) in `drivers/`, and
-the IDE extensions in `extensions/`. Rust crates live in `ember-units/<unit>/<crate>/` and
-`drivers/<driver>/<crate>/` (#1173). `ember/` holds only the VS Code Web wrapper,
+the IDE extensions in `extensions/`. A unit or driver folder is its crate root, two levels deep
+[user, 2026-11-29: "1번 2단으로 해"]: `ember-units/<unit>/` and `drivers/<driver>/` each hold one
+crate, and its former crates are modules under `src/` (#1173). `ember/` holds only the VS Code Web wrapper,
 `ember/proxy/`, until the owner decides its place. The OSE build pipeline lives in `.github/scripts/ose/` [user, 2026-11-27: "아니 근데 왜 빌드하는 코드를 크레이트 폴더에 넣는데? script에 넣어야지"], shared test vectors in `ember-units/ember-server/vectors/`,
 and CI scripts and repository checks in `.github/scripts/`.
 

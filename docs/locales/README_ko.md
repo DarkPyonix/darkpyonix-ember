@@ -103,7 +103,7 @@ cargo build --release --locked
 ./target/release/ember-server
 
 # 클라이언트, 다른 터미널에서
-cd ember-units/ember-client/app
+cd ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked
 ```
 
@@ -150,23 +150,22 @@ HTTP 리스너에는 로그인이 없습니다. 그래서 루프백(기본값)�
 
 ```
 darkpyonix-ember/
-├─ ember-units/          유닛 (INTENT D58). 유닛은 다른 유닛을 참조하지 않음
-│  ├─ ember-client/      인터페이스
-│  │  ├─ app/            ember-app: compose-rust 위의 에이전트 콘솔과 에디터 호스트
-│  │  ├─ core/           ember-client: UI 아래의 연결, 동기화, 상태
-│  │  ├─ editor/         Ember 에디터의 코어 세션 계층 (dioxus-compose)
-│  │  ├─ editor-conn/    Code-OSS 서버용 Rust 클라이언트
-│  │  ├─ gateway/        서버의 OSE 릴레이로 가는 루프백 게이트웨이
-│  │  ├─ ide-webview/    독립 IDE 창 호스트
-│  │  └─ bridge/         IDE 창 브리지: 버전이 붙은 웹뷰와 네이티브 사이 메시지
-│  ├─ ember-server/
-│  │  ├─ server/         ember-server: 모든 에이전트 CLI 를 실행하고, 세션을 저장하고, 업데이트를 푸시
-│  │  └─ vectors/        기록한 대화 기록과 브리지 테스트 벡터
-│  └─ ember-node/
-│     └─ node/           ember-node: 각 컴퓨터에서 작업을 수행
-├─ drivers/              각 유닛이 받는 드라이버 (INTENT D58)
-│  └─ ember-network/     transport/ (letify-link 와 메모리 내 가짜), hub/ (darkpyonix.dev 허브
-│                        클라이언트), transfer/ (기기 간 파일)
+├─ ember-units/          유닛 (INTENT D58). 유닛은 다른 유닛을 참조하지 않음.
+│  │                     유닛 폴더가 곧 크레이트 루트
+│  ├─ ember-client/      인터페이스, 크레이트 하나 (ember-client). src/ 아래 모듈:
+│  │                     core (UI 아래의 연결, 동기화, 상태), app (compose-rust 위의
+│  │                     에이전트 콘솔과 에디터 호스트), editor (Ember 에디터의 코어 세션
+│  │                     계층), editor_conn (Code-OSS 서버용 Rust 클라이언트), gateway
+│  │                     (서버의 OSE 릴레이로 가는 루프백 게이트웨이), bridge (IDE 창
+│  │                     메시지), ide_webview (독립 IDE 창 호스트, ide-webview 기능).
+│  │                     바이너리: ember-app (GUI 엔드포인트), ember-ide-webview
+│  ├─ ember-server/      ember-server: 모든 에이전트 CLI 를 실행하고, 세션을 저장하고,
+│  │                     업데이트를 푸시. vectors/ 에 기록한 대화 기록과 브리지 테스트 벡터
+│  └─ ember-node/        ember-node: 각 컴퓨터에서 작업을 수행
+├─ drivers/              각 유닛이 받는 드라이버 (INTENT D58). 드라이버 폴더가 곧 크레이트 루트
+│  └─ ember-network/     크레이트 하나 (ember-network). src/ 아래 모듈: transport
+│                        (letify-link 와 메모리 내 가짜), hub (darkpyonix.dev 허브
+│                        클라이언트, hub 기능), transfer (기기 간 파일, transfer 기능)
 ├─ ember/proxy/          VS Code Web 래핑 계층 (Python, FastAPI). 위치는 미정
 ├─ .github/scripts/ose/  OSE 빌드 파이프라인: DarkPyonix 가 빌드한 Code-OSS, IDE 창의 기본 런타임
 ├─ docs/

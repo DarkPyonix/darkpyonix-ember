@@ -403,7 +403,7 @@ cargo build --release --locked
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember-units/ember-client/app
+<pre><code><span class="k">cd</span> ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
@@ -418,7 +418,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
         <tbody>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>The main server.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS data dir&gt;/ember</code></td><td>The client's cache (<code>client-cache.json</code>), preferences (<code>prefs.json</code>) and <code>exports/</code>. The OS data directory is <code>~/Library/Application Support</code> on macOS and <code>~/.local/share</code> on Linux.</td></tr>
-          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_app=info,ember_client=info</code></td><td>Log filter.</td></tr>
+          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>Log filter.</td></tr>
           <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
         </tbody>
       </table>

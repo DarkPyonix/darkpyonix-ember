@@ -115,22 +115,22 @@ struct Harness {
 }
 
 /// The identity keys made by [`peer_id`], so `start(Some(id))` can give the door the key of `id`.
-static KEYS: Mutex<Vec<ember_transport::SecretKey>> = Mutex::new(Vec::new());
+static KEYS: Mutex<Vec<ember_network::transport::SecretKey>> = Mutex::new(Vec::new());
 
 /// A fresh server identity: its public id. The key is kept in [`KEYS`].
 fn peer_id() -> String {
-    let key = ember_transport::SecretKey::generate();
+    let key = ember_network::transport::SecretKey::generate();
     let id = key.peer_id().to_string();
     KEYS.lock().unwrap().push(key);
     id
 }
 
-fn key_of(id: &str) -> ember_transport::SecretKey {
+fn key_of(id: &str) -> ember_network::transport::SecretKey {
     KEYS.lock().unwrap().iter().find(|k| k.peer_id().to_string() == id).cloned().expect("an id made by peer_id()")
 }
 
 fn fp(id: &str) -> String {
-    ember_transport::fingerprint_hex(id).unwrap()
+    ember_network::transport::fingerprint_hex(id).unwrap()
 }
 
 /// A door on 127.0.0.1:0 over a fresh `Enrol`. `server_id` is the identity the door proves at
@@ -735,7 +735,7 @@ enum Payload {
     /// A redeem answer with an identity: `claim` is the id the stub says it is, `signer` the key
     /// it signs with (the same key for an honest server, another for a rogue one). The proof is
     /// made for the enrol key the node sent in this redeem.
-    Signed { claim: String, signer: ember_transport::SecretKey },
+    Signed { claim: String, signer: ember_network::transport::SecretKey },
     /// A `joined` answer whose token is sealed to the enrol key the node sent, optionally with a
     /// transport id in the credential.
     Joined(Option<String>),
@@ -763,7 +763,7 @@ impl Reply {
     fn endless() -> Reply {
         Reply { status: 200, payload: Payload::Endless, delay_ms: 0, location: None }
     }
-    fn signed(claim: &str, signer: &ember_transport::SecretKey) -> Reply {
+    fn signed(claim: &str, signer: &ember_network::transport::SecretKey) -> Reply {
         let payload = Payload::Signed { claim: claim.to_string(), signer: signer.clone() };
         Reply { status: 200, payload, delay_ms: 0, location: None }
     }
@@ -1003,9 +1003,9 @@ async fn fr_c2_node_stub_an_unproven_delivered_server_id_aborts() {
 /// any poll: the rogue server never gets to hand over a credential.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fr_c2j_node_stub_a_rogue_server_that_claims_the_pinned_id_cannot_prove_it() {
-    let real = ember_transport::SecretKey::generate();
+    let real = ember_network::transport::SecretKey::generate();
     let real_id = real.peer_id().to_string();
-    let rogue = ember_transport::SecretKey::generate();
+    let rogue = ember_network::transport::SecretKey::generate();
     let (base, st) = stub(vec![Reply::signed(&real_id, &rogue)], vec![Reply::joined(Some(&real_id))]).await;
     let dir = tempfile::tempdir().unwrap();
     let mut o = stub_opts(&base, dir.path());
@@ -1026,7 +1026,7 @@ async fn fr_c2j_node_stub_a_rogue_server_that_claims_the_pinned_id_cannot_prove_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fr_c2j_node_stub_a_server_with_another_identity_is_refused_by_the_pin() {
     let real_id = peer_id();
-    let rogue = ember_transport::SecretKey::generate();
+    let rogue = ember_network::transport::SecretKey::generate();
     let rogue_id = rogue.peer_id().to_string();
     let (base, st) = stub(vec![Reply::signed(&rogue_id, &rogue)], vec![Reply::joined(Some(&rogue_id))]).await;
     let dir = tempfile::tempdir().unwrap();
@@ -1045,7 +1045,7 @@ async fn fr_c2j_node_stub_a_server_with_another_identity_is_refused_by_the_pin()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fr_c2j_node_stub_a_bad_proof_aborts_even_without_a_pin() {
     let real_id = peer_id();
-    let rogue = ember_transport::SecretKey::generate();
+    let rogue = ember_network::transport::SecretKey::generate();
     let half = format!(r#"{{"enrol_id":"enrol-1","poll_secret":"poll-secret-1","server_peer_id":"{real_id}"}}"#);
     for redeem in [Reply::signed(&real_id, &rogue), Reply::json(200, &half)] {
         let (base, st) = stub(vec![redeem], vec![Reply::joined(None)]).await;
@@ -1063,7 +1063,7 @@ async fn fr_c2j_node_stub_a_bad_proof_aborts_even_without_a_pin() {
 /// transport id in the credential the server is verified and nothing is added.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fr_c2j_node_stub_a_proven_pinned_server_is_verified() {
-    let server = ember_transport::SecretKey::generate();
+    let server = ember_network::transport::SecretKey::generate();
     let sid = server.peer_id().to_string();
     for with_transport in [true, false] {
         let delivered = if with_transport { Some(sid.as_str()) } else { None };
@@ -1151,8 +1151,8 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     use ember_server::computers::enrol::{ComputersRegistrar, DoorUrl};
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
-    use ember_transport::mem::MemNetwork;
-    use ember_transport::{Dialer, PeerGate, SecretKey};
+    use ember_network::transport::mem::MemNetwork;
+    use ember_network::transport::{Dialer, PeerGate, SecretKey};
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.
@@ -1295,8 +1295,8 @@ async fn fr_c2_a_revoked_computer_needs_a_new_code() {
     use ember_server::computers::enrol::{ComputersRegistrar, DoorUrl};
     use ember_server::computers::{self, Computers, Registry};
     use ember_server::session::Sessions;
-    use ember_transport::mem::MemNetwork;
-    use ember_transport::{Dialer, PeerAddr, PeerGate, SecretKey};
+    use ember_network::transport::mem::MemNetwork;
+    use ember_network::transport::{Dialer, PeerAddr, PeerGate, SecretKey};
 
     let net = MemNetwork::new();
     // The server's identity key is its transport key (FR-C2j): the enrol service signs with it.

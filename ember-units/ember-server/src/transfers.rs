@@ -7,7 +7,7 @@
 //!
 //! All name cleaning (`FR-F9`, `#527`), 4 GiB default size limit (`FR-F10`), receive mode
 //! decisions (`FR-F9`), chunk SHA-256 verification and resume (`FR-F5`), and partial-file
-//! cleanup (`FR-F4`) are delegated to [`ember_transfer`].
+//! cleanup (`FR-F4`) are delegated to [`ember_network::transfer`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,16 +19,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
-use ember_transfer::limits::{Limits, DEFAULT_MAX_BYTES};
-use ember_transfer::mode::ReceiveMode;
-use ember_transfer::names::clean_offer_paths;
-use ember_transfer::state::OFFER_TTL_MS;
-use ember_transfer::store::{
+use ember_network::transfer::limits::{Limits, DEFAULT_MAX_BYTES};
+use ember_network::transfer::mode::ReceiveMode;
+use ember_network::transfer::names::clean_offer_paths;
+use ember_network::transfer::state::OFFER_TTL_MS;
+use ember_network::transfer::store::{
     DeclaredFile, HistoryRecord, ReceiveWriter, StoreError, StoredFile, TransferDirection,
     TransferResult,
 };
-use ember_transfer::wire::DeclineCode;
-use ember_transport::PeerId;
+use ember_network::transfer::wire::DeclineCode;
+use ember_network::transport::PeerId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -382,7 +382,7 @@ impl TransferManager {
         if files.is_empty() {
             return Err(TransferApiError::BadRequest("the offer has no files".into()));
         }
-        if files.len() > ember_transfer::names::MAX_OFFER_FILES {
+        if files.len() > ember_network::transfer::names::MAX_OFFER_FILES {
             return Err(TransferApiError::BadRequest("the offer has too many files".into()));
         }
         let mut total: u64 = 0;
@@ -773,9 +773,9 @@ impl TransferManager {
 }
 
 /// Checks a requested received-files folder and returns its canonical path (`FR-F12`, #773).
-/// The rules are shared with the node (`FR-F13`): [`ember_transfer::received_dir::check`].
+/// The rules are shared with the node (`FR-F13`): [`ember_network::transfer::received_dir::check`].
 fn check_received_dir(data_dir: &Path, dir: &Path) -> Result<PathBuf, TransferApiError> {
-    ember_transfer::received_dir::check(data_dir, dir)
+    ember_network::transfer::received_dir::check(data_dir, dir)
         .map_err(|why| TransferApiError::BadRequest(format!("invalid received_dir: {why}")))
 }
 

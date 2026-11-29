@@ -20,8 +20,8 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use ember_transport::http::HttpListener;
-use ember_transport::{BackendKind, Dialer, PeerAddr, PeerGate, SecretKey, Transport, TransportConfig};
+use ember_network::transport::http::HttpListener;
+use ember_network::transport::{BackendKind, Dialer, PeerAddr, PeerGate, SecretKey, Transport, TransportConfig};
 
 /// Transport service name of the server API for clients.
 pub const SERVER_SERVICE: &str = "ember-server";
@@ -217,13 +217,13 @@ pub fn load_key(data_dir: &Path) -> anyhow::Result<SecretKey> {
 /// [`LISTEN_ENV`] when it is set; a bad value is an error.
 pub fn config_with_hub(
     key: SecretKey,
-    hub: Option<&ember_hub::HubConfig>,
+    hub: Option<&ember_network::hub::HubConfig>,
     registered: bool,
     token: Option<String>,
     device_token: Option<String>,
 ) -> anyhow::Result<TransportConfig> {
     let cfg = match hub {
-        Some(h) if registered || ember_hub::HubConfig::explicitly_enabled() => {
+        Some(h) if registered || ember_network::hub::HubConfig::explicitly_enabled() => {
             h.transport_config_with_watch(key, token, device_token)
         }
         _ => TransportConfig::from_env(key),
@@ -260,7 +260,7 @@ pub fn serve(
 
 /// Like [`serve`], with each call checked against the calling device's scope (SPEC `FR-N8`,
 /// #366): `app` is wrapped by [`crate::devices::scope::enforce`] and served with the caller's
-/// [`ember_transport::PeerId`] as connect info, and `devices.gate()` admits the peers. This is
+/// [`ember_network::transport::PeerId`] as connect info, and `devices.gate()` admits the peers. This is
 /// what `main.rs` serves; [`serve`] stays for tests and tools that need no scope.
 pub fn serve_scoped(
     transport: &Transport,
@@ -271,7 +271,7 @@ pub fn serve_scoped(
     let gate = devices.gate().clone();
     gate.attach(transport);
     let app = crate::devices::scope::enforce(app, devices)
-        .into_make_service_with_connect_info::<ember_transport::PeerId>();
+        .into_make_service_with_connect_info::<ember_network::transport::PeerId>();
     Ok(async move { axum::serve(HttpListener::with_gate(listener, gate), app).await })
 }
 
@@ -279,7 +279,7 @@ pub fn serve_scoped(
 mod tests {
     use super::*;
 
-    fn me() -> ember_transport::PeerId {
+    fn me() -> ember_network::transport::PeerId {
         SecretKey::from_bytes([11; 32]).peer_id()
     }
 

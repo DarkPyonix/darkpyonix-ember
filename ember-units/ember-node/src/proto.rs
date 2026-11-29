@@ -821,7 +821,7 @@ pub struct TermClient {
     pub client: u64,
     /// Human-readable device / window label shown in "controlled by <device>".
     pub device: String,
-    /// Client kind, e.g. `ember-term`, `ember-editor`, `agent`.
+    /// Client kind, e.g. `ember-term`, `ember_client::editor`, `agent`.
     #[serde(default)]
     pub kind: Option<String>,
     /// The client's process id on this computer, if it runs here (ember-term).

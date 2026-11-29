@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use ember_transport::{PeerGate, PeerId};
+use ember_network::transport::{PeerGate, PeerId};
 use rusqlite::params;
 use serde::Serialize;
 
@@ -84,7 +84,7 @@ impl Devices {
         Ok(Arc::new(devices))
     }
 
-    /// The gate to serve the transport listener with ([`ember_transport::http::HttpListener::with_gate`]).
+    /// The gate to serve the transport listener with ([`ember_network::transport::http::HttpListener::with_gate`]).
     pub fn gate(&self) -> &PeerGate {
         &self.gate
     }
@@ -228,7 +228,7 @@ impl Devices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_transport::SecretKey;
+    use ember_network::transport::SecretKey;
 
     #[test]
     fn add_list_remove_feed_the_gate() {

@@ -7,7 +7,7 @@
 #   .github/scripts/ose/vendor-workbench-css.sh --check         offline: pristine/ + patch == vendored files
 #   .github/scripts/ose/vendor-workbench-css.sh --verify-pristine   network: pristine/ == upstream at the commit
 #
-# The commit is PINNED_COMMIT in ember-units/ember-client/editor-conn/src/lib.rs, the same pin the OSE build uses
+# The commit is PINNED_COMMIT in ember-units/ember-client/src/editor_conn/mod.rs, the same pin the OSE build uses
 # (release tag in .github/scripts/ose/VERSION). pristine/ holds upstream plus a header, so CI needs no
 # network. workbench-has.patch is Ember's only edit: it turns :has() rules into state classes
 # (issue #142), because the renderer's stylo does not parse :has().
@@ -16,8 +16,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
-out="$root/ember-units/ember-client/app/assets/code-oss"
-commit="$(sed -n 's/^pub const PINNED_COMMIT: &str = "\([0-9a-f]\{40\}\)";.*/\1/p' "$root/ember-units/ember-client/editor-conn/src/lib.rs")"
+out="$root/ember-units/ember-client/assets/code-oss"
+commit="$(sed -n 's/^pub const PINNED_COMMIT: &str = "\([0-9a-f]\{40\}\)";.*/\1/p' "$root/ember-units/ember-client/src/editor_conn/mod.rs")"
 [ -n "$commit" ] || { echo "cannot read PINNED_COMMIT" >&2; exit 2; }
 
 # vendored name | path in microsoft/vscode

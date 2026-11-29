@@ -4,11 +4,11 @@
 
 use std::time::{Duration, Instant};
 
-use ember_hub::fake::FakeHub;
-use ember_hub::{HubConfig, Role};
+use ember_network::hub::fake::FakeHub;
+use ember_network::hub::{HubConfig, Role};
 use ember_node::hub;
-use ember_transport::mem::MemNetwork;
-use ember_transport::{PeerGate, SecretKey};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{PeerGate, SecretKey};
 
 async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -73,8 +73,8 @@ async fn register_stores_a_private_registration_and_configures_the_transport() {
     assert_eq!(directory.pkarr_url, format!("{}/pkarr", fake.url()));
     // The advertised batched pkarr watch is used with the device token (FR-N2, #783).
     assert!(directory.watch.is_some_and(|w| w.max_keys == 32), "the hub's pkarr_watch is used");
-    if std::env::var_os(ember_transport::RELAY_URL_ENV).is_none() && std::env::var_os(ember_hub::HUB_RELAY_URL_ENV).is_none() {
-        assert_eq!(cfg.relay, ember_transport::RelayConfig::Custom(vec!["https://relay.example.net".into()]));
+    if std::env::var_os(ember_network::transport::RELAY_URL_ENV).is_none() && std::env::var_os(ember_network::hub::HUB_RELAY_URL_ENV).is_none() {
+        assert_eq!(cfg.relay, ember_network::transport::RelayConfig::Custom(vec!["https://relay.example.net".into()]));
     }
     // Without it (404), the derived configuration, as before.
     fake.set_config_enabled(false);
@@ -96,13 +96,13 @@ async fn removal_on_the_hub_is_detected_and_hub_servers_are_admitted_until_then(
 
     // Registered (shortcut) and stored as `ember-node hub register` would.
     let token = fake.register(key.peer_id(), "node", Role::Computer);
-    let reg = ember_hub::Registration {
+    let reg = ember_network::hub::Registration {
         hub_url: fake.url().to_string(),
         device: fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap(),
         device_token: token,
         // A registration from before resolve tokens: the watch / transport fetch one.
         resolve_token: None,
-        registered_at: ember_hub::now_secs(),
+        registered_at: ember_network::hub::now_secs(),
         revoked_at: None,
     };
     hub::registration_file(dir.path()).save(&reg).unwrap();
@@ -149,12 +149,12 @@ async fn an_old_registration_gets_a_resolve_token_and_forget_leaves_the_account(
     let dir = tempfile::tempdir().unwrap();
     let key = SecretKey::generate();
     let token = fake.register(key.peer_id(), "node", Role::Computer);
-    let reg = ember_hub::Registration {
+    let reg = ember_network::hub::Registration {
         hub_url: fake.url().to_string(),
         device: fake.devices().into_iter().find(|d| d.endpoint_id == key.peer_id()).unwrap(),
         device_token: token,
         resolve_token: None,
-        registered_at: ember_hub::now_secs(),
+        registered_at: ember_network::hub::now_secs(),
         revoked_at: None,
     };
     hub::registration_file(dir.path()).save(&reg).unwrap();

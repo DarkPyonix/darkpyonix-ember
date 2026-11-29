@@ -282,7 +282,7 @@ pub fn read_enrolment(state_dir: &Path) -> anyhow::Result<Option<Enrolment>> {
 /// parse is an error: what cannot be read is never overwritten.
 pub fn append_allowed_peer(existing: &str, id: &str) -> anyhow::Result<Option<String>> {
     anyhow::ensure!(is_peer_hex(id), "a peer id is 64 lowercase hex characters");
-    let new: ember_transport::PeerId = id.parse().map_err(|e| anyhow::anyhow!("peer id: {e}"))?;
+    let new: ember_network::transport::PeerId = id.parse().map_err(|e| anyhow::anyhow!("peer id: {e}"))?;
     let listed = crate::transport::parse_peer_list(existing)?;
     if listed.contains(&new) {
         return Ok(None);
@@ -676,7 +676,7 @@ mod tests {
     use std::cell::Cell;
 
     fn peer() -> String {
-        ember_transport::SecretKey::generate().peer_id().to_string()
+        ember_network::transport::SecretKey::generate().peer_id().to_string()
     }
 
     fn sample() -> Enrolment {

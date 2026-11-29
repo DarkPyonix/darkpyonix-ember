@@ -526,7 +526,7 @@ Sections on the left (pills at 900 and below):
 #### Harness detect API (hand-off to the app session, `FR-A6.1`)
 
 Server side is written (not compiled yet). The app still has to change two things in
-`ember-units/ember-client/app/src/ui/cr/agents.rs`:
+`ember-units/ember-client/src/app/ui/cr/agents.rs`:
 
 - Route: `POST /api/computers/{id}/harnesses/detect` (no body; `local` for this server) answers
   `[{"harness": "claude-code", "installed": true, "version": "2.1.288", "path": "/usr/local/bin/claude",

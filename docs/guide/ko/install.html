@@ -118,7 +118,7 @@ git checkout develop</code></pre>
     <h2 id="server">ember server, 메인 서버에</h2>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/server
+<pre><code><span class="k">cd</span> ember-units/ember-server
 cargo build --release --locked
 ./target/release/ember-server</code></pre>
     </figure>
@@ -287,7 +287,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
     </div>
     <p>
       서버가 읽는 모든 변수의 목록은
-      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember/server/src/main.rs"><code>ember/server/src/main.rs</code></a>
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-server/src/main.rs"><code>ember-units/ember-server/src/main.rs</code></a>
       맨 위의 주석에 있습니다.
     </p>
 
@@ -348,7 +348,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
     </p>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/node
+<pre><code><span class="k">cd</span> ember-units/ember-node
 cargo build --release --locked
 <span class="k">export</span> EMBER_NODE_TOKEN=<span class="s">"$(openssl rand -hex 32)"</span>   <span class="c"># 보관하세요: 서버에 필요합니다</span>
 ./target/release/ember-node</code></pre>
@@ -385,7 +385,7 @@ cargo build --release --locked
       상태 디렉터리에는 <code>local.json</code>(이 컴퓨터의 프로그램이 노드를 찾는 방법),
       <code>transport.key</code>(피어 신원), <code>allowed-peers</code>, 그리고 등록한 뒤에는
       <code>hub.json</code> 이 들어 있습니다. 변수 전체 목록은
-      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember/node/src/main.rs"><code>ember/node/src/main.rs</code></a>
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-node/src/main.rs"><code>ember-units/ember-node/src/main.rs</code></a>
       맨 위의 주석에 있습니다.
     </p>
 
@@ -398,7 +398,7 @@ cargo build --release --locked
     </p>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/app
+<pre><code><span class="k">cd</span> ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
@@ -413,7 +413,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
         <tbody>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>메인 서버.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS 데이터 디렉터리&gt;/ember</code></td><td>클라이언트의 캐시(<code>client-cache.json</code>), 설정(<code>prefs.json</code>), <code>exports/</code>. OS 데이터 디렉터리는 macOS에서 <code>~/Library/Application Support</code>, Linux에서 <code>~/.local/share</code> 입니다.</td></tr>
-          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_app=info,ember_client=info</code></td><td>로그 필터.</td></tr>
+          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>로그 필터.</td></tr>
           <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>내려받음</td><td>직접 빌드한 렌더러를 씁니다.</td></tr>
         </tbody>
       </table>

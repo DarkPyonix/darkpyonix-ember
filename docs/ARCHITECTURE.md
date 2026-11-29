@@ -48,7 +48,7 @@
 | **Main server** | Every agent CLI process; every transcript and the agents' native session files; accounts and credentials; projects, computers and assignments; A2A queues; schedules; browser profiles | Project source as a system of record (that lives on the computers) |
 | **Computer** | Project files; the processes tools start (builds, tests, servers); **ember node** (the execution daemon); the VS Code server for an IDE window on that computer | Agent CLIs; transcripts; credentials for agent accounts |
 | **Client** | A cache of what the main server last pushed, for instant cold start | Anything authoritative |
-| **darkpyonix.dev** | Address directory, rendezvous and sign-in (no relay: the main server is the relay on the default letify backend, FR-N2; the legacy iroh backend keeps its hub iroh-relay for one release) | Conversations, files, credentials |
+| **darkpyonix.dev** | Address directory, rendezvous and sign-in (no relay: the main server is the relay, FR-N2; the legacy iroh backend and its hub iroh-relay are removed, #1163) | Conversations, files, credentials |
 
 ### 1.2 How a tool call travels
 
@@ -74,13 +74,13 @@ accounts or computer switching.
 
 | Path | What |
 | ---- | ---- |
-| `ember/server/` | ember server (Rust) |
-| `ember/node/` | ember node, the execution daemon (Rust) |
-| `ember/transport/` | the transport interface with letify-link as default and a legacy iroh backend (FR-N5, D36); see §1.5 |
-| `ember/transfer/` | device-side file transfer over `ember-transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
-| `ember/client/` | the client core below the dioxus-compose UI |
+| `ember-units/ember-server/` | ember server (Rust) |
+| `ember-units/ember-node/` | ember node, the execution daemon (Rust) |
+| `drivers/ember-network/src/transport/` | the transport interface with letify-link as its backend (FR-N5, D36; the legacy iroh backend is removed, #1163); see §1.5 |
+| `drivers/ember-network/src/transfer/` | device-side file transfer over `ember_network::transport` streams (FR-F1..FR-F10); a library, the server is not in the path |
+| `ember-units/ember-client/src/core/` | the client core below the dioxus-compose UI |
 | `ember/proxy/` | the IDE window wrapping layer (Python) |
-| `ember/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember-bridge`, FR-B1–B4) |
+| `ember-units/ember-client/src/bridge/` | the IDE window bridge: message types and the `WebviewBridge` trait (`ember_client::bridge`, FR-B1–B4) |
 | `extensions/` | editor extensions: `vscode-darkpyonix`, `vscode-darkpyonix-theme`, `intellij-darkpyonix` |
 
 ### 1.4 Relationship to `ember/proxy/` today
@@ -99,9 +99,9 @@ topology as follows (`INTENT.md` D13, *[provisional]*):
 
 ### 1.5 Connections on the transport (M5)
 
-Every arrow marked P2P in the diagram is HTTP carried over `ember-transport` (`FR-N1`, `FR-N5`):
+Every arrow marked P2P in the diagram is HTTP carried over `ember_network::transport` (`FR-N1`, `FR-N5`):
 **one transport stream = one HTTP/1.1 connection**, so the server and node routers, their
-WebSockets and the client's push channel run unchanged. Nothing outside `ember/transport/` names the
+WebSockets and the client's push channel run unchanged. Nothing outside `drivers/ember-network/src/transport/` names the
 backend; tests use the in-memory `MemNetwork`.
 
 ```
@@ -116,28 +116,28 @@ backend; tests use the in-memory `MemNetwork`.
 | Piece | Where | Role |
 | ----- | ----- | ---- |
 | Identity | `transport.key` in the server's data dir / the node's state dir | Persistent Ed25519 key = `PeerId`; printed with the `PeerAddr` at start |
-| `PeerGate` | `ember-transport` | Allow-list checked at accept (before any request); revoking closes the peer's open connections |
-| `Dialer` | `ember-transport` | One cached connection per (peer, service), a fresh stream per request/WebSocket, re-dial after close |
-| `HttpListener::with_gate` | `ember-transport` | `axum::serve` over a gated transport listener |
-| `NodeClient` | `ember/node/src/client.rs` | Same API over HTTP (`new`) or the transport (`over_transport`) |
-| Devices | `ember/server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
-| Computers by peer | `ember/server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
-| `Api` | `ember/client/src/api.rs` | Same API and push socket over HTTP (`new`) or the transport (`over_transport`) |
+| `PeerGate` | `ember_network::transport` | Allow-list checked at accept (before any request); revoking closes the peer's open connections |
+| `Dialer` | `ember_network::transport` | One cached connection per (peer, service), a fresh stream per request/WebSocket, re-dial after close |
+| `HttpListener::with_gate` | `ember_network::transport` | `axum::serve` over a gated transport listener |
+| `NodeClient` | `ember-units/ember-node/src/client.rs` | Same API over HTTP (`new`) or the transport (`over_transport`) |
+| Devices | `ember-units/ember-server/src/devices/` | `devices` table → the server's gate; managed on the TCP listener only |
+| Computers by peer | `ember-units/ember-server/src/computers/` | `peer_json` column (migration 5); probes, exec relay and the shim bridge dial through the server's `Dialer` |
+| `Api` | `ember-units/ember-client/src/core/api.rs` | Same API and push socket over HTTP (`new`) or the transport (`over_transport`) |
 
 On the default letify backend, the main server runs the TCP relay and UDP QAD address
 observer by default on port 7443 (FR-N2). Devices discover signed addresses and exchange relay
 pairing offers through the hub directory; they connect directly when possible and otherwise meet
 at the main server relay. The relay admits gated devices and carries end-to-end encrypted traffic.
 The main server must be reachable from each device. UDP hole punching and the real two-NAT run
-remain open (#229, #10); the current paths are TCP and relay. The legacy iroh backend retains its
-hub-provided relay during the overlap.
+remain open (#229, #10); the current paths are TCP and relay. The legacy iroh backend and its
+hub-provided relay are removed (#1163).
 
 Both daemons keep their TCP listener for local use (`ember-term`, the VS Code companion,
 loopback admin). Bearer tokens (node API) are kept as a second factor on top of the peer
 allow-list for now. Peers find each other beyond address hints through the hub (`FR-N2`,
 `docs/design/HUB-INTEGRATION.md`): devices register under the user's GitHub account with the
-`ember-hub` crate, and `ember_transport::HubDirectory` (an `AddressDirectory`) publishes and
-resolves signed address records at the hub's `/pkarr`. Tested against `ember_hub::fake::FakeHub`
+`ember_network::hub` module, and `ember_network::transport::HubDirectory` (an `AddressDirectory`) publishes and
+resolves signed address records at the hub's `/pkarr`. Tested against `ember_network::hub::fake::FakeHub`
 in CI; not yet run against the real hub. The hub paths are unversioned like the real hub's
 (`/config`, `/devices`; checked against the vendored `hub.openapi.yaml`). The default hub address is `https://api.darkpyonix.dev` (#62).
 
@@ -209,7 +209,7 @@ API, not a generic transport:
 }
 ```
 
-Implemented as `ember/proxy/static/detach.js` (webview) and the `ember/bridge/` crate (native; message
+Implemented as `ember/proxy/static/detach.js` (webview) and the `ember-units/ember-client/src/bridge/` crate (native; message
 types, `WebviewBridge`). Concretely: positions are **0-based**; the payload
 crosses as a JSON string; there is no `version` (D15); `tab_detach` also carries the additive fields `workspace.folder`,
 `screen`, `label`, `editor` and `sentAtMs`; the WKWebView handler is named `emberBridge`, and

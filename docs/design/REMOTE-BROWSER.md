@@ -4,7 +4,7 @@ Status: **partial.** Server side, node egress and the agent's browser MCP are im
 #44) and tested in CI; no client renders the browser yet (FR-R5), and the acceptance runs with a
 real Chrome and a real node are not verified (#12).
 
-Code: `ember/server/src/browser/`.
+Code: `ember-units/ember-server/src/browser/`.
 
 ## Model
 
@@ -88,9 +88,9 @@ metadata; the JPEG may be downscaled (`max_width/height`), so clients scale by
 
 ```text
 Chrome --proxy-server=socks5://127.0.0.1:<port>
-  └─TCP─▶ ember server: loopback listener for computer X (ember/server/src/computers/egress.rs)
+  └─TCP─▶ ember server: loopback listener for computer X (ember-units/ember-server/src/computers/egress.rs)
             └─ one WebSocket per TCP connection: GET <node>/egress (Bearer <node token>)
-                 └─▶ ember node X: SOCKS5 server (ember/node/src/egress.rs) ──TCP─▶ target
+                 └─▶ ember node X: SOCKS5 server (ember-units/ember-node/src/egress.rs) ──TCP─▶ target
 ```
 
 - The server listener does not parse SOCKS5; it copies bytes, so Chrome's SOCKS5 client and the

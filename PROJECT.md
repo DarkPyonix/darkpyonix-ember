@@ -83,7 +83,7 @@ by 10-16, remote-browser viewing is limited, and the reason is recorded.
 | **M5** | Networking: peer-to-peer with `darkpyonix.dev` hole punching and relay (`FR-N1`–`FR-N4`) | Which transport (Rust tunnel or an existing mesh, Q7); also resolves HTTPS for phones |
 | **M6** | Remote browser with server-held profile, and agent browser use (`FR-R1`–`FR-R5`) | How the browser reaches the client without breaking E1 |
 | **M7** | IDE window: `ember/proxy/` integrated as the wrapping layer, OSE/VSC runtimes, bridge (`FR-W1`–`FR-W6`, `FR-B1`–`FR-B4`); mobile without Node (`FR-W5`) | Whether the wrapped IDE holds up from a conversation on desktop and phone |
-| **M8** | Compose-native editor core (§E), back in scope [user, 2026-10-03], target 2026-10-18; in progress (#32): `ember/editor-conn`, `ember/editor` and the Ember 에디터 window exist; it is 1.0 work [user, 2026-11-22], phase A of `docs/design/POST-1-0-EDITOR-CORE.md` closes #32. Workbench CSS vendoring and chrome rsx: #143 (D23) | See `IMPLEMENTATION.md` |
+| **M8** | Compose-native editor core (§E), back in scope [user, 2026-10-03], target 2026-10-18; in progress (#32): `ember-units/ember-client/src/editor_conn`, `ember-units/ember-client/src/editor` and the Ember 에디터 window exist; it is 1.0 work [user, 2026-11-22], phase A of `docs/design/POST-1-0-EDITOR-CORE.md` closes #32. Workbench CSS vendoring and chrome rsx: #143 (D23) | See `IMPLEMENTATION.md` |
 
 `ember/proxy/` already delivers much of M7's wrapping layer and a transitional multi-machine home; it
 keeps working throughout and is folded in rather than rewritten (`INTENT.md` D13).
@@ -100,7 +100,7 @@ The full list with status is in `docs/INTENT.md` → *Open questions*. Summary:
 | Q4 | How are a transcript's computer-specific observations invalidated on a move? |
 | Q5 | What happens to a job left running on the previous computer? |
 | Q6 | Where exactly is each agent intercepted so its native behaviour is untouched? |
-| Q7 | ~~Which peer-to-peer transport?~~ **iroh 1.0, conditionally** [user]; own implementation if `NFR-N1` is missed |
+| Q7 | ~~Which peer-to-peer transport?~~ **iroh 1.0, conditionally** [user]; own implementation if `NFR-N1` is missed. Superseded by letify-link (INTENT D36); iroh removed (#1163) |
 | Q8 | ~~Is the Tauri scaffold kept?~~ **Closed: deleted** [user, 2026-10-03] |
 | Q9 | `ember/proxy/`'s carried-over items: login, pre-distribution security holes |
 | Q10 | (from 09-22, still open) What is VS Code Web's renderer ↔ extension host wire protocol, and how stable is it? Only matters for M8. |

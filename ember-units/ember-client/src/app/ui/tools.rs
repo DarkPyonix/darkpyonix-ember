@@ -799,7 +799,8 @@ mod tests {
         // s3: site deny.
         assert_eq!(why(session_effective(&a, &d.sessions[2])), "프로젝트 차단");
         // Nothing set: the default.
-        let slack = &catalog().integrations[1].access;
+        let held = catalog();
+        let slack = &held.integrations[1].access;
         assert_eq!(why(session_effective(slack, &d.sessions[0])), "기본값 따름");
         assert_eq!(why(EffectiveMode { mode: Allow, level: AccessLevel::Project }), "프로젝트 허용");
     }
@@ -847,7 +848,8 @@ mod tests {
         assert_eq!(t1.explicit, Some(Deny));
         assert_eq!(press(true, &t1, Deny), Some(ToolAccessEdit { scope: AccessScope::Session, id: Some("s1".into()), mode: None }));
         // With no project or agent setting every mode is offered, and it follows the default.
-        let slack = &catalog().integrations[1].access;
+        let held = catalog();
+        let slack = &held.integrations[1].access;
         let free = session_tri(slack, &d.sessions[0]);
         assert!(MODES.iter().all(|m| free.offers(*m)));
         assert_eq!(free.follow, Some(Deny));
@@ -958,7 +960,8 @@ mod tests {
         assert_eq!(d.agents, ["gemini"]);
         assert_eq!(d.sessions.len(), 1);
         assert_eq!(d.sessions[0].id, "s7");
-        let shown = sessions_shown(&dir(), Some("core"));
+        let all = dir();
+        let shown = sessions_shown(&all, Some("core"));
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].id, "s2");
         assert_eq!(sessions_shown(&dir(), None).len(), 3);

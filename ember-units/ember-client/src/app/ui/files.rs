@@ -1650,6 +1650,7 @@ mod tests {
             name: name.into(),
             reachability: r,
             projects: vec![],
+            ..Default::default()
         }
     }
 

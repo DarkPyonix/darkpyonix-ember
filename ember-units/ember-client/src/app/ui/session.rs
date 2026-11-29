@@ -3002,6 +3002,7 @@ mod tests {
             name: name.into(),
             reachability: r,
             projects: projects.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         }
     }
 

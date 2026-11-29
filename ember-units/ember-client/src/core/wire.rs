@@ -591,6 +591,8 @@ pub enum Push {
     /// A registered computer's reachability changed (FR-L3): the server's background probe
     /// (every 30 s while a push client is connected). `reachable: None` is not known.
     ComputerStatus { computer_id: String, reachable: Option<bool> },
+    /// A session's current computer changed (FR-X7b).
+    SessionComputer { session_id: String, computer_id: String },
     /// A transfer was offered, moved or ended (FR-L27.8, throttled to 4 a second per transfer):
     /// only its id; the files screen reads the snapshot again.
     TransferUpdated { id: String },

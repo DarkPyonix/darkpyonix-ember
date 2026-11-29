@@ -460,14 +460,61 @@ pub fn computers() -> Vec<Computer> {
             name: "이 컴퓨터".into(),
             reachability: Reachability::Online,
             projects: vec!["demo-project".into(), "second-project".into()],
+            os: Some("macOS 15.2".into()),
+            kinds: vec!["common_agent".into()],
         },
         Computer {
             id: "studio".into(),
             name: "스튜디오 PC".into(),
             reachability: Reachability::Offline,
             projects: Vec::new(),
+            ..Default::default()
         },
     ]
+}
+
+/// The demo's computer load (FR-X7a): the local computer's CPU and memory from the demo
+/// sample; the studio PC is offline.
+pub fn computer_load(now_ms: u64) -> Vec<crate::core::api::ComputerLoad> {
+    let s = metrics_sample(now_ms);
+    let memory_percent = s.memory.as_ref().map(|m| (m.used_bytes as f64 / m.total_bytes as f64 * 100.0) as f32);
+    vec![
+        crate::core::api::ComputerLoad {
+            computer_id: "local".into(),
+            reachable: true,
+            cpu_percent: s.cpu.total_percent,
+            memory_percent,
+            error: None,
+        },
+        crate::core::api::ComputerLoad {
+            computer_id: "studio".into(),
+            reachable: false,
+            error: Some("연결이 끊겼습니다".into()),
+            ..Default::default()
+        },
+    ]
+}
+
+/// The demo's sub-agent threads (FR-S16): two threads under `demo-s1` (Claude Code), none
+/// elsewhere. A Codex member is not `supported`.
+pub fn subagents(session_id: &str) -> crate::core::api::SubAgents {
+    use crate::core::api::{SubAgentThread, SubAgents};
+    let claude = !matches!(session_id, "demo-s3" | "demo-s5" | "demo-s7" | "demo-s9");
+    let thread = |id: &str, kind: &str, what: &str, status: &str| SubAgentThread {
+        task_id: id.into(),
+        call_id: None,
+        agent_type: Some(kind.into()),
+        description: Some(what.into()),
+        status: status.into(),
+        started_at: 0,
+        updated_at: 0,
+    };
+    let threads = if session_id == "demo-s1" {
+        vec![thread("t1", "Explore", "proxy router", "completed"), thread("t2", "general-purpose", "단위 테스트", "running")]
+    } else {
+        Vec::new()
+    };
+    SubAgents { session_id: session_id.into(), supported: claude, threads }
 }
 
 /// The listening ports of the demo computer (FR-P7): two LAN ports and one loopback port, so the

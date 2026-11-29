@@ -62,6 +62,10 @@ pub struct SharedLive {
     pub github: MutableState<crate::app::ui::home::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
     pub project_day: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<UsageSummary>>>,
+    /// Every computer's CPU and memory load (FR-X7a), read while Home or a session shows it.
+    pub computer_load: MutableState<crate::app::ui::usage::Load<Vec<crate::core::api::ComputerLoad>>>,
+    /// Sub-agent threads per session id (FR-S16), read while the session's tree is shown.
+    pub subagents: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>>,
 }
 
 impl Default for SharedLive {
@@ -90,6 +94,8 @@ impl SharedLive {
             usage_summary: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),
+            computer_load: mutable_state_of(Default::default()),
+            subagents: mutable_state_of(Default::default()),
         }
     }
 

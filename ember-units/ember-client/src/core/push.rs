@@ -89,6 +89,12 @@ struct ComputerStatusBody {
 }
 
 #[derive(Deserialize)]
+struct SessionComputerBody {
+    session_id: String,
+    computer_id: String,
+}
+
+#[derive(Deserialize)]
 struct TransferRef {
     id: String,
 }
@@ -165,6 +171,10 @@ pub fn decode(text: &str) -> Result<Push, DecodeError> {
         "computer_status" => {
             let b: ComputerStatusBody = serde_json::from_value(value).map_err(malformed)?;
             Ok(Push::ComputerStatus { computer_id: b.computer_id, reachable: b.reachable })
+        }
+        "session_computer" => {
+            let b: SessionComputerBody = serde_json::from_value(value).map_err(malformed)?;
+            Ok(Push::SessionComputer { session_id: b.session_id, computer_id: b.computer_id })
         }
         "transfer_updated" => {
             let b: TransferUpdatedBody = serde_json::from_value(value).map_err(malformed)?;
@@ -278,6 +288,15 @@ mod tests {
 
     /// The reachability and transfer pushes (FR-L3, FR-L27.8) decode to the computer's id and
     /// reachability and the transfer's id; anything else in them is ignored (PR-1, #1049).
+    #[test]
+    fn fr_x7b_client_decodes_a_session_computer_push() {
+        assert_eq!(
+            decode(r#"{"type":"session_computer","session_id":"s1","computer_id":"pi"}"#),
+            Ok(Push::SessionComputer { session_id: "s1".into(), computer_id: "pi".into() })
+        );
+        assert!(matches!(decode(r#"{"type":"session_computer","session_id":"s1"}"#), Err(DecodeError::Malformed(_))));
+    }
+
     #[test]
     fn pr_1_client_decodes_reachability_and_transfer_pushes() {
         assert_eq!(

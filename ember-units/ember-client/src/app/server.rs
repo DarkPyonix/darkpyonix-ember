@@ -138,6 +138,27 @@ pub struct ComputerStatus {
     pub reachable: Option<bool>,
     #[serde(default)]
     pub error: Option<String>,
+    /// What the node announced when probed (FR-X10a); absent when it did not say.
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub os_name: Option<String>,
+    #[serde(default)]
+    pub os_version: Option<String>,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+}
+
+impl ComputerStatus {
+    /// The OS as shown ("macOS 15.2", "Ubuntu 24.04"): name and version, else the name, else the
+    /// node's `os` word; `None` when the node said nothing (FR-X10a).
+    pub fn os_text(&self) -> Option<String> {
+        match (&self.os_name, &self.os_version) {
+            (Some(n), Some(v)) => Some(format!("{n} {v}")),
+            (Some(n), None) => Some(n.clone()),
+            _ => self.os.clone(),
+        }
+    }
 }
 
 /// Where a computer's own ports are reached, as the server reports it (FR-L18, #519).

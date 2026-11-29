@@ -374,6 +374,109 @@ async fn fetch_project_days(s: &'static Services) {
     }
 }
 
+/// Sessions whose sub-agent tree is shown (FR-S16); the slow timer refreshes them.
+static WATCHED_SUBAGENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// When a screen that shows computer load last asked for it (FR-X7a). The load is read only
+/// while such a screen is shown: a request within the last minute keeps the slow timer reading.
+static LOAD_ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Ask for every computer's load now (Home's 컴퓨터 부하, the Session 컴퓨터 block).
+pub fn request_computer_load() {
+    let first = {
+        let mut asked = LOAD_ASKED.lock().unwrap();
+        let first = asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+        *asked = Some(std::time::Instant::now());
+        first
+    };
+    if first {
+        if let Some(s) = crate::app::services::try_services() {
+            s.spawn(async move { fetch_computer_load(s).await });
+        }
+    }
+}
+
+async fn fetch_computer_load(s: &'static Services) {
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::computer_load(crate::app::demo::now_ms().max(0) as u64)),
+        None => s.client.api().computer_load().await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.computer_load.get_untracked();
+    let new = match got {
+        Ok(l) => Load::Ready(l),
+        Err(e) if matches!(old, Load::Ready(_)) => {
+            tracing::debug!("computer load refresh failed: {e}");
+            old.clone()
+        }
+        Err(e) => Load::Failed(e),
+    };
+    if new != old {
+        s.ui.live.computer_load.set(new);
+    }
+}
+
+/// Ask for a session's sub-agent threads (FR-S16). The first call per session starts a request;
+/// the slow timer refreshes it.
+pub fn request_subagents(session_id: &str) {
+    {
+        let mut w = WATCHED_SUBAGENTS.lock().unwrap();
+        if w.iter().any(|p| p == session_id) {
+            return;
+        }
+        w.push(session_id.to_string());
+    }
+    let id = session_id.to_string();
+    if let Some(s) = crate::app::services::try_services() {
+        s.spawn(async move { fetch_subagents(s, &id).await });
+    }
+}
+
+async fn fetch_subagents(s: &'static Services, id: &str) {
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::subagents(id)),
+        None => s.client.api().subagents(id).await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.subagents.get_untracked().get(id).cloned().unwrap_or_default();
+    let new = match got {
+        Ok(v) => Load::Ready(v),
+        Err(e) if matches!(old, Load::Ready(_)) => {
+            tracing::debug!("sub-agent refresh failed: {e}");
+            old.clone()
+        }
+        Err(e) => Load::Failed(e),
+    };
+    if new != old {
+        s.ui.live.subagents.update(|m| {
+            m.insert(id.to_string(), new);
+        });
+    }
+}
+
+/// Which computer each session runs on (FR-X7b), read with the computer list.
+async fn fetch_placements(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
+    match s.client.api().placements().await {
+        Ok(p) => {
+            s.client.apply(Input::PlacementsLoaded { default: p.default, sessions: p.sessions.into_iter().collect() });
+        }
+        Err(e) => tracing::debug!("placements refresh failed: {e}"),
+    }
+}
+
+/// The slow timer's part for load and sub-agents: only what a shown screen asked for.
+async fn refresh_watched_metrics(s: &'static Services) {
+    let watching = LOAD_ASKED.lock().unwrap().is_some_and(|t| t.elapsed() <= Duration::from_secs(60));
+    if watching {
+        fetch_computer_load(s).await;
+    }
+    let ids = WATCHED_SUBAGENTS.lock().unwrap().clone();
+    for id in ids {
+        fetch_subagents(s, &id).await;
+    }
+}
+
 async fn refresh_slow(s: &'static Services, first: bool) {
     // Demo only (#199): the same signals, filled from the demo source; no request is made.
     if s.demo.is_some() {
@@ -388,6 +491,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         s.ui.live.agents.set(agt);
         fetch_usage_summary(s).await;
         fetch_project_days(s).await;
+        refresh_watched_metrics(s).await;
         return;
     }
     // Computers: list at once without probing so the list renders before reachability is
@@ -399,6 +503,9 @@ async fn refresh_slow(s: &'static Services, first: bool) {
             s.client.apply(Input::ComputersLoaded(merged));
         }
     }
+    // Every slow round: a switch push missed while disconnected is caught here.
+    fetch_placements(s).await;
+    refresh_watched_metrics(s).await;
     match s.server.accounts().await {
         Ok(a) => {
             s.ui.live.accounts.set(a);

@@ -417,11 +417,16 @@ pub fn merge_computers(previous: &[Computer], fresh: &[ComputerStatus]) -> Vec<C
                 Some(false) => Reachability::Offline,
                 None => old.map(|o| o.reachability).unwrap_or(Reachability::Unknown),
             };
+            // A probe that answered carries what the node announced (FR-X10a); otherwise the
+            // last answer stays.
+            let probed = c.reachable == Some(true);
             Computer {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 reachability,
                 projects: old.map(|o| o.projects.clone()).unwrap_or_default(),
+                os: if probed { c.os_text() } else { old.and_then(|o| o.os.clone()) },
+                kinds: if probed { c.kinds.clone() } else { old.map(|o| o.kinds.clone()).unwrap_or_default() },
             }
         })
         .collect()
@@ -910,6 +915,10 @@ mod tests {
             peer: None,
             reachable: r,
             error: None,
+            os: None,
+            os_name: None,
+            os_version: None,
+            kinds: Vec::new(),
         };
         let first = merge_computers(&[], &[fresh(None)]);
         assert_eq!(first[0].reachability, Reachability::Unknown);
@@ -917,6 +926,24 @@ mod tests {
         assert_eq!(probed[0].reachability, Reachability::Offline);
         let unprobed = merge_computers(&probed, &[fresh(None)]);
         assert_eq!(unprobed[0].reachability, Reachability::Offline, "an offline computer keeps its last-known state");
+    }
+
+    #[test]
+    fn fr_x10a_a_probe_brings_the_os_and_kinds_and_an_unanswered_one_keeps_them() {
+        let status = |reachable: Option<bool>, name: Option<&str>| -> ComputerStatus {
+            serde_json::from_value(serde_json::json!({
+                "id": "c1", "name": "pi", "reachable": reachable,
+                "os": "linux", "os_name": name, "os_version": "24.04", "kinds": ["common_agent"]
+            }))
+            .unwrap()
+        };
+        let up = merge_computers(&[], &[status(Some(true), Some("Ubuntu"))]);
+        assert_eq!(up[0].os.as_deref(), Some("Ubuntu 24.04"));
+        assert_eq!(up[0].kinds, vec!["common_agent".to_string()]);
+        let quiet: ComputerStatus = serde_json::from_value(serde_json::json!({"id": "c1", "name": "pi"})).unwrap();
+        let kept = merge_computers(&up, &[quiet]);
+        assert_eq!(kept[0].os.as_deref(), Some("Ubuntu 24.04"), "an unprobed list keeps the last answer");
+        assert_eq!(status(Some(true), None).os_text().as_deref(), Some("linux"));
     }
 
     #[test]

@@ -40,13 +40,19 @@ pub enum Reachability {
 /// A computer listed at the bottom of the launcher (FR-L3), filled by [`Input::ComputersLoaded`]
 /// (and the cache). Its `projects` are derived from the server's project assignments (FR-L4)
 /// once those have been loaded; before that they are kept as given.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Computer {
     pub id: String,
     pub name: String,
     pub reachability: Reachability,
     /// Projects this computer is assigned to (FR-L4).
     pub projects: Vec<String>,
+    /// The OS its node announced, as shown ("macOS 15.2"); `None` until a probe says (FR-X10a).
+    #[serde(default)]
+    pub os: Option<String>,
+    /// The FR-X10 kinds of work its node takes (`common_agent`, ...); empty until a probe says.
+    #[serde(default)]
+    pub kinds: Vec<String>,
 }
 
 /// Push connection state, shown to the user (PR-1).
@@ -82,6 +88,8 @@ pub enum Input {
     Closed(String),
     Connection(ConnectionState),
     ComputersLoaded(Vec<Computer>),
+    /// `GET /computers/placements` answered (FR-X7b): `default` and each session's computer.
+    PlacementsLoaded { default: String, sessions: HashMap<String, String> },
     /// `GET /projects` answered (FR-L4).
     ProjectsLoaded(Vec<Project>),
     /// A rename was saved (FR-L26): sessions and the project record move to the new name at once,
@@ -180,6 +188,9 @@ pub struct CacheSnapshot {
 
 pub const CACHE_FORMAT: u32 = 1;
 
+/// The id of the main server's own computer, where a session runs until it is switched.
+pub const LOCAL_COMPUTER: &str = "local";
+
 #[derive(Debug, Clone)]
 pub struct State {
     sessions: HashMap<String, SessionRecord>,
@@ -203,6 +214,10 @@ pub struct State {
     /// Fork facts per session (FR-S5). Not cached: asked when a conversation opens and after
     /// each turn ends.
     fork_info: HashMap<String, ForkInfo>,
+    /// The computer of every session with one recorded (FR-X7b); a session not listed runs on
+    /// `default_computer`. Not cached: loaded with the computers and kept by push.
+    placements: HashMap<String, String>,
+    default_computer: String,
     connection: ConnectionState,
     revision: u64,
 }
@@ -222,6 +237,8 @@ impl Default for State {
             team_of: HashMap::new(),
             approve_all: BTreeSet::new(),
             fork_info: HashMap::new(),
+            placements: HashMap::new(),
+            default_computer: LOCAL_COMPUTER.to_string(),
             connection: ConnectionState::Offline,
             revision: 0,
         }
@@ -305,6 +322,12 @@ impl State {
     /// A project as the server lists it, with its assigned computers (FR-L4).
     pub fn project(&self, name: &str) -> Option<&Project> {
         self.project_records.get(name)
+    }
+
+    /// The id of the computer `session_id` runs on (FR-X7b): its recorded computer, else the main
+    /// server's own.
+    pub fn session_computer(&self, session_id: &str) -> &str {
+        self.placements.get(session_id).map(String::as_str).unwrap_or(&self.default_computer)
     }
 
     /// Computer ids assigned to `project` (empty when none or unknown).
@@ -510,6 +533,20 @@ impl State {
             }
             Input::Push(Push::TransferUpdated { id }) => {
                 ch.transfers.insert(id);
+            }
+            // FR-X7b: a session moved to another computer.
+            Input::Push(Push::SessionComputer { session_id, computer_id }) => {
+                if self.placements.get(&session_id) != Some(&computer_id) {
+                    self.placements.insert(session_id, computer_id);
+                    ch.computers = true;
+                }
+            }
+            Input::PlacementsLoaded { default, sessions } => {
+                if default != self.default_computer || sessions != self.placements {
+                    self.default_computer = default;
+                    self.placements = sessions;
+                    ch.computers = true;
+                }
             }
             Input::Push(Push::TeamUpdated { team }) => self.put_team(team, &mut ch),
             Input::TeamLoaded { session_id, team: Some(team) } => {
@@ -888,7 +925,7 @@ mod tests {
     #[test]
     fn pr_1_reachability_push_updates_the_computer_in_place() {
         let mut s = State::default();
-        let pc = Computer { id: "studio".into(), name: "Studio".into(), reachability: Reachability::Unknown, projects: vec![] };
+        let pc = Computer { id: "studio".into(), name: "Studio".into(), reachability: Reachability::Unknown, projects: vec![], ..Default::default() };
         s.apply(Input::ComputersLoaded(vec![pc]));
         let status = |id: &str, r: Option<bool>| Input::Push(Push::ComputerStatus { computer_id: id.into(), reachable: r });
         let ch = s.apply(status("studio", Some(false)));
@@ -907,7 +944,7 @@ mod tests {
         assert!(s.apply(Input::Connection(ConnectionState::Connecting { attempt: 0 })).connection);
         assert!(!s.apply(Input::Connection(ConnectionState::Connecting { attempt: 0 })).connection);
         let rev = s.revision();
-        let pc = Computer { id: "m".into(), name: "mini".into(), reachability: Reachability::Unknown, projects: vec!["p".into()] };
+        let pc = Computer { id: "m".into(), name: "mini".into(), reachability: Reachability::Unknown, projects: vec!["p".into()], ..Default::default() };
         assert!(s.apply(Input::ComputersLoaded(vec![pc.clone()])).computers);
         assert_eq!(s.revision(), rev + 1);
         assert_eq!(State::from_cache(s.to_cache()).computers(), &[pc]);
@@ -943,6 +980,24 @@ mod tests {
     }
 
     #[test]
+    fn fr_x7b_placements_and_the_push_say_which_computer_a_session_runs_on() {
+        let mut s = State::new();
+        assert_eq!(s.session_computer("s1"), "local", "a session runs on the server until switched");
+        let ch = s.apply(Input::PlacementsLoaded {
+            default: "local".into(),
+            sessions: HashMap::from([("s1".to_string(), "pi".to_string())]),
+        });
+        assert!(ch.computers);
+        assert_eq!(s.session_computer("s1"), "pi");
+        assert_eq!(s.session_computer("s2"), "local");
+        let ch = s.apply(Input::Push(Push::SessionComputer { session_id: "s2".into(), computer_id: "mac".into() }));
+        assert!(ch.computers);
+        assert_eq!(s.session_computer("s2"), "mac");
+        let again = s.apply(Input::Push(Push::SessionComputer { session_id: "s2".into(), computer_id: "mac".into() }));
+        assert!(!again.computers, "the same placement changes nothing");
+    }
+
+    #[test]
     fn project_updates_drive_computer_assignments() {
         let mut s = State::new();
         let pc = |id: &str, projects: &[&str]| Computer {
@@ -950,6 +1005,7 @@ mod tests {
             name: id.into(),
             reachability: Reachability::Unknown,
             projects: projects.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
         };
         // Before projects are known, a computer's projects are kept as given.
         s.apply(Input::ComputersLoaded(vec![pc("local", &["cached"]), pc("studio", &[])]));

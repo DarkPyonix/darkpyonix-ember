@@ -225,6 +225,8 @@ async fn serve_main() -> anyhow::Result<()> {
         }
     }
     // The peer-to-peer transport (FR-N1), opt-in.
+    // What the start prints for devices, for the test hook `GET /api/test-hooks/transport`.
+    let mut printed_transport: Option<ember_server::test_hooks::TransportInfo> = None;
     let net = if transport_on {
         let key = server_transport::load_key(&data_dir)?;
         server_key = Some(key.clone());
@@ -274,9 +276,15 @@ async fn serve_main() -> anyhow::Result<()> {
         println!("ember server peer addr: {}", serde_json::to_string(&t.local_addr())?);
         // The address a device keeps across restarts: this server's relay (#898), and with a fixed
         // transport port the direct address too (#863).
-        if let Some(line) = server_transport::device_line(listen, relay_role, &t.local_addr()) {
+        let device_line = server_transport::device_line(listen, relay_role, &t.local_addr());
+        if let Some(line) = &device_line {
             println!("{line}");
         }
+        printed_transport = Some(ember_server::test_hooks::TransportInfo {
+            peer: t.peer_id().to_string(),
+            addr: t.local_addr(),
+            device_line,
+        });
         Some(ServerTransport::new(t))
     } else {
         None
@@ -682,7 +690,11 @@ async fn serve_main() -> anyhow::Result<()> {
     // EMBER_TEST_HOOKS=1.
     let app = if ember_server::test_hooks::enabled(std::env::var(ember_server::test_hooks::ENV).ok().as_deref()) {
         tracing::warn!("{} is on: test hooks are served", ember_server::test_hooks::ENV);
-        app.merge(ember_server::test_hooks::router(sessions.clone()))
+        let app = app.merge(ember_server::test_hooks::router(sessions.clone()));
+        match printed_transport {
+            Some(info) => app.merge(ember_server::test_hooks::transport_router(info)),
+            None => app,
+        }
     } else {
         app
     };

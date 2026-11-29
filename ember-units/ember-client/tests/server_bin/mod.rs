@@ -132,3 +132,129 @@ impl Drop for Server {
         let _ = self.child.wait();
     }
 }
+
+/// What the binary printed for devices at start (`GET /api/test-hooks/transport`, SPEC FR-D1 test
+/// hooks): its peer id, its peer address and the device line.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct TransportInfo {
+    pub peer: ember_network::transport::PeerId,
+    pub addr: ember_network::transport::PeerAddr,
+    pub device_line: Option<String>,
+}
+
+/// The environment of a transport test: no public relay (`EMBER_RELAY_URL=none`), no hub
+/// (`EMBER_HUB_URL=off`) and no relay role (`EMBER_SERVER_RELAY=off`), so nothing leaves
+/// loopback and no fixed relay port is taken.
+pub fn transport_options() -> Options {
+    Options {
+        transport: true,
+        env: vec![
+            ("EMBER_RELAY_URL".into(), "none".into()),
+            ("EMBER_HUB_URL".into(), "off".into()),
+            ("EMBER_SERVER_RELAY".into(), "off".into()),
+        ],
+    }
+}
+
+/// A device's own letify endpoint on loopback with a fresh key and no relay; dials give up after
+/// two seconds, so a refused handshake fails well inside a test's timeouts.
+pub async fn letify_device() -> ember_network::transport::Transport {
+    letify_device_with(ember_network::transport::SecretKey::generate()).await
+}
+
+/// [`letify_device`] with `key`.
+pub async fn letify_device_with(key: ember_network::transport::SecretKey) -> ember_network::transport::Transport {
+    use ember_network::transport::{BackendKind, LetifyConfig, RelayConfig, Transport, TransportConfig};
+    let letify = LetifyConfig { connect_timeout: Duration::from_secs(2), ..LetifyConfig::default() };
+    let config = TransportConfig::new(key)
+        .backend(BackendKind::Letify)
+        .letify(letify)
+        .relay(RelayConfig::Disabled)
+        .bind_addr("127.0.0.1:0".parse().unwrap());
+    Transport::bind(config).await.unwrap()
+}
+
+impl Server {
+    /// What the binary printed for devices (needs the transport on).
+    pub async fn transport_info(&self) -> TransportInfo {
+        let r = self.request(reqwest::Method::GET, "/api/test-hooks/transport").send().await.unwrap();
+        assert!(r.status().is_success(), "transport hook: {}", r.status());
+        r.json().await.unwrap()
+    }
+
+    /// `POST /api/devices {peer_id, name}`.
+    pub async fn add_device(&self, peer: &ember_network::transport::PeerId, name: &str) {
+        let r = self
+            .request(reqwest::Method::POST, "/api/devices")
+            .json(&serde_json::json!({ "peer_id": peer.to_string(), "name": name }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 201, "add device: {}", r.text().await.unwrap_or_default());
+    }
+
+    /// `PATCH /api/devices/{peer} {scope}` (`full`, `read_only` or `chat_only`).
+    pub async fn set_device_scope(&self, peer: &ember_network::transport::PeerId, scope: &str) {
+        let r = self
+            .request(reqwest::Method::PATCH, &format!("/api/devices/{peer}"))
+            .json(&serde_json::json!({ "scope": scope }))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "set scope: {}", r.text().await.unwrap_or_default());
+    }
+
+    /// `DELETE /api/devices/{peer}`; answers how many connections were closed.
+    pub async fn remove_device(&self, peer: &ember_network::transport::PeerId) -> u64 {
+        let r = self.request(reqwest::Method::DELETE, &format!("/api/devices/{peer}")).send().await.unwrap();
+        assert!(r.status().is_success(), "remove device: {}", r.status());
+        let v: serde_json::Value = r.json().await.unwrap();
+        v["closed"].as_u64().expect("closed is a count")
+    }
+
+    /// The `HOME` the binary runs with (inside its temp dir).
+    pub fn home(&self) -> PathBuf {
+        self._dir.path().join("home")
+    }
+
+    /// Stops the binary and starts it again on the same data dir (so the same transport key),
+    /// the same HTTP address and, with `opts.transport`, the same transport port as before;
+    /// `opts.env` is applied after that, as in [`start`].
+    pub async fn restart(&mut self, opts: &Options) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let bin = binary().expect("a binary, since the server ran");
+        let mut cmd = Command::new(&bin);
+        cmd.env("EMBER_DATA_DIR", &self.data_dir)
+            .env("HOME", self.home())
+            .env("EMBER_LISTEN", self.addr.to_string())
+            .env("EMBER_SCRIPTED_AGENT", "1")
+            .env("EMBER_TEST_HOOKS", "1")
+            .env("EMBER_SESSION_SHIM", "off")
+            .env("EMBER_OWNER_PRESENCE", "warn")
+            .env("EMBER_NODE_KEEP_PTY", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if opts.transport {
+            let t = self.transport.expect("the server ran with the transport");
+            cmd.env("EMBER_TRANSPORT", "1").env("EMBER_TRANSPORT_LISTEN", t.to_string());
+        }
+        for (k, v) in &opts.env {
+            cmd.env(k, v);
+        }
+        // The old token file stays; wait until the new process answers.
+        self.child = cmd.spawn().unwrap_or_else(|e| panic!("cannot start {}: {e}", bin.display()));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Ok(r) = self.request(reqwest::Method::GET, "/api/health").send().await {
+                if r.status().is_success() {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "ember-server did not restart on {} within 30 s", self.addr);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.token = std::fs::read_to_string(self.data_dir.join("server-token")).unwrap().trim().to_string();
+    }
+}

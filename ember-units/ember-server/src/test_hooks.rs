@@ -7,6 +7,7 @@
 //! | ------ | ---- | ---- | ------ |
 //! | POST | `/api/test-hooks/sessions/{id}/events` | one `AgentEvent` (`{"kind": ...}`) | 204; 400 when it is not recorded |
 //! | POST | `/api/test-hooks/reap-idle` | `{"idle_ms": n}` | 200 `{"released": [session ids]}` |
+//! | GET | `/api/test-hooks/transport` | | 200 `{peer, addr, device_line}` (only with the transport on) |
 //!
 //! Never on in a release: the variable is read once at start, and the server logs a warning
 //! when it is on.
@@ -17,9 +18,10 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use ember_network::transport::PeerAddr;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::events::AgentEvent;
@@ -59,9 +61,50 @@ async fn reap(State(s): State<Arc<Sessions>>, Json(r): Json<Reap>) -> Response {
     Json(json!({ "released": released })).into_response()
 }
 
+/// What the binary prints for devices at start with the transport on: `ember server peer id`,
+/// `ember server peer addr` and the device line (`None` when it prints none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransportInfo {
+    pub peer: String,
+    pub addr: PeerAddr,
+    pub device_line: Option<String>,
+}
+
+/// `GET /api/test-hooks/transport`: what the start printed, so a subprocess test reads the
+/// server's transport address from a route instead of its output.
+pub fn transport_router(info: TransportInfo) -> Router {
+    Router::new().route("/api/test-hooks/transport", get(transport)).with_state(Arc::new(info))
+}
+
+async fn transport(State(info): State<Arc<TransportInfo>>) -> Json<TransportInfo> {
+    Json((*info).clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fr_d1_the_transport_hook_answers_what_the_start_printed() {
+        use tower::ServiceExt;
+        let peer = ember_network::transport::SecretKey::from_bytes([7; 32]).peer_id();
+        let info = TransportInfo {
+            peer: peer.to_string(),
+            addr: PeerAddr { peer, relays: vec![], direct: vec!["127.0.0.1:7444".parse().unwrap()] },
+            device_line: Some(format!("ember server device address: {peer}@127.0.0.1:7444")),
+        };
+        let res = transport_router(info.clone())
+            .oneshot(axum::http::Request::get("/api/test-hooks/transport").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        let back: TransportInfo = serde_json::from_slice(&body).unwrap();
+        assert_eq!(back, info);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["peer"], serde_json::json!(peer.to_string()));
+        assert!(v.get("device_line").is_some());
+    }
 
     #[test]
     fn fr_d1_test_hooks_are_on_only_for_exactly_one() {

@@ -20,6 +20,7 @@ exclude = ["tests/fixtures/**"]
 #   src/editor_conn/  the Code-OSS client (formerly ember-editor-conn)
 #   src/gateway/      the loopback gateway to the OSE relay (formerly ember-gateway)
 #   src/bridge/       the IDE window's versioned messages (formerly ember-bridge)
+#   src/cli/          the CLI endpoint (FR-D5)
 #   src/ide_webview/  feature `ide-webview`: the standalone IDE window host (formerly
 #                     ember-ide-webview)
 #
@@ -32,11 +33,15 @@ path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 # The GUI endpoint. The name stays `ember-app`: the release packages, the Dioxus and Android
-# builds and the tests start it by that name. The CLI endpoint (`src/bin/ember.rs`, INTENT D58)
-# is not built yet.
+# builds and the tests start it by that name.
 [[bin]]
 name = "ember-app"
 path = "src/bin/ember-app.rs"
+
+# The CLI endpoint (INTENT D58, SPEC FR-D5); its logic is `src/cli/`.
+[[bin]]
+name = "ember"
+path = "src/bin/ember.rs"
 
 # The standalone IDE window host, the only binary that links a webview.
 [[bin]]
@@ -66,7 +71,9 @@ getrandom = "0.3"
 # three levels deeper than the main checkout). To build against a local checkout, see README.md
 # ("Local dioxus-compose"). The crate's build script fetches the renderer for its version; set
 # DIOXUS_COMPOSE_RENDERER_DIR to use a renderer you built yourself.
-# TODO: 배포되면 버전 의존성으로 바꾼다 (dioxus-compose is not yet published, and it takes compose-rust by git, so this does too: one copy).
+# Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
+# published, but neither release contains the revs below (schema turn 3 came after them), and
+# dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
 # dioxus-compose develop a40d3a70 (2026-11-27, after dioxus-compose#310); the compose-rust rev is
 # the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
 # backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),
@@ -82,8 +89,9 @@ dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["http", "letify", "hub"] }
 alacritty_terminal = { version = "0.26", default-features = false }
 base64 = "0.22"
-# The routine form validates and previews cron in the scheduler's IANA time zones.
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The routine form validates and previews cron in the scheduler's IANA time zones. `clock`: the
+# device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
 croner = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -97,8 +105,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # `net` and `io-util` for the owner claim over the server's claim socket (FR-S12, #842); the
 # same features ember-client already turns on.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "macros", "net", "io-util"] }
-# The HTTP stack of the core and the app (the endpoints the core does not wrap yet: accounts,
-# computers, IDE targets) and the terminal relay. `rustls-tls` (webpki roots, as in
+# The HTTP stack of the core's `Api` (every server call, the app's accounts, computers, IDE
+# targets and settings included) and the terminal relay. `rustls-tls` (webpki roots, as in
 # ember-units/ember-node and ember-units/ember-server) gives https with certificate verification (FR-L31.19, #333).
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

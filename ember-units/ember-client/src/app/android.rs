@@ -2,7 +2,8 @@
 //! (`android/MainActivity.kt`) owns the process and the frame loop, loads this crate's cdylib,
 //! and the toolkit's `JNI_OnLoad` calls the entry point declared here.
 //!
-//! Only the entry, the paths and back are platform code. The Activity sets `EMBER_DATA_DIR`
+//! Only the entry, the paths and the battery saver are platform code; back is the toolkit's
+//! `BackRequested` ([`crate::app::ui::back`]). The Activity sets `EMBER_DATA_DIR`
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
 //! settings below are read exactly as the desktop reads them ([`crate::app::config::AppConfig`],
@@ -37,7 +38,7 @@ mod entry {
     /// Services first, then the shell's own builder: the theme, fonts and root are the ones
     /// the desktop binary opens with.
     pub fn builder() -> compose_rust::LaunchBuilder {
-        crate::app::prepare();
+        crate::app::prepare(crate::app::config::AppPlatform::Android);
         crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         let (builder, content) = shell::launch_parts(pref);
@@ -51,20 +52,16 @@ mod entry {
         }
     }
 
-    /// `MainActivity.emberBack()`: one back step, on the UI thread where the Host lives.
-    /// Returns JNI `true` when the app handled the press.
-    ///
-    /// The symbol carries the Activity's package, which is the packager's (`dev.dioxus.main`).
-    ///
-    /// TODO(compose-rust#302): replace with the toolkit's BackRequested event.
+    /// `MainActivity.emberPowerSave(on)`: the device started or stopped saving power
+    /// (`PowerManager.isPowerSaveMode`, #229). JNI `jboolean` is one byte.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_dioxus_main_MainActivity_emberBack(
+    pub extern "system" fn Java_dev_dioxus_main_MainActivity_emberPowerSave(
         _env: *mut std::ffi::c_void,
         _this: *mut std::ffi::c_void,
-    ) -> u8 {
-        match crate::app::services::try_services() {
-            Some(s) => u8::from(crate::app::ui::back::back(&s.ui)),
-            None => 0,
+        on: u8,
+    ) {
+        if let Some(s) = crate::app::services::try_services() {
+            s.client.set_device_saves_power(on != 0);
         }
     }
 }
@@ -91,6 +88,17 @@ mod tests {
             c,
             AppConfig::from_values(Some("http://mini.local:8740".into()), Some(PathBuf::from("/f")), None)
         );
+    }
+
+    /// #229: the Activity reports Android's battery saver at start and on every change, and
+    /// stops listening when it goes.
+    #[test]
+    fn the_activity_reports_the_battery_saver() {
+        let activity = include_str!("../../android/MainActivity.kt");
+        assert!(activity.contains("private external fun emberPowerSave(on: Boolean)"));
+        assert!(activity.contains("PowerManager.ACTION_POWER_SAVE_MODE_CHANGED"));
+        assert!(activity.contains("emberPowerSave(power.isPowerSaveMode)"));
+        assert!(activity.contains("unregisterReceiver(powerSaveReceiver)"));
     }
 
     #[test]

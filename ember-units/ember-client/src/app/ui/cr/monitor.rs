@@ -231,7 +231,7 @@ fn OfflineBanner(title: &str) {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(p.red.soft))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[2]), {
             // The glyph's circle fills 18 of 24 units, so 24 px draws the mockup's 20 px mark.
             super::shell::NavIcon(super::shell::ICON_INFO_SVG, p.red.strong.to_argb(), 24.0);
@@ -251,7 +251,7 @@ fn OfflineBanner(title: &str) {
 /// A red soft notice for a failed request; the cards keep the last values.
 fn FailureNotice(detail: &str) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width().background(paint(p.red.soft)).corner_radius(CORNER_MD).padding(SP[2]), {
+    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width().background(paint(p.red.soft)).squircle(CORNER_MD).padding(SP[2]), {
             Label("지표를 읽지 못했습니다", Fs::Md, Weight::Semibold, Some(paint(p.red.strong)), Some(1));
             Label(detail, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
         }) };
@@ -688,7 +688,7 @@ fn ProcessRowViewWith(row: &ProcessRow, layout: TableLayout, max_cpu: f32, mut o
                     Label(row.process.as_deref().unwrap_or(row.agent.as_str()), Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
                 } else {
                     // `.mon-pi`: 22 x 22 rounded icon tile aligned with the 22 dp member avatar.
-                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(22.0, 22.0).background(paint(p.surface_2)).corner_radius(CORNER_XS).border(1.0, paint(p.line)), {
+                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(22.0, 22.0).background(paint(p.surface_2)).squircle(CORNER_XS).border(1.0, paint(p.line)), {
                         super::shell::NavIcon(super::shell::ICON_CPU_SVG, p.muted.to_argb(), 14.0);
                     }) };
                     Label(&row.name, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));

@@ -199,7 +199,7 @@ function rpCtx(s){
 function rpChanges(s){
  var r=sRng(s.id+"chg"), files=[], seen={};
  s.msgs.forEach(function(m){if(m.k==="edit"&&!seen[m.file]){seen[m.file]=1; files.push([m.file,m.add,m.del])}});
- var pool=["ember/server/src/router.rs","ember/client/src/session.rs","docs/SPEC.md","ember/proxy/src/shim.rs",".github/workflows/test.yml","ember/node/src/agent.rs"];
+ var pool=["ember-units/ember-server/src/api/mod.rs","ember-units/ember-client/src/app/ui/session.rs","docs/SPEC.md","ember-units/ember-server/src/session_shim.rs",".github/workflows/test.yml","ember-units/ember-node/src/agent.rs"];
  var n=s.status==="done"&&!files.length?0:1+Math.floor(r()*3); for(var i=0;i<n;i++){var f=pool[Math.floor(r()*pool.length)]; if(!seen[f]){seen[f]=1; files.push([f,5+Math.floor(r()*140),Math.floor(r()*40)])}}
  return files}
 function rpSec(id,title,body,right){var off=lsGet("ember-mock-rp:"+id,"1")==="0";

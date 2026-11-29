@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch, Mutex};
 
+use crate::agents::catalog::{self, AgentModels};
 use crate::agents::{AgentAdapter, AgentKind, AgentRun, Detected, Probe, StartRequest};
 use crate::events::{
     approval_policy, redact_secret_answers, validate_question_answers, AgentEvent, AnswerInvalid, ApprovalDecision,
@@ -239,6 +240,57 @@ pub const DEFAULT_EFFORT_KEY: &str = "effort";
 pub const DEFAULT_MODE_KEY: &str = "mode";
 pub const EFFORT_LEVELS: &[&str] = &["Low", "Medium", "High"];
 
+/// The `harness_settings` keys of one harness besides [`MEM_LIMIT_KEY`] (FR-L20c). `model`,
+/// `effort` and `mode` share the names of the new-member defaults, on the harness's own row.
+pub const SHIM_KEY: &str = "shim";
+pub const SANDBOX_KEY: &str = "sandbox";
+pub const DEFAULT_PROFILE_KEY: &str = "default_profile";
+/// Every key `PUT /api/agents/{agent}/settings` takes, in answer order.
+pub const HARNESS_SETTING_KEYS: [&str; 7] = [
+    MEM_LIMIT_KEY,
+    SHIM_KEY,
+    SANDBOX_KEY,
+    DEFAULT_PROFILE_KEY,
+    DEFAULT_MODEL_KEY,
+    DEFAULT_EFFORT_KEY,
+    DEFAULT_MODE_KEY,
+];
+
+/// How long a model list read from a CLI is kept (FR-L20e).
+pub const MODELS_CACHE_FOR: Duration = Duration::from_secs(600);
+
+/// The stored settings of one harness (FR-L20c); `None` is unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HarnessSettings {
+    pub mem_limit_mb: Option<u64>,
+    pub shim: Option<bool>,
+    pub sandbox: Option<bool>,
+    pub default_profile: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+}
+
+impl HarnessSettings {
+    /// `{mem_limit_mb, shim, sandbox, default_profile, model, effort, mode}`, `null` when unset.
+    pub fn to_json(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        m.insert(MEM_LIMIT_KEY.into(), serde_json::json!(self.mem_limit_mb));
+        m.insert(SHIM_KEY.into(), serde_json::json!(self.shim));
+        m.insert(SANDBOX_KEY.into(), serde_json::json!(self.sandbox));
+        m.insert(DEFAULT_PROFILE_KEY.into(), serde_json::json!(self.default_profile));
+        m.insert(DEFAULT_MODEL_KEY.into(), serde_json::json!(self.model));
+        m.insert(DEFAULT_EFFORT_KEY.into(), serde_json::json!(self.effort));
+        m.insert(DEFAULT_MODE_KEY.into(), serde_json::json!(self.mode));
+        m
+    }
+
+    /// Only the keys that are set.
+    pub fn stored_json(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.to_json().into_iter().filter(|(_, v)| !v.is_null()).collect()
+    }
+}
+
 /// Global new-member defaults (`새 팀원 기본값`, FR-L20, #481, #670).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDefaults {
@@ -279,6 +331,11 @@ pub struct Sessions {
     /// Sessions in approve-everything mode (FR-A5). Opt-in per session, kept in memory: a server
     /// restart returns every session to asking.
     approve_all: std::sync::Mutex<HashSet<String>>,
+    /// Sessions in `edits` mode (FR-L16a): file-edit approvals are answered by the server, every
+    /// other request asks. In memory like [`Sessions::approve_all`].
+    approve_edits: std::sync::Mutex<HashSet<String>>,
+    /// The last model lists read without an error, and when (FR-L20e).
+    models_cache: std::sync::Mutex<Option<(Instant, Vec<AgentModels>)>>,
     /// Questions answered or skipped through this server: `(session, question)`. Stops a second
     /// answer to the same question while the first one's event is still on its way to the store.
     questions_taken: std::sync::Mutex<HashSet<(String, String)>>,
@@ -312,6 +369,8 @@ impl Sessions {
             last_active: std::sync::Mutex::new(HashMap::new()),
             leases: std::sync::Mutex::new(HashMap::new()),
             approve_all: std::sync::Mutex::new(HashSet::new()),
+            approve_edits: std::sync::Mutex::new(HashSet::new()),
+            models_cache: std::sync::Mutex::new(None),
             questions_taken: std::sync::Mutex::new(HashSet::new()),
             mem_limits: std::sync::Mutex::new(HashMap::new()),
             draining: std::sync::Mutex::new(HashSet::new()),
@@ -418,6 +477,75 @@ impl Sessions {
             None => self.store.clear_harness_setting(DEFAULTS_HARNESS_ID, key)?,
         }
         Ok(())
+    }
+
+    /// The stored settings of `agent` (FR-L20c). A row the API would refuse is read as unset.
+    pub fn harness_settings(&self, agent: AgentKind) -> anyhow::Result<HarnessSettings> {
+        let h = agent.as_str();
+        let get = |key: &str| self.store.harness_setting(h, key);
+        let flag = |v: Option<String>| v.and_then(|v| v.parse::<bool>().ok());
+        Ok(HarnessSettings {
+            mem_limit_mb: get(MEM_LIMIT_KEY)?
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|mb| (MEM_LIMIT_MIN_MB..=MEM_LIMIT_MAX_MB).contains(mb)),
+            shim: flag(get(SHIM_KEY)?),
+            sandbox: flag(get(SANDBOX_KEY)?).filter(|_| agent == AgentKind::Antigravity),
+            default_profile: get(DEFAULT_PROFILE_KEY)?,
+            model: get(DEFAULT_MODEL_KEY)?,
+            effort: get(DEFAULT_EFFORT_KEY)?
+                .filter(|e| EFFORT_LEVELS.contains(&e.as_str()) && catalog::takes_effort(agent)),
+            mode: get(DEFAULT_MODE_KEY)?.filter(|m| catalog::supports_mode(agent, m)),
+        })
+    }
+
+    /// Store (`Some`) or clear (`None`) one harness setting other than the memory limit
+    /// (FR-L20c). The caller validated the value.
+    pub fn set_harness_key(&self, agent: AgentKind, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+        match value {
+            Some(v) => self.store.set_harness_setting(agent.as_str(), key, v),
+            None => self.store.clear_harness_setting(agent.as_str(), key),
+        }
+    }
+
+    /// The agents a session can be created for, in agent order, `scripted` left out.
+    pub fn offered_agents(&self) -> Vec<AgentKind> {
+        let mut kinds: Vec<AgentKind> =
+            self.adapters.keys().copied().filter(|k| *k != AgentKind::Scripted).collect();
+        kinds.sort_by_key(|k| k.as_str());
+        kinds
+    }
+
+    /// The models, efforts and modes of every offered agent (FR-L20e). An answer without an error
+    /// is kept for [`MODELS_CACHE_FOR`]; one with an error is asked again next time.
+    pub async fn agent_models(&self) -> Vec<AgentModels> {
+        if let Some((at, list)) = self.models_cache.lock().unwrap().as_ref() {
+            if at.elapsed() < MODELS_CACHE_FOR {
+                return list.clone();
+            }
+        }
+        let mut out = Vec::new();
+        for kind in self.offered_agents() {
+            let Some(adapter) = self.adapters.get(&kind) else { continue };
+            let (models, error) = match adapter.models().await {
+                Ok(m) => (m, None),
+                Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+            };
+            out.push(AgentModels {
+                agent: kind.as_str().to_string(),
+                models,
+                modes: catalog::modes(kind).to_vec(),
+                error,
+            });
+        }
+        if out.iter().all(|a| a.error.is_none()) {
+            *self.models_cache.lock().unwrap() = Some((Instant::now(), out.clone()));
+        }
+        out
+    }
+
+    /// Whether `id` is in `edits` mode (FR-L16a).
+    pub fn approve_edits(&self, id: &str) -> bool {
+        self.approve_edits.lock().unwrap().contains(id)
     }
 
     /// Register a hook that adds environment to every agent process this server starts.
@@ -562,6 +690,41 @@ impl Sessions {
         self.create_with_account(new, None)
     }
 
+    /// Create a session in a permission mode and effort (FR-L16a): `mode`, else the agent's
+    /// stored `mode` (FR-L20c), else `ask`; `effort`, else the agent's stored `effort`, else the
+    /// agent's own; a missing model takes the agent's stored `model`. The caller checked that the
+    /// agent supports `mode` and takes an effort. Returns the record, its mode and its effort.
+    pub async fn create_with_mode(
+        self: &Arc<Self>,
+        mut new: NewSession,
+        account: Option<&str>,
+        mode: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(SessionRecord, String, Option<String>), SessionError> {
+        let settings = self.harness_settings(new.agent)?;
+        let mode = mode.map(str::to_string).or(settings.mode).unwrap_or_else(|| "ask".to_string());
+        if !catalog::supports_mode(new.agent, &mode) {
+            return Err(SessionError::Other(anyhow::anyhow!("{} has no {mode} mode", new.agent.as_str())));
+        }
+        let effort = effort.map(str::to_string).or(settings.effort);
+        if effort.is_some() && !catalog::takes_effort(new.agent) {
+            return Err(SessionError::Other(anyhow::anyhow!("{} takes no effort", new.agent.as_str())));
+        }
+        if new.model.is_none() {
+            new.model = settings.model;
+        }
+        let rec = self.create_with_account(new, account)?;
+        self.store.set_session_mode(&rec.id, &mode, effort.as_deref())?;
+        match mode.as_str() {
+            "bypass" => self.set_approve_all(&rec.id, true).await?,
+            "edits" => {
+                self.approve_edits.lock().unwrap().insert(rec.id.clone());
+            }
+            _ => {}
+        }
+        Ok((rec, mode, effort))
+    }
+
     /// Create a session under `account`, or under the router's choice when `None` (FR-U2). The
     /// account is fixed for the session's lifetime.
     pub fn create_with_account(
@@ -658,8 +821,14 @@ impl Sessions {
         let instructions: Vec<String> =
             self.instructions_hooks.lock().unwrap().iter().filter_map(|h| h(&rec)).collect();
         let mut env = env;
-        // Lets the shared spawn helper run the agent under its per-session shim (FR-S8).
-        env.push((crate::agents::proc::SESSION_ENV.to_string(), id.to_string()));
+        let settings = self.harness_settings(rec.agent)?;
+        // Lets the shared spawn helper run the agent under its per-session shim (FR-S8). Left out
+        // when the harness's `shim` setting is off (FR-L20c): the agent is then started directly.
+        if settings.shim != Some(false) {
+            env.push((crate::agents::proc::SESSION_ENV.to_string(), id.to_string()));
+        }
+        let plan = self.store.session_mode(id)?.as_deref() == Some("plan");
+        let effort = self.store.session_effort(id)?.filter(|_| catalog::takes_effort(rec.agent));
         let mut req = StartRequest {
             cwd: PathBuf::from(&rec.cwd),
             resume_native_id: rec.native_id.clone(),
@@ -672,6 +841,9 @@ impl Sessions {
             fork_from: None,
             mem_limit_mb: self.mem_limit_mb(rec.agent),
             allowed_tools: Vec::new(),
+            sandbox: settings.sandbox,
+            plan,
+            effort,
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {
@@ -728,6 +900,7 @@ impl Sessions {
         // Pump: store then push every event, until the agent's channel closes.
         let this = self.clone();
         let sid = id.to_string();
+        let agent = rec.agent;
         tokio::spawn(async move {
             loop {
                 // Everything sent so far is stored when nothing waits in the channel and no
@@ -755,7 +928,20 @@ impl Sessions {
                 }
                 // Approve-everything mode answers a new request itself (FR-A5). Spawned: the
                 // answer goes back through this very channel.
-                if let AgentEvent::ApprovalRequested { approval_id, tool, needs_person, .. } = &event {
+                if let AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person } = &event {
+                    // `edits` mode (FR-L16a): a file edit is allowed here, anything else asks.
+                    if !this.approve_all(&sid)
+                        && !*needs_person
+                        && this.approve_edits(&sid)
+                        && catalog::is_file_edit(agent, tool, input)
+                    {
+                        let (this, sid, approval_id) = (this.clone(), sid.clone(), approval_id.clone());
+                        tokio::spawn(async move {
+                            if let Err(e) = this.answer(&sid, &approval_id, ApprovalDecision::AllowOnce).await {
+                                tracing::warn!(session = %sid, "auto-approve of an edit failed: {e}");
+                            }
+                        });
+                    }
                     if this.approve_all(&sid) {
                         let policy = approval_policy(tool, *needs_person);
                         if policy.auto_in_approve_all {

@@ -83,7 +83,7 @@ pub use crate::editor::bridge::{
 pub use crate::editor::folding::{compute_indent_folds, merge_folds, parse_provider_folds, FoldRange, FoldRegion};
 pub use crate::editor::semantic::{decode_semantic_tokens, encode_semantic_tokens_dto, overlay_semantic_runs, role_for_semantic_token};
 pub use crate::editor::commands::{parse_contributed_commands, ContributedCommand};
-pub use crate::editor::fallback::{fallback_for, vscode_fallback_url, ConnectOutcome, Fallback, FallbackTarget};
+pub use crate::editor::fallback::{fallback_for, ConnectOutcome, Fallback, FallbackTarget};
 pub use crate::editor::extensions::InstalledExtension;
 pub use crate::editor::document::DiskBase;
 pub use crate::editor::engine::{CoreOptions, Effect, ExternalChange, FileNoticeKind, Input, SessionCore, SessionUpdate};

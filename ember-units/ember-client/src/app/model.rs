@@ -10,7 +10,7 @@ use crate::core::transcript::{Transcript, TranscriptItem};
 use crate::core::wire::{ForkInfo, ForkOrigin, MentionCandidate, TurnOutcome, SearchHit, SessionStatus, TaskStatus, TeamRole, TeamTask, TeamView};
 use crate::core::LauncherStatus;
 
-use crate::app::server::{Account, ChatGptAccount, ComputerStatus};
+use crate::core::api::{Account, ChatGptAccount, ComputerStatus};
 
 // ---- status ------------------------------------------------------------------------------------
 
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn fr_u4_usage_line_shows_the_weekly_cap() {
-        use crate::app::server::WeeklyCap;
+        use crate::core::api::WeeklyCap;
         let mut a = ChatGptAccount {
             id: "g".into(),
             label: "me".into(),
@@ -933,7 +933,7 @@ mod tests {
     fn fr_x10a_a_probe_brings_the_os_and_kinds_and_an_unanswered_one_keeps_them() {
         let status = |reachable: Option<bool>, name: Option<&str>| -> ComputerStatus {
             serde_json::from_value(serde_json::json!({
-                "id": "c1", "name": "pi", "reachable": reachable,
+                "id": "c1", "name": "pi", "url": "", "local": false, "reachable": reachable,
                 "os": "linux", "os_name": name, "os_version": "24.04", "kinds": ["common_agent"]
             }))
             .unwrap()
@@ -941,7 +941,8 @@ mod tests {
         let up = merge_computers(&[], &[status(Some(true), Some("Ubuntu"))]);
         assert_eq!(up[0].os.as_deref(), Some("Ubuntu 24.04"));
         assert_eq!(up[0].kinds, vec!["common_agent".to_string()]);
-        let quiet: ComputerStatus = serde_json::from_value(serde_json::json!({"id": "c1", "name": "pi"})).unwrap();
+        let quiet: ComputerStatus =
+            serde_json::from_value(serde_json::json!({"id": "c1", "name": "pi", "url": "", "local": false, "reachable": null})).unwrap();
         let kept = merge_computers(&up, &[quiet]);
         assert_eq!(kept[0].os.as_deref(), Some("Ubuntu 24.04"), "an unprobed list keeps the last answer");
         assert_eq!(status(Some(true), None).os_text().as_deref(), Some("linux"));

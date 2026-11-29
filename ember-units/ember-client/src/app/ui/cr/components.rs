@@ -278,7 +278,7 @@ pub fn MenuRow(label: &str, width: f32, chosen: bool, on_click: impl FnMut() + '
             .width(width)
             .height(38.0)
             .background(bg)
-            .corner_radius(CORNER_SM)
+            .squircle(CORNER_SM)
             .role(Role::MenuItem)
             .selected(chosen),
         Alignment::CenterStart,
@@ -311,7 +311,7 @@ pub fn OptionSheet(
                 .width(width + 2.0 * SP[0])
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[0]), {
             { use ::compose_rust::ui::Column; Column!({
                 for (i, label) in options.iter().enumerate() {
@@ -375,7 +375,7 @@ fn select_field(
         .height(H_BTN)
         .background(paint(p.surface))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_SM)
+        .squircle(CORNER_SM)
         .role(Role::DropdownList)
         .expanded(open.get())
         .click_action(true);
@@ -712,7 +712,7 @@ pub fn PopoverMenuWith(
                         .width(width)
                         .background(paint(p.surface))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_LG)
+                        .squircle(CORNER_LG)
                         .padding(m.box_pad)
                         .role(Role::Menu)
                         .label(menu.name),
@@ -836,7 +836,7 @@ fn PopRowView(r: &PopRow, kind: PopKind, m: &PopMetrics, on_click: impl FnMut() 
         Modifier::new()
             .fill_max_width()
             .background(fill)
-            .corner_radius(m.row_radius)
+            .squircle(m.row_radius)
             .role(Role::MenuItem)
             .selected(r.chosen)
             .click_action(true),
@@ -1087,6 +1087,10 @@ pub struct FieldOptions {
     /// Binds the field to a focus handle, so `handle.request()` puts the caret in it
     /// (compose-rust#410, `TextField::focus_handle`).
     pub focus: Option<cu::FocusHandle>,
+    /// Binds the field to a text handle, so `handle.set_text(..)` gives the live field a new
+    /// text, the empty one included (compose-rust#1075, `TextField::text_handle`). The field is
+    /// uncontrolled: `text` is only what it starts with.
+    pub text_handle: Option<cu::TextFieldHandle>,
     /// The field's name for assistive technology when the placeholder is an example rather than
     /// a name (the branch menu's `feat/새-브랜치` is "새 브랜치 이름"). `&'static str` for the
     /// reason [`NamedClickable`] gives.
@@ -1153,8 +1157,11 @@ pub fn EmberField(o: FieldOptions) {
     // names the token fill and line instead.
     let frame = with_height(with_weight(Modifier::new(), o.weight), height)
         .fill_max_width_if(o.fill_max_width)
-        .background(o.background.take().unwrap_or_else(|| paint(p.surface)))
-        .corner_radius(o.corner_radius.take().unwrap_or(CORNER_SM));
+        .background(o.background.take().unwrap_or_else(|| paint(p.surface)));
+    // A rounded rectangle is a squircle; a field whose corner is half its height is a pill and
+    // stays round (`docs/DESIGN.md` section 3).
+    let radius = o.corner_radius.take().unwrap_or(CORNER_SM);
+    let frame = if height.is_some_and(|h| 2.0 * radius >= h) { frame.corner_radius(radius) } else { frame.squircle(radius) };
     // A zero-width border is not sent: the desktop renderer passes it to Compose's
     // `Modifier.border(0.dp)`, which is `Dp.Hairline` and draws a 1 px line (FR-L10.2, #844).
     let border_w = o.border_width.take().unwrap_or(1.0);
@@ -1203,6 +1210,43 @@ fn BareField(o: FieldOptions) {
         }) };
 }
 
+/// A new text for a live field, asked for from a callback that runs off the UI thread (a
+/// server answer through `run_shared` or a channel feed). The toolkit's `TextFieldHandle` is
+/// the UI thread's own (it is not `Send`, and `set_text` reaches the composition only there), so
+/// the callback sets this state, which is `Send`, and [`ApplyFieldReset`] in the composition
+/// hands the text to the handle.
+#[derive(Clone)]
+pub struct FieldReset(compose_rust::runtime::MutableState<(u64, String)>);
+
+impl FieldReset {
+    pub fn new() -> Self {
+        FieldReset(compose_rust::runtime::mutable_state_of((0, String::new())))
+    }
+
+    /// Asks for `text` in the field; the last request before the next composition wins.
+    pub fn set(&self, text: impl Into<String>) {
+        let (revision, _) = self.0.get_untracked();
+        self.0.set((revision.wrapping_add(1), text.into()));
+    }
+}
+
+impl Default for FieldReset {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Gives `field` the text [`FieldReset::set`] last asked for, once per request, on the UI thread.
+pub fn ApplyFieldReset(reset: &FieldReset, field: &cu::TextFieldHandle) {
+    let (revision, text) = reset.0.get();
+    let field = field.clone();
+    compose_rust::runtime::launched_effect(revision, move || async move {
+        if revision > 0 {
+            field.set_text(&text);
+        }
+    });
+}
+
 /// The toolkit field with every option but the frame, which `modifier` carries.
 fn FieldNode(o: FieldOptions, modifier: Modifier) {
     // compose-rust#444 (v0.0.8): the placeholder and the typed text break Korean only at spaces,
@@ -1244,6 +1288,7 @@ fn FieldNode(o: FieldOptions, modifier: Modifier) {
         on_focus_lost = o.on_focus_lost,
         on_key_down = o.on_key_down,
         focus_handle = o.focus.as_ref(),
+        text_handle = o.text_handle.as_ref(),
     ) };
 }
 
@@ -1300,50 +1345,22 @@ pub fn pill_metrics(small: bool) -> (f32, Fs, Weight) {
     }
 }
 
-/// The fixed width of the name in [`NameThenPill`]: its own width (one dp more, since the
-/// toolkit reports sizes rounded to whole dp) when the name, the gap and the pill (one dp more,
-/// for the same rounding) all fit in the room. `None` when they do not fit, or until the
-/// renderer has measured all three: the name then takes what the pill leaves.
-///
-/// The name never gets a fixed width that leaves the pill less than its own: a row measures its
-/// unweighted children in order and the last one gets what is left, so a pill behind a name one
-/// gap too wide was cut, reported its cut width, and the name grew by that much on the next
-/// pass until the pill was an empty blob (review r8 fix round, item 5).
-pub fn name_then_pill_width(room: f32, natural: f32, pill: f32, gap: f32) -> Option<f32> {
-    if room <= 0.0 || natural <= 0.0 || pill <= 0.0 {
-        return None;
-    }
-    let own = natural + 1.0;
-    (own + gap + pill + 1.0 <= room).then_some(own)
-}
-
 /// A one-line name with a pill right after it, taking the rest of a row (`weight(1)`): a short
 /// name keeps its own width and the pill follows it, a long one is cut with an ellipsis so the
 /// pill and whatever follows the row stay on screen (CSS `flex:0 1 auto;min-width:0` on the
 /// name and `flex:none` on the pill; `.detail .topbar` in the mockup). The pill never shrinks.
 ///
-/// TODO(compose-rust#981): the measuring below goes when the toolkit adds a weight that leaves
-/// a child its own size (`weight(fill = false)`). compose-rust#778 brought `Modifier::max_width`,
-/// `max_height` and `size_in`, which cap a node at a fixed size but not at what its siblings
-/// leave, and `Modifier::weight` still fills its whole share (no `fill = false`).
-///
-/// So a weighted child fills its share, and unweighted ones are measured
-/// first, in order, each with what the ones before it left (compose-rust
-/// `renderer/desktop/src/renderer/RenderNode.kt` `WeightedStackPolicy`). So the row measures:
-/// the room, the pill and the name's own width (a copy in clear ink, left out of the
-/// accessibility tree) are reported by the renderer (`observe_size_every_dp`), and
-/// [`name_then_pill_width`] picks one of two rows. When everything fits, the name has its own
-/// width and a weighted spacer after the pill takes the rest. When it does not (or before the
-/// first report), the name is the weighted child, so the unweighted pill is measured first at
-/// its own width and the name is cut to the remainder. The gap is a spacer of its own, not row
-/// spacing, so the trailing spacer costs no second gap.
+/// The name takes an unfilled weight (`Modifier::weight_unfilled`, Compose `weight(1f, fill =
+/// false)`, compose-rust#981): the unweighted gap and pill are measured first at their own
+/// width, and the name gets at most what they leave without being stretched to it. So a short
+/// name keeps its width with the pill right after it, and the rest of the row stays empty at the
+/// end; a long one is held to the remainder and cut.
 pub fn NameThenPill(name: &str, fs: Fs, weight: Weight, color: Option<Paint>, gap: f32, pill: impl FnOnce()) {
     NameThenPillFace(name, fs, weight, color, false, gap, pill);
 }
 
 /// [`NameThenPill`] with the name in the mono face when `mono` is true (a resolved approval's
-/// command, `.cmd code`, review st B): the measuring copy and the visible name both use the
-/// face, so the measured width is the drawn one.
+/// command, `.cmd code`, review st B).
 pub fn NameThenPillFace(name: &str, fs: Fs, weight: Weight, color: Option<Paint>, mono: bool, gap: f32, pill: impl FnOnce()) {
     NameThenPillLines(name, fs, weight, color, mono, 1, gap, pill);
 }
@@ -1351,55 +1368,18 @@ pub fn NameThenPillFace(name: &str, fs: Fs, weight: Weight, color: Option<Paint>
 /// [`NameThenPillFace`] whose name may wrap to `lines` lines when it does not fit beside the
 /// pill (a model name in the 1280 model table, FR-L20b, #886), instead of ending in "...".
 pub fn NameThenPillLines(name: &str, fs: Fs, weight: Weight, color: Option<Paint>, mono: bool, lines: u32, gap: f32, pill: impl FnOnce()) {
-    let room = compose_rust::runtime::remember_node_size();
-    let natural = compose_rust::runtime::remember_node_size();
-    let pill_size = compose_rust::runtime::remember_node_size();
-    let width = name_then_pill_width(
-        room.measured().width_dp,
-        natural.measured().width_dp,
-        pill_size.measured().width_dp,
-        gap,
-    );
-    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0).width(0.0).observe_size_every_dp(room.token()), {
-            { use ::compose_rust::ui::Row; Row!({
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().observe_size_every_dp(natural.token()), {
-                    // The measuring copy: the name's own font, clear ink, out of the
-                    // accessibility tree (a `hidden` container still exposes its text).
-                    let mono_role = if mono { Some(crate::app::ui::fonts::text_role(TypeRole::Mono)) } else { None };
-                    { use ::compose_rust::ui::Text; Text!(
-                        name,
-                        word_break = WordBreak::KeepAll,
-                        type_role = mono_role,
-                        font_size = fs.size(),
-                        line_height = fs.line_height(),
-                        font_weight = weight.value(),
-                        letter_spacing = fs.letter_spacing(),
-                        color = Paint::Literal(Color::argb(0)),
-                        max_lines = 1u32,
-                        modifier = Modifier::new().hidden(true),
-                    ) };
-                }) };
-            }) };
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                let name_box = match width {
-                    Some(w) => Modifier::new().width(w),
-                    None => Modifier::new().weight(1.0).width(0.0),
-                };
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = name_box, {
-                    if mono {
-                        MonoLine(name, fs, weight, color);
-                    } else {
-                        Label(name, fs, weight, color, Some(lines));
-                    }
-                }) };
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(gap)) };
-                // No weight and no width: the pill is as wide as its content, always.
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().observe_size_every_dp(pill_size.token()), content = pill) };
-                if width.is_some() {
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                }
-            }) };
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0).width(0.0), {
+        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight_unfilled(1.0), {
+            if mono {
+                MonoLine(name, fs, weight, color);
+            } else {
+                Label(name, fs, weight, color, Some(lines));
+            }
         }) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(gap)) };
+        // No weight and no width: the pill is as wide as its content, always.
+        { use ::compose_rust::ui::Box; Box!(content = pill) };
+    }) };
 }
 
 /// A status or count pill. Pills carry status and counts, never actions.
@@ -1664,23 +1644,26 @@ pub enum Choice {
     Radio,
 }
 
-/// A 40 px (or 32 px) circle with a 1 px border and a glyph, with a 44 dp touch target
-/// (`Modifier::min_touch_target`, FR-L34.3, #1070).
-pub fn IconButton(icon: IconRole, small: bool, on_click: impl FnMut() + 'static) {
-    let theme = ember_theme();
+/// `.icon-btn`: a 40 px (`.sm` 32 px) `surface` circle with a 1 px `line` border and the
+/// mockup's 1.5 px line icon in `--text-2` (18 px, 16 px when small), with a 44 dp touch target
+/// (`Modifier::min_touch_target`, FR-L34.3, #1070). The circle itself is the named, clickable
+/// control (container `on_click`, compose-rust#372; its name is the mockup's `aria-label`).
+pub fn IconButton(icon: &'static str, name: &'static str, small: bool, on_click: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
     let size = if small { H_CTL } else { H_BTN };
+    let glyph = if small { ICON_BTN_GLYPH_SM } else { ICON_BTN_GLYPH };
     let ring = Modifier::new()
         .size(size, size)
         .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-        .background(paint(theme.palette.surface))
-        .border(1.0, paint(theme.palette.line))
+        .background(paint(p.surface))
+        .border(1.0, paint(p.line))
         .shape_role(ShapeRole::Full);
-    // v0.0.7: #372 fixed (container `on_click`), and `Button::content` (#425) can hold the
-    // mockup's 1.5 px SVG line icons; workaround kept until checked on a display (moving every
-    // caller to an SVG and a Korean `accessible_name` changes this signature). The toolkit glyph
-    // is tinted `--text-2`, and the small button shows it small.
-    { use ::compose_rust::ui::Button; Button!("", on_click, icon = icon, color = paint(theme.palette.text_2), variant = ButtonVariant::Text, modifier = pressable(ring)) };
+    NamedClickable(name, ring, Alignment::Center, on_click, move || super::shell::NavIcon(icon, p.text_2.to_argb(), glyph));
 }
+
+/// The glyph of an [`IconButton`]: 18 px in the 40 px circle, 16 px in the 32 px one.
+pub const ICON_BTN_GLYPH: f32 = 18.0;
+pub const ICON_BTN_GLYPH_SM: f32 = 16.0;
 
 /// The phone's form of a primary button: a 40 px `ink` circle with the toolkit glyph in
 /// `ink_text` and no border (the mockup hides a primary button's label at 560 px and below,
@@ -1692,9 +1675,11 @@ pub fn InkIconButton(icon: IconRole, on_click: impl FnMut() + 'static) {
 }
 
 /// The corner of [`BackButton`]: the mockup's `.icon-btn.sm.backbtn` is `border-radius:50%`
-/// with `corner-shape:squircle`, which renders as a rounded square (the 390 room and
-/// conversation renders show its straight edges); the toolkit draws plain arcs until the
-/// squircle lands (#673), so a 10 px arc stands in for it on the 32 px square.
+/// with `corner-shape:squircle`, a rounded square with straight edges (the 390 room and
+/// conversation renders). At smoothing 0.6 a corner's curve runs 1.6 times its radius along
+/// each side, so 10 is the largest radius whose curves meet in the middle of a 32 px side
+/// (16 / 1.6): the whole side curves, as the mockup's 50 % squircle does, and nothing is left
+/// for the toolkit to shrink.
 pub const BACK_BTN_RADIUS: f32 = 10.0;
 
 /// The back button of a phone detail view (`.icon-btn.sm.backbtn`): a 32 px rounded square on
@@ -1710,7 +1695,7 @@ pub fn BackButton(on_click: impl FnMut() + 'static) {
             .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
             .background(paint(p.surface))
             .border(1.0, paint(p.line))
-            .corner_radius(BACK_BTN_RADIUS),
+            .squircle(BACK_BTN_RADIUS),
         Alignment::Center,
         on_click,
         || super::shell::NavIcon(super::shell::ICON_BACK_SVG, p.text_2.to_argb(), 18.0),
@@ -1803,22 +1788,17 @@ pub fn EmberCardSized(
     let m = m
         .background(paint(fill))
         .border(1.0, paint(border))
-        .corner_radius(CORNER_LG);
-    // A Box rather than `Card`, whose design-system shape ignores `corner_radius`.
-    // TODO(compose-rust#982): the mockup's 16/20 padding is asymmetric. The toolkit has per-side
-    // padding (`Modifier::padding_xy`, `padding_each`), but putting it on the card in place of the
-    // spacers below (tried in 1f507612) moved the first hatched bar of the home 비용과 토큰 추이
-    // card at 1440 so its left edge was clipped by one pixel. Keep uniform 16 + 4 dp side spacers
-    // until compose-rust#982 lands (tracked under #673).
-    // The 4 dp spacers raise the uniform 16 to the mockup's 20 on the sides (`--pad-card`).
-    let side = if padding.is_some() { 0.0 } else { PAD_CARD_H - PAD_CARD_V };
-    { use ::compose_rust::ui::Box; Box!(modifier = m.padding(padding.unwrap_or(PAD_CARD_V)), {
-        // The row fills the card, so the card does not shrink to its content (FR-L18).
-        { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width_if(fill_max_width || weight.is_some()), {
-            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = content) };
-            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-        }) };
+        .squircle(CORNER_LG);
+    // A Box rather than `Card`, whose design-system shape ignores `corner_radius`. The mockup's
+    // padding is 16 above and below and 20 at the sides (`--pad-card`), per side on the card
+    // (`Modifier::padding_xy`; compose-rust#982 fixed the 1 px clip of a weighted child).
+    let m = match padding {
+        Some(all) => m.padding(all),
+        None => m.padding_xy(PAD_CARD_H, PAD_CARD_V),
+    };
+    { use ::compose_rust::ui::Box; Box!(modifier = m, {
+        // The column fills the card, so the card does not shrink to its content (FR-L18).
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width_if(fill_max_width || weight.is_some()), content = content) };
     }) };
 }
 
@@ -1836,28 +1816,16 @@ pub fn InsetPanelSized(fill_max_width: bool, fill_max_height: bool, content: imp
     if fill_max_height {
         m = m.fill_max_height();
     }
-    // TODO(compose-rust#982): the mockup's 12/16 padding is asymmetric; 12 on all sides and the
-    // 4 dp spacers below. The toolkit has per-side padding (`Modifier::padding_xy`, `padding_each`),
-    // but the same change on cards (tried in 1f507612) clipped a chart bar's left edge by one
-    // pixel at 1440, and no captured screen shows an inset panel. Keep uniform 12 + 4 dp side
-    // spacers until compose-rust#982 lands (tracked under #673).
+    // `.inset` padding 12 16, per side on the panel (`Modifier::padding_xy`; compose-rust#982
+    // fixed the 1 px clip of a weighted child).
     let alignment = if fill_max_height { Some(Alignment::CenterStart) } else { None };
     { use ::compose_rust::ui::Box; Box!(
-        modifier = m.background(paint(theme.palette.surface_2)).corner_radius(CORNER_MD).padding(PAD_ROW_V),
+        modifier = m.background(paint(theme.palette.surface_2)).squircle(CORNER_MD).padding_xy(PAD_ROW_V + SP[0], PAD_ROW_V),
         alignment = alignment,
         content = || {
-            // 4 dp more on each side makes the mockup's 12 16 (`.inset`).
-            // The Row and the Column take the panel's width (a Column with no weight shrinks to
-            // its widest word, which broke the routine prompt into one word per line, #492).
-            { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width_if(fill_max_width), {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
-                if fill_max_width {
-                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = content) };
-                } else {
-                    { use ::compose_rust::ui::Column; Column!(content = content) };
-                }
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
-            }) };
+            // The column takes the panel's width (a column that shrinks to its widest word broke
+            // the routine prompt into one word per line, #492).
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width_if(fill_max_width), content = content) };
         },
     ) };
 }
@@ -1955,12 +1923,10 @@ pub(crate) fn dialog_max_height(window_height_dp: f32, area: crate::app::ui::saf
     (window_height_dp.max(0.0) - 2.0 * margin).max(0.0)
 }
 
-/// The body height used while the window height is unknown (not yet reported).
-///
-/// v0.0.7: #467 and #479 fixed (the window opts in with `with_report_size(true)` in
-/// `shell::window_chrome`, and a 390x844 window sends its first size); workaround kept until
-/// checked on a display (the first composition still reads 0x0 before the first report, measured
-/// 2026-11-06, and the 85 percent formula at 390 needs a real press on each sheet).
+/// The body height for the one composition before the window's first size report: the window
+/// opts in with `with_report_size(true)` (`shell::window_chrome`, compose-rust#467, #479) and
+/// sends its size right after it opens, but the composition that opens it runs before that report
+/// and reads 0x0. The next composition has the real height.
 const SHEET_BODY_UNKNOWN_H: f32 = 240.0;
 
 /// The one formula for a sheet body's height: what is left of the sheet's maximum height after
@@ -2080,9 +2046,9 @@ pub fn SheetHeaderWith(
         }) };
 }
 
-/// A responsive modal with the shared header and a scrim (#212).
-/// v0.0.7: #294 fixed (`Modifier::corner_curve`); workaround kept until checked on a display
-/// (the `corner-xl` squircle must be compared with the mockup in both schemes); plain arcs for now.
+/// A responsive modal with the shared header and a scrim (#212). The dialog and the bottom
+/// sheet carry the `corner-xl` squircle (`docs/DESIGN.md` section 3; the bottom sheet's top
+/// corners only), which the toolkit's Dialog and Sheet draw from the node's own corner.
 pub fn EmberSheet(
     title: &str,
     open: bool,
@@ -2144,11 +2110,11 @@ pub fn EmberSheetSized<'t>(
     if presentation == SheetPresentation::Bottom {
         // compose-rust#445 (v0.0.9): the sheet is as tall as its content up to 85 percent of the
         // window, and taller content scrolls inside it, so a short sheet wraps its content.
-        { use ::compose_rust::ui::Sheet; Sheet!(open, on_dismiss, modifier = framed.fill_max_width().corner_radii([CORNER_XL, CORNER_XL, 0.0, 0.0]), max_height_fraction = SHEET_BOTTOM_MAX_FRACTION, scrim = Paint::Literal(MODAL_SCRIM), content = body) };
+        { use ::compose_rust::ui::Sheet; Sheet!(open, on_dismiss, modifier = framed.fill_max_width().squircle_radii([CORNER_XL, CORNER_XL, 0.0, 0.0]), max_height_fraction = SHEET_BOTTOM_MAX_FRACTION, scrim = Paint::Literal(MODAL_SCRIM), content = body) };
     } else if presentation == SheetPresentation::FullScreen {
         { use ::compose_rust::ui::Dialog; Dialog!(open, on_dismiss, modifier = modifier.width(window.width_dp).height(window.height_dp), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
     } else {
-        { use ::compose_rust::ui::Dialog; Dialog!(open, on_dismiss, modifier = framed.corner_radius(CORNER_XL).width(sheet_width(window.width_dp, width)), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
+        { use ::compose_rust::ui::Dialog; Dialog!(open, on_dismiss, modifier = framed.squircle(CORNER_XL).width(sheet_width(window.width_dp, width)), scrim = Paint::Literal(MODAL_SCRIM), content = body) };
     }
 }
 
@@ -2230,16 +2196,47 @@ pub fn search_field_offset() -> f32 {
 /// 280/220 px is for the standalone box, which a caller gets by constraining the parent. The
 /// compact (36 px) field uses the `Label` role (Fs::Sm, 13 px) like the mockup's session field; the
 /// 40 px one the 14 px field text, as `.searchbox input` inherits the body size. The field is uncontrolled and keeps its hint `placeholder`.
-/// v0.0.7: #376 and #374 fixed (`TextField` takes the node's background, border and shape, and
-/// `text`); workaround kept until checked on a display (the bare field inside Ember's own pill
-/// must be compared with the mockup before the frame moves onto the field).
+/// The frame is the pill row (`.searchbox` is the `label` around the magnifier and the bare
+/// `input`), so the magnifier and the key hint sit inside it, and the field in it is bare
+/// (`.searchbox input{border:0;background:none}`).
 pub fn SearchField(placeholder: &str, height: f32, on_change: impl FnMut(String) + 'static) {
-    SearchFieldFocus(placeholder, height, None, on_change);
+    SearchBox(placeholder, height, None, None, on_change);
 }
 
 /// [`SearchField`] bound to a focus handle: a search row that opens on a tap asks for the focus
 /// through it, so the user types at once (compose-rust#410).
 pub fn SearchFieldFocus(placeholder: &str, height: f32, focus: Option<cu::FocusHandle>, on_change: impl FnMut(String) + 'static) {
+    SearchBox(placeholder, height, focus, None, on_change);
+}
+
+/// [`SearchField`] with the mockup's key hint at its end (`<span class="kbd">/</span>` in the
+/// page header's `.searchbox`, `core.js`): `.kbd` is the 2xs mono text in a 1 px `line` border,
+/// `corner-2xs`, 5 px each side, in the box's `muted`.
+pub fn SearchFieldKbd(placeholder: &str, height: f32, kbd: &'static str, on_change: impl FnMut(String) + 'static) {
+    SearchBox(placeholder, height, None, Some(kbd), on_change);
+}
+
+/// The `.kbd` key cap (style.css): 2xs mono in `muted`, a 1 px `line` border, `corner-2xs`, 0 5
+/// padding. It names nothing to assistive technology: the field's own name does.
+pub fn Kbd(key: &str) {
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, modifier = Modifier::new()
+                .border(1.0, paint(p.line))
+                .corner_radius(KBD_RADIUS)
+                .hidden(true), {
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(KBD_PAD_H)) };
+        MonoLabel(key, Fs::Xs2, Weight::Regular, Some(paint(p.muted)));
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(KBD_PAD_H)) };
+    }) };
+}
+
+/// `.kbd{padding:0 5px}`.
+pub const KBD_PAD_H: f32 = 5.0;
+/// `.kbd`'s `corner-2xs`, a plain arc: style.css lists `.kbd` among the `corner-shape:round`
+/// elements, so the key cap takes no squircle.
+pub const KBD_RADIUS: f32 = CORNER_2XS;
+
+fn SearchBox(placeholder: &str, height: f32, focus: Option<cu::FocusHandle>, kbd: Option<&'static str>, on_change: impl FnMut(String) + 'static) {
     let p = ember_theme().palette;
     let placeholder = placeholder.to_string();
     let on_change = std::rc::Rc::new(std::cell::RefCell::new(Some(on_change)));
@@ -2268,6 +2265,11 @@ pub fn SearchFieldFocus(placeholder: &str, height: f32, focus: Option<cu::FocusH
                 focus: focus.clone(),
                 ..Default::default()
             });
+            // `.searchbox{gap:8px}` puts the key hint 8 after the field.
+            if let Some(key) = kbd {
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SEARCH_FIELD_GAP)) };
+                Kbd(key);
+            }
             // `.searchbox` padding 0 16: typed text stops short of the round end.
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(search_field_padding(height))) };
         }) };
@@ -2522,6 +2524,41 @@ mod tests {
     }
 
     #[test]
+    fn fr_l10_2_a_field_with_a_text_handle_is_cleared_in_place() {
+        // compose-rust#1075 (in the pin since #1076): a composer clears its field through the
+        // handle after a send. The field keeps its node (no fresh field under a new key), and
+        // the empty text goes out as one `SetText`.
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation};
+        use compose_rust::{EventPayload, Host, PropertyKind, Recomposer};
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let handle = cu::use_text_field_handle();
+                let clear = handle.clone();
+                EmberField(FieldOptions {
+                    bare: true,
+                    text_handle: Some(handle),
+                    on_submit: Some(Box::new(move |_| clear.set_text(""))),
+                    ..Default::default()
+                })
+            }))
+        });
+        let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let (field, submit) = handler_of(&first, PropertyKind::OnSubmit);
+        let (bytes, _) = host.dispatch(HostEvent::new(field, submit, EventPayload::TextSubmitted("보냄"))).expect("submit");
+        let batch = decode_batch(bytes).expect("decode");
+        let set: Vec<(u32, String)> = batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::SetText { node_id, text, .. } => Some((*node_id, text.to_string())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(set, vec![(field, String::new())], "one SetText clears the same field");
+        assert!(!batch.iter().any(|m| matches!(m, Mutation::Create { .. })), "no fresh field is drawn");
+    }
+
+    #[test]
     fn fr_l10_2_multiline_field_clips_its_scrolled_text() {
         // field-typed-1440 (review r5): with four lines in a 64 px field the bottom of line 2
         // showed in the 10 px top inset; the toolkit's bare field clips only to a named corner.
@@ -2765,10 +2802,30 @@ mod tests {
         ];
         for (name, src, ph) in sites {
             assert!(src.contains("SearchField("), "{name} uses SearchField");
-            assert!(src.contains(&format!("SearchField(\"{ph}\"")), "{name} keeps the placeholder {ph}");
+            let uses = ["SearchField(", "SearchFieldKbd("].iter().any(|f| src.contains(&format!("{f}\"{ph}\"")));
+            assert!(uses, "{name} keeps the placeholder {ph}");
         }
         let project = include_str!("project.rs");
         assert!(!project.contains("placeholder: \"멤버 검색\""), "the old EmberField member search is gone");
+        // The page header's box carries the mockup's `/` key hint (`core.js`).
+        assert!(project.contains("SearchFieldKbd(\"팀원 검색\", H_BTN, \"/\""));
+    }
+
+    #[test]
+    fn fr_l10_1_search_box_key_hint_is_the_kbd_cap_after_the_field() {
+        // style.css `.kbd`: 2xs mono in `muted`, a 1 px `line` border, `corner-2xs`, 0 5 padding,
+        // 8 after the field (`.searchbox{gap:8px}`); hidden from assistive technology.
+        let p = ember_theme().palette;
+        let nodes = emitted_nodes(|| SearchFieldKbd("팀원 검색", H_BTN, "/", |_| {}));
+        let key = nodes.iter().find(|n| n.props.iter().any(|x| x == "Text=String(\"/\")")).expect("the key text");
+        let cap = parent_of(&nodes, key);
+        assert!(cap.mods.contains(&format!("{:?}", compose_rust::schema::Modifier::Border { width: 1.0, paint: paint(p.line) })), "{:?}", cap.mods);
+        assert!(cap.mods.iter().any(|m| m.starts_with("Shape") && m.contains(&format!("{:?}", CORNER_2XS))), "{:?}", cap.mods);
+        let field = the(&nodes, "TextField");
+        let row = parent_of(&nodes, parent_of(&nodes, field));
+        assert_eq!(cap.parent, Some(row.id), "the cap sits in the search pill beside the field");
+        let plain = emitted_nodes(|| SearchField("팀원 검색", H_BTN, |_| {}));
+        assert!(!plain.iter().any(|n| n.props.iter().any(|x| x == "Text=String(\"/\")")), "only the header box has the hint");
     }
 
     #[test]
@@ -3045,7 +3102,7 @@ mod tests {
             ("CloseButton", || CloseButton(|| {})),
             ("AppButton", || AppButton("저장", None, ButtonKind::Default, false, true, false, || {})),
             ("AppButton primary small", || AppButton("저장", None, ButtonKind::Primary, true, true, false, || {})),
-            ("IconButton", || IconButton(IconRole::Close, false, || {})),
+            ("IconButton", || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
             ("InkIconButton", || InkIconButton(IconRole::Add, || {})),
             ("PickChip", || PickChip("프로젝트", Some(IconRole::Close), false, false, || {})),
         ];
@@ -3154,9 +3211,6 @@ mod tests {
         assert!(button.mods.iter().any(|m| m.starts_with("ShapeRole(Full")), "{:?}", button.mods);
         assert!(!button.mods.iter().any(|m| m.starts_with("Border")), "no outline: {:?}", button.mods);
         assert_eq!(button.mods.iter().filter(|m| m.starts_with("PressFeedback")).count(), 1, "{:?}", button.mods);
-        // The glyph is tinted `ink_text`, not the ringed button's `text-2`.
-        let ringed = emitted_nodes(|| IconButton(IconRole::Send, false, || {}));
-        assert_ne!(the(&ringed, "Button").props, button.props, "its colour differs from IconButton's");
         // Both screens use it and have no button of their own left.
         for (file, src, call) in [
             ("files.rs", include_str!("files.rs"), "InkIconButton(IconRole::Send, open);"),
@@ -3282,6 +3336,63 @@ mod tests {
     }
 
     #[test]
+    fn nfr_l3_rounded_rectangles_are_squircles_and_pills_stay_round() {
+        // docs/DESIGN.md section 3 (compose-rust#294): cards, inset panels, sheets, fields and
+        // the back square keep their token radius with smoothing 0.6; a full pill is a pill.
+        let _guard = crate::app::services::test_guard();
+        let curve = format!("{:?}", compose_rust::schema::Modifier::CornerCurve { smoothing: SQUIRCLE_SMOOTHING });
+        assert_eq!(curve, "CornerCurve { smoothing: 0.6 }");
+        let curved = |nodes: &[EmittedNode], radius: &str, what: &str| {
+            let node = nodes
+                .iter()
+                .find(|n| n.mods.iter().any(|m| m.starts_with(radius)))
+                .unwrap_or_else(|| panic!("{what}: no {radius} node"));
+            assert!(node.mods.contains(&curve), "{what}: {:?}", node.mods);
+        };
+        curved(&emitted_nodes(|| EmberCard(false, true, None, None, None, || {})), "Shape { top_start: 14.0", "card");
+        curved(&emitted_nodes(|| InsetPanel(true, || {})), "Shape { top_start: 12.0", "inset panel");
+        curved(&emitted_nodes(|| EmberField(FieldOptions::default())), "Shape { top_start: 8.0", "field frame");
+        curved(&emitted_nodes(|| BackButton(|| {})), "Shape { top_start: 10.0", "back square");
+        let pill_field = emitted_nodes(|| EmberField(FieldOptions { height: Some(34.0), corner_radius: Some(17.0), ..Default::default() }));
+        let pill_frame = pill_field.iter().find(|n| n.mods.iter().any(|m| m.starts_with("Shape { top_start: 17.0"))).expect("the pill field's frame");
+        assert!(!pill_frame.mods.contains(&curve), "a pill field stays round: {:?}", pill_frame.mods);
+        crate::app::ui::window_size::set_opened_for_test(Some((1440.0, 900.0)));
+        let dialog = emitted_nodes(|| EmberSheet("시트", true, || {}, None, || {}));
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        let bottom = emitted_nodes(|| EmberSheet("시트", true, || {}, None, || {}));
+        crate::app::ui::window_size::set_opened_for_test(None);
+        assert!(the(&dialog, "Dialog").mods.contains(&curve), "dialog: {:?}", the(&dialog, "Dialog").mods);
+        assert!(the(&bottom, "Sheet").mods.contains(&curve), "bottom sheet: {:?}", the(&bottom, "Sheet").mods);
+        // A pill and a chip are `ShapeRole::Full`: no curve, or the toolkit would shrink the
+        // radius to fit it and square the ends.
+        for (what, nodes) in [
+            ("pill", emitted_nodes(|| Pill("진행 중", PillTone::Blue, false))),
+            ("chip", emitted_nodes(|| FilterChip("전체", true, || {}))),
+        ] {
+            for n in nodes.iter().filter(|n| n.mods.iter().any(|m| m.starts_with("ShapeRole(Full"))) {
+                assert!(!n.mods.contains(&curve), "{what}: {:?}", n.mods);
+            }
+        }
+        // Every token corner in the screens goes through the helper, so none is a plain arc.
+        let files = [
+            ("components.rs", include_str!("components.rs")),
+            ("home.rs", include_str!("home.rs")),
+            ("session.rs", include_str!("session.rs")),
+            ("project.rs", include_str!("project.rs")),
+            ("vcs.rs", include_str!("vcs.rs")),
+            ("files.rs", include_str!("files.rs")),
+            ("routines.rs", include_str!("routines.rs")),
+            ("conversation.rs", include_str!("conversation.rs")),
+        ];
+        for (name, src) in files {
+            let production = src.split("#[cfg(test)]").next().unwrap();
+            for token in ["CORNER_2XS", "CORNER_XS", "CORNER_SM", "CORNER_MD", "CORNER_LG", "CORNER_XL"] {
+                assert!(!production.contains(&format!(".corner_radius({token})")), "{name}: {token} is a plain arc");
+            }
+        }
+    }
+
+    #[test]
     fn fr_l28_back_button_is_the_32_px_rounded_square_with_the_arrow() {
         // `.icon-btn.sm.backbtn`: 32 px, `surface`, 1 px `line`, squircle corners, an 18 px
         // arrow; review SE13 measured a 40 px circle, CH8 a "목록" text pill.
@@ -3313,7 +3424,7 @@ mod tests {
         ] {
             let production = src.split("#[cfg(test)]").next().unwrap();
             assert!(production.contains("BackButton("), "{file}");
-            assert!(!production.contains("IconButton(IconRole::Back"), "{file}");
+            assert!(!production.contains("IconButton(ICON_BACK_SVG"), "{file}");
         }
         assert!(!include_str!("channels.rs").contains("AppButton(\"목록\""));
         assert!(!include_str!("routines.rs").contains("FocusOverlay(\"목록\""));
@@ -3837,6 +3948,60 @@ mod tests {
     }
 
     #[test]
+    fn no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_the_pin() {
+        // #1201 (AGENTS.md "No legacy or interim code"): a toolkit fix in the pin is used at
+        // once, never "kept until checked on a display". The only toolkit markers left name
+        // compose-rust issues still open at pin 9171cd5c (#767 checkbox shape, #308 canvas path).
+        let files = [
+            ("a11y.rs", include_str!("a11y.rs")),
+            ("add_computer.rs", include_str!("add_computer.rs")),
+            ("agents.rs", include_str!("agents.rs")),
+            ("channel_owner.rs", include_str!("channel_owner.rs")),
+            ("channels.rs", include_str!("channels.rs")),
+            ("characters.rs", include_str!("characters.rs")),
+            ("characters_screen.rs", include_str!("characters_screen.rs")),
+            ("compat.rs", include_str!("compat.rs")),
+            ("components.rs", include_str!("components.rs")),
+            ("conversation.rs", include_str!("conversation.rs")),
+            ("device_scope.rs", include_str!("device_scope.rs")),
+            ("editor_settings.rs", include_str!("editor_settings.rs")),
+            ("files.rs", include_str!("files.rs")),
+            ("gallery.rs", include_str!("gallery.rs")),
+            ("home.rs", include_str!("home.rs")),
+            ("hub_pairing.rs", include_str!("hub_pairing.rs")),
+            ("ko.rs", include_str!("ko.rs")),
+            ("launcher.rs", include_str!("launcher.rs")),
+            ("mod.rs", include_str!("mod.rs")),
+            ("monitor.rs", include_str!("monitor.rs")),
+            ("new_channel.rs", include_str!("new_channel.rs")),
+            ("new_session.rs", include_str!("new_session.rs")),
+            ("notice.rs", include_str!("notice.rs")),
+            ("owner_claim.rs", include_str!("owner_claim.rs")),
+            ("project.rs", include_str!("project.rs")),
+            ("routines.rs", include_str!("routines.rs")),
+            ("search.rs", include_str!("search.rs")),
+            ("self_update.rs", include_str!("self_update.rs")),
+            ("session.rs", include_str!("session.rs")),
+            ("settings.rs", include_str!("settings.rs")),
+            ("shell.rs", include_str!("shell.rs")),
+            ("theme.rs", include_str!("theme.rs")),
+            ("this_device.rs", include_str!("this_device.rs")),
+            ("tools.rs", include_str!("tools.rs")),
+            ("vcs.rs", include_str!("vcs.rs")),
+        ];
+        for (name, src) in files {
+            let production = src.split("#[cfg(test)]").next().unwrap();
+            for marker in [concat!("workaround kept", " until"), concat!("TODO(", "GAPS"), concat!("#166 ", "workaround")] {
+                assert!(!production.contains(marker), "{name} still has {marker}");
+            }
+            for (at, _) in production.match_indices(concat!("TODO(compose-rust#", "")) {
+                let issue: String = production[at + 18..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                assert!(["767", "308"].contains(&issue.as_str()), "{name} waits on compose-rust#{issue}, which is in the pin");
+            }
+        }
+    }
+
+    #[test]
     fn no_todo_cites_a_toolkit_issue_that_is_closed_in_the_pin() {
         // #673: each of these compose-rust issues is closed and its feature is in the pin, so a
         // `TODO(compose-rust#N)` naming one is false. What still waits names what blocks it.
@@ -3857,10 +4022,20 @@ mod tests {
 
     #[test]
     fn fr_l10_1_card_content_has_available_width() {
-        let source = include_str!("components.rs");
-        let card = source.split("pub fn EmberCard(").nth(1).unwrap()
-            .split("pub fn InsetPanel(").next().unwrap();
-        assert!(card.contains("Column!(modifier = Modifier::new().weight(1.0), content = content)"));
+        // The content column fills a card that fills its row, and the card's 20/16 and the
+        // inset panel's 16/12 are per-side padding on the frame (compose-rust#982), with no side
+        // spacers.
+        let each = |h: f32, v: f32| format!("{:?}", compose_rust::schema::Modifier::PaddingEach { start: h, top: v, end: h, bottom: v });
+        let card = emitted_nodes(|| EmberCard(false, true, None, None, None, || Label("내용", Fs::Md, Weight::Regular, None, None)));
+        let text = card.iter().find(|n| n.props.iter().any(|p| p == "Text=String(\"내용\")")).expect("the text");
+        let column = parent_of(&card, text);
+        assert!(column.mods.iter().any(|m| m == "FillMaxWidth" || m.starts_with("FillMaxWidth")), "{:?}", column.mods);
+        let frame = parent_of(&card, column);
+        assert!(frame.mods.contains(&each(PAD_CARD_H, PAD_CARD_V)), "{:?}", frame.mods);
+        assert!(!card.iter().any(|n| n.widget == "Spacer"), "no side spacers");
+        let panel = emitted_nodes(|| InsetPanel(true, || Label("내용", Fs::Md, Weight::Regular, None, None)));
+        assert!(panel.iter().any(|n| n.mods.contains(&each(PAD_ROW_V + SP[0], PAD_ROW_V))), "{:?}", panel.iter().map(|n| &n.mods).collect::<Vec<_>>());
+        assert!(!panel.iter().any(|n| n.widget == "Spacer"), "no side spacers");
     }
 
     #[test]
@@ -4577,39 +4752,40 @@ mod tests {
         assert!(vcs.contains("label: Some(BRANCH_POP_NEW_NAME)") && vcs.contains("BRANCH_POP_NEW_NAME: &str = \"새 브랜치 이름\""));
     }
 
-    #[test]
-    fn fr_l28_a_name_keeps_its_width_with_the_pill_after_it_and_a_long_one_gives_way() {
-        // Unmeasured: the name takes the room (the pill at the end) until the renderer reports.
-        assert_eq!(name_then_pill_width(0.0, 120.0, 60.0, 8.0), None);
-        assert_eq!(name_then_pill_width(300.0, 0.0, 60.0, 8.0), None);
-        // A short name keeps its own width (plus the dp lost to rounding); the pill follows it.
-        assert_eq!(name_then_pill_width(300.0, 120.0, 60.0, 8.0), Some(121.0));
-        assert_eq!(name_then_pill_width(300.0, 230.0, 60.0, 8.0), Some(231.0));
-        // A long one has no fixed width: the name takes what the pill leaves and is cut with an
-        // ellipsis. One dp short of fitting is already too long, so the pill is never the one
-        // that gives way (review r8 fix round: the pill read "승인…" beside a name in full).
-        assert_eq!(name_then_pill_width(300.0, 231.0, 60.0, 8.0), None);
-        assert_eq!(name_then_pill_width(300.0, 400.0, 60.0, 8.0), None);
-        assert_eq!(name_then_pill_width(50.0, 400.0, 60.0, 8.0), None);
-    }
-
     fn name_then_pill() {
         NameThenPill("demo-project 세션", Fs::Md, Weight::Semibold, None, 8.0, || Pill("승인 대기", PillTone::Orange, true));
     }
 
     #[test]
-    fn fr_l28_name_then_pill_measures_the_room_the_name_and_the_pill() {
+    fn fr_l28_a_name_keeps_its_width_with_the_pill_after_it_and_a_long_one_gives_way() {
+        // compose-rust#981 (`weight_unfilled`): the name is the row's one weighted child, without
+        // fill, so the gap and the pill are measured first at their own width and the name takes
+        // its own width up to what they leave. Nothing is measured by the app (no size observer,
+        // no measuring copy), and the pill box carries no size of its own.
         let _guard = crate::app::services::test_guard();
         let nodes = emitted_nodes(name_then_pill);
-        let observed = nodes.iter().filter(|n| n.mods.iter().any(|m| m.starts_with("ObserveSize") && m.contains("every_dp: true"))).count();
-        assert_eq!(observed, 3, "the room, the name's own width and the pill");
-        // The measuring copy is invisible and out of the accessibility tree.
-        let copies: Vec<&EmittedNode> = nodes.iter().filter(|n| n.props.iter().any(|p| p == "Text=String(\"demo-project 세션\")")).collect();
-        assert_eq!(copies.len(), 2);
-        assert!(copies[0].mods.iter().any(|m| m.starts_with("Semantics")), "the copy is hidden: {:?}", copies[0].mods);
-        // Before a report the visible name fills the room, so a long name never pushes past it.
-        let name_box = parent_of(&nodes, copies[1]);
-        assert!(name_box.mods.iter().any(|m| m == "Weight(1.0)"), "{:?}", name_box.mods);
+        assert!(!nodes.iter().any(|n| n.mods.iter().any(|m| m.starts_with("ObserveSize"))), "nothing is measured");
+        let names: Vec<&EmittedNode> = nodes.iter().filter(|n| n.props.iter().any(|p| p == "Text=String(\"demo-project 세션\")")).collect();
+        assert_eq!(names.len(), 1, "one name, no measuring copy");
+        let name_box = parent_of(&nodes, names[0]);
+        assert!(name_box.mods.iter().any(|m| m == "WeightUnfilled(1.0)"), "{:?}", name_box.mods);
+        let row = parent_of(&nodes, name_box);
+        assert_eq!(row.widget, "Row");
+        assert!(row.mods.iter().any(|m| m == "Weight(1.0)"), "the pair takes the rest of its row: {:?}", row.mods);
+        assert!(!row.props.iter().chain(row.mods.iter()).any(|p| p.contains("Spac")), "no row spacing: {:?} {:?}", row.props, row.mods);
+        let mut kids: Vec<&EmittedNode> = nodes.iter().filter(|n| n.parent == Some(row.id)).collect();
+        kids.sort_by_key(|n| n.index);
+        assert_eq!(kids.len(), 3, "the name, the gap and the pill");
+        assert_eq!(kids[0].id, name_box.id);
+        let set = |n: &EmittedNode| n.mods.iter().filter(|m| *m != "Empty").cloned().collect::<Vec<String>>();
+        assert_eq!((kids[1].widget.as_str(), set(kids[1])), ("Spacer", vec!["Width(8.0)".to_string()]));
+        assert!(set(kids[2]).is_empty(), "the pill is as wide as its text: {:?}", kids[2].mods);
+        let pill_text = nodes.iter().find(|n| n.props.iter().any(|p| p == "Text=String(\"승인 대기\")")).expect("the pill text");
+        let mut up = parent_of(&nodes, pill_text);
+        while up.parent != Some(row.id) {
+            up = parent_of(&nodes, up);
+        }
+        assert_eq!(up.id, kids[2].id);
     }
 
     #[test]
@@ -4623,87 +4799,6 @@ mod tests {
         assert!(!row.contains("Label(\n                                    &name_label,"), "{row}");
         assert_eq!(row.matches(".weight(").count(), 0, "nothing else in the row is weighted: {row}");
         assert!(row.contains("\"열기\","), "{row}");
-    }
-
-    /// What `NameThenPill` sends after the renderer reports the room, the name's own width and
-    /// the pill's width, in that order.
-    fn name_then_pill_after_reports(sizes: [f32; 3]) -> String {
-        use compose_rust::{WindowHeightClass, WindowSizeClass};
-        compose_rust::window::reset_window_size();
-        let mut host = Host::new(|| Box::new(Recomposer::new(name_then_pill)));
-        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        let observed: Vec<u32> = batch
-            .iter()
-            .filter_map(|m| match m {
-                Mutation::SetModifier { node_id, modifier, .. } if format!("{modifier:?}").starts_with("ObserveSize") => Some(*node_id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(observed.len(), 3, "the room, the name and the pill");
-        let mut sent = Vec::new();
-        for (node_id, w) in observed.iter().zip(sizes) {
-            let payload = EventPayload::WindowSizeChanged {
-                width_dp: w,
-                height_dp: 22.0,
-                class: WindowSizeClass::Compact,
-                height_class: WindowHeightClass::Compact,
-                safe_area_top: 0.0,
-                safe_area_leading: 0.0,
-                safe_area_trailing: 0.0,
-                safe_area_bottom: 0.0,
-            };
-            let (bytes, _) = host.dispatch(HostEvent::new(*node_id, 0, payload)).expect("dispatch");
-            sent.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
-        }
-        compose_rust::window::reset_window_size();
-        sent.join("\n")
-    }
-
-    #[test]
-    fn fr_l28_name_then_pill_gives_the_name_its_measured_width() {
-        let _guard = crate::app::services::test_guard();
-        // The renderer reports the room (300), the name's own width (120) and the pill (60).
-        let sent = name_then_pill_after_reports([300.0, 120.0, 60.0]);
-        assert!(sent.contains("Width(121.0)"), "the name keeps its own width: {sent}");
-    }
-
-    #[test]
-    fn fr_l28_name_then_pill_never_sizes_the_pill() {
-        let _guard = crate::app::services::test_guard();
-        // What the toolkit gets for the pill: a box with the size observer and nothing else (no
-        // weight, no width), after a gap spacer of its own; the row has no spacing, so the
-        // spacer that follows a short name costs no second gap. An unweighted child is measured
-        // before the weighted name, so the pill is as wide as its text (review r8 fix round,
-        // item 5: the pill read "승인…", then "실…", then nothing, beside a name in full).
-        let nodes = emitted_nodes(name_then_pill);
-        let pill_text = nodes.iter().find(|n| n.props.iter().any(|p| p == "Text=String(\"승인 대기\")")).expect("the pill text");
-        let mut up = parent_of(&nodes, pill_text);
-        while !up.mods.iter().any(|m| m.starts_with("ObserveSize")) {
-            up = parent_of(&nodes, up);
-        }
-        let pill_box = up;
-        let set = |n: &EmittedNode| n.mods.iter().filter(|m| *m != "Empty").cloned().collect::<Vec<String>>();
-        assert_eq!(set(pill_box).len(), 1, "only the size observer: {:?}", pill_box.mods);
-        let row = parent_of(&nodes, pill_box);
-        assert_eq!(row.widget, "Row");
-        assert!(!row.props.iter().chain(row.mods.iter()).any(|p| p.contains("Spac")), "no row spacing: {:?} {:?}", row.props, row.mods);
-        let mut kids: Vec<&EmittedNode> = nodes.iter().filter(|n| n.parent == Some(row.id)).collect();
-        kids.sort_by_key(|n| n.index);
-        assert_eq!(kids.len(), 3, "the name, the gap and the pill");
-        assert!(kids[0].mods.iter().any(|m| m == "Weight(1.0)"), "the name takes the rest: {:?}", kids[0].mods);
-        assert_eq!((kids[1].widget.as_str(), set(kids[1])), ("Spacer", vec!["Width(8.0)".to_string()]));
-        assert_eq!(kids[2].id, pill_box.id);
-
-        // A name too long for the room (400 in 300 beside a pill of 60) gets no fixed width: it
-        // stays the weighted child, so nothing is re-sent and the pill keeps its 60.
-        let long = name_then_pill_after_reports([300.0, 400.0, 60.0]);
-        assert!(!long.contains("Width(") && !long.contains("Weight("), "{long}");
-        // Nor does a short name size the pill: the name gets its width, a weighted spacer is
-        // added after the pill, and no modifier goes to the pill's box.
-        let short = name_then_pill_after_reports([300.0, 120.0, 60.0]);
-        let on_pill = format!("node_id: {}, modifier: W", pill_box.id);
-        assert!(short.contains("Width(121.0)") && short.contains("Weight(1.0)"), "{short}");
-        assert!(!short.contains(&on_pill), "{short}");
     }
 
     #[test]
@@ -5548,13 +5643,29 @@ mod tests {
     }
 
     #[test]
+    fn fr_l34_3_icon_button_is_a_named_circle_with_the_mockup_line_icon() {
+        // `.icon-btn`: the circle itself takes the click (compose-rust#372) and carries the
+        // mockup's `aria-label`; the glyph is the mockup's SVG, not a toolkit `Button` glyph.
+        let _guard = crate::app::services::test_guard();
+        let nodes = emitted_nodes(|| IconButton(crate::app::ui::cr::shell::ICON_PLUS_SVG, crate::app::ui::cr::a11y::ATTACH, true, || {}));
+        assert!(!nodes.iter().any(|n| n.widget == "Button"), "{:?}", nodes.iter().map(|n| &n.widget).collect::<Vec<_>>());
+        let ring = clicked(&nodes);
+        assert!(ring.mods.iter().chain(ring.props.iter()).any(|m| m.contains("첨부")), "named: {:?} {:?}", ring.mods, ring.props);
+        assert!(ring.mods.iter().any(|m| m.starts_with("Border")), "{:?}", ring.mods);
+        assert!(nodes.iter().any(|n| n.parent == Some(ring.id) || is_under(&nodes, n, ring.id)), "the glyph sits in the circle");
+        let production = include_str!("components.rs").split("#[cfg(test)]").next().unwrap();
+        let button = production.split("pub fn IconButton(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(!button.contains("Button!(") && !button.contains(concat!("workaround kept", " until")), "{button}");
+    }
+
+    #[test]
     fn fr_l34_3_icon_back_and_close_buttons_emit_44_dp_touch_target_without_growing_drawn_size() {
         // FR-L34.3 (#1070): IconButton (32/40 dp), BackButton (32 dp) and CloseButton (32 dp)
         // emit MinTouchTarget(44.0) while keeping their drawn width and height unchanged.
         let _guard = crate::app::services::test_guard();
         let cases: [(&str, f32, fn()); 4] = [
-            ("IconButton small", H_CTL, || IconButton(IconRole::Close, true, || {})),
-            ("IconButton default", H_BTN, || IconButton(IconRole::Close, false, || {})),
+            ("IconButton small", H_CTL, || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, true, || {})),
+            ("IconButton default", H_BTN, || IconButton(crate::app::ui::cr::shell::ICON_CLOSE_SVG, crate::app::ui::cr::a11y::CLOSE, false, || {})),
             ("BackButton", H_CTL, || BackButton(|| {})),
             ("CloseButton", H_CTL, || CloseButton(|| {})),
         ];

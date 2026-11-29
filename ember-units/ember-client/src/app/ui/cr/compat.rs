@@ -293,7 +293,8 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
 /// Conversation text rendered as structured Markdown blocks (FR-L5).
 ///
 /// The text sits in a `SelectionContainer` so it can be selected and copied (compose-rust#5).
-/// Inline formatting and syntax highlighting remain future work.
+/// Blocks are paragraphs, headings, list items and fenced code; a code block is [`CodeText`]
+/// under its language label, in the mono face and not coloured, as the mockup draws it (FR-L5).
 pub fn MessageText(text: &str, ink: Option<ColorRole>) {
     let blocks = parse_markdown_blocks(text);
     let paint_ink = ink.map(Paint::Role);
@@ -356,15 +357,14 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
     }) };
 }
 
-/// Code or tool output in a monospace face.
-///
-/// TODO(markdown): syntax highlighting. TODO(FR-38): read-only editor view for large outputs.
+/// Code or tool output in a monospace face, scrolled sideways when a line is wider than the
+/// card; `max_lines` cuts a long output, which the tool card expands (FR-L5).
 pub fn CodeText(text: &str, max_lines: Option<u32>, error: bool) {
     let theme = ember_theme();
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(theme.palette.surface_2))
-                .corner_radius(CORNER_SM)
+                .squircle(CORNER_SM)
                 .padding(PAD_ROW_V), {
             // `.inset` pads 12 16; the uniform 12 above plus this 4 makes the left edge 16.
             { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), {
@@ -389,7 +389,7 @@ pub fn Banner(text: &str, tone: Tone) {
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(fill))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[2]), {
             Txt(text, TypeRole::Label, Some(paint(ink)), None, None, None, None);
         }) };

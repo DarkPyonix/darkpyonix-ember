@@ -126,6 +126,18 @@ impl ClaudeCodeAdapter {
             args.push("--model".into());
             args.push(model.clone());
         }
+        // FR-L16a: plan mode, `--permission-mode plan` (claude 2.1.332 `--help`: choices
+        // acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). The other modes are the
+        // server's: edits and bypass answer the permission prompts this process sends.
+        if req.plan {
+            args.push("--permission-mode".into());
+            args.push("plan".into());
+        }
+        // FR-L16a: `--effort <level>` (claude 2.1.332 `--help`: low, medium, high, xhigh, max).
+        if let Some(effort) = &req.effort {
+            args.push("--effort".into());
+            args.push(effort.to_ascii_lowercase());
+        }
         if let Some(text) = &req.instructions {
             // Equals form, so instructions starting with "-" are never read as a flag.
             args.push(format!("--append-system-prompt={text}"));
@@ -327,6 +339,11 @@ impl AgentAdapter for ClaudeCodeAdapter {
 
     fn binary(&self) -> Option<PathBuf> {
         Some(self.bin.clone())
+    }
+
+    /// FR-L20e: the `--model` aliases of `claude --help`; Claude Code has no list command.
+    async fn models(&self) -> anyhow::Result<Vec<super::catalog::ModelInfo>> {
+        Ok(super::catalog::claude_models())
     }
 
     async fn detect(&self) -> Detected {
@@ -1082,6 +1099,20 @@ impl LineParser {
             // means the account is out of quota (FR-U3).
             "rate_limit_event" => {
                 let info = &v["rate_limit_info"];
+                // FR-L20d: `unifiedWindows.<window>.utilization` (0 to 1, recorded with 2.1.288);
+                // the fullest window is the account's usage for the profile threshold.
+                if let Some(windows) = info["unifiedWindows"].as_object() {
+                    let top = windows
+                        .values()
+                        .filter_map(|w| Some((w["utilization"].as_f64()?, w["resetsAt"].as_i64())))
+                        .max_by(|a, b| a.0.total_cmp(&b.0));
+                    if let Some((u, resets)) = top {
+                        out.push(Parsed::Event(AgentEvent::AccountUsage {
+                            used_percent: (u * 100.0).round().clamp(0.0, 100.0) as u8,
+                            resets_at: resets.map(|s| s * 1000),
+                        }));
+                    }
+                }
                 if info["status"] == "rejected" {
                     let kind = info["rateLimitType"].as_str().unwrap_or("usage");
                     out.push(Parsed::Event(AgentEvent::RateLimited {
@@ -1133,7 +1164,9 @@ mod tests {
         // Everything but deltas, in order.
         let shape: Vec<String> = out
             .iter()
-            .filter(|p| !matches!(p, Parsed::Event(AgentEvent::AssistantDelta { .. })))
+            .filter(|p| {
+                !matches!(p, Parsed::Event(AgentEvent::AssistantDelta { .. } | AgentEvent::AccountUsage { .. }))
+            })
             .map(|p| match p {
                 Parsed::Event(AgentEvent::NativeSession { .. }) => "native".into(),
                 Parsed::Event(AgentEvent::ToolCall { name, .. }) => format!("call:{name}"),
@@ -1441,6 +1474,21 @@ mod tests {
     // The following lines are hand-written (not recorded) in the shapes documented above.
 
     #[test]
+    fn fr_l20d_claude_rate_limit_event_reports_usage() {
+        // The recorded line: five_hour 0.23, seven_day 0.67.
+        let usage: Vec<Parsed> = parse_all(RECORDED)
+            .into_iter()
+            .filter(|p| matches!(p, Parsed::Event(AgentEvent::AccountUsage { .. })))
+            .collect();
+        assert_eq!(
+            usage,
+            [Parsed::Event(AgentEvent::AccountUsage { used_percent: 67, resets_at: Some(1_790_996_400_000) })]
+        );
+        let mut p = LineParser::default();
+        assert!(p.parse(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#).is_empty());
+    }
+
+    #[test]
     fn rejected_rate_limit_event_reports_the_reset() {
         let mut p = LineParser::default();
         let allowed = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1790982600,"rateLimitType":"five_hour"}}"#;
@@ -1549,6 +1597,9 @@ mod tests {
             fork_from: None,
             mem_limit_mb: None,
             allowed_tools: Vec::new(),
+            sandbox: None,
+            plan: false,
+            effort: None,
         };
         let args = ClaudeCodeAdapter::args(&req);
         assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
@@ -1556,6 +1607,25 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         assert!(args.windows(2).any(|w| w == ["--model", "haiku"]));
         assert!(args.contains(&"--resume=abc".to_string()));
+    }
+
+    #[test]
+    fn fr_l16a_plan_mode_adds_the_permission_flag() {
+        let plain = StartRequest { cwd: ".".into(), ..StartRequest::default() };
+        assert!(!ClaudeCodeAdapter::args(&plain).iter().any(|a| a == "--permission-mode"));
+        let plan = StartRequest { cwd: ".".into(), plan: true, ..StartRequest::default() };
+        let args = ClaudeCodeAdapter::args(&plan);
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "plan still asks through stdio");
+    }
+
+    #[test]
+    fn fr_l16a_effort_adds_the_effort_flag() {
+        let plain = StartRequest { cwd: ".".into(), ..StartRequest::default() };
+        assert!(!ClaudeCodeAdapter::args(&plain).iter().any(|a| a == "--effort"));
+        let high = StartRequest { cwd: ".".into(), effort: Some("High".into()), ..StartRequest::default() };
+        let args = ClaudeCodeAdapter::args(&high);
+        assert!(args.windows(2).any(|w| w == ["--effort", "high"]), "{args:?}");
     }
 
     #[test]

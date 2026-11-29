@@ -472,8 +472,8 @@ pub(crate) fn TaskPromptSheet(prompt: TaskPrompt, choose: EventHandler<(TaskChoi
 
 /// The "Waiting for preLaunchTask" card: Code-OSS's progress notification, drawn where the
 /// window's notifications are, with the notification card's tokens (the mockup has no
-/// notification screen). The bar is still: the toolkit has no animation yet (dioxus-compose#46).
-// TODO(dioxus-compose#46): slide the bar (Code-OSS's indeterminate progress) once `@keyframes` run.
+/// notification screen). The bar is Code-OSS's indeterminate progress: a segment slides across
+/// the track without end (`.ed-progress-bit` in `assets/editor/page.css`).
 #[component]
 pub(crate) fn WaitingCard(label: String, choose: EventHandler<TaskChoice>) -> Element {
     let message = waiting_message(&label);
@@ -484,7 +484,7 @@ pub(crate) fn WaitingCard(label: String, choose: EventHandler<TaskChoice>) -> El
             style: "position:fixed; right:12px; bottom:{bottom}; width:min(360px, calc(100vw - 24px)); background:var(--surface); border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--shadow-lg); padding:var(--sp3); display:flex; flex-direction:column; gap:var(--sp2);",
             div { style: "white-space:pre-wrap; font-size:var(--fs-sm);", "{message}" }
             div { style: "height:2px; background:var(--line); border-radius:1px; overflow:hidden;",
-                div { style: "width:30%; height:100%; background:var(--c-blue);" }
+                div { class: "ed-progress-bit" }
             }
             div { style: "display:flex; justify-content:flex-end; gap:var(--sp2);",
                 for (i, choice, text) in buttons {

@@ -10,17 +10,19 @@
 //! transfer, so the screen shows the user's real computers (from the computers API) as devices
 //! and [`UNAVAILABLE`] for sending, receiving and history. Nothing is invented.
 //!
-//! #166 workarounds (revert when upstream lands):
-//! - No drag and drop: a send sheet picks the receiver, then the files. 파일 고르기 opens the
-//!   platform's file dialog (compose-rust#483) where the toolkit has one, which is macOS in
-//!   the v0.0.11 pin (see [`FILE_PICKER_AVAILABLE`]); elsewhere the files step says
-//!   [`FILE_PICK_UNAVAILABLE`]. File drop (compose-rust#485) is in the pin and not wired yet.
-//! - No OS share sheet (FR-F7) and no live push of transfer progress: the screen re-reads the
-//!   service whenever the launcher state changes.
-//! - Tiles are not clickable containers (pG), so each tile carries a small button.
-//! - Device kind icons: `IconRole` has no phone or laptop glyph, so the kind is text.
+//! Files reach the send sheet two ways. 파일 고르기 opens the platform's file dialog
+//! (`compose_rust::FileDialog`, compose-rust#483): the Renderer shows its own panel where it has
+//! one (macOS and Windows in the pin) and answers "unavailable" where it has none, and from that
+//! answer on this run says [`FILE_PICK_UNAVAILABLE`] ([`file_picker_available`]). Files dropped on
+//! a device tile (`FileDropTarget`, compose-rust#485) open the sheet with that device and those
+//! files. A whole tile is the click target (container `on_click`, compose-rust#372).
+//!
+//! Not built: the OS share sheet (FR-F7) and a live push of transfer progress (the screen re-reads
+//! the service whenever the launcher state changes); both wait for the transfer API (FR-F, Draft).
+//! Device kind icons: `IconRole` has no phone or laptop glyph, so the kind is text.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::core::state::{Computer, Reachability};
@@ -35,7 +37,7 @@ pub const EMPTY_TRANSFERS: &str = "진행 중인 전송이 없습니다";
 pub const EMPTY_RECEIVED: &str = "받은 파일이 없습니다";
 pub const EMPTY_HISTORY: &str = "전송 기록이 없습니다";
 
-/// The files step of the send sheet while the toolkit has no file picker.
+/// The files step of the send sheet once the platform answered that it has no file dialog.
 pub const FILE_PICK_UNAVAILABLE: &str = "파일 선택은 준비 중입니다";
 pub const PICK_RECEIVER: &str = "받는 곳을 선택합니다";
 pub const PICK_FILES: &str = "보낼 파일을 선택합니다";
@@ -48,11 +50,21 @@ pub const AGENT_SEND_UNSUPPORTED: &str = "agent로 보내기는 아직 지원되
 /// Shown beside an offline device chip.
 pub const OFFLINE_TAG: &str = "오프라인";
 
-/// Whether 파일 고르기 can open the platform's file dialog (`compose_rust::FileDialog`,
-/// compose-rust#483, in v0.0.11). On desktop in v0.0.11 only macOS shows a native dialog;
-/// Windows, Linux, iOS and Android answer "unavailable". Dropped files stay with
-/// compose-rust#485.
-pub const FILE_PICKER_AVAILABLE: bool = cfg!(target_os = "macos");
+/// Set once the Renderer answered a file dialog with "unavailable" (`FileDialogResult::
+/// Unavailable`): the platform has no panel, so the screen stops offering one.
+static FILE_PICKER_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Whether 파일 고르기 offers the platform's file dialog. The toolkit knows which platforms have
+/// one (macOS and Windows in the pin) and says so with its answer, so no platform is named here:
+/// the dialog is offered until a request comes back "unavailable".
+pub fn file_picker_available() -> bool {
+    !FILE_PICKER_UNAVAILABLE.load(Ordering::Relaxed)
+}
+
+/// Records that this run's Renderer has no file dialog (see [`file_picker_available`]).
+pub fn note_file_picker_unavailable() {
+    FILE_PICKER_UNAVAILABLE.store(true, Ordering::Relaxed);
+}
 
 /// The title of the file dialog 파일 고르기 opens.
 pub const FILE_DIALOG_TITLE: &str = "보낼 파일 선택";
@@ -2277,9 +2289,10 @@ mod tests {
 
     #[test]
     fn fr_l27_5_the_file_picker_follows_the_platform_and_its_answer_fills_the_draft() {
-        // compose-rust#483 (#673): macOS has the dialog in the pin, the others answer
-        // "unavailable".
-        assert_eq!(FILE_PICKER_AVAILABLE, cfg!(target_os = "macos"));
+        // compose-rust#483: the Renderer answers for its platform (macOS and Windows have the
+        // panel), so the app names no platform and never picks one with `cfg`.
+        let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("cfg!(target_os", " = \"macos\")")));
         let paths = vec!["/tmp/a.txt".to_string(), "/tmp/b.png".to_string()];
         assert_eq!(
             pick_outcome(Some(paths.clone()), true),

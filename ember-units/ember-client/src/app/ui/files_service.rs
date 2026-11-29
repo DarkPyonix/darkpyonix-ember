@@ -93,7 +93,7 @@ static PEERS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
 
 /// Records which registered computers are reached over the transport. Called with every
 /// computers list the app reads.
-pub fn note_computers(list: &[crate::app::server::ComputerStatus]) {
+pub fn note_computers(list: &[crate::core::api::ComputerStatus]) {
     let map = list.iter().map(|c| (c.id.clone(), c.local || c.peer.as_deref().is_some_and(|p| !p.is_empty()))).collect();
     *PEERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) = map;
 }
@@ -585,7 +585,7 @@ fn lock(book: &Mutex<Book>) -> std::sync::MutexGuard<'_, Book> {
 }
 
 /// Redraws the 파일 screen (it reads the launcher revision; the service has no signal of its own).
-fn redraw() {
+pub(crate) fn redraw() {
     if let Some(s) = crate::app::services::try_services() {
         crate::app::ui::coexist::SharedLive::bump(&s.ui.live.launcher);
     }

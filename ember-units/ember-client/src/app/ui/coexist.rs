@@ -10,7 +10,7 @@ use crate::core::wire::{DailyUsage, DetectedAgent};
 
 use crate::app::model::{self, RowContext};
 use crate::app::prefs::Prefs;
-use crate::app::server::{Account, ChatGptAccount};
+use crate::core::api::{Account, ChatGptAccount};
 use crate::app::services::{save_prefs, services, try_services};
 use crate::app::ui::editor::EditorTarget;
 use crate::app::ui::shell::NavMenu;
@@ -51,21 +51,23 @@ pub struct SharedLive {
     /// When the agent detection last answered (ms since epoch); `None` before the first answer.
     pub agents_checked_ms: MutableState<Option<u64>>,
     /// Global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
-    pub agent_defaults: MutableState<crate::app::server::AgentDefaults>,
+    pub agent_defaults: MutableState<crate::core::api::AgentDefaults>,
     /// Revision counter incremented when server-stored agent defaults or settings change.
     pub agent_store_rev: MutableState<u64>,
     /// Tokens per account per UTC day, last 14 days (FR-U7); empty until loaded.
     pub usage: MutableState<Vec<DailyUsage>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
-    /// The Home GitHub card's last answer (FR-L35).
-    pub github: MutableState<crate::app::ui::home::GithubFetch>,
+    /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
+    pub github: MutableState<crate::app::ui::github_card::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
     pub project_day: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<UsageSummary>>>,
     /// Every computer's CPU and memory load (FR-X7a), read while Home or a session shows it.
     pub computer_load: MutableState<crate::app::ui::usage::Load<Vec<crate::core::api::ComputerLoad>>>,
     /// Sub-agent threads per session id (FR-S16), read while the session's tree is shown.
     pub subagents: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>>,
+    /// The open pull requests per project, keyed by project name (the PR과 CI card, FR-L18.4).
+    pub project_prs: MutableState<std::collections::HashMap<String, crate::app::ui::session::PrList>>,
 }
 
 impl Default for SharedLive {
@@ -96,6 +98,7 @@ impl SharedLive {
             project_day: mutable_state_of(Default::default()),
             computer_load: mutable_state_of(Default::default()),
             subagents: mutable_state_of(Default::default()),
+            project_prs: mutable_state_of(Default::default()),
         }
     }
 
@@ -155,6 +158,9 @@ pub struct SharedUi {
     /// A shell navigation (another menu or global search) intercepted while [`routine_form_dirty`]
     /// is true; the 루틴 screen shows the discard confirmation sheet for it (FR-L25, #596).
     pub routine_pending_leave: MutableState<Option<crate::app::ui::routines::Leave>>,
+    /// Where the Home dashboard is (FR-L39, #1179): pulled down from the top of Home, or opened
+    /// by the app bar's DarkPyonix mark, which lives in the shell, not in Home.
+    pub dash: MutableState<crate::app::ui::dash_pull::DashPull>,
 }
 
 impl SharedUi {
@@ -180,6 +186,7 @@ impl SharedUi {
             self_update: mutable_state_of(crate::app::self_update::UpdateState::NotInstalled),
             routine_form_dirty: mutable_state_of(false),
             routine_pending_leave: mutable_state_of(None),
+            dash: mutable_state_of(crate::app::ui::dash_pull::initial_from_env()),
         }
     }
 
@@ -219,7 +226,8 @@ impl SharedUi {
     pub fn set_menu(&self, menu: NavMenu) {
         let prev = self.menu.get_untracked();
         self.menu.set(menu);
-        if menu == NavMenu::Home && prev != NavMenu::Home && try_services().is_some() {
+        // The GitHub card is on the Tools screen (FR-L35 moved by FR-L38, #1181).
+        if menu == NavMenu::Tools && prev != NavMenu::Tools && try_services().is_some() {
             crate::app::bridge::request_github_summary();
         }
     }
@@ -253,15 +261,14 @@ impl SharedUi {
     /// shell is a Compose root and the editor an HTML page, and a Compose root does not yet deliver
     /// events to the editor's `WidgetView`s inside an `HtmlView` (#161; see `open_window` in lib.rs).
     pub fn open_editor(&self, project: String, folder: String) {
-        self.open_editor_connection(crate::app::server::EditorConnection { project, folder, ..Default::default() });
+        self.open_editor_connection(crate::app::ide::EditorConnection { project, folder, ..Default::default() });
     }
 
     /// Open an editor with the remote connection when one is available: the relay route, the
     /// DarkPyonix manager's path and ticket (FR-W4c (1), INTENT D55), or the demo's endpoint.
-    pub fn open_editor_connection(&self, c: crate::app::server::EditorConnection) {
-        // The VS Code target travels as its relay launch (route, manager's path and ticket, and
-        // folder; the server is the editor's own), an old server's URL, or the session whose
-        // launch the button asks for (SPEC FR-E10, FR-W4c (1c)).
+    pub fn open_editor_connection(&self, c: crate::app::ide::EditorConnection) {
+        // The VS Code target travels as the session whose launch the button asks for (SPEC
+        // FR-E10, FR-W4c (1c)).
         let mut target = EditorTarget {
             project: c.project.clone(),
             folder: c.folder.clone(),
@@ -273,16 +280,8 @@ impl SharedUi {
             relay: c.relay.unwrap_or_default(),
             ..Default::default()
         };
-        match c.vscode {
-            Some(crate::app::ide::VsCodeFallback::Relay(r)) => {
-                target.vscode_relay = r.relay;
-                target.vscode_path = r.path;
-                target.vscode_ticket = r.ticket;
-                target.vscode_folder = r.folder;
-            }
-            Some(crate::app::ide::VsCodeFallback::Url(u)) => target.vscode_url = u,
-            Some(crate::app::ide::VsCodeFallback::Start { session }) => target.vscode_session = session,
-            None => {}
+        if let Some(crate::app::ide::VsCodeFallback::Start { session }) = c.vscode {
+            target.vscode_session = session;
         }
         let (project, folder) = (c.project, c.folder);
         #[cfg(not(test))]
@@ -394,7 +393,7 @@ mod tests {
     #[test]
     fn editor_connection_is_retained_in_target() {
         let ui = SharedUi::new(Prefs::default());
-        ui.open_editor_connection(crate::app::server::EditorConnection {
+        ui.open_editor_connection(crate::app::ide::EditorConnection {
             project: "project".into(),
             folder: "/work".into(),
             endpoint: None,
@@ -403,21 +402,12 @@ mod tests {
             server_url: Some("http://srv:1".into()),
             computer: Some("node-a".into()),
             relay: Some("/api/computers/node-a/ide/relay/l1".into()),
-            vscode: Some(crate::app::ide::VsCodeFallback::Relay(crate::app::ide::IdeRelay {
-                relay: "/api/computers/node-a/ide/relay/v1".into(),
-                path: "/ide/ose/".into(),
-                ticket: "tk-v1".into(),
-                folder: "/work".into(),
-                server_url: "http://srv:1".into(),
-            })),
+            vscode: Some(crate::app::ide::VsCodeFallback::Start { session: "s1".into() }),
         });
         let target = ui.editor.get_untracked().unwrap();
-        assert_eq!(target.vscode_relay, "/api/computers/node-a/ide/relay/v1");
-        assert_eq!(target.vscode_folder, "/work");
-        assert_eq!(target.vscode_url, "");
+        assert_eq!(target.vscode_session, "s1");
         assert_eq!(target.relay, "/api/computers/node-a/ide/relay/l1");
         assert_eq!((target.server_url.as_str(), target.computer.as_str()), ("http://srv:1", "node-a"));
-        assert_eq!((target.vscode_path.as_str(), target.vscode_ticket.as_str()), ("/ide/ose/", "tk-v1"));
         assert_eq!(target.endpoint, "");
         assert_eq!((target.ose_path.as_str(), target.ticket.as_str()), ("/ide/ose/", "secret"));
     }

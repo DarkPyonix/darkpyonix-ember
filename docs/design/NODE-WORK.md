@@ -200,7 +200,7 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
    ACP adapter's terminal calls.
 2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
-3. Files and file watching.
+3. Files (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams), then file watching.
 4. Git, including the `gh` routes.
 5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave

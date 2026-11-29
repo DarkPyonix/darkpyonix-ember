@@ -173,6 +173,9 @@ jobs:
     name: Editor-conn pin matches OSE
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # The gen-actors scripts download from raw.githubusercontent.com with this token.
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
       - name: Regenerate rpc_ids.rs at the .github/scripts/ose/VERSION tag and compare
@@ -341,6 +344,15 @@ jobs:
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
         run: cargo clippy --locked -- -D warnings
+      # The merged client crate is built twice (default features, then `ide-webview`); two full
+      # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
+      - name: Free disk space
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af > /dev/null 2>&1 || true
+          df -h /
       - name: Renderer system libraries
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
@@ -363,13 +375,35 @@ jobs:
         run: |
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
-      # need the feature.
+      # need the feature. Without debug info: the client's library test binary is large, and
+      # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints
+      # the whole linker command as one very long line, which the job log cuts; the output is
+      # kept in a file and only its short lines (the linker's own messages) are shown.
       - name: cargo test (ide-webview feature)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         working-directory: ember-units/ember-client
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
-          cargo test --locked --features ide-webview --lib -- ide_webview
-          cargo build --locked --features ide-webview --bin ember-ide-webview
+          set -o pipefail
+          # The previous step's test executables (one per file in tests/, each a full link of
+          # the client) and the client's own artifacts are not reused by the feature build.
+          # `cargo clean -p` finds them wherever this cargo's build-dir layout puts them.
+          cargo clean -p ember-client
+          df -h .
+          log="$RUNNER_TEMP/ide-webview-build.log"
+          run() {
+            if ! "$@" > "$log" 2>&1; then
+              awk 'length($0) < 2000' "$log" | tail -200
+              df -h . || true
+              free -m || true
+              return 1
+            fi
+            tail -40 "$log"
+          }
+          run cargo test --locked --features ide-webview --lib -- ide_webview
+          run cargo build --locked --features ide-webview --bin ember-ide-webview
 
   android:
     name: Build Android APK (arm64-v8a)

@@ -6,24 +6,19 @@
 //! views: **멀티** (panes side by side, pane tabs per project), **싱글** (one member's
 //! conversation plus a right panel) and **상태** (kanban).
 //!
-//! The decisions (view persistence, panes per row per size class, section order, kanban
+//! The decisions (view persistence, the multi view's strip and side list by width, section order, kanban
 //! bucketing, pane rows and tabs, the IDE list, which leases a view opens) are plain
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
 //! What the pinned toolkit or the server cannot do yet, with the workaround used
 //! (`GAPS-WORKLIST.md`):
-//! - no back stack (GAPS: 뒤로 가기 스택): the side list sheet and the right panel sheet close
-//!   with their own buttons;
-//! - only three size classes (GAPS: 창 폭 레이아웃): expanded shows the side list as a column,
-//!   medium and compact use a sheet;
 //! - the Terminal toggle is read-only (`term_pane`) and says "no terminal" for a member until
 //!   there is a way to attach to an agent session's terminal (TODO(#325));
 //! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
 
 use std::collections::HashSet;
 
-use dioxus_compose::prelude::WindowSizeClass;
 use serde::{Deserialize, Serialize};
 
 use crate::core::LauncherStatus;
@@ -700,14 +695,23 @@ pub fn swipe_pane_width(window_dp: f32) -> f32 {
 pub enum SideListMode {
     /// A column beside the content.
     Column,
-    /// A sheet opened from the top bar.
+    /// The 64 dp rail; the list opens as a drawer beside it.
+    Rail,
+    /// No rail: the list is a drawer opened from the top bar (phone width).
     Drawer,
 }
 
-pub fn side_list_mode(class: WindowSizeClass) -> SideListMode {
-    match class {
-        WindowSizeClass::Expanded => SideListMode::Column,
-        WindowSizeClass::Medium | WindowSizeClass::Compact => SideListMode::Drawer,
+/// The session side list for a window width (mockup `session.css`): a drawer at 560 dp and
+/// below, the rail from 561 to 900 dp, a column above 900 dp unless the user collapsed it to the
+/// rail. The window reports its width in dp on every change, so the width decides, not the
+/// toolkit's three size classes.
+pub fn side_list_mode(window_dp: f32, collapsed: bool) -> SideListMode {
+    if window_dp <= 560.0 {
+        SideListMode::Drawer
+    } else if window_dp <= 900.0 || collapsed {
+        SideListMode::Rail
+    } else {
+        SideListMode::Column
     }
 }
 
@@ -1907,7 +1911,6 @@ mod tests {
     use super::*;
     use crate::app::ide::IdeKind;
     use crate::app::ui::project::{Member, ProjectBox};
-    use dioxus_compose::prelude::WindowSizeClass;
     use crate::core::LauncherStatus;
 
     fn member(id: &str, status: LauncherStatus, leader: bool, at: i64) -> Member {
@@ -2054,19 +2057,18 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_side_list_is_a_column_on_expanded_and_a_drawer_elsewhere() {
-        assert_eq!(
-            side_list_mode(WindowSizeClass::Expanded),
-            SideListMode::Column
-        );
-        assert_eq!(
-            side_list_mode(WindowSizeClass::Medium),
-            SideListMode::Drawer
-        );
-        assert_eq!(
-            side_list_mode(WindowSizeClass::Compact),
-            SideListMode::Drawer
-        );
+    fn fr_l18_side_list_is_a_drawer_to_560_a_rail_to_900_and_a_column_above() {
+        for w in [0.0, 390.0, 560.0] {
+            assert_eq!(side_list_mode(w, false), SideListMode::Drawer, "{w}");
+            assert_eq!(side_list_mode(w, true), SideListMode::Drawer, "{w}");
+        }
+        for w in [561.0, 600.0, 840.0, 900.0] {
+            assert_eq!(side_list_mode(w, false), SideListMode::Rail, "{w}");
+        }
+        for w in [901.0, 1024.0, 1440.0] {
+            assert_eq!(side_list_mode(w, false), SideListMode::Column, "{w}");
+            assert_eq!(side_list_mode(w, true), SideListMode::Rail, "collapsed at {w}");
+        }
     }
 
     // ---- FR-L18, FR-L24: member grouping and order -------------------------------------------

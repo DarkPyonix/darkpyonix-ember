@@ -4785,10 +4785,11 @@ pub fn SessionScreen(focus: Option<String>) {
         .unwrap_or_default();
     let target = single_target(&members, focus.as_deref());
     let sections = side_sections(&boxes, &current, &query.get());
-    let is_phone = window.width_dp <= 560.0;
-    let is_tablet_rail = window.width_dp > 560.0 && window.width_dp <= 900.0;
-    let show_rail = is_tablet_rail || (!is_phone && rail_collapsed.get());
-    let show_column = !is_phone && !show_rail;
+    let mode = side_list_mode(window.width_dp, rail_collapsed.get());
+    let is_phone = mode == SideListMode::Drawer;
+    let is_tablet_rail = side_list_mode(window.width_dp, false) == SideListMode::Rail;
+    let show_rail = mode == SideListMode::Rail;
+    let show_column = mode == SideListMode::Column;
     // The drawer state resets once the list is a column again, so shrinking later does not
     // reopen it (FR-L18). Written only while it is true, so there is no write loop.
     if show_column && drawer.get() {
@@ -5221,13 +5222,14 @@ pub fn SessionScreen(focus: Option<String>) {
             // own edge and Dialog centres, so this is an in-tree overlay stacked in the screen's
             // Box. It covers the session content area, not the phone tab bar or title strip
             // (the shell is outside this screen). The drawer takes focus when it opens and closes
-            // on Escape via `on_key_down` (FR-L32, FR-L18, #1070); the scrim and the close button
-            // also close it.
+            // on Escape via `on_key_down` (FR-L32, FR-L18, #1070) and on system back via
+            // `on_back_requested` (FR-L36); the scrim and the close button also close it.
             // The toggle, the scrim and the drawer are named (compose-rust v0.0.7, #429).
             if crate::app::ui::session::drawer_open_effective(show_column, drawer.get()) {
                 let dr_s = drawer.clone();
                 let dr_x = drawer.clone();
                 let dr_k = drawer.clone();
+                let dr_b = drawer.clone();
                 let sec_d = sections.clone();
                 let cur_d = current.clone();
                 let tgt_d = target.clone();
@@ -5261,6 +5263,13 @@ pub fn SessionScreen(focus: Option<String>) {
                                 key.consume();
                                 dr_k.set(false);
                             }
+                        }),
+                        // System back (Android back, mouse button 4, the iOS edge swipe) closes
+                        // the drawer before the shell's back step (FR-L36): the drawer is the
+                        // innermost node that hears it while it is open.
+                        on_back_requested = Some(move |event: compose_rust::BackRequested| {
+                            event.consume();
+                            dr_b.set(false);
                         }),
                         focus_handle = &df,
                         content = move || {
@@ -6462,6 +6471,59 @@ mod tests {
         assert!(
             close_batch.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == drawer_node)),
             "Escape must close and remove the session side drawer"
+        );
+
+        shared_ui().update_prefs(|p| p.session_view = None);
+        crate::app::ui::window_size::set_opened_for_test(None);
+        compose_rust::window::reset_window_size();
+    }
+
+    /// FR-L36, FR-L18: system back closes the in-tree session side drawer and is consumed, so the
+    /// shell's back step (leave the conversation, go to 홈) does not run with the drawer open.
+    #[test]
+    fn fr_l36_back_closes_the_in_tree_session_side_drawer_first() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        shared_ui().update_prefs(|p| p.session_view = Some("multi".to_string()));
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(host_session_multi)));
+        let init_batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let handler_of = |batch: &[Mutation<'_>], node: u32, kind: compose_rust::PropertyKind| {
+            batch.iter().find_map(|m| match m {
+                Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
+                    if *node_id == node && *property == kind => Some(*h as u64),
+                _ => None,
+            })
+        };
+        let labelled = |batch: &[Mutation<'_>], label: &str| {
+            batch.iter().find_map(|m| match m {
+                Mutation::SetProp { node_id, value: PropertyValue::String(s), .. } if *s == label => Some(*node_id),
+                _ => None,
+            })
+        };
+        let menu_node = labelled(&init_batch, super::super::a11y::MENU).expect("phone MENU button");
+        let menu_click = handler_of(&init_batch, menu_node, compose_rust::PropertyKind::OnClick).expect("MENU OnClick");
+        let (bytes, _) = host
+            .dispatch(HostEvent::new(menu_node, menu_click, EventPayload::Clicked))
+            .expect("open drawer");
+        let open_batch = decode_batch(bytes).expect("decode open");
+        let drawer_node = labelled(&open_batch, super::super::a11y::SESSION_MENU).expect("session side drawer node");
+        let back = handler_of(&open_batch, drawer_node, compose_rust::PropertyKind::OnBackRequested)
+            .expect("the drawer hears back");
+
+        let (bytes, consumed) = host
+            .dispatch(HostEvent::new(
+                drawer_node,
+                back,
+                EventPayload::BackRequested { source: compose_rust::BackSource::SystemBack },
+            ))
+            .expect("dispatch back");
+        assert_eq!(consumed, 1, "the drawer consumes the back it acted on");
+        let close_batch = decode_batch(bytes).expect("decode close");
+        assert!(
+            close_batch.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == drawer_node)),
+            "back must close and remove the session side drawer"
         );
 
         shared_ui().update_prefs(|p| p.session_view = None);

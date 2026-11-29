@@ -43,6 +43,11 @@ pub enum AgentEvent {
     /// The agent's account hit a rate or usage limit (FR-U3). `resets_at` is a Unix time in
     /// milliseconds when the agent reported one. Usually followed by an `Error` and a failed turn.
     RateLimited { resets_at: Option<i64>, message: String },
+    /// How much of its account's quota the agent reports used (FR-L20d): the highest window, in
+    /// percent, and when that window resets (Unix ms) when the agent said. Codex sends it with
+    /// `account/rateLimits/updated`, Claude Code with `rate_limit_event`. The router skips an
+    /// account of an automatic profile once this reaches the profile's threshold.
+    AccountUsage { used_percent: u8, resets_at: Option<i64> },
     /// The current turn is over.
     TurnEnded { outcome: TurnOutcome },
     /// The agent process reported or hit an error.

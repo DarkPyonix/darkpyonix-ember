@@ -341,13 +341,30 @@ jobs:
         run: |
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
-      # need the feature.
+      # need the feature. Without debug info: the client's library test binary is large, and
+      # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints
+      # the whole linker command as one very long line, which the job log cuts; the output is
+      # kept in a file and only its short lines (the linker's own messages) are shown.
       - name: cargo test (ide-webview feature)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         working-directory: ember-units/ember-client
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
-          cargo test --locked --features ide-webview --lib -- ide_webview
-          cargo build --locked --features ide-webview --bin ember-ide-webview
+          set -o pipefail
+          log="$RUNNER_TEMP/ide-webview-build.log"
+          run() {
+            if ! "$@" > "$log" 2>&1; then
+              awk 'length($0) < 2000' "$log" | tail -200
+              df -h . || true
+              free -m || true
+              return 1
+            fi
+            tail -40 "$log"
+          }
+          run cargo test --locked --features ide-webview --lib -- ide_webview
+          run cargo build --locked --features ide-webview --bin ember-ide-webview
 
   android:
     name: Build Android APK (arm64-v8a)

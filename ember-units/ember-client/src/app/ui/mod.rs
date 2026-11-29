@@ -51,6 +51,7 @@ pub mod editor_settings;
 pub mod home;
 pub mod keymap;
 pub mod monitor;
+pub mod pane_drag;
 pub mod project;
 pub mod question;
 pub mod routines;

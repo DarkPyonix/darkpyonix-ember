@@ -286,9 +286,10 @@ about files.
 
 Each step builds and passes on its own. Steps 1 to 3 are moves with no behaviour change.
 
-1. **Move** `ember/transport`, `ember/hub`, `ember/transfer`, `ember/gateway` under
-   `drivers/ember-network/` (git mv, paths updated). This waits for the units move (`FR-D1`,
-   `ember-units/`), so the two moves do not touch the same `Cargo.toml` lines twice. The order is the Ember teammate's call.
+1. **Move** `ember/transport`, `ember/hub`, `ember/transfer` under `drivers/ember-network/`.
+   Done by the units move, #1176 (D58 lane A1), with crate names unchanged. #1176 put
+   `ember/gateway` in `ember-units/ember-client/gateway`. It joins the driver at step 8, when it
+   becomes the loopback relay protocol. The paths in sections 1 and 5 are the ones before #1176.
 2. **Facade** `ember-network` re-exporting what the units use today; switch every unit's
    dependency to it; add the section 4 checks (allow-list of names, layer order).
 3. **Split** `ember-network-transport` into transport, security (key, gate, hub) and session

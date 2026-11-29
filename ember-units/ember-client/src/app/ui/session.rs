@@ -30,7 +30,7 @@ use dioxus_compose::prelude::WindowSizeClass;
 use serde::{Deserialize, Serialize};
 
 use crate::core::LauncherStatus;
-use crate::core::wire::SessionRecord;
+use crate::core::wire::{Project, SessionRecord};
 
 use crate::app::ide::IdeKind;
 use crate::app::ui::home::{Harness, PermMode, default_option, model_catalog, modes_for};
@@ -1401,7 +1401,15 @@ pub fn environment_rows(
     rec: &SessionRecord,
     computer: Option<&str>,
     approve_all: bool,
+    project: Option<&Project>,
 ) -> Vec<(&'static str, String)> {
+    let project_value = |read: fn(&Project) -> Option<&str>| {
+        match project {
+            Some(project) => read(project).unwrap_or("설정되지 않았습니다"),
+            None => "아직 정보가 없습니다",
+        }
+        .to_string()
+    };
     vec![
         (
             "컴퓨터",
@@ -1420,8 +1428,8 @@ pub fn environment_rows(
         ("권한 모드", mode_chip_label(approve_all).to_string()),
         ("프로젝트", display_name(&rec.project)),
         ("작업 폴더", rec.cwd.clone()),
-        // TODO(server): the repository and branch of a session's project (FR-L26).
-        ("저장소", SOON.to_string()),
+        ("저장소", project_value(|p| p.repository.as_deref())),
+        ("기본 브랜치", project_value(|p| p.default_branch.as_deref())),
     ]
 }
 
@@ -2527,19 +2535,44 @@ mod tests {
             "created_at": 1, "updated_at": 2, "last_seq": 3
         }))
         .unwrap();
-        let rows = environment_rows(&rec, Some("mac-mini"), true);
+        let rows = environment_rows(&rec, Some("mac-mini"), true, None);
         let get = |k: &str| rows.iter().find(|(a, _)| *a == k).map(|(_, v)| v.clone());
         assert_eq!(get("컴퓨터").as_deref(), Some("mac-mini"));
         assert_eq!(get("하네스").as_deref(), Some("codex"));
         assert_eq!(get("모델").as_deref(), Some("o3"));
         assert_eq!(get("권한 모드").as_deref(), Some(PermMode::Bypass.label()));
         assert_eq!(get("작업 폴더").as_deref(), Some("/w/ember"));
-        assert_eq!(get("저장소").as_deref(), Some("준비 중입니다"));
-        let none = environment_rows(&rec, None, false);
+        assert_eq!(get("저장소").as_deref(), Some("아직 정보가 없습니다"));
+        assert_eq!(get("기본 브랜치").as_deref(), Some("아직 정보가 없습니다"));
+        let none = environment_rows(&rec, None, false, None);
         assert_eq!(
             none.iter().find(|(a, _)| *a == "컴퓨터").unwrap().1,
             "확인하는 중입니다"
         );
+    }
+
+    #[test]
+    fn fr_l18_environment_rows_use_the_projects_repository_and_default_branch() {
+        let rec: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": "s1", "project": "ember", "agent": "codex", "cwd": "/w/ember",
+            "status": "idle", "title": "t", "created_at": 1, "updated_at": 2, "last_seq": 3
+        }))
+        .unwrap();
+        let mut project = Project {
+            name: rec.project.clone(),
+            repository: Some("https://example.test/ember.git".into()),
+            default_branch: Some("develop".into()),
+            ..Project::default()
+        };
+        let rows = environment_rows(&rec, None, false, Some(&project));
+        assert!(rows.contains(&("저장소", "https://example.test/ember.git".into())));
+        assert!(rows.contains(&("기본 브랜치", "develop".into())));
+
+        project.repository = None;
+        project.default_branch = None;
+        let rows = environment_rows(&rec, None, false, Some(&project));
+        assert!(rows.contains(&("저장소", "설정되지 않았습니다".into())));
+        assert!(rows.contains(&("기본 브랜치", "설정되지 않았습니다".into())));
     }
 
     // ---- FR-L18 web pages (#326) -------------------------------------------------------------

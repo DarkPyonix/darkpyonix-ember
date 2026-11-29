@@ -2073,7 +2073,7 @@ fn env_row_icon(key: &str) -> &'static str {
     match key {
         "컴퓨터" => ICON_PC_SVG,
         "작업 경로" => ICON_FOLDER_SVG,
-        "에이전트" | "모델" | "계정" => ICON_GIT_SVG,
+        "에이전트" | "모델" | "계정" | "저장소" | "기본 브랜치" => ICON_GIT_SVG,
         _ => ICON_SHIELD_SVG,
     }
 }
@@ -2114,20 +2114,19 @@ pub fn InfoPanel(session: &str) {
         });
     }
 
-    let (rec, approve_all) = {
+    let comp_now = computer.get();
+    let (rec, approve_all, rows) = {
         let _ = ui.live.launcher.get();
         services().client.read(|s| {
-            (
-                s.session(&sid).map(|v| v.record.clone()),
-                s.approve_all(&sid),
-            )
+            let approve_all = s.approve_all(&sid);
+            let rec = s.session(&sid).map(|v| v.record.clone());
+            let rows = rec
+                .as_ref()
+                .map(|r| environment_rows(r, comp_now.as_deref(), approve_all, s.project(&r.project)))
+                .unwrap_or_default();
+            (rec, approve_all, rows)
         })
     };
-    let comp_now = computer.get();
-    let rows = rec
-        .as_ref()
-        .map(|r| environment_rows(r, comp_now.as_deref(), approve_all))
-        .unwrap_or_default();
     let agent_str = rec
         .as_ref()
         .map(|r| r.agent.clone())

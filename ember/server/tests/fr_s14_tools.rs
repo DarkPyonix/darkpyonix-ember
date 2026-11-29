@@ -1,0 +1,239 @@
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use ember_server::{
+    api::tools,
+    mcp::{McpRegistry, NewMcp},
+    store::Store,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+async fn request(app: &Router, method: Method, uri: &str, body: Value) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registered_clis() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    {
+        let store = Arc::new(Store::open(&db).unwrap());
+        let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+        let secret = "must-not-appear-in-the-tools-catalogue";
+        mcp.add(
+            serde_json::from_value::<NewMcp>(json!({
+                "name": "example", "command": "mcp-example",
+                "args": [secret], "env": {"EXAMPLE_TOKEN": secret}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let app = tools::router(store, mcp);
+        let (status, _) = request(
+            &app,
+            Method::POST,
+            "/api/tools/clis",
+            json!({
+                "id": "github-cli", "name": "GitHub CLI", "command": "gh",
+                "node_override": "NODE_GH", "server_path": "/opt/tools/bin/gh"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    let store = Arc::new(Store::open(&db).unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp);
+    let (status, catalogue) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(catalogue["integrations"][0]["id"], "github");
+    assert_eq!(catalogue["mcp_servers"][0]["command"], "mcp-example");
+    assert_eq!(catalogue["mcp_servers"][0]["transport"], "stdio");
+    assert_eq!(catalogue["clis"][0]["command"], "gh");
+    assert_eq!(catalogue["clis"][0]["node_override"], "NODE_GH");
+    assert!(!catalogue
+        .to_string()
+        .contains("must-not-appear-in-the-tools-catalogue"));
+}
+
+#[tokio::test]
+async fn fr_s14_cli_registration_refuses_paths_as_node_commands_and_preserves_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp);
+    let body = json!({"id": "git", "name": "Git", "command": "/server/git"});
+    assert_eq!(
+        request(&app, Method::POST, "/api/tools/clis", body).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let body = json!({"id": "git", "name": "Git", "command": "git"});
+    assert_eq!(
+        request(&app, Method::POST, "/api/tools/clis", body.clone())
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        request(&app, Method::POST, "/api/tools/clis", body).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let store = Arc::new(Store::open(&db).unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp).layer(axum::Extension(ember_server::owner::OwnerCaller {
+        name: "Tools operator".into(),
+    }));
+    let (status, policy) = request(
+        &app,
+        Method::PUT,
+        "/api/tools/integration/github/access",
+        json!({"scope": "project", "project": "alpha", "mode": "deny"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(policy["projects"]["alpha"], "deny");
+    let (_, catalogue) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(catalogue["integrations"][0]["access"], policy);
+
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let (actor, before, after): (String, String, String) = conn
+        .query_row(
+            "SELECT actor, before_json, after_json FROM tool_access_audit WHERE tool_id = 'github'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, "Tools operator");
+    assert!(serde_json::from_str::<Value>(&before).unwrap()["projects"]["alpha"].is_null());
+    assert_eq!(serde_json::from_str::<Value>(&after).unwrap(), policy);
+}
+
+#[tokio::test]
+async fn fr_s14_only_the_allowed_project_agent_pair_gets_mcp_at_start() {
+    use async_trait::async_trait;
+    use ember_server::agents::{
+        scripted::ScriptedAdapter, AgentAdapter, AgentKind, AgentRun, Detected, StartRequest,
+    };
+    use ember_server::events::AgentEvent;
+    use ember_server::session::{NewSession, Sessions};
+    use tokio::sync::mpsc;
+
+    struct Recording(AgentKind, mpsc::UnboundedSender<StartRequest>);
+    #[async_trait]
+    impl AgentAdapter for Recording {
+        fn kind(&self) -> AgentKind {
+            self.0
+        }
+
+        async fn detect(&self) -> Detected {
+            ScriptedAdapter.detect().await
+        }
+
+        async fn start(
+            &self,
+            req: StartRequest,
+            events: mpsc::Sender<AgentEvent>,
+        ) -> anyhow::Result<Box<dyn AgentRun>> {
+            self.1.send(req.clone()).unwrap();
+            ScriptedAdapter.start(req, events).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let entry = mcp
+        .add(
+            serde_json::from_value::<NewMcp>(json!({"name": "tool", "command": "mcp-tool"}))
+                .unwrap(),
+        )
+        .unwrap();
+    let (seen, mut starts) = mpsc::unbounded_channel();
+    let sessions = Sessions::new(
+        store.clone(),
+        vec![
+            Arc::new(Recording(AgentKind::Scripted, seen.clone())),
+            Arc::new(Recording(AgentKind::Codex, seen)),
+        ],
+    );
+    mcp.install(&sessions);
+    let app = tools::router(store, mcp);
+    let uri = format!("/api/tools/mcp/{}/access", entry.id);
+
+    for policy in [
+        json!({"scope": "default", "mode": "ask"}),
+        json!({"scope": "project", "project": "alpha", "mode": "allow"}),
+        json!({"scope": "agent", "agent": "scripted", "mode": "allow"}),
+    ] {
+        assert_eq!(
+            request(&app, Method::PUT, &uri, policy).await.0,
+            StatusCode::OK
+        );
+    }
+
+    for (project, agent, allowed) in [
+        ("alpha", AgentKind::Scripted, true),
+        ("beta", AgentKind::Scripted, false),
+        ("alpha", AgentKind::Codex, false),
+    ] {
+        let id = sessions
+            .create(NewSession {
+                project: project.into(),
+                agent,
+                cwd: dir.path().to_string_lossy().into(),
+                model: None,
+                title: "Tools".into(),
+            })
+            .unwrap()
+            .id;
+        sessions.send(&id, "hi").await.unwrap();
+        assert_eq!(!starts.try_recv().unwrap().mcp_servers.is_empty(), allowed);
+    }
+
+    // Deny wins over the other dimension's explicit allow. The next start reads the change.
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        &uri,
+        json!({"scope": "agent", "agent": "scripted", "mode": "deny"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = sessions
+        .create(NewSession {
+            project: "alpha".into(),
+            agent: AgentKind::Scripted,
+            cwd: dir.path().to_string_lossy().into(),
+            model: None,
+            title: "Tools".into(),
+        })
+        .unwrap()
+        .id;
+    sessions.send(&id, "hi").await.unwrap();
+    assert!(starts.try_recv().unwrap().mcp_servers.is_empty());
+}

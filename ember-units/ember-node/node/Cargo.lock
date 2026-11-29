@@ -785,8 +785,8 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
- "chacha20poly1305",
  "ember-hub",
+ "ember-node-proto",
  "ember-platform",
  "ember-transfer",
  "ember-transport",
@@ -795,12 +795,10 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "hex",
- "hkdf",
  "http",
  "http-body-util",
  "hyper",
  "ignore",
- "keyring",
  "libc",
  "notify",
  "portable-pty",
@@ -820,6 +818,25 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ember-node-proto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chacha20poly1305",
+ "ember-platform",
+ "ember-transport",
+ "hex",
+ "hkdf",
+ "keyring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "x25519-dalek",
  "zeroize",
 ]

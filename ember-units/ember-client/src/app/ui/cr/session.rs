@@ -2305,8 +2305,8 @@ pub fn InfoPanel(session: &str) {
                                                         Pill("PR #139 보기", PillTone::Grey, true);
                                                     }) };
                                                 for (f_path, add_s, del_s) in [
-                                                    ("ember/proxy/src/shim.rs", "+14", "-3"),
-                                                    ("ember/proxy/src/router.rs", "+6", "-2"),
+                                                    ("ember-units/ember-server/src/session_shim.rs", "+14", "-3"),
+                                                    ("ember-units/ember-server/src/session.rs", "+6", "-2"),
                                                     ("docs/SPEC.md", "+3", "-1"),
                                                 ] {
                                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(2.0), content = move || {

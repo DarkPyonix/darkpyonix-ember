@@ -723,6 +723,7 @@ pub fn shell() {
                         Screen::Home => super::home::HomeScreen(),
                         Screen::VersionControl => super::vcs::VcsScreen(),
                         Screen::Agents => super::agents::AgentsScreen(),
+                        Screen::Tools => super::tools::ToolsScreen(),
                         Screen::Routines => super::routines::RoutinesScreen(),
                         Screen::Sessions => super::session::SessionScreen(None),
                         Screen::Conversation(id) => super::session::SessionScreen(Some(id.clone())),
@@ -888,6 +889,12 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         }
         Some("agents") => {
             ui.set_menu(NavMenu::Agents);
+            shell
+        }
+        // FR-L38: `EMBER_CR_TOOLS_FILTER`, `EMBER_CR_TOOLS_SHEET` and `EMBER_CR_TOOLS_READONLY`
+        // pick the kind, the open access sheet and the read-only view (`ui::cr::tools`).
+        Some("tools") => {
+            ui.set_menu(NavMenu::Tools);
             shell
         }
         Some("routines") => {

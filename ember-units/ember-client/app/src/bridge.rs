@@ -225,7 +225,9 @@ pub fn github_request_count() -> usize {
     GITHUB_REQUEST_COUNT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Ask for the GitHub card now (Home opened or shown again, FR-L35, #621). Not in the demo, which shows a sample.
+/// Ask for the GitHub card now (the Tools screen opened or shown again, FR-L35, #621; the card
+/// moved from Home to the Tools screen's GitHub row, FR-L38, #1181). Not in the demo, which
+/// shows a sample.
 pub fn request_github_summary() {
     #[cfg(test)]
     GITHUB_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -237,7 +239,7 @@ pub fn request_github_summary() {
 }
 
 /// Read `GET /api/integrations/github`. The timer passes `force = false` and is held to the
-/// server cache time (90 s). When `force = true` (Home opened or shown again), the fetch runs at once,
+/// server cache time (90 s). When `force = true` (Tools opened or shown again), the fetch runs at once,
 /// ignoring the cooldown. A failed call keeps the last answer.
 async fn fetch_github(s: &'static Services, force: bool) {
     if s.demo.is_some() || crate::ui::home::github_sample_from_env().is_some() {
@@ -245,8 +247,9 @@ async fn fetch_github(s: &'static Services, force: bool) {
     }
     {
         let mut last = GITHUB_LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let home = s.ui.menu.get_untracked() == crate::ui::shell::NavMenu::Home;
-        if !should_fetch_github(force, home, last.map(|t| t.elapsed()), GITHUB_MIN_GAP, false) {
+        // The card is on the Tools screen (FR-L38), so the timer reads it only while Tools is shown.
+        let shown = s.ui.menu.get_untracked() == crate::ui::shell::NavMenu::Tools;
+        if !should_fetch_github(force, shown, last.map(|t| t.elapsed()), GITHUB_MIN_GAP, false) {
             return;
         }
         *last = Some(std::time::Instant::now());

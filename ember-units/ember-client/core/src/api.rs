@@ -475,6 +475,132 @@ pub struct GithubTotals {
     pub ci_pass_percent: Option<u64>,
 }
 
+// ---- the server's Tools section (FR-S14, read by the Tools screen of FR-L38) ------------------
+
+/// How a tool may be used in a scope: 허용 (`allow`), 요청 시 확인 (`ask`: every use waits for an
+/// approval) or 차단 (`deny`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolMode {
+    Allow,
+    /// The mockup's default for a tool with no setting yet (`tlAcc`).
+    #[default]
+    Ask,
+    Deny,
+}
+
+/// The three sections of `GET /api/tools`, in the screen's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ToolKind {
+    Integration,
+    McpServer,
+    Cli,
+}
+
+impl ToolKind {
+    pub const ALL: [ToolKind; 3] = [ToolKind::Integration, ToolKind::McpServer, ToolKind::Cli];
+
+    /// The `{kind}` segment of `PUT /api/tools/{kind}/{id}/access`: the section's key in the
+    /// `GET /api/tools` body.
+    // contract: #1169 (the path segment is assumed to be the section key of the GET body)
+    pub fn path_segment(self) -> &'static str {
+        match self {
+            ToolKind::Integration => "integrations",
+            ToolKind::McpServer => "mcp_servers",
+            ToolKind::Cli => "clis",
+        }
+    }
+}
+
+/// A tool's access: the default for a project with no setting, and the explicit modes per
+/// project id and per agent id. A missing entry follows the level above it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolAccess {
+    #[serde(default)]
+    pub default: ToolMode,
+    #[serde(default)]
+    pub projects: std::collections::BTreeMap<String, ToolMode>,
+    #[serde(default)]
+    pub agents: std::collections::BTreeMap<String, ToolMode>,
+}
+
+/// One row of `GET /api/tools`. `id`, `name` and `access` are the contract; the other fields are
+/// optional display details the screen shows when the server sends them, and unknown fields are
+/// ignored.
+// contract: #1169 (only id, name, access and the GitHub row's status_path are agreed)
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub access: ToolAccess,
+    /// The GitHub integration's status endpoint (the `FR-L35` card's `GET /api/integrations/github`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_path: Option<String>,
+    /// `on`, `warn`, `off` or `busy` when the server reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// One line under the name (an account, a transport and command, a version and path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolsCatalog {
+    #[serde(default)]
+    pub integrations: Vec<ToolEntry>,
+    #[serde(default)]
+    pub mcp_servers: Vec<ToolEntry>,
+    #[serde(default)]
+    pub clis: Vec<ToolEntry>,
+}
+
+impl ToolsCatalog {
+    pub fn of(&self, kind: ToolKind) -> &[ToolEntry] {
+        match kind {
+            ToolKind::Integration => &self.integrations,
+            ToolKind::McpServer => &self.mcp_servers,
+            ToolKind::Cli => &self.clis,
+        }
+    }
+
+    pub fn of_mut(&mut self, kind: ToolKind) -> &mut Vec<ToolEntry> {
+        match kind {
+            ToolKind::Integration => &mut self.integrations,
+            ToolKind::McpServer => &mut self.mcp_servers,
+            ToolKind::Cli => &mut self.clis,
+        }
+    }
+}
+
+/// Which level of a tool's access one edit changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessScope {
+    Default,
+    Project,
+    Agent,
+}
+
+/// The body of `PUT /api/tools/{kind}/{id}/access` (owner only): one scoped mode. `id` names the
+/// project or agent and is absent for the default; `mode` null resets a project or agent entry
+/// so it follows the level above again.
+// contract: #1169 ({ scope, id?, mode | null })
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolAccessEdit {
+    pub scope: AccessScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub mode: Option<ToolMode>,
+}
+
+/// Path of `PUT /tools/{kind}/{id}/access`, the id encoded.
+pub fn tool_access_path(kind: ToolKind, id: &str) -> String {
+    format!("/tools/{}/{}/access", kind.path_segment(), seg(id))
+}
+
 /// Pull requests of the repository's GitHub remote (`POST /projects/{id}/git/prs`, FR-G8).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct GitPrs {
@@ -1208,6 +1334,22 @@ impl Api {
     /// caches its answer for 90 seconds.
     pub async fn github_summary(&self) -> ApiResult<GithubSummary> {
         self.get("/integrations/github").await
+    }
+
+    // ---- tools (FR-S14, FR-L38) ------------------------------------------------------------
+
+    /// The server's Tools section: integrations, MCP servers and CLIs, each with its access per
+    /// project and per agent.
+    pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
+        self.get("/tools").await
+    }
+
+    /// Change one scoped mode of a tool's access (owner only; another member gets 403
+    /// `owner_required`). The answer's body is not read.
+    pub async fn set_tool_access(&self, kind: ToolKind, id: &str, edit: &ToolAccessEdit) -> ApiResult<()> {
+        let body = serde_json::to_value(edit).expect("ToolAccessEdit serialises");
+        Self::check(self.send(Method::PUT, &tool_access_path(kind, id), Some(body)).await?)?;
+        Ok(())
     }
 
     /// Every project with its assigned computers.
@@ -3474,5 +3616,55 @@ mod device_scope_tests {
         let d: DeviceRecord =
             serde_json::from_str(r#"{"peer_id":"p","name":"n","created_at":1,"source":"local"}"#).unwrap();
         assert_eq!(d.scope, DeviceScope::Full);
+    }
+}
+
+#[cfg(test)]
+mod tools_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {
+        let c: ToolsCatalog = serde_json::from_value(json!({
+            "integrations": [
+                {"id": "github", "name": "GitHub", "status_path": "/api/integrations/github",
+                 "access": {"default": "ask", "projects": {"ember": "allow", "site": "deny"},
+                            "agents": {"s12": "ask"}},
+                 "state": "on", "later_field": {"x": 1}}
+            ],
+            "mcp_servers": [
+                {"id": "playwright", "name": "Playwright", "access": {"default": "deny"}}
+            ],
+            "clis": [{"id": "gh", "name": "gh"}],
+            "future_section": []
+        }))
+        .unwrap();
+        let g = &c.integrations[0];
+        assert_eq!(g.status_path.as_deref(), Some("/api/integrations/github"));
+        assert_eq!(g.access.default, ToolMode::Ask);
+        assert_eq!(g.access.projects.get("ember"), Some(&ToolMode::Allow));
+        assert_eq!(g.access.projects.get("site"), Some(&ToolMode::Deny));
+        assert_eq!(g.access.agents.get("s12"), Some(&ToolMode::Ask));
+        assert_eq!(g.state.as_deref(), Some("on"));
+        assert_eq!(c.mcp_servers[0].access.default, ToolMode::Deny);
+        assert!(c.mcp_servers[0].access.projects.is_empty());
+        // A row with no access reads as the default with no exceptions.
+        assert_eq!(c.clis[0].access, ToolAccess::default());
+        assert_eq!(c.of(ToolKind::Cli).len(), 1);
+        // An empty body is an empty catalog.
+        assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
+    }
+
+    #[test]
+    fn fr_l38_access_edit_bodies_and_path() {
+        let set = ToolAccessEdit { scope: AccessScope::Project, id: Some("ember".into()), mode: Some(ToolMode::Deny) };
+        assert_eq!(serde_json::to_value(&set).unwrap(), json!({"scope": "project", "id": "ember", "mode": "deny"}));
+        let reset = ToolAccessEdit { scope: AccessScope::Agent, id: Some("s1".into()), mode: None };
+        assert_eq!(serde_json::to_value(&reset).unwrap(), json!({"scope": "agent", "id": "s1", "mode": null}));
+        let def = ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(ToolMode::Allow) };
+        assert_eq!(serde_json::to_value(&def).unwrap(), json!({"scope": "default", "mode": "allow"}));
+        assert_eq!(tool_access_path(ToolKind::Integration, "github"), "/tools/integrations/github/access");
+        assert_eq!(tool_access_path(ToolKind::McpServer, "a b"), "/tools/mcp_servers/a%20b/access");
+        assert_eq!(tool_access_path(ToolKind::Cli, "gh"), "/tools/clis/gh/access");
     }
 }

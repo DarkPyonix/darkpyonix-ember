@@ -22,7 +22,7 @@ pub use crate::ui::home::{
     project_options, project_tile_line, resolve_cwd, shortcut_label, split_chip_rows,
     success_percent, title_from_message, CrewMember, Dash, Harness, HarnessBar, Kpi, ModelOption,
     ModeRow, PermMode, ProjectTile, Selection, StatusCounts, ComposerAttachment, ATTACH_HINT, COMPOSER_PLACEHOLDER, DEFAULT_PROJECT,
-    EMPTY_CREW, EMPTY_HARNESS_USAGE, CiResult, GithubCard, GithubPill, GithubSampleKind, INTEGRATIONS_TITLE, LATER_INTEGRATIONS, integrations_layout, CI_RULE_WHEN, CI_RULE_THEN, CI_RULE_NOTE, CI_RULE_LINK, LATER_LINE, LATER_PILL, GITHUB_NAME, EMPTY_PROJECTS, GREETING, SUGGESTIONS, UNAVAILABLE,
+    EMPTY_CREW, EMPTY_HARNESS_USAGE, EMPTY_PROJECTS, GREETING, SUGGESTIONS, UNAVAILABLE,
 };
 use crate::ui::home::{
     composer_pop_offset, mode_hover, model_active_row, model_key, model_pick, model_popover_height, model_row_detail,
@@ -485,12 +485,6 @@ pub fn HomeScreen() {
     let content_w = content_width(window.width_dp, pad);
     let ui = shared_ui().clone();
     let _ = ui.live.launcher.get();
-
-    // Initial fetch when HomeScreen mounts directly (and `shell()` also triggers on route transitions to Home, FR-L35, #621).
-    let _requested = remember(|| {
-        crate::bridge::request_github_summary();
-        0u8
-    });
 
     // The lists are modals; they sit beside the scroller so no parent's spacing counts them.
     let composer = remember(|| Composer::new());
@@ -2058,7 +2052,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, skip: &Skip, ph
             Unavailable(shell::ICON_CPU_SVG, "컴퓨터 부하");
         }
         ProjectsTile(&d.projects, ui, l);
-        IntegrationsArea();
+        // No 연동 area: integrations and the GitHub card are on the Tools screen (FR-L38, #1181).
     }) };
 }
 
@@ -2073,142 +2067,6 @@ fn DashClose(on_close: impl FnMut() + 'static) {
         on_close,
         || NavIcon(super::shell::ICON_CLOSE_SVG, p.text.to_argb(), 18.0),
     );
-}
-
-/// `연동` (FR-L23, #498): the GitHub card, then one small 준비 중 card per later service. The
-/// card reads `GET /api/integrations/github` through the live slot (FR-L35). Before the first
-/// answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. In the demo
-/// the card shows a fixed sample and its header carries (예시). No number is drawn that the
-/// server did not send.
-fn IntegrationsArea() {
-    let p = ember_theme().palette;
-    let s = services();
-    let demo = s.demo.is_some();
-    let fetched = s.ui.live.github.get();
-    let hook_sample = crate::ui::home::github_sample_from_env();
-    let is_sample = demo || hook_sample.is_some();
-    let sample = hook_sample.or_else(|| demo.then(crate::demo::github_state));
-    let card = GithubCard::from_state(if is_sample { sample.as_ref() } else { fetched.state() });
-    let header_line = if is_sample { crate::ui::home::sample_header(&card.header_line) } else { card.header_line.clone() };
-    let guidance = remember(|| mutable_state_of(false));
-    let ui = shared_ui().clone();
-    let il = integrations_layout(crate::ui::window_size::current_window_size().width_dp);
-    let github = || Tile(|| {
-            { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(30.0, 30.0).border(1.0, paint(p.line)).corner_radius(CORNER_SM), content = || Label("G", Fs::Md, Weight::Semibold, None, Some(1))) };
-                Label(GITHUB_NAME, Fs::Lg, Weight::Semibold, None, Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                let tone = match card.tone {
-                    GithubPill::Soon => PillTone::Grey,
-                    GithubPill::Off => PillTone::Grey,
-                    GithubPill::Warn => PillTone::Orange,
-                    GithubPill::On => PillTone::Green,
-                };
-                Pill(card.pill, tone, true);
-            }) };
-            if let Some(account) = &card.account {
-                Label(account, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-            }
-            if let Some(note) = &card.note {
-                Label(note, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-            }
-            if let Some(action) = &card.action {
-                // Pressing only shows how to log in; Ember runs nothing and stores no token.
-                let g = guidance.clone();
-                AppButton(action.label, None, ButtonKind::Default, true, true, false, move || g.set(true));
-                if guidance.get() {
-                    Label(&action.guidance, Fs::Md, Weight::Regular, None, None);
-                }
-            }
-            for (label, value) in &card.kpis {
-                { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                    Label(label, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                    Label(value, Fs::Md, Weight::Regular, None, Some(1));
-                }) };
-            }
-            for r in &card.repos {
-                { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().fill_max_width(), {
-                    { use ::compose_rust::ui::Row; Row!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                        Label(&r.name, Fs::Md, Weight::Medium, None, Some(1));
-                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                        if r.error.is_none() {
-                            Label(&format!("PR {} · 리뷰 {}", r.open_prs, r.review_requested), Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-                        }
-                    }) };
-                    if let Some(e) = &r.error {
-                        Label(e, Fs::Md, Weight::Regular, Some(paint(p.red.strong)), None);
-                    } else if !r.ci.is_empty() {
-                        CiBar(&r.ci);
-                    }
-                }) };
-            }
-            if let Some(more) = &card.more_repos {
-                Label(more, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-            }
-            // The server sends no list of what the integration did, so none is drawn.
-            Label(card.activity_empty, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
-            CiRuleRow(&ui);
-        });
-    let later = || {
-        let cards: Vec<Part> = LATER_INTEGRATIONS
-            .into_iter()
-            .map(|name: &'static str| -> Part {
-                Box::new(move || {
-                    let p = ember_theme().palette;
-                    Tile(|| {
-                        { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                            Label(name, Fs::Md, Weight::Semibold, None, Some(1));
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                            Pill(LATER_PILL, PillTone::Grey, true);
-                        }) };
-                        Label(LATER_LINE, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-                    })
-                })
-            })
-            .collect();
-        Cols(il.later_cols, GAP_CARD, cards);
-    };
-    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-        Label(INTEGRATIONS_TITLE, Fs::Lg, Weight::Semibold, None, Some(1));
-        Label(&header_line, Fs::Md, Weight::Regular, Some(paint(p.muted)), Some(1));
-        // `.int-grid`: GitHub span 6 beside the span-3 cards above 1279, else stacked.
-        Weighted(!il.github_beside, GAP_CARD, vec![(1.0, Box::new(github) as Part), (1.0, Box::new(later) as Part)]);
-    }) };
-}
-
-/// `.int-rule`: CI 실패 -> 루틴, with the note and a link to 루틴 (FR-L23, #498, #759). This row
-/// only opens the 루틴 screen; the server's CI watcher runs event routines only when connected to a
-/// server (never in demo mode or while offline).
-fn CiRuleRow(ui: &SharedUi) {
-    let p = ember_theme().palette;
-    { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).corner_radius(CORNER_SM).padding(SP[2]), {
-            { use ::compose_rust::ui::Row; Row!(spacing = 6.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                Label(CI_RULE_WHEN, Fs::Xs, Weight::Semibold, None, Some(1));
-                Label("\u{2192}", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                Label(CI_RULE_THEN, Fs::Xs, Weight::Regular, None, Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                let u = ui.clone();
-                AppButton(CI_RULE_LINK, None, ButtonKind::Default, true, true, false, move || shell::choose(&u, NavMenu::Routines));
-            }) };
-            Label(CI_RULE_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-        }) };
-}
-
-/// Recent CI results of one repository: small cells, newest first (left).
-fn CiBar(results: &[CiResult]) {
-    let p = ember_theme().palette;
-    { use ::compose_rust::ui::Row; Row!(spacing = 2.0, {
-        for r in results {
-            let c = match r {
-                CiResult::Success => p.green.strong,
-                CiResult::Failure => p.red.strong,
-                CiResult::Cancelled => p.grey.strong,
-                CiResult::Pending => p.track,
-            };
-            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().size(8.0, 14.0).background(paint(c)).corner_radius(2.0)) };
-        }
-    }) };
 }
 
 /// The unit or denominator after a KPI number: `.hm-kv small`, half the 28 px number, 500.
@@ -3764,25 +3622,18 @@ mod tests {
     }
 
     #[test]
-    fn fr_l35_home_requests_github_summary_on_mount_and_on_returning_to_home() {
-        let _guard = crate::services::test_guard();
-        let ui = shared_ui();
-        ui.set_menu(crate::ui::shell::NavMenu::Home);
-        let before = crate::bridge::github_request_count();
-        let mut host = Host::new(|| Box::new(Recomposer::new(HomeScreen)));
-        host.rebuild().expect("first home mount");
-        let after_mount = crate::bridge::github_request_count();
-        assert_eq!(after_mount, before + 1);
-
-        // Staying on Home and rebuilding does not re-request.
-        host.rebuild().expect("still on home");
-        assert_eq!(crate::bridge::github_request_count(), after_mount);
-
-        // Switching to another menu does not request; returning to Home requests immediately.
-        ui.set_menu(crate::ui::shell::NavMenu::Projects);
-        assert_eq!(crate::bridge::github_request_count(), after_mount);
-        ui.set_menu(crate::ui::shell::NavMenu::Home);
-        assert_eq!(crate::bridge::github_request_count(), after_mount + 1);
+    fn fr_l38_home_dashboard_no_longer_holds_the_integrations_or_the_github_card() {
+        // FR-L38 test (2), on the source: the 연동 area and the GitHub card moved to the Tools
+        // screen, and Home no longer asks for the card.
+        let src = include_str!("home.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        for gone in ["IntegrationsArea", "GithubCard", "INTEGRATIONS_TITLE", "LATER_INTEGRATIONS", "CiRuleRow", "request_github_summary", "github_sample_from_env"] {
+            assert!(!prod.contains(gone), "Home still holds {gone}");
+        }
+        let dash = &prod[prod.find("fn Dashboard(").unwrap()..];
+        let dash = &dash[..dash.find("\n}\n").unwrap()];
+        assert!(dash.contains("ProjectsTile("), "the dashboard ends with the projects");
+        assert!(!dash.contains("Integrations"), "no 연동 area in the dashboard");
     }
 }
 

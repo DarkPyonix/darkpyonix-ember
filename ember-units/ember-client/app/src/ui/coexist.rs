@@ -58,7 +58,7 @@ pub struct SharedLive {
     pub usage: MutableState<Vec<DailyUsage>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::ui::usage::Load<UsageSummary>>,
-    /// The Home GitHub card's last answer (FR-L35).
+    /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
     pub github: MutableState<crate::ui::home::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
     pub project_day: MutableState<std::collections::HashMap<String, crate::ui::usage::Load<UsageSummary>>>,
@@ -217,7 +217,8 @@ impl SharedUi {
     pub fn set_menu(&self, menu: NavMenu) {
         let prev = self.menu.get_untracked();
         self.menu.set(menu);
-        if menu == NavMenu::Home && prev != NavMenu::Home && try_services().is_some() {
+        // The GitHub card is on the Tools screen (FR-L35 moved by FR-L38, #1181).
+        if menu == NavMenu::Tools && prev != NavMenu::Tools && try_services().is_some() {
             crate::bridge::request_github_summary();
         }
     }

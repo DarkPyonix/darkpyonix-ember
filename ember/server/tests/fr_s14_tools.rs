@@ -171,10 +171,22 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(policy["projects"], json!({}));
     assert_eq!(policy["default"], "ask");
+
+    for mode in [json!("deny"), Value::Null] {
+        let (status, policy) = request(
+            &app,
+            Method::PUT,
+            uri,
+            json!({"scope": "session", "id": "conversation-1", "mode": mode}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(policy["sessions"]["conversation-1"], mode);
+    }
 }
 
 #[tokio::test]
-async fn fr_s14_only_the_allowed_project_agent_pair_gets_mcp_at_start() {
+async fn fr_s14_only_the_allowed_project_agent_and_session_get_mcp_at_start() {
     use async_trait::async_trait;
     use ember_server::agents::{
         scripted::ScriptedAdapter, AgentAdapter, AgentKind, AgentRun, Detected, StartRequest,
@@ -236,10 +248,12 @@ async fn fr_s14_only_the_allowed_project_agent_pair_gets_mcp_at_start() {
         );
     }
 
-    for (project, agent, allowed) in [
-        ("alpha", AgentKind::Scripted, true),
-        ("beta", AgentKind::Scripted, false),
-        ("alpha", AgentKind::Codex, false),
+    for (project, agent, mode, allowed) in [
+        ("alpha", AgentKind::Scripted, "allow", true),
+        ("beta", AgentKind::Scripted, "allow", false),
+        ("alpha", AgentKind::Codex, "allow", false),
+        ("alpha", AgentKind::Scripted, "deny", false),
+        ("alpha", AgentKind::Scripted, "ask", false),
     ] {
         let id = sessions
             .create(NewSession {
@@ -251,6 +265,16 @@ async fn fr_s14_only_the_allowed_project_agent_pair_gets_mcp_at_start() {
             })
             .unwrap()
             .id;
+        let (status, policy) = request(
+            &app,
+            Method::PUT,
+            &uri,
+            json!({"scope": "session", "id": id.as_str(), "mode": mode}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(policy["sessions"][id.as_str()], mode);
+        assert_eq!(policy["agents"]["scripted"], "allow");
         sessions.send(&id, "hi").await.unwrap();
         assert_eq!(!starts.try_recv().unwrap().mcp_servers.is_empty(), allowed);
     }

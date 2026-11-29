@@ -39,6 +39,8 @@ pub(crate) struct AccessPolicy {
     pub default: AccessMode,
     pub projects: BTreeMap<String, AccessMode>,
     pub agents: BTreeMap<String, AccessMode>,
+    #[serde(default)]
+    pub sessions: BTreeMap<String, AccessMode>,
 }
 
 impl AccessPolicy {
@@ -47,20 +49,15 @@ impl AccessPolicy {
             default,
             projects: BTreeMap::new(),
             agents: BTreeMap::new(),
+            sessions: BTreeMap::new(),
         }
     }
 
-    pub fn effective(&self, project: &str, agent: &str, member: &str) -> AccessMode {
+    pub fn effective(&self, project: &str, agent: &str, session: &str) -> AccessMode {
         let project = self.projects.get(project).copied().unwrap_or(self.default);
-        let agent = self
-            .agents
-            .get(agent)
-            .into_iter()
-            .chain(self.agents.get(member))
-            .copied()
-            .max()
-            .unwrap_or(self.default);
-        project.max(agent)
+        let agent = self.agents.get(agent).copied().unwrap_or(self.default);
+        let session = self.sessions.get(session).copied().unwrap_or(self.default);
+        project.max(agent).max(session)
     }
 }
 
@@ -109,6 +106,11 @@ pub(crate) enum AccessChange {
         #[serde(deserialize_with = "required_mode")]
         mode: Option<AccessMode>,
     },
+    Session {
+        id: String,
+        #[serde(deserialize_with = "required_mode")]
+        mode: Option<AccessMode>,
+    },
 }
 
 // JSON null resets an override. An omitted field is an invalid request.
@@ -120,7 +122,7 @@ impl AccessChange {
     pub fn valid(&self) -> bool {
         let subject = match self {
             Self::Default { .. } => return true,
-            Self::Project { id, .. } | Self::Agent { id, .. } => id,
+            Self::Project { id, .. } | Self::Agent { id, .. } | Self::Session { id, .. } => id,
         };
         !subject.trim().is_empty() && subject.len() <= 256 && !subject.chars().any(char::is_control)
     }
@@ -137,6 +139,7 @@ impl AccessChange {
             Self::Default { mode } => policy.default = mode,
             Self::Project { id, mode } => set(&mut policy.projects, id, mode),
             Self::Agent { id, mode } => set(&mut policy.agents, id, mode),
+            Self::Session { id, mode } => set(&mut policy.sessions, id, mode),
         }
     }
 }
@@ -193,36 +196,42 @@ mod tests {
     use super::{AccessMode, AccessPolicy};
 
     #[test]
-    fn fr_s14_the_most_restrictive_explicit_mode_wins() {
+    fn fr_s14_the_most_restrictive_of_all_three_levels_wins() {
         use AccessMode::{Allow, Ask, Deny};
-        for (project, agent, expected) in [
-            (Allow, Allow, Allow),
-            (Allow, Ask, Ask),
-            (Allow, Deny, Deny),
-            (Ask, Allow, Ask),
-            (Ask, Ask, Ask),
-            (Ask, Deny, Deny),
-            (Deny, Allow, Deny),
-            (Deny, Ask, Deny),
-            (Deny, Deny, Deny),
+        for (project, agent, session, expected) in [
+            (Allow, Allow, Allow, Allow),
+            (Ask, Allow, Allow, Ask),
+            (Allow, Ask, Allow, Ask),
+            (Allow, Allow, Ask, Ask),
+            (Deny, Allow, Allow, Deny),
+            (Allow, Deny, Ask, Deny),
+            (Allow, Allow, Deny, Deny),
         ] {
             let mut policy = AccessPolicy::new(Ask);
             policy.projects.insert("alpha".into(), project);
             policy.agents.insert("codex".into(), agent);
-            assert_eq!(policy.effective("alpha", "codex", "member-a"), expected);
+            policy.sessions.insert("conversation-a".into(), session);
+            assert_eq!(
+                policy.effective("alpha", "codex", "conversation-a"),
+                expected
+            );
         }
     }
 
     #[test]
-    fn fr_s14_a_member_deny_does_not_block_other_members_of_the_same_agent_kind() {
-        use AccessMode::{Allow, Deny};
-        let mut policy = AccessPolicy::new(Allow);
-        policy.agents.insert("member-a".into(), Deny);
-        assert_eq!(policy.effective("alpha", "codex", "member-a"), Deny);
-        assert_eq!(policy.effective("alpha", "codex", "member-b"), Allow);
-
-        policy.agents.insert("codex".into(), Deny);
-        policy.agents.insert("member-a".into(), Allow);
-        assert_eq!(policy.effective("alpha", "codex", "member-a"), Deny);
+    fn fr_s14_unset_session_takes_default_and_old_policy_loads() {
+        use AccessMode::{Allow, Ask, Deny};
+        let mut policy: AccessPolicy = serde_json::from_str(
+            r#"{"default":"ask","projects":{"alpha":"allow"},"agents":{"codex":"allow"}}"#,
+        )
+        .unwrap();
+        assert!(policy.sessions.is_empty());
+        assert_eq!(policy.effective("alpha", "codex", "conversation-a"), Ask);
+        policy.sessions.insert("conversation-a".into(), Allow);
+        assert_eq!(policy.effective("alpha", "codex", "conversation-a"), Allow);
+        assert_eq!(policy.effective("alpha", "codex", "conversation-b"), Ask);
+        policy.sessions.insert("conversation-a".into(), Deny);
+        assert_eq!(policy.effective("alpha", "codex", "conversation-a"), Deny);
+        assert_eq!(policy.effective("alpha", "codex", "conversation-b"), Ask);
     }
 }

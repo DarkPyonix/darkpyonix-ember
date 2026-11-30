@@ -436,6 +436,16 @@
     },
     {
       "method": "GET",
+      "template": "/api/computers/load",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/computers/placements",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/computers/{computer}/ide/relay/{launch_id}",
       "class": "token"
     },
@@ -896,6 +906,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/sessions/activity",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/sessions/{id}",
       "class": "token"
     },
@@ -991,6 +1006,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/sessions/{id}/subagents",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/sessions/{id}/team",
       "class": "token"
     },
@@ -1025,6 +1045,21 @@
       "class": "token"
     },
     {
+      "method": "POST",
+      "template": "/api/test-hooks/reap-idle",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/test-hooks/sessions/{id}/events",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/test-hooks/transport",
+      "class": "token"
+    },
+    {
       "method": "GET",
       "template": "/api/transfers",
       "class": "token"
@@ -1052,6 +1087,11 @@
     {
       "method": "POST",
       "template": "/api/transfers/offers/{id}/decline",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/transfers/received/{*path}",
       "class": "token"
     },
     {

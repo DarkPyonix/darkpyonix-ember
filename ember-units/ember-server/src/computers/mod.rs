@@ -721,8 +721,18 @@ pub struct LocalNode {
 #[async_trait]
 impl NodeApi for LocalNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        // The in-process node announces what an ember-node on this machine would (FR-X10a).
-        Ok(ember_node::metrics::health())
+        // This machine described as an ember-node on it describes itself (FR-X10a), read through
+        // the platform driver: the server names no other unit (FR-D1).
+        let (os_name, os_version) = ember_platform::machine::os_name_version();
+        Ok(Health {
+            ok: true,
+            version: env!("CARGO_PKG_VERSION").into(),
+            os: Some(std::env::consts::OS.to_string()),
+            os_name,
+            os_version,
+            arch: Some(std::env::consts::ARCH.to_string()),
+            kinds: vec![ember_network::node_proto::NodeKind::CommonAgent],
+        })
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {

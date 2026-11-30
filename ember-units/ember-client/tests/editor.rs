@@ -445,7 +445,7 @@ mod grid {
     #[test]
     fn fr_l31_closed_bottom_row_is_zero_high() {
         let g = editor_grid_style(true, false);
-        assert!(g.contains("grid-template-rows:52px minmax(0,1fr) 0 var(--sbh)"), "{g}");
+        assert!(g.contains("grid-template-rows:var(--toph) minmax(0,1fr) 0 var(--sbh)"), "{g}");
     }
 
     #[test]
@@ -466,7 +466,7 @@ mod grid {
 #[test]
 fn fr_l31_maximized_bottom_window_collapses_the_editor_row() {
     let g = ember_client::app::ui::editor::editor_grid_style_maximized();
-    assert!(g.contains("grid-template-rows:52px 0 minmax(0,1fr) var(--sbh)"), "{g}");
+    assert!(g.contains("grid-template-rows:var(--toph) 0 minmax(0,1fr) var(--sbh)"), "{g}");
     assert!(!g.contains("grid-template-columns"), "{g}");
 }
 

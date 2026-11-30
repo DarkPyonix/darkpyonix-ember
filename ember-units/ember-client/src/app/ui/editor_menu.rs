@@ -131,8 +131,8 @@ pub const PAD: f32 = 4.0;
 /// The separator's height: 1 px and `var(--sp1)` above and below (`.ed-msep`).
 pub const SEP_H: f32 = 9.0;
 /// The menu's top: under the tab strip, as the mockup's `.ed-menu` (`top:calc(var(--tabh) + 2px)`
-/// in the editor island): the top bar (52 px), the gap (8), the tab strip (40) and 2 px.
-pub const TOP: f32 = 102.0;
+/// in the editor island): the top bar (36 px), the gap (8), the tab strip (40) and 2 px.
+pub const TOP: f32 = 86.0;
 /// Width of the menu and of each submenu.
 pub const WIDTH: f32 = 260.0;
 /// The smallest window height every item must fit in, below the 900 px of the captures.
@@ -243,7 +243,7 @@ mod tests {
         // #795: the flat menu ran past the window; grouped it fits a 600 px window, with every group
         // at its real size (tab items 8, code 7, auto-save 3, keymaps 2).
         let sizes = [(Submenu::Tab, 8), (Submenu::Code, 7), (Submenu::AutoSave, 3), (Submenu::Keymap, 2)];
-        // The menu opens under the tab strip now (TOP 102), with the separator row.
+        // The menu opens under the tab strip now (TOP 86), with the separator row.
         for has_tab in [true, false] {
             let low = lowest_point(has_tab, &sizes);
             assert!(low <= MIN_WINDOW_H, "the menu reaches {low} px, past a {MIN_WINDOW_H} px window");

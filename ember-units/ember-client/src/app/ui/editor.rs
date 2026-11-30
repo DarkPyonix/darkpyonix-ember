@@ -1182,7 +1182,7 @@ pub fn editor_grid_style(has_left: bool, has_bottom: bool) -> String {
         style.push_str("grid-template-columns:var(--stw) 0 minmax(0,1fr) var(--stw); ");
     }
     if !has_bottom {
-        style.push_str("grid-template-rows:52px minmax(0,1fr) 0 var(--sbh); ");
+        style.push_str("grid-template-rows:var(--toph) minmax(0,1fr) 0 var(--sbh); ");
     }
     style
 }
@@ -1221,7 +1221,7 @@ pub fn editor_strip_padding(leading: f32, trailing: f32) -> String {
 /// The page grid while the bottom tool window is maximized (the mockup's `.ed.max`): the editor row
 /// is 0 high and the bottom window takes its row and the one below.
 pub fn editor_grid_style_maximized() -> String {
-    "grid-template-rows:52px 0 minmax(0,1fr) var(--sbh);".to_string()
+    "grid-template-rows:var(--toph) 0 minmax(0,1fr) var(--sbh);".to_string()
 }
 
 /// The label of the find pill in the top bar (`editor.js:74`), the same in both keymaps; the hover

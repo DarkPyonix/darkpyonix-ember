@@ -269,7 +269,8 @@ impl Transcript {
                 // Does not end a streaming reply: a notice can land mid-turn.
                 self.items.push(TranscriptItem::Notice { seq, text: message.clone() });
             }
-            AgentEvent::NativeSession { .. } | AgentEvent::Unknown => {}
+            // `Resumed` (FR-P8) is shown as a badge on the session, not as a transcript item.
+            AgentEvent::NativeSession { .. } | AgentEvent::Resumed {} | AgentEvent::Unknown => {}
         }
     }
 

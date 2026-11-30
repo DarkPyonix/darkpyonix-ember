@@ -103,8 +103,8 @@ use ember_server::store::Store;
 /// runtime or logging starts, as in `ember-node`, so a keeper holds one fd and little memory.
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some(ember_node::term::pty::KEEPER_SUBCOMMAND) {
-        std::process::exit(ember_node::term::pty::keeper_main(&args[2..]));
+    if args.get(1).map(String::as_str) == Some(ember_platform::pty::KEEPER_SUBCOMMAND) {
+        std::process::exit(ember_platform::pty::keeper_main(&args[2..]));
     }
     serve_main()
 }
@@ -122,15 +122,11 @@ async fn serve_main() -> anyhow::Result<()> {
     ember_server::agents::claude_code::cleanup_stale_mcp_files(&std::env::temp_dir(), started);
 
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_node::keystore::install_from_env()?;
+    ember_network::node_proto::keystore::install_from_env()?;
 
     // `EMBER_DATA_DIR`, else `<HOME or USERPROFILE>/.ember`: the folder the app looks in (#1042).
     let data_dir = ember_server::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name));
     std::fs::create_dir_all(&data_dir)?;
-    // FR-A11 (#784): agy homes and the OSE data root live in the data dir's sibling runtime dir;
-    // a data dir from before is moved once (idempotent).
-    let runtime = ember_server::runtime_dir::runtime_dir(&data_dir);
-    ember_server::runtime_dir::migrate_logged(&data_dir, &runtime);
     // `ember-server rotate-token` (#369): replace `<data dir>/server-token` and exit. A running
     // server takes the new token on the next request that presents it; the old one gets 401.
     if std::env::args().nth(1).as_deref() == Some("rotate-token") {
@@ -152,12 +148,21 @@ async fn serve_main() -> anyhow::Result<()> {
     // Ember's own file handlers and Claude Code's deny rules otherwise.
     {
         let mut denied = vec![std::path::absolute(&data_dir).unwrap_or_else(|_| data_dir.clone())];
-        if let Ok(ose) = ember_server::ose::data_root_from(
+        if let Ok(ose) = ember_node::ose::data_root_from(
             std::env::var_os("EMBER_OSE_DATA_DIR").map(PathBuf::from),
             Some(denied[0].clone()),
             None,
         ) {
             denied.push(std::path::absolute(&ose).unwrap_or(ose));
+        }
+        // The unix socket directory holds the shim and PTY keeper sockets (FR-D3a). It is made
+        // here, before any agent starts, so the OS sandbox can hide it (bwrap hides only what
+        // exists); agents reach only its `agent/` subdirectory (`sandbox::allowed_for`).
+        #[cfg(unix)]
+        {
+            let sockets = ember_platform::socket::dir();
+            ember_platform::socket::ensure_private_dir(&sockets)?;
+            denied.push(sockets);
         }
         ember_server::sandbox::install(ember_server::sandbox::from_env(denied));
     }
@@ -167,7 +172,7 @@ async fn serve_main() -> anyhow::Result<()> {
         Some(bin) if ember_server::agents::proc::shim_enabled() => {
             let dir = data_dir.join("shims");
             ember_server::session_shim::private_dir(&dir)?;
-            let rt = ember_server::agents::proc::ShimRuntime { bin, dir, store: store.clone() };
+            let rt = ember_server::agents::proc::ShimRuntime { bin, dir, sockets: None, store: store.clone() };
             ember_server::agents::proc::install_runtime(rt.clone());
             Some(rt)
         }
@@ -323,7 +328,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|auto).
     // Opened like every other node client, so computers registered by peer mount too.
     if let Some(mounts) = computers::mount::ProjectMounts::from_env(computers.node_fs()) {
-        if let Err(e) = computers.enable_mounts(mounts) {
+        if let Err(e) = computers.enable_mounts(mounts, None) {
             tracing::warn!("project mount disabled: {e:#}");
         }
     } else {
@@ -414,7 +419,7 @@ async fn serve_main() -> anyhow::Result<()> {
             Box::pin(async move {
                 let node = computers.client(&computer_id).map_err(|e| e.to_string())?;
                 match node.stat(&path).await {
-                    Ok(st) if st.kind == ember_node::proto::FileKind::Dir => Ok(()),
+                    Ok(st) if st.kind == ember_network::node_proto::FileKind::Dir => Ok(()),
                     Ok(_) => Err(format!("{path} on computer {computer_id} is not a directory")),
                     Err(e) => Err(format!("computer {computer_id} has no directory {path} ({e})")),
                 }
@@ -591,7 +596,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // FR-P5 (#26): OSE terminals run tasks through `ember-term`; put it on the OSE child's PATH
     // and point it at the built-in node's `local.json`. The node starts now so the file names
     // the running node before a task asks for it. [provisional]
-    let ember_term_dir = ember_server::ose::find_ember_term_dir(
+    let ember_term_dir = ember_node::ose::find_ember_term_dir(
         std::env::var_os("EMBER_TERM_BIN"),
         std::env::current_exe().ok(),
     );
@@ -604,7 +609,7 @@ async fn serve_main() -> anyhow::Result<()> {
         }
     }
     // The local computer's extension commands still run the OSE binary of this machine (FR-L31.14).
-    let ose = Arc::new(ember_server::ose::OseManager::default());
+    let ose = Arc::new(ember_node::ose::OseManager::default());
     // FR-W4c (D55, #1064): the local computer's editor launches and relays go to the DarkPyonix
     // manager of this machine, named by the local node's `manager.json`, else the environment.
     let editor = Arc::new(ember_node::editor_manager::EditorRelays::new(

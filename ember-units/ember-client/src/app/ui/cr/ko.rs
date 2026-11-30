@@ -3,7 +3,7 @@
 pub use crate::app::model::{
     approve_all_banner, approve_all_menu_label, connection_banner, fork_origin_label,
     reachability_label, relative_time, status_label, task_line, task_status_label,
-    team_member_rows, FORK_MENU_LABEL, FORK_TURN_LABEL,
+    team_member_rows, FORK_MENU_LABEL, FORK_TURN_LABEL, KNOWLEDGE_STRIP, NOT_BUILT_PILL,
 };
 
 #[cfg(test)]

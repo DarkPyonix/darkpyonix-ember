@@ -55,7 +55,20 @@ pub fn attachment_message(message: &str, items: &[ComposerAttachment]) -> String
 
 pub const GREETING: &str = "무엇을 도와줄까요?";
 /// What Home says when a conversation is started without choosing 지식 or 에이전트 (FR-L42).
-pub const CHAT_MODE_REQUIRED: &str = "지식 또는 에이전트를 먼저 골라 주세요";
+pub const CHAT_MODE_REQUIRED: &str = "대화 종류를 고르세요: 지식 또는 에이전트";
+
+/// The line beside the 대화 종류 chips (mockup `chatHint`), for the mode chosen so far.
+pub fn chat_mode_hint(mode: Option<crate::core::wire::ChatMode>) -> &'static str {
+    match mode {
+        Some(crate::core::wire::ChatMode::Knowledge) => {
+            "그냥 채팅입니다. 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다."
+        }
+        Some(crate::core::wire::ChatMode::Agent) => {
+            "질문을 list-agent로 보냅니다. 팀원이 일을 맡아 실행합니다."
+        }
+        None => "지식 또는 에이전트를 골라야 시작합니다.",
+    }
+}
 
 /// The mode a new conversation starts in, or [`CHAT_MODE_REQUIRED`]: no conversation starts
 /// without one (FR-S19, FR-L42).
@@ -1433,7 +1446,8 @@ mod tests {
         use crate::core::wire::ChatMode;
         let sel = Selection::initial();
         assert_eq!(sel.chat_mode, None, "nothing is chosen at first");
-        assert_eq!(chat_mode_to_start(&sel), Err(CHAT_MODE_REQUIRED));
+        assert_eq!(chat_mode_to_start(&sel), Err("대화 종류를 고르세요: 지식 또는 에이전트"));
+        assert_eq!(chat_mode_hint(None), "지식 또는 에이전트를 골라야 시작합니다.");
         let k = sel.with_chat_mode(ChatMode::Knowledge);
         assert_eq!(chat_mode_to_start(&k), Ok(ChatMode::Knowledge));
         let a = k.with_chat_mode(ChatMode::Agent);

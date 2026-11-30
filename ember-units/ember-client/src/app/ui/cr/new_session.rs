@@ -59,33 +59,6 @@ pub fn can_start(busy: bool, project: &str, cwd: &str, agent: &str, chat_mode: O
     !busy && !project.is_empty() && !cwd.is_empty() && !agent.is_empty() && chat_mode.is_some()
 }
 
-/// The conversation-mode picker's rows: nothing chosen yet, then 지식 and 에이전트 (FR-L42).
-pub fn chat_mode_labels() -> Vec<String> {
-    vec![
-        "선택해 주세요".to_string(),
-        ChatMode::Knowledge.label().to_string(),
-        ChatMode::Agent.label().to_string(),
-    ]
-}
-
-/// The mode row `i` of [`chat_mode_labels`] stands for; row 0 is "nothing chosen".
-pub fn chat_mode_at(i: usize) -> Option<ChatMode> {
-    match i {
-        1 => Some(ChatMode::Knowledge),
-        2 => Some(ChatMode::Agent),
-        _ => None,
-    }
-}
-
-/// The row of [`chat_mode_labels`] for `chat_mode`.
-pub fn chat_mode_index(chat_mode: Option<ChatMode>) -> usize {
-    match chat_mode {
-        None => 0,
-        Some(ChatMode::Knowledge) => 1,
-        Some(ChatMode::Agent) => 2,
-    }
-}
-
 /// Selectable catalog rows for the new-session picker (FR-L15): excludes harnesses marked
 /// unavailable (such as Gemini) or uninstalled when `GET /agents` has answered, while keeping
 /// the currently selected harness visible. Falls back to Claude Code and Codex if nothing is
@@ -454,12 +427,16 @@ fn NewSessionForm(preset: &str) {
                         });
                     });
                 }
-                Field("대화 종류", || {
-                    let (labels, chat_mode) = (chat_mode_labels(), chat_mode.clone());
-                    let at = chat_mode_index(chat_mode_now);
-                    Select(&labels[at], &labels, at, POPUP_WIDTH, move |i| chat_mode.set(chat_mode_at(i)));
+                Field("대화 종류 (필수)", || {
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                        Label("대화 종류", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                        for m in [ChatMode::Knowledge, ChatMode::Agent] {
+                            let chat_mode = chat_mode.clone();
+                            PickChip(m.label(), None, chat_mode_now == Some(m), false, move || chat_mode.set(Some(m)));
+                        }
+                    }) };
                     Label(
-                        "지식은 쌓아 두는 대화, 에이전트는 팀원에게 시키는 대화입니다",
+                        crate::app::ui::home::chat_mode_hint(chat_mode_now),
                         Fs::Xs,
                         Weight::Regular,
                         Some(paint(p.muted)),
@@ -617,16 +594,12 @@ mod tests {
     }
 
     #[test]
-    fn fr_l42_the_picker_starts_on_nothing_chosen() {
-        let labels = chat_mode_labels();
-        assert_eq!(labels, ["선택해 주세요", "지식", "에이전트"]);
-        assert_eq!(chat_mode_at(0), None);
-        assert_eq!(chat_mode_at(1), Some(ChatMode::Knowledge));
-        assert_eq!(chat_mode_at(2), Some(ChatMode::Agent));
-        assert_eq!(chat_mode_at(3), None);
-        for i in 0..3 {
-            assert_eq!(chat_mode_index(chat_mode_at(i)), i);
-        }
+    fn fr_l42_the_dialog_labels_follow_the_mockup() {
+        let prod = include_str!("new_session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("Field(\"대화 종류 (필수)\""));
+        assert!(prod.contains("Label(\"대화 종류\""));
+        assert!(prod.contains("chat_mode_hint(chat_mode_now)"));
+        assert_eq!(crate::app::ui::home::chat_mode_hint(None), "지식 또는 에이전트를 골라야 시작합니다.");
     }
 
     #[test]

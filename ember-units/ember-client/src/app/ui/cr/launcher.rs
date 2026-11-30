@@ -72,9 +72,9 @@ pub fn archive_patch(archived_now: bool) -> SessionPatch {
     }
 }
 
-/// `mode · agent · model · account` under the title; the mode is 지식 or 에이전트 (FR-L42).
+/// `agent · model · account` under the title.
 pub fn meta_line(row: &SessionRow) -> String {
-    let mut meta = vec![row.chat_mode.label().to_string(), row.agent.clone()];
+    let mut meta = vec![row.agent.clone()];
     if let Some(m) = &row.model {
         meta.push(m.clone());
     }
@@ -130,6 +130,8 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             if row.pinned {
                 Badge("고정됨", Tone::Neutral);
             }
+            // FR-L42: 지식 or 에이전트.
+            super::components::ChatBadge(row.chat_mode);
             StatusPill(row.status);
             Label(&when, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
             // Anchored popover menu for row actions (FR-L9, FR-L10.4): hangs below the More
@@ -418,13 +420,16 @@ mod tests {
         }
     }
 
-    /// FR-L42: the list says whether a conversation is 지식 or 에이전트.
+    /// FR-L42: the list row carries a 지식 or 에이전트 badge, not a meta-line prefix.
     #[test]
-    fn fr_l42_the_list_row_shows_the_chat_mode() {
+    fn fr_l42_the_list_row_shows_the_chat_mode_badge() {
         let mut r = row();
-        assert!(meta_line(&r).starts_with("에이전트 \u{00b7} claude-code"), "{}", meta_line(&r));
         r.chat_mode = crate::core::wire::ChatMode::Knowledge;
-        assert!(meta_line(&r).starts_with("지식 \u{00b7} claude-code"), "{}", meta_line(&r));
+        assert!(meta_line(&r).starts_with("claude-code"), "{}", meta_line(&r));
+        let prod = include_str!("launcher.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("super::components::ChatBadge(row.chat_mode);"));
+        assert_eq!(crate::core::wire::ChatMode::Knowledge.label(), "지식");
+        assert_eq!(crate::core::wire::ChatMode::Agent.label(), "에이전트");
     }
 
     #[test]
@@ -439,7 +444,7 @@ mod tests {
 
     #[test]
     fn fr_l2_meta_line_joins_agent_model_and_account() {
-        assert_eq!(meta_line(&row()), "에이전트 \u{00b7} claude-code \u{00b7} opus \u{00b7} 서버 로그인");
+        assert_eq!(meta_line(&row()), "claude-code \u{00b7} opus \u{00b7} 서버 로그인");
     }
 
     #[test]

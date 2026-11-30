@@ -1871,6 +1871,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                             selection.set(selection.get_untracked().with_chat_mode(m));
                         });
                     }
+                    Label(crate::app::ui::home::chat_mode_hint(sel.chat_mode), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }) };
                 if c.suggestion.get().is_some() {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {

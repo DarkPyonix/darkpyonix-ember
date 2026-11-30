@@ -262,6 +262,12 @@ pub fn chatgpt_usage_line(a: &ChatGptAccount) -> String {
     parts.join(" | ")
 }
 
+/// The strip under the top bar of a 지식 conversation (FR-L42, mockup `kstrip`).
+pub const KNOWLEDGE_STRIP: &str = "지식 대화: 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다.";
+
+/// The pill beside 에이전트 만들기, which is not built (FR-S19 open).
+pub const NOT_BUILT_PILL: &str = "아직 없음";
+
 /// What a session row needs from the outside world besides [`State`].
 pub struct RowContext<'a> {
     /// account id → label.

@@ -2562,7 +2562,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                                     }
                                     if let Some(m) = chat_mode {
-                                        Pill(m.label(), PillTone::Grey, true);
+                                        super::components::ChatBadge(m);
                                     }
                                     super::conversation::SessionComputerMenu(&sid_comp, true);
                                     super::conversation::ConversationActionsMenu(&sid_actions);
@@ -5325,7 +5325,7 @@ mod tests {
     #[test]
     fn fr_l42_the_single_view_top_bar_shows_the_chat_mode() {
         let prod = include_str!("session.rs").split("mod tests {").next().unwrap();
-        assert!(prod.contains("Pill(m.label(), PillTone::Grey, true);"));
+        assert!(prod.contains("super::components::ChatBadge(m);"));
     }
 
     #[test]

@@ -1415,6 +1415,16 @@ pub fn Pill(text: &str, tone: PillTone, small: bool) {
         }) };
 }
 
+/// The conversation-mode badge, 지식 or 에이전트 (FR-L42, mockup `chatbadge`): in list rows and
+/// the top bar, never in multi-view pane headers.
+pub fn ChatBadge(mode: crate::core::wire::ChatMode) {
+    let tone = match mode {
+        crate::core::wire::ChatMode::Knowledge => PillTone::Sky,
+        crate::core::wire::ChatMode::Agent => PillTone::Blue,
+    };
+    Pill(mode.label(), tone, true);
+}
+
 /// A single-line bar: `pct` (0 to 100) of the track in `fill`. Drawn here rather than with the
 /// toolkit indicator, whose colours are the design system's (compose-rust#377 made only the
 /// ring's stroke scale; the indicator still takes no colour). Hoisted from the

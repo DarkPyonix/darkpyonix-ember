@@ -223,6 +223,8 @@ path = "tests/composed/transport.rs"
 required-features = ["local-node"]
 
 [dev-dependencies]
+# Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
+ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # The in-process hub for the hub tests.
 ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
 tempfile = "3"

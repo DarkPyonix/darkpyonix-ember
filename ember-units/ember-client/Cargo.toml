@@ -148,6 +148,8 @@ tempfile = "3"
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["fake"] }
 # The server is never linked (SPEC FR-D1): tests drive the real binary, `EMBER_SERVER_BIN`
 # (`tests/server_bin/`).
+# Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
+ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # Serves the in-process server on a loopback listener for the editor relay over HTTP
 # (`tests/fr_n9_device_editor.rs`) and the core's socket tests (`ws`); the version ember-server
 # uses.

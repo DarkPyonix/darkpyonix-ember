@@ -22,7 +22,7 @@ fn computers(opts: LocalNodeOptions) -> Arc<Computers> {
 async fn fr_p5_local_node_writes_its_endpoint_file_for_ember_term() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("local-node");
-    let c = computers(LocalNodeOptions { state_dir: Some(state.clone()), keeper: None });
+    let c = computers(LocalNodeOptions { state_dir: Some(state.clone()), keeper: None, socket_dir: None });
     c.local_node_client().unwrap();
     let addr = compose::local_addr(&c).expect("started");
     let ep = LocalEndpoint::read(&state).expect("local.json written");

@@ -25,7 +25,10 @@ pub struct Server {
     /// The lines the server printed on standard output so far, when started with
     /// [`Options::stdout`] (e.g. the owner door's console code).
     pub stdout: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    _dir: tempfile::TempDir,
+    /// The data dir holds the owner door socket, so it stays inside the repository (FR-D3a).
+    _dir: ember_platform::test_support::ScratchSocketDir,
+    /// `EMBER_SOCKET_DIR` for the binary: its sockets stay inside the repository (FR-D3a).
+    sockets: ember_platform::test_support::ScratchSocketDir,
 }
 
 /// How to start the server.
@@ -61,7 +64,8 @@ pub fn binary() -> Option<PathBuf> {
 /// `let Some(server) = server_bin::start(Options::default()).await else { return };`.
 pub async fn start(opts: Options) -> Option<Server> {
     let bin = binary()?;
-    let dir = tempfile::tempdir().expect("a temp dir");
+    let dir = ember_platform::test_support::ScratchSocketDir::new();
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
     let data_dir = dir.path().join("data");
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -71,6 +75,7 @@ pub async fn start(opts: Options) -> Option<Server> {
     let addr: SocketAddr = opts.listen.unwrap_or_else(|| format!("127.0.0.1:{}", free_port()).parse().unwrap());
     let mut cmd = Command::new(&bin);
     cmd.env("EMBER_DATA_DIR", &data_dir)
+        .env(ember_platform::socket::DIR_ENV, sockets.path())
         .env("HOME", &home)
         .env("EMBER_LISTEN", addr.to_string())
         .env("EMBER_SCRIPTED_AGENT", "1")
@@ -102,7 +107,7 @@ pub async fn start(opts: Options) -> Option<Server> {
         });
     }
     let token = wait_ready(addr, &data_dir).await;
-    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir })
+    Some(Server { child, addr, url: format!("http://{addr}"), token, transport, data_dir, stdout, _dir: dir, sockets })
 }
 
 /// Writes `token` as the server's token file, mode 0600 as the server keeps it.
@@ -261,6 +266,7 @@ impl Server {
         let bin = binary().expect("a binary, since the server ran");
         let mut cmd = Command::new(&bin);
         cmd.env("EMBER_DATA_DIR", &self.data_dir)
+        .env(ember_platform::socket::DIR_ENV, self.sockets.path())
             .env("HOME", self.home())
             .env("EMBER_LISTEN", self.addr.to_string())
             .env("EMBER_SCRIPTED_AGENT", "1")
@@ -354,6 +360,8 @@ pub struct NodeProc {
     pub home: PathBuf,
     pub state_dir: PathBuf,
     _dir: tempfile::TempDir,
+    /// `EMBER_SOCKET_DIR` for the node: its sockets stay inside the repository (FR-D3a).
+    _sockets: ember_platform::test_support::ScratchSocketDir,
 }
 
 /// Starts the node binary admitting only `server` over the transport, or `None` when
@@ -364,9 +372,11 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
     let dir = tempfile::tempdir().expect("a temp dir");
     let home = dir.path().join("home");
     let state_dir = dir.path().join("state");
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
     std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(&bin)
         .env("HOME", &home)
+        .env(ember_platform::socket::DIR_ENV, sockets.path())
         .env("EMBER_NODE_ROOTS", &home)
         .env("EMBER_NODE_STATE_DIR", &state_dir)
         .env("EMBER_NODE_LISTEN", format!("127.0.0.1:{}", free_port()))
@@ -400,7 +410,7 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
             addr.direct.push(a);
         }
     }
-    Some(NodeProc { child, addr, home, state_dir, _dir: dir })
+    Some(NodeProc { child, addr, home, state_dir, _dir: dir, _sockets: sockets })
 }
 
 impl Drop for NodeProc {

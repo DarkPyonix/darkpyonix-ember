@@ -78,11 +78,12 @@ struct Fx {
     app: Router,
     token: String,
     owner: Arc<Owner>,
-    dir: tempfile::TempDir,
+    /// The data dir, which holds the owner door socket: inside the repository (FR-D3a).
+    dir: ember_platform::test_support::ScratchSocketDir,
 }
 
 fn fx_with(presence: Presence) -> Fx {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ember_platform::test_support::ScratchSocketDir::new();
     let a = ServerAuth::with_token_file(dir.path(), LISTEN.parse().unwrap(), []).unwrap();
     let token = std::fs::read_to_string(auth::token_path(dir.path())).unwrap().trim().to_string();
     let owner = Owner::new(presence);
@@ -1149,6 +1150,26 @@ mod door {
         let second = OwnerDoor::bind(f.dir.path(), f.owner.clone(), cfg);
         assert!(second.is_err(), "a second server on the same folder must not take the socket");
         drop(door);
+    }
+
+    /// FR-D3a: a data dir too deep for `sun_path` fails the bind with an error naming the path
+    /// and the limit, before anything is created.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_owner_door_in_a_too_deep_data_dir_names_the_limit() {
+        let f = fx();
+        let max = ember_platform::socket::max_path_len();
+        let deep = f.dir.path().join("d".repeat(max));
+        let (cfg, _) = config(Confirm::Strict, vec![], 1);
+        let err = match OwnerDoor::bind(&deep, f.owner.clone(), cfg) {
+            Ok(_) => panic!("an over-long socket path cannot bind"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let text = err.to_string();
+        assert!(text.contains(&socket_path(&deep).display().to_string()), "{text}");
+        assert!(text.contains(&format!("limit of {max} bytes")), "{text}");
+        assert!(!deep.exists());
     }
 
     /// #924: only a refused connection shows that no server listens on a socket file. A probe

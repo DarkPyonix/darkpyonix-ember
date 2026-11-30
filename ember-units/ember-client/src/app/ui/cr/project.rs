@@ -908,8 +908,14 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
     let routine_lines = project_routine_tile(&routines.get(), &b.id, super::routines::now_local()).lines();
     let channel_lines = project_channel_tile(&channels.get(), &b.id).lines();
     let members = || MembersCard(b, st, ui);
+    let know = {
+        services().client.read(|s| crate::app::model::knowledge_rows(s, &b.id))
+    };
     let side = || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
+            // FR-L42: the 지식 card is at the top of the right column.
+            KnowledgeCard(&know, ui);
+            super::knowledge::MadeAgentsCard(&b.id, Some(b.id.clone()), ui);
             for (icon, title, menu, lines) in [
                 (shell::ICON_GAUGE_SVG, "루틴", NavMenu::Routines, &routine_lines),
                 (shell::ICON_HASH_SVG, "채널", NavMenu::Channels, &channel_lines),
@@ -1196,6 +1202,31 @@ fn MembersCard(b: &ProjectBox, st: &Ui, ui: &SharedUi) {
                 }
             }
         }) };
+    });
+}
+
+/// The project's 지식 conversations (FR-L42, mockup `knowCard`): a count pill, and a row each with
+/// the title and the last message; empty text when there are none.
+fn KnowledgeCard(rows: &[crate::app::model::KnowledgeRow], ui: &SharedUi) {
+    let p = ember_theme().palette;
+    super::home::Tile(|| {
+        super::home::CardHead(shell::ICON_DATABASE_SVG, "지식", || {
+            Pill(&format!("{}", rows.len()), PillTone::Grey, false);
+        });
+        if rows.is_empty() {
+            Label(crate::app::model::KNOWLEDGE_EMPTY, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3));
+        }
+        for r in rows {
+            let (u, id) = (ui.clone(), r.id.clone());
+            Clickable(Modifier::new().fill_max_width(), Alignment::CenterStart, move || u.open_conversation(&id), || {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
+                    Label(&r.title, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
+                    if !r.last.is_empty() {
+                        Label(&r.last, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                }) };
+            });
+        }
     });
 }
 

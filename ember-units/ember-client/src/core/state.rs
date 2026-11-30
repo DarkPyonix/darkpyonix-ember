@@ -277,7 +277,9 @@ impl State {
         for name in self.project_records.keys() {
             by_project.entry(name.as_str()).or_default();
         }
-        for s in self.sessions.values() {
+        // The session list holds 에이전트 conversations only; 지식 conversations have their own
+        // list on the project screen ([`State::knowledge`], FR-L42).
+        for s in self.sessions.values().filter(|s| s.chat_mode == crate::core::wire::ChatMode::Agent) {
             by_project.entry(&s.project).or_default().push(s);
         }
         by_project
@@ -287,6 +289,18 @@ impl State {
                 ProjectView { name: name.to_string(), sessions: list.into_iter().map(|s| s.id.clone()).collect() }
             })
             .collect()
+    }
+
+    /// The 지식 conversations of `project`, most recently active first (FR-L42): the project
+    /// screen's 지식 card.
+    pub fn knowledge(&self, project: &str) -> Vec<&SessionRecord> {
+        let mut list: Vec<&SessionRecord> = self
+            .sessions
+            .values()
+            .filter(|s| s.project == project && s.chat_mode == crate::core::wire::ChatMode::Knowledge)
+            .collect();
+        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+        list
     }
 
     pub fn session(&self, id: &str) -> Option<SessionView<'_>> {
@@ -720,6 +734,25 @@ mod tests {
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
         }
+    }
+
+    /// FR-L42: 지식 conversations are not in the session lists or counts; the project's 지식
+    /// list has them, newest first, and each still opens by its id.
+    #[test]
+    fn fr_l42_knowledge_conversations_leave_the_session_list() {
+        use crate::core::wire::ChatMode;
+        let mut state = State::new();
+        let mut k1 = rec("k1", "p", SessionStatus::Idle, 5);
+        k1.chat_mode = ChatMode::Knowledge;
+        let mut k2 = rec("k2", "p", SessionStatus::Idle, 9);
+        k2.chat_mode = ChatMode::Knowledge;
+        state.apply(Input::SessionsLoaded(vec![rec("a1", "p", SessionStatus::Idle, 1), k1, k2]));
+        let p = state.projects().into_iter().find(|p| p.name == "p").unwrap();
+        assert_eq!(p.sessions, vec!["a1".to_string()], "only 에이전트 conversations are listed");
+        let ids: Vec<&str> = state.knowledge("p").iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["k2", "k1"]);
+        assert!(state.knowledge("other").is_empty());
+        assert!(state.session("k1").is_some(), "a 지식 conversation still opens");
     }
 
     fn push(id: &str, seq: i64, status: SessionStatus, event: AgentEvent) -> Input {

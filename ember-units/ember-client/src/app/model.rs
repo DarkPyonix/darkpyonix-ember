@@ -296,6 +296,30 @@ pub fn session_row(state: &State, id: &str, cx: &RowContext<'_>) -> Option<Sessi
     })
 }
 
+/// One row of the project screen's 지식 card (FR-L42): the conversation and its last message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeRow {
+    pub id: String,
+    pub title: String,
+    pub last: String,
+}
+
+/// The 지식 conversations of `project`, newest first, each with its last message.
+pub fn knowledge_rows(state: &State, project: &str) -> Vec<KnowledgeRow> {
+    state
+        .knowledge(project)
+        .into_iter()
+        .map(|r| KnowledgeRow {
+            id: r.id.clone(),
+            title: r.title.clone(),
+            last: state.transcript(&r.id).and_then(preview).unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The 지식 card's empty text (mockup `projKnowledge`).
+pub const KNOWLEDGE_EMPTY: &str = "아직 지식 대화가 없습니다. 홈에서 지식으로 시작하면 여기에 쌓입니다.";
+
 /// All active (non-archived) projects, most recently active first, with their status summary.
 /// Archived sessions do not count toward a project's badges.
 pub fn project_cards(state: &State) -> Vec<ProjectCard> {
@@ -717,6 +741,23 @@ pub fn task_line(t: &TeamTask) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-L42: the project's 지식 card rows are its 지식 conversations, newest first, none of
+    /// the 에이전트 ones.
+    #[test]
+    fn fr_l42_knowledge_rows_are_the_projects_knowledge_conversations() {
+        use crate::core::wire::ChatMode;
+        let mut k = rec("k1", "p", SessionStatus::Idle, 7);
+        k.chat_mode = ChatMode::Knowledge;
+        k.title = "릴리스 노트".into();
+        let mut state = State::new();
+        state.apply(Input::SessionsLoaded(vec![rec("a1", "p", SessionStatus::Idle, 9), k]));
+        let rows = knowledge_rows(&state, "p");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id.as_str(), rows[0].title.as_str()), ("k1", "릴리스 노트"));
+        assert!(knowledge_rows(&state, "other").is_empty());
+        assert_eq!(KNOWLEDGE_EMPTY, "아직 지식 대화가 없습니다. 홈에서 지식으로 시작하면 여기에 쌓입니다.");
+    }
     use crate::core::state::Input;
     use crate::core::wire::{AgentEvent, Project, Push, SessionRecord, SessionStatus, StoredEvent, TurnOutcome};
     use serde_json::json;

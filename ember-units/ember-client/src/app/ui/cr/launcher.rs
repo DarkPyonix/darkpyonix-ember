@@ -130,8 +130,6 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             if row.pinned {
                 Badge("고정됨", Tone::Neutral);
             }
-            // FR-L42: 지식 or 에이전트.
-            super::components::ChatBadge(row.chat_mode);
             StatusPill(row.status);
             Label(&when, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
             // Anchored popover menu for row actions (FR-L9, FR-L10.4): hangs below the More
@@ -420,14 +418,13 @@ mod tests {
         }
     }
 
-    /// FR-L42: the list row carries a 지식 or 에이전트 badge, not a meta-line prefix.
+    /// FR-L42: the session list holds 에이전트 conversations only, so its rows carry no badge
+    /// (the badge is in the conversation's top bar).
     #[test]
-    fn fr_l42_the_list_row_shows_the_chat_mode_badge() {
-        let mut r = row();
-        r.chat_mode = crate::core::wire::ChatMode::Knowledge;
-        assert!(meta_line(&r).starts_with("claude-code"), "{}", meta_line(&r));
+    fn fr_l42_the_list_row_has_no_chat_mode_badge() {
         let prod = include_str!("launcher.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(prod.contains("super::components::ChatBadge(row.chat_mode);"));
+        assert!(!prod.contains("ChatBadge"));
+        assert!(meta_line(&row()).starts_with("claude-code"));
         assert_eq!(crate::core::wire::ChatMode::Knowledge.label(), "지식");
         assert_eq!(crate::core::wire::ChatMode::Agent.label(), "에이전트");
     }

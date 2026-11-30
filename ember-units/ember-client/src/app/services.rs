@@ -218,6 +218,11 @@ impl Services {
         self.server.make_agent(session, name, instructions).await.map_err(|e| e.to_string())
     }
 
+    /// The made agents of `project`, or of every project (FR-S19 (3)).
+    pub async fn knowledge_agents(&self, project: Option<&str>) -> Result<Vec<crate::app::server::KnowledgeAgent>, String> {
+        self.server.knowledge_agents(project).await.map_err(|e| e.to_string())
+    }
+
     /// The agents made from a 지식 conversation (FR-S19 (3)).
     pub async fn conversation_agents(&self, session: &str) -> Result<Vec<crate::app::server::KnowledgeAgent>, String> {
         self.server.conversation_agents(session).await.map_err(|e| e.to_string())

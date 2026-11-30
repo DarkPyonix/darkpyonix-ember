@@ -668,6 +668,9 @@ pub struct KnowledgeAgent {
     pub instructions: String,
     /// The harness its sessions run on.
     pub harness: String,
+    /// The title of the 지식 conversation it was made from.
+    #[serde(default)]
+    pub source_title: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -956,6 +959,17 @@ impl ServerApi {
     pub async fn conversation_agents(&self, session: &str) -> ServerResult<Vec<KnowledgeAgent>> {
         let r: KnowledgeAgentsResponse =
             self.json(reqwest::Method::GET, &conversation_agents_path(session), None, false).await?;
+        Ok(r.agents)
+    }
+
+    /// `GET /api/knowledge-agents[?project=]`: the agents made from 지식 conversations, of one
+    /// project or of all (FR-S19 (3)): what the project screen and the Agents screen list.
+    pub async fn knowledge_agents(&self, project: Option<&str>) -> ServerResult<Vec<KnowledgeAgent>> {
+        let path = match project {
+            Some(p) => format!("/knowledge-agents?project={}", seg(p)),
+            None => "/knowledge-agents".to_string(),
+        };
+        let r: KnowledgeAgentsResponse = self.json(reqwest::Method::GET, &path, None, false).await?;
         Ok(r.agents)
     }
 

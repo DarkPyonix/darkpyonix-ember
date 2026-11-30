@@ -1812,6 +1812,16 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 .corner_radius(CORNER_XL)
                 .padding(if l.compact { SP[2] } else { COMPOSER_PAD }), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                // FR-L42: the 대화 종류 toggle sits above the input at the composer's top-left (the
+                // toolkit's TextField has no first-line indent, so it is not inline); the input
+                // keeps the composer's full width.
+                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    let selection = c.selection.clone();
+                    super::components::ChatToggle(sel.chat_mode, move || {
+                        let now = selection.get_untracked();
+                        selection.set(now.with_chat_mode(now.chat_mode.toggled()));
+                    });
+                }) };
                 for item in c.attachments.get() {
                     let attachments = c.attachments.clone();
                     let path = item.path.clone();
@@ -1845,26 +1855,17 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 // v0.0.7: #374 and #376 fixed (`TextField::text`, and the field takes the node's
                 // frame); workaround kept until checked on a display (a controlled value must not
                 // move the caret while typing), so a suggestion shows as the placeholder.
-                // FR-L42: the 대화 종류 toggle is at the composer's top-left, on the input's line,
-                // and the text starts beside it.
-                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
-                    let selection = c.selection.clone();
-                    super::components::ChatToggle(sel.chat_mode, move || {
-                        let now = selection.get_untracked();
-                        selection.set(now.with_chat_mode(now.chat_mode.toggled()));
-                    });
-                    EmberField(FieldOptions {
-                        weight: Some(1.0),
-                        multiline: true,
-                        bare: true,
-                        inset: Some((2.0, 2.0)),
-                        height: Some(if l.compact { 64.0 } else { 84.0 }),
-                        placeholder,
-                        on_value_change: Some(Box::new(move |v| typed.set(v))),
-                        on_submit: Some(Box::new(move |_| c2.send(&ui2))),
-                        ..Default::default()
-                    });
-                }) };
+                EmberField(FieldOptions {
+                    fill_max_width: true,
+                    multiline: true,
+                    bare: true,
+                    inset: Some((2.0, 2.0)),
+                    height: Some(if l.compact { 64.0 } else { 84.0 }),
+                    placeholder,
+                    on_value_change: Some(Box::new(move |v| typed.set(v))),
+                    on_submit: Some(Box::new(move |_| c2.send(&ui2))),
+                    ..Default::default()
+                });
                 if c.suggestion.get().is_some() {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         Label("제안을 고르셨습니다. 입력하지 않으면 이 내용으로 시작합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
@@ -2682,6 +2683,18 @@ fn ProjectsTile(tiles: &[ProjectTile], ui: &SharedUi, l: Layout) {
 
 #[cfg(test)]
 mod tests {
+    /// FR-L42: the toggle is above the input at the composer's top-left; the input has the
+    /// composer's full width, with no faked indent beside the toggle.
+    #[test]
+    fn fr_l42_the_toggle_sits_above_a_full_width_input() {
+        let prod = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        let toggle = prod.find("super::components::ChatToggle(sel.chat_mode").expect("toggle");
+        let field = prod.find("placeholder,\n                    on_value_change: Some(Box::new(move |v| typed.set(v)))").expect("input");
+        assert!(toggle < field, "the toggle comes first");
+        let input = &prod[field - 300..field];
+        assert!(input.contains("fill_max_width: true") && !input.contains("weight: Some(1.0)"));
+    }
+
     #[test]
     fn fr_l16_capture_hooks_map_env_values() {
         assert_eq!(pick_from(Some("mode")), (Some(Pick::Mode), false));

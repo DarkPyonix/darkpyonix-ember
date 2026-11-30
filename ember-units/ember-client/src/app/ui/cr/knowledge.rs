@@ -12,7 +12,7 @@ use compose_rust::runtime::{launched_effect, mutable_state_of, remember_with_key
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, SpaceRole};
 
-use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, SheetFooter};
+use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, Pill, PillTone, SheetFooter};
 use super::ko;
 use super::notice;
 use super::theme::*;
@@ -126,22 +126,14 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
         }) };
         let made = agents.get();
         if !made.is_empty() {
-            Label("이 지식으로 만든 에이전트", Fs::Xs, Weight::Medium, Some(paint(p.muted)), Some(1));
+            Label(&format!("이 지식으로 만든 에이전트 {}", made.len()), Fs::Xs, Weight::Medium, Some(paint(p.muted)), Some(1));
         }
         for a in made {
-            let body = start_request(&a, cwd);
-            let ui = ui.clone();
+            let (agent, cwd, ui) = (a.clone(), cwd.to_string(), ui.clone());
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
-                    Label(&a.name, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
-                }) };
-                AppButton("시작", None, ButtonKind::Default, true, true, false, move || {
-                    let (body, ui) = (body.clone(), ui.clone());
-                    run_shared(async move { services().create_session(&body).await }, move |r| match r {
-                        Ok(rec) => ui.open_conversation(&rec.id),
-                        Err(e) => notice::post(format!("에이전트를 시작하지 못했습니다: {e}")),
-                    });
-                });
+                Pill(&a.name, PillTone::Grey, true);
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                AppButton("시작", None, ButtonKind::Default, true, true, false, move || start_made_agent(&agent, &cwd, &ui));
             }) };
         }
         EmberSheet("에이전트 만들기", open.get(), close.clone(), None, || {
@@ -183,6 +175,66 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
     }) };
 }
 
+/// Start a session of a made agent in `cwd` and open it (FR-S19 (3)).
+pub fn start_made_agent(agent: &KnowledgeAgent, cwd: &str, ui: &crate::app::ui::coexist::SharedUi) {
+    let (body, ui) = (start_request(agent, cwd), ui.clone());
+    run_shared(async move { services().create_session(&body).await }, move |r| match r {
+        Ok(rec) => ui.open_conversation(&rec.id),
+        Err(e) => notice::post(format!("에이전트를 시작하지 못했습니다: {e}")),
+    });
+}
+
+/// The folder a made agent starts in: its 지식 conversation's.
+fn source_cwd(agent: &KnowledgeAgent) -> String {
+    services()
+        .client
+        .read(|s| s.session(&agent.source_session).map(|v| v.record.cwd.clone()))
+        .unwrap_or_default()
+}
+
+/// The agents made from 지식 conversations, `project`'s or every project's, each with its source
+/// conversation and a button that starts it like any agent (FR-S19 (3)). Nothing is drawn while
+/// there are none. On the project screen and the Agents screen.
+pub fn MadeAgentsCard(key: &str, project: Option<String>, ui: &crate::app::ui::coexist::SharedUi) {
+    let p = ember_theme().palette;
+    let agents = remember_with_key(format!("made:{key}"), || mutable_state_of(Vec::<KnowledgeAgent>::new()));
+    {
+        let (agents, project) = (agents.clone(), project.clone());
+        launched_effect(format!("made:{key}"), move || async move {
+            if services().demo.is_some() {
+                return;
+            }
+            let (agents, project) = (agents.clone(), project.clone());
+            run_shared(async move { services().knowledge_agents(project.as_deref()).await }, move |r| {
+                if let Ok(list) = r {
+                    agents.set(list);
+                }
+            });
+        });
+    }
+    let list = agents.get();
+    if list.is_empty() {
+        return;
+    }
+    super::home::Tile(|| {
+        super::home::CardHead(super::shell::ICON_CPU_SVG, "지식에서 만든 에이전트", || {
+            Pill(&format!("{}", list.len()), PillTone::Grey, false);
+        });
+        for a in list {
+            let (agent, ui) = (a.clone(), ui.clone());
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                    Label(&a.name, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
+                    Label(&format!("지식: {}", a.source_title), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+                AppButton("시작", None, ButtonKind::Default, true, true, false, move || {
+                    start_made_agent(&agent, &source_cwd(&agent), &ui);
+                });
+            }) };
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +247,7 @@ mod tests {
             name: "Notes helper".into(),
             instructions: "Answer from the notes.".into(),
             harness: "codex".into(),
+            source_title: "릴리스 노트".into(),
         }
     }
 
@@ -233,6 +286,9 @@ mod tests {
         assert!(src.contains("services().make_agent(&sid, &n, &ins)"));
         assert!(src.contains("이 지식으로 만든 에이전트"));
         assert!(src.contains("AppButton(\"시작\""));
+        assert!(src.contains("\"이 지식으로 만든 에이전트 {}\""), "the strip's count line (mockup `kmade`)");
+        // First-class: a card for the project screen and the Agents screen, with the source.
+        assert!(src.contains("pub fn MadeAgentsCard") && src.contains("지식: {}"));
         assert_eq!(
             ko::KNOWLEDGE_STRIP,
             "지식 대화: 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다."

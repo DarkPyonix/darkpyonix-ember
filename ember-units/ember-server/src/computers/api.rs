@@ -4,7 +4,7 @@
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
 //! | GET    | `/api/computers?probe=<bool>` | → `[ComputerStatus]` (`local` first; probe default true) |
-//! | POST   | `/api/computers` | `{name, url, token}` or `{name, peer, token}` → 201 `Computer` (token never returned) |
+//! | POST   | `/api/computers` | `{name, peer, addrs?}` → 201 `Computer`; 400 `peer_id_missing` without `peer` |
 //! | GET    | `/api/computers/{id}` | → `ComputerStatus` with `env` |
 //! | DELETE | `/api/computers/{id}` | → 204 (409 while a session is on it or a browser egresses through it); its project assignments are removed |
 //! | GET    | `/api/computers/placements` | → `{default: "local", sessions: {<session id>: <computer id>}}` (FR-X7b) |
@@ -12,8 +12,10 @@
 //! | PUT    | `/api/sessions/{id}/computer` | `{computer_id}` → `SwitchOutcome` (409 mid-turn, 502 unreachable) |
 //! | PUT    | `/api/sessions/{id}/designated-computer` | `{computer_id}` (null clears) → 204; the session falls back to the main server when it is lost and returns (FR-X3) |
 //!
-//! `peer` registers a node reached over the transport (`FR-N1`): either its peer id (64 hex
-//! chars) or a full `PeerAddr` JSON object `{peer, relays, direct}` as the node prints at start.
+//! A computer is registered by its peer id (`FR-X9h`, `FR-N1`): `peer` is 64 hex characters, and
+//! `addrs` an optional list of `host:port` addresses of the node's letify listener (UDP, not
+//! HTTP), dialed as `PeerAddr::direct` on a LAN or without a hub. There is no `url` and no
+//! `token` (the node admits this server by its peer id alone): an unknown field is refused.
 
 use std::sync::Arc;
 
@@ -22,6 +24,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use std::net::SocketAddr;
+
 use ember_network::transport::{PeerAddr, PeerId};
 use serde::Deserialize;
 use serde_json::json;
@@ -55,12 +59,17 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT
             }
             ComputerError::Unreachable(..) => StatusCode::BAD_GATEWAY,
-            ComputerError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            ComputerError::BadRequest(_) | ComputerError::MissingPeerId => StatusCode::BAD_REQUEST,
             ComputerError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        // FR-L18 (#519): a transport error may quote the node URL it failed on.
+        // FR-L18 (#519): an error may quote a URL it failed on.
         let error = super::strip_urls_in_text(&format!("{:#}", self.0));
-        (code, Json(json!({ "error": error }))).into_response()
+        match self.0 {
+            ComputerError::MissingPeerId => {
+                (code, Json(json!({ "error": error, "code": "peer_id_missing" }))).into_response()
+            }
+            _ => (code, Json(json!({ "error": error }))).into_response(),
+        }
     }
 }
 
@@ -82,35 +91,20 @@ async fn list(State(s): State<AppState>, Query(q): Query<ListQuery>) -> ApiResul
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RegisterBody {
     name: String,
     #[serde(default)]
-    url: Option<String>,
+    peer: Option<PeerId>,
+    /// `host:port` of the node's letify listener (FR-X9h).
     #[serde(default)]
-    peer: Option<PeerSpec>,
-    token: String,
-}
-
-/// A node's transport address: a bare peer id or a full address.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum PeerSpec {
-    Id(PeerId),
-    Addr(PeerAddr),
+    addrs: Vec<SocketAddr>,
 }
 
 async fn register(State(s): State<AppState>, Json(b): Json<RegisterBody>) -> ApiResult<impl IntoResponse> {
-    let c = match (b.url.filter(|u| !u.is_empty()), b.peer) {
-        (Some(url), None) => s.computers.register(&b.name, &url, &b.token)?,
-        (None, Some(peer)) => {
-            let addr = match peer {
-                PeerSpec::Id(id) => PeerAddr::new(id),
-                PeerSpec::Addr(a) => a,
-            };
-            s.computers.register_peer(&b.name, &addr, &b.token)?
-        }
-        _ => return Err(ComputerError::BadRequest("give exactly one of url or peer".into()).into()),
-    };
+    let peer = b.peer.ok_or(ComputerError::MissingPeerId)?;
+    let addr = PeerAddr { peer, relays: Vec::new(), direct: b.addrs };
+    let c = s.computers.register(&b.name, &addr)?;
     Ok((StatusCode::CREATED, Json(c)))
 }
 

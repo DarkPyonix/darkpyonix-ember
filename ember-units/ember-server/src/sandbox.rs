@@ -36,6 +36,8 @@ pub const SECRET_VARS: &[&str] = &[
     "EMBER_SERVER_TOKEN",
     "EMBER_NODE_TOKEN",
     "EMBER_EXEC_NODE_TOKEN",
+    // No longer set by this server (FR-X9i), still never inherited.
+    "EMBER_EXEC_NODE_URL",
     "EMBER_RUNTIME_TOKEN",
     "EMBER_HUB_TOKEN",
 ];

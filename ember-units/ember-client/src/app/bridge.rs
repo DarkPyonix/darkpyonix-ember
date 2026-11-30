@@ -625,7 +625,6 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     // Probing asks every node and can take a while; last.
     match s.client.api().computers(true).await {
         Ok(list) => {
-            crate::app::ui::files_service::note_computers(&list);
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));
             s.client.apply(Input::ComputersLoaded(merged));
         }

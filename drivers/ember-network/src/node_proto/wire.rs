@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 // The value types the platform driver takes and returns (`ember_platform::types`, SPEC FR-D3)
 // are part of this wire; callers name them by their driver path.
-use ember_platform::types::{b64, CommandSpec, ListeningPort, Program, PtySize};
+use ember_platform::types::{b64, CommandSpec, Program, PtySize};
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -42,15 +42,10 @@ pub enum ErrorCode {
     PreconditionFailed,
     BadRequest,
     Internal,
-    /// The git API (FR-G1): the path is not a git repository (404).
-    NotARepo,
-    /// The git API (FR-G2, FR-G3): git refused the operation, e.g. an empty index or a diverged
-    /// pull (409); the message is git's own. Also a terminal create refused at the node's
-    /// running-session cap (409, #474).
+    /// The operation conflicts with current state, for example a terminal create at its limit.
     Conflict,
-    /// The git API: a network operation hit its deadline (504).
     Timeout,
-    /// The git API: the output exceeded the cap (413). The file receiver: above the size limit.
+    /// The receiver's output or request limit was exceeded (413).
     TooLarge,
     /// The file receiver (FR-F16): not enough free space for an offer (507).
     NoSpace,
@@ -247,319 +242,8 @@ pub struct MetricsQuery {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Listening ports of node-owned sessions (FR-P7)
-// ---------------------------------------------------------------------------------------------
-
-/// `GET /ports`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PortsResponse {
-    pub ports: Vec<ListeningPort>,
-    /// False where the node cannot look (platforms other than Linux and macOS); `ports` is then empty.
-    #[serde(default = "ports_supported_default")]
-    pub supported: bool,
-}
-
-fn ports_supported_default() -> bool {
-    true
-}
-
-// ---------------------------------------------------------------------------------------------
-// Files
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PathRequest {
-    pub path: PathBuf,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum FileKind {
-    File,
-    Dir,
-    Symlink,
-    Other,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Stat {
-    /// The canonical path (symlinks resolved; for `lstat`, the parent's canonical path plus the
-    /// final component as given).
-    pub path: PathBuf,
-    pub kind: FileKind,
-    pub size: u64,
-    /// Modification time, milliseconds since the Unix epoch.
-    pub mtime_ms: Option<u64>,
-    /// Unix permission bits.
-    pub mode: u32,
-    pub readonly: bool,
-    /// Inode number on the node (absent from older nodes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ino: Option<u64>,
-    /// Hard link count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nlink: Option<u64>,
-    /// Access time, milliseconds since the Unix epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atime_ms: Option<u64>,
-    /// Status change time, milliseconds since the Unix epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ctime_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadRequest {
-    pub path: PathBuf,
-    /// First byte to return (default 0).
-    #[serde(default)]
-    pub offset: u64,
-    /// Maximum bytes to return (default and cap: [`MAX_READ`]).
-    #[serde(default)]
-    pub len: Option<u64>,
-    /// Hash the whole file (default true). Turn off for large files when only a range is needed.
-    #[serde(default = "yes")]
-    pub hash: bool,
-}
-
-/// Largest range one read returns.
-pub const MAX_READ: u64 = 16 * 1024 * 1024;
-
 fn yes() -> bool {
     true
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadResponse {
-    pub path: PathBuf,
-    /// Size of the whole file.
-    pub size: u64,
-    pub mtime_ms: Option<u64>,
-    /// SHA-256 of the **whole file** (hex), the observation key of FR-S7. `None` if `hash: false`.
-    pub sha256: Option<String>,
-    pub offset: u64,
-    #[serde(with = "b64")]
-    pub data: Vec<u8>,
-    /// True when the returned range reaches the end of the file.
-    pub eof: bool,
-}
-
-/// Write precondition, checked under the daemon's write lock immediately before the rename.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "sha256")]
-pub enum Expect {
-    /// The file must not exist (create-only).
-    Absent,
-    /// The file must exist with exactly this SHA-256 (hex).
-    Sha256(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WriteRequest {
-    pub path: PathBuf,
-    #[serde(with = "b64")]
-    pub data: Vec<u8>,
-    #[serde(default)]
-    pub expect: Option<Expect>,
-    /// Create missing parent directories (inside an allowed root).
-    #[serde(default)]
-    pub create_parents: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WriteResponse {
-    pub path: PathBuf,
-    pub size: u64,
-    pub sha256: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DirEntry {
-    pub name: String,
-    pub kind: FileKind,
-    pub size: u64,
-    pub mtime_ms: Option<u64>,
-    /// Unix mode bits of the entry itself (not following a symlink); absent from older nodes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ino: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ListResponse {
-    pub path: PathBuf,
-    /// Sorted by name.
-    pub entries: Vec<DirEntry>,
-}
-
-/// `POST /fs/readlink` response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadlinkResponse {
-    pub path: PathBuf,
-    /// The link's target exactly as stored (may be relative, may point outside the roots).
-    pub target: PathBuf,
-}
-
-/// Create a symbolic link at `path` pointing to `target`. The target is stored as given and is
-/// not checked against the roots (following it through the file API is).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SymlinkRequest {
-    pub path: PathBuf,
-    pub target: PathBuf,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MkdirRequest {
-    pub path: PathBuf,
-    /// Create missing parents too, and succeed if the directory already exists (`mkdir -p`).
-    #[serde(default)]
-    pub parents: bool,
-    /// Permission bits for the new directory (default 0o777 minus the daemon's umask).
-    #[serde(default)]
-    pub mode: Option<u32>,
-}
-
-/// Remove a file, symbolic link (never its target) or directory.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RemoveRequest {
-    pub path: PathBuf,
-    /// For a directory: remove its contents too (`rm -r`). Without it only an empty directory is
-    /// removed (`ENOTEMPTY` otherwise).
-    #[serde(default)]
-    pub recursive: bool,
-}
-
-/// Rename (move) within the roots. Both paths name the entries themselves: a symbolic link is
-/// moved, not its target.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RenameRequest {
-    pub from: PathBuf,
-    pub to: PathBuf,
-    /// Replace an existing `to` (default true, as `rename(2)`). When false an existing `to` is
-    /// `EEXIST`; the check is not atomic with the rename.
-    #[serde(default = "yes")]
-    pub overwrite: bool,
-}
-
-/// A time to set: the node's current time, or an explicit one.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "ms")]
-pub enum SetTime {
-    Now,
-    /// Milliseconds since the Unix epoch.
-    UnixMs(u64),
-}
-
-/// Change attributes in one call: what NFS `SETATTR` and FUSE `setattr` need. Fields left out
-/// are unchanged. Applied in the order size, mode, times. Follows a symbolic link (like
-/// `chmod(2)`, `truncate(2)`, `utimensat(2)` without `AT_SYMLINK_NOFOLLOW`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SetAttrRequest {
-    pub path: PathBuf,
-    /// Permission bits (`chmod`).
-    #[serde(default)]
-    pub mode: Option<u32>,
-    /// New length (`truncate`); extends with zeros. In place, not atomic.
-    #[serde(default)]
-    pub size: Option<u64>,
-    #[serde(default)]
-    pub atime: Option<SetTime>,
-    #[serde(default)]
-    pub mtime: Option<SetTime>,
-}
-
-/// Write `data` at `offset` into an existing regular file, in place (not atomic, unlike
-/// [`WriteRequest`]): the primitive a mounted filesystem's `write` needs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PwriteRequest {
-    pub path: PathBuf,
-    pub offset: u64,
-    #[serde(with = "b64")]
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GlobRequest {
-    /// Directory to search under.
-    pub root: PathBuf,
-    /// Glob matched against the path relative to `root`; `*` does not cross `/`, `**` does.
-    pub pattern: String,
-    /// Skip files ignored by `.gitignore`/`.ignore` and hidden files (default true, like `rg`).
-    #[serde(default = "yes")]
-    pub respect_ignore: bool,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GlobResponse {
-    /// Absolute paths, most recently modified first.
-    pub paths: Vec<PathBuf>,
-    pub truncated: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GrepRequest {
-    /// File or directory to search.
-    pub root: PathBuf,
-    /// Regular expression (Rust `regex` syntax, as ripgrep).
-    pub pattern: String,
-    /// Only search files whose path relative to `root` matches this glob.
-    #[serde(default)]
-    pub glob: Option<String>,
-    #[serde(default)]
-    pub case_insensitive: bool,
-    #[serde(default = "yes")]
-    pub respect_ignore: bool,
-    /// Maximum matching lines returned (default 1000).
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GrepMatch {
-    pub path: PathBuf,
-    /// 1-based.
-    pub line: u64,
-    /// The matching line without its terminator, lossily decoded, truncated to 2000 bytes.
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GrepResponse {
-    pub matches: Vec<GrepMatch>,
-    pub truncated: bool,
-}
-
-// ---------------------------------------------------------------------------------------------
-// Commands
-
-/// First message a client sends on `/exec`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExecRequest {
-    #[serde(flatten)]
-    pub command: CommandSpec,
-    /// Run under a pseudo-terminal of this size. Output then arrives as `stdout` only.
-    #[serde(default)]
-    pub pty: Option<PtySize>,
-}
-
-/// Client → daemon messages on `/exec` after the [`ExecRequest`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "type")]
-pub enum ExecInput {
-    Stdin {
-        #[serde(with = "b64")]
-        data: Vec<u8>,
-    },
-    /// Close stdin (pipe mode). In PTY mode send `\x04` as stdin instead.
-    CloseStdin,
-    /// PTY mode only.
-    Resize { size: PtySize },
-    /// Signal the process group (default `SIGTERM`).
-    Kill {
-        #[serde(default)]
-        signal: Option<i32>,
-    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -711,6 +395,9 @@ pub struct TermCreateRequest {
     /// Free-form labels for clients (e.g. `vscode.pid`, `vscode.mode`).
     #[serde(default)]
     pub tags: BTreeMap<String, String>,
+    /// The Ember session the terminal serves, so a session's pane lists its own terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -790,6 +477,9 @@ pub struct TermInfo {
     /// Attaching yields a screen snapshot (false for lost sessions and for finished sessions
     /// loaded from disk).
     pub has_screen: bool,
+    /// The Ember session the terminal serves, if its creator named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `GET /terms` query.
@@ -802,6 +492,9 @@ pub struct TermListQuery {
     /// Only running (`true`) or only finished (`false`) sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// Only the terminals of this Ember session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `GET /terms/{id}/snapshot`.

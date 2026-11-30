@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use ember_network::node_proto::editor::EditorExtension;
+use ember_network::editor_config::EditorExtension;
 
 /// The file in the node's state dir that names the manager (`{url, token}`, mode 0600).
 pub const MANAGER_FILE: &str = "manager.json";

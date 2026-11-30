@@ -8,6 +8,8 @@
 //!   TCP, or the peer-to-peer transport via [`transport`].
 //! - [`transport`]: serving the API over the transport (service `ember-node`) to allowed
 //!   peers only (SPEC `FR-N1`, `FR-N3`).
+//! - [`work`]: the work receiver on service `ember-work` (SPEC `FR-X9a`): commands, terminals and
+//!   file operations ([`fs`], SPEC `FR-X9j`) as units of work from the enrolled server.
 //! - [`hub`]: registering this computer to the user's darkpyonix.dev account, and the hub's
 //!   address directory and relay (SPEC `FR-N2`).
 //! - The typed client of this API and its wire types are the network driver's
@@ -18,9 +20,9 @@
 //!
 //! Known limits: jobs live in the daemon's memory and do not survive a daemon restart (terminal
 //! sessions do, best effort, through their PTY keepers; see [`term`]); the path
-//! policy confines the file API and working directories, not what a command does.
+//! policy confines file operations and working directories, not what a command does.
 //! - [`transfers`]: receiving files the owner sends through the server (SPEC `FR-F13`).
-//! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as `/egress` (one
+//! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as work (one
 //!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
 pub mod api;
@@ -38,9 +40,8 @@ pub mod jobs;
 pub mod metrics;
 pub mod editor_manager;
 pub mod editor_settings;
-pub mod ose;
-pub mod ose_api;
 pub mod policy;
 pub mod term;
 pub mod transfers;
 pub mod transport;
+pub mod work;

@@ -1252,6 +1252,8 @@ Rejected:
 - **Priority:** bulk kinds (files, relayed bytes) open bulk streams and interactive kinds (terminals, exec, progress, control) open interactive streams. Today file transfer opens interactive streams.
 - **Stability:** letify-link already covers loss, reordering, retransmission, path changes and per-record integrity within a session, so the work layer adds no per-chunk checksums, heartbeats or per-chunk acknowledgements. It covers what outlives a session: an idempotent work id, file transfers resumed from a committed offset and checked by a whole-file hash, terminal re-attach from a byte offset (with a snapshot when the offset has left the node's buffer), and an exec whose stream is lost is detached for a 10-minute grace period instead of killed; only an explicit `Cancel` cancels. The node session's letify resume window goes from 300 s to 1 h, so a phone in power save keeps its work.
 
+**Node reachability and the exec shim** *[user, 2026-11-30, relayed by the leader]*: every node runs the letify transport and takes work only from its enrolled server; a registration URL is only an address hint beside the peer id, the transport-off mode and the node's bearer check on work go. The `ember-exec` shim, which has no transport identity, speaks work frames to the server's bridge on a user-only Unix socket or named pipe with a per-launch secret, and the server forwards them to the node. How `ember-term` reaches terminals is still open.
+
 ### D59: CLI & Skill, the PWA window and app install, the 지식 and 에이전트 chat modes, and runtime-editable UI in chat *[user, 2026-11-30]*
 
 The owner added four Ember features on 2026-11-30, relayed by the leader. Each is quoted as given.

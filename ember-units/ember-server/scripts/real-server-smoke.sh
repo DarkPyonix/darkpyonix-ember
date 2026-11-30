@@ -16,9 +16,10 @@
 # Exit codes: 0 ok, 1 a check failed, 2 usage, 3 a binary is missing (the build commands are
 # printed), 4 a port is held by a process this script did not start.
 #
-# Secrets: the server token and the node token stay in 0600 files under the run directory. They are
-# passed to curl as a header file (`-H @file`) and to jq with `--rawfile`, so they are never on a
-# command line this script runs, and never printed.
+# Secrets: the server token stays in a 0600 file under the run directory. It is passed to curl as a
+# header file (`-H @file`), so it is never on a command line this script runs, and never printed.
+# The node is registered by its peer id (FR-X9h): the registration carries no URL and no token. The
+# node's loopback token is its own: it makes one at start and keeps it in its 0600 `local.json`.
 set -euo pipefail
 # Throwaway keys stay in the run directory, never in the login keychain (FR-S13: auto would
 # probe the OS keystore and could raise a prompt).
@@ -37,7 +38,6 @@ say() { echo "real-server-smoke: $*"; }
 for tool in curl jq lsof; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
-jq -n --rawfile x /dev/null '1' >/dev/null 2>&1 || die "jq 1.6 or newer is required (--rawfile)"
 
 # The run directory must stay inside the repository (AGENTS.md, "Where files go").
 case "$SMOKE_DIR" in
@@ -167,22 +167,27 @@ wait_http() {
 start_server() {
   alive "$RUN/server.pid" && { say "ember-server already running (pid $(cat "$RUN/server.pid"))"; return 0; }
   port_free "$PORT" "$RUN/server.pid"
-  # Isolation: own data dir and TMPDIR (private MCP config files), no hub, no relay roles, no
-  # transport, no guest door, no demo data. EMBER_SCRIPTED_AGENT=1 offers the no-model test agent.
+  # Isolation: own data dir and TMPDIR (private MCP config files), no hub, no relay roles and no
+  # relay, no guest door, no demo data. The transport is on (EMBER_TRANSPORT=1): the server reaches
+  # the node over it by peer id (FR-X9h). EMBER_SCRIPTED_AGENT=1 offers the no-model test agent.
   # Owner presence (FR-S12, #784) is left in its default, warn: this harness answers approvals
   # with curl and the server token alone and holds no owner key. The server logs each such call.
   # When enforce becomes the default, this harness needs EMBER_OWNER_PRESENCE=warn or a claim.
   local extra_env=()
   [ -n "${SMOKE_CLAUDE_BIN:-}" ] && extra_env+=("EMBER_CLAUDE_BIN=$SMOKE_CLAUDE_BIN")
-  env -u EMBER_DEMO_DATA -u EMBER_TRANSPORT -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN \
+  local from; from="$(log_lines "$LOGS/server.log")"
+  env -u EMBER_DEMO_DATA -u EMBER_GUEST_LISTEN -u EMBER_SERVER_TOKEN -u EMBER_TRANSPORT_LISTEN \
     -u EMBER_ACP_AGENTS -u EMBER_ACP_AGENTS_FILE -u EMBER_HOSTED \
     "${extra_env[@]}" \
-    EMBER_OWNER_PRESENCE=warn \
+    EMBER_OWNER_PRESENCE=warn EMBER_TRANSPORT=1 EMBER_RELAY_URL=off \
     EMBER_DATA_DIR="$SD" EMBER_LISTEN="127.0.0.1:$PORT" EMBER_SCRIPTED_AGENT=1 \
     EMBER_HUB_URL=off EMBER_SERVER_RELAY=off TMPDIR="$RUN/tmp" RUST_LOG="${RUST_LOG:-info}" \
     nohup "$SERVER_BIN" >>"$LOGS/server.log" 2>&1 &
   echo $! >"$RUN/server.pid"
   wait_http "$BASE/api/health" "ember-server"
+  # The server prints its peer id at start; the node admits that peer id (its allow-list).
+  printed_id "$LOGS/server.log" "$from" "ember server peer id: " >"$RUN/server-peer-id" \
+    || die "the server printed no peer id; see $LOGS/server.log"
   for _ in $(seq 1 50); do [ -s "$SD/server-token" ] && break; sleep 0.1; done
   [ -s "$SD/server-token" ] || die "the server wrote no $SD/server-token"
   # The curl header file and the app's copy of the token, both 0600, written without echoing.
@@ -194,16 +199,50 @@ start_server() {
 start_node() {
   alive "$RUN/node.pid" && { say "ember-node already running (pid $(cat "$RUN/node.pid"))"; return 0; }
   port_free "$NODE_PORT" "$RUN/node.pid"
-  [ -s "$SEC/node-token" ] || (umask 077; od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$SEC/node-token")
-  # The node reads its token from the environment (EMBER_NODE_TOKEN); it is set for that one process.
-  env -u EMBER_NODE_TRANSPORT -u EMBER_NODE_SOCKS_LISTEN \
-    EMBER_NODE_TOKEN="$(cat "$SEC/node-token")" EMBER_NODE_LISTEN="127.0.0.1:$NODE_PORT" \
+  [ -s "$RUN/server-peer-id" ] || die "start the server first: the node needs its peer id"
+  # FR-N3: the node takes work only from the peer ids in <state dir>/allowed-peers.
+  cp "$RUN/server-peer-id" "$ND/allowed-peers"
+  # The node always runs its transport (FR-X9h). EMBER_NODE_LISTEN is its loopback listener for
+  # programs on this computer; the health check below uses it, and needs no token.
+  local from; from="$(log_lines "$LOGS/node.log")"
+  env -u EMBER_NODE_TRANSPORT -u EMBER_NODE_SOCKS_LISTEN -u EMBER_NODE_TOKEN -u EMBER_NODE_ALLOWED_PEERS \
+    -u EMBER_LETIFY_ADVERTISE \
+    EMBER_NODE_LISTEN="127.0.0.1:$NODE_PORT" EMBER_RELAY_URL=off \
     EMBER_NODE_ROOTS="$WORK" EMBER_NODE_STATE_DIR="$ND" EMBER_NODE_KEEP_PTY=0 EMBER_HUB_URL=off \
     TMPDIR="$RUN/tmp" RUST_LOG="${RUST_LOG:-info}" \
     nohup "$NODE_BIN" >>"$LOGS/node.log" 2>&1 &
   echo $! >"$RUN/node.pid"
   wait_http "http://127.0.0.1:$NODE_PORT/health" "ember-node"
-  say "ember-node on 127.0.0.1:$NODE_PORT (pid $(cat "$RUN/node.pid"), roots $WORK, log $LOGS/node.log)"
+  printed_id "$LOGS/node.log" "$from" "ember node peer id: " >"$RUN/node-peer-id" \
+    || die "the node printed no peer id; see $LOGS/node.log"
+  node_transport_port >"$RUN/node-transport-port" \
+    || die "could not find the node's transport port (lsof); see $LOGS/node.log"
+  say "ember-node on 127.0.0.1:$NODE_PORT, transport 127.0.0.1:$(cat "$RUN/node-transport-port") (pid $(cat "$RUN/node.pid"), roots $WORK, log $LOGS/node.log)"
+}
+
+# log_lines <file>: how many lines it has now (0 when missing), so a start reads only its own lines.
+log_lines() { [ -f "$1" ] && wc -l <"$1" | tr -d ' ' || echo 0; }
+
+# printed_id <log> <lines to skip> <prefix>: the 64-hex peer id a process printed after <prefix>
+# since it started, waiting up to 15 s (the node waits up to 5 s for its transport first).
+printed_id() {
+  local id
+  for _ in $(seq 1 150); do
+    id="$(tail -n +"$(($2 + 1))" "$1" 2>/dev/null | sed -n "s/^$3\([0-9a-f]\{64\}\)\$/\1/p" | tail -1)"
+    [ -n "$id" ] && { echo "$id"; return 0; }
+    sleep 0.1
+  done
+  return 1
+}
+
+# node_transport_port: the node binds its letify TCP listener on a random port and, without a hub,
+# advertises no direct address, so the port is read from the node process's TCP listeners: the
+# one that is not its loopback HTTP listener.
+node_transport_port() {
+  local port
+  port="$(lsof -nP -a -p "$(cat "$RUN/node.pid")" -iTCP -sTCP:LISTEN -Fn 2>/dev/null \
+    | sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p' | grep -vx "$NODE_PORT" | head -1)"
+  [ -n "$port" ] && echo "$port"
 }
 
 start_app() {
@@ -252,21 +291,15 @@ api() {
   fi
 }
 
-# api_file <method> <path> <body file>: the same, with the body read from a (0600) file.
-api_file() {
-  RES="$RUN/tmp/res.json"
-  CODE="$(curl -sS -o "$RES" -w '%{http_code}' -X "$1" -H @"$HDR" -H 'content-type: application/json' --data-binary @"$3" "$BASE$2" || echo 000)"
-}
-
 # j <jq args>: read the last response; a body that is not JSON reads as empty.
 j() { jq -r "$@" "$RES" 2>/dev/null || true; }
 
 register_node() {
-  # The body holds the node token: built by jq from the token file into a 0600 file.
-  (umask 077; jq -n --rawfile t "$SEC/node-token" --arg url "http://127.0.0.1:$NODE_PORT" \
-    '{name: "smoke-node", url: $url, token: ($t | rtrimstr("\n"))}' >"$SEC/register.json")
-  api_file POST /api/computers "$SEC/register.json"
-  rm -f "$SEC/register.json"
+  # FR-X9h: by the node's peer id, with its transport listener as a direct dial hint. No URL and
+  # no token: the node admits the server by the server's peer id.
+  api POST /api/computers "$(jq -cn --arg peer "$(cat "$RUN/node-peer-id")" \
+    --arg addr "127.0.0.1:$(cat "$RUN/node-transport-port")" \
+    '{name: "smoke-node", peer: $peer, addrs: [$addr]}')"
 }
 
 # A session's status and its events.
@@ -347,10 +380,9 @@ cmd_check() {
   api GET /api/agents; expect "FR-A6 agent list" 200
   echo "        installed here: $(j '[.[] | select(.installed) | "\(.kind) \(.version // "")"] | join(", ")')"
 
-  # FR-X1: the node is registered and reachable.
-  # Only the status is shown for this call: its request carried the node token.
+  # FR-X1, FR-X9h: the node is registered by its peer id and reachable over the transport.
   register_node
-  [ "$CODE" = 201 ] && ok "FR-X1 register ember-node as a computer" || bad "FR-X1 register ember-node as a computer" "HTTP $CODE"
+  [ "$CODE" = 201 ] && ok "FR-X1 register ember-node as a computer by its peer id" || bad "FR-X1 register ember-node as a computer by its peer id" "HTTP $CODE $(j '.error // empty' | head -c 200)"
   local COMP; COMP="$(j '.id // empty')"
   if [ -n "$COMP" ]; then
     api GET "/api/computers/$COMP"; expect "FR-X1 computer status" 200
@@ -575,7 +607,8 @@ model call on your Claude login) and gamma (scripted test agent: no model call).
       @beta say hello in this channel with channel_post
     The message reaches beta only; beta's reply appears in the channel, attributed to beta. A post
     with no @mention reaches no agent.
- 7. Computer. The computers screen shows smoke-node (127.0.0.1:$NODE_PORT) as reachable.
+ 7. Computer. The computers screen shows smoke-node (registered by peer id, transport
+    127.0.0.1:$(cat "$RUN/node-transport-port" 2>/dev/null || echo '?')) as reachable.
 
 When done:  $0 down     (stops app, server, node and agents; keeps the data)
             $0 reset    (also deletes $RUN)

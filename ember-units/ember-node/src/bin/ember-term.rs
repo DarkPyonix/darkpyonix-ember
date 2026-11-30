@@ -329,6 +329,7 @@ async fn create(client: &NodeClient, o: &Opts, argv: Vec<String>, mode: &str) ->
             title,
             key: o.key.clone(),
             tags,
+            session: None,
         })
         .await?;
     Ok(res.term.id)
@@ -339,6 +340,7 @@ async fn list(client: &NodeClient, o: &Opts) -> anyhow::Result<i32> {
         project: if o.all { None } else { o.project.clone().or_else(|| std::env::var("EMBER_PROJECT").ok()) },
         origin: o.origin,
         running: None,
+        session: None,
     };
     let terms = client.terms(&q).await?;
     if o.json {

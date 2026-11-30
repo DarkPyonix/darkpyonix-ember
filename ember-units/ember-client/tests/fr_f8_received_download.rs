@@ -1,17 +1,15 @@
 //! FR-F8 (#1221): the app downloads a received file from the receiving computer into its cache,
-//! against the real ember-server transfer router served on a loopback listener (plain HTTP)
-//! and over the in-memory fake transport.
+//! against the real ember-server binary (its `received` folder under the data dir), over plain
+//! HTTP and over the transport (loopback letify).
 
 use std::path::Path;
-use std::sync::Arc;
 
 use ember_client::core::api::{received_part_path, Api};
 use ember_client::core::transfers::ReceivedFileError;
-use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::Dialer;
-use ember_server::devices::Devices;
-use ember_server::store::Store;
-use ember_server::transfers::{self, TransferManager};
+
+#[path = "server_bin/mod.rs"]
+mod server_bin;
 
 fn put(data: &Path, name: &str, bytes: &[u8]) {
     let path = data.join("received").join(name);
@@ -19,9 +17,11 @@ fn put(data: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// The transfer router on `127.0.0.1:<free port>`, and an `Api` for it.
-async fn over_http(data: &Path) -> Api {
-    serve_http(transfers::router(TransferManager::new(data, None, None))).await
+/// The server binary, and an `Api` for it over plain HTTP.
+async fn over_http(opts: server_bin::Options) -> Option<(server_bin::Server, Api)> {
+    let server = server_bin::start(opts).await?;
+    let api = Api::with_token(&server.url, Some(server.token.clone())).unwrap();
+    Some((server, api))
 }
 
 async fn serve_http(app: axum::Router) -> Api {
@@ -36,8 +36,9 @@ async fn received_download_over_http_lands_in_the_cache_with_progress() {
     let data = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let bytes: Vec<u8> = (0..300_001u32).map(|i| (i % 253) as u8).collect();
-    put(data.path(), "photos/a b.png", &bytes);
-    let api = over_http(data.path()).await;
+    let Some((server, api)) = over_http(server_bin::Options::default()).await else { return };
+    let data = &server.data_dir;
+    put(data, "photos/a b.png", &bytes);
 
     let dest = cache.path().join("ember/received/srv/photos/a b.png");
     let mut seen = Vec::new();
@@ -50,25 +51,20 @@ async fn received_download_over_http_lands_in_the_cache_with_progress() {
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "progress only grows");
 
     // A second download replaces the cached copy.
-    put(data.path(), "photos/a b.png", b"newer");
+    put(data, "photos/a b.png", b"newer");
     api.download_received_file("photos/a b.png", &dest, |_, _| {}).await.unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"newer");
 }
 
 #[tokio::test]
 async fn received_download_over_the_transport() {
-    let data = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let bytes: Vec<u8> = (0..200_003u32).map(|i| (i % 7) as u8).collect();
-    put(data.path(), "notes.pdf", &bytes);
-
-    let net = MemNetwork::new();
-    let (server_t, device_t) = (net.transport(), net.transport());
-    let devices = Devices::open(Arc::new(Store::open_in_memory().unwrap())).unwrap();
-    devices.add(device_t.peer_id(), "phone").unwrap();
-    let app = transfers::router(TransferManager::new(data.path(), None, None));
-    tokio::spawn(ember_server::transport::serve(&server_t, app, devices.gate().clone()).unwrap());
-    let api = Api::over_transport(Dialer::new(device_t.clone()), server_t.peer_id());
+    let Some(server) = server_bin::start(server_bin::transport_options()).await else { return };
+    put(&server.data_dir, "notes.pdf", &bytes);
+    let device = server_bin::letify_device().await;
+    server.add_device(&device.peer_id(), "phone").await;
+    let api = Api::over_transport(Dialer::new(device), server.transport_peer().await);
 
     let dest = cache.path().join("notes.pdf");
     let n = api.download_received_file("notes.pdf", &dest, |_, _| {}).await.unwrap();
@@ -78,11 +74,11 @@ async fn received_download_over_the_transport() {
 
 #[tokio::test]
 async fn received_download_failures_are_typed_and_leave_nothing() {
-    let data = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    std::fs::write(data.path().join("secret.txt"), b"data dir secret").unwrap();
-    put(data.path(), ".partial/tr-1/0.part", b"partial");
-    let api = over_http(data.path()).await;
+    let Some((server, api)) = over_http(server_bin::Options::default()).await else { return };
+    let data = &server.data_dir;
+    std::fs::write(data.join("secret.txt"), b"data dir secret").unwrap();
+    put(data, ".partial/tr-1/0.part", b"partial");
     let dest = cache.path().join("x");
 
     for (name, want) in [
@@ -109,9 +105,8 @@ async fn received_download_failures_are_typed_and_leave_nothing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn received_download_cache_not_writable_is_a_disk_error() {
-    let data = tempfile::tempdir().unwrap();
-    put(data.path(), "a.txt", b"a");
-    let api = over_http(data.path()).await;
+    let Some((server, api)) = over_http(server_bin::Options::default()).await else { return };
+    put(&server.data_dir, "a.txt", b"a");
     let cache = tempfile::tempdir().unwrap();
     // A file where the cache folder should be.
     std::fs::write(cache.path().join("blocked"), b"").unwrap();

@@ -32,6 +32,7 @@ pub mod hub;
 pub mod session;
 pub mod session_shim;
 pub mod store;
+pub mod test_hooks;
 pub mod subagents;
 pub mod transfers;
 pub mod transport;

@@ -114,10 +114,9 @@ pub struct ChatGptAccount {
 pub struct ComputerStatus {
     pub id: String,
     pub name: String,
-    pub url: String,
     pub local: bool,
-    /// The node's transport peer id (hex); `None` for a computer registered by plain HTTP and
-    /// for the server's own computer (the server leaves it out then).
+    /// The node's transport peer id (hex); `None` for the server's own computer, which the
+    /// server leaves it out for (FR-X9h).
     #[serde(default)]
     pub peer: Option<String>,
     /// `None` when not probed (the server sends `null`).
@@ -153,13 +152,13 @@ impl ComputerStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComputerAddress {
-    /// Registered by URL: the host of its node URL.
+    /// Registered with a transport address: its IP (FR-X9h).
     Host { host: String },
-    /// Registered by peer only: it has no host.
+    /// Registered by peer id only: it has no host.
     Peer,
     /// The server's own computer: its host is the host of the app's server address.
     Server,
-    /// A record that no longer resolves, or a stored URL with no host.
+    /// A record that no longer resolves, or a stored identity that failed revalidation.
     Unknown,
 }
 
@@ -168,11 +167,7 @@ pub struct ComputerView {
     pub id: String,
     pub name: String,
     pub local: bool,
-    /// The node URL without credentials; empty for the server's own computer and for a
-    /// peer-addressed computer.
-    pub url: String,
-    /// The node's transport peer id (hex), for a computer reached over the transport (the server
-    /// leaves it out otherwise).
+    /// The node's transport peer id (hex); the server leaves it out for its own computer.
     #[serde(default)]
     pub peer: Option<String>,
     pub address: ComputerAddress,
@@ -876,29 +871,27 @@ mod tests {
     /// sends; an answer without `address`, or a kind the server does not send, does not decode.
     #[test]
     fn fr_l18_computer_address_reads_every_kind_the_server_sends() {
-        let by_url = view(json!({
-            "id": "c1", "name": "box", "url": "http://192.168.0.20:8740", "local": false,
+        let with_addr = view(json!({
+            "id": "c1", "name": "box", "peer": "ef01", "local": false,
             "address": { "kind": "host", "host": "192.168.0.20" }
         }))
         .unwrap();
-        assert_eq!(by_url.address, ComputerAddress::Host { host: "192.168.0.20".into() });
-        assert_eq!(by_url.url, "http://192.168.0.20:8740");
+        assert_eq!(with_addr.address, ComputerAddress::Host { host: "192.168.0.20".into() });
         let by_peer = view(json!({
-            "id": "c2", "name": "gpu", "url": "", "peer": "abcd", "local": false, "address": { "kind": "peer" }
+            "id": "c2", "name": "gpu", "peer": "abcd", "local": false, "address": { "kind": "peer" }
         }))
         .unwrap();
         assert_eq!(by_peer.address, ComputerAddress::Peer);
         assert_eq!(by_peer.peer.as_deref(), Some("abcd"));
         let server =
-            view(json!({ "id": "local", "name": "this server", "url": "", "local": true, "address": { "kind": "server" } }))
+            view(json!({ "id": "local", "name": "this server", "local": true, "address": { "kind": "server" } }))
                 .unwrap();
         assert_eq!(server.address, ComputerAddress::Server);
         assert_eq!(server.peer, None, "the server leaves `peer` out for its own computer");
-        let lost = view(json!({ "id": "c5", "name": "z", "url": "", "local": false, "address": { "kind": "unknown" } })).unwrap();
+        let lost = view(json!({ "id": "c5", "name": "z", "local": false, "address": { "kind": "unknown" } })).unwrap();
         assert_eq!(lost.address, ComputerAddress::Unknown);
-        assert!(view(json!({ "id": "c3", "name": "x", "url": "", "local": false, "address": { "kind": "relay" } })).is_err());
-        assert!(view(json!({ "id": "c4", "name": "y", "url": "", "local": false })).is_err(), "no address");
-        assert!(view(json!({ "id": "c4", "name": "y", "local": false, "address": { "kind": "peer" } })).is_err(), "no url");
+        assert!(view(json!({ "id": "c3", "name": "x", "local": false, "address": { "kind": "relay" } })).is_err());
+        assert!(view(json!({ "id": "c4", "name": "y", "local": false })).is_err(), "no address");
     }
 
     /// The current server always sends a computer's `reachable` (`null` when not probed), a
@@ -906,14 +899,14 @@ mod tests {
     /// switch's `changed` and `notice`: each is required.
     #[test]
     fn fr_x3_computer_answers_require_every_field_the_server_sends() {
-        let status = json!({ "id": "c1", "name": "studio", "url": "http://studio:8741", "local": false, "reachable": null });
+        let status = json!({ "id": "c1", "name": "studio", "peer": "ab12", "local": false, "reachable": null });
         let s: ComputerStatus = serde_json::from_value(status.clone()).unwrap();
         assert_eq!(s.reachable, None);
         let mut no_reachable = status;
         no_reachable.as_object_mut().unwrap().remove("reachable");
         assert!(serde_json::from_value::<ComputerStatus>(no_reachable).is_err());
 
-        let computer = json!({ "id": "local", "name": "n", "url": "", "local": true, "address": { "kind": "server" } });
+        let computer = json!({ "id": "local", "name": "n", "local": true, "address": { "kind": "server" } });
         let current = json!({ "session_id": "s", "computer": computer, "implicit": true, "notice_pending": false,
             "designated_computer_id": null });
         assert!(serde_json::from_value::<CurrentComputer>(current.clone()).unwrap().implicit);
@@ -1215,8 +1208,8 @@ mod tests {
         );
 
         let cs: Vec<ComputerStatus> = serde_json::from_value(json!([
-            { "id": "local", "name": "This computer", "url": "", "local": true, "reachable": null },
-            { "id": "c1", "name": "studio", "url": "http://studio:8741", "local": false, "reachable": false, "error": "timeout" }
+            { "id": "local", "name": "This computer", "local": true, "reachable": null },
+            { "id": "c1", "name": "studio", "peer": "ab12", "local": false, "reachable": false, "error": "timeout" }
         ]))
         .unwrap();
         assert_eq!(cs[1].reachable, Some(false));

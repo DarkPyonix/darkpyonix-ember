@@ -157,7 +157,7 @@ hub's `GET /devices/{id}/addresses` lists it in `relay_urls`
 ### Server API
 
 Shared (TCP + transport): `GET /api/hub`, `GET /api/hub/devices`,
-`POST /api/hub/devices/{endpoint_id}/computer {name?, token}`.
+`POST /api/hub/devices/{endpoint_id}/computer {name?}`.
 Local only: `POST|DELETE /api/hub/link`, `POST /api/hub/check`,
 `DELETE /api/hub/registration[?local=1]`, `DELETE /api/hub/devices/{id}`,
 `GET|POST /api/hub/link-codes/{code}`, `POST|PUT /api/hub/sync-devices`.

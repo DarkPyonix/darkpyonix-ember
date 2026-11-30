@@ -11,7 +11,7 @@
 //! | ------ | ---- | --------------- |
 //! | GET    | `/api/hub` | → `HubStatus` (503 when the hub is off) |
 //! | GET    | `/api/hub/devices` | → `[HubDeviceView]` (the account's devices) |
-//! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?, token}` → 201 `Computer` |
+//! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?}` → 201 `Computer` |
 //! | *admin* | | |
 //! | POST   | `/api/hub/link` | `{name?}` → 202 `PendingView` (user code + verification URL); 409 if registered. A removed server may link again once the owner re-admitted it on darkpyonix.dev (else 409 with that advice) |
 //! | DELETE | `/api/hub/link` | → 204 (stop waiting) |
@@ -202,7 +202,6 @@ async fn remove_device(State(s): State<AppState>, Path(id): Path<String>) -> Api
 struct ComputerBody {
     #[serde(default)]
     name: Option<String>,
-    token: String,
 }
 
 async fn add_computer(
@@ -211,7 +210,7 @@ async fn add_computer(
     Json(b): Json<ComputerBody>,
 ) -> ApiResult<Response> {
     let hub = hub_or_503!(s);
-    let c = hub.add_computer(&s.computers, parse_peer(&id)?, b.name.as_deref(), &b.token).await?;
+    let c = hub.add_computer(&s.computers, parse_peer(&id)?, b.name.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(c)).into_response())
 }
 

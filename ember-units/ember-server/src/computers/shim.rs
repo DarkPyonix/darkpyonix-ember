@@ -15,14 +15,17 @@
 //!
 //! For a Bash-tool command the shim:
 //! 1. replaces the trailing `pwd -P >| <cwd-file>` with a marker line on stderr,
-//! 2. runs the string on the node (`/exec`) as `<remote shell> -l -c <string>` in the same
-//!    absolute directory, forwarding stdin and streaming stdout/stderr back,
+//! 2. runs the string on the node as `<remote shell> -l -c <string>` in the same absolute
+//!    directory, forwarding stdin and streaming stdout/stderr back. The exec goes over the work
+//!    wire through the server's bridge (`FR-X9i`, [`super::bridge`]): the shim connects to the
+//!    bridge's socket, sends its secret, then work frames,
 //! 3. strips the marker from stderr and writes the node's final `pwd -P` to the **local**
 //!    cwd-file, so Claude's cwd tracking follows `cd` on the node,
 //! 4. exits with the command's code (128 + signal when it was killed).
 //!
 //! SIGINT/SIGTERM/SIGHUP to the shim are forwarded to the remote process group; if the shim is
-//! killed outright, the node kills the command when the connection drops.
+//! killed outright, its stream is lost without a cancel, so the node keeps the command detached
+//! for the grace period of `FR-X9c` and then kills it (`FR-X1`).
 //!
 //! Anything else (hooks, MCP launches) runs **locally** by default (`EMBER_EXEC_NON_TOOL=local`),
 //! because those refer to this server's files; `remote` sends them to the node too.
@@ -33,14 +36,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ember_network::node_proto::client::NodeClient;
-use ember_network::node_proto::{ExecInput, ExecRequest};
-use ember_platform::types::{CommandSpec, ExecEvent, Program};
+use ember_network::transport::{RecvHalf, SendHalf};
+use ember_network::work::client::{OpenStream, WorkClient, WorkError};
+use ember_network::work::{exec_event, exec_start, Argv, ExecStart};
 
-/// Node API base URL (`http://host:port`).
-pub const ENV_NODE_URL: &str = "EMBER_EXEC_NODE_URL";
-/// Node API bearer token.
-pub const ENV_NODE_TOKEN: &str = "EMBER_EXEC_NODE_TOKEN";
+/// The server bridge's address: its socket path, or its pipe name on Windows (FR-X9i).
+pub const ENV_BRIDGE: &str = "EMBER_EXEC_BRIDGE";
+/// The secret this launch presents to the bridge (FR-X9i). Set after the agent environment is
+/// scrubbed (FR-A11), which removes it from anything the server inherited.
+pub const ENV_SECRET: &str = "EMBER_EXEC_SECRET";
 /// Shell that runs the command on the node (default `bash`); set from the node's `/env`.
 pub const ENV_REMOTE_SHELL: &str = "EMBER_EXEC_REMOTE_SHELL";
 /// `local` (default) or `remote`: where non-Bash-tool invocations (hooks, MCP launches) run.
@@ -208,8 +212,8 @@ pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> i32 {
 /// Configuration from the environment.
 #[derive(Debug, Clone)]
 pub struct ShimEnv {
-    pub node_url: Option<String>,
-    pub node_token: Option<String>,
+    pub bridge: Option<String>,
+    pub secret: Option<String>,
     pub remote_shell: String,
     pub non_tool: Where,
     pub forward: BTreeMap<String, String>,
@@ -222,8 +226,8 @@ impl ShimEnv {
             None => DEFAULT_FORWARD.iter().map(|s| s.to_string()).collect(),
         };
         ShimEnv {
-            node_url: get(ENV_NODE_URL).filter(|s| !s.is_empty()),
-            node_token: get(ENV_NODE_TOKEN).filter(|s| !s.is_empty()),
+            bridge: get(ENV_BRIDGE).filter(|s| !s.is_empty()),
+            secret: get(ENV_SECRET).filter(|s| !s.is_empty()),
             remote_shell: get(ENV_REMOTE_SHELL).filter(|s| !s.is_empty()).unwrap_or_else(|| "bash".into()),
             non_tool: match get(ENV_NON_TOOL).as_deref() {
                 Some("remote") => Where::Remote,
@@ -244,13 +248,13 @@ pub enum Plan {
     /// Run the string with the local `$SHELL -c` (no node configured, or a non-tool invocation).
     Local { command: String },
     /// Run on the node; write the final cwd to `cwd_file` when there is one.
-    Remote { request: ExecRequest, cwd_file: Option<PathBuf> },
+    Remote { start: ExecStart, cwd_file: Option<PathBuf> },
 }
 
 /// Decide where and how to run `inv`, with `cwd` as the remote working directory.
 pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
     let kind = classify(&inv.command);
-    let configured = env.node_url.is_some() && env.node_token.is_some();
+    let configured = env.bridge.is_some() && env.secret.is_some();
     let target = match inv.force {
         Some(w) => w,
         None if !configured => Where::Local,
@@ -267,40 +271,94 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
         Kind::Other => (inv.command.clone(), None),
     };
     Plan::Remote {
-        request: ExecRequest {
-            command: CommandSpec {
-                program: Program::Argv(vec![env.remote_shell.clone(), "-l".into(), "-c".into(), command]),
-                cwd: cwd.to_path_buf(),
-                env: env.forward.clone(),
-                env_clear: false,
-            },
+        start: ExecStart {
+            program: Some(exec_start::Program::Argv(Argv {
+                args: vec![env.remote_shell.clone(), "-l".into(), "-c".into(), command],
+            })),
+            cwd: cwd.display().to_string(),
+            env: env.forward.clone().into_iter().collect(),
+            env_clear: false,
             pty: None,
         },
         cwd_file,
     }
 }
 
+/// Opens each unit of work's stream on the bridge: a new connection to its socket (or pipe),
+/// with the secret sent first (FR-X9i).
+pub struct BridgeStreams {
+    pub address: String,
+    pub secret: String,
+}
+
+impl OpenStream for BridgeStreams {
+    fn open(&self) -> futures::future::BoxFuture<'_, std::io::Result<(SendHalf, RecvHalf)>> {
+        Box::pin(async move {
+            use tokio::io::AsyncWriteExt;
+            #[cfg(unix)]
+            {
+                let conn = tokio::net::UnixStream::connect(&self.address).await?;
+                let (recv, mut send) = conn.into_split();
+                send.write_all(self.secret.as_bytes()).await?;
+                let (send, recv): (SendHalf, RecvHalf) = (Box::pin(send), Box::pin(recv));
+                Ok((send, recv))
+            }
+            #[cfg(windows)]
+            {
+                use tokio::net::windows::named_pipe::ClientOptions;
+                // ERROR_PIPE_BUSY: every instance is taken for a moment; try again.
+                const PIPE_BUSY: i32 = 231;
+                let mut tries = 0;
+                let conn = loop {
+                    match ClientOptions::new().open(&self.address) {
+                        Ok(conn) => break conn,
+                        Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && tries < 50 => {
+                            tries += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                };
+                let (recv, mut send) = tokio::io::split(conn);
+                send.write_all(self.secret.as_bytes()).await?;
+                let (send, recv): (SendHalf, RecvHalf) = (Box::pin(send), Box::pin(recv));
+                Ok((send, recv))
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!(
+                        "the ember-exec bridge at {} needs a Unix domain socket or a Windows named pipe, and this platform has neither",
+                        self.address
+                    ),
+                ))
+            }
+        })
+    }
+}
+
 /// Run a [`Plan::Remote`]: stream the command on the node and return the shim's exit code.
-pub async fn run_remote(env: &ShimEnv, request: ExecRequest, cwd_file: Option<PathBuf>) -> i32 {
+pub async fn run_remote(env: &ShimEnv, start: ExecStart, cwd_file: Option<PathBuf>) -> i32 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let url = env.node_url.clone().unwrap_or_default();
-    let client = match NodeClient::new(&url, env.node_token.clone().unwrap_or_default()) {
-        Ok(c) => c,
+    let streams = BridgeStreams {
+        address: env.bridge.clone().unwrap_or_default(),
+        secret: env.secret.clone().unwrap_or_default(),
+    };
+    let client = WorkClient::over_streams(streams);
+    let exec = match client.exec(start).await {
+        Ok(exec) => exec,
+        Err(WorkError::NotStarted(message)) => {
+            eprintln!("ember-exec: could not run the command on the node: {message}");
+            return 255;
+        }
         Err(e) => {
-            eprintln!("ember-exec: {e}");
+            eprintln!("ember-exec: could not run the command on the node: {e}");
             return 255;
         }
     };
-    let session = match client.exec(&request).await {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("ember-exec: could not run the command on {url}: {e}");
-            return 255;
-        }
-    };
-    let (tx, mut rx) = session.into_split();
-    let tx = std::sync::Arc::new(tokio::sync::Mutex::new(tx));
+    let (tx, mut rx) = exec.into_split();
 
     // stdin → node, then close it.
     let stdin_task = {
@@ -312,13 +370,13 @@ pub async fn run_remote(env: &ShimEnv, request: ExecRequest, cwd_file: Option<Pa
                 match stdin.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx.lock().await.stdin(buf[..n].to_vec()).await.is_err() {
+                        if tx.stdin(&buf[..n]).await.is_err() {
                             return;
                         }
                     }
                 }
             }
-            let _ = tx.lock().await.send(ExecInput::CloseStdin).await;
+            let _ = tx.close_stdin().await;
         })
     };
     // Signals → the remote process group.
@@ -340,13 +398,13 @@ pub async fn run_remote(env: &ShimEnv, request: ExecRequest, cwd_file: Option<Pa
                     _ = term.recv() => libc::SIGTERM,
                     _ = hup.recv() => libc::SIGHUP,
                 };
-                let _ = tx.lock().await.send(ExecInput::Kill { signal: Some(sig) }).await;
+                let _ = tx.signal(sig).await;
             }
         });
         #[cfg(not(unix))]
         let task = tokio::spawn(async move {
             while tokio::signal::ctrl_c().await.is_ok() {
-                let _ = tx.lock().await.send(ExecInput::Kill { signal: Some(ember_platform::exec::SIGINT) }).await;
+                let _ = tx.signal(ember_platform::exec::SIGINT).await;
             }
         });
         task
@@ -357,25 +415,25 @@ pub async fn run_remote(env: &ShimEnv, request: ExecRequest, cwd_file: Option<Pa
     let mut filter = MarkerFilter::default();
     let code = loop {
         match rx.recv().await {
-            Ok(Some(ExecEvent::Stdout { data })) => {
-                let _ = stdout.write_all(&data).await;
+            Ok(Some(exec_event::Kind::Stdout(out))) => {
+                let _ = stdout.write_all(&out.data).await;
                 let _ = stdout.flush().await;
             }
-            Ok(Some(ExecEvent::Stderr { data })) => {
-                let pass = filter.feed(&data);
+            Ok(Some(exec_event::Kind::Stderr(out))) => {
+                let pass = filter.feed(&out.data);
                 if !pass.is_empty() {
                     let _ = stderr.write_all(&pass).await;
                     let _ = stderr.flush().await;
                 }
             }
-            Ok(Some(ExecEvent::Exit { code, signal })) => break exit_code(code, signal),
-            Ok(Some(ExecEvent::Error { message })) => {
+            Ok(Some(exec_event::Kind::Exit(status))) => break exit_code(status.code, status.signal),
+            Ok(Some(exec_event::Kind::Error(message))) => {
                 eprintln!("ember-exec: {message}");
                 break 255;
             }
-            Ok(Some(ExecEvent::Started { .. })) => {}
+            Ok(Some(exec_event::Kind::Started(_))) => {}
             Ok(None) => {
-                eprintln!("ember-exec: connection to {url} closed before the command exited");
+                eprintln!("ember-exec: the connection to the node closed before the command exited");
                 break 255;
             }
             Err(e) => {
@@ -479,8 +537,8 @@ mod tests {
 
     fn env_with_node() -> ShimEnv {
         ShimEnv::from_vars(|k| match k {
-            ENV_NODE_URL => Some("http://10.0.0.2:8741".into()),
-            ENV_NODE_TOKEN => Some("tok".into()),
+            ENV_BRIDGE => Some("/run/ember/exec/bridge-1.sock".into()),
+            ENV_SECRET => Some("s".repeat(64)),
             ENV_REMOTE_SHELL => Some("/bin/zsh".into()),
             "CLAUDECODE" => Some("1".into()),
             "PATH" => Some("/server/only".into()),
@@ -493,17 +551,17 @@ mod tests {
         let env = env_with_node();
         let inv = parse_args(&args(&[CLAUDE_CMD])).unwrap();
         match plan(&inv, &env, Path::new("/home/pi/proj")) {
-            Plan::Remote { request, cwd_file } => {
+            Plan::Remote { start, cwd_file } => {
                 assert_eq!(cwd_file, Some(PathBuf::from("/var/folders/x/T/claude-ab12-cwd")));
-                assert_eq!(request.command.cwd, PathBuf::from("/home/pi/proj"));
-                let Program::Argv(argv) = &request.command.program else { panic!() };
+                assert_eq!(start.cwd, "/home/pi/proj");
+                let Some(exec_start::Program::Argv(Argv { args: argv })) = &start.program else { panic!() };
                 assert_eq!(&argv[..3], ["/bin/zsh", "-l", "-c"]);
                 assert!(argv[3].contains("eval 'cd src && ls' && { printf"), "{}", argv[3]);
                 assert!(!argv[3].contains("claude-ab12-cwd"));
                 // Only allow-listed variables travel; the server's PATH does not.
-                assert_eq!(request.command.env.get("CLAUDECODE").map(String::as_str), Some("1"));
-                assert!(!request.command.env.contains_key("PATH"));
-                assert!(request.pty.is_none());
+                assert_eq!(start.env.get("CLAUDECODE").map(String::as_str), Some("1"));
+                assert!(!start.env.contains_key("PATH"));
+                assert!(start.pty.is_none());
             }
             other => panic!("{other:?}"),
         }

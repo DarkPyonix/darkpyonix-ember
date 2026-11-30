@@ -143,10 +143,9 @@ curl http://127.0.0.1:8740/api/health   <span class="c"># {"ok":true}</span></co
         <thead><tr><th scope="col">메시지</th><th scope="col">할 일</th></tr></thead>
         <tbody>
           <tr><td><code>session &hellip; is mid-turn; switch computers when the turn is over</code></td><td>기다리는 승인에 답하거나 Stop을 누른 뒤 전환합니다.</td></tr>
-          <tr><td><code>computer &hellip; is unreachable: &hellip;</code></td><td>노드가 상태 확인에 응답하지 않았습니다. 노드가 실행 중인지, 메인 서버에서 <code>EMBER_NODE_LISTEN</code> 에 닿는지(또는 전송이 켜져 있는지), 토큰이 맞는지 확인합니다.</td></tr>
-          <tr><td><code>computer &hellip; is reached over the transport, but this server has none (set EMBER_TRANSPORT=1)</code></td><td>피어 주소로 추가한 컴퓨터입니다. 서버를 <code>EMBER_TRANSPORT=1</code> 로 다시 시작합니다.</td></tr>
+          <tr><td><code>computer &hellip; is unreachable: &hellip;</code></td><td>노드가 상태 확인에 응답하지 않았습니다. 노드가 실행 중인지, 서버의 피어 id가 노드의 <code>allowed-peers</code> 에 있는지, 서버가 노드를 찾을 수 있는지(허브로, 또는 등록할 때 준 <code>addrs</code> 로) 확인합니다.</td></tr>
+          <tr><td><code>computer &hellip; is reached over the transport, but this server has none (set EMBER_TRANSPORT=1)</code></td><td>모든 컴퓨터는 전송으로 닿습니다. 서버를 <code>EMBER_TRANSPORT=1</code> 로 다시 시작합니다.</td></tr>
           <tr><td><code>no allowed peers: every transport connection will be refused</code>(노드 로그)</td><td>서버의 피어 id를 <code>~/.ember/node/allowed-peers</code> 나 <code>EMBER_NODE_ALLOWED_PEERS</code> 에 넣고, 노드에 <code>SIGHUP</code> 을 보냅니다.</td></tr>
-          <tr><td><code>EMBER_NODE_TOKEN must be set to a non-empty secret</code></td><td>노드를 시작하기 전에 환경에 토큰이 있어야 합니다.</td></tr>
           <tr><td><code>path is outside the allowed roots: &hellip;</code></td><td>세션의 폴더가 그 컴퓨터의 <code>EMBER_NODE_ROOTS</code> 밖에 있습니다. 범위를 넓히거나 그 안의 폴더를 씁니다.</td></tr>
           <tr><td><code>the ember-exec shim was not found; set EMBER_EXEC_BIN to run Claude Code on &hellip;</code></td><td><code>ember-exec</code> 를 <code>ember-server</code> 옆에 두거나(빌드가 둘을 함께 둡니다), <code>EMBER_EXEC_BIN</code> 을 설정합니다.</td></tr>
           <tr><td><code>Antigravity sessions cannot run on another computer yet</code></td><td>Antigravity 세션은 메인 서버에 둡니다.</td></tr>

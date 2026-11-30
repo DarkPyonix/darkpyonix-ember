@@ -585,13 +585,6 @@ fn ConfirmBody(ui: &AddUi, rows: &ConfirmRows) {
         KV(flow::REPORTED_ADDR, a);
     }
     let peer_only = flow::peer_only(rows);
-    if flow::peer_id_unused(rows) {
-        Label(flow::PEER_ID_UNUSED, Fs::Xs, Weight::Regular, muted, Some(3));
-    }
-    if let Some(a) = rows.proposed_addr.as_ref().filter(|_| !flow::hide_proposed(rows)) {
-        KV(flow::PROPOSED_ADDR, a);
-        Label(flow::NOTE_PROPOSED, Fs::Xs, Weight::Regular, muted, Some(3));
-    }
     if peer_only {
         Label(flow::PEER_ONLY_NOTE, Fs::Xs, Weight::Medium, Some(paint(p.red.strong)), Some(4));
         if let Some(fp) = &rows.fingerprint {

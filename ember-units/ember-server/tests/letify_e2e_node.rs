@@ -5,7 +5,7 @@ use std::time::Duration;
 use ember_node::api::Node;
 use ember_network::node_proto::client::NodeClient;
 use ember_network::work::client::WorkClient;
-use ember_network::work::{exec_event, exec_start, ExecStart};
+use ember_network::work::{exec_event, exec_start, ExecStart, FsRead, FsWrite};
 use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
 use ember_server::transport::ServerTransport;
@@ -35,9 +35,11 @@ async fn fr_n1_server_node_over_real_letify_transport() {
     let work = WorkClient::new(server_transport.dialer.clone(), addr.clone());
     tokio::time::timeout(Duration::from_secs(20), async {
         assert!(client.health().await.unwrap().ok);
-        let path = root.join("hello.txt");
-        client.write_file(&path, b"over letify".to_vec(), None).await.unwrap();
-        assert_eq!(client.read_file(&path).await.unwrap().data, b"over letify");
+        // A file over the work wire (FR-X9j).
+        let path = root.join("hello.txt").display().to_string();
+        work.fs_write(FsWrite { path: path.clone(), ..Default::default() }, b"over letify").await.unwrap();
+        let read = work.fs_read(FsRead { path, offset: 0, len: None, hash: false }).await.unwrap();
+        assert_eq!(read.data, b"over letify");
         // A command over the work wire (FR-X9b).
         let start = ExecStart {
             program: Some(exec_start::Program::Shell("printf 'node-42'".into())),

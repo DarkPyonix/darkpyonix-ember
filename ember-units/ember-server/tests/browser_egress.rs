@@ -1,5 +1,5 @@
 //! Browser egress through a computer (FR-R1), without Chrome: the server's loopback SOCKS5
-//! listener for a registered computer → that node's `/egress` → a TCP target, exactly the path
+//! listener for a registered computer → that node's egress work → a TCP target, exactly the path
 //! Chrome's `--proxy-server=socks5://127.0.0.1:<port>` takes. Plus: a computer a browser egresses
 //! through cannot be removed, and the browser manager resolves the computer to the listener.
 //! The computer is a real node on the in-memory transport, registered by its peer id (FR-X9h).
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::socks5::{self, reply, Target};
+use ember_network::work::socks5::{self, reply, Target};
 use ember_server::browser::{BrowserConfig, BrowserManager, Egress, EgressResolver, EgressStore, ScreencastOptions};
 use ember_server::computers::{ComputerError, Registry, LOCAL};
 use mem_node::MemNet;

@@ -40,7 +40,7 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_network::work::{client::{WorkClient, WorkError}, RefusalCode};
+use ember_network::work::{client::WorkError, RefusalCode};
 use ember_node::editor_manager::EditorRelays;
 use ember_node::editor_settings::Cli;
 use ember_network::editor_config::{validate_parts, ApplyReport, EditorExtension, EditorServer, NodeEditorSettings};
@@ -369,7 +369,7 @@ impl EditorSettingsService {
         let report = if id == LOCAL {
             ember_node::editor_settings::apply(self.local.source(), &self.cli, self.local_state_dir.as_deref(), &body).await
         } else {
-            match self.work(id) {
+            match self.computers.work(id) {
                 Ok(node) => match tokio::time::timeout(NODE_APPLY_TIMEOUT, node.put_editor_settings(&body)).await {
                     Ok(Ok(report)) => report,
                     Ok(Err(WorkError::Refused { code: RefusalCode::UnknownKind, .. })) => ApplyReport::all_failed(
@@ -418,11 +418,6 @@ impl EditorSettingsService {
         tokio::spawn(async move { this.apply_to(&id).await })
     }
 
-    fn work(&self, id: &str) -> anyhow::Result<WorkClient> {
-        let computer = self.computers.registry().get(id)?.ok_or_else(|| anyhow::anyhow!("unknown computer {id}"))?;
-        crate::computers::work_client(&computer, self.computers.dialer())
-    }
-
     /// The GET body of computer `id`: `{overrides, effective, applied, reachable}`. With `refresh`,
     /// a node is asked for a fresher report.
     async fn computer_body(&self, id: &str, refresh: bool) -> anyhow::Result<Value> {
@@ -431,7 +426,7 @@ impl EditorSettingsService {
         let mut report = applied(&self.store, id)?;
         let mut reachable = true;
         if id != LOCAL && refresh {
-            let fresh = match self.work(id) {
+            let fresh = match self.computers.work(id) {
                 Ok(node) => tokio::time::timeout(NODE_REPORT_TIMEOUT, node.editor_settings())
                     .await
                     .ok()

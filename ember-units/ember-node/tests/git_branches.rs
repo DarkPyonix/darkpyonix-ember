@@ -1,6 +1,7 @@
 //! FR-G9 branch list over HTTP, on repositories under `.scratch/` with a local bare remote.
 use std::{path::{Path, PathBuf}, process::Command};
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -23,14 +24,12 @@ fn commit(dir: &Path, file: &str, subject: &str) {
     git(dir, &["commit", "-q", "-m", subject]);
 }
 
-struct Fx { _dir: tempfile::TempDir, root: PathBuf, base: String, client: reqwest::Client }
+struct Fx { _dir: tempfile::TempDir, root: PathBuf, client: ember_network::work::client::WorkClient }
 
-async fn serve(root: &Path) -> (String, reqwest::Client) {
+fn serve(root: &Path) -> ember_network::work::client::WorkClient {
     let node = Node::new(NodeConfig::new("token", vec![root.to_path_buf()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    (base, reqwest::Client::new())
+    let work = ember_node::work::local_client(node);
+    work
 }
 
 async fn fixture() -> Fx {
@@ -56,13 +55,12 @@ async fn fixture() -> Fx {
         git(&root, &["clone", "-q", bare.to_str().unwrap(), name]);
         identify(&root.join(name));
     }
-    let (base, client) = serve(&root).await;
-    Fx { _dir: dir, root, base, client }
+    let client = serve(&root);
+    Fx { _dir: dir, root, client }
 }
 
 async fn branches(fx: &Fx, repo: &Path) -> (u16, Value) {
-    let r = fx.client.post(format!("{}/git/branches", fx.base)).bearer_auth("token").json(&json!({"repo": repo})).send().await.unwrap();
-    (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    git_support::call(&fx.client, "branches", json!({"repo": repo})).await
 }
 
 fn by_name<'a>(list: &'a Value, name: &str) -> &'a Value {

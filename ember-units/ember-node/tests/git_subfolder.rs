@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 
-use ember_node::api::{self, Node};
+mod git_support;
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::git::*;
 use serde::de::DeserializeOwned;
@@ -15,9 +16,8 @@ use serde::Serialize;
 const TOKEN: &str = "test-token";
 
 struct Fixture {
-    base: String,
     root: PathBuf,
-    http: reqwest::Client,
+    work: ember_network::work::client::WorkClient,
     _dir: tempfile::TempDir,
 }
 
@@ -38,10 +38,8 @@ async fn start() -> Fixture {
     let dir = tempfile::Builder::new().prefix("s").tempdir_in(scratch()).unwrap();
     let root = dir.path().canonicalize().unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { base, root, http: reqwest::Client::new(), _dir: dir }
+    let work = ember_node::work::local_client(node);
+    Fixture { root, work, _dir: dir }
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -88,8 +86,8 @@ fn repo_with_changes(root: &Path) -> (PathBuf, PathBuf) {
 
 impl Fixture {
     async fn raw(&self, op: &str, body: &impl Serialize) -> (u16, String) {
-        let r = self.http.post(format!("{}/git/{op}", self.base)).bearer_auth(TOKEN).json(body).send().await.unwrap();
-        (r.status().as_u16(), r.text().await.unwrap())
+        let (status, value) = git_support::call(&self.work, op, body).await;
+        (status, git_support::response_text(status, &value))
     }
 
     async fn ok<T: DeserializeOwned>(&self, op: &str, body: &impl Serialize) -> T {

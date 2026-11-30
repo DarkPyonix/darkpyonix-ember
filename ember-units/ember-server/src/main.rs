@@ -339,7 +339,7 @@ async fn serve_main() -> anyhow::Result<()> {
                         .registry()
                         .get(&sc.computer_id)?
                         .ok_or_else(|| anyhow::anyhow!("computer {} is gone", sc.computer_id))?;
-                    Ok(Some(computers::node_client(&comp, d.as_ref())?))
+                    Ok(Some(computers::work_client(&comp, d.as_ref())?.serving("", sid)))
                 }
                 _ => Ok(None),
             }
@@ -410,9 +410,9 @@ async fn serve_main() -> anyhow::Result<()> {
         a2a.set_dir_checker(Arc::new(move |computer_id: String, path: String| {
             let computers = computers.clone();
             Box::pin(async move {
-                let node = computers.client(&computer_id).map_err(|e| e.to_string())?;
-                match node.stat(&path).await {
-                    Ok(st) if st.kind == ember_network::node_proto::FileKind::Dir => Ok(()),
+                let work = computers.work(&computer_id).map_err(|e| e.to_string())?;
+                match work.fs_stat(path.clone()).await {
+                    Ok(st) if st.kind() == ember_network::work::FileKind::Dir => Ok(()),
                     Ok(_) => Err(format!("{path} on computer {computer_id} is not a directory")),
                     Err(e) => Err(format!("computer {computer_id} has no directory {path} ({e})")),
                 }

@@ -1,4 +1,4 @@
-//! FR-G13 over HTTP: `POST /git/github` with a fake `gh`. `EMBER_GH_BIN` names the script; per
+//! FR-G13 GitHub work with a fake `gh`. `EMBER_GH_BIN` names the script; per
 //! subcommand it prints `.gh-out-<kind>` from the repository it runs in, or fails with the text
 //! of `.gh-fail-<kind>` (kinds: `repo`, `user`, `prs`, `run`). The arguments it got are appended
 //! to `.gh-args`, so tests running in parallel do not share state.
@@ -8,7 +8,8 @@ use std::sync::Once;
 
 mod common;
 
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn scratch() -> PathBuf {
@@ -33,7 +34,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-struct Fixture { _dir: tempfile::TempDir, repo: PathBuf, url: String, client: reqwest::Client }
+struct Fixture { _dir: tempfile::TempDir, repo: PathBuf, client: ember_network::work::client::WorkClient }
 
 async fn setup() -> Fixture {
     install_fake_gh();
@@ -41,10 +42,8 @@ async fn setup() -> Fixture {
     let repo = dir.path().canonicalize().unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/git/github", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { _dir: dir, repo, url, client: reqwest::Client::new() }
+    let work = ember_node::work::local_client(node);
+    Fixture { _dir: dir, repo, url, client: ember_network::work::client::WorkClient::new() }
 }
 
 impl Fixture {
@@ -73,9 +72,7 @@ impl Fixture {
     }
 
     async fn post(&self) -> (u16, Value) {
-        let response = self.client.post(&self.url).bearer_auth("token").json(&json!({"repo": self.repo})).send().await.unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap())
+        git_support::call(&self.client, "github", json!({"repo": self.repo})).await
     }
 
     fn gh_args(&self) -> Vec<String> {

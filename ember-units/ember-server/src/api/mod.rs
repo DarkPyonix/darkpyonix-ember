@@ -163,6 +163,8 @@ struct CreateBody {
     cwd: PathBuf,
     model: Option<String>,
     title: Option<String>,
+    /// 지식 or 에이전트 (FR-S19). Required: a conversation cannot start without one.
+    chat_mode: crate::store::ChatMode,
     /// Account id (FR-U2); omitted = the router chooses.
     account: Option<String>,
     /// Permission mode (FR-L16a); omitted = the agent's stored mode, else `ask`.
@@ -198,6 +200,7 @@ async fn create_session(
                 cwd: b.cwd,
                 model: b.model,
                 title: b.title.unwrap_or_else(|| "New conversation".into()),
+                chat_mode: b.chat_mode,
             },
             b.account.as_deref(),
             b.mode.as_deref(),

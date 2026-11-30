@@ -891,6 +891,14 @@ impl Composer {
             return;
         }
         let sel = self.selection.get_untracked();
+        // FR-L42: a conversation does not start without 지식 or 에이전트.
+        let chat_mode = match crate::app::ui::home::chat_mode_to_start(&sel) {
+            Ok(m) => m,
+            Err(why) => {
+                notice::post(why);
+                return;
+            }
+        };
         let prefs = ui.prefs.get_untracked();
         let remembered = prefs.last_used.get(&sel.project).map(|l| l.cwd.clone());
         let (latest_in_project, latest_any) = services().client.read(|s| {
@@ -912,6 +920,7 @@ impl Composer {
             cwd: cwd.clone(),
             model: sel.option.model_id(),
             title: Some(title_from_message(&message)),
+            chat_mode,
             account: None,
             // FR-L16a: the server starts the session in this mode (bypass included).
             mode: Some(sel.mode.key().to_string()),
@@ -929,6 +938,7 @@ impl Composer {
         };
         let project_name = sel.project.clone();
         let (ui, busy, attachments) = (ui.clone(), self.busy.clone(), self.attachments.clone());
+        let selection = self.selection.clone();
         run_shared(
             async move {
                 let s = services();
@@ -946,6 +956,10 @@ impl Composer {
                 busy.set(false);
                 match r {
                     Ok((rec, note)) => {
+                        // The next conversation asks again (FR-L42).
+                        let mut next = selection.get_untracked();
+                        next.chat_mode = None;
+                        selection.set(next);
                         let mut remaining = attachments.get_untracked();
                         remaining.retain(|item| !staged.contains(item));
                         attachments.set(remaining);
@@ -1848,6 +1862,16 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                     on_submit: Some(Box::new(move |_| c2.send(&ui2))),
                     ..Default::default()
                 });
+                // FR-L42: 지식 or 에이전트, chosen before a conversation starts.
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    Label("대화 종류", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    for m in [crate::core::wire::ChatMode::Knowledge, crate::core::wire::ChatMode::Agent] {
+                        let selection = c.selection.clone();
+                        PickChip(m.label(), None, sel.chat_mode == Some(m), false, move || {
+                            selection.set(selection.get_untracked().with_chat_mode(m));
+                        });
+                    }
+                }) };
                 if c.suggestion.get().is_some() {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         Label("제안을 고르셨습니다. 입력하지 않으면 이 내용으로 시작합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));

@@ -54,6 +54,15 @@ pub fn attachment_message(message: &str, items: &[ComposerAttachment]) -> String
 }
 
 pub const GREETING: &str = "무엇을 도와줄까요?";
+/// What Home says when a conversation is started without choosing 지식 or 에이전트 (FR-L42).
+pub const CHAT_MODE_REQUIRED: &str = "지식 또는 에이전트를 먼저 골라 주세요";
+
+/// The mode a new conversation starts in, or [`CHAT_MODE_REQUIRED`]: no conversation starts
+/// without one (FR-S19, FR-L42).
+pub fn chat_mode_to_start(sel: &Selection) -> Result<crate::core::wire::ChatMode, &'static str> {
+    sel.chat_mode.ok_or(CHAT_MODE_REQUIRED)
+}
+
 pub const COMPOSER_PLACEHOLDER: &str =
     "무엇이든 물어보세요. 새 대화는 고른 프로젝트의 팀원이 됩니다.";
 
@@ -839,6 +848,9 @@ pub struct Selection {
     pub mode: PermMode,
     /// Computer id; `None` is the main server.
     pub computer: Option<String>,
+    /// 지식 or 에이전트 for a conversation started from here (FR-S19, FR-L42). `None` until the
+    /// person chooses: a conversation does not start without one.
+    pub chat_mode: Option<crate::core::wire::ChatMode>,
 }
 
 impl Selection {
@@ -849,6 +861,7 @@ impl Selection {
             option: default_option(Harness::ClaudeCode),
             mode: default_mode(Harness::ClaudeCode),
             computer: None,
+            chat_mode: None,
         }
     }
 
@@ -901,6 +914,11 @@ impl Selection {
             return self.clone();
         }
         self.with_option(default_option(h))
+    }
+
+    /// Choosing 지식 or 에이전트 (FR-L42).
+    pub fn with_chat_mode(&self, chat_mode: crate::core::wire::ChatMode) -> Selection {
+        Selection { chat_mode: Some(chat_mode), ..self.clone() }
     }
 
     pub fn with_mode(&self, mode: PermMode) -> Selection {
@@ -1408,6 +1426,22 @@ pub fn read_dash(state: &State) -> Dash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-L42: Home starts no conversation until 지식 or 에이전트 is chosen.
+    #[test]
+    fn fr_l42_home_cannot_start_without_a_chat_mode() {
+        use crate::core::wire::ChatMode;
+        let sel = Selection::initial();
+        assert_eq!(sel.chat_mode, None, "nothing is chosen at first");
+        assert_eq!(chat_mode_to_start(&sel), Err(CHAT_MODE_REQUIRED));
+        let k = sel.with_chat_mode(ChatMode::Knowledge);
+        assert_eq!(chat_mode_to_start(&k), Ok(ChatMode::Knowledge));
+        let a = k.with_chat_mode(ChatMode::Agent);
+        assert_eq!(chat_mode_to_start(&a), Ok(ChatMode::Agent));
+        // The harness, model and mode choices keep the chosen conversation mode.
+        assert_eq!(a.with_harness(Harness::Codex).chat_mode, Some(ChatMode::Agent));
+        assert_eq!(a.with_mode(PermMode::Ask).chat_mode, Some(ChatMode::Agent));
+    }
 
     #[test]
     fn fr_l11_attachments_validate_remove_and_form_message() {
@@ -2368,6 +2402,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         };
 
         let mut s = State::new();

@@ -934,7 +934,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
         &model::account_labels(&ui.live.accounts.get()),
     );
     let busy = model::is_busy(status);
-    let mut meta = vec![record.project.clone(), record.agent.clone()];
+    // FR-L42: the top bar says whether this is a 지식 or an 에이전트 conversation.
+    let mut meta = vec![record.chat_mode.label().to_string(), record.project.clone(), record.agent.clone()];
     meta.push(account.unwrap_or_else(|| "서버 로그인".into()));
     if let Some(m) = &record.model {
         meta.push(m.clone());
@@ -2497,6 +2498,14 @@ pub(crate) fn empty_transcript_text(status: LauncherStatus, last_seq: i64) -> &'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-L42: the conversation's top bar names its mode, 지식 or 에이전트.
+    #[test]
+    fn fr_l42_the_conversation_top_bar_shows_the_chat_mode() {
+        let prod = include_str!("conversation.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("record.chat_mode.label().to_string()"));
+    }
+
     use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
     use compose_rust::{
         EventPayload, Host, Recomposer, WindowHeightClass, WindowSizeClass, Composable,

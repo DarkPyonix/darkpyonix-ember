@@ -41,6 +41,7 @@ fn new_session(s: &Sessions, project: &str) -> String {
         cwd: std::env::temp_dir(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     })
     .unwrap()
     .id

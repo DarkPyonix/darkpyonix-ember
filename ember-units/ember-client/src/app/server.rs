@@ -638,6 +638,8 @@ pub struct CreateSession {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 지식 or 에이전트 (FR-S19); the server refuses a conversation without one.
+    pub chat_mode: crate::core::wire::ChatMode,
     /// `None` lets the server's router choose (FR-U3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -1803,13 +1805,14 @@ mod tests {
             cwd: "/w".into(),
             model: None,
             title: None,
+            chat_mode: crate::core::wire::ChatMode::Knowledge,
             account: Some("a1".into()),
             mode: None,
             effort: None,
         };
         assert_eq!(
             serde_json::to_value(&b).unwrap(),
-            json!({ "project": "p", "agent": "codex", "cwd": "/w", "account": "a1" })
+            json!({ "project": "p", "agent": "codex", "cwd": "/w", "chat_mode": "knowledge", "account": "a1" })
         );
         let with_mode = CreateSession { mode: Some("bypass".into()), ..b };
         assert_eq!(serde_json::to_value(&with_mode).unwrap()["mode"], "bypass", "FR-L16a: the mode goes to the server");

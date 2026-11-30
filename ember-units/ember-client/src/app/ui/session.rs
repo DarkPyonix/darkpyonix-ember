@@ -1434,6 +1434,7 @@ pub fn environment_rows(
     approve_all: bool,
 ) -> Vec<(&'static str, String)> {
     vec![
+        ("대화 종류", rec.chat_mode.label().to_string()),
         (
             "컴퓨터",
             computer
@@ -2577,11 +2578,12 @@ mod tests {
         let rec: crate::core::wire::SessionRecord = serde_json::from_value(serde_json::json!({
             "id": "s1", "project": "ember", "agent": "codex", "cwd": "/w/ember",
             "model": "o3", "status": "idle", "title": "t",
-            "created_at": 1, "updated_at": 2, "last_seq": 3
+            "created_at": 1, "updated_at": 2, "chat_mode":"agent","last_seq":3
         }))
         .unwrap();
         let rows = environment_rows(&rec, Some("mac-mini"), true);
         let get = |k: &str| rows.iter().find(|(a, _)| *a == k).map(|(_, v)| v.clone());
+        assert_eq!(get("대화 종류").as_deref(), Some("에이전트"), "FR-L42");
         assert_eq!(get("컴퓨터").as_deref(), Some("mac-mini"));
         assert_eq!(get("하네스").as_deref(), Some("codex"));
         assert_eq!(get("모델").as_deref(), Some("o3"));

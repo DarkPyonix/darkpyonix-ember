@@ -22,6 +22,7 @@ use super::notice;
 use super::theme::*;
 use crate::app::model::{self, index_of};
 use crate::app::prefs::LastUsed;
+use crate::core::wire::ChatMode;
 use crate::app::server::{AgentDefaults, CreateSession};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::shared_ui;
@@ -52,9 +53,37 @@ pub fn NewSessionDialog() {
     }
 }
 
-/// Whether Start is enabled: not already starting, and a project, a folder and an agent chosen.
-pub fn can_start(busy: bool, project: &str, cwd: &str, agent: &str) -> bool {
-    !busy && !project.is_empty() && !cwd.is_empty() && !agent.is_empty()
+/// Whether Start is enabled: not already starting, and a project, a folder, an agent and a
+/// conversation mode (지식 or 에이전트, FR-L42) chosen.
+pub fn can_start(busy: bool, project: &str, cwd: &str, agent: &str, chat_mode: Option<ChatMode>) -> bool {
+    !busy && !project.is_empty() && !cwd.is_empty() && !agent.is_empty() && chat_mode.is_some()
+}
+
+/// The conversation-mode picker's rows: nothing chosen yet, then 지식 and 에이전트 (FR-L42).
+pub fn chat_mode_labels() -> Vec<String> {
+    vec![
+        "선택해 주세요".to_string(),
+        ChatMode::Knowledge.label().to_string(),
+        ChatMode::Agent.label().to_string(),
+    ]
+}
+
+/// The mode row `i` of [`chat_mode_labels`] stands for; row 0 is "nothing chosen".
+pub fn chat_mode_at(i: usize) -> Option<ChatMode> {
+    match i {
+        1 => Some(ChatMode::Knowledge),
+        2 => Some(ChatMode::Agent),
+        _ => None,
+    }
+}
+
+/// The row of [`chat_mode_labels`] for `chat_mode`.
+pub fn chat_mode_index(chat_mode: Option<ChatMode>) -> usize {
+    match chat_mode {
+        None => 0,
+        Some(ChatMode::Knowledge) => 1,
+        Some(ChatMode::Agent) => 2,
+    }
 }
 
 /// Selectable catalog rows for the new-session picker (FR-L15): excludes harnesses marked
@@ -124,6 +153,7 @@ pub fn resolve_initial_selection(
 /// FR-L16, FR-L17). Accounts come from the harness profile, so `account` is always `None`.
 pub fn build_request(
     project: &str,
+    chat_mode: ChatMode,
     option: ModelOption,
     mode: PermMode,
     cwd: &str,
@@ -139,6 +169,7 @@ pub fn build_request(
         cwd: cwd.to_string(),
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
+        chat_mode,
         account: None,
         // FR-L16a: the server starts the session in this mode (bypass included).
         mode: Some(mode.key().to_string()),
@@ -202,6 +233,8 @@ fn NewSessionForm(preset: &str) {
     let computer = remember_with_key(key.clone(), || mutable_state_of(initial.3.clone()));
     let cwd = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let title = remember_with_key(key.clone(), || mutable_state_of(String::new()));
+    // FR-L42: nothing is chosen at first, and every opening asks again.
+    let chat_mode = remember_with_key(key.clone(), || mutable_state_of(None::<ChatMode>));
     let busy = remember_with_key(key, || mutable_state_of(false));
 
     // ---- options ---------------------------------------------------------------------------
@@ -291,11 +324,13 @@ fn NewSessionForm(preset: &str) {
     } else {
         cwd_text.trim().to_string()
     };
+    let chat_mode_now = chat_mode.get();
     let can_start = can_start(
         busy.get(),
         &effective_project,
         &cwd_value,
         effective_option.harness.kind(),
+        chat_mode_now,
     );
 
     let close = {
@@ -312,14 +347,15 @@ fn NewSessionForm(preset: &str) {
         let (ui, busy, title) = (ui.clone(), busy.clone(), title.clone());
         let (effective_project, cwd_value) = (effective_project.clone(), cwd_value.clone());
         move || {
-            if !can_start {
+            let Some(chat_mode_now) = chat_mode_now.filter(|_| can_start) else {
                 return;
-            }
+            };
             busy.set(true);
             let computer_id = computers.get(computer_index).and_then(|c| c.value.clone());
             let t = title.get_untracked();
             let (body, remember) = build_request(
                 &effective_project,
+                chat_mode_now,
                 effective_option,
                 effective_mode,
                 &cwd_value,
@@ -418,6 +454,18 @@ fn NewSessionForm(preset: &str) {
                         });
                     });
                 }
+                Field("대화 종류", || {
+                    let (labels, chat_mode) = (chat_mode_labels(), chat_mode.clone());
+                    let at = chat_mode_index(chat_mode_now);
+                    Select(&labels[at], &labels, at, POPUP_WIDTH, move |i| chat_mode.set(chat_mode_at(i)));
+                    Label(
+                        "지식은 쌓아 두는 대화, 에이전트는 팀원에게 시키는 대화입니다",
+                        Fs::Xs,
+                        Weight::Regular,
+                        Some(paint(p.muted)),
+                        Some(2),
+                    );
+                });
                 Field("컴퓨터의 폴더", || {
                     let v = cwd.clone();
                     EmberField(FieldOptions {
@@ -546,11 +594,39 @@ mod tests {
 
     #[test]
     fn fr_l8_start_needs_a_project_a_folder_and_an_agent() {
-        assert!(can_start(false, "ember", "/work", "codex"));
-        assert!(!can_start(true, "ember", "/work", "codex"));
-        assert!(!can_start(false, "", "/work", "codex"));
-        assert!(!can_start(false, "ember", "", "codex"));
-        assert!(!can_start(false, "ember", "/work", ""));
+        let m = Some(ChatMode::Agent);
+        assert!(can_start(false, "ember", "/work", "codex", m));
+        assert!(!can_start(true, "ember", "/work", "codex", m));
+        assert!(!can_start(false, "", "/work", "codex", m));
+        assert!(!can_start(false, "ember", "", "codex", m));
+        assert!(!can_start(false, "ember", "/work", "", m));
+    }
+
+    /// FR-L42: the dialog cannot start a conversation until 지식 or 에이전트 is chosen, and
+    /// the choice goes to the server.
+    #[test]
+    fn fr_l42_start_needs_a_chat_mode_and_the_request_carries_it() {
+        assert!(!can_start(false, "ember", "/work", "codex", None), "no mode, no start");
+        for m in [ChatMode::Knowledge, ChatMode::Agent] {
+            assert!(can_start(false, "ember", "/work", "codex", Some(m)));
+            let (body, _) = build_request("p", m, default_option(Harness::ClaudeCode), PermMode::Ask, "/w", "t", None);
+            assert_eq!(body.chat_mode, m);
+            let wire = if m == ChatMode::Knowledge { "knowledge" } else { "agent" };
+            assert_eq!(serde_json::to_value(&body).unwrap()["chat_mode"], wire);
+        }
+    }
+
+    #[test]
+    fn fr_l42_the_picker_starts_on_nothing_chosen() {
+        let labels = chat_mode_labels();
+        assert_eq!(labels, ["선택해 주세요", "지식", "에이전트"]);
+        assert_eq!(chat_mode_at(0), None);
+        assert_eq!(chat_mode_at(1), Some(ChatMode::Knowledge));
+        assert_eq!(chat_mode_at(2), Some(ChatMode::Agent));
+        assert_eq!(chat_mode_at(3), None);
+        for i in 0..3 {
+            assert_eq!(chat_mode_index(chat_mode_at(i)), i);
+        }
     }
 
     #[test]
@@ -565,6 +641,7 @@ mod tests {
             .expect("codex gpt-5-codex High");
         let (body, remember) = build_request(
             "ember",
+            ChatMode::Agent,
             opt,
             PermMode::Edits,
             "/work",
@@ -587,7 +664,7 @@ mod tests {
         assert_eq!(remember.cwd, "/work");
 
         let default_opt = default_option(Harness::ClaudeCode);
-        let (blank, rem_blank) = build_request("p", default_opt, PermMode::Ask, "/w", "   ", None);
+        let (blank, rem_blank) = build_request("p", ChatMode::Agent, default_opt, PermMode::Ask, "/w", "   ", None);
         assert_eq!(blank.title, None);
         assert_eq!(blank.account, None);
         assert_eq!(rem_blank.account, None);
@@ -597,7 +674,7 @@ mod tests {
     #[test]
     fn fr_l16a_the_mode_goes_to_the_server() {
         for mode in [PermMode::Ask, PermMode::Edits, PermMode::Plan, PermMode::Bypass] {
-            let (body, _) = build_request("p", default_option(Harness::ClaudeCode), mode, "/w", "t", None);
+            let (body, _) = build_request("p", ChatMode::Agent, default_option(Harness::ClaudeCode), mode, "/w", "t", None);
             assert_eq!(body.mode.as_deref(), Some(mode.key()));
         }
         let source = include_str!("new_session.rs");

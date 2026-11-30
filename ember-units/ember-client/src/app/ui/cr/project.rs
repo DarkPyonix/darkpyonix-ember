@@ -2682,6 +2682,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         };
         let mut archived = active.clone();
         archived.id = "s-archived".into();

@@ -79,6 +79,7 @@ async fn client_syncs_over_the_transport_and_revocation_cuts_it_off() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            chat_mode: ember_client::core::wire::ChatMode::Agent,
         })
         .await
         .unwrap()
@@ -91,6 +92,7 @@ async fn client_syncs_over_the_transport_and_revocation_cuts_it_off() {
             cwd: std::env::temp_dir(),
             model: None,
             title: "B".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap()
         .id;

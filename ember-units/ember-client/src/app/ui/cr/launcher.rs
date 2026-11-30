@@ -72,9 +72,9 @@ pub fn archive_patch(archived_now: bool) -> SessionPatch {
     }
 }
 
-/// `agent · model · account` under the title.
+/// `mode · agent · model · account` under the title; the mode is 지식 or 에이전트 (FR-L42).
 pub fn meta_line(row: &SessionRow) -> String {
-    let mut meta = vec![row.agent.clone()];
+    let mut meta = vec![row.chat_mode.label().to_string(), row.agent.clone()];
     if let Some(m) = &row.model {
         meta.push(m.clone());
     }
@@ -414,7 +414,17 @@ mod tests {
             status: LauncherStatus::Running,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         }
+    }
+
+    /// FR-L42: the list says whether a conversation is 지식 or 에이전트.
+    #[test]
+    fn fr_l42_the_list_row_shows_the_chat_mode() {
+        let mut r = row();
+        assert!(meta_line(&r).starts_with("에이전트 \u{00b7} claude-code"), "{}", meta_line(&r));
+        r.chat_mode = crate::core::wire::ChatMode::Knowledge;
+        assert!(meta_line(&r).starts_with("지식 \u{00b7} claude-code"), "{}", meta_line(&r));
     }
 
     #[test]
@@ -429,7 +439,7 @@ mod tests {
 
     #[test]
     fn fr_l2_meta_line_joins_agent_model_and_account() {
-        assert_eq!(meta_line(&row()), "claude-code \u{00b7} opus \u{00b7} 서버 로그인");
+        assert_eq!(meta_line(&row()), "에이전트 \u{00b7} claude-code \u{00b7} opus \u{00b7} 서버 로그인");
     }
 
     #[test]

@@ -140,6 +140,9 @@ pub struct NewSession {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub title: String,
+    /// 지식 or 에이전트 (FR-S19). Team members, schedules and forks of agent conversations are
+    /// `Agent`; a project conversation takes the mode its starter chose.
+    pub chat_mode: crate::store::ChatMode,
 }
 
 /// A running agent plus the sender into its event pump. Session-originated events (user
@@ -740,6 +743,7 @@ impl Sessions {
             new.model.as_deref(),
             &new.title,
             choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+            new.chat_mode,
         )?;
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.

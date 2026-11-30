@@ -44,6 +44,7 @@ fn new_session(title: &str, cwd: &std::path::Path) -> NewSession {
         cwd: cwd.into(),
         model: None,
         title: title.into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 

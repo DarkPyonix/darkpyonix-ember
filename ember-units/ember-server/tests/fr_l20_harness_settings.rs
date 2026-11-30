@@ -311,7 +311,7 @@ async fn fr_l20c_default_model_and_mode_apply_to_new_sessions() {
     let app = ember_server::api::router(s.clone());
     put(&app, "claude-code", json!({ "model": "haiku", "mode": "edits" })).await;
     let create = |extra: Value| {
-        let mut b = json!({ "project": "p", "agent": "claude-code", "cwd": "/tmp" });
+        let mut b = json!({ "project": "p", "agent": "claude-code", "chat_mode": "agent", "cwd": "/tmp" });
         for (k, v) in extra.as_object().unwrap() {
             b[k] = v.clone();
         }

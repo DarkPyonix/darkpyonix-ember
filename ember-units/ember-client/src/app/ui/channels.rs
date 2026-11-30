@@ -1327,7 +1327,7 @@ mod layout_tests {
         let mk = |id: &str, project: &str, title: &str, archived: bool| -> crate::core::wire::SessionRecord {
             serde_json::from_value(serde_json::json!({
                 "id": id, "project": project, "agent": "codex", "cwd": "/", "status": "idle",
-                "title": title, "created_at": 0, "updated_at": 0, "last_seq": 0, "archived": archived
+                "title": title, "created_at": 0, "updated_at": 0, "chat_mode":"agent","last_seq":0, "archived": archived
             })).unwrap()
         };
         let list = vec![mk("a", "core", "작업", false), mk("b", "core", "", false), mk("c", "core", "x", true), mk("d", "other", "y", false)];

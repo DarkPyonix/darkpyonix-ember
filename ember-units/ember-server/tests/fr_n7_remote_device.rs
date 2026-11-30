@@ -288,7 +288,7 @@ fn assert_not_denied(got: &(StatusCode, serde_json::Value), what: &str) {
 }
 
 fn new_session() -> serde_json::Value {
-    serde_json::json!({ "agent": "scripted", "cwd": "/tmp" })
+    serde_json::json!({ "agent": "scripted", "chat_mode": "agent", "cwd": "/tmp" })
 }
 
 /// Rows from before the migration, and new rows, are `full`.

@@ -237,6 +237,8 @@ pub struct SessionRow {
     pub status: LauncherStatus,
     pub pinned: bool,
     pub archived: bool,
+    /// 지식 or 에이전트 (FR-S19); the list shows it (FR-L42).
+    pub chat_mode: crate::core::wire::ChatMode,
 }
 
 /// Labels for account ids (`label (agent)`), from `GET /accounts`.
@@ -287,6 +289,7 @@ pub fn session_row(state: &State, id: &str, cx: &RowContext<'_>) -> Option<Sessi
         status: v.status,
         pinned: r.pinned,
         archived: r.archived,
+        chat_mode: r.chat_mode,
     })
 }
 
@@ -732,6 +735,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         }
     }
 

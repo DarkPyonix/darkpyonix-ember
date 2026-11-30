@@ -1000,6 +1000,7 @@ impl Scheduler {
                             cwd: s.cwd.clone().unwrap_or_default().into(),
                             model: None,
                             title,
+                            chat_mode: crate::store::ChatMode::Agent,
                         },
                         s.account_id.as_deref(),
                     )

@@ -111,6 +111,7 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            chat_mode: ember_client::core::wire::ChatMode::Agent,
         })
         .await
         .unwrap()
@@ -123,6 +124,7 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
             cwd: std::env::temp_dir(),
             model: None,
             title: "B".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap()
         .id;
@@ -223,6 +225,7 @@ async fn push_retries_with_backoff_until_server_comes_up() {
             cwd: std::env::temp_dir(),
             model: None,
             title: "t".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap()
         .id;
@@ -283,6 +286,7 @@ async fn metadata_and_assignment_reach_a_second_client_by_push() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            chat_mode: ember_client::core::wire::ChatMode::Agent,
         })
         .await
         .unwrap()
@@ -360,6 +364,7 @@ async fn fr_l26_archive_and_delete_through_the_client() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: None,
+            chat_mode: ember_client::core::wire::ChatMode::Agent,
         })
         .await
         .unwrap()

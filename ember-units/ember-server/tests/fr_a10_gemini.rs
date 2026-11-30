@@ -123,6 +123,7 @@ fn session(env: &[(&str, &str)]) -> Fx {
             cwd: cwd.path().to_path_buf(),
             model: None,
             title: "t".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap();
     Fx { app, sessions, id: rec.id, _cwd: cwd }

@@ -2486,6 +2486,12 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     use_leases_cr(std::slice::from_ref(&sid), focus.as_deref());
     let wide = window.class == compose_rust::WindowSizeClass::Expanded;
 
+    // FR-L42: the top bar shows 지식 or 에이전트.
+    let chat_mode = {
+        let _ = ui.live.launcher.get();
+        services().client.read(|s| s.session(&sid).map(|v| v.record.chat_mode))
+    };
+
     let member_info = {
         let _ = ui.live.launcher.get();
         services().client.read(|s| {
@@ -2554,6 +2560,9 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                         );
                                     } else {
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                    }
+                                    if let Some(m) = chat_mode {
+                                        Pill(m.label(), PillTone::Grey, true);
                                     }
                                     super::conversation::SessionComputerMenu(&sid_comp, true);
                                     super::conversation::ConversationActionsMenu(&sid_actions);
@@ -4280,6 +4289,8 @@ pub(super) fn NewMemberSheet(
                 cwd,
                 model: chosen_opt.model_id(),
                 title: Some(r_title),
+                // A team member is an agent conversation (FR-S19).
+                chat_mode: crate::core::wire::ChatMode::Agent,
                 account: None,
                 // FR-L16a: the server starts the session in this mode (bypass included).
                 mode: Some(chosen_mode.key().to_string()),
@@ -5310,6 +5321,13 @@ pub fn phone_header_title_max_w(window_w: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// FR-L42: the single view's top bar shows the conversation's mode as a pill.
+    #[test]
+    fn fr_l42_the_single_view_top_bar_shows_the_chat_mode() {
+        let prod = include_str!("session.rs").split("mod tests {").next().unwrap();
+        assert!(prod.contains("Pill(m.label(), PillTone::Grey, true);"));
+    }
+
     #[test]
     fn fr_l18_phone_header_keeps_icon_buttons_instead_of_a_folded_menu() {
         let src = include_str!("session.rs").split("mod tests {").next().unwrap();

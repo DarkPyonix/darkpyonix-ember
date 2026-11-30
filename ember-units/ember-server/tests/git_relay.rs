@@ -69,6 +69,7 @@ fn new_session(s: &Sessions, project: &str, cwd: &str) -> String {
         cwd: cwd.into(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     })
     .unwrap()
     .id

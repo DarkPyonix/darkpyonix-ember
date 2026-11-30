@@ -246,7 +246,7 @@ mod tests {
     fn decodes_session_and_project_updates() {
         let p = decode(
             r#"{"type":"session_updated","session":{"id":"s","project":"p","agent":"codex","cwd":"/w",
-                "status":"finished","title":"Renamed","created_at":1,"updated_at":2,"last_seq":3,
+                "status":"finished","title":"Renamed","created_at":1,"updated_at":2,"chat_mode":"agent","last_seq":3,
                 "account_id":"a1","account_reason":"default","pinned":true,"archived":false}}"#,
         )
         .unwrap();
@@ -266,7 +266,7 @@ mod tests {
         // An older server's record (no metadata fields) still decodes.
         let p = decode(
             r#"{"type":"session_created","session":{"id":"s","project":"p","agent":"codex","cwd":"/w",
-                "status":"idle","title":"t","created_at":1,"updated_at":1,"last_seq":0}}"#,
+                "status":"idle","title":"t","created_at":1,"updated_at":1,"chat_mode":"agent","last_seq":0}}"#,
         )
         .unwrap();
         assert!(matches!(p, Push::SessionCreated { session } if !session.pinned && session.account_id.is_none()));

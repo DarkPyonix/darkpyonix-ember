@@ -100,7 +100,7 @@ async fn fr_n5_letify_dropping_a_connection_ends_it_for_the_peer() {
 /// accepted side right after the handshake, or an initiated one) used to stay open on both ends, so
 /// neither the client nor the accepted side ever saw the close. Closing at once after `accept` is the
 /// shape that hits the window; repeating it makes a rare ordering likely. Every round must end both
-/// sides within 5 s (a lost close would take 45 or 300 s).
+/// sides within 5 s (a lost close would take 45 s or 1 h).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fr_n5_letify_closing_right_after_accept_ends_both_sides_every_time() {
     for round in 0..60 {
@@ -146,7 +146,7 @@ async fn fr_n5_letify_transport_close_ends_connections() {
     let accepted = listener.accept().await.unwrap();
     let closed_at = std::time::Instant::now();
     b.close().await;
-    // A lost Close frame would take the client 45 s (dead path) or 300 s (resume window) to
+    // A lost Close frame would take the client 45 s (dead path) or 3600 s (resume window) to
     // notice, so a 5 s miss is either that or a runner stall. Say which one in the failure (#411):
     // how long it took, what path the client thought it had, and what the accepted side saw.
     if tokio::time::timeout(Duration::from_secs(5), conn.closed()).await.is_err() {

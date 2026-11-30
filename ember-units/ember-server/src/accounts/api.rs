@@ -88,6 +88,8 @@ struct AccountView {
     #[serde(flatten)]
     account: Account,
     limited: bool,
+    /// The reported usage that still counts now (FR-L20d); `null` when none or reset.
+    used_percent_now: Option<u8>,
     tokens_today: u64,
     login: LoginInstructions,
 }
@@ -96,6 +98,7 @@ fn view(a: &Accounts, account: Account) -> ApiResult<AccountView> {
     let tokens_today = a.tokens_today()?.get(&account.id).copied().unwrap_or(0);
     Ok(AccountView {
         limited: account.limited_at(now_ms()),
+        used_percent_now: account.used_at(now_ms()),
         tokens_today,
         login: a.login_instructions(&account),
         account,

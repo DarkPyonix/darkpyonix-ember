@@ -848,6 +848,7 @@ enum GitFailureCode {
 message GitFailure {
   GitFailureCode code = 1;
   string message = 2;
+}
 
 // Listening TCP ports of processes under this node's running terminals and jobs.
 message ListPorts {}

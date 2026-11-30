@@ -214,10 +214,13 @@ async fn fr_n9_a_device_keeps_the_server_on_a_fixed_port_after_a_restart() {
 
 /// The binary as the main server with its relay role on `relay_port` (`EMBER_SERVER_RELAY_PORT`;
 /// the address observer on a free loopback UDP port, so it does not need the relay's port free on
-/// UDP too) and no fixed transport port, so its direct port is random.
+/// UDP too) and no fixed transport port, so its direct port is random. It advertises loopback
+/// (`EMBER_LETIFY_ADVERTISE`, a closed port), so the line it prints names `127.0.0.1` for the relay
+/// instead of the `<host>` placeholder a server bound on `0.0.0.0` with no known address prints.
 fn main_server_options(relay_port: u16) -> server_bin::Options {
     let mut opts = server_bin::transport_options();
     opts.env.extend([
+        ("EMBER_LETIFY_ADVERTISE".to_string(), format!("127.0.0.1:{}", free_tcp_port())),
         ("EMBER_SERVER_RELAY".to_string(), "on".to_string()),
         ("EMBER_SERVER_RELAY_PORT".to_string(), relay_port.to_string()),
         ("EMBER_LETIFY_QAD_LISTEN".to_string(), "127.0.0.1:0".to_string()),
@@ -275,12 +278,12 @@ async fn fr_n9_a_device_with_only_the_relay_line_reaches_the_server() {
     let lost = letify_device(key.clone(), &wrong).await;
     assert_eq!(tokio::time::timeout(WAIT, device_link::check(&lost.api())).await.unwrap(), Err(UNREACHABLE));
 
-    // The server restarts: same key, same relay port, a new direct port.
-    let old_direct = info.addr.direct.clone();
+    // The server restarts: same key, same relay port, and a random direct port again (it
+    // advertises the fixed loopback address, so its reported address does not show the port).
     srv.restart(&opts).await;
     let after = srv.transport_info().await;
     assert_eq!(after.peer, id);
-    assert_ne!(after.addr.direct, old_direct, "a new direct port");
+    assert_eq!(after.device_line.as_deref(), Some(line.as_str()), "the same line after a restart");
 
     // A fresh bind of the app side with the unchanged setting, as after an app restart.
     let again = letify_device(key, &setting).await;

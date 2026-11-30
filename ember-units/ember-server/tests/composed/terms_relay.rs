@@ -20,6 +20,8 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "compose/mod.rs"]
+mod compose;
 #[path = "mem_node/mod.rs"]
 mod mem_node;
 use mem_node::MemNet;
@@ -62,7 +64,7 @@ struct Server {
 async fn start_server(store: Arc<Store>, mem: &MemNet) -> Server {
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
     let sessions = Sessions::new(store.clone(), adapters);
-    let computers = mem.computers(Registry::new(store));
+    let computers = compose::composed(mem.computers(Registry::new(store)), Default::default());
     let app = computers::terms::router(computers.clone()).merge(computers::api::router(computers, sessions));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = listener.local_addr().unwrap().to_string();

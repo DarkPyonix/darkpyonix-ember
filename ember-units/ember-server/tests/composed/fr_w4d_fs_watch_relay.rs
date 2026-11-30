@@ -24,6 +24,8 @@ use futures::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "compose/mod.rs"]
+mod compose;
 #[path = "mem_node/mod.rs"]
 mod mem_node;
 use mem_node::MemNet;
@@ -173,7 +175,10 @@ async fn fr_w4d_relay_unknown_computer_is_404_and_a_bad_origin_403() {
 
 #[tokio::test]
 async fn fr_w4d_relay_local_computer_reaches_the_in_process_node() {
-    let c = Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector());
+    let c = compose::composed(
+        Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
+        Default::default(),
+    );
     let app = computers::fs::router(c);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = l.local_addr().unwrap().to_string();

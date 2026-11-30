@@ -26,6 +26,8 @@ use ember_server::store::Store;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "compose/mod.rs"]
+mod compose;
 #[path = "mem_node/mod.rs"]
 mod mem_node;
 use mem_node::MemNet;
@@ -576,7 +578,7 @@ async fn fr_w4_fs_relay_errors_map_unknown_404_unreachable_502() {
 async fn fr_w4_fs_relay_local_computer_reaches_the_in_process_node() {
     within(async {
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let computers = Computers::new(Registry::new(store), computers::default_connector());
+        let computers = compose::composed(Computers::new(Registry::new(store), computers::default_connector()), Default::default());
         let app = computers::fs::router(computers);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());

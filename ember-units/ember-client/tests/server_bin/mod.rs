@@ -166,6 +166,26 @@ impl Server {
     }
 }
 
+impl Server {
+    /// Stops the binary as a service manager does: SIGTERM, so it closes its transport sessions
+    /// and a device's live link learns at once, then a kill if it has not exited in 10 s. Windows
+    /// has no SIGTERM for a child: a kill.
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status();
+            for _ in 0..100 {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -262,8 +282,7 @@ impl Server {
     /// the same HTTP address and, with `opts.transport`, the same transport port as before;
     /// `opts.env` is applied after that, as in [`start`].
     pub async fn restart(&mut self, opts: &Options) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
         let bin = binary().expect("a binary, since the server ran");
         let mut cmd = Command::new(&bin);
         cmd.env("EMBER_DATA_DIR", &self.data_dir)

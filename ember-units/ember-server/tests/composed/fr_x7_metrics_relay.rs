@@ -2,6 +2,8 @@
 //! real `ember_node` and a real server listener.
 //! The node is on the in-memory transport, registered by its peer id (FR-X9h).
 
+#[path = "compose/mod.rs"]
+mod compose;
 #[path = "mem_node/mod.rs"]
 mod mem_node;
 
@@ -71,7 +73,7 @@ async fn fr_x7_metrics_relay_returns_the_node_sample_and_errors_map() {
 async fn fr_x7_metrics_relay_answers_for_the_local_computer_from_the_in_process_node() {
     within(async {
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let computers = Computers::new(Registry::new(store), computers::default_connector());
+        let computers = compose::composed(Computers::new(Registry::new(store), computers::default_connector()), Default::default());
         let app = computers::metrics::router(computers);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -119,7 +121,7 @@ async fn fr_x7a_load_lists_every_computer_and_an_unreachable_one_without_numbers
         let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap());
 
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let computers = mem.computers(Registry::new(store));
+        let computers = compose::composed(mem.computers(Registry::new(store)), Default::default());
         let up = computers.register("box", &node.addr).unwrap();
         // No node answers for this peer id.
         let down = computers.register("gone", &mem_node::nobody()).unwrap();

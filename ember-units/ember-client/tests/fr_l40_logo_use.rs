@@ -59,18 +59,25 @@ fn fr_l40_full_logo_only_in_the_editor_top_bar() {
 
 #[test]
 fn fr_l40_app_icon_only_in_the_icon_bundle() {
-    for asset in ["brand/app-icon.svg", "brand/favicon.svg"] {
+    for asset in ["brand/app-icon.svg", "brand/app-icon.png", "brand/app-icon.ico", "brand/favicon.svg"] {
         assert!(
             files_naming(asset).is_empty(),
             "a screen names the app icon {asset}: {:?} (FR-L40: it is the taskbar/dock icon only)",
             files_naming(asset)
         );
     }
+    // The icon bundle is Dioxus.toml's [bundle] icon: app-icon.png and app-icon.ico, rendered from
+    // app-icon.svg, which every packager reads; the release workflow passes the same PNG.
+    let dioxus = std::fs::read_to_string(app_dir().join("Dioxus.toml")).expect("Dioxus.toml");
+    assert!(
+        dioxus.contains("icon = [\"assets/brand/app-icon.png\", \"assets/brand/app-icon.ico\"]"),
+        "the package icon bundle no longer names app-icon.png and app-icon.ico"
+    );
     let workflow = app_dir().join("../../.github/workflows/publish-release.yml");
     let workflow = std::fs::read_to_string(workflow).expect("publish-release.yml");
     assert!(
-        workflow.contains("ember-units/ember-client/assets/brand/app-icon.svg"),
-        "the release icon bundle no longer packs app-icon.svg"
+        workflow.contains("ember-units/ember-client/assets/brand/app-icon.png"),
+        "the release workflow no longer packs app-icon.png"
     );
 }
 

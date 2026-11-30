@@ -1992,8 +1992,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn fr_l27_5_a_real_send_sheet_offers_the_native_picker() {
+        if !FILE_PICKER_AVAILABLE {
+            return; // no native dialog on this OS in the pinned toolkit (compose-rust#483)
+        }
         let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {

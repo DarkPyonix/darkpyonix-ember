@@ -155,6 +155,15 @@ async fn serve_main() -> anyhow::Result<()> {
         ) {
             denied.push(std::path::absolute(&ose).unwrap_or(ose));
         }
+        // The unix socket directory holds the shim and PTY keeper sockets (FR-D3a). It is made
+        // here, before any agent starts, so the OS sandbox can hide it (bwrap hides only what
+        // exists); agents reach only its `agent/` subdirectory (`sandbox::allowed_for`).
+        #[cfg(unix)]
+        {
+            let sockets = ember_platform::socket::dir();
+            ember_platform::socket::ensure_private_dir(&sockets)?;
+            denied.push(sockets);
+        }
         ember_server::sandbox::install(ember_server::sandbox::from_env(denied));
     }
     // Agents run under per-session shims and outlive this server (FR-S8, EMBER_SESSION_SHIM=off
@@ -163,7 +172,7 @@ async fn serve_main() -> anyhow::Result<()> {
         Some(bin) if ember_server::agents::proc::shim_enabled() => {
             let dir = data_dir.join("shims");
             ember_server::session_shim::private_dir(&dir)?;
-            let rt = ember_server::agents::proc::ShimRuntime { bin, dir, store: store.clone() };
+            let rt = ember_server::agents::proc::ShimRuntime { bin, dir, sockets: None, store: store.clone() };
             ember_server::agents::proc::install_runtime(rt.clone());
             Some(rt)
         }
@@ -321,7 +330,7 @@ async fn serve_main() -> anyhow::Result<()> {
     // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|auto).
     // Opened like every other node client, so computers registered by peer mount too.
     if let Some(mounts) = computers::mount::ProjectMounts::from_env(computers.node_fs()) {
-        if let Err(e) = computers.enable_mounts(mounts) {
+        if let Err(e) = computers.enable_mounts(mounts, None) {
             tracing::warn!("project mount disabled: {e:#}");
         }
     } else {

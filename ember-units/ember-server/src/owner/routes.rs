@@ -178,6 +178,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("PUT", "/api/hub/sync-devices", Owner),
     ("GET", "/api/ide/extensions/search", Token),
     ("GET", "/api/integrations/github", Token),
+    ("GET", "/api/knowledge-agents", Token),
     ("GET", "/api/mcp", Token),
     ("POST", "/api/mcp", Owner),
     ("DELETE", "/api/mcp/{id}", Owner),

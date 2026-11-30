@@ -110,9 +110,30 @@ async fn fr_s19_two_presses_make_two_agents_both_listed_on_the_conversation() {
     assert_eq!(detail["agents"].as_array().unwrap().len(), 2, "the detail carries the list too");
 }
 
+/// Start a session of `agent` and wait until its start was recorded as the `n`th.
+async fn start_session(s: &Sessions, app: &Router, seen: &Arc<Mutex<Vec<Option<String>>>>, agent: &str, n: usize) -> (String, String) {
+    let (st, rec) = create(app, "p", "agent", json!({ "agent_profile": agent })).await;
+    assert_eq!(st, StatusCode::CREATED, "{rec}");
+    let id = rec["id"].as_str().unwrap().to_string();
+    s.send(&id, "hi").await.unwrap();
+    wait_started(seen, n).await;
+    let got = seen.lock().unwrap()[n - 1].clone().expect("instructions were given");
+    (id, got)
+}
+
+/// The reference path the instructions name.
+fn named_path(instructions: &str) -> std::path::PathBuf {
+    let marker = "in the file ";
+    let at = instructions.find(marker).expect("the instructions name the file") + marker.len();
+    let rest = &instructions[at..];
+    std::path::PathBuf::from(rest[..rest.find(".md").expect("a .md file") + 3].to_string())
+}
+
 #[tokio::test]
-async fn fr_s19_a_session_of_either_agent_gets_the_conversation_as_reference() {
+async fn fr_s19_the_instructions_name_a_reference_file_holding_the_conversation() {
     let (s, app, seen) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    s.set_reference_dir(dir.path().to_path_buf());
     let k = knowledge(&s, &app).await;
     let mut agents = vec![];
     for (name, ins) in [("One", "Be brief."), ("Two", "Be thorough.")] {
@@ -120,22 +141,44 @@ async fn fr_s19_a_session_of_either_agent_gets_the_conversation_as_reference() {
         agents.push((a["id"].as_str().unwrap().to_string(), ins));
     }
     for (n, (agent, ins)) in agents.iter().enumerate() {
-        let (st, rec) = create(&app, "p", "agent", json!({ "agent_profile": agent })).await;
-        assert_eq!(st, StatusCode::CREATED, "{rec}");
-        let id = rec["id"].as_str().unwrap().to_string();
-        s.send(&id, "hi").await.unwrap();
-        wait_started(&seen, n + 1).await;
-        let got = seen.lock().unwrap()[n].clone().expect("instructions were given");
+        let (_, got) = start_session(&s, &app, &seen, agent, n + 1).await;
         assert!(got.contains(ins), "the agent's own instructions: {got}");
-        assert!(got.contains("What ships in 0.2?") && got.contains("The sidebar animation and chat modes."), "the conversation is the reference: {got}");
-        assert!(got.contains("Release notes"), "the reference is named: {got}");
-        for _ in 0..400 {
-            if s.store().session(&id).unwrap().unwrap().status == SessionStatus::Finished {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let path = named_path(&got);
+        assert!(path.starts_with(dir.path()), "{path:?}");
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(file.contains("What ships in 0.2?") && file.contains("The sidebar animation and chat modes."), "{file}");
+        assert!(!got.contains("What ships in 0.2?"), "the conversation is in the file, not the instructions");
     }
+}
+
+#[tokio::test]
+async fn fr_s19_a_conversation_over_24000_characters_arrives_whole() {
+    let (s, app, seen) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    s.set_reference_dir(dir.path().to_path_buf());
+    let k = knowledge(&s, &app).await;
+    let long = format!("START-{}-END", "x".repeat(30_000));
+    s.store().append(&k, &AgentEvent::AssistantMessage { text: long.clone() }).unwrap();
+    let (_, a) = call(&app, Method::POST, &format!("/api/sessions/{k}/agents"), Some(json!({ "name": "Long", "instructions": "" }))).await;
+    let (_, got) = start_session(&s, &app, &seen, a["id"].as_str().unwrap(), 1).await;
+    let file = std::fs::read_to_string(named_path(&got)).unwrap();
+    assert!(file.contains(&long), "the whole message is in the file");
+    assert!(file.contains("What ships in 0.2?"), "and the first message, which a tail would have cut");
+}
+
+#[tokio::test]
+async fn fr_s19_a_message_added_later_is_in_the_file_at_the_next_start() {
+    let (s, app, seen) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    s.set_reference_dir(dir.path().to_path_buf());
+    let k = knowledge(&s, &app).await;
+    let (_, a) = call(&app, Method::POST, &format!("/api/sessions/{k}/agents"), Some(json!({ "name": "Late", "instructions": "x" }))).await;
+    let agent = a["id"].as_str().unwrap().to_string();
+    let (_, first) = start_session(&s, &app, &seen, &agent, 1).await;
+    assert!(!std::fs::read_to_string(named_path(&first)).unwrap().contains("ADDED-LATER"));
+    s.store().append(&k, &AgentEvent::UserMessage { text: "ADDED-LATER".into() }).unwrap();
+    let (_, second) = start_session(&s, &app, &seen, &agent, 2).await;
+    assert!(std::fs::read_to_string(named_path(&second)).unwrap().contains("ADDED-LATER"));
 }
 
 #[tokio::test]
@@ -169,4 +212,21 @@ async fn fr_s19_a_session_names_an_agent_of_its_own_project_in_agent_mode() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "an agent runs as 에이전트");
     let (st, _) = create(&app, "p", "agent", json!({ "agent_profile": "nope" })).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "unknown agent");
+}
+
+/// First-class: the project's agents and the Agents screen list every made agent with the
+/// conversation it came from.
+#[tokio::test]
+async fn fr_s19_made_agents_are_listed_by_project_with_their_source() {
+    let (s, app, _) = fixture();
+    let k = knowledge(&s, &app).await;
+    let (_, a) = call(&app, Method::POST, &format!("/api/sessions/{k}/agents"), Some(json!({ "name": "Notes", "instructions": "" }))).await;
+    let (st, all) = call(&app, Method::GET, "/api/knowledge-agents", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let row = &all["agents"][0];
+    assert_eq!((row["id"].clone(), row["source_session"].clone(), row["source_title"].clone()), (a["id"].clone(), json!(k), json!("Release notes")));
+    let (_, mine) = call(&app, Method::GET, "/api/knowledge-agents?project=p", None).await;
+    assert_eq!(mine["agents"].as_array().unwrap().len(), 1);
+    let (_, other) = call(&app, Method::GET, "/api/knowledge-agents?project=other", None).await;
+    assert!(other["agents"].as_array().unwrap().is_empty());
 }

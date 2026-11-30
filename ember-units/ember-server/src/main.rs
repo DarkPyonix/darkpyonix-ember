@@ -302,6 +302,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
     let sessions = Sessions::new(store, adapters);
+    // The reference files of agents made from a 지식 conversation (FR-S19 (3)).
+    sessions.set_reference_dir(ember_node::ose::runtime_dir(&data_dir).join("knowledge-reference"));
     // Per-harness memory limits stored by the settings API (FR-L20, FR-S8).
     sessions.load_settings();
     accounts.install(&sessions);

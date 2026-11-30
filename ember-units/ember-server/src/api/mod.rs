@@ -79,6 +79,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).patch(patch_session))
         .route("/api/sessions/{id}/agents", get(list_agents).post(make_agent))
+        .route("/api/knowledge-agents", get(list_knowledge_agents))
         .route("/api/sessions/{id}/export", get(export_session))
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
@@ -263,6 +264,20 @@ async fn get_session(
 async fn list_agents(State(s): State<Arc<Sessions>>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
     s.store().session(&id)?.ok_or_else(|| SessionError::NotFound(id.clone()))?;
     Ok(Json(json!({ "agents": crate::knowledge_agents::of_conversation(s.store(), &id)? })))
+}
+
+#[derive(Deserialize)]
+struct KnowledgeAgentsQuery {
+    project: Option<String>,
+}
+
+/// FR-S19 (3): the agents made from 지식 conversations, of one project or of all, each with its
+/// source conversation: what the project screen and the Agents screen list.
+async fn list_knowledge_agents(
+    State(s): State<Arc<Sessions>>,
+    Query(q): Query<KnowledgeAgentsQuery>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(json!({ "agents": crate::knowledge_agents::listed(s.store(), q.project.as_deref())? })))
 }
 
 #[derive(Deserialize)]

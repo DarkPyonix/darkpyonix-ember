@@ -1,7 +1,8 @@
 //! The in-process node of this machine, behind a loopback listener (FR-W4, #455).
 //!
 //! Terminal attach is a WebSocket through [`NodeClient`], which needs a real URL, so the
-//! in-process `oneshot` of `api/git.rs` cannot carry it. This starts ONE node for the server's own
+//! in-process `oneshot` of `api/git.rs` cannot carry it. File operations reach the same node as
+//! work over in-process streams ([`LocalNode::work`], SPEC `FR-X9j`), not through the listener. This starts ONE node for the server's own
 //! machine on `127.0.0.1:0`, the first time the local computer's terminals are used (a server that
 //! never opens one binds nothing). Dropping the value aborts the accept task and closes the port.
 //!
@@ -32,6 +33,8 @@ use std::net::SocketAddr;
 use anyhow::Context;
 use ember_node::api::{self, Node};
 use ember_network::node_proto::client::NodeClient;
+use ember_network::transport::{RecvHalf, SendHalf};
+use ember_network::work::client::{OpenStream, WorkClient};
 use ember_node::config::{LocalEndpoint, NodeConfig};
 
 /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,
@@ -139,6 +142,7 @@ impl LocalNodeOptions {
 pub struct LocalNode {
     addr: SocketAddr,
     token: String,
+    work: WorkClient,
     terms: std::sync::Arc<ember_node::term::Terms>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -167,6 +171,7 @@ impl LocalNode {
         let node = Node::new(config)?;
         node.terms().set_max_running(MAX_LOCAL_TERMS);
         let terms = node.terms().clone();
+        let work = WorkClient::over_streams(InProcessStreams(ember_node::work::InProcess::new(node.clone())));
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let addr = std_listener.local_addr()?;
@@ -186,7 +191,7 @@ impl LocalNode {
                 tracing::warn!("local node stopped: {e}");
             }
         });
-        Ok(LocalNode { addr, token, terms, task })
+        Ok(LocalNode { addr, token, work, terms, task })
     }
 
     /// Graceful stop: save each running terminal's screen next to its record, so the next
@@ -199,7 +204,29 @@ impl LocalNode {
         self.addr
     }
 
+    /// The work client of this node: each unit of work runs on an in-process stream (SPEC
+    /// `FR-X9j`). Clones share the node's description.
+    pub fn work(&self) -> WorkClient {
+        self.work.clone()
+    }
+
     pub fn client(&self) -> anyhow::Result<NodeClient> {
         Ok(NodeClient::new_local(format!("http://{}", self.addr), self.token.clone())?)
+    }
+}
+
+/// The buffer of one in-process work stream in each direction: room for a few file chunks.
+const STREAM_BUFFER: usize = 256 * 1024;
+
+/// Opens each unit of work as an in-process stream to the local node's work receiver.
+struct InProcessStreams(ember_node::work::InProcess);
+
+impl OpenStream for InProcessStreams {
+    fn open(&self) -> futures::future::BoxFuture<'_, std::io::Result<(SendHalf, RecvHalf)>> {
+        let (ours, theirs) = tokio::io::duplex(STREAM_BUFFER);
+        self.0.serve(theirs);
+        let (recv, send) = tokio::io::split(ours);
+        let halves: (SendHalf, RecvHalf) = (Box::pin(send), Box::pin(recv));
+        Box::pin(async move { Ok(halves) })
     }
 }

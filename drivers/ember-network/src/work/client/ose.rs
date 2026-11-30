@@ -2,7 +2,7 @@ use std::path::Path;
 
 use tokio::io::AsyncWriteExt;
 
-use super::{read_output, refusal_error, transport_err, Result, WorkClient, WorkError, WorkStream};
+use super::{read_output, transport_err, Result, WorkClient, WorkError, WorkStream};
 use crate::transport::{Connection, RecvHalf, SendHalf};
 use crate::work::{
     self as wire, input, ose_relay_event, ose_relay_input, output, work, FrameReader, FrameWriter,
@@ -28,7 +28,7 @@ impl WorkClient {
             folder: folder.into(),
             target: target as i32,
         });
-        match self.open_ose(kind).await?.read().await? {
+        match self.start(kind).await?.read().await? {
             output::Kind::OseLaunched(launch) => Ok(launch),
             _ => Err(WorkError::Protocol("expected an OSE launch".into())),
         }
@@ -39,7 +39,7 @@ impl WorkClient {
         let kind = work::Kind::OseRelay(wire::OseRelayOpen {
             launch_id: id.into(),
         });
-        let mut stream = self.open_ose(kind).await?;
+        let mut stream = self.start(kind).await?;
         match stream.read().await? {
             output::Kind::OseRelayReady(_) => Ok(OseRelay(stream)),
             _ => Err(WorkError::Protocol("expected an admitted OSE relay".into())),
@@ -68,7 +68,7 @@ impl WorkClient {
     }
 
     async fn ose_extension(&self, kind: work::Kind) -> Result<(u16, Vec<u8>)> {
-        match self.open_ose(kind).await?.read().await? {
+        match self.start(kind).await?.read().await? {
             output::Kind::OseExtension(result) => {
                 let status = u16::try_from(result.status)
                     .map_err(|_| WorkError::Protocol("invalid OSE extension status".into()))?;
@@ -80,16 +80,6 @@ impl WorkClient {
         }
     }
 
-    async fn open_ose(&self, kind: work::Kind) -> Result<WorkStream> {
-        let encoding = self.encoding().await?;
-        let work = wire::Work {
-            kind: Some(kind.clone()),
-            context: Some(self.context()),
-            encoding: encoding as i32,
-        };
-        let compression = wire::compression(&work, &kind).map_err(refusal_error)?;
-        self.open(work, compression).await
-    }
 }
 
 /// An admitted OSE relay. Both halves can run independently after splitting.

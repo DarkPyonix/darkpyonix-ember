@@ -2,7 +2,7 @@ use std::path::Path;
 
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use ember_network::node_proto::editor::extension_spec;
+use ember_network::editor_config::extension_spec;
 
 use super::{input, out, output, policy_refusal, wire, Inputs, Node, Out, RefusalCode};
 use crate::editor_manager::{

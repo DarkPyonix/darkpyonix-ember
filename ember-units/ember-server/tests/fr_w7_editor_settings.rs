@@ -570,7 +570,7 @@ async fn fr_w7b_listing_default_ide_is_the_node_override_else_the_server() {
 
 /// FR-W7a: a node gets its settings when it is enrolled. Registering it (the path the API and the
 /// enrol registrar share) applies the effective record in the background, with no settings save:
-/// the node's own `GET /editor/settings` then shows the server's effective record and a report,
+/// the node's `EditorSettingsGet` work then shows the server's effective record and a report,
 /// and the server keeps the report.
 #[tokio::test]
 async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
@@ -589,7 +589,7 @@ async fn fr_w7a_an_enrolled_node_gets_the_effective_settings() {
     assert_eq!(ma.presets.lock().unwrap()[0].1["extensions"], json!([{ "id": "redhat.vscode-yaml" }]));
 
     // Asked straight over the transport, not through the server's routes.
-    let node = ember_network::node_proto::client::NodeClient::over_transport(s.mem.dialer(), a_addr);
+    let node = ember_network::work::client::WorkClient::new(s.mem.dialer(), a_addr);
     let deadline = Instant::now() + WAIT;
     let state = loop {
         let state = node.editor_settings().await.unwrap();

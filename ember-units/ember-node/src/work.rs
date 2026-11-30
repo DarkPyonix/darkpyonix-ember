@@ -1,10 +1,9 @@
-//! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`).
+//! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`, `FR-X9j`).
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec runs only here (its HTTP route is gone); terminals are served here and still over
-//! HTTP until their callers move, and the rest of the node answers over HTTP
-//! (`docs/design/NODE-WORK.md`).
+//! frames. Exec, files, Git and listening-port queries run on this service. Terminals still
+//! have an HTTP route until their callers move (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -28,8 +27,11 @@ use tokio::time::Instant;
 
 use crate::api::Node;
 use ember_platform::exec::{self, kill_group};
+use ember_platform::types::{ListeningPort, PortOwner, PortOwnerKind, PortScope};
 use crate::policy::PolicyError;
 
+mod git;
+mod files;
 mod ose;
 
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
@@ -91,6 +93,29 @@ pub fn serve_with(
     })
 }
 
+/// A node served in this process, such as ember-server's own computer (SPEC `FR-X9j`): each
+/// stream handed to [`InProcess::serve`] carries one unit of work, as a transport stream from the
+/// enrolled server would. Clones share the work ids the node holds.
+#[derive(Clone)]
+pub struct InProcess {
+    node: Node,
+    works: Arc<Works>,
+}
+
+impl InProcess {
+    pub fn new(node: Node) -> Self {
+        Self { node, works: Arc::new(Works::new(WorkTimes::default())) }
+    }
+
+    /// Carries out the unit of work `stream` holds, on a task of its own.
+    pub fn serve<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        tokio::spawn(handle(self.node.clone(), self.works.clone(), stream));
+    }
+}
+
 /// Carries out the one unit of work `stream` holds, then finishes the stream.
 async fn handle<S>(node: Node, works: Arc<Works>, stream: S)
 where
@@ -145,28 +170,144 @@ where
             ose::relay(&node, &request.launch_id, &mut inputs, &mut out).await;
             reading.abort();
         }
-        unary => {
-            let answer = match id {
-                Some(id) => match works.begin(id) {
-                    Unary::Run(running) => {
-                        let answer = unary_work(&node, unary).await;
-                        running.finish(answer.clone());
-                        answer
+        work::Kind::Egress(_) => {
+            let policy = node.egress_policy().clone();
+            if !policy.enabled {
+                let _ = out.send(&wire::refused(RefusalCode::ForbiddenPath,
+                    "egress is disabled on this node (EMBER_NODE_EGRESS)")).await;
+            } else if out.send(&self::out(output::Kind::PipeReady(wire::PipeReady {}))).await.is_ok() {
+                let Out { writer, frames } = out;
+                run_egress(policy, reader, writer, input_frames, frames).await;
+                return;
+            }
+        }
+        work::Kind::Git(start) => {
+            let mut frames = input_frames;
+            let mut payload = Vec::new();
+            let args = loop {
+                match frames.read::<_, wire::Input>(&mut reader).await {
+                    Ok(Some(wire::Input { kind: Some(input::Kind::Git(chunk)) })) => {
+                        match wire::git::append_chunk(&mut payload, chunk, wire::git::MAX_REQUEST) {
+                            Ok(false) => continue,
+                            Ok(true) => break wire::git::decode_arguments(&payload).map_err(|e| e.to_string()),
+                            Err(error) => break Err(error.to_string()),
+                        }
                     }
-                    Unary::Done(answer) => answer,
-                    // The same work is running for another stream: its result is this one's.
-                    Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
-                        Ok(answer) => answer.clone().expect("waited for a result"),
-                        Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
-                    },
-                    Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
-                },
-                None => unary_work(&node, unary).await,
+                    Ok(_) => break Err("expected another Git request chunk".into()),
+                    Err(error) => break Err(error.to_string()),
+                }
             };
+            let answer = match args {
+                Ok(args) => once(&works, id, async {
+                    let payload = wire::git::encode_reply(git::dispatch(&node, start, args).await);
+                    if payload.len() > wire::git::MAX_REPLY {
+                        wire::refused(RefusalCode::TooLarge, "Git reply exceeds the work limit")
+                    } else {
+                        // Cache the logical result as one value and frame it at the send boundary.
+                        self::out(output::Kind::Git(wire::GitChunk { data: payload, last: true }))
+                    }
+                }).await,
+                Err(error) => wire::refused(RefusalCode::BadFrame, error),
+            };
+            if let Some(output::Kind::Git(chunk)) = &answer.kind {
+                for chunk in wire::git::payload_chunks(&chunk.data) {
+                    if out.send(&self::out(output::Kind::Git(chunk))).await.is_err() {
+                        break;
+                    }
+                }
+            } else {
+                let _ = out.send(&answer).await;
+            }
+        }
+        // A watch is never deduplicated: it lives as long as its stream (FR-X9j).
+        work::Kind::FsWatch(watch) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            files::watch(&node, watch, &mut inputs, &mut out).await;
+            reading.abort();
+        }
+        // A read is not kept by its work id: it is read again (FR-X9j).
+        work::Kind::FsRead(read) => match files::read(&node, read).await {
+            Ok((head, data)) => {
+                let mut at = head.offset;
+                if out.send(&self::out(output::Kind::FileRead(head))).await.is_ok() {
+                    for chunk in wire::chunks(&data) {
+                        let frame = self::out(output::Kind::FileChunk(wire::FileChunk { offset: at, data: chunk.to_vec() }));
+                        if out.send(&frame).await.is_err() {
+                            break;
+                        }
+                        at += chunk.len() as u64;
+                    }
+                }
+            }
+            Err(refusal) => {
+                let _ = out.send(&refusal).await;
+            }
+        },
+        // A write takes its bytes first, then runs once per work id like unary work.
+        write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            let answer = match files::receive(&write, &mut inputs).await {
+                Ok(data) => once(&works, id, files::write(&node, write, data)).await,
+                Err(refusal) => refusal,
+            };
+            reading.abort();
+            let _ = out.send(&answer).await;
+        }
+        unary => {
+            let answer = once(&works, id, unary_work(&node, unary)).await;
             let _ = out.send(&answer).await;
         }
     }
     let _ = out.writer.shutdown().await;
+}
+
+async fn run_egress(
+    policy: Arc<crate::egress::EgressPolicy>,
+    reader: impl AsyncRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+    input: wire::FrameReader,
+    output: wire::FrameWriter,
+) {
+    let (near, socks) = tokio::io::duplex(2 * wire::MAX_CHUNK);
+    let (read, write) = tokio::io::split(near);
+    let bridge = async {
+        tokio::try_join!(
+            wire::pipe::receive_input(reader, write, input),
+            wire::pipe::send_output(read, writer, output),
+        )
+    };
+    let service = async move { crate::egress::serve_socks5(socks, crate::egress::SocksAuth::None, policy).await };
+    tokio::pin!(bridge, service);
+    tokio::select! {
+        _ = &mut bridge => {}
+        result = &mut service => {
+            // Drain the reply even after a SOCKS refusal.
+            if let Err(error) = result {
+                tracing::debug!("egress work: {error:#}");
+            }
+            let _ = bridge.await;
+        }
+    }
+}
+
+/// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
+/// already holds, the kept result, or the result of the same work running for another stream.
+async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire::Output>) -> wire::Output {
+    let Some(id) = id else { return run.await };
+    match works.begin(id) {
+        Unary::Run(running) => {
+            let answer = run.await;
+            running.finish(answer.clone());
+            answer
+        }
+        Unary::Done(answer) => answer,
+        // The same work is running for another stream: its result is this one's.
+        Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
+            Ok(answer) => answer.clone().expect("waited for a result"),
+            Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
+        },
+        Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
+    }
 }
 
 /// Answers a stream whose `Work` frame was not taken, in plain protobuf, and finishes it.
@@ -233,6 +374,45 @@ fn policy_refusal(error: &PolicyError) -> wire::Output {
     wire::refused(code, error.to_string())
 }
 
+/// Gather only the roots that belong to live node-managed processes.
+async fn list_ports(node: &Node) -> wire::PortList {
+    use ember_platform::ports::{listening, ports_supported, Root};
+
+    let mut roots = Vec::new();
+    for term in node.terms().list(&proto::TermListQuery::default()) {
+        if let (Some(pid), proto::TermState::Running) = (term.pid, term.state) {
+            roots.push(Root { pid, owner: PortOwner { kind: PortOwnerKind::Term, id: term.id } });
+        }
+    }
+    for job in node.jobs().list() {
+        if let (Some(pid), proto::JobState::Running) = (job.pid, job.state) {
+            roots.push(Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: job.id } });
+        }
+    }
+    let ports = listening(roots).await.into_iter().map(port_entry).collect();
+    wire::PortList { ports, supported: ports_supported() }
+}
+
+fn port_entry(port: ListeningPort) -> wire::ListeningPortEntry {
+    let scope = match port.scope {
+        PortScope::Loopback => wire::ListeningPortScope::Loopback,
+        PortScope::Lan => wire::ListeningPortScope::Lan,
+        PortScope::Any => wire::ListeningPortScope::Any,
+    };
+    let owner = match port.owner.kind {
+        PortOwnerKind::Term => wire::ListeningPortOwner::Term,
+        PortOwnerKind::Job => wire::ListeningPortOwner::Job,
+    };
+    wire::ListeningPortEntry {
+        port: u32::from(port.port),
+        scope: scope as i32,
+        process: port.process,
+        owner_kind: owner as i32,
+        owner_id: port.owner.id,
+        address: port.address,
+    }
+}
+
 fn no_term(id: &str) -> wire::Output {
     wire::refused(RefusalCode::NotFound, format!("no terminal session {id}"))
 }
@@ -248,6 +428,24 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             arch: std::env::consts::ARCH.into(),
             encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
         })),
+        work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
+        work::Kind::EditorSettingsGet(_) => {
+            match wire::editor_settings::encode_state(&node.editor_settings().state()) {
+                Ok(state) => out(output::Kind::EditorSettings(state)),
+                Err(error) => wire::refused(RefusalCode::Internal, error),
+            }
+        }
+        work::Kind::EditorSettingsPut(record) => {
+            let settings = match wire::editor_settings::decode_settings(record) {
+                Ok(settings) => settings,
+                Err(error) => return wire::refused(RefusalCode::BadRequest, error),
+            };
+            if let Err(error) = settings.validate() {
+                return wire::refused(RefusalCode::BadRequest, error);
+            }
+            let report = node.editor_settings().apply(node.editor().source(), settings).await;
+            out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
+        }
         work::Kind::OseLaunch(request) => ose::launch(node, request).await,
         work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
         work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
@@ -310,7 +508,26 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::OseRelay(_) => unreachable!("streaming kinds are handled apart"),
+        file @ (work::Kind::FsStat(_)
+        | work::Kind::FsLstat(_)
+        | work::Kind::FsList(_)
+        | work::Kind::FsMkdir(_)
+        | work::Kind::FsRemove(_)
+        | work::Kind::FsRename(_)
+        | work::Kind::FsSymlink(_)
+        | work::Kind::FsReadlink(_)
+        | work::Kind::FsSetattr(_)
+        | work::Kind::FsGlob(_)
+        | work::Kind::FsGrep(_)) => files::unary(node, file).await,
+        work::Kind::Exec(_)
+        | work::Kind::TermAttach(_)
+        | work::Kind::Git(_)
+        | work::Kind::Egress(_)
+        | work::Kind::OseRelay(_)
+        | work::Kind::FsRead(_)
+        | work::Kind::FsWrite(_)
+        | work::Kind::FsPwrite(_)
+        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

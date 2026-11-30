@@ -3,7 +3,8 @@
 //! mounted filesystem needs (lstat, readlink, symlink, mkdir, remove, rename, setattr, pwrite;
 //! ember server's project mount, `ember-units/ember-server/src/computers/mount`).
 //!
-//! All functions are blocking; the API layer runs them on the blocking pool.
+//! All functions are blocking; the work receiver (`crate::work`, SPEC `FR-X9j`) runs them on the
+//! blocking pool.
 //!
 //! Glob and grep use ripgrep's own libraries (`ignore`, `globset`, `grep-searcher`,
 //! `grep-regex`) in-process rather than shelling out to `rg`: `rg` is not installed on a stock
@@ -55,7 +56,9 @@ use ember_platform::fs::{io_errno, mtime_ms, sha256_bytes, sha256_reader};
 use ember_platform::fs::sha256_file;
 
 use crate::policy::PathPolicy;
-use ember_network::node_proto::*;
+
+mod types;
+pub use types::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FsError {
@@ -798,7 +801,7 @@ pub fn read(policy: &PathPolicy, req: &ReadRequest) -> Result<ReadResponse, FsEr
 /// Atomic write: the data goes to a temporary file in the target's directory, is flushed to disk
 /// and renamed over the target, so readers see the old or the new content, never a mix. An
 /// existing file's permission bits are kept. The precondition is checked immediately before the
-/// rename; callers serialise writes (the API holds one write lock) so the check-then-rename is
+/// rename; callers serialise writes (the work receiver holds one write lock) so the check-then-rename is
 /// atomic against other writes through this daemon, though not against other processes.
 ///
 /// On Unix the target directory is opened (`O_NOFOLLOW`) and checked once, and the existing

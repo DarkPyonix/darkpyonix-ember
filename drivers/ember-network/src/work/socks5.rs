@@ -1,8 +1,4 @@
-//! The SOCKS5 values of the node's `/egress` stream (SPEC FR-R1, RFC 1928) and the small SOCKS5
-//! client that speaks them.
-//!
-//! One `/egress` WebSocket carries a raw SOCKS5 byte stream. The node runs the SOCKS5 server
-//! side; the server's proxy and the tests run [`client_connect`].
+//! SOCKS5 framing shared by the node egress worker and the Ember proxy.
 
 use std::net::SocketAddr;
 use std::time::Duration;

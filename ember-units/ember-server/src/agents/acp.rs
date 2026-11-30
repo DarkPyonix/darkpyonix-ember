@@ -44,7 +44,7 @@
 //!   (each falling back to the other option of the same polarity). No matching option → the
 //!   `cancelled` outcome.
 //! - `fs/read_text_file`, `fs/write_text_file`: served on this server, or on the session's
-//!   computer through its node API when [`StartRequest::computer`] is set.
+//!   computer as file work (`FR-X9j`) when [`StartRequest::computer`] is set.
 //! - `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`,
 //!   `terminal/release`: commands run directly (argv, no shell), on this server or on the node
 //!   over its work wire (`FR-X9b`).
@@ -98,8 +98,8 @@
 //!
 //! # Another computer
 //!
-//! With [`StartRequest::computer`] set, `fs/*` and `terminal/*` go to that computer's node:
-//! files through its node API, commands over its work wire (`FR-X9b`). The
+//! With [`StartRequest::computer`] set, `fs/*` and `terminal/*` go to that computer's node as
+//! work: files (`FR-X9j`) and commands (`FR-X9b`). The
 //! agent process itself still runs here, so an agent's tools that do not use the ACP client
 //! methods read this server's filesystem; for those the project mount (`computers::mount`) is
 //! acquired for ACP sessions as for Claude Code.
@@ -113,9 +113,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use async_trait::async_trait;
-use ember_network::node_proto::client::NodeClient;
 use ember_network::work as wire;
-use ember_network::work::client::{Exec, WorkClient};
+use ember_network::work::client::{Exec, WorkClient, WorkError};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -952,7 +951,7 @@ impl RpcError {
         RpcError::new(code, format!("{what}: {e}"))
     }
 
-    fn node(e: &ember_network::node_proto::client::ClientError, what: &str) -> RpcError {
+    fn work(e: &WorkError, what: &str) -> RpcError {
         let code = if e.errno() == Some("ENOENT") { RESOURCE_NOT_FOUND } else { INTERNAL_ERROR };
         RpcError::new(code, format!("{what}: {e}"))
     }
@@ -1870,9 +1869,7 @@ fn choose_option(options: &[Value], decision: ApprovalDecision) -> Option<String
 struct Host {
     /// Default working directory for terminals.
     cwd: PathBuf,
-    node: Option<NodeClient>,
-    /// The work wire of the same computer, for commands; `None` on this server, or for a
-    /// computer that takes no work (FR-X9h).
+    /// The work wire of the session's computer, for files and commands; `None` on this server.
     work: Option<WorkClient>,
     terminals: Mutex<HashMap<String, Arc<Term>>>,
     /// Final output of released terminals, newest last.
@@ -1981,14 +1978,9 @@ fn signal_name(sig: i32) -> String {
 
 impl Host {
     fn new(cwd: PathBuf, computer: Option<super::RemoteComputer>) -> Host {
-        let (node, work) = match computer {
-            Some(c) => (Some(c.node), c.work),
-            None => (None, None),
-        };
         Host {
             cwd,
-            node,
-            work,
+            work: computer.map(|c| c.work),
             terminals: Mutex::new(HashMap::new()),
             released: Mutex::new(VecDeque::new()),
             next_terminal: AtomicU64::new(1),
@@ -2066,9 +2058,10 @@ impl Host {
     async fn read_text_file(&self, params: &Value) -> Reply {
         let path = abs_path_param(params)?;
         deny_data_dir(&path)?;
-        let text = match &self.node {
-            Some(node) => {
-                let r = node.read_file(&path).await.map_err(|e| RpcError::node(&e, &path.display().to_string()))?;
+        let text = match &self.work {
+            Some(work) => {
+                let read = wire::FsRead { path: path.display().to_string(), offset: 0, len: None, hash: false };
+                let r = work.fs_read(read).await.map_err(|e| RpcError::work(&e, &path.display().to_string()))?;
                 String::from_utf8_lossy(&r.data).into_owned()
             }
             None => {
@@ -2085,15 +2078,10 @@ impl Host {
         let path = abs_path_param(params)?;
         deny_data_dir(&path)?;
         let content = str_param(params, "content")?;
-        match &self.node {
-            Some(node) => {
-                let req = ember_network::node_proto::WriteRequest {
-                    path: path.clone(),
-                    data: content.as_bytes().to_vec(),
-                    expect: None,
-                    create_parents: true,
-                };
-                node.write(&req).await.map_err(|e| RpcError::node(&e, &path.display().to_string()))?;
+        match &self.work {
+            Some(work) => {
+                let write = wire::FsWrite { path: path.display().to_string(), create_parents: true, ..Default::default() };
+                work.fs_write(write, content.as_bytes()).await.map_err(|e| RpcError::work(&e, &path.display().to_string()))?;
             }
             None => {
                 if let Some(parent) = path.parent() {
@@ -2132,11 +2120,8 @@ impl Host {
             exit: watch::Sender::new(None),
             kill: Notify::new(),
         });
-        match &self.node {
-            Some(_) => {
-                let work = self.work.as_ref().ok_or_else(|| {
-                    RpcError::internal("terminal/create: this computer was registered without a peer id and takes no work")
-                })?;
+        match &self.work {
+            Some(work) => {
                 let mut argv = vec![command];
                 argv.extend(args);
                 let start = wire::ExecStart {

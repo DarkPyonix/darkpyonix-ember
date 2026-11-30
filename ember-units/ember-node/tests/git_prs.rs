@@ -9,7 +9,8 @@ use std::sync::Once;
 mod common;
 
 use ember_node::git::git_prs::{check_class, merge_gate, parse_prs, CheckClass, GitPrChecks, GitPrReview, GitPrState};
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn scratch() -> PathBuf {
@@ -35,8 +36,8 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A repository, a plain (non-repository) directory, the node's URL for `/git/prs` and a client.
-struct Fixture { _dir: tempfile::TempDir, repo: PathBuf, plain: tempfile::TempDir, url: String, client: reqwest::Client }
+/// A repository, a plain (non-repository) directory, a work client.
+struct Fixture { _dir: tempfile::TempDir, repo: PathBuf, plain: tempfile::TempDir, client: ember_network::work::client::WorkClient }
 
 async fn setup() -> Fixture {
     install_fake_gh();
@@ -46,17 +47,13 @@ async fn setup() -> Fixture {
     let plain = tempfile::Builder::new().prefix("n").tempdir_in(scratch()).unwrap();
     let roots = vec![repo.clone(), plain.path().canonicalize().unwrap()];
     let node = Node::new(NodeConfig::new("token", roots)).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/git/prs", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { _dir: dir, repo, plain, url, client: reqwest::Client::new() }
+    let work = ember_node::work::local_client(node);
+    Fixture { _dir: dir, repo, plain, url, client: ember_network::work::client::WorkClient::new() }
 }
 
 impl Fixture {
     async fn post(&self, body: Value) -> (u16, Value) {
-        let response = self.client.post(&self.url).bearer_auth("token").json(&body).send().await.unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap())
+        git_support::call(&self.client, "prs", body).await
     }
 
     fn gh_args(&self) -> Vec<String> {

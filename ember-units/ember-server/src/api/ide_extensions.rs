@@ -10,7 +10,7 @@
 //! The local computer's OSE is this server's. A registered computer's OSE runs on its node:
 //! install and uninstall use the node work protocol, and the manager's status and body are
 //! returned unchanged. A node that cannot be reached produces 502. An unknown computer is 404. The id and version are
-//! checked against a strict pattern (`ember_network::node_proto::editor::extension_spec`): no VSIX paths, no URLs, nothing
+//! checked against a strict pattern (`ember_network::editor_config::extension_spec`): no VSIX paths, no URLs, nothing
 //! that starts with `-`. The OSE binary runs directly (no shell) with the computer's data dir;
 //! at most one install or uninstall per computer runs at a time (a second answers 409); a run is
 //! killed after 120 s (child and process group). The OSE child gets a cleared environment
@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 
 use crate::computers::{Computers, LOCAL};
 use ember_node::ose::{valid_computer_id, InstallError, OseManager};
-use ember_network::node_proto::editor::extension_spec;
+use ember_network::editor_config::extension_spec;
 
 /// The gallery the OSE installs from (`.github/scripts/ose/README.md`, `extensionsGallery`).
 pub const OPEN_VSX: &str = "https://open-vsx.org";
@@ -313,7 +313,7 @@ async fn install_on_node(st: &St, computer: &str, body: &[u8]) -> Response {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad request body: {e}")),
     };
-    let node = match super::ide::ide_work_client(&st.computers, computer) {
+    let node = match st.computers.work(computer) {
         Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };
@@ -326,7 +326,7 @@ async fn uninstall_on_node(st: &St, computer: &str, extension: &str) -> Response
     if let Err(m) = extension_spec(extension, None) {
         return error(StatusCode::BAD_REQUEST, m);
     }
-    let node = match super::ide::ide_work_client(&st.computers, computer) {
+    let node = match st.computers.work(computer) {
         Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };

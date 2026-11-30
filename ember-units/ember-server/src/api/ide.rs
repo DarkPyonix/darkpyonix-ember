@@ -63,7 +63,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ember_node::editor_manager::{EditorRelays, ManagerError, ManagerSource, RelayLookupError, OSE_RUNTIME};
-use ember_network::work::client::{OseRelay, WorkClient, WorkError};
+use ember_network::work::client::{OseRelay, WorkError};
 use ember_network::work::{ose_relay_event, OseLaunched, OseTarget, RefusalCode};
 use futures::{SinkExt, StreamExt};
 
@@ -738,14 +738,8 @@ pub fn connection_from_node(id: &str, launch: OseLaunched) -> Result<EmberOseCon
     Ok(connection_of(id, &launch.launch_id, launch.path, launch.ticket, launch.ose_commit))
 }
 
-/// The work client of a registered node whose editor is on a remote computer.
-pub(super) fn ide_work_client(computers: &Computers, id: &str) -> anyhow::Result<WorkClient> {
-    let computer = computers.registry().get(id)?.ok_or_else(|| anyhow::anyhow!("unknown computer {id}"))?;
-    crate::computers::work_client(&computer, computers.dialer())
-}
-
 async fn launch_on_node(computers: &Computers, id: &str, folder: &str, target: OseTarget) -> Result<OseLaunched, WorkError> {
-    let node = ide_work_client(computers, id).map_err(|error| WorkError::Transport(format!("{error:#}")))?;
+    let node = computers.work(id).map_err(|error| WorkError::Transport(format!("{error:#}")))?;
     tokio::time::timeout(NODE_OSE_START_TIMEOUT, node.ide_ose_for(folder, target))
         .await
         .map_err(|_| WorkError::Transport("the node did not answer the OSE launch in time".into()))?
@@ -769,7 +763,7 @@ async fn node_relay(computers: &Computers, computer: &str, launch_id: &str, ws: 
     if !safe_launch_id(launch_id) {
         return error(StatusCode::NOT_FOUND, format!("unknown OSE launch: {launch_id}"));
     }
-    let node = match ide_work_client(computers, computer) {
+    let node = match computers.work(computer) {
         Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };

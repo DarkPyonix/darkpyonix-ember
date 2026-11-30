@@ -50,7 +50,7 @@ pub struct EditorExtension {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `/editor/settings`
+// Settings
 
 /// The longest script kept.
 pub const SCRIPT_MAX: usize = 64 * 1024;

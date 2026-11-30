@@ -15,7 +15,7 @@ function sIp(c){return (SX.ips||{})[c]||"192.168.0.10"}
 var stQ="", stClosed=JSON.parse(lsGet("ember-mock-stclosed","{}")||"{}");
 function stItem(s){
  return '<div class="sthread'+(sessView==="single"&&cur&&s.id===cur.id?" on":"")+'" data-open="'+s.id+'" data-sdrag="'+s.id+'" title="'+esc(mname(s)+" · "+s.title)+'">'+bot(s,26)+
- '<span class="col st-txt"><span class="st-n ellipsis">'+esc(mname(s))+'</span><span class="st-s ellipsis">'+esc(s.title)+'</span></span>'+sdot(s.status)+'</div>'}
+ '<span class="col st-txt"><span class="st-n ellipsis">'+esc(mname(s))+'</span><span class="st-s ellipsis">'+esc(s.title)+'</span></span>'+rsm(s,1)+sdot(s.status)+'</div>'}
 function renderSTab(){
  var el=$("#stlist"); if(!el) return; var q=stQ.toLowerCase(), html="";
  D.projects.forEach(function(p){
@@ -55,7 +55,7 @@ function tabsHtml(){
 /* ---------- multi view ---------- */
 function paneInner(s){
  var o=cur; cur=s; var mode=paneMode[s.id]||"chat", busy=s.status==="run"||s.status==="wait";
- var h='<div class="pane-h" data-pdrag="'+s.id+'" title="끌어서 옮기기">'+SGRIP+bot(s,28)+'<span class="col spacer" style="min-width:0"><b class="ellipsis" title="'+esc(s.title)+'">'+esc(mname(s))+'</b><span class="small muted ellipsis">'+esc(s.title)+'</span></span><span class="ph-pill">'+pill(s.status)+'</span><span class="ph-dot" title="'+ST[s.status][0]+'" aria-label="'+ST[s.status][0]+'">'+sdot(s.status)+'</span>'+
+ var h='<div class="pane-h" data-pdrag="'+s.id+'" title="끌어서 옮기기">'+SGRIP+bot(s,28)+'<span class="col spacer" style="min-width:0"><b class="ellipsis" title="'+esc(s.title)+'">'+esc(mname(s))+'</b><span class="small muted ellipsis">'+esc(s.title)+'</span></span><span class="ph-pill">'+rsm(s)+pill(s.status)+'</span><span class="ph-dot" title="'+ST[s.status][0]+'" aria-label="'+ST[s.status][0]+'">'+sdot(s.status)+'</span>'+
  '<button class="icon-btn sm ph-mode" data-pmode="'+(mode==="term"?"chat":"term")+'" title="'+(mode==="term"?"대화로 보기":"터미널로 보기")+'" aria-label="'+(mode==="term"?"대화로 보기":"터미널로 보기")+'">'+I(mode==="term"?"chat":"cmd")+'</button>'+
  '<div class="mini-seg ph-seg" role="group" aria-label="보기"><button class="'+(mode==="chat"?"on":"")+'" data-pmode="chat">대화</button><button class="'+(mode==="term"?"on":"")+'" data-pmode="term">터미널</button></div>'+
  '<button class="icon-btn sm ph-focus" data-act="focus" title="싱글 뷰로 크게" aria-label="싱글 뷰로 크게">'+I("arrow")+'</button><button class="icon-btn sm pclose" data-act="pclose" title="이 탭에서 빼기" aria-label="이 탭에서 빼기">'+I("close")+'</button></div>'+
@@ -182,7 +182,7 @@ document.addEventListener("keydown",function(e){var i=e.target.closest&&e.target
 /* ---------- single view: conversation plus the right panel (environment, context, outputs, changes) ---------- */
 function renderConv(){
  var s=cur, p=proj(s.project), d=$(".detail");
- d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+pill(s.status)+'<div class="spacer"></div><button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
+ d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+rsm(s)+pill(s.status)+'<div class="spacer"></div><button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
  '<div class="scroll"><div class="doc">'+s.msgs.map(msgHtml).join("")+'</div></div>'+
  '<div class="composer"><textarea id="msg" placeholder="무엇이든 물어보세요. @로 파일, /로 명령"></textarea><div class="flex"><button class="pickchip" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button><span class="smodel" data-msid="'+cur.id+'">'+sModeChip(cur)+'</span><div class="spacer"></div><span class="smodel" data-msid="'+s.id+'">'+sPicker(s)+'</span>'+
  (s.status==="run"||s.status==="wait"?'<button class="stop" title="중단" aria-label="중단" data-act="stop"><i></i></button>':'<button class="icon-btn sm" style="background:var(--ink);color:var(--ink-text)" data-act="send" title="보내기" aria-label="보내기">'+I("send")+'</button>')+'</div></div>';

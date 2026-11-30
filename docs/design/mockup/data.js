@@ -27,7 +27,7 @@ window.EMBER_DEMO = {
  ],
  week: {labels:["일","월","화","수","목","금","토"], c:[2.1,2.8,1.6,3.3,2.6,2.4,2.5], x:[0.9,1.4,1.5,0.8,1.3,1.6,1.1], g:[0.3,0.4,0.3,0.4,0.5,0.4,0.3]},
  sessions: [
-  {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
+  {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", resumed:true, agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
    {k:"user", text:"Wire the shim into ember-units/ember-server and make the integration test pass."},
    {k:"working", text:"1분 12초 동안 작업함"},
    {k:"agent", text:"프록시 진입점을 먼저 읽고, 기존 router 뒤에 shim 경로를 붙입니다."},
@@ -36,7 +36,7 @@ window.EMBER_DEMO = {
    {k:"agent", text:"라우트를 붙였습니다. 이제 통합 테스트를 돌려 /shim/health 응답을 확인합니다."},
    {k:"approval", cmd:"cargo test -p ember-server --test session_flow", state:"pending"}
   ]},
-  {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
+  {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", resumed:true, agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
    {k:"user", text:"Code-OSS 워크벤치 CSS를 스크립트로 가져오고 :has()를 상태 클래스로 바꿔줘."},
    {k:"agent", text:"vendor.sh를 만들고 있습니다. :has() 사용처는 14곳입니다."},
    {k:"cmds", items:[{cmd:"rg -c \":has(\" vendor/", out:"14"}]},

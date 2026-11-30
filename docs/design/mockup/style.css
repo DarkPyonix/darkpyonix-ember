@@ -85,6 +85,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .pill.green{background:var(--c-green-soft);color:var(--c-green)}
 .pill.sm{height:var(--h-pill-sm);font-size:var(--fs-2xs)}
 .pill.sky{background:var(--c-sky-soft);color:var(--c-blue)}
+.pill.rsm .i{width:12px;height:12px}
 .redbadge{min-width:18px;height:18px;padding:0 5px;border-radius:var(--pill);background:var(--badge-red);color:#fff;font-size:var(--fs-2xs);font-weight:700;display:inline-grid;place-items:center}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--s-idle);flex:none;display:inline-block}
 .dot.run{background:var(--s-run)}

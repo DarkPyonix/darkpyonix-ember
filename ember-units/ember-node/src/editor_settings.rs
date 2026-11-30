@@ -1,12 +1,7 @@
 //! The editor settings of this computer, applied through its DarkPyonix manager (SPEC FR-W7a,
 //! `INTENT.md` D56, #1121).
 //!
-//! | Method | Path | Body | Answer |
-//! | ------ | ---- | ---- | ------ |
-//! | PUT | `/editor/settings` | [`NodeEditorSettings`] | 200 [`ApplyReport`]; 400 for a bad body |
-//! | GET | `/editor/settings` | none | 200 [`EditorSettingsState`] `{settings, applied}` |
-//!
-//! Both sit behind the node's token, like every route but `/health`.
+//! Reads and writes arrive on the work service through its peer allow-list.
 //!
 //! The server sends the effective settings of this computer (its own record with the node's
 //! overrides on top, without the IDE choice, which is Ember's alone). The node then:
@@ -33,19 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
-
-use crate::api::{ApiError, Node};
+use crate::api::Node;
 use crate::editor_manager::{
     tail, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource, OSE_RELEASE,
 };
-use ember_network::node_proto::ErrorCode;
-use ember_network::node_proto::editor::{
+use ember_network::editor_config::{
     ApplyFields, ApplyReport, EditorServer, EditorSettingsState, FieldReport, NodeEditorSettings,
 };
 
@@ -404,33 +391,10 @@ pub fn spawn_reapply_with(node: &Node, poll: Duration, wait: Duration) -> Option
     }))
 }
 
-pub(crate) fn routes() -> Router<Node> {
-    Router::new().route("/editor/settings", get(get_settings).put(put_settings))
-}
-
-async fn get_settings(State(n): State<Node>) -> Json<EditorSettingsState> {
-    Json(n.editor_settings().state())
-}
-
-async fn put_settings(State(n): State<Node>, body: Bytes) -> Response {
-    let s: NodeEditorSettings = match serde_json::from_slice(&body) {
-        Ok(s) => s,
-        Err(e) => {
-            return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, format!("bad request body: {e}"))
-                .into_response()
-        }
-    };
-    if let Err(m) = s.validate() {
-        return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m).into_response();
-    }
-    let source = n.editor().source().clone();
-    Json(n.editor_settings().apply(&source, s).await).into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_network::node_proto::editor::{validate_parts, EditorExtension};
+    use ember_network::editor_config::{validate_parts, EditorExtension};
 
     #[test]
     fn fr_w7a_runtimes_map_from_the_editor_server() {

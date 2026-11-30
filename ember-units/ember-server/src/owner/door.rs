@@ -61,7 +61,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{Claimant, Confirm, Owner, OwnerEvent, SOCKET_FILE};
 
 #[cfg(windows)]
-mod pipe;
+pub(crate) mod pipe;
 #[cfg(windows)]
 pub use pipe::{current_user_sid, pipe_dacl, pipe_exists, sid_is_current_user, snapshot_table, OwnerDoor};
 

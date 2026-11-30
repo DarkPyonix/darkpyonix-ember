@@ -279,7 +279,7 @@ pub fn pipe_exists(name: &str) -> bool {
 
 /// The pipe's security descriptor: the current user only. Kept for the life of the door, as
 /// every instance is created with it.
-struct PipeSecurity(PSECURITY_DESCRIPTOR);
+pub(crate) struct PipeSecurity(PSECURITY_DESCRIPTOR);
 
 // SAFETY: the descriptor is read only, by CreateNamedPipeW, after it is built.
 unsafe impl Send for PipeSecurity {}
@@ -287,7 +287,7 @@ unsafe impl Send for PipeSecurity {}
 unsafe impl Sync for PipeSecurity {}
 
 impl PipeSecurity {
-    fn current_user() -> io::Result<PipeSecurity> {
+    pub(crate) fn current_user() -> io::Result<PipeSecurity> {
         // P: protected, nothing inherited. One entry: generic all for this user.
         let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -301,7 +301,7 @@ impl PipeSecurity {
     }
 
     /// One pipe instance. `first`: fail if the pipe exists already.
-    fn create(&self, name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    pub(crate) fn create(&self, name: &str, first: bool) -> io::Result<NamedPipeServer> {
         let mut sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0,

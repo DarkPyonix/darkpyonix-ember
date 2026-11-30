@@ -197,9 +197,7 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::enrol_flow::WARN_ADDR_DIFFERS,
     crate::app::ui::enrol_flow::WARN_NAME_DIFFERS,
     crate::app::ui::enrol_flow::WARN_PUBLIC_ADDR,
-    crate::app::ui::enrol_flow::NOTE_PROPOSED,
     crate::app::ui::enrol_flow::WARN_INFORMS,
-    crate::app::ui::enrol_flow::PEER_ID_UNUSED,
     crate::app::ui::enrol_flow::PEER_ONLY_NOTE,
     crate::app::ui::enrol_flow::TYPED_FINGERPRINT_HELP,
     crate::app::ui::enrol_flow::FINGERPRINT_MISMATCH,
@@ -2796,7 +2794,7 @@ mod tests {
     use crate::core::api::{ComputerAddress, ComputerView};
 
     fn view(local: bool, address: ComputerAddress) -> ComputerView {
-        ComputerView { id: "c1".into(), name: "box".into(), local, url: String::new(), peer: None, address }
+        ComputerView { id: "c1".into(), name: "box".into(), local, peer: None, address }
     }
 
     fn server_view() -> ComputerView {
@@ -2995,12 +2993,11 @@ mod tests {
         assert_eq!(computer_host(&view(false, ComputerAddress::Unknown), "http://127.0.0.1:8740"), no_host(NoHost::Unknown));
     }
 
-    /// The host is the one the server reports in `address`, never one read from `url` or `peer`:
+    /// The host is the one the server reports in `address`, never one read from `peer`:
     /// a computer the server cannot place has no host, and a peer-only one is peer-only.
     #[test]
     fn fr_l18_web_computer_host_is_the_reported_address() {
         let mut lost = view(false, ComputerAddress::Unknown);
-        lost.url = "http://user:pw@192.168.0.20:8740/x".into();
         lost.peer = Some("abcd".into());
         assert_eq!(computer_host(&lost, ""), no_host(NoHost::Unknown));
         assert_eq!(computer_host(&view(false, ComputerAddress::Peer), ""), no_host(NoHost::PeerComputer));

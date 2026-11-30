@@ -405,4 +405,9 @@ mod tests {
         assert_eq!(a.len(), "shim-".len() + 12 + ".sock".len());
         assert!(a.len() <= NAME_BUDGET);
     }
+
+    #[test]
+    fn fr_d3a_scratch_socket_dir_names_the_same_variable() {
+        assert_eq!(crate::test_support::ScratchSocketDir::ENV, DIR_ENV);
+    }
 }

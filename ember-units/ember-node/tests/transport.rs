@@ -1,12 +1,12 @@
-//! The node API over the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5): the same router
-//! and the same `NodeClient` API as over TCP, reached by peer id; unknown and revoked peers are
-//! refused.
+//! The node API over the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5, FR-X9h): the same
+//! routes and the same `NodeClient` API as over TCP, reached by peer id with no bearer token;
+//! unknown and revoked peers are refused.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_network::node_proto::client::{shell, ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
 use ember_platform::types::{Program, PtySize};
@@ -22,6 +22,8 @@ struct Fixture {
     server_t: Transport,
     gate: PeerGate,
     client: NodeClient,
+    /// The same node's loopback TCP listener, which keeps its bearer token.
+    tcp_url: String,
     root: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -31,6 +33,9 @@ async fn start() -> Fixture {
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_url = format!("http://{}", tcp.local_addr().unwrap());
+    tokio::spawn(ember_node::api::serve(tcp, node.clone()));
 
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
@@ -38,8 +43,8 @@ async fn start() -> Fixture {
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     tokio::spawn(transport::serve(&node_t, node, gate.clone()).unwrap());
 
-    let client = NodeClient::over_transport(Dialer::new(server_t.clone()), node_t.peer_id(), TOKEN);
-    Fixture { net, node_t, server_t, gate, client, root, _dir: dir }
+    let client = NodeClient::over_transport(Dialer::new(server_t.clone()), node_t.peer_id());
+    Fixture { net, node_t, server_t, gate, client, tcp_url, root, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -65,38 +70,34 @@ async fn http_and_websockets_work_over_the_transport() {
     assert!(f.client.peer().is_some());
     assert!(f.client.to_string().starts_with("peer:"));
 
-    // Bearer token is still enforced on top of the peer allow-list.
-    let wrong = NodeClient::over_transport(Dialer::new(f.server_t.clone()), f.node_t.peer_id(), "wrong");
-    let e = within(wrong.env()).await.unwrap_err();
-    assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
-
-    // Plain requests: write, read, env.
-    let path = f.root.join("hello.txt");
-    within(f.client.write_file(&path, b"over the transport".to_vec(), None)).await.unwrap();
-    let r = within(f.client.read_file(&path)).await.unwrap();
-    assert_eq!(r.data, b"over the transport");
+    // A plain request. Files and commands run over the work wire, not this API
+    // (tests/fr_x9j_file_work.rs, tests/fr_x9b_work_client.rs).
     let env = within(f.client.env()).await.unwrap();
     assert_eq!(env.roots, vec![f.root.clone()]);
-
-    // A WebSocket: exec run.
-    let out = within(f.client.run(shell("echo hi; echo err >&2; exit 3", &f.root))).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "err\n");
-    assert_eq!(out.code, Some(3));
-
-    // Several commands at once share one transport connection, one stream each.
-    let (a, b) = tokio::join!(
-        f.client.run(shell("echo a", &f.root)),
-        f.client.run(shell("echo b", &f.root))
-    );
-    assert_eq!(a.unwrap().stdout, b"a\n");
-    assert_eq!(b.unwrap().stdout, b"b\n");
 
     // Query strings survive the trip (terms listing).
     let none = within(f.client.terms(&TermListQuery { running: Some(true), ..Default::default() }))
         .await
         .unwrap();
     assert!(none.is_empty());
+}
+
+#[tokio::test]
+async fn fr_x9h_the_transport_checks_no_bearer_token_and_loopback_tcp_still_does() {
+    let f = start().await;
+    within(wait_up(&f.client)).await;
+
+    // The client over the transport sends no Authorization header; the allow-listed peer id is
+    // the identity, so every route answers.
+    let env = within(f.client.env()).await.unwrap();
+    assert_eq!(env.roots, vec![f.root.clone()]);
+
+    // The same node's loopback TCP listener refuses a wrong token and accepts its own.
+    let wrong = NodeClient::new(&f.tcp_url, "wrong").unwrap();
+    let e = within(wrong.env()).await.unwrap_err();
+    assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
+    let right = NodeClient::new(&f.tcp_url, TOKEN).unwrap();
+    assert_eq!(within(right.env()).await.unwrap().roots, vec![f.root.clone()]);
 }
 
 fn term_req(root: &Path) -> TermCreateRequest {
@@ -113,6 +114,7 @@ fn term_req(root: &Path) -> TermCreateRequest {
         title: None,
         key: None,
         tags: Default::default(),
+        session: None,
     }
 }
 
@@ -159,7 +161,7 @@ async fn unknown_peers_are_refused_and_revocation_disconnects() {
 
     // A peer that is not on the node's allow-list cannot even read /health.
     let stranger = f.net.transport();
-    let s = NodeClient::over_transport(Dialer::new(stranger), f.node_t.peer_id(), TOKEN);
+    let s = NodeClient::over_transport(Dialer::new(stranger), f.node_t.peer_id());
     assert!(within(s.health()).await.is_err());
 
     // A long-lived stream (events) is cut when the server is revoked, and new requests fail.
@@ -181,14 +183,11 @@ async fn deadlines_bound_requests_over_the_transport() {
     let f = start().await;
     within(wait_up(&f.client)).await;
 
-    // A deadline does not get in the way of a healthy node (requests and WebSockets).
+    // A deadline does not get in the way of a healthy node. `/health` answers at once; `/env`
+    // probes the installed tools and can take longer than 5 s on a loaded CI runner.
     let bounded = f.client.clone().with_deadline(Duration::from_secs(5));
     assert_eq!(bounded.deadline(), Some(Duration::from_secs(5)));
-    let path = f.root.join("d.txt");
-    within(bounded.write_file(&path, b"in time".to_vec(), None)).await.unwrap();
-    assert_eq!(within(bounded.read_file(&path)).await.unwrap().data, b"in time");
-    let out = within(bounded.run(shell("echo ok", &f.root))).await.unwrap();
-    assert_eq!(out.stdout, b"ok\n");
+    assert!(within(bounded.health()).await.unwrap().ok);
 
     // A peer that accepts streams for the node service but never answers.
     let stuck = f.net.transport();
@@ -206,12 +205,12 @@ async fn deadlines_bound_requests_over_the_transport() {
         }
     });
     let dialer = Dialer::new(f.server_t.clone());
-    let unbounded = NodeClient::over_transport(dialer, stuck.peer_id(), TOKEN);
+    let unbounded = NodeClient::over_transport(dialer, stuck.peer_id());
     assert!(tokio::time::timeout(Duration::from_millis(300), unbounded.health()).await.is_err(), "no deadline: waits");
 
     let bounded = unbounded.with_deadline(Duration::from_millis(200));
     let started = std::time::Instant::now();
-    let e = within(bounded.stat(&f.root)).await.unwrap_err();
+    let e = within(bounded.env()).await.unwrap_err();
     assert!(matches!(e, ClientError::Timeout(d) if d == Duration::from_millis(200)), "{e:?}");
     assert!(e.is_timeout() && e.is_transport());
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());

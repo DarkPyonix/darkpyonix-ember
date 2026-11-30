@@ -132,7 +132,8 @@ pub struct PtySize {
     pub cols: u16,
 }
 
-/// Daemon → client messages on `/exec`.
+/// What a running command reports: its start, output, and exit or error last (the node's exec,
+/// carried as `ExecEvent` on the work wire).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ExecEvent {

@@ -1,42 +1,21 @@
 //! SPEC FR-N9 (#867): a session pane's terminal over the transport. The app's own terminal code
-//! (`ember_client::app::terminal_stream` with a [`TermReach::Peer`]) against an in-process server that
-//! serves the terminal relay on the in-memory transport, scoped by device (`FR-N8`): the pane
+//! (`ember_client::app::terminal_stream` with a [`TermReach::Peer`]) against the real ember-server binary
+//! that serves the terminal relay on its loopback transport, scoped by device (`FR-N8`, FR-D1 test
+//! hooks): the pane
 //! (`start_view_with`) and a writer (`attach_existing_with`) of an allowed device attach to a
-//! shell on the server's local node, the writer's `echo hi-<nonce>` comes back on the pane, a
+//! shell on the binary's composed local node, the writer's `echo hi-<nonce>` comes back on the pane, a
 //! `chat_only` device gets the FR-N8 sentence, and the revoked device's pane ends with the
 //! device sentence.
 
-use std::sync::Arc;
+#[path = "server_bin/mod.rs"]
+mod server_bin;
+
 use std::time::Duration;
 
 use ember_client::app::device_link::{DeviceLink, NOT_ALLOWED, UNREACHABLE};
 use ember_client::app::terminal_stream::{self, TermReach, TerminalHandle, TerminalStatus};
 use ember_client::app::ui::device_scope::SCOPE_DENIED;
 use ember_client::app::ui::term_pane::{view_from_state, TermView};
-use ember_server::agents::scripted::ScriptedAdapter;
-use ember_server::agents::AgentAdapter;
-use ember_server::computers::{self, Computers, Registry};
-use ember_server::devices::{Devices, Scope};
-use ember_server::session::Sessions;
-use ember_server::store::Store;
-use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerAddr, Transport};
-
-/// The server's API and terminal relay on `server_t`, each call checked against the caller's
-/// scope, as `main.rs` serves the transport door.
-fn serve(server_t: &Transport) -> Arc<Devices> {
-    let devices = Devices::open(Arc::new(Store::open_in_memory().unwrap())).unwrap();
-    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
-    let sessions = Sessions::new(Arc::new(Store::open_in_memory().unwrap()), adapters);
-    let c = Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector());
-    let app = ember_server::api::router(sessions).merge(computers::terms::router(c));
-    tokio::spawn(ember_server::transport::serve_scoped(server_t, app, devices.clone()).unwrap());
-    devices
-}
-
-fn home() -> String {
-    std::env::var("HOME").expect("HOME is set")
-}
 
 fn nonce() -> String {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -69,13 +48,12 @@ fn failed_text(h: &TerminalHandle) -> Option<&'static str> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
-    let net = MemNetwork::new();
-    let (server_t, device_t, narrow_t) = (net.transport(), net.transport(), net.transport());
-    let devices = serve(&server_t);
-    devices.add(device_t.peer_id(), "phone").unwrap();
-    devices.add(narrow_t.peer_id(), "tablet").unwrap();
-    devices.set_scope(&narrow_t.peer_id(), Scope::ChatOnly).unwrap();
-    let server = PeerAddr::new(server_t.peer_id());
+    let Some(srv) = server_bin::start(server_bin::transport_options()).await else { return };
+    let server = srv.transport_info().await.addr;
+    let (device_t, narrow_t) = (server_bin::letify_device().await, server_bin::letify_device().await);
+    srv.add_device(&device_t.peer_id(), "phone").await;
+    srv.add_device(&narrow_t.peer_id(), "tablet").await;
+    srv.set_device_scope(&narrow_t.peer_id(), "chat_only").await;
 
     let api = DeviceLink::new(device_t.clone(), server.clone()).api();
     // The app's reach: the `Api` over the transport, never the `peer:<id>` string as a URL.
@@ -83,7 +61,7 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
     assert!(matches!(reach, TermReach::Peer(_)), "{reach:?}");
 
     // An agent's shell on the server's own computer, made over the transport.
-    let project = home();
+    let project = srv.home().to_string_lossy().into_owned();
     let n = nonce();
     let body = serde_json::json!({
         "program": { "argv": ["/bin/sh"] },
@@ -137,7 +115,7 @@ async fn fr_n9_a_device_pane_attaches_to_a_terminal_over_the_transport() {
     assert_eq!(failed_text(&denied_attach), Some(SCOPE_DENIED));
 
     // Revoked: the stream is cut and the pane says why, once, without reconnecting.
-    assert!(devices.remove(&device_t.peer_id()).unwrap() >= 1);
+    assert!(srv.remove_device(&device_t.peer_id()).await >= 1);
     until("the revoked pane refused", 30, || failed_text(&pane).is_some()).await;
     let text = failed_text(&pane).unwrap();
     assert!(text == NOT_ALLOWED || text == UNREACHABLE, "{text}");

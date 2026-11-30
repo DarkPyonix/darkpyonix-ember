@@ -4,11 +4,14 @@
 //!
 //! A [`NodeClient`] reaches the node one of two ways, behind the same API:
 //!
-//! - **HTTP** ([`NodeClient::new`]): `http://host:port` over TCP.
+//! - **HTTP** ([`NodeClient::new`]): `http://host:port` over TCP, the node's loopback listener,
+//!   with its bearer token.
 //! - **Transport** ([`NodeClient::over_transport`]): the peer-to-peer transport (SPEC `FR-N1`,
-//!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`]. Each HTTP
+//!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`], with no token:
+//!   the node admits the dialer's peer id by its allow-list (SPEC `FR-X9h`). Each HTTP
 //!   request runs on a fresh stream of one cached connection ([`Dialer`]); each WebSocket
-//!   (exec, events, exec-server, terminal attach, OSE relay) gets its own stream.
+//!   (events, exec-server, terminal attach, OSE relay) gets its own stream. Commands go over the
+//!   work wire instead (`crate::work::client`, SPEC `FR-X9b`).
 //!
 //! [`NodeClient::with_deadline`] bounds every HTTP request the same way on both reaches (for the
 //! transport: stream open, HTTP handshake, request and the whole response body). WebSockets are
@@ -18,17 +21,17 @@
 //! # async fn demo() -> Result<(), ember_network::node_proto::client::ClientError> {
 //! use ember_network::node_proto::client::NodeClient;
 //! let node = NodeClient::new("http://127.0.0.1:8741", "secret")?;
-//! let file = node.read_file("/home/me/project/README.md").await?;
-//! println!("{} bytes, sha256 {:?}", file.size, file.sha256);
+//! let env = node.env().await?;
+//! println!("{} on {}", env.hostname, env.os);
 //! # Ok(()) }
 //! ```
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::transport::{Dialer, PeerAddr};
-use ember_platform::types::{CommandSpec, EnvInfo, ExecEvent, Program};
+use ember_platform::types::{CommandSpec, EnvInfo, Program};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use http::{header, Method, StatusCode};
@@ -45,14 +48,9 @@ use tokio_tungstenite::WebSocketStream;
 use crate::node_proto::wire::*;
 use crate::node_proto::NODE_SERVICE;
 
-mod editor_settings;
-mod egress;
 mod exec_server;
-mod ose;
 
-pub use egress::{bridge, EgressStream};
 pub use exec_server::ExecServerStream;
-pub use ose::OseRelayStream;
 
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";
@@ -66,8 +64,6 @@ pub type NodeIo = Box<dyn NodeStream>;
 
 type Ws = WebSocketStream<NodeIo>;
 
-/// The node's file watch WebSocket (`FR-W4d`).
-pub type FsWatchSocket = WebSocketStream<NodeIo>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -93,7 +89,7 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// The portable errno name of a failed file operation (`ENOENT`, `ENOTEMPTY`, …).
+    /// The portable errno name of a failed operation (`ENOENT`, `ENOTEMPTY`, …).
     pub fn errno(&self) -> Option<&str> {
         match self {
             ClientError::Api { body, .. } => body.errno.as_deref(),
@@ -126,16 +122,6 @@ impl ClientError {
             _ => None,
         }
     }
-
-    /// For a failed write precondition: `Some(current hash or None if absent)`.
-    pub fn precondition_actual(&self) -> Option<Option<&str>> {
-        match self {
-            ClientError::Api { body, .. } if body.code == ErrorCode::PreconditionFailed => {
-                Some(body.actual_sha256.as_deref())
-            }
-            _ => None,
-        }
-    }
 }
 
 fn transport_err(e: impl fmt::Display) -> ClientError {
@@ -147,9 +133,10 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 /// How the node is reached.
 #[derive(Clone)]
 enum Reach {
-    /// `http://host:port`, no trailing path.
-    Http { base: String, http: reqwest::Client },
-    /// A peer on the transport.
+    /// `http://host:port`, no trailing path, with the bearer token of the node's TCP listener.
+    Http { base: String, http: reqwest::Client, token: String },
+    /// A peer on the transport. The allow-listed peer id is the node's only check, so no
+    /// token is sent (SPEC `FR-X9h`).
     Peer { dialer: Dialer, addr: PeerAddr },
 }
 
@@ -162,7 +149,6 @@ struct Raw {
 #[derive(Clone)]
 pub struct NodeClient {
     reach: Reach,
-    token: String,
     /// Bound on each HTTP request ([`NodeClient::with_deadline`]); `None` waits forever.
     deadline: Option<Duration>,
     /// The HTTP client ignores proxy variables ([`NodeClient::new_local`]); kept across
@@ -193,7 +179,7 @@ impl NodeClient {
         if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(ClientError::Url(base));
         }
-        Ok(Self { reach: Reach::Http { base, http: reqwest::Client::new() }, token: token.into(), deadline: None, no_proxy: false })
+        Ok(Self { reach: Reach::Http { base, http: reqwest::Client::new(), token: token.into() }, deadline: None, no_proxy: false })
     }
 
     /// Like [`NodeClient::new`], but the HTTP client ignores `HTTP_PROXY`, `HTTPS_PROXY` and
@@ -221,7 +207,7 @@ impl NodeClient {
     /// node is reached. Over the transport the deadline covers opening the stream (including
     /// dialing a connection that is not cached), the HTTP handshake, the request and reading
     /// the whole response. Over HTTP the reqwest client additionally gets
-    /// `timeout(deadline)` and `connect_timeout(min(deadline, 5s))`. WebSockets (exec, events,
+    /// `timeout(deadline)` and `connect_timeout(min(deadline, 5s))`. WebSockets (events,
     /// terminal attach) are not affected.
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
         if let Reach::Http { http, .. } = &mut self.reach {
@@ -250,9 +236,10 @@ impl NodeClient {
 
     /// A client that reaches the node over the transport: `addr` is the node's identity (plus
     /// optional address hints), dialed through `dialer` for [`NODE_SERVICE`]. Clients sharing a
-    /// dialer share its connection to the node. The bearer token is still sent.
-    pub fn over_transport(dialer: Dialer, addr: impl Into<PeerAddr>, token: impl Into<String>) -> Self {
-        Self { reach: Reach::Peer { dialer, addr: addr.into() }, token: token.into(), deadline: None, no_proxy: false }
+    /// dialer share its connection to the node. No bearer token is sent: the node admits the
+    /// dialer's peer id by its allow-list alone (SPEC `FR-X9h`).
+    pub fn over_transport(dialer: Dialer, addr: impl Into<PeerAddr>) -> Self {
+        Self { reach: Reach::Peer { dialer, addr: addr.into() }, deadline: None, no_proxy: false }
     }
 
     /// The node's transport address, when reached over the transport.
@@ -283,10 +270,10 @@ impl NodeClient {
 
     async fn send_unbounded(&self, method: Method, path: &str, json: Option<Vec<u8>>, auth: bool) -> Result<Raw> {
         match &self.reach {
-            Reach::Http { base, http } => {
+            Reach::Http { base, http, token } => {
                 let mut req = http.request(method, format!("{base}{path}"));
                 if auth {
-                    req = req.bearer_auth(&self.token);
+                    req = req.bearer_auth(token);
                 }
                 if let Some(body) = json {
                     req = req.header(header::CONTENT_TYPE, "application/json").body(body);
@@ -304,9 +291,6 @@ impl NodeClient {
                     .method(method)
                     .uri(format!("http://{PEER_HOST}{path}"))
                     .header(header::HOST, PEER_HOST);
-                if auth {
-                    req = req.header(header::AUTHORIZATION, format!("Bearer {}", self.token));
-                }
                 let body = match json {
                     Some(b) => {
                         req = req.header(header::CONTENT_TYPE, "application/json");
@@ -350,7 +334,7 @@ impl NodeClient {
     }
 
     /// POST `body` to `path` and return the node's status and body untouched, success or not.
-    /// For relays that forward a request as is (the server's `/projects/{name}/git/...`, FR-G4).
+    /// For relays that forward a request as is, such as editor extension operations.
     pub async fn post_raw(&self, path: &str, body: &serde_json::Value) -> Result<(u16, Vec<u8>)> {
         let raw = self.send(Method::POST, path, Some(Self::json(body)), true).await?;
         Ok((raw.status.as_u16(), raw.body.to_vec()))
@@ -365,10 +349,6 @@ impl NodeClient {
 
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Self::decode(self.send(Method::GET, path, None, true).await?)
-    }
-
-    pub(crate) async fn put<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        Self::decode(self.send(Method::PUT, path, Some(Self::json(body)), true).await?)
     }
 
     async fn no_content(&self, method: Method, path: &str, json: Option<Vec<u8>>) -> Result<()> {
@@ -386,9 +366,11 @@ impl NodeClient {
             Reach::Peer { .. } => format!("ws://{PEER_HOST}{path}"),
         };
         let mut req = url.into_client_request()?;
-        let auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        req.headers_mut().insert("authorization", auth);
+        if let Reach::Http { token, .. } = &self.reach {
+            let auth = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|e| ClientError::Protocol(e.to_string()))?;
+            req.headers_mut().insert("authorization", auth);
+        }
         let io: NodeIo = match &self.reach {
             Reach::Http { .. } => {
                 let uri = req.uri();
@@ -440,125 +422,6 @@ impl NodeClient {
         }
     }
 
-    /// Listening TCP ports of processes under this node's terminals and jobs (FR-P7).
-    pub async fn ports(&self) -> Result<PortsResponse> {
-        self.get("/ports").await
-    }
-
-    pub async fn stat(&self, path: impl AsRef<Path>) -> Result<Stat> {
-        self.post("/fs/stat", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    /// Read a whole file (up to [`MAX_READ`]) with its hash.
-    pub async fn read_file(&self, path: impl AsRef<Path>) -> Result<ReadResponse> {
-        self.read(&ReadRequest { path: path.as_ref().into(), offset: 0, len: None, hash: true }).await
-    }
-
-    pub async fn read(&self, req: &ReadRequest) -> Result<ReadResponse> {
-        self.post("/fs/read", req).await
-    }
-
-    pub async fn write(&self, req: &WriteRequest) -> Result<WriteResponse> {
-        self.post("/fs/write", req).await
-    }
-
-    /// Write `data`, optionally only if the file is unchanged since it was read with `expect`.
-    pub async fn write_file(
-        &self,
-        path: impl AsRef<Path>,
-        data: impl Into<Vec<u8>>,
-        expect: Option<Expect>,
-    ) -> Result<WriteResponse> {
-        self.write(&WriteRequest { path: path.as_ref().into(), data: data.into(), expect, create_parents: false })
-            .await
-    }
-
-    pub async fn list(&self, path: impl AsRef<Path>) -> Result<ListResponse> {
-        self.post("/fs/list", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    /// Like [`NodeClient::stat`] but a final symbolic link is described, not followed.
-    pub async fn lstat(&self, path: impl AsRef<Path>) -> Result<Stat> {
-        self.post("/fs/lstat", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    pub async fn readlink(&self, path: impl AsRef<Path>) -> Result<ReadlinkResponse> {
-        self.post("/fs/readlink", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    pub async fn symlink(&self, path: impl AsRef<Path>, target: impl AsRef<Path>) -> Result<Stat> {
-        self.post("/fs/symlink", &SymlinkRequest { path: path.as_ref().into(), target: target.as_ref().into() })
-            .await
-    }
-
-    pub async fn mkdir(&self, req: &MkdirRequest) -> Result<Stat> {
-        self.post("/fs/mkdir", req).await
-    }
-
-    pub async fn remove(&self, path: impl AsRef<Path>, recursive: bool) -> Result<()> {
-        let body = RemoveRequest { path: path.as_ref().into(), recursive };
-        self.no_content(Method::POST, "/fs/remove", Some(Self::json(&body))).await
-    }
-
-    pub async fn rename(&self, req: &RenameRequest) -> Result<()> {
-        self.no_content(Method::POST, "/fs/rename", Some(Self::json(req))).await
-    }
-
-    pub async fn setattr(&self, req: &SetAttrRequest) -> Result<Stat> {
-        self.post("/fs/setattr", req).await
-    }
-
-    pub async fn pwrite(&self, path: impl AsRef<Path>, offset: u64, data: impl Into<Vec<u8>>) -> Result<Stat> {
-        self.post("/fs/pwrite", &PwriteRequest { path: path.as_ref().into(), offset, data: data.into() }).await
-    }
-
-    pub async fn glob(&self, req: &GlobRequest) -> Result<GlobResponse> {
-        self.post("/fs/glob", req).await
-    }
-
-    pub async fn grep(&self, req: &GrepRequest) -> Result<GrepResponse> {
-        self.post("/fs/grep", req).await
-    }
-
-    /// Start a command and return its live session. Dropping the session kills the command.
-    pub async fn exec(&self, req: &ExecRequest) -> Result<ExecSession> {
-        let mut ws = self.websocket("/exec").await?;
-        ws.send(Message::Text(serde_json::to_string(req).expect("serialisable").into())).await?;
-        let (sink, stream) = ws.split();
-        let mut session = ExecSession { tx: ExecSender { sink }, rx: ExecReceiver { stream }, pid: 0 };
-        match session.rx.recv().await? {
-            Some(ExecEvent::Started { pid }) => {
-                session.pid = pid;
-                Ok(session)
-            }
-            Some(ExecEvent::Error { message }) => Err(ClientError::Api {
-                status: 400,
-                body: ErrorBody { code: ErrorCode::BadRequest, error: message, actual_sha256: None, errno: None },
-            }),
-            other => Err(ClientError::Protocol(format!("expected started, got {other:?}"))),
-        }
-    }
-
-    /// Run a command to completion, collecting its output.
-    pub async fn run(&self, command: CommandSpec) -> Result<ExecOutput> {
-        let mut s = self.exec(&ExecRequest { command, pty: None }).await?;
-        s.tx.send(ExecInput::CloseStdin).await?;
-        let mut out = ExecOutput::default();
-        while let Some(ev) = s.rx.recv().await? {
-            match ev {
-                ExecEvent::Stdout { data } => out.stdout.extend(data),
-                ExecEvent::Stderr { data } => out.stderr.extend(data),
-                ExecEvent::Exit { code, signal } => {
-                    out.code = code;
-                    out.signal = signal;
-                    return Ok(out);
-                }
-                ExecEvent::Error { message } => return Err(ClientError::Protocol(message)),
-                ExecEvent::Started { .. } => {}
-            }
-        }
-        Err(ClientError::Protocol("connection closed before exit".into()))
-    }
 
     pub async fn start_job(&self, req: &JobRequest) -> Result<JobInfo> {
         self.post("/jobs", req).await
@@ -587,13 +450,6 @@ impl NodeClient {
     /// Subscribe to node events with `seq > after` (0 for everything still in history).
     pub async fn events(&self, after: u64) -> Result<EventStream> {
         Ok(EventStream { ws: self.websocket(&format!("/events?after={after}")).await? })
-    }
-
-    /// Open the file watch socket (`GET /fs/watch`, SPEC `FR-W4d`, #460). The frames are the
-    /// JSON text frames of the node's `fs_watch` module; the server relays them unchanged, so this hands
-    /// out the raw socket.
-    pub async fn fs_watch_socket(&self) -> Result<FsWatchSocket> {
-        self.websocket("/fs/watch").await
     }
 
     // -----------------------------------------------------------------------------------------
@@ -717,62 +573,6 @@ pub struct TermReceiver {
 
 impl TermReceiver {
     pub async fn recv(&mut self) -> Result<Option<TermEvent>> {
-        next_json(&mut self.stream).await
-    }
-}
-
-/// Output of [`NodeClient::run`].
-#[derive(Debug, Default, Clone)]
-pub struct ExecOutput {
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub code: Option<i32>,
-    pub signal: Option<i32>,
-}
-
-/// A live command. Use [`ExecSession::into_split`] to send and receive from separate tasks.
-pub struct ExecSession {
-    pub tx: ExecSender,
-    pub rx: ExecReceiver,
-    pub pid: u32,
-}
-
-impl ExecSession {
-    pub async fn send(&mut self, input: ExecInput) -> Result<()> {
-        self.tx.send(input).await
-    }
-
-    /// Next event; `None` once the daemon closed the stream (after `Exit`).
-    pub async fn recv(&mut self) -> Result<Option<ExecEvent>> {
-        self.rx.recv().await
-    }
-
-    pub fn into_split(self) -> (ExecSender, ExecReceiver) {
-        (self.tx, self.rx)
-    }
-}
-
-pub struct ExecSender {
-    sink: SplitSink<Ws, Message>,
-}
-
-impl ExecSender {
-    pub async fn send(&mut self, input: ExecInput) -> Result<()> {
-        self.sink.send(Message::Text(serde_json::to_string(&input).expect("serialisable").into())).await?;
-        Ok(())
-    }
-
-    pub async fn stdin(&mut self, data: impl Into<Vec<u8>>) -> Result<()> {
-        self.send(ExecInput::Stdin { data: data.into() }).await
-    }
-}
-
-pub struct ExecReceiver {
-    stream: SplitStream<Ws>,
-}
-
-impl ExecReceiver {
-    pub async fn recv(&mut self) -> Result<Option<ExecEvent>> {
         next_json(&mut self.stream).await
     }
 }

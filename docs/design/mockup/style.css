@@ -204,14 +204,20 @@ body.view-detail .listpane,body.view-detail .side{display:none}
 .sidetoggle{margin-left:auto;width:30px;height:30px;border-radius:var(--r-sm);border:0;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer;flex:none}
 .sidetoggle:hover{background:var(--hover);color:var(--text)}
 .sidetoggle .i-open{display:none}
-.app.collapsed{--side-w:72px}
+.app.collapsed{--side-w:66px}
 /* collapse (owner review 2026-11-30, FR-L10.6): only the width changes. Padding, row heights and every icon's x and y stay
    as expanded; the rail clips the rest and labels fade. Animated, none under prefers-reduced-motion. */
 .app{transition:grid-template-columns .22s cubic-bezier(.2,0,0,1)}
 .side{overflow-x:hidden;min-width:0}
 .side .nav,.side .tool,.side .me,.side .brand{white-space:nowrap;flex-wrap:nowrap}
 .side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:opacity .16s ease}
-.app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .tool .lbl,.app.collapsed .me>div:not(.av),.app.collapsed .brand>div,.app.collapsed .sidetoggle,.app.collapsed .navlabel{opacity:0;pointer-events:none}
+.app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .tool .lbl,.app.collapsed .me>div:not(.av),.app.collapsed .brand>div,.app.collapsed .navlabel{opacity:0;pointer-events:none}
+/* the rail is 66px so the fixed icon column (x 24 to 42) sits on its center line. The expand button keeps working on the
+   rail: it sits on the mark, shown on hover or focus, so nothing below the mark moves (D58 rail had it under the mark). */
+.app.collapsed .brand .sidetoggle{position:absolute;left:7px;top:1px;opacity:0;background:var(--bg)}
+.app.collapsed .brand:hover .sidetoggle,.app.collapsed .brand .sidetoggle:focus-visible{opacity:1}
+.app.collapsed .sidetoggle .i-open{display:block}
+.app.collapsed .sidetoggle .i-close{display:none}
 .app.collapsed .nav .redbadge{position:absolute;top:2px;left:30px;margin:0}
 @media (prefers-reduced-motion:reduce){.app,.side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:none}}
 @media (min-width:1280px) and (max-width:1439px){

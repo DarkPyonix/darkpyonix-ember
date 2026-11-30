@@ -210,6 +210,33 @@ async fn fr_s18_a_skill_call_on_ask_waits_for_approval_and_deny_is_refused() {
     assert_eq!(done(task).await, json!({"decision": "deny", "code": "access"}));
 }
 
+#[tokio::test]
+async fn fr_s18_an_allow_skill_flipped_to_ask_is_held_on_its_next_call_and_to_deny_is_refused() {
+    let w = world();
+    register(&w, "pdf").await;
+    set(&w, "pdf", json!({"scope": "default", "mode": "allow"})).await;
+    // Allow at start: the skill is staged and the gate hook is installed all the same.
+    let (id, req) = started(&w, AgentKind::ClaudeCode, "acme").await;
+    assert!(req.plugin_dirs[0].join("skills/pdf/SKILL.md").is_file());
+    assert!(req.skill_gate.is_some(), "the hook is there for an allow skill");
+    let tok = token(&req);
+    assert_eq!(call_post(&w.app, &tok, json!({"call": "a1", "skill": "pdf"})).await.1, json!({"decision": "allow"}));
+
+    // Flipped to ask: the next call waits for approval.
+    set(&w, "pdf", json!({"scope": "default", "mode": "ask"})).await;
+    let (app, t) = (w.app.clone(), tok.clone());
+    let task = tokio::spawn(async move { call_post(&app, &t, json!({"call": "a2", "skill": "pdf"})).await });
+    wait_for("the held approval", || events(&w, &id).iter().any(|e| matches!(e, AgentEvent::ApprovalRequested { approval_id, .. } if approval_id == "ember-held:skill-a2"))).await;
+    assert!(!task.is_finished());
+    w.sessions.answer(&id, "ember-held:skill-a2", ApprovalDecision::AllowOnce).await.unwrap();
+    assert_eq!(done(task).await, json!({"decision": "allow"}));
+
+    // Flipped to deny: refused, nothing raised.
+    set(&w, "pdf", json!({"scope": "default", "mode": "deny"})).await;
+    assert_eq!(call_post(&w.app, &tok, json!({"call": "a3", "skill": "pdf"})).await.1, json!({"decision": "deny", "code": "access"}));
+    assert!(!events(&w, &id).iter().any(|e| matches!(e, AgentEvent::ApprovalRequested { approval_id, .. } if approval_id == "ember-held:skill-a3")));
+}
+
 async fn call_post(app: &Router, token: &str, body: Value) -> (StatusCode, Value) {
     call(app, "POST", "/api/a2a/skills/calls", Some(token), Some(body)).await
 }

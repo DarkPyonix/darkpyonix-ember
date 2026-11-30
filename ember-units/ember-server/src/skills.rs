@@ -21,10 +21,11 @@
 //!
 //! A skill set to ask is never treated as deny. Claude Code calls a skill through its `Skill`
 //! tool, which a `PreToolUse` hook (`ember-a2a skill gate`) sends to
-//! `POST /api/a2a/skills/calls`: each call is decided from the session's effective access at
-//! that moment, and an ask is held as an approval exactly like an MCP call's
-//! (`crate::mcp::calls`). Where a use cannot be gated (a fallback harness, or Claude Code with
-//! no gateway environment) a skill set to ask is listed with a note to ask the person first.
+//! `POST /api/a2a/skills/calls`. The hook is in every Claude Code session that has a skill,
+//! allow or ask: each call is decided from the session's effective access at that moment (allow
+//! proceeds, ask is held as an approval exactly like an MCP call's, `crate::mcp::calls`, deny is
+//! refused), so a change mid-session applies on the next call. Only a fallback harness, where a
+//! use cannot be gated, lists a skill set to ask with a note to ask the person first.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -147,23 +148,24 @@ fn configure(store: &Store, runtime: &Path, rec: &SessionRecord, req: &mut Start
     if skills.is_empty() {
         return Ok(());
     }
-    let native = rec.agent == AgentKind::ClaudeCode;
-    let gate = GatewayEnv::from_start_env(&req.env).filter(|_| native);
-    let (staged, listed): (Vec<&SkillEntry>, Vec<&SkillEntry>) =
-        skills.iter().partition(|s| native && (s.mode == AccessMode::Allow || gate.is_some()));
-    if !staged.is_empty() {
-        req.plugin_dirs.push(stage(runtime, &rec.id, &staged)?);
-        if let Some(g) = &gate {
-            req.skill_gate = Some(format!("\"{}\" {SUBCOMMAND} gate", g.cli));
-        }
+    if rec.agent == AgentKind::ClaudeCode {
+        // Every Claude Code session with a skill gets the hook, allow or ask, so a change of
+        // access applies on the next call. The A2A start hook always gives the session the
+        // gateway environment; without it nothing is handed over (an ungated skill never is).
+        let gate = GatewayEnv::from_start_env(&req.env)
+            .ok_or_else(|| anyhow::anyhow!("the session has no gateway environment (EMBER_A2A_BIN, EMBER_URL, EMBER_RUNTIME_TOKEN)"))?;
+        let all: Vec<&SkillEntry> = skills.iter().collect();
+        req.plugin_dirs.push(stage(runtime, &rec.id, &all)?);
+        req.skill_gate = Some(format!("\"{}\" {SUBCOMMAND} gate", gate.cli));
+        return Ok(());
     }
-    if !listed.is_empty() {
-        let text = instruction_list(&listed);
-        req.instructions = Some(match req.instructions.take() {
-            Some(existing) => format!("{existing}\n\n{text}"),
-            None => text,
-        });
-    }
+    // A harness with no native format: the list, with the note where a use cannot be gated.
+    let listed: Vec<&SkillEntry> = skills.iter().collect();
+    let text = instruction_list(&listed);
+    req.instructions = Some(match req.instructions.take() {
+        Some(existing) => format!("{existing}\n\n{text}"),
+        None => text,
+    });
     Ok(())
 }
 

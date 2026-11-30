@@ -2,6 +2,8 @@
 //! `ember_node` (with a job that listens) and a real server listener.
 //! The node is on the in-memory transport, registered by its peer id (FR-X9h).
 
+#[path = "compose/mod.rs"]
+mod compose;
 #[path = "mem_node/mod.rs"]
 mod mem_node;
 
@@ -97,12 +99,15 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
     .await;
 }
 
-/// #981: the local computer (`local`) answers from the server's in-process node, not 400.
+/// #981: the local computer (`local`) answers from the node the binary composes in (FR-D1), not 400.
 #[tokio::test]
 async fn fr_p7_ports_relay_answers_for_the_local_computer_from_the_in_process_node() {
     within(async {
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let computers = Computers::new(Registry::new(store), computers::default_connector());
+        let computers = compose::composed(
+            Computers::new(Registry::new(store), computers::default_connector()),
+            Default::default(),
+        );
         let app = computers::ports::router(computers);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());

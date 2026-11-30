@@ -706,23 +706,25 @@ async fn node_relay(computers: &Computers, computer: &str, launch_id: &str, ws: 
 async fn bridge_node_relay(socket: WebSocket, upstream: OseRelay) {
     let (mut client_tx, mut client_rx) = socket.split();
     let (mut node_tx, mut node_rx) = upstream.into_split();
-    let close = {
+    // `None`: the client sent Close, and the socket already holds the reply, which a further
+    // Close would refuse (`SendAfterClosing`) without writing; flushing sends it.
+    let close: Option<Option<CloseFrame>> = {
         let up = async {
             while let Some(Ok(message)) = client_rx.next().await {
                 let sent = match message {
                     Message::Binary(bytes) => node_tx.send_bytes(&bytes).await,
                     Message::Ping(_) | Message::Pong(_) => node_tx.keepalive().await,
-                    Message::Text(_) => return Some(CloseFrame {
+                    Message::Text(_) => return Some(Some(CloseFrame {
                         code: 1003,
                         reason: "text frames are not allowed on the OSE binary relay".into(),
-                    }),
-                    Message::Close(_) => break,
+                    })),
+                    Message::Close(_) => return None,
                 };
                 if sent.is_err() {
                     break;
                 }
             }
-            None
+            Some(None)
         };
         let down = async {
             while let Ok(Some(event)) = node_rx.next().await {
@@ -732,13 +734,13 @@ async fn bridge_node_relay(socket: WebSocket, upstream: OseRelay) {
                             break;
                         }
                     }
-                    ose_relay_event::Kind::ManagerUnavailable(_) => return Some(CloseFrame {
+                    ose_relay_event::Kind::ManagerUnavailable(_) => return Some(Some(CloseFrame {
                         code: 1011,
                         reason: "cannot connect to the DarkPyonix manager".into(),
-                    }),
+                    })),
                 }
             }
-            None
+            Some(None)
         };
         tokio::select! {
             frame = up => frame,
@@ -746,7 +748,13 @@ async fn bridge_node_relay(socket: WebSocket, upstream: OseRelay) {
         }
     };
     let _ = tokio::time::timeout(NODE_RELAY_CLOSE_TIMEOUT, async {
-        let _ = tokio::join!(node_tx.close(), client_tx.send(Message::Close(close)));
+        let to_client = async {
+            match close {
+                Some(frame) => client_tx.send(Message::Close(frame)).await,
+                None => client_tx.flush().await,
+            }
+        };
+        let _ = tokio::join!(node_tx.close(), to_client);
     }).await;
 }
 

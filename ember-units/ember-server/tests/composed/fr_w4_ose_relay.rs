@@ -102,7 +102,11 @@ fn local_with(store: &Arc<Store>, editor: &Arc<EditorRelays>) -> Arc<Computers> 
     compose::composed_with(
         Computers::new(Registry::new(store.clone()), computers::default_connector()),
         Default::default(),
-        move |config| ember_node::api::Node::with_editor(config, editor.clone()),
+        // The sessions' folders are temp dirs, outside the node's default root (`$HOME`).
+        move |mut config| {
+            config.roots.push(std::env::temp_dir().canonicalize()?);
+            ember_node::api::Node::with_editor(config, editor.clone())
+        },
     )
 }
 

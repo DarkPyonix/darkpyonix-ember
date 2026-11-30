@@ -75,7 +75,7 @@ pub async fn start(opts: Options) -> Option<Server> {
     let addr: SocketAddr = opts.listen.unwrap_or_else(|| format!("127.0.0.1:{}", free_port()).parse().unwrap());
     let mut cmd = Command::new(&bin);
     cmd.env("EMBER_DATA_DIR", &data_dir)
-        .env(ember_platform::socket::DIR_ENV, sockets.path())
+        .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("HOME", &home)
         .env("EMBER_LISTEN", addr.to_string())
         .env("EMBER_SCRIPTED_AGENT", "1")
@@ -267,7 +267,7 @@ impl Server {
         let bin = binary().expect("a binary, since the server ran");
         let mut cmd = Command::new(&bin);
         cmd.env("EMBER_DATA_DIR", &self.data_dir)
-        .env(ember_platform::socket::DIR_ENV, self.sockets.path())
+        .env(ember_platform::test_support::ScratchSocketDir::ENV, self.sockets.path())
             .env("HOME", self.home())
             .env("EMBER_LISTEN", self.addr.to_string())
             .env("EMBER_SCRIPTED_AGENT", "1")
@@ -377,7 +377,7 @@ pub async fn start_node(server: ember_network::transport::PeerId) -> Option<Node
     std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(&bin)
         .env("HOME", &home)
-        .env(ember_platform::socket::DIR_ENV, sockets.path())
+        .env(ember_platform::test_support::ScratchSocketDir::ENV, sockets.path())
         .env("EMBER_NODE_ROOTS", &home)
         .env("EMBER_NODE_STATE_DIR", &state_dir)
         .env("EMBER_NODE_LISTEN", format!("127.0.0.1:{}", free_port()))

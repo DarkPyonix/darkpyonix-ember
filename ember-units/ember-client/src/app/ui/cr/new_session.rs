@@ -12,10 +12,10 @@
 
 use compose_rust::runtime::{mutable_state_of, remember_with_key, MutableState};
 use compose_rust::ui::Modifier;
-use compose_rust::{ColorRole, Paint, SpaceRole, TypeRole};
+use compose_rust::{Alignment, ColorRole, Paint, SpaceRole, TypeRole};
 
 use super::components::{
-    AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, NamedSelect, Select,
+    AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, NamedSelect, PickChip, Select,
     SheetFooter, Txt,
 };
 use super::notice;

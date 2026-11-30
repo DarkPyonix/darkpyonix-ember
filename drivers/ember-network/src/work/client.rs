@@ -23,12 +23,12 @@
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
 
 use super::{
-    compression, exec_event, exec_input, input, output, work, write_frame, Cancel, Compression, Describe, Empty,
+    carries_chunks, compression, exec_event, exec_input, input, output, work, write_frame, Cancel, Compression, Describe, Empty,
     Encoding, ExecInput, ExecStart, FrameError, FrameReader, FrameWriter, Input, NodeDescription, Output, PtySize,
     RefusalCode, Work, WorkContext, ENCODINGS, SERVICE,
 };
@@ -185,8 +185,10 @@ impl WorkClient {
         }
     }
 
-    /// Opens one stream and sends `work` as its first frame.
+    /// Opens one stream and sends `work` as its first frame. A kind that carries byte chunks opens
+    /// a bulk stream (`FR-X9g`).
     async fn open(&self, work: Work, compression: Compression) -> Result<WorkStream> {
+        let bulk = work.kind.as_ref().is_some_and(carries_chunks);
         let (dialer, addr) = match &self.reach {
             Reach::Peer { dialer, addr } => (dialer, addr),
             Reach::Streams(opener) => {
@@ -194,18 +196,39 @@ impl WorkClient {
                 return WorkStream::start(None, halves, &work, compression).await;
             }
         };
-        let mut conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
-        let stream = match conn.open_bi().await {
+        let open_on = |conn: Connection| async move {
+            let stream = if bulk { conn.open_bi_bulk().await } else { conn.open_bi().await };
+            (conn, stream)
+        };
+        let (mut conn, stream) = open_on(dialer.connection(addr, SERVICE).await.map_err(transport_err)?).await;
+        let stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
                 // A cached connection that cannot open a stream is gone: dial once more.
                 tracing::debug!(peer = %addr.peer.fmt_short(), "work stream open failed ({error}); re-dialing");
                 dialer.forget(&addr.peer, SERVICE);
-                conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
-                conn.open_bi().await.map_err(transport_err)?
+                let (again, stream) = open_on(dialer.connection(addr, SERVICE).await.map_err(transport_err)?).await;
+                conn = again;
+                stream.map_err(transport_err)?
             }
         };
         WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
+    }
+
+    /// Opens one SOCKS5 byte tunnel to the selected computer.
+    pub async fn open_egress(&self) -> Result<Pipe> {
+        self.open_pipe(work::Kind::Egress(super::EgressOpen {})).await
+    }
+
+    async fn open_pipe(&self, kind: work::Kind) -> Result<Pipe> {
+        let encoding = self.encoding().await?;
+        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let compression = compression(&work, &kind).map_err(refusal_error)?;
+        let mut stream = self.open(work, compression).await?;
+        match stream.read().await? {
+            output::Kind::PipeReady(_) => Ok(Pipe(stream)),
+            other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
+        }
     }
 
     /// Starts a command on the node and returns its live handle once the node reports it started.
@@ -268,6 +291,72 @@ async fn read_output(reader: &mut FrameReader, recv: &mut RecvHalf) -> Result<Op
         Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
         Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
         Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+    }
+}
+
+/// One admitted byte tunnel. Dropping it closes the work stream.
+pub struct Pipe(WorkStream);
+
+impl Pipe {
+    /// Copy both directions concurrently, translating each local EOF into a typed half-close.
+    pub async fn bridge<IO: tokio::io::AsyncRead + tokio::io::AsyncWrite>(self, io: IO) -> std::io::Result<()> {
+        let (read, write) = tokio::io::split(io);
+        let WorkStream { conn: _connection, send, recv, writer, reader } = self.0;
+        tokio::try_join!(
+            super::pipe::send_input(read, send, writer),
+            super::pipe::receive_output(recv, write, reader),
+        )?;
+        Ok(())
+    }
+
+    /// Exposes the tunnel as a byte stream and closes it when that stream is dropped.
+    pub fn into_io(self) -> PipeIo {
+        let (io, remote) = tokio::io::duplex(2 * super::MAX_CHUNK);
+        let task = tokio::spawn(async move {
+            if let Err(error) = self.bridge(remote).await {
+                tracing::debug!("node work tunnel ended: {error}");
+            }
+        });
+        PipeIo { io, task }
+    }
+}
+
+pub struct PipeIo {
+    io: tokio::io::DuplexStream,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for PipeIo {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AsyncRead for PipeIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PipeIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 

@@ -24,6 +24,8 @@ pub use v1::*;
 
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
+pub mod pipe;
+pub mod socks5;
 
 /// The schema package this crate speaks, as [`NodeDescription::versions`] lists it.
 pub const VERSION: &str = "ember.work.v1";
@@ -165,6 +167,7 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output
 /// messages. A new kind has to answer here.
 fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
+        work::Kind::Egress(_) => true,
         work::Kind::Describe(_)
         | work::Kind::Exec(_)
         | work::Kind::TermCreate(_)
@@ -334,6 +337,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::Exec(_) | work::Kind::TermAttach(_), kind @ input::Kind::Cancel(_)) => Ok(kind),
         (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
+        (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         _ => Err(wrong()),
     }
 }
@@ -342,6 +346,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
 pub fn work_name(work: &work::Kind) -> &'static str {
     match work {
         work::Kind::Describe(_) => "describe",
+        work::Kind::Egress(_) => "egress",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
         work::Kind::TermList(_) => "term_list",

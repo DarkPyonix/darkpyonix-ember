@@ -20,7 +20,7 @@
 //! sessions do, best effort, through their PTY keepers; see [`term`]); the path
 //! policy confines the file API and working directories, not what a command does.
 //! - [`transfers`]: receiving files the owner sends through the server (SPEC `FR-F13`).
-//! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as `/egress` (one
+//! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as work (one
 //!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
 pub mod api;

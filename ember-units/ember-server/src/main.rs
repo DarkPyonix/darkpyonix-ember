@@ -339,7 +339,7 @@ async fn serve_main() -> anyhow::Result<()> {
                         .registry()
                         .get(&sc.computer_id)?
                         .ok_or_else(|| anyhow::anyhow!("computer {} is gone", sc.computer_id))?;
-                    Ok(Some(computers::node_client(&comp, d.as_ref())?))
+                    Ok(Some(computers::work_client(&comp, d.as_ref())?.serving("", sid)))
                 }
                 _ => Ok(None),
             }

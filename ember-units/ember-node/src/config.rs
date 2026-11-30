@@ -25,7 +25,7 @@ pub struct NodeConfig {
     /// The `ember-node` binary, started as a PTY keeper per terminal session so sessions can
     /// survive a node restart. `None` disables keepers.
     pub pty_keeper: Option<PathBuf>,
-    /// Which destinations `/egress` may reach (FR-R1); default: enabled, everything allowed.
+    /// Which destinations egress work may reach (FR-R1); default: enabled, everything allowed.
     pub egress: crate::egress::EgressPolicy,
     /// Where received files go (`FR-F13`); `None`: `<state_dir>/received`.
     pub received_dir: Option<PathBuf>,

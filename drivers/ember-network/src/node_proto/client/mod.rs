@@ -49,11 +49,9 @@ use crate::node_proto::wire::*;
 use crate::node_proto::NODE_SERVICE;
 
 mod editor_settings;
-mod egress;
 mod exec_server;
 mod ose;
 
-pub use egress::{bridge, EgressStream};
 pub use exec_server::ExecServerStream;
 pub use ose::OseRelayStream;
 

@@ -33,7 +33,7 @@ use ember_network::transport::PeerGate;
 ///   registration is kept in `<state dir>/hub.json`); a registered node publishes its address
 ///   through the hub and uses its relay (FR-N2). `EMBER_NODE_HUB_ALLOW_SERVERS=1` also admits
 ///   the account's main servers over the transport
-/// - `EMBER_NODE_EGRESS=off`: refuse `/egress` (the remote browser's SOCKS5 exit, FR-R1)
+/// - `EMBER_NODE_EGRESS=off`: refuse egress work (the remote browser's SOCKS5 exit, FR-R1)
 /// - `EMBER_NODE_EGRESS_DENY`: denied egress destinations (`private`, `link-local`, `loopback`,
 ///   CIDRs; default none)
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no

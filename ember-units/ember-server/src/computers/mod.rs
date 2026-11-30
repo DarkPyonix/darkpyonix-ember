@@ -34,7 +34,7 @@
 //!
 //! A computer can also be a project browser's network egress (FR-R1): [`Computers`] runs one
 //! loopback SOCKS5 listener per such computer ([`egress`]) that forwards to the node's
-//! `/egress`, and resolves `Egress::Computer` for the browser manager
+//! egress work, and resolves `Egress::Computer` for the browser manager
 //! ([`crate::browser::EgressResolver`]).
 
 use std::collections::HashMap;
@@ -868,7 +868,7 @@ pub struct Computers {
     /// Where the bridge's socket goes ([`Computers::set_runtime_dir`]); `None`: the runtime dir of
     /// the data dir the environment names.
     runtime_dir: Mutex<Option<PathBuf>>,
-    /// Browser egress listeners (loopback SOCKS5 → node `/egress`), by computer id.
+    /// Browser egress listeners (loopback SOCKS5 → node work), by computer id.
     egress: Mutex<HashMap<String, egress::EgressListener>>,
     /// Consecutive probes that must disagree with a session's computer before it moves (FR-X3).
     debounce: std::sync::atomic::AtomicU32,
@@ -1197,7 +1197,7 @@ impl Computers {
         if let Some(l) = listeners.get(&c.id) {
             return Ok(Some(l.proxy_url()));
         }
-        let l = egress::EgressListener::start(node_client(&c, self.dialer.as_ref())?)?;
+        let l = egress::EgressListener::start(work_client(&c, self.dialer.as_ref())?)?;
         let url = l.proxy_url();
         tracing::info!(computer = %c.name, "browser egress listener on {url}");
         listeners.insert(c.id.clone(), l);

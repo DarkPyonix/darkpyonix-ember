@@ -138,6 +138,17 @@ where
             attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
+        work::Kind::Egress(_) => {
+            let policy = node.egress_policy().clone();
+            if !policy.enabled {
+                let _ = out.send(&wire::refused(RefusalCode::ForbiddenPath,
+                    "egress is disabled on this node (EMBER_NODE_EGRESS)")).await;
+            } else if out.send(&self::out(output::Kind::PipeReady(wire::PipeReady {}))).await.is_ok() {
+                let Out { writer, frames } = out;
+                run_egress(policy, reader, writer, input_frames, frames).await;
+                return;
+            }
+        }
         unary => {
             let answer = match id {
                 Some(id) => match works.begin(id) {
@@ -160,6 +171,35 @@ where
         }
     }
     let _ = out.writer.shutdown().await;
+}
+
+async fn run_egress(
+    policy: Arc<crate::egress::EgressPolicy>,
+    reader: impl AsyncRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+    input: wire::FrameReader,
+    output: wire::FrameWriter,
+) {
+    let (near, socks) = tokio::io::duplex(2 * wire::MAX_CHUNK);
+    let (read, write) = tokio::io::split(near);
+    let bridge = async {
+        tokio::try_join!(
+            wire::pipe::receive_input(reader, write, input),
+            wire::pipe::send_output(read, writer, output),
+        )
+    };
+    let service = async move { crate::egress::serve_socks5(socks, crate::egress::SocksAuth::None, policy).await };
+    tokio::pin!(bridge, service);
+    tokio::select! {
+        _ = &mut bridge => {}
+        result = &mut service => {
+            // Drain the reply even after a SOCKS refusal.
+            if let Err(error) = result {
+                tracing::debug!("egress work: {error:#}");
+            }
+            let _ = bridge.await;
+        }
+    }
 }
 
 /// Answers a stream whose `Work` frame was not taken, in plain protobuf, and finishes it.
@@ -300,7 +340,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) => unreachable!("streaming kinds are handled apart"),
+        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::Egress(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

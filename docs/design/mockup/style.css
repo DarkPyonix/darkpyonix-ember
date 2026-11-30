@@ -213,9 +213,10 @@ body.view-detail .listpane,body.view-detail .side{display:none}
 .side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:opacity .16s ease}
 .app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .tool .lbl,.app.collapsed .me>div:not(.av),.app.collapsed .brand>div,.app.collapsed .navlabel{opacity:0;pointer-events:none}
 /* the rail is 66px so the fixed icon column (x 24 to 42) sits on its center line. The expand button keeps working on the
-   rail: it sits on the mark, shown on hover or focus, so nothing below the mark moves (D58 rail had it under the mark). */
-.app.collapsed .brand .sidetoggle{position:absolute;left:7px;top:1px;opacity:0;background:var(--bg)}
-.app.collapsed .brand:hover .sidetoggle,.app.collapsed .brand .sidetoggle:focus-visible{opacity:1}
+   rail: it takes the mark's place, so nothing below the mark moves (the D58 rail had it under the mark). Not on hover,
+   because compose-rust has no hover state for the client to follow. */
+.app.collapsed .brand .sidetoggle{position:absolute;left:7px;top:1px;opacity:1;pointer-events:auto}
+.app.collapsed .brand .logobtn{opacity:0;pointer-events:none}
 .app.collapsed .sidetoggle .i-open{display:block}
 .app.collapsed .sidetoggle .i-close{display:none}
 .app.collapsed .nav .redbadge{position:absolute;top:2px;left:30px;margin:0}

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 mod process;
 use process::ManagedChild;
 
-use ember_network::node_proto::editor::extension_spec;
+use ember_network::editor_config::extension_spec;
 
 /// The message of an extension command refused because there is no OSE binary on the server's
 /// machine. It names the install step (SPEC FR-W4 acceptance step 6, #83).

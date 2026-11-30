@@ -12,7 +12,7 @@
 //! node's `DELETE /ide/extensions/{extension}`, with the node's status and body returned unchanged
 //! (502 when the node does not answer; a 401 or 403 of the node, which refuses this server and not
 //! the caller, is 502 `node_auth_failed`). An unknown computer is 404. The id and version are
-//! checked against a strict pattern (`ember_network::node_proto::editor::extension_spec`): no VSIX paths, no URLs, nothing
+//! checked against a strict pattern (`ember_network::editor_config::extension_spec`): no VSIX paths, no URLs, nothing
 //! that starts with `-`. The OSE binary runs directly (no shell) with the computer's data dir;
 //! at most one install or uninstall per computer runs at a time (a second answers 409); a run is
 //! killed after 120 s (child and process group). The OSE child gets a cleared environment
@@ -44,7 +44,7 @@ use serde_json::{json, Value};
 
 use crate::computers::{Computers, LOCAL};
 use ember_node::ose::{valid_computer_id, InstallError, OseManager};
-use ember_network::node_proto::editor::extension_spec;
+use ember_network::editor_config::extension_spec;
 
 /// The gallery the OSE installs from (`.github/scripts/ose/README.md`, `extensionsGallery`).
 pub const OPEN_VSX: &str = "https://open-vsx.org";

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use tokio::io::AsyncWriteExt;
 
+use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings};
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
 
 use super::{
@@ -206,6 +207,31 @@ impl WorkClient {
             }
         };
         WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
+    }
+
+    /// Reads the node's saved editor settings and last apply report.
+    pub async fn editor_settings(&self) -> Result<EditorSettingsState> {
+        let kind = work::Kind::EditorSettingsGet(Empty {});
+        match self.editor_settings_call(kind).await? {
+            output::Kind::EditorSettings(state) => super::editor_settings::decode_state(state).map_err(WorkError::Protocol),
+            _ => Err(WorkError::Protocol("expected editor settings".into())),
+        }
+    }
+
+    /// Applies the effective editor settings on the node and returns its per-field report.
+    pub async fn put_editor_settings(&self, settings: &NodeEditorSettings) -> Result<ApplyReport> {
+        let record = super::editor_settings::encode_settings(settings).map_err(WorkError::Protocol)?;
+        match self.editor_settings_call(work::Kind::EditorSettingsPut(record)).await? {
+            output::Kind::EditorApplyResult(report) => super::editor_settings::decode_report(report).map_err(WorkError::Protocol),
+            _ => Err(WorkError::Protocol("expected an editor apply report".into())),
+        }
+    }
+
+    async fn editor_settings_call(&self, kind: work::Kind) -> Result<output::Kind> {
+        let encoding = self.encoding().await?;
+        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let compression = compression(&work, &kind).map_err(refusal_error)?;
+        self.open(work, compression).await?.read().await
     }
 
     /// Starts a command on the node and returns its live handle once the node reports it started.

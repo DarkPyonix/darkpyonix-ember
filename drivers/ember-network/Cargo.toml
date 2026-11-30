@@ -33,7 +33,7 @@ transfer = ["dep:sha2", "dep:serde_json"]
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
 # The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
 # the types from the descriptors it returns.
-work = ["dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
+work = ["dep:serde_json", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
 # What ember-server and ember-node share to talk to each other (SPEC FR-D1, #1182): the node API's
 # wire types, the node service name, the OS key store and the enrolment seal. A feature, so a unit
 # that never talks to a node (the client) does not build the keystore and the cipher.

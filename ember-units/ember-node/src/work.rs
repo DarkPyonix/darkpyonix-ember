@@ -241,6 +241,23 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             arch: std::env::consts::ARCH.into(),
             encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
         })),
+        work::Kind::EditorSettingsGet(_) => {
+            match wire::editor_settings::encode_state(&node.editor_settings().state()) {
+                Ok(state) => out(output::Kind::EditorSettings(state)),
+                Err(error) => wire::refused(RefusalCode::Internal, error),
+            }
+        }
+        work::Kind::EditorSettingsPut(record) => {
+            let settings = match wire::editor_settings::decode_settings(record) {
+                Ok(settings) => settings,
+                Err(error) => return wire::refused(RefusalCode::BadRequest, error),
+            };
+            if let Err(error) = settings.validate() {
+                return wire::refused(RefusalCode::BadRequest, error);
+            }
+            let report = node.editor_settings().apply(node.editor().source(), settings).await;
+            out(output::Kind::EditorApplyResult(wire::editor_settings::encode_report(&report)))
+        }
         work::Kind::TermCreate(create) => {
             let request = term_create_request(create);
             let cwd = match node.policy().resolve_existing(&request.cwd) {

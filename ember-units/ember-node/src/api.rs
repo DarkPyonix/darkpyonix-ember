@@ -62,8 +62,6 @@
 //! | POST | `/terms/{id}/kill` | [`KillRequest`] → 204 (default SIGHUP, then SIGKILL) |
 //! | DELETE | `/terms/{id}` | → 204 (409 while running) |
 //! | POST | `/ide/ose` | [`ember_network::node_proto::editor::OseLaunchRequest`] → [`ember_network::node_proto::editor::OseLaunchResponse`] (FR-W4b, D55: a launch ticket from the DarkPyonix manager, `{launch_id, path, ticket, ose_commit?}`; 403 outside the roots, 404 for a missing folder, 503 `manager_not_installed` or `ose_not_installed`, 502 `manager_unreachable` or `manager_error`) |
-//! | PUT | `/editor/settings` | [`ember_network::node_proto::editor::NodeEditorSettings`] → [`ember_network::node_proto::editor::ApplyReport`] (FR-W7a, D56: applied through the DarkPyonix manager; 400 for a bad body) |
-//! | GET | `/editor/settings` | → [`ember_network::node_proto::editor::EditorSettingsState`] `{settings, applied}` |
 //! | GET (WS) | `/ide/ose/{launch_id}/relay` | raw byte relay to the manager's endpoint, nothing replaced ([`crate::ose_api`]; 404 for an unknown launch, 429 at the relay limit) |
 //! | POST | `/ide/extensions` | `{id, version?}` → `{installed, id, output}` (FR-W4b: 400 for a bad id, 409 while another install runs, 502 for a failed run, 503 without an OSE binary) |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
@@ -342,7 +340,6 @@ fn routes() -> Router<Node> {
         // FR-W4b: the OSE of this computer's projects.
         .merge(crate::ose_api::routes())
         // FR-W7a: the editor settings the server sends, applied through the manager.
-        .merge(crate::editor_settings::routes())
 }
 
 /// Constant-time comparison, so the token cannot be recovered by timing.

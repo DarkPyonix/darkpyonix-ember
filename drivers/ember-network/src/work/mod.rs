@@ -25,6 +25,9 @@ pub use v1::*;
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 
+/// Converts persistent editor settings and reports to and from work frames.
+pub mod editor_settings;
+
 /// The schema package this crate speaks, as [`NodeDescription::versions`] lists it.
 pub const VERSION: &str = "ember.work.v1";
 
@@ -173,7 +176,9 @@ fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermSnapshot(_)
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
-        | work::Kind::TermKill(_) => false,
+        | work::Kind::TermKill(_)
+        | work::Kind::EditorSettingsGet(_)
+        | work::Kind::EditorSettingsPut(_) => false,
     }
 }
 
@@ -350,6 +355,8 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::EditorSettingsGet(_) => "editor_settings_get",
+        work::Kind::EditorSettingsPut(_) => "editor_settings_put",
     }
 }
 

@@ -23,6 +23,8 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    Empty editor_settings_get = 73;
+    EditorSettingsRecord editor_settings_put = 74;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -78,6 +80,8 @@ message Output {
     TermEvent term_event = 24;
     // A unary kind that has nothing to return (control, kill) succeeded.
     Done done = 25;
+    EditorSettingsSnapshot editor_settings = 73;
+    EditorApplyResult editor_apply_result = 74;
   }
 }
 
@@ -421,4 +425,44 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+enum EditorRuntime {
+  EDITOR_RUNTIME_UNSPECIFIED = 0;
+  EDITOR_RUNTIME_CODE_OSE = 1;
+  EDITOR_RUNTIME_VSCODE = 2;
+  EDITOR_RUNTIME_MANUAL_SCRIPT = 3;
+}
+
+message EditorPresetExtension {
+  string id = 1;
+  optional string version = 2;
+}
+
+message EditorSettingsRecord {
+  EditorRuntime runtime = 1;
+  optional string script = 2;
+  bool vscode_license_accepted = 3;
+  repeated EditorPresetExtension extensions = 4;
+  optional string theme = 5;
+  // The manager's arbitrary settings object. Keep JSON numbers and nested values intact.
+  bytes settings_json = 6;
+}
+
+message EditorApplyField {
+  bool applied = 1;
+  optional string reason = 2;
+}
+
+message EditorApplyResult {
+  int64 applied_at = 1;
+  EditorApplyField editor_server = 2;
+  EditorApplyField extensions = 3;
+  EditorApplyField theme = 4;
+  EditorApplyField settings = 5;
+}
+
+message EditorSettingsSnapshot {
+  EditorSettingsRecord settings = 1;
+  EditorApplyResult applied = 2;
 }

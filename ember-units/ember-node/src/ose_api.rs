@@ -122,7 +122,7 @@ async fn install_extension(State(n): State<Node>, body: Bytes) -> Response {
                 .into_response()
         }
     };
-    if let Err(m) = ember_network::node_proto::editor::extension_spec(&req.id, req.version.as_deref()) {
+    if let Err(m) = ember_network::editor_config::extension_spec(&req.id, req.version.as_deref()) {
         return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m).into_response();
     }
     match n.editor().install_extension(OSE_RUNTIME, body.to_vec()).await {
@@ -139,7 +139,7 @@ async fn install_extension(State(n): State<Node>, body: Bytes) -> Response {
 /// manager's status and body unchanged. No manager: 503 `manager_not_installed`; no answer: 502
 /// `manager_unreachable`.
 async fn uninstall_extension(State(n): State<Node>, Path(extension): Path<String>) -> Response {
-    if let Err(m) = ember_network::node_proto::editor::extension_spec(&extension, None) {
+    if let Err(m) = ember_network::editor_config::extension_spec(&extension, None) {
         return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m).into_response();
     }
     match n.editor().uninstall_extension(OSE_RUNTIME, &extension).await {

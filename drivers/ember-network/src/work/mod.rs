@@ -22,6 +22,17 @@ pub mod v1 {
 
 pub use v1::*;
 
+impl std::fmt::Debug for OseLaunched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OseLaunched")
+            .field("launch_id", &self.launch_id)
+            .field("path", &self.path)
+            .field("ticket", &"[REDACTED]")
+            .field("ose_commit", &self.ose_commit)
+            .finish()
+    }
+}
+
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 
@@ -173,7 +184,11 @@ fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermSnapshot(_)
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
-        | work::Kind::TermKill(_) => false,
+        | work::Kind::TermKill(_)
+        | work::Kind::OseLaunch(_)
+        | work::Kind::OseExtensionInstall(_)
+        | work::Kind::OseExtensionRemove(_) => false,
+        work::Kind::OseRelay(_) => true,
     }
 }
 
@@ -334,6 +349,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::Exec(_) | work::Kind::TermAttach(_), kind @ input::Kind::Cancel(_)) => Ok(kind),
         (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
+        (work::Kind::OseRelay(_), kind @ input::Kind::OseRelay(_)) => Ok(kind),
         _ => Err(wrong()),
     }
 }
@@ -350,6 +366,10 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::OseLaunch(_) => "ose_launch",
+        work::Kind::OseRelay(_) => "ose_relay",
+        work::Kind::OseExtensionInstall(_) => "ose_extension_install",
+        work::Kind::OseExtensionRemove(_) => "ose_extension_remove",
     }
 }
 

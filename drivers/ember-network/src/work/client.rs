@@ -22,10 +22,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use futures::future::BoxFuture;
+use futures::{future::BoxFuture, FutureExt};
 use tokio::io::AsyncWriteExt;
 
-use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
+use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
+
+mod ose;
+pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
 
 use super::{
     compression, exec_event, exec_input, input, output, work, write_frame, Cancel, Compression, Describe, Empty,
@@ -39,6 +42,9 @@ pub enum WorkError {
     /// The node could not be reached, or the stream failed.
     #[error("transport: {0}")]
     Transport(String),
+    /// The node transport's peer gate refused this server.
+    #[error("the node refused this server's transport peer")]
+    Unauthorized,
     /// A frame could not be written or read.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -60,7 +66,7 @@ impl WorkError {
     /// True when the node never answered (it is unreachable or the stream broke), as opposed to
     /// having refused the work.
     pub fn is_transport(&self) -> bool {
-        matches!(self, WorkError::Transport(_) | WorkError::Closed)
+        matches!(self, WorkError::Transport(_) | WorkError::Closed | WorkError::Unauthorized)
             || matches!(self, WorkError::Frame(FrameError::Io(_) | FrameError::Truncated))
     }
 
@@ -83,6 +89,26 @@ impl WorkError {
 
 fn transport_err(error: impl std::fmt::Display) -> WorkError {
     WorkError::Transport(error.to_string())
+}
+
+fn gate_denied(reason: &CloseReason) -> bool {
+    use crate::transport::gate::{CLOSE_NOT_ALLOWED, CLOSE_REVOKED};
+    matches!(reason, CloseReason::Remote { code: CLOSE_NOT_ALLOWED | CLOSE_REVOKED, .. })
+}
+
+fn peer_error(error: TransportError) -> WorkError {
+    match error {
+        TransportError::Closed(ref reason) if gate_denied(reason) => WorkError::Unauthorized,
+        error => transport_err(error),
+    }
+}
+
+fn stream_error(connection: Option<&Connection>, error: WorkError) -> WorkError {
+    if connection.and_then(|conn| conn.closed().now_or_never()).as_ref().is_some_and(gate_denied) {
+        WorkError::Unauthorized
+    } else {
+        error
+    }
 }
 
 pub type Result<T, E = WorkError> = std::result::Result<T, E>;
@@ -187,6 +213,7 @@ impl WorkClient {
 
     /// Opens one stream and sends `work` as its first frame.
     async fn open(&self, work: Work, compression: Compression) -> Result<WorkStream> {
+        let bulk = work.kind.as_ref().is_some_and(super::carries_chunks);
         let (dialer, addr) = match &self.reach {
             Reach::Peer { dialer, addr } => (dialer, addr),
             Reach::Streams(opener) => {
@@ -194,15 +221,20 @@ impl WorkClient {
                 return WorkStream::start(None, halves, &work, compression).await;
             }
         };
-        let mut conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
-        let stream = match conn.open_bi().await {
+        let open_on = |conn: Connection| async move {
+            let stream = if bulk { conn.open_bi_bulk().await } else { conn.open_bi().await };
+            (conn, stream)
+        };
+        let (mut conn, stream) = open_on(dialer.connection(addr, SERVICE).await.map_err(peer_error)?).await;
+        let stream = match stream {
             Ok(stream) => stream,
+            Err(TransportError::Closed(ref reason)) if gate_denied(reason) => return Err(WorkError::Unauthorized),
             Err(error) => {
-                // A cached connection that cannot open a stream is gone: dial once more.
                 tracing::debug!(peer = %addr.peer.fmt_short(), "work stream open failed ({error}); re-dialing");
                 dialer.forget(&addr.peer, SERVICE);
-                conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
-                conn.open_bi().await.map_err(transport_err)?
+                let (again, stream) = open_on(dialer.connection(addr, SERVICE).await.map_err(peer_error)?).await;
+                conn = again;
+                stream.map_err(peer_error)?
             }
         };
         WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
@@ -250,14 +282,17 @@ struct WorkStream {
 
 impl WorkStream {
     async fn start(conn: Option<Connection>, (mut send, recv): (SendHalf, RecvHalf), work: &Work, compression: Compression) -> Result<Self> {
-        write_frame(&mut send, work).await?;
-        send.flush().await.map_err(transport_err)?;
+        write_frame(&mut send, work).await.map_err(|error| stream_error(conn.as_ref(), error.into()))?;
+        send.flush().await.map_err(|error| stream_error(conn.as_ref(), transport_err(error)))?;
         Ok(Self { conn, send, recv, writer: FrameWriter::new(compression)?, reader: FrameReader::new(compression)? })
     }
 
     /// The next output; a refusal is an error and the end of the stream is [`WorkError::Closed`].
     async fn read(&mut self) -> Result<output::Kind> {
-        read_output(&mut self.reader, &mut self.recv).await?.ok_or(WorkError::Closed)
+        read_output(&mut self.reader, &mut self.recv)
+            .await
+            .and_then(|output| output.ok_or(WorkError::Closed))
+            .map_err(|error| stream_error(self.conn.as_ref(), error))
     }
 }
 

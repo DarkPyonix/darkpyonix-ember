@@ -39,7 +39,6 @@ pub mod metrics;
 pub mod editor_manager;
 pub mod editor_settings;
 pub mod ose;
-pub mod ose_api;
 pub mod policy;
 pub mod term;
 pub mod transfers;

@@ -51,11 +51,9 @@ use crate::node_proto::NODE_SERVICE;
 mod editor_settings;
 mod egress;
 mod exec_server;
-mod ose;
 
 pub use egress::{bridge, EgressStream};
 pub use exec_server::ExecServerStream;
-pub use ose::OseRelayStream;
 
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";

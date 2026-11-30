@@ -868,54 +868,70 @@ async fn fr_w4c_vscode_target_of_a_node_computer_is_a_relay_launch_without_token
     assert!(String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 200"), "{}", String::from_utf8_lossy(&answer));
 }
 
-/// What a recording stand-in node answers to `POST /ide/ose`.
 #[derive(Clone, Copy)]
 enum NodeAnswer {
-    /// A node with D55: a manager launch `{launch_id, path, ticket, ose_commit}` for both targets.
     Current,
-    /// A node older than D55: it ignores `target` and answers a TCP launch with a token.
-    BeforeD55,
+    WithoutOseWork,
 }
 
 const MANAGER_LAUNCH_ID: &str = "0123456789abcdef0123456789abcdef";
-const TCP_LAUNCH_ID: &str = "fedcba9876543210fedcba9876543210";
 
-/// A stand-in node on `s`'s transport network that records the body of every `POST /ide/ose`;
-/// answers its peer address.
+/// Records the target and folder in each launch work frame, independently of the editor manager.
 async fn start_recording_node(s: &ServerFx, answer: NodeAnswer) -> (PeerAddr, Arc<Mutex<Vec<Value>>>) {
-    use axum::routing::post;
-    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    use ember_network::work::{self as wire, output, work};
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let transport = s.mem.net.transport();
+    let addr = PeerAddr::new(transport.peer_id());
+    let mut listener = transport.listen(wire::SERVICE).unwrap();
     let seen = calls.clone();
-    let app = Router::new().route(
-        "/ide/ose",
-        post(move |axum::Json(body): axum::Json<Value>| {
+    tokio::spawn(async move {
+        let _transport = transport;
+        while let Some(conn) = listener.accept().await {
             let seen = seen.clone();
-            async move {
-                seen.lock().unwrap().push(body);
-                axum::Json(match answer {
-                    NodeAnswer::Current => json!({
-                        "launch_id": MANAGER_LAUNCH_ID, "path": "/ide/ose/", "ticket": TICKET, "ose_commit": "c0ffee"
-                    }),
-                    NodeAnswer::BeforeD55 => json!({
-                        "launch_id": TCP_LAUNCH_ID,
-                        "endpoint": "http://127.0.0.1:9",
-                        "connection_token": "p".repeat(64),
-                    }),
-                })
-            }
-        }),
-    );
-    (s.mem.serve_router(app).addr, calls)
+            tokio::spawn(async move {
+                while let Ok(stream) = conn.accept_bi().await {
+                    let (mut send, mut recv) = stream.into_split();
+                    let first = wire::read_frame::<_, wire::Work>(&mut recv).await.unwrap().unwrap();
+                    let kind = match first.kind {
+                        Some(work::Kind::Describe(_)) => output::Kind::Description(wire::NodeDescription {
+                            versions: vec![wire::VERSION.into()],
+                            encodings: vec![wire::Encoding::None as i32],
+                            ..Default::default()
+                        }),
+                        Some(work::Kind::OseLaunch(request)) => {
+                            let target = match wire::OseTarget::try_from(request.target).unwrap() {
+                                wire::OseTarget::Ember => "ember",
+                                wire::OseTarget::Vscode => "vscode",
+                            };
+                            seen.lock().unwrap().push(json!({ "folder": request.folder, "target": target }));
+                            match answer {
+                                NodeAnswer::Current => output::Kind::OseLaunched(wire::OseLaunched {
+                                    launch_id: MANAGER_LAUNCH_ID.into(),
+                                    path: "/ide/ose/".into(),
+                                    ticket: TICKET.into(),
+                                    ose_commit: Some("c0ffee".into()),
+                                }),
+                                NodeAnswer::WithoutOseWork => output::Kind::Refused(wire::Refused {
+                                    code: wire::RefusalCode::UnknownKind as i32,
+                                    message: "unknown work kind".into(),
+                                    errno: String::new(),
+                                }),
+                            }
+                        }
+                        _ => panic!("unexpected recording fixture work"),
+                    };
+                    wire::write_frame(&mut send, &wire::Output { kind: Some(kind) }).await.unwrap();
+                    send.flush().await.unwrap();
+                    send.shutdown().await.unwrap();
+                }
+            });
+        }
+    });
+    (addr, calls)
 }
 
-/// The targets a recorded call asked for (`ember` when the body has none).
 fn recorded_targets(calls: &Mutex<Vec<Value>>) -> Vec<String> {
-    calls
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|c| c.get("target").and_then(Value::as_str).unwrap_or("ember").to_string())
-        .collect()
+    calls.lock().unwrap().iter().map(|call| call["target"].as_str().unwrap().to_string()).collect()
 }
 
 /// FR-W4c (1b): listing the targets asks the node for the Ember launch alone; nothing is asked
@@ -938,7 +954,7 @@ async fn fr_w4c_listing_the_targets_starts_no_vscode_ose() {
     assert_eq!(recorded_targets(&calls), ["ember", "ember"], "the listing asked the node for a VS Code OSE");
 }
 
-/// FR-W4c (1c): picking VS Code makes one `POST /ide/ose {folder, target: "vscode"}` and answers
+/// FR-W4c (1c): picking VS Code makes one `OseLaunch` with the VS Code target and answers
 /// the launch with this server's relay path, the node's path, ticket and `ose_commit`; the
 /// computer's name resolves as on the listing.
 #[tokio::test]
@@ -1031,14 +1047,13 @@ async fn fr_w4c_picking_vscode_on_an_unavailable_computer_is_an_error() {
     assert_eq!(body["code"], ide::OSE_NOT_INSTALLED, "{body}");
     assert_eq!(body["error"], "the ose editor server is not installed", "{body}");
 
-    // A node older than D55: it ignored `target` and answered a token.
-    let (old_addr, calls) = start_recording_node(&s, NodeAnswer::BeforeD55).await;
+    // A node that serves work but does not recognise OSE launch.
+    let (old_addr, calls) = start_recording_node(&s, NodeAnswer::WithoutOseWork).await;
     let old = s.computers.registry().insert_peer("old", &old_addr).unwrap();
     let (status, body) = pick(old.id.clone()).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["code"], ide::NODE_TOO_OLD_FOR_VSCODE_CODE, "{body}");
     assert_eq!(body["error"], ide::NODE_TOO_OLD_FOR_VSCODE, "{body}");
-    assert!(!body.to_string().contains(&"p".repeat(64)), "the node's token is in the error: {body}");
     assert_eq!(recorded_targets(&calls), ["ember", "vscode"]);
 
     // An unknown session.

@@ -30,6 +30,8 @@ use crate::api::Node;
 use ember_platform::exec::{self, kill_group};
 use crate::policy::PolicyError;
 
+mod ose;
+
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
 mod proto {
     pub use ember_network::node_proto::*;
@@ -138,6 +140,11 @@ where
             attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
+        work::Kind::OseRelay(request) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            ose::relay(&node, &request.launch_id, &mut inputs, &mut out).await;
+            reading.abort();
+        }
         unary => {
             let answer = match id {
                 Some(id) => match works.begin(id) {
@@ -241,6 +248,9 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             arch: std::env::consts::ARCH.into(),
             encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
         })),
+        work::Kind::OseLaunch(request) => ose::launch(node, request).await,
+        work::Kind::OseExtensionInstall(request) => ose::install(node, request).await,
+        work::Kind::OseExtensionRemove(request) => ose::remove(node, &request.id).await,
         work::Kind::TermCreate(create) => {
             let request = term_create_request(create);
             let cwd = match node.policy().resolve_existing(&request.cwd) {
@@ -300,7 +310,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) => unreachable!("streaming kinds are handled apart"),
+        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::OseRelay(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

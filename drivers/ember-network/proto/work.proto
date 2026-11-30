@@ -23,6 +23,10 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    OseLaunch ose_launch = 75;
+    OseRelayOpen ose_relay = 76;
+    OseExtensionInstall ose_extension_install = 77;
+    OseExtensionRemove ose_extension_remove = 78;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -62,6 +66,7 @@ message Input {
     Cancel cancel = 1;
     ExecInput exec = 10;
     TermInput term = 24;
+    OseRelayInput ose_relay = 75;
   }
 }
 
@@ -78,6 +83,10 @@ message Output {
     TermEvent term_event = 24;
     // A unary kind that has nothing to return (control, kill) succeeded.
     Done done = 25;
+    OseLaunched ose_launched = 75;
+    Empty ose_relay_ready = 76;
+    OseRelayEvent ose_relay = 77;
+    OseExtensionResult ose_extension = 78;
   }
 }
 
@@ -116,6 +125,10 @@ enum RefusalCode {
   CONFLICT = 14;
   TIMEOUT = 15;
   TOO_LARGE = 16;
+  MANAGER_NOT_INSTALLED = 20;
+  OSE_NOT_INSTALLED = 21;
+  MANAGER_UNREACHABLE = 22;
+  MANAGER_ERROR = 23;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -421,4 +434,54 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+enum OseTarget {
+  EMBER = 0;
+  VSCODE = 1;
+}
+
+message OseLaunch {
+  string folder = 1;
+  OseTarget target = 2;
+}
+
+message OseLaunched {
+  string launch_id = 1;
+  string path = 2;
+  string ticket = 3;
+  optional string ose_commit = 4;
+}
+
+message OseRelayOpen {
+  string launch_id = 1;
+}
+
+message OseRelayInput {
+  oneof kind {
+    bytes data = 1;
+    Empty keepalive = 2;
+  }
+}
+
+message OseRelayEvent {
+  oneof kind {
+    bytes data = 1;
+    Empty manager_unavailable = 2;
+  }
+}
+
+message OseExtensionInstall {
+  string id = 1;
+  optional string version = 2;
+}
+
+message OseExtensionRemove {
+  string id = 1;
+}
+
+message OseExtensionResult {
+  uint32 status = 1;
+  // The response body belongs to the manager's extension API.
+  bytes body = 2;
 }

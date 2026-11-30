@@ -100,7 +100,7 @@ impl Node {
     pub fn with_editor(config: NodeConfig, editor: Arc<EditorRelays>) -> anyhow::Result<Self> {
         anyhow::ensure!(!config.token.is_empty(), "token must not be empty");
         let jobs = Jobs::new();
-        let terms = Terms::new(config.state_dir.as_deref(), config.pty_keeper.clone(), jobs.clone());
+        let terms = Terms::new(config.state_dir.as_deref(), config.pty_keeper.clone(), config.socket_dir.clone(), jobs.clone());
         let transfers = Arc::new(crate::transfers::Receiver::open(
             config.state_dir.as_deref(),
             config.received_dir.as_deref(),

@@ -908,6 +908,7 @@ async fn start_recording_node(s: &ServerFx, answer: NodeAnswer) -> (PeerAddr, Ar
                                     code: wire::RefusalCode::UnknownKind as i32,
                                     message: "unknown work kind".into(),
                                     errno: String::new(),
+                                    actual_sha256: None,
                                 }),
                             }
                         }

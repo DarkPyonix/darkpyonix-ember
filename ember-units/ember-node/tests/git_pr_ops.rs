@@ -42,15 +42,14 @@ async fn setup() -> Fixture {
     let repo = dir.path().canonicalize().unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let work = ember_node::work::local_client(node);
-    Fixture { _dir: dir, repo, base, client: ember_network::work::client::WorkClient::new() }
+    let client = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
+    Fixture { _dir: dir, repo, client }
 }
 
 impl Fixture {
     /// `op` is "" for the detail, else "review", "merge" or "create".
     async fn post(&self, op: &str, mut body: Value) -> (u16, Value) {
         body["repo"] = json!(self.repo);
-        let url = if op.is_empty() { self.base.clone() } else { format!("{}/{op}", self.base) };
         let operation = if op.is_empty() { "pr".to_owned() } else { format!("pr/{op}") };
         git_support::call(&self.client, &operation, body).await
     }

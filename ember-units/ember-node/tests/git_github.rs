@@ -42,8 +42,8 @@ async fn setup() -> Fixture {
     let repo = dir.path().canonicalize().unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let work = ember_node::work::local_client(node);
-    Fixture { _dir: dir, repo, url, client: ember_network::work::client::WorkClient::new() }
+    let client = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
+    Fixture { _dir: dir, repo, client }
 }
 
 impl Fixture {

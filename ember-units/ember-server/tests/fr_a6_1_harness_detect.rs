@@ -20,6 +20,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 mod common;
+#[path = "composed/mem_node/mod.rs"]
 mod mem_node;
 
 const DETECT: &str = "/api/computers/local/harnesses/detect";

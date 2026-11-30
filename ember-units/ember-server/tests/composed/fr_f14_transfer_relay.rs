@@ -2,7 +2,6 @@
 //! the in-memory fake transport against a real ember node.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -23,7 +22,6 @@ const TOKEN: &str = "node-token";
 
 struct Fx {
     app: axum::Router,
-    computers: Arc<Computers>,
     pi: String,
     node: Node,
     node_state: PathBuf,
@@ -104,8 +102,8 @@ async fn start_with(receive: ReceivePolicy) -> Fx {
     })
     .await
     .unwrap();
-    let app = computers::transfers::router(computers.clone());
-    Fx { app, computers, pi, node, node_state, server_data, _node_t: node_t, _net: net, _dir: dir }
+    let app = computers::transfers::router(computers);
+    Fx { app, pi, node, node_state, server_data, _node_t: node_t, _net: net, _dir: dir }
 }
 
 fn chunk_body(data: &[u8], offset: u64) -> Value {

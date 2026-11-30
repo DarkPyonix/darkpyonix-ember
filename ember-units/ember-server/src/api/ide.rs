@@ -996,7 +996,7 @@ mod tests {
         );
 
         let refusal = |code, message: &str| WorkError::Refused {
-            code, message: message.into(), errno: String::new(),
+            code, message: message.into(), errno: String::new(), actual_sha256: None,
         };
         let cases = [
             (Err(refusal(RefusalCode::UnknownKind, "old node")), StatusCode::BAD_GATEWAY, NODE_TOO_OLD_FOR_VSCODE_CODE),

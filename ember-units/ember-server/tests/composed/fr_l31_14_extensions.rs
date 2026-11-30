@@ -60,7 +60,8 @@ struct Fx {
     app: Router,
     token: String,
     upstream: Upstream,
-    dir: tempfile::TempDir,
+    /// Holds the server token's directory for the test.
+    _dir: tempfile::TempDir,
     computers: Arc<Computers>,
     /// The server's transport network, kept alive for the test.
     _mem: MemNet,
@@ -86,7 +87,7 @@ async fn fx() -> Fx {
     let router = ide_extensions::router_with_gallery(computers.clone(), Gallery::with_base(&base));
     let token = auth::load_or_create_token(dir.path()).unwrap();
     let a = ServerAuth::new(token.clone(), LISTEN.parse().unwrap(), []);
-    Fx { app: auth::protect(router, a), token, upstream, dir, computers, _mem: mem }
+    Fx { app: auth::protect(router, a), token, upstream, _dir: dir, computers, _mem: mem }
 }
 
 fn set_answer(f: &Fx, status: u16, headers: &[(&str, &str)], body: &[u8]) {
@@ -259,7 +260,6 @@ async fn fr_l31_14_a_failing_gallery_is_502_and_a_redirect_is_not_followed() {
 
 #[tokio::test]
 async fn fr_l31_14_an_unreachable_gallery_is_502() {
-    let f = fx().await;
     // A port nothing listens on: bound, read, released.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let store = Arc::new(Store::open_in_memory().unwrap());

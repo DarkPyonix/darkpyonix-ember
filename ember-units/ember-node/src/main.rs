@@ -115,7 +115,7 @@ async fn serve() -> anyhow::Result<()> {
         servers.push(Box::pin(api::serve(listener, node.clone())));
     }
 
-    let mut bound = None;
+    let bound;
     // Every node is on the transport (FR-X9h): it takes work only from its enrolled server.
     {
         let dir = state_dir.clone().ok_or_else(|| {

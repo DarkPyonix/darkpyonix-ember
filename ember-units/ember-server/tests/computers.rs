@@ -909,7 +909,7 @@ fn fr_x3_fallback_probes_and_interval_are_configurable() {
 async fn fr_x7b_a_switch_is_listed_in_placements_and_pushed() {
     let f = fixture();
     let app = computers::api::router(f.computers.clone(), f.sessions.clone());
-    let pi = f.computers.register("pi", "http://pi:8741", "tok").unwrap();
+    let pi = f.computers.register("pi", &peer()).unwrap();
     let moved = new_session(&f.sessions);
     let stays = new_session(&f.sessions);
 
@@ -936,7 +936,7 @@ async fn fr_x7b_a_switch_is_listed_in_placements_and_pushed() {
 async fn fr_x10a_a_probe_lists_no_announcement_the_node_did_not_send() {
     let f = fixture();
     let app = computers::api::router(f.computers.clone(), f.sessions.clone());
-    f.computers.register("pi", "http://pi:8741", "tok").unwrap();
+    f.computers.register("pi", &peer()).unwrap();
     let (_, list) = call(&app, Method::GET, "/api/computers", None).await;
     let pi = list.as_array().unwrap().iter().find(|c| c["name"] == "pi").unwrap().clone();
     assert_eq!(pi["reachable"], true);

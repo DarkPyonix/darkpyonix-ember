@@ -1,6 +1,7 @@
 //! Projects and computer assignment (FR-L4), session metadata (FR-L9), full-text search
 //! (FR-S4), export (FR-L9) and fork (FR-S5), over HTTP.
 
+#[path = "composed/mem_node/mod.rs"]
 mod mem_node;
 
 use std::sync::Arc;

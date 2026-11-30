@@ -2,6 +2,7 @@
 //! The node is a stub that answers per repository directory and counts its calls, reached over
 //! the in-memory transport by its peer id (FR-X9h).
 
+#[path = "composed/mem_node/mod.rs"]
 mod mem_node;
 
 use std::collections::HashMap;

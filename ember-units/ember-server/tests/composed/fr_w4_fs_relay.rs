@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use ember_network::work::client::{WorkClient, WorkError};
-use ember_network::work::{FsGlob, FsMkdir, FsRead, FsRename, MAX_READ};
+use ember_network::work::{FsGlob, FsMkdir, FsRead, FsRename, FsSetattr, FsWrite, MAX_READ};
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_server::agents::scripted::ScriptedAdapter;
@@ -71,6 +71,21 @@ impl Fx {
             "remove" => w.fs_remove(p("path"), body["recursive"].as_bool().unwrap_or(false)).await,
             "mkdir" => w.fs_mkdir(FsMkdir { path: p("path"), ..Default::default() }).await.map(drop),
             "rename" => w.fs_rename(FsRename { from: p("from"), to: p("to"), overwrite: true }).await,
+            "write" => {
+                let data = unb64(&p("data"));
+                let write = FsWrite { path: p("path"), create_parents: body["create_parents"].as_bool().unwrap_or(false), ..Default::default() };
+                w.fs_write(write, &data).await.map(drop)
+            }
+            "pwrite" => w.fs_pwrite(p("path"), body["offset"].as_u64().unwrap(), &unb64(&p("data"))).await.map(drop),
+            "setattr" => {
+                let setattr = FsSetattr {
+                    path: p("path"),
+                    mode: body["mode"].as_u64().map(|m| m as u32),
+                    size: body["size"].as_u64(),
+                    ..Default::default()
+                };
+                w.fs_setattr(setattr).await.map(drop)
+            }
             other => panic!("no direct call for {other}"),
         };
         match r {
@@ -397,6 +412,11 @@ async fn fr_w4_fs_relay_namespace_body_is_capped_at_1_mib() {
     .await;
 }
 
+fn unb64(text: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(text).unwrap()
+}
+
 fn b64(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(data)
@@ -430,8 +450,8 @@ async fn fr_w4_fs_relay_write_pwrite_setattr_reach_the_node() {
 
         // The answer is the node's, unchanged.
         // The reads above bump atime, so the comparison leaves atime out.
-        let (st, mut d) = f.direct("stat", json!({ "path": new })).await;
-        assert_eq!(st, 200);
+        let (st, mut d) = f.post("stat", json!({ "path": new })).await;
+        assert_eq!(st, 200, "{d}");
         let mut v = v;
         v.as_object_mut().unwrap().remove("atime_ms");
         d.as_object_mut().unwrap().remove("atime_ms");
@@ -457,10 +477,8 @@ async fn fr_w4_fs_relay_writes_outside_the_roots_or_denied_are_refused_by_the_no
             ("setattr", json!({ "path": secret, "size": 0 })),
             ("setattr", json!({ "path": f.root.join("link-out.txt"), "mode": 0o777 })),
         ] {
-            let (st, v) = f.post(op, body.clone()).await;
-            let (dst, dv) = f.direct(op, body).await;
+            let (st, v) = f.same_as_direct(op, body).await;
             assert!(st.is_client_error(), "{op}: {st} {v}");
-            assert_eq!((st, &v), (dst, &dv), "{op}: the server passes the node's answer unchanged");
         }
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "TOP-SECRET needle\n");
         assert!(!f.outside.join("new.txt").exists());

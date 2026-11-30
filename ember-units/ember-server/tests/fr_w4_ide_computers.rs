@@ -11,6 +11,7 @@ use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
 use ember_server::computers::{Computers, Registry};
 
+#[path = "composed/mem_node/mod.rs"]
 mod mem_node;
 use mem_node::{nobody, MemNet};
 use ember_server::session::{NewSession, Sessions};

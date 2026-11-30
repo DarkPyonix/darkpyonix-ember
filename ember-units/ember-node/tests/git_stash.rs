@@ -23,7 +23,7 @@ async fn fixture() -> (tempfile::TempDir, PathBuf, ember_network::work::client::
     git(&repo, &["add", "a"]);
     git(&repo, &["commit", "-q", "-m", "base"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    (dir, repo, ember_node::work::local_client(node))
+    (dir, repo, ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node)))
 }
 
 async fn call(client: &ember_network::work::client::WorkClient, op: &str, body: Value) -> (u16, String) {

@@ -32,7 +32,7 @@ async fn fr_d1_in_process_exec_streams_events_and_takes_inputs() {
 
 #[tokio::test]
 async fn fr_d1_in_process_refusal_is_the_typed_error() {
-    let error = client().exec(ExecStart { cwd: "refuse".into(), ..Default::default() }).await.unwrap_err();
+    let Err(error) = client().exec(ExecStart { cwd: "refuse".into(), ..Default::default() }).await else { panic!("the exec was not refused") };
     assert!(matches!(error, WorkError::Refused { code: RefusalCode::ForbiddenPath, .. }), "{error:?}");
 }
 

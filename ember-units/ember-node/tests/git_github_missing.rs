@@ -15,7 +15,7 @@ async fn fr_g13_gh_missing_answers_409_in_korean() {
     assert!(init.success());
     std::env::set_var("EMBER_GH_BIN", scratch.join("no-such-gh"));
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let work = ember_node::work::local_client(node);
+    let work = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
     let operation = "github";
     let (status, body) = git_support::call(&work, operation, json!({"repo": repo})).await;
     assert_eq!(status, 409);

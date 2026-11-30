@@ -1,5 +1,6 @@
 //! Exercise the server's background status and transfer pushes over the public WebSocket.
 
+#[path = "composed/mem_node/mod.rs"]
 mod mem_node;
 
 use std::sync::Arc;

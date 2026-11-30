@@ -49,7 +49,7 @@ async fn start() -> Fixture {
     let dir = tempfile::Builder::new().prefix("gt").tempdir_in(scratch()).unwrap();
     let root = dir.path().canonicalize().unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let work = ember_node::work::local_client(node);
+    let work = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
     Fixture { root, work, _dir: dir }
 }
 

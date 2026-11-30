@@ -24,7 +24,7 @@ async fn setup() -> (tempfile::TempDir, PathBuf, ember_network::work::client::Wo
     git(&repo, &["config", "user.email", "tester@example.com"]);
     git(&repo, &["config", "commit.gpgsign", "false"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    (dir, repo, ember_node::work::local_client(node))
+    (dir, repo, ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node)))
 }
 
 fn commit(repo: &Path, file: &str, text: &str, subject: &str) -> String {

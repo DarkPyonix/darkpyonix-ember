@@ -115,16 +115,14 @@ async fn fr_x7a_load_lists_every_computer_and_an_unreachable_one_without_numbers
     within(async {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let node_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(api::serve(listener, node));
+        let mem = MemNet::new();
+        let node = mem.serve(Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap());
 
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let computers = Computers::new(Registry::new(store), computers::default_connector());
-        let up = computers.register("box", &node_url, TOKEN).unwrap();
-        // Nothing listens on port 1.
-        let down = computers.register("gone", "http://127.0.0.1:1", TOKEN).unwrap();
+        let computers = mem.computers(Registry::new(store));
+        let up = computers.register("box", &node.addr).unwrap();
+        // No node answers for this peer id.
+        let down = computers.register("gone", &mem_node::nobody()).unwrap();
         let app = computers::metrics::router(computers);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());

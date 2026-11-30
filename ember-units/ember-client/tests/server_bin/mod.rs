@@ -193,6 +193,7 @@ pub fn transport_options() -> Options {
             ("EMBER_HUB_URL".into(), "off".into()),
             ("EMBER_SERVER_RELAY".into(), "off".into()),
         ],
+        ..Default::default()
     }
 }
 

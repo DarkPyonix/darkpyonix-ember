@@ -17,7 +17,7 @@ async fn fr_x9k_work_reports_git_status_and_rejects_outside_roots() {
         .unwrap()
         .success());
     let node = Node::new(NodeConfig::new("test-token", vec![repo.clone()])).unwrap();
-    let client = ember_node::work::local_client(node);
+    let client = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
     let request = |path: &std::path::Path| {
         Request::new(
             GitOperation::Status,
@@ -59,7 +59,7 @@ async fn fr_x9k_git_carries_a_patch_larger_than_one_work_frame_in_both_direction
     )
     .unwrap();
     let node = Node::new(NodeConfig::new("test-token", vec![repo.clone()])).unwrap();
-    let client = ember_node::work::local_client(node);
+    let client = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
     let req = |operation, body| {
         Request::new(operation, repo.to_string_lossy().into_owned(), body).unwrap()
     };

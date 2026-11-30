@@ -420,7 +420,7 @@ async fn fr_s18_skills_share_the_cli_kind_with_access_and_a_denied_skill_is_abse
 
     let (seen, mut starts) = mpsc::unbounded_channel();
     let sessions = Sessions::new(store.clone(), vec![Arc::new(Recording(seen))]);
-    tools::install_skills(store, &sessions);
+    ember_server::skills::install(store, &sessions, dir.path().join("runtime"));
     let instructions_of = |project: &str| {
         let id = sessions
             .create(NewSession {

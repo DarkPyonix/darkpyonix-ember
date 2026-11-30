@@ -890,6 +890,8 @@ impl Sessions {
             sandbox: settings.sandbox,
             plan,
             effort,
+            plugin_dirs: Vec::new(),
+            skill_gate: None,
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {

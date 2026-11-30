@@ -119,8 +119,19 @@ impl ClaudeCodeAdapter {
         .map(String::from)
         .collect();
         // FR-A11: deny its file tools on the agent sandbox's directories (none in tests).
-        if let Some(settings) = crate::sandbox::claude_settings(crate::sandbox::denied_dirs()) {
-            args.push(format!("--settings={settings}"));
+        let sandbox = crate::sandbox::claude_settings(crate::sandbox::denied_dirs());
+        match (&req.skill_gate, sandbox) {
+            (None, Some(settings)) => args.push(format!("--settings={settings}")),
+            (None, None) => {}
+            // FR-S18: the `Skill` tool's `PreToolUse` hook rides on the same `--settings`.
+            (Some(hook), sandbox) => {
+                let mut settings = sandbox.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+                settings["hooks"] = crate::skills::gate_settings(hook)["hooks"].clone();
+                args.push(format!("--settings={settings}"));
+            }
+        }
+        for dir in &req.plugin_dirs {
+            args.push(format!("--plugin-dir={}", dir.display()));
         }
         if let Some(model) = &req.model {
             args.push("--model".into());
@@ -1524,6 +1535,8 @@ mod tests {
             sandbox: None,
             plan: false,
             effort: None,
+            plugin_dirs: Vec::new(),
+            skill_gate: None,
         };
         let args = ClaudeCodeAdapter::args(&req);
         assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
@@ -1626,6 +1639,28 @@ mod tests {
         let path = file.path().to_path_buf();
         drop(file);
         assert!(!path.exists(), "removed with the run");
+    }
+
+    /// FR-S18: a staged skills directory is a `--plugin-dir`, and the `Skill` tool's gate rides on
+    /// `--settings` as a `PreToolUse` hook.
+    #[test]
+    fn fr_s18_plugin_dirs_and_the_skill_gate_are_arguments() {
+        let plain = StartRequest { cwd: ".".into(), ..StartRequest::default() };
+        let args = ClaudeCodeAdapter::args(&plain);
+        assert!(!args.iter().any(|a| a.starts_with("--plugin-dir")), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("PreToolUse")), "{args:?}");
+        let req = StartRequest {
+            cwd: ".".into(),
+            plugin_dirs: vec!["/run/skills/s1".into()],
+            skill_gate: Some("\"/bin/ember-a2a\" skill gate".into()),
+            ..StartRequest::default()
+        };
+        let args = ClaudeCodeAdapter::args(&req);
+        assert!(args.contains(&"--plugin-dir=/run/skills/s1".to_string()), "{args:?}");
+        let settings = args.iter().find_map(|a| a.strip_prefix("--settings=")).expect("--settings");
+        let v: serde_json::Value = serde_json::from_str(settings).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Skill");
+        assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "\"/bin/ember-a2a\" skill gate");
     }
 
     /// FR-T12: without allowed tools there is no `--allowedTools` (byte-for-byte as before).

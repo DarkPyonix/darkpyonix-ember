@@ -207,6 +207,12 @@ pub struct StartRequest {
     /// The session's effort (FR-L16a), Ember's key (`Low`, `Medium`, `High`): Claude Code gets
     /// `--effort`, Codex the `effort` of every `turn/start`. Never set for an agent without one.
     pub effort: Option<String>,
+    /// Plugin directories for this run (Claude Code `--plugin-dir`): the session's staged skills
+    /// (FR-S18, `crate::skills`). Other adapters never get one.
+    pub plugin_dirs: Vec<PathBuf>,
+    /// The command of the `PreToolUse` hook that gates Claude Code's `Skill` tool through
+    /// Ember's ask flow (FR-S18). `None`: no hook.
+    pub skill_gate: Option<String>,
 }
 
 /// The native session a fork starts from (FR-S5).

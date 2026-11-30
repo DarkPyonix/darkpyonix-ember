@@ -234,8 +234,8 @@ async fn update_access(
     }
     let actor = crate::editor_settings::caller_name(&ext);
     let policy = access::update(&tools.store, kind, &id, change, &actor).map_err(storage_error)?;
-    if matches!(kind, ToolKind::Mcp) {
-        // A call held for approval resolves at once when its mode is no longer ask (FR-S14).
+    if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
+        // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
         tools.mcp.access_changed();
     }
     Ok(Json(policy))
@@ -303,54 +303,3 @@ async fn register_cli(
     Ok((StatusCode::CREATED, Json(cli)))
 }
 
-/// Hand the session's agent the registered skills its access allows (FR-S18). A skill denied at
-/// the project, the agent or the session is left out; one that asks is listed with the rule to
-/// ask the person first. Each skill is named with its directory on the server.
-pub fn install_skills(store: Arc<Store>, sessions: &crate::session::Sessions) {
-    sessions.add_instructions_hook(Arc::new(move |rec| {
-        let skills = match session_skills(&store, rec) {
-            Ok(skills) => skills,
-            // A broken catalogue must not stop the agent: log and start without skills.
-            Err(err) => {
-                tracing::warn!(session = %rec.id, %err, "skills unavailable for this start");
-                return None;
-            }
-        };
-        if skills.is_empty() {
-            return None;
-        }
-        let mut text = String::from("Agent skills available in this session (read a skill's SKILL.md before using it):");
-        for (name, path, ask) in skills {
-            text.push_str(&format!("\n- {name}: {path}"));
-            if ask {
-                text.push_str(" (ask the person before using it)");
-            }
-        }
-        Some(text)
-    }));
-}
-
-fn session_skills(
-    store: &Store,
-    rec: &crate::store::SessionRecord,
-) -> anyhow::Result<Vec<(String, String, bool)>> {
-    let conn = store.conn();
-    let mut query = conn.prepare(
-        "SELECT id, name, server_path FROM tool_clis WHERE kind_detail = 'skill' ORDER BY id",
-    )?;
-    let rows = query
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut listed = Vec::new();
-    for (id, name, path) in rows {
-        let Some(path) = path else { continue };
-        match access::read(&conn, ToolKind::Cli, &id)?.effective(&rec.project, rec.agent.as_str(), &rec.id) {
-            access::AccessMode::Deny => {}
-            access::AccessMode::Ask => listed.push((name, path, true)),
-            access::AccessMode::Allow => listed.push((name, path, false)),
-        }
-    }
-    Ok(listed)
-}

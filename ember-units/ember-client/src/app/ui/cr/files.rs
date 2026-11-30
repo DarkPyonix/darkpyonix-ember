@@ -1014,7 +1014,7 @@ pub fn open_received_file(path: &std::path::Path) -> Result<(), &'static str> {
         return Err(RECEIVED_FILE_MISSING);
     }
     let target = path.to_str().ok_or(RECEIVED_FILE_OPEN_FAILED)?;
-    crate::app::ide::open_external(target).map_err(|e| {
+    ember_platform::open::url(target).map_err(|e| {
         tracing::warn!("opening a received file failed: {e}");
         RECEIVED_FILE_OPEN_FAILED
     })

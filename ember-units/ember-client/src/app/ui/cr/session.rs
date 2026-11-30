@@ -47,7 +47,7 @@ use crate::app::ui::pane_drag::{
     DropZone, PaneDrag, Rect as DragRect, RowHeight, apply_drop, grid_rects,
 };
 
-use crate::app::ide::{IdeAction, IdeKind, open_external, plan};
+use crate::app::ide::{IdeAction, IdeKind, plan};
 use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};

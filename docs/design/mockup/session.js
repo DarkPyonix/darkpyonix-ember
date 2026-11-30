@@ -129,6 +129,7 @@ function msgHtml(m,i){
  if(m.k==="user") return '<div class="ubub">'+esc(m.text)+'</div>';
  if(m.k==="agent") return '<div class="agent"><p>'+esc(m.text)+'</p></div>';
  if(m.k==="working") return '<div class="working">'+esc(m.text)+'</div>';
+ if(m.k==="web") return '<a class="webcard" href="pwa.html#'+cur.id+'" title="PWA 창으로 열기"><span class="tile">'+I("globe")+'</span><span class="col" style="min-width:0;gap:2px"><b class="ellipsis">'+esc(m.title)+'</b><span class="small muted ellipsis mono">'+esc(m.files)+'</span></span><span class="spacer"></span><span class="btn sm">'+I("arrow-up-tray")+'PWA 창으로 열기</span></a>';
  if(m.k==="sys") return '<div class="small" style="align-self:center;color:var(--muted)">'+esc(m.text)+'</div>';
  if(m.k==="cmds") return '<details><summary class="cmd">'+I("cmd")+(m.running?'<span class="spin"></span>실행 중 <span class="mono">'+esc(m.items[0].cmd)+'</span>':'명령 '+m.items.length+'개 실행')+chev+'</summary>'+m.items.map(function(c){return '<details><summary class="cmd" style="padding-left:28px"><span class="mono">'+esc(c.cmd)+'</span>'+chev+'</summary><div class="out">'+esc(c.out)+'</div></details>'}).join("")+'</details>';
  if(m.k==="edit") return '<details open><summary class="cmd">'+I("code")+'<span class="mono">'+esc(m.file)+'</span><span class="pill green">+'+m.add+'</span><span class="pill red">-'+m.del+'</span>'+chev+'</summary><div class="out">'+m.diff.map(function(d){return '<span class="'+(d[0]==="+"?"add":"del")+'">'+esc(d)+'</span>'}).join("\n")+'</div></details>';
@@ -182,9 +183,9 @@ document.addEventListener("keydown",function(e){var i=e.target.closest&&e.target
 /* ---------- single view: conversation plus the right panel (environment, context, outputs, changes) ---------- */
 function renderConv(){
  var s=cur, p=proj(s.project), d=$(".detail");
- d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+rsm(s)+pill(s.status)+'<div class="spacer"></div><button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
- '<div class="scroll"><div class="doc">'+s.msgs.map(msgHtml).join("")+'</div></div>'+
- '<div class="composer"><textarea id="msg" placeholder="무엇이든 물어보세요. @로 파일, /로 명령"></textarea><div class="flex"><button class="pickchip" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button><span class="smodel" data-msid="'+cur.id+'">'+sModeChip(cur)+'</span><div class="spacer"></div><span class="smodel" data-msid="'+s.id+'">'+sPicker(s)+'</span>'+
+ d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+chatBadge(s)+rsm(s)+pill(s.status)+'<div class="spacer"></div>'+'<button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
+ '<div class="scroll"><div class="doc">'+(chatKind(s)==="knowledge"?'<div class="kstrip">'+I("circle-stack")+'<span class="small">지식 대화: 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다.</span><div class="spacer"></div><button class="btn sm mkagent" data-act="mkagent" title="이 지식으로 에이전트를 만듭니다. 여러 번 만들 수 있습니다">'+I("plus")+'에이전트 만들기</button>'+((s.made||[]).length?'<div class="kmade"><span class="small muted">이 지식으로 만든 에이전트 '+s.made.length+'</span>'+s.made.map(function(n){return '<span class="pill sm">'+I("cpu")+esc(n)+'</span>'}).join("")+'</div>':"")+'</div>':"")+s.msgs.map(msgHtml).join("")+'</div></div>'+
+ '<div class="composer"><textarea id="msg" placeholder="무엇이든 물어보세요. @로 파일, /로 명령"></textarea><div class="flex cmp-chips"><button class="pickchip" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button><span class="pickchip cmp-fixed" title="프로젝트 '+esc(p.name)+' (이 대화에 고정)">'+I("folder")+'<span class="ellipsis">'+esc(p.short)+'</span></span><span class="pickchip cmp-fixed cmp-dev" title="기기 (이 대화에 고정)">'+I("pc")+'<span class="ellipsis">'+esc(s.computer)+'</span></span><span class="smodel" data-msid="'+s.id+'">'+sPicker(s)+'</span><span class="smodel" data-msid="'+cur.id+'">'+sModeChip(cur)+'</span><div class="spacer"></div>'+
  (s.status==="run"||s.status==="wait"?'<button class="stop" title="중단" aria-label="중단" data-act="stop"><i></i></button>':'<button class="icon-btn sm" style="background:var(--ink);color:var(--ink-text)" data-act="send" title="보내기" aria-label="보내기">'+I("send")+'</button>')+'</div></div>';
  var sc=$(".scroll"); sc.scrollTop=sc.scrollHeight;
  var ta=$("#msg"); ta.addEventListener("keydown",function(e){if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendConv()}});
@@ -385,7 +386,7 @@ function sModeName(s){var M=D.modes||{}, id=s.mode||((M.def||{})[s.agent])||"ask
 function sModeChip(s){return Ember.modePicker?Ember.modePicker.html({harness:s.agent,mode:s.mode,name:"md_"+s.id}):'<span class="pickchip">'+esc(sModeName(s))+'</span>'}
 document.addEventListener("modechange",function(e){var w=e.target.closest&&e.target.closest("[data-msid]"); if(!w) return; var s=sess(w.dataset.msid), v=e.detail; if(!s||!v) return; s.mode=v.mode; save(); if(sessView==="single") renderRPanel()});
 function sProfName(h){var p=Ember.profileOf?Ember.profileOf(h,sessP.id):null; return p?p.name:""}
-function sPicker(s){return Ember.modelPicker?Ember.modelPicker.html({harness:s.agent,model:s.model,project:s.project,name:"m_"+s.id}):'<span class="chip">'+esc(s.agent+" · "+s.model)+'</span>'}
+function sPicker(s){return Ember.modelPicker?Ember.modelPicker.html({harness:s.agent,model:s.model,project:s.project,name:"m_"+s.id,short:true}):'<span class="chip">'+esc(s.agent+" · "+s.model)+'</span>'}
 var EFN={low:"Low",medium:"Medium",high:"High"};
 function sModelText(v){return v.modelName+(v.effort?" · "+EFN[v.effort]:"")}
 document.addEventListener("modelchange",function(e){var nf=e.target.closest&&e.target.closest("[data-snew]"); if(nf&&e.detail){var pe=nf.querySelector(".snew-prof"); if(pe) pe.textContent="프로필 "+(sProfName(e.detail.harness)||"기본"); return}
@@ -396,7 +397,7 @@ document.addEventListener("modelchange",function(e){var nf=e.target.closest&&e.t
 function snewOpen(){
  var p=sessP, accs=(D.accounts||[]).map(function(a){return a.id+" · "+a.tier+" ("+a.name+")"});
  sheet('<form class="snew" data-snew><div class="sheet-h"><b class="sheet-t">새 팀원</b><span class="muted ellipsis">'+esc(p.name)+'</span><div class="spacer"></div><button type="button" class="icon-btn sm" data-act="closemodal" title="닫기" aria-label="닫기">'+I("close")+'</button></div>'+
- '<div class="snew-b"><label class="snew-f"><span>역할 이름</span><input class="field" name="role" placeholder="예: 구현, 리뷰, 문서" required></label>'+
+ '<div class="snew-b"><div class="snew-f"><span>대화 종류</span><div class="ct-row">'+chatToggle("snew","knowledge")+'<span class="small muted">기본은 지식입니다. 누르면 에이전트로 바뀝니다.</span></div></div><label class="snew-f"><span>역할 이름</span><input class="field" name="role" placeholder="예: 구현, 리뷰, 문서" required></label>'+
  '<label class="snew-f"><span>첫 지시 (선택)</span><textarea class="field" name="text" placeholder="이 팀원이 할 일을 적으세요"></textarea></label>'+
  '<div class="snew-f"><span>하네스, 모델, 권한 모드</span><div class="snew-picks">'+(Ember.modelPicker?Ember.modelPicker.html({harness:"Claude Code",project:p.id,name:"n_"}):"")+(Ember.modePicker?Ember.modePicker.html({harness:"Claude Code",name:"n_"}):"")+'</div><span class="small muted snew-prof">프로필 '+esc(sProfName("Claude Code")||"기본")+'</span></div>'+
  '<div class="snew-row"><label class="snew-f"><span>컴퓨터</span><select class="field" name="computer">'+p.computers.map(function(c){return '<option>'+c+'</option>'}).join("")+'</select></label>'+
@@ -404,8 +405,8 @@ function snewOpen(){
  '<div class="snew-foot"><div class="spacer"></div><button type="button" class="btn sm" data-act="closemodal">취소</button><button class="btn primary sm">만들기</button></div></form>',"snewm");
  var f=$(".snewm [name=role]"); if(f) f.focus()}
 document.addEventListener("submit",function(e){if(!e.target.matches("[data-snew]")) return; e.preventDefault(); var f=e.target, v=Ember.modelPicker?Ember.modelPicker.value(f):{harness:"Claude Code",modelName:"Opus",effort:"high"};
- var role=f.role.value.trim(); if(!role){toast("역할 이름을 입력하세요"); return} var text=f.text.value.trim();
- var s={id:"n"+Date.now(),title:text?text.slice(0,40):"새 세션",role:role,project:sessP.id,agent:v.harness,model:sModelText(v),computer:f.computer.value,account:(Ember.profileOf&&Ember.profileOf(v.harness,sessP.id)||{}).account||"ncmnd · Max",mode:(Ember.modePicker?Ember.modePicker.value(f).mode:"ask"),status:"done",t:maxT(),msgs:[]};
+ var ck=chatVal("snew"); var role=f.role.value.trim(); if(!role){toast("역할 이름을 입력하세요"); return} var text=f.text.value.trim();
+ var s={id:"n"+Date.now(),title:text?text.slice(0,40):"새 세션",chat:ck,role:role,project:sessP.id,agent:v.harness,model:sModelText(v),computer:f.computer.value,account:(Ember.profileOf&&Ember.profileOf(v.harness,sessP.id)||{}).account||"ncmnd · Max",mode:(Ember.modePicker?Ember.modePicker.value(f).mode:"ask"),status:"done",t:maxT(),msgs:[]};
  if(text){s.msgs.push({k:"user",text:text},{k:"working",text:"작업 중"}); s.status="run"}
  D.sessions.push(s); save(); closeSheet("snewm"); toast(mname(s)+" 팀원을 만들었습니다"); location.hash=s.id});
 /* version control popup: the vcs screen mounted in a large sheet for this project */
@@ -445,6 +446,7 @@ Ember.screens.conversation={render:conversation,onHash:conversation,onModalClose
   refreshConv(); toast(how==="deny"?"거부했습니다":"승인했습니다"); return true}
  if((a=t.closest("[data-act]"))){var act=a.dataset.act;
   if(act==="newin"){snewOpen(); return true}
+  if(act==="mkagent"){cur.made=cur.made||[]; var nm="지식 에이전트 "+(cur.made.length+1); cur.made.push(nm); save(); renderConv(); toast(nm+"을(를) 만들었습니다 (데모)"); return true}
   if(act==="tasheet"){taOpen(cur); return true}
   if(act==="focus"){setView("single"); return true}
   if(act==="vcsopen"){vcsOpen(); return true}

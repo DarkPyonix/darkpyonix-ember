@@ -4,7 +4,7 @@
 
 use futures::future::BoxFuture;
 
-use super::{exec_event, exec_input, input, output, work, ExecEvent, ExitStatus, Inputs, NodeDescription, Output, Outputs, RefusalCode, Work, WorkHandler};
+use super::{exec_event, exec_input, input, output, work, ExecEvent, ExecOutput, ExitStatus, Inputs, NodeDescription, Output, Outputs, RefusalCode, Work, WorkHandler};
 
 /// Answers describe, and runs a pretend exec: started, then every stdin value echoed as one
 /// stdout value, then the exit when stdin closes. A program of `refuse` is refused.
@@ -31,11 +31,15 @@ impl WorkHandler for FakeWork {
                 }
                 Some(work::Kind::Exec(_)) => {
                     let _ = outputs.send(&exec(exec_event::Kind::Started(7))).await;
+                    let mut offset = 0u64;
                     while let Some(Ok(given)) = inputs.recv().await {
                         match given.kind {
                             Some(input::Kind::Exec(e)) => match e.kind {
                                 Some(exec_input::Kind::Stdin(bytes)) => {
-                                    let _ = outputs.send(&exec(exec_event::Kind::Stdout(bytes))).await;
+                                    let len = bytes.len() as u64;
+                                    let stdout = ExecOutput { offset, data: bytes };
+                                    offset += len;
+                                    let _ = outputs.send(&exec(exec_event::Kind::Stdout(stdout))).await;
                                 }
                                 Some(exec_input::Kind::CloseStdin(_)) => break,
                                 _ => {}

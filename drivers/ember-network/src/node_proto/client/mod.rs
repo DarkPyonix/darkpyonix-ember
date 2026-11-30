@@ -351,10 +351,6 @@ impl NodeClient {
         Self::decode(self.send(Method::GET, path, None, true).await?)
     }
 
-    pub(crate) async fn put<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        Self::decode(self.send(Method::PUT, path, Some(Self::json(body)), true).await?)
-    }
-
     async fn no_content(&self, method: Method, path: &str, json: Option<Vec<u8>>) -> Result<()> {
         let raw = self.send(method, path, json, true).await?;
         if raw.status.is_success() {

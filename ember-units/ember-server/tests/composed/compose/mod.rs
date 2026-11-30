@@ -37,7 +37,7 @@ pub fn composed_with(
     addrs().lock().unwrap().remove(&k);
     c.set_local_start(Arc::new(move || {
         let node = local_node::LocalNode::start_node(&opts, &make)?;
-        addrs().lock().unwrap().insert(k, node.addr());
+        addrs().lock().unwrap().insert(k, node.addr);
         let node: Arc<dyn LocalComputer> = Arc::new(node);
         Ok(node)
     }));

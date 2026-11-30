@@ -150,7 +150,8 @@ impl LocalNodeOptions {
 }
 
 pub struct LocalNode {
-    addr: SocketAddr,
+    /// Where the node listens (the composed tests probe it).
+    pub addr: SocketAddr,
     token: String,
     terms: std::sync::Arc<ember_node::term::Terms>,
     /// The node's work, handed over in memory (SPEC FR-D1 process structure).
@@ -166,12 +167,8 @@ impl Drop for LocalNode {
 
 impl LocalNode {
     /// Bind `127.0.0.1:0` and serve a node rooted at `$HOME`, refusing the server data dir and the
-    /// OSE data root ([`denied_paths`]). Needs a Tokio runtime.
-    pub fn start() -> anyhow::Result<LocalNode> {
-        Self::start_with(&LocalNodeOptions::default())
-    }
-
-    /// [`LocalNode::start`] with a state dir and keeper ([`LocalNodeOptions`], FR-P6).
+    /// OSE data root ([`denied_paths`]), with a state dir and keeper ([`LocalNodeOptions`], FR-P6).
+    /// Needs a Tokio runtime.
     pub fn start_with(opts: &LocalNodeOptions) -> anyhow::Result<LocalNode> {
         Self::start_node(opts, Node::new)
     }
@@ -210,10 +207,6 @@ impl LocalNode {
             }
         });
         Ok(LocalNode { addr, token, terms, work, task })
-    }
-
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
     }
 
 }

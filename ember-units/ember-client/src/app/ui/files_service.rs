@@ -81,6 +81,20 @@ pub fn target_of(r: &Receiver) -> Result<TransferTarget, &'static str> {
     Ok(TransferTarget::Computer(r.id.clone()))
 }
 
+/// The registered computers' transport ids, from the last `GET /computers` (`None`: plain HTTP).
+static PEERS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+
+/// Records which registered computers are reached over the transport. Called with every
+/// computers list the app reads.
+pub fn note_computers(list: &[crate::core::api::ComputerStatus]) {
+    let map = list.iter().map(|c| (c.id.clone(), c.local || c.peer.as_deref().is_some_and(|p| !p.is_empty()))).collect();
+    *PEERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) = map;
+}
+
+fn has_peer(id: &str) -> Option<bool> {
+    PEERS.get()?.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied()
+}
+
 /// Writes why a send to a computer failed to the log; the user sees only the fixed sentence.
 fn log_failure(target: &TransferTarget, e: &TransferError) {
     if let TransferTarget::Computer(id) = target {
@@ -564,7 +578,7 @@ fn lock(book: &Mutex<Book>) -> std::sync::MutexGuard<'_, Book> {
 }
 
 /// Redraws the 파일 screen (it reads the launcher revision; the service has no signal of its own).
-fn redraw() {
+pub(crate) fn redraw() {
     if let Some(s) = crate::app::services::try_services() {
         crate::app::ui::coexist::SharedLive::bump(&s.ui.live.launcher);
     }

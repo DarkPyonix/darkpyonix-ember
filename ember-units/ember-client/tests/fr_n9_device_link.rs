@@ -1,7 +1,7 @@
 //! SPEC FR-N9: the app joins a main server as a device over the transport. The app's own
 //! connection code (`ember_client::app::device_link`) against the real ember-server binary on
 //! loopback letify (FR-D1 test hooks): an allowed device gets normal answers through the client
-//! `Api` and through the app's `ServerApi`; a device not on the allow-list is refused; a revoked
+//! `Api`, the app's own calls included; a device not on the allow-list is refused; a revoked
 //! device is refused afterwards; each refusal reads as a Korean sentence.
 
 #[path = "server_bin/mod.rs"]
@@ -10,7 +10,6 @@ mod server_bin;
 use std::time::Duration;
 
 use ember_client::app::device_link::{self, DeviceLink, PeerSetting, NOT_ALLOWED, UNREACHABLE};
-use ember_client::app::server::ServerApi;
 use ember_client::core::{Client, ClientConfig, ConnectionState};
 use ember_network::transport::{BackendKind, SecretKey};
 
@@ -74,11 +73,11 @@ async fn fr_n9_app_device_link_over_the_in_memory_transport() {
     let api = link.api();
     assert_eq!(api.base_url(), setting.base_url());
 
-    // Allowed: normal answers through the client `Api` and the app's `ServerApi`.
+    // Allowed: normal answers through the client `Api`, the app's own calls included.
     assert!(tokio::time::timeout(WAIT, api.health()).await.unwrap().unwrap().ok);
     assert_eq!(tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap(), Ok(()));
     assert!(tokio::time::timeout(WAIT, api.projects()).await.unwrap().unwrap().is_empty());
-    let server = ServerApi::over_transport(link.api()).unwrap();
+    let server = link.api();
     let defaults = tokio::time::timeout(WAIT, server.agent_defaults()).await.unwrap();
     assert!(defaults.is_ok(), "{defaults:?}");
     assert!(tokio::time::timeout(WAIT, server.agent_settings()).await.unwrap().is_ok());
@@ -97,8 +96,8 @@ async fn fr_n9_app_device_link_over_the_in_memory_transport() {
     assert!(tokio::time::timeout(WAIT, stranger.health()).await.unwrap().is_err());
     let text = tokio::time::timeout(WAIT, device_link::check(&stranger)).await.unwrap().unwrap_err();
     assert!(is_refusal_sentence(text), "{text}");
-    let refused = tokio::time::timeout(WAIT, ServerApi::over_transport(stranger).unwrap().agent_defaults()).await.unwrap();
-    assert!(matches!(refused, Err(ember_client::app::server::ServerError::Client(_))), "{refused:?}");
+    let refused = tokio::time::timeout(WAIT, stranger.agent_defaults()).await.unwrap();
+    assert!(matches!(refused, Err(ember_client::core::api::ApiError::Peer(_))), "{refused:?}");
 
     // Revoked: later calls fail, with the same sentence.
     assert!(srv.remove_device(&device_t.peer_id()).await >= 1);
@@ -132,7 +131,7 @@ async fn fr_n9_app_device_link_over_loopback_letify() {
     let link = letify_device(key, &setting).await;
     let api = link.api();
     assert_eq!(tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap(), Ok(()));
-    let server = ServerApi::over_transport(link.api()).unwrap();
+    let server = link.api();
     assert!(tokio::time::timeout(WAIT, server.agent_defaults()).await.unwrap().is_ok());
 
     // A device whose key is not on the list.
@@ -183,7 +182,7 @@ async fn fr_n9_a_device_keeps_the_server_on_a_fixed_port_after_a_restart() {
     let link = letify_device(key.clone(), &setting).await;
     let api = link.api();
     assert_eq!(tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap(), Ok(()));
-    let server = ServerApi::over_transport(link.api()).unwrap();
+    let server = link.api();
     assert!(tokio::time::timeout(WAIT, server.agent_defaults()).await.unwrap().is_ok());
 
     // The server restarts: the same key on the same port. The device list is in its data dir.
@@ -261,7 +260,7 @@ async fn fr_n9_a_device_with_only_the_relay_line_reaches_the_server() {
     let api = link.api();
     assert!(tokio::time::timeout(WAIT, api.health()).await.unwrap().unwrap().ok);
     assert_eq!(tokio::time::timeout(WAIT, device_link::check(&api)).await.unwrap(), Ok(()));
-    let server = ServerApi::over_transport(link.api()).unwrap();
+    let server = link.api();
     assert!(tokio::time::timeout(WAIT, server.agent_defaults()).await.unwrap().is_ok());
 
     // A device whose key is not on the list: refused as before.

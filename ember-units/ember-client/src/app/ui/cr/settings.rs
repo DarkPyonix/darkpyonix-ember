@@ -151,7 +151,7 @@ pub fn SettingsContent() {
                             .fill_max_width()
                             .height(H_BTN)
                             .background(paint(p.surface_2))
-                            .corner_radius(CORNER_MD),
+                            .squircle(CORNER_MD),
                         Alignment::CenterStart,
                         move || u.set_show_archived(!show_archived),
                         || {

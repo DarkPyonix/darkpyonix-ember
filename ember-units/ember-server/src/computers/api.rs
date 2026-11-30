@@ -7,6 +7,7 @@
 //! | POST   | `/api/computers` | `{name, peer, addrs?}` → 201 `Computer`; 400 `peer_id_missing` without `peer` |
 //! | GET    | `/api/computers/{id}` | → `ComputerStatus` with `env` |
 //! | DELETE | `/api/computers/{id}` | → 204 (409 while a session is on it or a browser egresses through it); its project assignments are removed |
+//! | GET    | `/api/computers/placements` | → `{default: "local", sessions: {<session id>: <computer id>}}` (FR-X7b) |
 //! | GET    | `/api/sessions/{id}/computer` | → `CurrentComputer` |
 //! | PUT    | `/api/sessions/{id}/computer` | `{computer_id}` → `SwitchOutcome` (409 mid-turn, 502 unreachable) |
 //! | PUT    | `/api/sessions/{id}/designated-computer` | `{computer_id}` (null clears) → 204; the session falls back to the main server when it is lost and returns (FR-X3) |
@@ -42,6 +43,7 @@ pub fn router(computers: Arc<Computers>, sessions: Arc<Sessions>) -> Router {
     Router::new()
         .route("/api/computers", get(list).post(register))
         .route("/api/computers/{id}", get(status).delete(remove))
+        .route("/api/computers/placements", get(placements))
         .route("/api/sessions/{id}/computer", get(current).put(switch))
         .route("/api/sessions/{id}/designated-computer", axum::routing::put(designate))
         .with_state(AppState { computers, sessions })
@@ -120,6 +122,12 @@ async fn remove(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<
         }
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// FR-X7b: which computer each session runs on. A session not listed runs on [`super::LOCAL`].
+async fn placements(State(s): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let sessions = s.computers.registry().session_placements()?;
+    Ok(Json(json!({ "default": super::LOCAL, "sessions": sessions })))
 }
 
 async fn current(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {

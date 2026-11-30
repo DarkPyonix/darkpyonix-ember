@@ -298,13 +298,6 @@ impl TotalGuard {
         }
         ok
     }
-
-    fn give(&mut self) {
-        if self.held > 0 {
-            self.held -= 1;
-            self.total.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
 }
 
 impl Drop for TotalGuard {

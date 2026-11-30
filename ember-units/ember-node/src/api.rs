@@ -440,8 +440,9 @@ async fn tr_clear_history(State(node): State<Node>) -> Result<Json<serde_json::V
     Ok(Json(serde_json::json!({ "cleared": true })))
 }
 
+/// Healthy, with the computer's OS and the kinds of work this node takes (FR-X10a).
 async fn health() -> Json<Health> {
-    Json(Health { ok: true, version: env!("CARGO_PKG_VERSION").into() })
+    Json(crate::metrics::health())
 }
 
 async fn env(State(n): State<Node>) -> Json<EnvInfo> {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ember_network::work::client::{WorkClient, WorkError};
 use ember_network::work::fake::FakeWork;
-use ember_network::work::{exec_event, output, work, ExecStart, ExitStatus, Output, RefusalCode, Work, MAX_FRAME};
+use ember_network::work::{exec_event, output, work, ExecOutput, ExecStart, ExitStatus, Output, RefusalCode, Work, MAX_FRAME};
 
 fn client() -> WorkClient {
     WorkClient::in_process(Arc::new(FakeWork))
@@ -24,7 +24,7 @@ async fn fr_d1_in_process_exec_streams_events_and_takes_inputs() {
     let mut running = client().exec(ExecStart { cwd: "/".into(), ..Default::default() }).await.unwrap();
     assert_eq!(running.pid(), 7);
     running.sender().stdin(b"hello").await.unwrap();
-    assert_eq!(running.recv().await.unwrap(), Some(exec_event::Kind::Stdout(b"hello".to_vec())));
+    assert_eq!(running.recv().await.unwrap(), Some(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"hello".to_vec() })));
     running.sender().close_stdin().await.unwrap();
     assert!(matches!(running.recv().await.unwrap(), Some(exec_event::Kind::Exit(ExitStatus { code: Some(0), .. }))));
     assert_eq!(running.recv().await.unwrap(), None);
@@ -43,7 +43,7 @@ async fn fr_d1_in_process_carries_a_value_over_the_frame_limit() {
     let big = vec![b'x'; MAX_FRAME + 1];
     let mut running = client().exec(ExecStart { cwd: "/".into(), ..Default::default() }).await.unwrap();
     running.sender().stdin(&big).await.unwrap();
-    assert_eq!(running.recv().await.unwrap(), Some(exec_event::Kind::Stdout(big)));
+    assert_eq!(running.recv().await.unwrap(), Some(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: big })));
 }
 
 /// The framed adapter gives the same handler the same values from a byte stream.

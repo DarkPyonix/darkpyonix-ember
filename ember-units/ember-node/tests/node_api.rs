@@ -174,3 +174,14 @@ async fn fr_x7_metrics_sample_over_the_api_and_needs_the_token() {
     let e = NodeClient::new(&f.base, "wrong").unwrap().metrics(None).await.unwrap_err();
     assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
 }
+
+/// FR-X10a: the health answer, open without the token, announces the OS and the kinds of work.
+#[tokio::test]
+async fn fr_x10a_health_over_the_api_announces_the_os_and_kinds() {
+    let f = start().await;
+    let h = within(NodeClient::new(&f.base, "wrong").unwrap().health()).await.unwrap();
+    assert!(h.ok);
+    assert_eq!(h.os.as_deref(), Some(std::env::consts::OS));
+    assert_eq!(h.arch.as_deref(), Some(std::env::consts::ARCH));
+    assert_eq!(h.kinds, vec![NodeKind::CommonAgent]);
+}

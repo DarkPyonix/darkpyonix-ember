@@ -2076,26 +2076,6 @@ impl ToolWindow {
             .into_iter()
             .find(|w| w.action() == Some(action))
     }
-
-    /// The nearest glyph the pinned toolkit has. TODO(#166: 임의 아이콘 세트): terminal, play,
-    /// branch and bell glyphs once `Icon` takes an SVG asset.
-    pub fn icon(self) -> IconRole {
-        match self {
-            ToolWindow::Project => IconRole::Library,
-            ToolWindow::Search => IconRole::Search,
-            ToolWindow::Commit => IconRole::Check,
-            ToolWindow::Git => IconRole::History,
-            ToolWindow::Extensions => IconRole::Library,
-            ToolWindow::Agent => IconRole::Compose,
-            ToolWindow::Notifications => IconRole::Inbox,
-            ToolWindow::Terminal => IconRole::Menu,
-            ToolWindow::Run => IconRole::Forward,
-            ToolWindow::Problems => IconRole::Close,
-            ToolWindow::Output => IconRole::Menu,
-            ToolWindow::Debug => IconRole::Forward,
-            ToolWindow::DebugConsole => IconRole::Menu,
-        }
-    }
 }
 
 /// Which tool window each stripe shows. Selecting the selected one hides it.

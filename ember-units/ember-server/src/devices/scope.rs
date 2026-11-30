@@ -86,13 +86,15 @@ fn segments(path: &str) -> Option<Vec<&str>> {
 }
 
 /// Routes no narrow scope reaches, whatever the method: tokens, device management, shells,
-/// the IDE (a code-running editor), the browser's view, input and CDP, ChatGPT sign-in.
+/// the IDE (a code-running editor), file contents (fs and received files, `FR-F8`), the
+/// browser's view, input and CDP, ChatGPT sign-in.
 fn never_narrow(segs: &[&str]) -> bool {
     matches!(
         segs,
         ["server-token", ..] | ["devices", ..] | ["chatgpt", ..]
             | ["computers", _, "terms", ..] | ["a2a", "terminal", ..]
             | ["computers", _, "ide", ..] | ["computers", _, "fs", ..] | ["sessions", _, "ide", ..]
+            | ["transfers", "received", ..]
             | ["browsers", _, "view" | "input" | "cdp" | "agent-config", ..]
             | ["agents", "antigravity", "hook"]
     )
@@ -251,6 +253,18 @@ mod tests {
         assert!(!c.allows(&Method::POST, "/api/computers/local/fs/read"));
         assert!(!c.allows(&Method::POST, "/api/computers/local/terms"));
         assert!(!c.allows(&Method::GET, "/api/projects"));
+    }
+
+    /// FR-F8 (#1221): a received file's bytes are file contents, closed to both narrow scopes
+    /// like the fs routes; the transfer list stays readable.
+    #[test]
+    fn fr_f8_received_file_bytes_need_full_scope() {
+        let path = "/api/transfers/received/photos/a.png";
+        assert!(Scope::Full.allows(&Method::GET, path));
+        assert!(!Scope::ReadOnly.allows(&Method::GET, path));
+        assert!(!Scope::ChatOnly.allows(&Method::GET, path));
+        assert!(Scope::ReadOnly.allows(&Method::GET, "/api/transfers"));
+        assert!(Scope::ReadOnly.allows(&Method::GET, "/api/transfers/history"));
     }
 
     /// FR-L18 (#519): a computer's `address` is on the computer list and on a session's

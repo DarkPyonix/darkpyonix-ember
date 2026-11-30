@@ -16,7 +16,7 @@ use crate::core::wire::DetectedAgent;
 
 use super::components::PillTone;
 use super::home::{self, Harness, PermMode, UNAVAILABLE};
-use crate::app::server::ChatGptAccount;
+use crate::core::api::ChatGptAccount;
 
 
 // ---------------------------------------------------------------------------------------------
@@ -85,10 +85,10 @@ pub enum NavShape {
     Pills,
 }
 
-/// TODO(GAPS: 창 폭 레이아웃): the design switches at 900 px; the toolkit reports three size
-/// classes, so only the compact class gets pills.
-pub fn nav_shape(compact: bool) -> NavShape {
-    if compact {
+/// The section nav for a window width: pills up to 900 dp, a side column above (the design's
+/// break). The window reports its width in dp on every change, so the 900 break is read directly.
+pub fn nav_shape(width_dp: f32) -> NavShape {
+    if width_dp <= 900.0 {
         NavShape::Pills
     } else {
         NavShape::Side
@@ -880,7 +880,7 @@ impl AgentStore {
     }
 
     /// Apply the server's global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
-    pub fn apply_server_defaults(&mut self, defaults: &crate::app::server::AgentDefaults) {
+    pub fn apply_server_defaults(&mut self, defaults: &crate::core::api::AgentDefaults) {
         let harness = defaults.agent.as_deref().and_then(AgentHarness::of_kind);
         self.default_harness = harness;
         self.default_model = harness.and_then(|_| defaults.model.clone());
@@ -899,7 +899,7 @@ impl AgentStore {
 
     /// Apply the server's per-harness settings (`GET /api/agents/settings`, FR-L20c, FR-S8): a
     /// stored key wins, an unset one is the harness default.
-    pub fn apply_server_settings(&mut self, settings: &crate::app::server::AgentSettingsResponse) {
+    pub fn apply_server_settings(&mut self, settings: &crate::core::api::AgentSettingsResponse) {
         for h in AgentHarness::ALL {
             let Some(kind) = h.kind() else { continue };
             let got = settings.settings.get(kind).cloned().unwrap_or_default();
@@ -917,17 +917,17 @@ impl AgentStore {
 
     /// Take the server's profiles (`GET /api/agents/profiles`, FR-L20d). A profile of a harness
     /// this screen has no card for is left out.
-    pub fn apply_server_profiles(&mut self, list: &[crate::app::server::ServerProfile]) {
+    pub fn apply_server_profiles(&mut self, list: &[crate::core::api::ServerProfile]) {
         self.profiles = list.iter().filter_map(profile_from_server).collect();
     }
 
     /// Build the `PUT /api/agents/defaults` payload for the current default harness (`FR-L20`, #481, #670).
-    pub fn to_server_defaults(&self) -> crate::app::server::AgentDefaults {
+    pub fn to_server_defaults(&self) -> crate::core::api::AgentDefaults {
         let Some(h) = self.default_harness else {
-            return crate::app::server::AgentDefaults::default();
+            return crate::core::api::AgentDefaults::default();
         };
         let s = self.settings(h);
-        crate::app::server::AgentDefaults {
+        crate::core::api::AgentDefaults {
             agent: h.kind().map(str::to_string),
             model: self.default_model.clone().or_else(|| s.model.clone()),
             effort: s.effort.clone(),
@@ -975,8 +975,8 @@ pub fn profile_changes(before: &[Profile], after: &[Profile]) -> (Vec<Profile>, 
 }
 
 /// A profile as the server stores it; `None` for a harness with no server kind (Gemini, ACP).
-pub fn profile_to_server(p: &Profile) -> Option<crate::app::server::ServerProfile> {
-    Some(crate::app::server::ServerProfile {
+pub fn profile_to_server(p: &Profile) -> Option<crate::core::api::ServerProfile> {
+    Some(crate::core::api::ServerProfile {
         id: p.id.clone(),
         name: p.name.clone(),
         harness: p.harness.kind()?.to_string(),
@@ -1003,7 +1003,7 @@ pub fn profile_to_server(p: &Profile) -> Option<crate::app::server::ServerProfil
 }
 
 /// The server's profile on this screen; `None` for a value this client does not know.
-pub fn profile_from_server(p: &crate::app::server::ServerProfile) -> Option<Profile> {
+pub fn profile_from_server(p: &crate::core::api::ServerProfile) -> Option<Profile> {
     let harness = AgentHarness::of_kind(&p.harness).filter(|h| h.kind() == Some(p.harness.as_str()))?;
     Some(Profile {
         id: p.id.clone(),
@@ -1147,10 +1147,10 @@ pub fn account_error_ko(status: Option<u16>) -> &'static str {
 }
 
 /// The HTTP status of a server error, if the server answered at all.
-pub fn server_error_status(e: &crate::app::server::ServerError) -> Option<u16> {
+pub fn server_error_status(e: &crate::core::api::ApiError) -> Option<u16> {
     match e {
-        crate::app::server::ServerError::Status { status, .. } => Some(*status),
-        crate::app::server::ServerError::Unauthorized(_) => Some(401),
+        crate::core::api::ApiError::Status { status, .. } => Some(*status),
+        crate::core::api::ApiError::Unauthorized(_) => Some(401),
         _ => None,
     }
 }
@@ -1409,7 +1409,7 @@ impl AddAccount {
 }
 
 /// The created phase from the server's answer.
-pub fn created_phase(a: &crate::app::server::AccountWithLogin) -> AddPhase {
+pub fn created_phase(a: &crate::core::api::AccountWithLogin) -> AddPhase {
     AddPhase::Created(CreatedLogin {
         id: a.account.id.clone(),
         command: a.login.login.clone(),
@@ -1625,9 +1625,13 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_nav_is_pills_on_compact_and_a_side_column_otherwise() {
-        assert_eq!(nav_shape(true), NavShape::Pills);
-        assert_eq!(nav_shape(false), NavShape::Side);
+    fn fr_l20_nav_is_pills_up_to_900_dp_and_a_side_column_above() {
+        for w in [0.0, 390.0, 600.0, 840.0, 900.0] {
+            assert_eq!(nav_shape(w), NavShape::Pills, "{w}");
+        }
+        for w in [901.0, 1024.0, 1280.0, 1440.0] {
+            assert_eq!(nav_shape(w), NavShape::Side, "{w}");
+        }
     }
 
     // ---- harness defaults ----------------------------------------------------------------
@@ -2316,7 +2320,7 @@ mod tests {
 
     #[test]
     fn fr_u1_add_account_shows_the_returned_login_command_and_check_status() {
-        let made: crate::app::server::AccountWithLogin = serde_json::from_value(serde_json::json!({
+        let made: crate::core::api::AccountWithLogin = serde_json::from_value(serde_json::json!({
             "id": "a1", "agent": "claude-code", "label": "work", "status": "logged_out",
             "login": { "login": "CLAUDE_CONFIG_DIR=/d claude auth login", "note": "Run on the server." }
         }))
@@ -2348,7 +2352,7 @@ mod tests {
         let mut store = AgentStore::new();
         assert_eq!(store.default_harness, None);
         assert_eq!(store.default_model, None);
-        let d = crate::app::server::AgentDefaults {
+        let d = crate::core::api::AgentDefaults {
             agent: Some("codex".into()),
             model: Some("gpt-5-codex".into()),
             effort: Some("High".into()),
@@ -2365,9 +2369,9 @@ mod tests {
         let mut settings = std::collections::HashMap::new();
         settings.insert(
             "claude-code".to_string(),
-            crate::app::server::AgentHarnessSettings { mem_limit_mb: Some(2048), ..Default::default() },
+            crate::core::api::AgentHarnessSettings { mem_limit_mb: Some(2048), ..Default::default() },
         );
-        store.apply_server_settings(&crate::app::server::AgentSettingsResponse { settings });
+        store.apply_server_settings(&crate::core::api::AgentSettingsResponse { settings });
         assert_eq!(store.settings(AgentHarness::ClaudeCode).mem_limit_mb, Some(2048));
         assert_eq!(store.settings(AgentHarness::Codex).mem_limit_mb, None);
 
@@ -2384,18 +2388,18 @@ mod tests {
         let mut settings = std::collections::HashMap::new();
         settings.insert(
             "antigravity".to_string(),
-            crate::app::server::AgentHarnessSettings { shim: Some(false), sandbox: Some(true), ..Default::default() },
+            crate::core::api::AgentHarnessSettings { shim: Some(false), sandbox: Some(true), ..Default::default() },
         );
         settings.insert(
             "claude-code".to_string(),
-            crate::app::server::AgentHarnessSettings {
+            crate::core::api::AgentHarnessSettings {
                 default_profile: Some("pf-1".into()),
                 model: Some("haiku".into()),
                 mode: Some("plan".into()),
                 ..Default::default()
             },
         );
-        store.apply_server_settings(&crate::app::server::AgentSettingsResponse { settings });
+        store.apply_server_settings(&crate::core::api::AgentSettingsResponse { settings });
         let agy = store.settings(AgentHarness::Antigravity);
         assert_eq!((agy.shim, agy.sandbox), (false, Some(true)));
         let claude = store.settings(AgentHarness::ClaudeCode);
@@ -2501,7 +2505,7 @@ mod tests {
         assert_eq!(account_error_ko(Some(409)), "이미 있는 이름입니다");
         assert_eq!(account_error_ko(Some(503)), "서버가 처리하지 못했습니다");
         assert_eq!(account_error_ko(None), "서버에 연결하지 못했습니다");
-        let e = crate::app::server::ServerError::Status { status: 409, message: "dup http://x".into() };
+        let e = crate::core::api::ApiError::Status { status: 409, message: "dup http://x".into(), code: None };
         assert_eq!(server_error_status(&e), Some(409));
         let source = include_str!("cr/agents.rs");
         let production = source.split("#[cfg(test)]").next().unwrap();

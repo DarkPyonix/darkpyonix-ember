@@ -180,11 +180,11 @@ small text and squeeze it (the review found this in the routine detail).
   their per-corner radii.
 - Fill, border, shadow and clip follow the same path, so a border never shows a round corner under
   a squircle fill.
-- Implementation gap: `compose-rust`'s `ContinuousCornerShape` keeps the radius fixed but draws a
-  superellipse inside the radius box, so it is more angular than Apple's at the same radius, and
-  the schema has no smoothing field (`Shape` and `CornerEach` carry radii only).
-  `Modifier::CornerCurve { smoothing }` (or `Shape::Smooth`) is needed in compose-rust, with the
-  Figma path as the renderer's curve (see "Gaps").
+- Built with `Modifier::corner_curve(0.6)` (compose-rust#294) through Ember's `theme::Squircle`
+  helper on every token-radius rectangle. Gap: where the curve does not fit (radius above
+  short side / 2 / 1.6), the toolkit shrinks the radius instead of reducing the smoothing, so the
+  floating tab bar (26 on 64) and its tab pill (20 on 52) stay plain arcs until compose-rust
+  reduces the smoothing as this section asks (compose-rust#1118).
 
 ---
 
@@ -669,7 +669,7 @@ Each needs an issue in the owning repository before the screen that depends on i
 
 | Need | State | What is missing |
 | ---- | ----- | --------------- |
-| Apple-style squircle | Partial | No smoothing in the schema; `ContinuousCornerShape` is more angular than Apple's and only used by LiquidGlass/Cupertino themes (§3) |
+| Apple-style squircle | Partial | `Modifier::corner_curve` (compose-rust#294) draws it; a curve that does not fit shrinks the radius instead of the smoothing (§3) |
 | Hover on any widget | Missing | Pointer enter/exit for general widgets |
 | Size animation | Missing | `animate_content_size` / `AnimatedVisibility` for expanding rows |
 | Arbitrary icon set | Partial | `IconRole` is a closed set of about 27; vector asset icons are needed for Heroicons |

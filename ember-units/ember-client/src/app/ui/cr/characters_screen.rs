@@ -36,15 +36,12 @@ fn apply_style(project: String, style: CharStyle, saving: MutableState<bool>, me
     message.set(None);
     let patch = crate::core::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
     let sent = patch.clone();
-    let ui = shared_ui().clone();
-    let for_prefs = project.clone();
     run_shared(
         async move { services().patch_project(&project, &patch).await.map(|_| ()) },
         move |r| {
             saving.set(false);
             match r {
                 Ok(()) => {
-                    ui.update_prefs(|pr| pr.set_character_style(&for_prefs, style));
                     message.set(Some("프로젝트의 캐릭터 스타일을 저장했습니다".to_string()));
                 }
                 Err(e) => message.set(Some(patch_error_message(e.status(), e.code(), &sent).to_string())),
@@ -65,17 +62,11 @@ fn save_character_override(
     saving.set(true);
     message.set(None);
     let patch_map = updated_character_overrides(&current_overrides, &member_name, override_entry.clone());
-    let prefs_map: std::collections::BTreeMap<String, crate::core::wire::CharacterOverride> = patch_map
-        .iter()
-        .filter_map(|(k, v)| v.clone().map(|o| (k.clone(), o)))
-        .collect();
     let patch = crate::core::wire::ProjectPatch {
         character_overrides: Some(patch_map),
         ..Default::default()
     };
     let sent = patch.clone();
-    let ui = shared_ui().clone();
-    let for_prefs = project.clone();
     let reset = override_entry.is_none();
     run_shared(
         async move { services().patch_project(&project, &patch).await.map(|_| ()) },
@@ -83,7 +74,6 @@ fn save_character_override(
             saving.set(false);
             match r {
                 Ok(()) => {
-                    ui.update_prefs(|pr| pr.set_character_overrides(&for_prefs, prefs_map));
                     let text = if reset {
                         format!("{member_name} 팀원의 캐릭터 설정을 초기화했습니다")
                     } else {
@@ -152,7 +142,7 @@ fn spec(style: CharStyle, name: &str, agent: &str, role: &str, state: CharState,
 /// One catalog cell (`.cell`): the character on a card with its caption.
 fn Cell(spec: &CharSpec, caption: &str) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, spacing = 6.0, modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[2]), {
+    { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, spacing = 6.0, modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[2]), {
             draw(spec, 64.0);
             Label(caption, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
         }) };
@@ -185,24 +175,43 @@ fn StyleSection(index: usize, style: CharStyle, cols: usize) {
 pub enum CaptureStart {
     /// The whole screen from the top.
     Top,
-    /// The team preview first: the head and the style catalog are left out.
+    /// The team preview at the top: the page is scrolled past the head and the style catalog.
     Team,
-    /// The editor first: the head, the catalog and the team preview are left out.
+    /// The editor at the top: the page is scrolled past the head, the catalog and the team preview.
     Editor,
 }
 
-/// The start from `EMBER_CR_SCROLL=<team|editor>` and `EMBER_CR_CHARACTER=<index>`: the toolkit
-/// could not scroll a column from code before v0.0.5 (v0.0.7: #385 fixed with
-/// `ScrollState::scroll_to`; workaround kept until checked on a display, because the capture
-/// script relies on it), so the blocks above are left out,
-/// as `EMBER_CR_SCROLL` does on the home and files screens. Picking a member alone starts at the
-/// editor, so its 팀원 설정 저장 and 초기화 buttons are in view.
+/// The start from `EMBER_CR_SCROLL=<team|editor>` and `EMBER_CR_CHARACTER=<index>`: the page
+/// scrolls so that block is at the top ([`capture_scroll_dp`], `ScrollState::scroll_to`,
+/// compose-rust#385); every block is composed. Picking a member alone starts at the editor, so
+/// its 팀원 설정 저장 and 초기화 buttons are in view.
 pub fn capture_start(scroll: Option<&str>, character: Option<&str>) -> CaptureStart {
     match scroll.map(str::trim) {
         Some("team") => CaptureStart::Team,
         Some("editor") => CaptureStart::Editor,
         _ if capture_member_index(character).is_some() => CaptureStart::Editor,
         _ => CaptureStart::Top,
+    }
+}
+
+/// How far the page scrolls for `start`, from the measured heights of the head with the catalog
+/// (`top_h`) and of the team preview (`team_h`), the blocks 24 dp apart (`SP[5]`). `None` for the
+/// top, and until the blocks above the start have been measured.
+pub fn capture_scroll_dp(start: CaptureStart, top_h: f32, team_h: f32) -> Option<f32> {
+    match start {
+        CaptureStart::Top => None,
+        _ if top_h <= 0.0 => None,
+        CaptureStart::Team => Some(top_h + SP[5]),
+        CaptureStart::Editor => (team_h > 0.0).then(|| top_h + SP[5] + team_h + SP[5]),
+    }
+}
+
+/// Scrolls `scroll` to [`capture_scroll_dp`] once the blocks are measured. It draws nothing, and
+/// it is a composable of its own so the measurements it reads run only this function again.
+#[compose_rust::runtime::Composable]
+fn ScrollToCaptureStart(scroll: cu::ScrollState, start: CaptureStart, top: compose_rust::NodeSize, team: compose_rust::NodeSize) {
+    if let Some(dp) = capture_scroll_dp(start, top.measured().height_dp, team.measured().height_dp) {
+        super::project::ScrollToOnce(scroll, dp);
     }
 }
 
@@ -259,12 +268,8 @@ pub fn CharactersScreen() {
             })
         })
         .unwrap_or((None, None));
-    let prefs = ui.prefs.get();
-    let current = effective_style(server.as_deref(), prefs.saved_character_style(&project_name));
-    let current_overrides = effective_character_overrides(
-        server_overrides.as_ref(),
-        prefs.saved_character_overrides(&project_name),
-    );
+    let current = effective_style(server.as_deref());
+    let current_overrides = effective_character_overrides(server_overrides.as_ref());
     // The project's real members, for the team preview (sessions of the project).
     let members = svc
         .as_ref()
@@ -320,10 +325,17 @@ pub fn CharactersScreen() {
     let room = super::home::content_width(width, SP[4]);
     let page_w = page_width(room);
     let page = if room > PAGE_MAX_W { Modifier::new().width(page_w) } else { Modifier::new().fill_max_width() };
-    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
+    // The head with the catalog, and the team preview, are measured so a review capture can
+    // start below them (`EMBER_CR_SCROLL`).
+    let page_scroll = cu::remember_scroll_state();
+    let (top_size, team_size) = (compose_rust::runtime::remember_node_size(), compose_rust::runtime::remember_node_size());
+    if start != CaptureStart::Top {
+        ScrollToCaptureStart(page_scroll.clone(), start, top_size, team_size);
+    }
+    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[5], modifier = page, {
-            if start == CaptureStart::Top {
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[5], modifier = Modifier::new().fill_max_width().observe_size_every_dp(top_size.token()), {
                 // Back to where it was opened from; no sidebar entry (D26).
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     let u = ui.clone();
@@ -350,7 +362,7 @@ pub fn CharactersScreen() {
                 for (i, s) in CharStyle::ALL.iter().copied().enumerate() {
                     StyleSection(i, s, cols);
                 }
-            }
+            }) };
 
             // 2. The team preview with its style switch and the apply button.
             let team_note = if team.sample {
@@ -358,7 +370,7 @@ pub fn CharactersScreen() {
             } else {
                 format!("{} 프로젝트의 팀원을 고른 스타일로 그립니다. 리더에게는 왕관이 붙고, 기본 프로젝트에는 리더가 없습니다", project_name)
             };
-            if start != CaptureStart::Editor {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().observe_size_every_dp(team_size.token()), {
                 Section("팀 미리보기", &team_note, team.sample, || {
                     // `.segx`: six style buttons; a phone puts three on a line.
                     let per_line = if compact { 3 } else { CharStyle::ALL.len() };
@@ -400,7 +412,7 @@ pub fn CharactersScreen() {
                     if let Some(m) = message.get() {
                         Label(&m, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
                     }
-                    { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[4]), {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[4]), {
                             let ov_map = current_overrides.clone();
                             let proj_id = project_name.clone();
                             Grid(&team.cells, cols, SP[3], |m| {
@@ -415,7 +427,7 @@ pub fn CharactersScreen() {
                             }
                         }) };
                 });
-            }
+            }) };
 
             // 3. The editor: a stage and a form side by side (one column up to 1000 dp).
             Section("편집기", "이름을 바꾸면 캐릭터가 바뀝니다. 말랑과 키링은 실루엣을 고정할 수 있습니다. 저장한 팀원 설정은 프로젝트에 기록됩니다.", project.is_none(), || {
@@ -437,7 +449,7 @@ pub fn CharactersScreen() {
                     && !trimmed_name.is_empty()
                     && current_overrides.contains_key(&trimmed_name);
                 let stage = || {
-                    { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, spacing = SP[3], modifier = Modifier::new().fill_max_width().height(if compact { 300.0 } else { 320.0 }).background(paint(p.surface_2)).corner_radius(CORNER_MD), {
+                    { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, spacing = SP[3], modifier = Modifier::new().fill_max_width().height(if compact { 300.0 } else { 320.0 }).background(paint(p.surface_2)).squircle(CORNER_MD), {
                             draw(&spec(ed_v, &shown_name, agent_id, role, ed_state.get(), role == "리더", pin), if compact { 160.0 } else { 200.0 });
                             { use ::compose_rust::ui::Row; Row!(spacing = 10.0, {
                                 for suffix in ["-2", "-리뷰", "-테스트", "-문서", "-조사"] {
@@ -631,7 +643,7 @@ pub fn CharactersScreen() {
                         actions_row();
                     }) };
                 };
-                let card = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[5]);
+                let card = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[5]);
                 if wide {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[5], alignment = Alignment::CenterStart, modifier = card, {
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = stage) };
@@ -863,6 +875,15 @@ mod tests {
         assert_eq!(capture_start(None, Some("2")), CaptureStart::Editor);
         assert_eq!(capture_start(Some("team"), Some("2")), CaptureStart::Team);
         assert_eq!(capture_start(None, Some("x")), CaptureStart::Top);
+        // compose-rust#385: the start scrolls the page by the measured blocks above it.
+        assert_eq!(capture_scroll_dp(CaptureStart::Top, 900.0, 400.0), None);
+        assert_eq!(capture_scroll_dp(CaptureStart::Team, 0.0, 400.0), None, "not measured yet");
+        assert_eq!(capture_scroll_dp(CaptureStart::Team, 900.0, 0.0), Some(900.0 + SP[5]));
+        assert_eq!(capture_scroll_dp(CaptureStart::Editor, 900.0, 0.0), None);
+        assert_eq!(capture_scroll_dp(CaptureStart::Editor, 900.0, 400.0), Some(1300.0 + 2.0 * SP[5]));
+        let production = include_str!("characters_screen.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("if start == CaptureStart::Top {"), "the head is composed for every start");
+        assert!(production.contains("ScrollColumn!(scroll_state = &page_scroll,"));
         assert_eq!(capture_member_index(Some(" 3 ")), Some(3));
         assert_eq!(capture_member_index(Some("-1")), None);
         let team = team_preview("ember", &[]);
@@ -927,7 +948,6 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         let svc = crate::app::services::test_services();
         svc.reset_demo();
-        shared_ui().update_prefs(|p| p.set_character_overrides("demo-project", std::collections::BTreeMap::new()));
         shared_ui().open_characters("demo-project");
 
         let mut host = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
@@ -950,25 +970,18 @@ mod tests {
         for _ in 0..40 {
             let synced = svc
                 .client
-                .read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty()))
-                && shared_ui()
-                    .prefs
-                    .get_untracked()
-                    .saved_character_overrides("demo-project")
-                    .is_some_and(|m| !m.is_empty());
+                .read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty()));
             if synced {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(
-            shared_ui()
-                .prefs
-                .get_untracked()
-                .saved_character_overrides("demo-project")
-                .is_some_and(|m| !m.is_empty()),
-            "prefs must persist saved character_overrides"
+            svc.client.read(|st| st.project("demo-project").is_some_and(|p| !p.character_overrides.is_empty())),
+            "the demo project must hold the saved character_overrides"
         );
+        // The device keeps no copy (FR-L26.3).
+        assert!(!shared_ui().prefs.get_untracked().character_overrides.contains_key("demo-project"));
 
         // Reopen the screen and verify the reset control appears and clears both server and prefs.
         let mut host2 = Host::new(|| Box::new(Recomposer::new(CharactersScreen)));
@@ -987,12 +1000,7 @@ mod tests {
         for _ in 0..40 {
             let cleared = svc
                 .client
-                .read(|st| st.project("demo-project").is_some_and(|p| p.character_overrides.is_empty()))
-                && shared_ui()
-                    .prefs
-                    .get_untracked()
-                    .saved_character_overrides("demo-project")
-                    .is_none();
+                .read(|st| st.project("demo-project").is_some_and(|p| p.character_overrides.is_empty()));
             if cleared {
                 break;
             }
@@ -1002,14 +1010,6 @@ mod tests {
             svc.client
                 .read(|st| st.project("demo-project").is_some_and(|p| p.character_overrides.is_empty())),
             "clicking 초기화 must clear project character_overrides"
-        );
-        assert!(
-            shared_ui()
-                .prefs
-                .get_untracked()
-                .saved_character_overrides("demo-project")
-                .is_none(),
-            "clicking 초기화 must clear prefs character_overrides"
         );
         shared_ui().close_characters();
     }

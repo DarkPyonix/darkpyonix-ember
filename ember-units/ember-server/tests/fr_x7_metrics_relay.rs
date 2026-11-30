@@ -103,3 +103,79 @@ async fn fr_x7_metrics_relay_answers_for_the_local_computer_from_the_in_process_
     })
     .await;
 }
+
+/// FR-X7a: `GET /api/computers/load` lists the local computer first, then every registered one,
+/// with CPU and memory percent from one sample; a computer that does not answer is listed as
+/// unreachable with no numbers.
+#[tokio::test]
+async fn fr_x7a_load_lists_every_computer_and_an_unreachable_one_without_numbers() {
+    within(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let node = Node::new(NodeConfig::new(TOKEN, vec![root])).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(api::serve(listener, node));
+
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let computers = Computers::new(Registry::new(store), computers::default_connector());
+        let up = computers.register("box", &node_url, TOKEN).unwrap();
+        // Nothing listens on port 1.
+        let down = computers.register("gone", "http://127.0.0.1:1", TOKEN).unwrap();
+        let app = computers::metrics::router(computers);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+        let r = reqwest::get(format!("{base}/api/computers/load")).await.unwrap();
+        assert_eq!(r.status(), 200);
+        let v: Value = r.json().await.unwrap();
+        let rows = v.as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{v}");
+        assert_eq!(rows[0]["computer_id"], computers::LOCAL);
+        for row in [&rows[0], rows.iter().find(|r| r["computer_id"] == up.id.as_str()).unwrap()] {
+            assert_eq!(row["reachable"], true, "{row}");
+            let cpu = row["cpu_percent"].as_f64().unwrap();
+            assert!((0.0..=100.0).contains(&cpu), "{row}");
+            let mem = row["memory_percent"].as_f64().unwrap();
+            assert!(mem > 0.0 && mem <= 100.0, "{row}");
+        }
+        let gone = rows.iter().find(|r| r["computer_id"] == down.id.as_str()).unwrap();
+        assert_eq!(gone["reachable"], false);
+        assert!(gone["cpu_percent"].is_null() && gone["memory_percent"].is_null());
+        assert!(gone["error"].as_str().is_some_and(|e| !e.is_empty()), "{gone}");
+    })
+    .await;
+}
+
+/// FR-X7a: the load in one sample: used over total memory, and nothing when the node reports
+/// no memory.
+#[test]
+fn fr_x7a_load_of_a_sample_is_cpu_and_memory_percent() {
+    use ember_network::node_proto::{CpuMetrics, GpuReport, MemoryMetrics};
+    use ember_server::computers::metrics::ComputerLoad;
+    let mut s = MetricsSample {
+        at_ms: 1,
+        cpu: CpuMetrics { total_percent: Some(37.5), cores: vec![37.5] },
+        memory: Some(MemoryMetrics { total_bytes: 400, used_bytes: 100, swap_total_bytes: 0, swap_used_bytes: 0 }),
+        disks: Vec::new(),
+        network: Vec::new(),
+        temperatures: Vec::new(),
+        gpu: GpuReport { devices: Vec::new(), reason: None },
+        processes: Vec::new(),
+        process_count: 0,
+        chip: None,
+        os_name: None,
+        os_version: None,
+        power_reason: None,
+        sessions: Vec::new(),
+        fans: Vec::new(),
+        fan_reason: None,
+    };
+    let l = ComputerLoad::of("c", &s);
+    assert_eq!((l.cpu_percent, l.memory_percent, l.reachable), (Some(37.5), Some(25.0), true));
+    s.memory = None;
+    s.cpu.total_percent = None;
+    let l = ComputerLoad::of("c", &s);
+    assert_eq!((l.cpu_percent, l.memory_percent), (None, None));
+}

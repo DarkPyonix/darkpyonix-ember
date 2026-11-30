@@ -305,6 +305,74 @@ impl std::fmt::Display for TransferError {
 
 impl std::error::Error for TransferError {}
 
+/// Why a received file on the receiving computer did not reach this device's cache
+/// (`FR-F8`, #1221, [`Api::download_received_file`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceivedFileError {
+    /// 404 from the route: the file is not in the receiving computer's folder any more.
+    Missing,
+    /// 400 or 403: the path is outside the received-files folder.
+    Refused,
+    /// The token was refused, or this device's scope does not reach file contents (`FR-N8`).
+    NotAllowed,
+    /// The server has no received-file route (an older server).
+    Unsupported,
+    /// The receiving computer could not be reached.
+    Unreachable,
+    /// The connection ended before every byte arrived.
+    Incomplete,
+    /// This device has no cache folder to put the file in.
+    NoCache,
+    /// The file could not be written to this device's cache.
+    Disk,
+    /// Anything else the server answered.
+    Failed,
+}
+
+impl ReceivedFileError {
+    /// The fixed sentence for this failure, in 합니다체. Never the server's text, which is English
+    /// and may echo the file name.
+    pub const fn text_ko(self) -> &'static str {
+        match self {
+            ReceivedFileError::Missing => "받은 파일을 찾을 수 없습니다",
+            ReceivedFileError::Refused => "받은 파일 폴더 밖의 경로라서 열 수 없습니다.",
+            ReceivedFileError::NotAllowed => {
+                "이 기기에는 받은 파일을 내려받을 권한이 없습니다. 기기 권한은 서버에서 바꿀 수 있습니다."
+            }
+            ReceivedFileError::Unsupported => "이 서버는 받은 파일 내려받기를 지원하지 않습니다.",
+            ReceivedFileError::Unreachable => "받은 컴퓨터에 연결하지 못했습니다. 연결을 확인하고 다시 시도해 주세요.",
+            ReceivedFileError::Incomplete => "파일을 끝까지 받지 못했습니다. 다시 시도해 주세요.",
+            ReceivedFileError::NoCache => "이 기기에는 파일을 내려받을 캐시 폴더가 없습니다.",
+            ReceivedFileError::Disk => "이 기기의 캐시 폴더에 파일을 저장하지 못했습니다.",
+            ReceivedFileError::Failed => "파일을 내려받지 못했습니다.",
+        }
+    }
+
+    /// What an API failure means for a download. A 404 with no JSON error body is the router's
+    /// own answer for a route it does not have, so the server is older than the route.
+    pub fn from_api(e: &ApiError) -> ReceivedFileError {
+        match e {
+            ApiError::Transport(_) | ApiError::Peer(_) | ApiError::Push(_) => ReceivedFileError::Unreachable,
+            ApiError::Unauthorized(_) => ReceivedFileError::NotAllowed,
+            ApiError::Status { status: 403, .. } if e.is_scope_denied() => ReceivedFileError::NotAllowed,
+            ApiError::Status { status: 404, message, .. } if message.trim().is_empty() => ReceivedFileError::Unsupported,
+            ApiError::Status { status: 405, .. } => ReceivedFileError::Unsupported,
+            ApiError::Status { status: 404, .. } => ReceivedFileError::Missing,
+            ApiError::Status { status: 400 | 403, .. } | ApiError::NotAMember { .. } => ReceivedFileError::Refused,
+            ApiError::Status { status: 502 | 503 | 504, .. } => ReceivedFileError::Unreachable,
+            ApiError::Status { .. } | ApiError::Decode(_) | ApiError::BadUrl(_) => ReceivedFileError::Failed,
+        }
+    }
+}
+
+impl std::fmt::Display for ReceivedFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text_ko())
+    }
+}
+
+impl std::error::Error for ReceivedFileError {}
+
 fn is_connection(e: &ApiError) -> bool {
     match e {
         ApiError::Transport(_) | ApiError::Peer(_) => true,
@@ -753,6 +821,45 @@ impl RateMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-F8 (#1221): every download failure is one fixed sentence, chosen by the answer.
+    #[test]
+    fn received_download_errors_map_from_the_answer() {
+        let st = |status: u16, message: &str, code: Option<&str>| ApiError::Status {
+            status,
+            message: message.into(),
+            code: code.map(String::from),
+        };
+        let cases = [
+            (st(404, "received file \"a\" not found", None), ReceivedFileError::Missing),
+            (st(404, "", None), ReceivedFileError::Unsupported),
+            (st(405, "", None), ReceivedFileError::Unsupported),
+            (st(400, "invalid received file path", None), ReceivedFileError::Refused),
+            (st(403, "outside the received-files folder", None), ReceivedFileError::Refused),
+            (st(403, "scope", Some("scope_denied")), ReceivedFileError::NotAllowed),
+            (ApiError::Unauthorized("no".into()), ReceivedFileError::NotAllowed),
+            (ApiError::Peer("gone".into()), ReceivedFileError::Unreachable),
+            (st(502, "node down", None), ReceivedFileError::Unreachable),
+            (st(500, "boom", None), ReceivedFileError::Failed),
+        ];
+        for (e, want) in cases {
+            assert_eq!(ReceivedFileError::from_api(&e), want, "{e:?}");
+        }
+        let all = [
+            ReceivedFileError::Missing,
+            ReceivedFileError::Refused,
+            ReceivedFileError::NotAllowed,
+            ReceivedFileError::Unsupported,
+            ReceivedFileError::Unreachable,
+            ReceivedFileError::Incomplete,
+            ReceivedFileError::NoCache,
+            ReceivedFileError::Disk,
+            ReceivedFileError::Failed,
+        ];
+        let texts: std::collections::HashSet<&str> = all.iter().map(|e| e.text_ko()).collect();
+        assert_eq!(texts.len(), all.len(), "each failure has its own sentence");
+        assert!(texts.iter().all(|t| !t.contains("not found") && !t.is_empty()));
+    }
 
     fn all_errors() -> Vec<TransferError> {
         vec![

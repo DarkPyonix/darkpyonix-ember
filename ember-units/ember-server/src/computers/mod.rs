@@ -274,6 +274,38 @@ pub struct ComputerStatus {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvInfo>,
+    /// What the node announced in its health answer: OS and kinds of work (FR-X10a). Empty when
+    /// not probed, unreachable, or not sent.
+    #[serde(flatten)]
+    pub about: NodeAbout,
+}
+
+/// The part of a node's health answer that says what the computer is (SPEC FR-X10a). Each field
+/// is left out of the JSON when the node did not send it.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct NodeAbout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<ember_network::node_proto::NodeKind>,
+}
+
+impl NodeAbout {
+    pub fn of(h: &Health) -> NodeAbout {
+        NodeAbout {
+            os: h.os.clone(),
+            os_name: h.os_name.clone(),
+            os_version: h.os_version.clone(),
+            arch: h.arch.clone(),
+            kinds: h.kinds.clone(),
+        }
+    }
 }
 
 /// A session's recorded current computer.
@@ -600,6 +632,17 @@ impl Registry {
         Ok(())
     }
 
+    /// Every session with a recorded current computer, as `session id -> computer id` (FR-X7b).
+    /// A session without a row runs on [`LOCAL`].
+    pub fn session_placements(&self) -> Result<std::collections::BTreeMap<String, String>, ComputerError> {
+        let conn = self.store.conn();
+        let mut st = conn.prepare("SELECT session_id, computer_id FROM session_computer")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
+        Ok(rows)
+    }
+
     /// Every (session, designated computer) pair, for the watcher.
     pub fn all_designated(&self) -> Result<Vec<(String, String)>, ComputerError> {
         let conn = self.store.conn();
@@ -707,7 +750,8 @@ pub struct LocalNode {
 #[async_trait]
 impl NodeApi for LocalNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(Health { ok: true, version: env!("CARGO_PKG_VERSION").into() })
+        // The in-process node announces what an ember-node on this machine would (FR-X10a).
+        Ok(ember_node::metrics::health())
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
@@ -1272,6 +1316,7 @@ impl Computers {
             computer: view,
             reachable: Some(true),
             error: None,
+            about: NodeAbout::of(&health),
             version: Some(health.version),
             env: None,
         };
@@ -1433,6 +1478,11 @@ impl Computers {
             None => switch_notice(&o, &target_view.name),
         });
         self.registry.set_session_computer(session_id, &target_view.id, Some(&env), notice.as_deref())?;
+        // FR-X7b: clients keep which computer each session runs on.
+        sessions.publish(crate::session::Push::SessionComputer {
+            session_id: session_id.to_string(),
+            computer_id: target_view.id.clone(),
+        });
         // The next message starts the agent with the new computer (and natively resumes it).
         sessions.release(session_id).await.map_err(|e| ComputerError::Other(anyhow::anyhow!("{e:#}")))?;
         // Its agent is stopped, so its old project mount can go (the next start mounts anew).
@@ -1696,11 +1746,11 @@ impl crate::browser::EgressResolver for Computers {
 
 fn unreachable_status(computer: ComputerView, error: String) -> ComputerStatus {
     let error = strip_urls_in_text(&error);
-    ComputerStatus { computer, reachable: Some(false), error: Some(error), version: None, env: None }
+    ComputerStatus { computer, reachable: Some(false), error: Some(error), version: None, env: None, about: NodeAbout::default() }
 }
 
 fn not_probed(computer: ComputerView) -> ComputerStatus {
-    ComputerStatus { computer, reachable: None, error: None, version: None, env: None }
+    ComputerStatus { computer, reachable: None, error: None, version: None, env: None, about: NodeAbout::default() }
 }
 
 /// Where the `ember-exec` shim is: `EMBER_EXEC_BIN`, else next to the running executable.
@@ -1738,6 +1788,47 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn fr_x10a_a_status_carries_the_announcement_and_leaves_out_what_was_not_sent() {
+        let h = Health {
+            ok: true,
+            version: "1".into(),
+            os: Some("linux".into()),
+            os_name: Some("Ubuntu".into()),
+            os_version: Some("24.04".into()),
+            arch: Some("x86_64".into()),
+            kinds: vec![ember_network::node_proto::NodeKind::CommonAgent],
+        };
+        let s = ComputerStatus {
+            computer: ComputerView::local(),
+            reachable: Some(true),
+            error: None,
+            version: Some("1".into()),
+            env: None,
+            about: NodeAbout::of(&h),
+        };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["os"], "linux");
+        assert_eq!(v["os_name"], "Ubuntu");
+        assert_eq!(v["os_version"], "24.04");
+        assert_eq!(v["arch"], "x86_64");
+        assert_eq!(v["kinds"], serde_json::json!(["common_agent"]));
+        let v = serde_json::to_value(not_probed(ComputerView::local())).unwrap();
+        for key in ["os", "os_name", "os_version", "arch", "kinds"] {
+            assert!(v.get(key).is_none(), "{key} in {v}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fr_x10a_probing_the_local_computer_copies_its_health_answer() {
+        let computers = Computers::new(Registry::open_in_memory().unwrap(), default_connector());
+        let list = computers.list(true).await.unwrap();
+        let local = &list[0];
+        assert_eq!(local.computer.id, LOCAL);
+        assert_eq!(local.about.os.as_deref(), Some(std::env::consts::OS));
+        assert_eq!(local.about.kinds, vec![ember_network::node_proto::NodeKind::CommonAgent]);
+    }
 
     pub(crate) fn sample_env() -> EnvInfo {
         let mut toolchains = BTreeMap::new();

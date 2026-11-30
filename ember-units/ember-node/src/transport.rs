@@ -17,6 +17,9 @@
 //!   written and `ember-term` cannot find the daemon); anything else keeps the TCP listener of
 //!   the routes that are not work yet beside it.
 //! - `<state dir>/transport.key`: the node's persistent identity (created on first start, 0600).
+//! - `EMBER_NODE_TRANSPORT_LISTEN` ([`LISTEN_ENV`]): the `ip:port` the letify listener binds, so
+//!   the address given at registration (`POST /api/computers {addrs}`, SPEC `FR-X9h`) stays
+//!   valid; unset, a random port on every address, which the node does not advertise.
 //! - `EMBER_RELAY_URL`: relay servers (see `ember_network::transport::RELAY_URL_ENV`); overrides the hub's.
 //! - `<state dir>/hub.json`: the node's darkpyonix.dev registration (`ember-node hub register`,
 //!   [`crate::hub`]). When present, the node publishes its address to the hub's directory and
@@ -31,6 +34,22 @@ use ember_network::transport::{PeerGate, PeerId, Transport};
 
 use crate::api::{self, Node};
 use ember_network::node_proto::NODE_SERVICE;
+
+/// The fixed address the node's letify listener binds (SPEC `FR-X9h`), `ip:port`.
+pub const LISTEN_ENV: &str = "EMBER_NODE_TRANSPORT_LISTEN";
+
+/// Parses a [`LISTEN_ENV`] value: `None` or empty is `Ok(None)`; anything that is not an
+/// `ip:port` with a port other than 0 is an error naming the variable, so a typo stops the start
+/// instead of falling back to a random port.
+pub fn listen_from(value: Option<&str>) -> anyhow::Result<Option<std::net::SocketAddr>> {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
+    let addr: std::net::SocketAddr =
+        v.parse().map_err(|e| anyhow::anyhow!("{LISTEN_ENV}={v:?} is not an ip:port address ({e}); for example 0.0.0.0:7445"))?;
+    if addr.port() == 0 {
+        anyhow::bail!("{LISTEN_ENV}={v:?} names port 0, a random port; leave {LISTEN_ENV} unset for that");
+    }
+    Ok(Some(addr))
+}
 
 pub const ENABLE_ENV: &str = "EMBER_NODE_TRANSPORT";
 pub const ALLOWED_PEERS_ENV: &str = "EMBER_NODE_ALLOWED_PEERS";
@@ -120,7 +139,11 @@ pub fn allowed_peers(state_dir: Option<&Path>) -> anyhow::Result<Vec<PeerId>> {
 /// otherwise with the relay from `EMBER_RELAY_URL`.
 pub async fn bind(state_dir: &Path) -> anyhow::Result<Transport> {
     let key = ember_network::node_proto::keystore::load_transport_key(&state_dir.join(KEY_FILE))?;
-    Ok(Transport::bind(crate::hub::discovered_transport_config(state_dir, key).await?).await?)
+    let mut cfg = crate::hub::discovered_transport_config(state_dir, key).await?;
+    if let Some(addr) = listen_from(std::env::var(LISTEN_ENV).ok().as_deref())? {
+        cfg.bind_addr = Some(addr);
+    }
+    Ok(Transport::bind(cfg).await?)
 }
 
 /// Starts listening on [`NODE_SERVICE`] now and returns the future that serves the node API to
@@ -138,6 +161,17 @@ pub fn serve(
 
 #[cfg(test)]
 mod tests {
+    /// FR-X9h: the listen address is an `ip:port` with a real port, or unset.
+    #[test]
+    fn fr_x9h_node_transport_listen_parses_or_names_the_variable() {
+        use super::listen_from;
+        assert_eq!(listen_from(None).unwrap(), None);
+        assert_eq!(listen_from(Some("  ")).unwrap(), None);
+        assert_eq!(listen_from(Some("127.0.0.1:7445")).unwrap(), Some("127.0.0.1:7445".parse().unwrap()));
+        assert!(listen_from(Some("7445")).unwrap_err().to_string().contains(super::LISTEN_ENV));
+        assert!(listen_from(Some("0.0.0.0:0")).unwrap_err().to_string().contains("port 0"));
+    }
+
     use super::*;
     use ember_network::transport::SecretKey;
 

@@ -283,8 +283,14 @@ jobs:
             ember-units/ember-client
       - name: cargo build (ember-node bins)
         run: cargo build --locked --manifest-path ember-units/ember-node/Cargo.toml --bins
+      # The client test drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
       - name: cargo build (ember-server bins)
-        run: cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins
+        shell: bash
+        run: |
+          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins
+          bin="$PWD/ember-units/ember-server/target/debug/ember-server.exe"
+          test -f "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
+          echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
       # FR-S12 on Windows (#815): the claim door is a named pipe there. The door tests are the
       # unix ones run against the pipe, plus the Windows twins (access list, a taken name, the
       # process snapshot); the client test claims a key over the real pipe.

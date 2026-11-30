@@ -1,45 +1,46 @@
-//! File operations of a computer, relayed from its node (FR-W4, FR-L7, #456).
+//! File operations of a computer, carried out as file work on its node (FR-W4, FR-L7, #456,
+//! FR-X9j).
 //!
-//! | Method | Path | Node route |
-//! | ------ | ---- | ---------- |
-//! | POST   | `/api/computers/{id}/fs/stat`     | `POST /fs/stat` |
-//! | POST   | `/api/computers/{id}/fs/lstat`    | `POST /fs/lstat` |
-//! | POST   | `/api/computers/{id}/fs/read`     | `POST /fs/read` |
-//! | POST   | `/api/computers/{id}/fs/list`     | `POST /fs/list` |
-//! | POST   | `/api/computers/{id}/fs/readlink` | `POST /fs/readlink` |
-//! | POST   | `/api/computers/{id}/fs/glob`     | `POST /fs/glob` |
-//! | POST   | `/api/computers/{id}/fs/grep`     | `POST /fs/grep` |
-//! | POST   | `/api/computers/{id}/fs/write`    | `POST /fs/write` (412 on a failed `expect`) |
-//! | POST   | `/api/computers/{id}/fs/pwrite`   | `POST /fs/pwrite` |
-//! | POST   | `/api/computers/{id}/fs/setattr`  | `POST /fs/setattr` |
-//! | POST   | `/api/computers/{id}/fs/mkdir`    | `POST /fs/mkdir` |
-//! | POST   | `/api/computers/{id}/fs/remove`   | `POST /fs/remove` (204) |
-//! | POST   | `/api/computers/{id}/fs/rename`   | `POST /fs/rename` (204) |
-//! | POST   | `/api/computers/{id}/fs/symlink`  | `POST /fs/symlink` |
-//! | GET (WS) | `/api/computers/{id}/fs/watch`  | `GET /fs/watch` (`FR-W4d`, [`super::fs_watch`]) |
+//! | Method | Path | Work kind |
+//! | ------ | ---- | --------- |
+//! | POST   | `/api/computers/{id}/fs/stat`     | `FsStat` |
+//! | POST   | `/api/computers/{id}/fs/lstat`    | `FsLstat` |
+//! | POST   | `/api/computers/{id}/fs/read`     | `FsRead` |
+//! | POST   | `/api/computers/{id}/fs/list`     | `FsList` |
+//! | POST   | `/api/computers/{id}/fs/readlink` | `FsReadlink` |
+//! | POST   | `/api/computers/{id}/fs/glob`     | `FsGlob` |
+//! | POST   | `/api/computers/{id}/fs/grep`     | `FsGrep` |
+//! | POST   | `/api/computers/{id}/fs/write`    | `FsWrite` (412 on a failed `expect`) |
+//! | POST   | `/api/computers/{id}/fs/pwrite`   | `FsPwrite` |
+//! | POST   | `/api/computers/{id}/fs/setattr`  | `FsSetattr` |
+//! | POST   | `/api/computers/{id}/fs/mkdir`    | `FsMkdir` |
+//! | POST   | `/api/computers/{id}/fs/remove`   | `FsRemove` (204) |
+//! | POST   | `/api/computers/{id}/fs/rename`   | `FsRename` (204) |
+//! | POST   | `/api/computers/{id}/fs/symlink`  | `FsSymlink` |
+//! | GET (WS) | `/api/computers/{id}/fs/watch`  | one `FsWatch` per watch (`FR-W4d`, [`super::fs_watch`]) |
 //!
-//! The request body is the node's (`ember_network::node_proto`: `PathRequest`, `ReadRequest`,
-//! `GlobRequest`, `GrepRequest`, `WriteRequest`, `MkdirRequest`, `RemoveRequest`,
-//! `RenameRequest`, `SymlinkRequest`, ...) and the response is the node's, unchanged (`remove`
-//! and `rename` answer 204 with no body, as the node does). A node error keeps
-//! its status and body; an unreachable node is 502; an unknown computer is 404. The local
-//! computer (this server) is served by the server's in-process node, rooted at `$HOME` and
-//! refusing the server data dir ([`Computers::relay_client`], #981), as its file watch
-//! (`FR-W4d`) and terminals are.
+//! The request and response bodies are [`body`]'s JSON (`remove` and `rename` answer 204 with no
+//! body). A refusal is answered with the status and [`ErrorBody`] the node's file routes gave
+//! (403 `forbidden_path`, 404 `not_found`, 400 `bad_request`, 409 for `EEXIST` and `ENOTEMPTY`,
+//! 412 `precondition_failed` with `actual_sha256`, 413, 504, else 500), with its `errno`; an
+//! unreachable node is 502; an unknown computer is 404. The local computer (this server) is
+//! served by the server's in-process node, rooted at `$HOME` and refusing the server data dir
+//! ([`Computers::relay_work`], #981), over in-process work streams.
 //!
 //! The write relay carries the content operations `write`, `pwrite` and `setattr` and the
 //! namespace operations `mkdir`, `remove`, `rename` and `symlink`. On Unix the node opens the
 //! file, or the parent directory of a namespace operation, first and checks the handle against
 //! its roots before acting relative to it, and refuses a symlink whose target is outside the
 //! roots (INTENT D48, #456). Any other `{op}` is 404. **[provisional]** A failed `expect`
-//! precondition is the node's 412 with its `actual_sha256`, passed unchanged.
+//! precondition is 412 with the file's `actual_sha256`.
 //!
 //! The server adds no path check. The node resolves every path (symlinks and `..` included)
 //! against its allowed roots and refuses the rest, so a second check here could only disagree
 //! with it. A read-only request body is capped at 1 MiB ([`MAX_BODY`]); a write request body at
 //! 24 MiB ([`MAX_WRITE_BODY`], room for 16 MiB of data in base64 and the JSON around it; the
-//! node itself accepts 64 MiB). A larger body is 413 and never reaches the node. A read response is bounded by the node
-//! (`MAX_READ`, 16 MiB per call), not by the server.
+//! node itself takes 64 MiB a write, `ember_network::work::MAX_WRITE`). A larger body is 413 and
+//! never reaches the node. A read response is bounded by the node (`MAX_READ`, 16 MiB per call),
+//! not by the server.
 //!
 //! Limits added by the server (#467) **[provisional]**:
 //! - `glob` and `grep` `limit` is clamped to [`MAX_SEARCH_LIMIT`] (1000, the node's own default)
@@ -50,9 +51,9 @@
 //!   global semaphore, default 8, so at most about 8 x 21 MB of read responses are buffered).
 //!   A request that cannot get a permit within half the timeout answers 503.
 //! - Every relayed operation has a deadline ([`FsLimits::timeout`], default 60 s). Past it the
-//!   server answers 504 and drops the node request. When the client disconnects, axum drops the
-//!   handler future, which drops the node request (its connection closes); the node may finish
-//!   work it already started, the server no longer waits for it.
+//!   server answers 504 and drops the work stream. When the client disconnects, axum drops the
+//!   handler future, which drops the work stream; the node may finish work it already started,
+//!   the server no longer waits for it.
 //! - Error text is not scrubbed: an unreachable node's message names its URL and a node error
 //!   body may contain absolute node paths. These routes are owner-only (D37), so the owner sees
 //!   their own addresses and paths. Scrubbing is required before any scoped access (#366).
@@ -69,11 +70,9 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ember_network::node_proto::client::ClientError;
-use ember_network::node_proto::{
-    GlobRequest, GrepRequest, MkdirRequest, PathRequest, PwriteRequest, ReadRequest, RemoveRequest, RenameRequest,
-    SetAttrRequest, SymlinkRequest, WriteRequest,
-};
+use ember_network::node_proto::{ErrorBody, ErrorCode};
+use ember_network::work::client::{WorkClient, WorkError};
+use ember_network::work::RefusalCode;
 use http_body_util::BodyExt;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -81,6 +80,14 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use super::{ComputerError, Computers};
+
+pub mod body;
+
+use body::{
+    text, GlobRequest, GlobResponse, GrepRequest, GrepResponse, ListResponse, MkdirRequest, PathRequest, PwriteRequest,
+    ReadRequest, ReadResponse, ReadlinkResponse, RemoveRequest, RenameRequest, SetAttrRequest, Stat, SymlinkRequest,
+    WriteRequest, WriteResponse,
+};
 
 /// Largest request body the read-only routes accept.
 pub const MAX_BODY: usize = 1024 * 1024;
@@ -183,32 +190,47 @@ fn computer_error(e: ComputerError) -> Response {
     plain(code, format!("{e:#}"))
 }
 
-fn client_error(e: ClientError) -> Response {
-    match e {
-        ClientError::Api { status, body } => {
-            (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)).into_response()
+/// A failed file work as the answer the node's file routes gave: the status and [`ErrorBody`] of
+/// its refusal, or 502 when the node did not answer.
+fn work_error(e: WorkError) -> Response {
+    let WorkError::Refused { code, message, errno, actual_sha256 } = e else {
+        return plain(StatusCode::BAD_GATEWAY, format!("node unreachable: {e}"));
+    };
+    let (status, code) = match code {
+        RefusalCode::ForbiddenPath => (StatusCode::FORBIDDEN, ErrorCode::ForbiddenPath),
+        RefusalCode::NotFound => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
+        RefusalCode::BadRequest | RefusalCode::WrongInput | RefusalCode::BadFrame => {
+            (StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
         }
-        other => plain(StatusCode::BAD_GATEWAY, format!("node unreachable: {other}")),
-    }
+        // EEXIST and ENOTEMPTY: the caller's request against the current tree.
+        RefusalCode::Conflict => (StatusCode::CONFLICT, ErrorCode::BadRequest),
+        RefusalCode::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, ErrorCode::PreconditionFailed),
+        RefusalCode::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge),
+        RefusalCode::Timeout => (StatusCode::GATEWAY_TIMEOUT, ErrorCode::Timeout),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
+    };
+    let errno = (!errno.is_empty()).then_some(errno);
+    (status, Json(ErrorBody { code, error: message, actual_sha256, errno })).into_response()
 }
 
 #[expect(clippy::result_large_err, reason = "return the Axum error response directly without boxing it")]
-fn body<T: DeserializeOwned>(v: Value) -> Result<T, Response> {
+fn parse_body<T: DeserializeOwned>(v: Value) -> Result<T, Response> {
     serde_json::from_value(v).map_err(|e| plain(StatusCode::BAD_REQUEST, format!("bad request body: {e}")))
 }
 
-fn out<T: serde::Serialize>(r: Result<T, ClientError>) -> Response {
+/// The JSON answer `R` made from the work's result.
+fn out<T, R: serde::Serialize + From<T>>(r: Result<T, WorkError>) -> Response {
     match r {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => client_error(e),
+        Ok(v) => Json(R::from(v)).into_response(),
+        Err(e) => work_error(e),
     }
 }
 
-/// A node answer with no body (204), passed as 204.
-fn no_content(r: Result<(), ClientError>) -> Response {
+/// A work that returns nothing, answered 204 as the node's routes did.
+fn no_content(r: Result<(), WorkError>) -> Response {
     match r {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => client_error(e),
+        Err(e) => work_error(e),
     }
 }
 
@@ -366,7 +388,7 @@ async fn relay(
 
 async fn run(r: Relay, id: String, op: &str, v: Value) -> Response {
     debug_assert!(READ_OPS.contains(&op) || WRITE_OPS.contains(&op) || NAMESPACE_OPS.contains(&op));
-    let node = match r.computers.relay_client(&id) {
+    let node = match r.computers.relay_work(&id) {
         Ok(n) => n,
         Err(e) => return computer_error(e),
     };
@@ -384,69 +406,69 @@ async fn run(r: Relay, id: String, op: &str, v: Value) -> Response {
     }
 }
 
-/// Sends one operation to the node. Dropping this future drops the node request.
-async fn call(node: &ember_network::node_proto::client::NodeClient, op: &str, v: Value) -> Response {
+/// Sends one operation to the node as file work. Dropping this future drops the work stream.
+async fn call(node: &WorkClient, op: &str, v: Value) -> Response {
     match op {
-        "stat" => match body::<PathRequest>(v) {
-            Ok(r) => out(node.stat(&r.path).await),
+        "stat" => match parse_body::<PathRequest>(v) {
+            Ok(r) => out::<_, Stat>(node.fs_stat(text(&r.path)).await),
             Err(e) => e,
         },
-        "lstat" => match body::<PathRequest>(v) {
-            Ok(r) => out(node.lstat(&r.path).await),
+        "lstat" => match parse_body::<PathRequest>(v) {
+            Ok(r) => out::<_, Stat>(node.fs_lstat(text(&r.path)).await),
             Err(e) => e,
         },
-        "list" => match body::<PathRequest>(v) {
-            Ok(r) => out(node.list(&r.path).await),
+        "list" => match parse_body::<PathRequest>(v) {
+            Ok(r) => out::<_, ListResponse>(node.fs_list(text(&r.path)).await),
             Err(e) => e,
         },
-        "readlink" => match body::<PathRequest>(v) {
-            Ok(r) => out(node.readlink(&r.path).await),
+        "readlink" => match parse_body::<PathRequest>(v) {
+            Ok(r) => out::<_, ReadlinkResponse>(node.fs_readlink(text(&r.path)).await),
             Err(e) => e,
         },
-        "read" => match body::<ReadRequest>(v) {
-            Ok(r) => out(node.read(&r).await),
+        "read" => match parse_body::<ReadRequest>(v) {
+            Ok(r) => out::<_, ReadResponse>(node.fs_read(r.work()).await),
             Err(e) => e,
         },
-        "glob" => match body::<GlobRequest>(v) {
+        "glob" => match parse_body::<GlobRequest>(v) {
             Ok(mut r) => {
                 r.limit = clamp_limit(r.limit);
-                out(node.glob(&r).await)
+                out::<_, GlobResponse>(node.fs_glob(r.work()).await)
             }
             Err(e) => e,
         },
-        "grep" => match body::<GrepRequest>(v) {
+        "grep" => match parse_body::<GrepRequest>(v) {
             Ok(mut r) => {
                 r.limit = clamp_limit(r.limit);
-                out(node.grep(&r).await)
+                out::<_, GrepResponse>(node.fs_grep(r.work()).await)
             }
             Err(e) => e,
         },
-        "write" => match body::<WriteRequest>(v) {
-            Ok(r) => out(node.write(&r).await),
+        "write" => match parse_body::<WriteRequest>(v) {
+            Ok(r) => out::<_, WriteResponse>(node.fs_write(r.work(), &r.data).await),
             Err(e) => e,
         },
-        "pwrite" => match body::<PwriteRequest>(v) {
-            Ok(r) => out(node.pwrite(&r.path, r.offset, r.data).await),
+        "pwrite" => match parse_body::<PwriteRequest>(v) {
+            Ok(r) => out::<_, Stat>(node.fs_pwrite(text(&r.path), r.offset, &r.data).await),
             Err(e) => e,
         },
-        "setattr" => match body::<SetAttrRequest>(v) {
-            Ok(r) => out(node.setattr(&r).await),
+        "setattr" => match parse_body::<SetAttrRequest>(v) {
+            Ok(r) => out::<_, Stat>(node.fs_setattr(r.work()).await),
             Err(e) => e,
         },
-        "mkdir" => match body::<MkdirRequest>(v) {
-            Ok(r) => out(node.mkdir(&r).await),
+        "mkdir" => match parse_body::<MkdirRequest>(v) {
+            Ok(r) => out::<_, Stat>(node.fs_mkdir(r.work()).await),
             Err(e) => e,
         },
-        "remove" => match body::<RemoveRequest>(v) {
-            Ok(r) => no_content(node.remove(&r.path, r.recursive).await),
+        "remove" => match parse_body::<RemoveRequest>(v) {
+            Ok(r) => no_content(node.fs_remove(text(&r.path), r.recursive).await),
             Err(e) => e,
         },
-        "rename" => match body::<RenameRequest>(v) {
-            Ok(r) => no_content(node.rename(&r).await),
+        "rename" => match parse_body::<RenameRequest>(v) {
+            Ok(r) => no_content(node.fs_rename(r.work()).await),
             Err(e) => e,
         },
-        "symlink" => match body::<SymlinkRequest>(v) {
-            Ok(r) => out(node.symlink(&r.path, &r.target).await),
+        "symlink" => match parse_body::<SymlinkRequest>(v) {
+            Ok(r) => out::<_, Stat>(node.fs_symlink(text(&r.path), text(&r.target)).await),
             Err(e) => e,
         },
         _ => unreachable!("checked above"),

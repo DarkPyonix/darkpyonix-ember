@@ -14,6 +14,10 @@
 //! an older node gets plain frames (`FR-X9f`). The description is asked once per client and kept;
 //! clones share it.
 //!
+//! File work (`FR-X9j`) is one call per operation: [`WorkClient::fs_stat`], [`WorkClient::fs_read`],
+//! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
+//! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -29,9 +33,11 @@ use tokio::io::AsyncWriteExt;
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
 
 use super::{
-    compression, exec_event, exec_input, input, output, work, write_frame, Cancel, Compression, Describe, Empty,
-    Encoding, ExecInput, ExecStart, FrameError, FrameReader, FrameWriter, Input, NodeDescription, Output, PtySize,
-    RefusalCode, Work, WorkContext, ENCODINGS, SERVICE,
+    carries_chunks, chunks, compression, exec_event, exec_input, fs_write, input, output, work, write_frame, Cancel,
+    Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
+    FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
+    FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
+    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE, SERVICE,
 };
 
 /// Why a unit of work did not go as asked.
@@ -45,7 +51,7 @@ pub enum WorkError {
     Frame(#[from] FrameError),
     /// The node refused the work.
     #[error("refused ({code:?}): {message}")]
-    Refused { code: RefusalCode, message: String, errno: String },
+    Refused { code: RefusalCode, message: String, errno: String, actual_sha256: Option<String> },
     /// The command did not start (an exec's first event was its error).
     #[error("the command did not start: {0}")]
     NotStarted(String),
@@ -73,11 +79,29 @@ impl WorkError {
         }
     }
 
+    /// The portable name of the OS error of a refused file operation (`ENOENT`, `EACCES`, ...).
+    pub fn errno(&self) -> Option<&str> {
+        match self {
+            WorkError::Refused { errno, .. } if !errno.is_empty() => Some(errno),
+            _ => None,
+        }
+    }
+
+    /// For a refused write whose precondition failed: the file's current hash, `None` inside when
+    /// the file is absent.
+    pub fn precondition_actual(&self) -> Option<Option<&str>> {
+        match self {
+            WorkError::Refused { code: RefusalCode::PreconditionFailed, actual_sha256, .. } => Some(actual_sha256.as_deref()),
+            _ => None,
+        }
+    }
+
     fn refused(refused: super::Refused) -> Self {
         WorkError::Refused {
             code: RefusalCode::try_from(refused.code).unwrap_or(RefusalCode::Unspecified),
             message: refused.message,
             errno: refused.errno,
+            actual_sha256: refused.actual_sha256,
         }
     }
 }
@@ -186,8 +210,10 @@ impl WorkClient {
         }
     }
 
-    /// Opens one stream and sends `work` as its first frame.
+    /// Opens one stream and sends `work` as its first frame. A kind that carries byte chunks opens
+    /// a bulk stream (`FR-X9g`).
     async fn open(&self, work: Work, compression: Compression) -> Result<WorkStream> {
+        let bulk = work.kind.as_ref().is_some_and(carries_chunks);
         let (dialer, addr) = match &self.reach {
             Reach::Peer { dialer, addr } => (dialer, addr),
             Reach::Streams(opener) => {
@@ -195,15 +221,20 @@ impl WorkClient {
                 return WorkStream::start(None, halves, &work, compression).await;
             }
         };
-        let mut conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
-        let stream = match conn.open_bi().await {
+        let open_on = |conn: Connection| async move {
+            let stream = if bulk { conn.open_bi_bulk().await } else { conn.open_bi().await };
+            (conn, stream)
+        };
+        let (mut conn, stream) = open_on(dialer.connection(addr, SERVICE).await.map_err(transport_err)?).await;
+        let stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
                 // A cached connection that cannot open a stream is gone: dial once more.
                 tracing::debug!(peer = %addr.peer.fmt_short(), "work stream open failed ({error}); re-dialing");
                 dialer.forget(&addr.peer, SERVICE);
-                conn = dialer.connection(addr, SERVICE).await.map_err(transport_err)?;
-                conn.open_bi().await.map_err(transport_err)?
+                let (again, stream) = open_on(dialer.connection(addr, SERVICE).await.map_err(transport_err)?).await;
+                conn = again;
+                stream.map_err(transport_err)?
             }
         };
         WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
@@ -240,6 +271,155 @@ impl WorkClient {
         }
     }
 
+    /// Opens a stream for `kind` with a fresh context and the negotiated encoding.
+    async fn start(&self, kind: work::Kind) -> Result<WorkStream> {
+        let encoding = self.encoding().await?;
+        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let compression = compression(&work, &kind).map_err(refusal_error)?;
+        self.open(work, compression).await
+    }
+
+    /// Sends a kind that gets one answer and returns it.
+    async fn unary(&self, kind: work::Kind) -> Result<output::Kind> {
+        self.start(kind).await?.read().await
+    }
+
+    /// The status of `path`, following symbolic links (`FR-X9j`).
+    pub async fn fs_stat(&self, path: impl Into<String>) -> Result<FileStat> {
+        file_stat(self.unary(work::Kind::FsStat(FsStat { path: path.into() })).await?)
+    }
+
+    /// The status of `path` itself, not following a final symbolic link.
+    pub async fn fs_lstat(&self, path: impl Into<String>) -> Result<FileStat> {
+        file_stat(self.unary(work::Kind::FsLstat(FsLstat { path: path.into() })).await?)
+    }
+
+    /// The entries of the directory `path`, sorted by name.
+    pub async fn fs_list(&self, path: impl Into<String>) -> Result<DirListing> {
+        match self.unary(work::Kind::FsList(FsList { path: path.into() })).await? {
+            output::Kind::DirListing(listing) => Ok(listing),
+            other => Err(unexpected("a directory listing", other)),
+        }
+    }
+
+    /// The target of the symbolic link `path`, as stored.
+    pub async fn fs_readlink(&self, path: impl Into<String>) -> Result<LinkTarget> {
+        match self.unary(work::Kind::FsReadlink(FsReadlink { path: path.into() })).await? {
+            output::Kind::LinkTarget(link) => Ok(link),
+            other => Err(unexpected("a link target", other)),
+        }
+    }
+
+    /// Reads the range `read` names: the head, then its bytes from the chunks that follow.
+    pub async fn fs_read(&self, read: FsRead) -> Result<FileRead> {
+        let mut stream = self.start(work::Kind::FsRead(read)).await?;
+        let head = match stream.read().await? {
+            output::Kind::FileRead(head) => head,
+            other => return Err(unexpected("a read head", other)),
+        };
+        let mut data = Vec::with_capacity(head.len.min(super::MAX_READ) as usize);
+        while (data.len() as u64) < head.len {
+            match stream.read().await? {
+                output::Kind::FileChunk(chunk)
+                    if chunk.offset == head.offset + data.len() as u64
+                        && (data.len() + chunk.data.len()) as u64 <= head.len =>
+                {
+                    data.extend_from_slice(&chunk.data)
+                }
+                output::Kind::FileChunk(chunk) => {
+                    return Err(WorkError::Protocol(format!(
+                        "a chunk of {} bytes at offset {} does not follow the {} bytes read from offset {}",
+                        chunk.data.len(),
+                        chunk.offset,
+                        data.len(),
+                        head.offset
+                    )))
+                }
+                other => return Err(unexpected("a file chunk", other)),
+            }
+        }
+        Ok(FileRead { head, data })
+    }
+
+    /// Writes `data` as the whole file `write.path`, atomically, under `write`'s precondition;
+    /// `write.size` is set from `data`.
+    pub async fn fs_write(&self, mut write: FsWrite, data: &[u8]) -> Result<FileWritten> {
+        write.size = data_size(data)?;
+        let mut stream = self.start(work::Kind::FsWrite(write)).await?;
+        let sent = stream.send_chunks(0, data).await;
+        match stream.answer_after(sent).await? {
+            output::Kind::FileWritten(written) => Ok(written),
+            other => Err(unexpected("a written file", other)),
+        }
+    }
+
+    /// Creates the empty file `path`; `EEXIST` (a refused precondition) when it exists.
+    pub async fn fs_create_new(&self, path: impl Into<String>) -> Result<FileWritten> {
+        let write = FsWrite { path: path.into(), expect: Some(fs_write::Expect::Absent(Empty {})), ..Default::default() };
+        self.fs_write(write, &[]).await
+    }
+
+    /// Writes `data` at `offset` into the existing regular file `path`, in place.
+    pub async fn fs_pwrite(&self, path: impl Into<String>, offset: u64, data: &[u8]) -> Result<FileStat> {
+        let pwrite = FsPwrite { path: path.into(), offset, size: data_size(data)? };
+        let mut stream = self.start(work::Kind::FsPwrite(pwrite)).await?;
+        let sent = stream.send_chunks(offset, data).await;
+        file_stat(stream.answer_after(sent).await?)
+    }
+
+    /// Creates a directory and returns its status.
+    pub async fn fs_mkdir(&self, mkdir: FsMkdir) -> Result<FileStat> {
+        file_stat(self.unary(work::Kind::FsMkdir(mkdir)).await?)
+    }
+
+    /// Removes a file, a symbolic link or a directory (`recursive` for one that is not empty).
+    pub async fn fs_remove(&self, path: impl Into<String>, recursive: bool) -> Result<()> {
+        done(self.unary(work::Kind::FsRemove(FsRemove { path: path.into(), recursive })).await?)
+    }
+
+    /// Renames within the roots.
+    pub async fn fs_rename(&self, rename: FsRename) -> Result<()> {
+        done(self.unary(work::Kind::FsRename(rename)).await?)
+    }
+
+    /// Creates the symbolic link `path` pointing to `target` and returns its status.
+    pub async fn fs_symlink(&self, path: impl Into<String>, target: impl Into<String>) -> Result<FileStat> {
+        file_stat(self.unary(work::Kind::FsSymlink(FsSymlink { path: path.into(), target: target.into() })).await?)
+    }
+
+    /// Changes the attributes `setattr` names and returns the status after the change.
+    pub async fn fs_setattr(&self, setattr: FsSetattr) -> Result<FileStat> {
+        file_stat(self.unary(work::Kind::FsSetattr(setattr)).await?)
+    }
+
+    /// Files under `glob.root` matching `glob.pattern`.
+    pub async fn fs_glob(&self, glob: FsGlob) -> Result<GlobMatches> {
+        match self.unary(work::Kind::FsGlob(glob)).await? {
+            output::Kind::GlobMatches(matches) => Ok(matches),
+            other => Err(unexpected("glob matches", other)),
+        }
+    }
+
+    /// Lines under `grep.root` matching `grep.pattern`.
+    pub async fn fs_grep(&self, grep: FsGrep) -> Result<GrepMatches> {
+        match self.unary(work::Kind::FsGrep(grep)).await? {
+            output::Kind::GrepMatches(matches) => Ok(matches),
+            other => Err(unexpected("grep matches", other)),
+        }
+    }
+
+    /// Watches `watch.path` and returns the stream of its changes once the node reports the
+    /// watch started. The watch ends on [`FsWatchStream::cancel`] or when the stream is dropped.
+    pub async fn fs_watch(&self, watch: FsWatch) -> Result<FsWatchStream> {
+        let mut stream = self.start(work::Kind::FsWatch(watch)).await?;
+        match stream.read().await? {
+            output::Kind::FsWatchEvent(super::FsWatchEvent { kind: Some(super::fs_watch_event::Kind::Watching(root)) }) => {
+                Ok(FsWatchStream { root, stream })
+            }
+            other => Err(unexpected("the watch to start", other)),
+        }
+    }
+
     /// Starts a command on the node and returns its live handle once the node reports it started.
     pub async fn exec(&self, start: ExecStart) -> Result<Exec> {
         let encoding = self.encoding().await?;
@@ -260,6 +440,76 @@ impl WorkClient {
         let events = ExecEvents { recv, reader, done: false, _conn: conn };
         Ok(Exec { pid, work_id, sender, events })
     }
+}
+
+/// A path watched on the node ([`WorkClient::fs_watch`]). Dropping it ends the watch.
+pub struct FsWatchStream {
+    root: String,
+    stream: WorkStream,
+}
+
+impl FsWatchStream {
+    /// The canonical path watched; event paths are below it.
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
+    /// The next changes or overflow. `None` when the node ended the stream. Not cancel safe: a
+    /// stream whose `next` was dropped mid-frame is only good for [`FsWatchStream::cancel`].
+    pub async fn next(&mut self) -> Result<Option<super::fs_watch_event::Kind>> {
+        match read_output(&mut self.stream.reader, &mut self.stream.recv).await? {
+            None => Ok(None),
+            Some(output::Kind::FsWatchEvent(super::FsWatchEvent { kind: Some(kind) })) => Ok(Some(kind)),
+            Some(other) => Err(unexpected("a watch event", other)),
+        }
+    }
+
+    /// Ends the watch on the node.
+    pub async fn cancel(mut self) -> Result<()> {
+        let WorkStream { send, writer, .. } = &mut self.stream;
+        writer.write(send, &Input { kind: Some(input::Kind::Cancel(Cancel {})) }).await?;
+        send.flush().await.map_err(transport_err)?;
+        Ok(())
+    }
+}
+
+/// A range of a file read by [`WorkClient::fs_read`]: its head and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRead {
+    pub head: FileReadHead,
+    pub data: Vec<u8>,
+}
+
+fn unexpected(wanted: &str, got: output::Kind) -> WorkError {
+    WorkError::Protocol(format!("expected {wanted}, got {got:?}"))
+}
+
+fn file_stat(kind: output::Kind) -> Result<FileStat> {
+    match kind {
+        output::Kind::FileStat(stat) => Ok(stat),
+        other => Err(unexpected("a file status", other)),
+    }
+}
+
+fn done(kind: output::Kind) -> Result<()> {
+    match kind {
+        output::Kind::Done(_) => Ok(()),
+        other => Err(unexpected("done", other)),
+    }
+}
+
+/// The size a write names for `data`, which the node takes only up to [`MAX_WRITE`].
+fn data_size(data: &[u8]) -> Result<u64> {
+    let size = data.len() as u64;
+    if size > MAX_WRITE {
+        return Err(WorkError::Refused {
+            code: RefusalCode::TooLarge,
+            message: format!("a write of {size} bytes is over the {MAX_WRITE} byte limit"),
+            errno: "EFBIG".into(),
+            actual_sha256: None,
+        });
+    }
+    Ok(size)
 }
 
 /// An [`Output`] that is a refusal, as an error.
@@ -290,6 +540,29 @@ impl WorkStream {
     /// The next output; a refusal is an error and the end of the stream is [`WorkError::Closed`].
     async fn read(&mut self) -> Result<output::Kind> {
         read_output(&mut self.reader, &mut self.recv).await?.ok_or(WorkError::Closed)
+    }
+
+    /// The answer to a write whose inputs went out as `sent` says: the node's refusal wins over a
+    /// failed send, since a node that refuses early ends the stream under the sender.
+    async fn answer_after(&mut self, sent: Result<()>) -> Result<output::Kind> {
+        match (self.read().await, sent) {
+            (Ok(kind), _) => Ok(kind),
+            (Err(refused @ WorkError::Refused { .. }), _) => Err(refused),
+            (Err(error), Ok(())) => Err(error),
+            (Err(_), Err(sent)) => Err(sent),
+        }
+    }
+
+    /// Sends `data` as file chunk inputs, the first at file offset `offset`.
+    async fn send_chunks(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        let mut at = offset;
+        for chunk in chunks(data) {
+            let input = Input { kind: Some(input::Kind::FileChunk(FileChunk { offset: at, data: chunk.to_vec() })) };
+            self.writer.write(&mut self.send, &input).await?;
+            at += chunk.len() as u64;
+        }
+        self.send.flush().await.map_err(transport_err)?;
+        Ok(())
     }
 }
 

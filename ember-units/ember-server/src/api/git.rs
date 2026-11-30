@@ -114,7 +114,7 @@ async fn relay(
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.to_string()),
     };
-    let client = match s.computers.work(&computer_id) {
+    let client = match s.computers.relay_work(&computer_id) {
         Ok(client) => client.serving(rec.agent.as_str(), rec.id),
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     };

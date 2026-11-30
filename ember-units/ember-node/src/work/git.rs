@@ -81,36 +81,36 @@ async fn run(
         }
         GitOperation::Stage => {
             let r: GitPathsRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             ops::stage(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::Unstage => {
             let r: GitPathsRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             ops::unstage(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::Apply => {
             let r: GitApplyRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             ops::apply(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::Commit => {
             let r: GitCommitRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             value(ops::commit(node.policy(), &r).await?)
         }
         GitOperation::Checkout => {
             let r: GitCheckoutRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             ops::checkout(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::Branch => {
             let r: GitBranchRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             ops::branch(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
@@ -122,7 +122,7 @@ async fn run(
             let r: GitRemoteRequest = arguments(body)?;
             // The network fetch runs without the lock; only the local fast-forward takes it.
             let f = ops::pull_fetch(node.policy(), &r).await?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             let m = ops::pull_merge(
                 node.policy(),
                 &GitRepoRequest {
@@ -179,12 +179,12 @@ async fn run(
         }
         GitOperation::Revert => {
             let r: git_commit::GitCommitActionRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             value(git_commit::revert(node.policy(), &r).await?)
         }
         GitOperation::CherryPick => {
             let r: git_commit::GitCommitActionRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             value(git_commit::cherry_pick(node.policy(), &r).await?)
         }
         GitOperation::Merge => {
@@ -193,12 +193,12 @@ async fn run(
         }
         GitOperation::MergeAbort => {
             let r: git_merge::GitMergeActionRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             value(git_merge::abort(node.policy(), &r).await?)
         }
         GitOperation::MergeCommit => {
             let r: git_merge::GitMergeActionRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             value(git_merge::commit(node.policy(), &r).await?)
         }
         GitOperation::StashList => {
@@ -207,25 +207,25 @@ async fn run(
         }
         GitOperation::StashPush => {
             let r: GitStashPushRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             git_stash::push(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::StashApply => {
             let r: GitStashIndexRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             git_stash::change(node.policy(), &r, GitStashOperation::Apply).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::StashPop => {
             let r: GitStashIndexRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             git_stash::change(node.policy(), &r, GitStashOperation::Pop).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
         GitOperation::StashDrop => {
             let r: GitStashIndexRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             git_stash::change(node.policy(), &r, GitStashOperation::Drop).await?;
             Ok(git_reply::Result::Done(Done {}))
         }
@@ -235,7 +235,7 @@ async fn run(
         }
         GitOperation::Resolve => {
             let r: GitResolveRequest = arguments(body)?;
-            let _guard = node.lock_writes().await;
+            let _guard = node.write_lock().lock().await;
             git_conflict::resolve(node.policy(), &r).await?;
             Ok(git_reply::Result::Done(Done {}))
         }

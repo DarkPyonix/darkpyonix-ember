@@ -5,7 +5,7 @@ use ember_node::{api::Node, config::NodeConfig};
 use serde_json::json;
 
 #[tokio::test]
-async fn fr_x9j_work_reports_git_status_and_rejects_outside_roots() {
+async fn fr_x9k_work_reports_git_status_and_rejects_outside_roots() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
@@ -41,7 +41,7 @@ async fn fr_x9j_work_reports_git_status_and_rejects_outside_roots() {
 }
 
 #[tokio::test]
-async fn fr_x9j_git_carries_a_patch_larger_than_one_work_frame_in_both_directions() {
+async fn fr_x9k_git_carries_a_patch_larger_than_one_work_frame_in_both_directions() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
@@ -84,7 +84,7 @@ async fn fr_x9j_git_carries_a_patch_larger_than_one_work_frame_in_both_direction
 }
 
 #[tokio::test]
-async fn fr_x9j_node_router_has_no_git_http_route() {
+async fn fr_x9k_node_router_has_no_git_http_route() {
     let node = Node::new(NodeConfig::new("test-token", Vec::new())).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

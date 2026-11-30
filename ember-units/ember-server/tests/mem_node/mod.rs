@@ -136,6 +136,17 @@ impl MemNet {
         MemNode { transport, gate, addr }
     }
 
+    /// A new transport of this network that admits only this server, kept open as long as this
+    /// `MemNet`, for a stand-in node that answers a service itself.
+    pub fn stand_in(&self) -> MemNode {
+        let transport = self.net.transport();
+        let gate = PeerGate::allow_list([self.st.transport.peer_id()]);
+        gate.attach(&transport);
+        let addr = PeerAddr::new(transport.peer_id());
+        self.served.lock().unwrap().push(transport.clone());
+        MemNode { transport, gate, addr }
+    }
+
     /// Serves `app` as a stand-in node API on [`ember_network::node_proto::NODE_SERVICE`] of a new
     /// transport of this network that admits only this server.
     pub fn serve_router(&self, app: axum::Router) -> MemNode {

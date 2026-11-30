@@ -15,7 +15,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ember_network::node_proto::{FileKind, SetTime};
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, OpenFlags,
     RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite,
@@ -23,7 +22,7 @@ use fuser::{
 };
 use tokio::runtime::Handle;
 
-use super::remote_fs::{Attr, FsErr, RemoteFs, SetAttr};
+use super::remote_fs::{Attr, FileKind, FsErr, RemoteFs, SetAttr, SetTime};
 
 /// [`RemoteFs`] as a `fuser` filesystem.
 pub struct FuseAdapter {

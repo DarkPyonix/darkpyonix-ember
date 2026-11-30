@@ -8,20 +8,6 @@
 //! | ------ | ---- | --------------- |
 //! | GET  | `/health` | → [`Health`] (no auth) |
 //! | GET  | `/env` | → [`EnvInfo`] |
-//! | POST | `/fs/stat` | [`PathRequest`] → [`Stat`] |
-//! | POST | `/fs/read` | [`ReadRequest`] → [`ReadResponse`] |
-//! | POST | `/fs/write` | [`WriteRequest`] → [`WriteResponse`] (412 on precondition) |
-//! | POST | `/fs/list` | [`PathRequest`] → [`ListResponse`] |
-//! | POST | `/fs/lstat` | [`PathRequest`] → [`Stat`] (final symlink not followed) |
-//! | POST | `/fs/readlink` | [`PathRequest`] → [`ReadlinkResponse`] |
-//! | POST | `/fs/symlink` | [`SymlinkRequest`] → [`Stat`] |
-//! | POST | `/fs/mkdir` | [`MkdirRequest`] → [`Stat`] |
-//! | POST | `/fs/remove` | [`RemoveRequest`] → 204 |
-//! | POST | `/fs/rename` | [`RenameRequest`] → 204 |
-//! | POST | `/fs/setattr` | [`SetAttrRequest`] → [`Stat`] (chmod / truncate / utimes) |
-//! | POST | `/fs/pwrite` | [`PwriteRequest`] → [`Stat`] (in-place positional write) |
-//! | POST | `/fs/glob` | [`GlobRequest`] → [`GlobResponse`] |
-//! | POST | `/fs/grep` | [`GrepRequest`] → [`GrepResponse`] |
 //! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
 //! | GET (WS) | `/egress` | one proxied TCP connection as a raw SOCKS5 byte stream ([`crate::egress`]; 403 when disabled) |
 //! | POST | `/jobs` | [`JobRequest`] → [`JobInfo`] |
@@ -46,11 +32,10 @@
 //! | POST | `/ide/extensions` | `{id, version?}` → `{installed, id, output}` (FR-W4b: 400 for a bad id, 409 while another install runs, 502 for a failed run, 503 without an OSE binary) |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Commands run as work, not as a route (`crate::work`, SPEC `FR-X9b`); jobs are unaffected by
-//! any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
+//! Commands, file operations and file watching run as work, not as routes (`crate::work`, SPEC
+//! `FR-X9b`, `FR-X9j`); jobs are unaffected by any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
 //! daemon: closing an attach socket only detaches. Errors are [`ErrorBody`] with a matching
-//! status code; file errors also carry the portable `errno` name (409 for `EEXIST` /
-//! `ENOTEMPTY`, 400 for `ENOTDIR` / `EISDIR` / `EINVAL`).
+//! status code.
 //!
 //! The router is transport-agnostic: [`serve`] accepts any [`axum::serve::Listener`], so the same
 //! API runs over TCP and over the peer-to-peer transport ([`crate::transport`], service
@@ -73,7 +58,6 @@ use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::NodeConfig;
-use crate::fs::{self, FsError};
 use crate::jobs::{Jobs, Removal};
 use crate::editor_manager::{EditorRelays, ManagerSource};
 use crate::policy::{PathPolicy, PolicyError};
@@ -96,9 +80,9 @@ struct Inner {
     /// Serialises writes so a hash precondition and the rename that follows it are atomic with
     /// respect to other writes through this daemon.
     write_lock: tokio::sync::Mutex<()>,
-    /// Bounds of `GET /fs/watch` (`FR-W4d`).
+    /// Bounds of file watching (`FR-W4d`).
     watch_limits: crate::fs_watch::WatchLimits,
-    /// Watches held by all watch sockets together.
+    /// Watches held by all watch streams together.
     watch_total: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -175,8 +159,9 @@ impl Node {
         &self.0.policy
     }
 
-    pub(crate) async fn lock_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.0.write_lock.lock().await
+    /// Serialises the operations that change files (`crate::work`), as the write routes do.
+    pub(crate) fn write_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.0.write_lock
     }
 
     pub fn transfers(&self) -> &Arc<crate::transfers::Receiver> {
@@ -244,22 +229,6 @@ fn routes() -> Router<Node> {
     Router::new()
         .route("/env", get(env))
         .route("/metrics", get(metrics))
-        .route("/fs/stat", post(stat))
-        .route("/fs/read", post(read))
-        .route("/fs/write", post(write))
-        .route("/fs/list", post(list))
-        .route("/fs/lstat", post(lstat))
-        .route("/fs/readlink", post(readlink))
-        .route("/fs/symlink", post(symlink))
-        .route("/fs/mkdir", post(mkdir))
-        .route("/fs/remove", post(remove))
-        .route("/fs/rename", post(rename))
-        .route("/fs/setattr", post(setattr))
-        .route("/fs/pwrite", post(pwrite))
-        .route("/fs/glob", post(glob))
-        .route("/fs/grep", post(grep))
-        // FR-W4d: file watching as a WebSocket.
-        .route("/fs/watch", get(crate::fs_watch::ws))
         // FR-G5: history route.
         // End FR-G5.
 
@@ -327,11 +296,6 @@ impl ApiError {
         };
         GitFailure { code: code as i32, message: self.1.error }
     }
-
-    fn with_errno(mut self, errno: Option<&str>) -> Self {
-        self.1.errno = errno.map(str::to_string);
-        self
-    }
 }
 
 impl IntoResponse for ApiError {
@@ -365,45 +329,8 @@ impl From<PolicyError> for ApiError {
     }
 }
 
-impl From<FsError> for ApiError {
-    fn from(e: FsError) -> Self {
-        let errno = e.errno();
-        let err = match e {
-            FsError::Policy(p) => p.into(),
-            FsError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
-                ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, io.to_string())
-            }
-            FsError::Io(io) => match errno {
-                Some("EEXIST" | "ENOTEMPTY") => ApiError::new(StatusCode::CONFLICT, ErrorCode::BadRequest, io.to_string()),
-                Some("ENOTDIR" | "EISDIR" | "EINVAL" | "ENAMETOOLONG" | "ELOOP") => {
-                    ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, io.to_string())
-                }
-                _ => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, io.to_string()),
-            },
-            FsError::BadRequest(m) => ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m),
-            e @ FsError::Precondition { .. } => {
-                let FsError::Precondition { actual, .. } = &e else { unreachable!() };
-                let actual = actual.clone();
-                let mut err = ApiError::new(StatusCode::PRECONDITION_FAILED, ErrorCode::PreconditionFailed, e.to_string());
-                err.1.actual_sha256 = actual;
-                err
-            }
-        };
-        err.with_errno(errno)
-    }
-}
-
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
-/// Run a blocking file operation on the blocking pool.
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, FsError> + Send + 'static,
-) -> ApiResult<T> {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(r) => Ok(Json(r?)),
-        Err(e) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string())),
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Handlers
@@ -538,79 +465,6 @@ async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
         Ok(s) => Ok(Json(s)),
         Err(e) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string())),
     }
-}
-
-async fn stat(State(n): State<Node>, Json(r): Json<PathRequest>) -> ApiResult<Stat> {
-    blocking(move || fs::stat(&n.0.policy, &r.path)).await
-}
-
-async fn read(State(n): State<Node>, Json(r): Json<ReadRequest>) -> ApiResult<ReadResponse> {
-    blocking(move || fs::read(&n.0.policy, &r)).await
-}
-
-async fn write(State(n): State<Node>, Json(r): Json<WriteRequest>) -> ApiResult<WriteResponse> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::write(&n2.0.policy, &r)).await
-}
-
-async fn list(State(n): State<Node>, Json(r): Json<PathRequest>) -> ApiResult<ListResponse> {
-    blocking(move || fs::list(&n.0.policy, &r.path)).await
-}
-
-async fn lstat(State(n): State<Node>, Json(r): Json<PathRequest>) -> ApiResult<Stat> {
-    blocking(move || fs::lstat(&n.0.policy, &r.path)).await
-}
-
-async fn readlink(State(n): State<Node>, Json(r): Json<PathRequest>) -> ApiResult<ReadlinkResponse> {
-    blocking(move || fs::readlink(&n.0.policy, &r.path)).await
-}
-
-// Namespace and attribute changes take the write lock too, so they never interleave with a
-// write's precondition check and rename.
-
-async fn symlink(State(n): State<Node>, Json(r): Json<SymlinkRequest>) -> ApiResult<Stat> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::symlink(&n2.0.policy, &r)).await
-}
-
-async fn mkdir(State(n): State<Node>, Json(r): Json<MkdirRequest>) -> ApiResult<Stat> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::mkdir(&n2.0.policy, &r)).await
-}
-
-async fn remove(State(n): State<Node>, Json(r): Json<RemoveRequest>) -> Result<StatusCode, ApiError> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::remove(&n2.0.policy, &r)).await.map(|_| StatusCode::NO_CONTENT)
-}
-
-async fn rename(State(n): State<Node>, Json(r): Json<RenameRequest>) -> Result<StatusCode, ApiError> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::rename(&n2.0.policy, &r)).await.map(|_| StatusCode::NO_CONTENT)
-}
-
-async fn setattr(State(n): State<Node>, Json(r): Json<SetAttrRequest>) -> ApiResult<Stat> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::setattr(&n2.0.policy, &r)).await
-}
-
-async fn pwrite(State(n): State<Node>, Json(r): Json<PwriteRequest>) -> ApiResult<Stat> {
-    let _guard = n.0.write_lock.lock().await;
-    let n2 = n.clone();
-    blocking(move || fs::pwrite(&n2.0.policy, &r)).await
-}
-
-async fn glob(State(n): State<Node>, Json(r): Json<GlobRequest>) -> ApiResult<GlobResponse> {
-    blocking(move || fs::glob(&n.0.policy, &r)).await
-}
-
-async fn grep(State(n): State<Node>, Json(r): Json<GrepRequest>) -> ApiResult<GrepResponse> {
-    blocking(move || fs::grep(&n.0.policy, &r)).await
 }
 
 async fn start_job(State(n): State<Node>, Json(r): Json<JobRequest>) -> Result<(StatusCode, Json<JobInfo>), ApiError> {

@@ -1,10 +1,10 @@
-//! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`).
+//! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`, `FR-X9j`).
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec runs only here (its HTTP route is gone); terminals are served here and still over
-//! HTTP until their callers move, and the rest of the node answers over HTTP
-//! (`docs/design/NODE-WORK.md`).
+//! frames. Exec and file operations ([`files`]) run only here (their HTTP routes are gone);
+//! terminals are served here and still over HTTP until their callers move, and the rest of the
+//! node answers over HTTP (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -31,6 +31,7 @@ use ember_platform::exec::{self, kill_group};
 use crate::policy::PolicyError;
 
 mod git;
+mod files;
 
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
 mod proto {
@@ -91,27 +92,27 @@ pub fn serve_with(
     })
 }
 
-/// Talks to the same receiver in process, using the work framing over a duplex stream.
-pub fn local_client(node: Node) -> wire::client::WorkClient {
-    use ember_network::transport::{RecvHalf, SendHalf};
+/// A node served in this process, such as ember-server's own computer (SPEC `FR-X9j`): each
+/// stream handed to [`InProcess::serve`] carries one unit of work, as a transport stream from the
+/// enrolled server would. Clones share the work ids the node holds.
+#[derive(Clone)]
+pub struct InProcess {
+    node: Node,
+    works: Arc<Works>,
+}
 
-    struct Local {
-        node: Node,
-        works: Arc<Works>,
+impl InProcess {
+    pub fn new(node: Node) -> Self {
+        Self { node, works: Arc::new(Works::new(WorkTimes::default())) }
     }
 
-    impl wire::client::OpenStream for Local {
-        fn open(&self) -> futures::future::BoxFuture<'_, io::Result<(SendHalf, RecvHalf)>> {
-            Box::pin(async move {
-                let (client, receiver) = tokio::io::duplex(wire::MAX_CHUNK * 2);
-                tokio::spawn(handle(self.node.clone(), self.works.clone(), receiver));
-                let (recv, send) = tokio::io::split(client);
-                Ok((Box::pin(send) as SendHalf, Box::pin(recv) as RecvHalf))
-            })
-        }
+    /// Carries out the unit of work `stream` holds, on a task of its own.
+    pub fn serve<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        tokio::spawn(handle(self.node.clone(), self.works.clone(), stream));
     }
-
-    wire::client::WorkClient::over_streams(Local { node, works: Arc::new(Works::new(WorkTimes::default())) })
 }
 
 /// Carries out the one unit of work `stream` holds, then finishes the stream.
@@ -201,6 +202,40 @@ where
                 let _ = out.send(&answer).await;
             }
         }
+        // A watch is never deduplicated: it lives as long as its stream (FR-X9j).
+        work::Kind::FsWatch(watch) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            files::watch(&node, watch, &mut inputs, &mut out).await;
+            reading.abort();
+        }
+        // A read is not kept by its work id: it is read again (FR-X9j).
+        work::Kind::FsRead(read) => match files::read(&node, read).await {
+            Ok((head, data)) => {
+                let mut at = head.offset;
+                if out.send(&self::out(output::Kind::FileRead(head))).await.is_ok() {
+                    for chunk in wire::chunks(&data) {
+                        let frame = self::out(output::Kind::FileChunk(wire::FileChunk { offset: at, data: chunk.to_vec() }));
+                        if out.send(&frame).await.is_err() {
+                            break;
+                        }
+                        at += chunk.len() as u64;
+                    }
+                }
+            }
+            Err(refusal) => {
+                let _ = out.send(&refusal).await;
+            }
+        },
+        // A write takes its bytes first, then runs once per work id like unary work.
+        write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            let answer = match files::receive(&write, &mut inputs).await {
+                Ok(data) => once(&works, id, files::write(&node, write, data)).await,
+                Err(refusal) => refusal,
+            };
+            reading.abort();
+            let _ = out.send(&answer).await;
+        }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
             let _ = out.send(&answer).await;
@@ -209,6 +244,8 @@ where
     let _ = out.writer.shutdown().await;
 }
 
+/// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
+/// already holds, the kept result, or the result of the same work running for another stream.
 async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire::Output>) -> wire::Output {
     let Some(id) = id else { return run.await };
     match works.begin(id) {
@@ -218,6 +255,7 @@ async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire
             answer
         }
         Unary::Done(answer) => answer,
+        // The same work is running for another stream: its result is this one's.
         Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
             Ok(answer) => answer.clone().expect("waited for a result"),
             Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
@@ -364,7 +402,24 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::Git(_) => unreachable!("streaming kinds are handled apart"),
+        file @ (work::Kind::FsStat(_)
+        | work::Kind::FsLstat(_)
+        | work::Kind::FsList(_)
+        | work::Kind::FsMkdir(_)
+        | work::Kind::FsRemove(_)
+        | work::Kind::FsRename(_)
+        | work::Kind::FsSymlink(_)
+        | work::Kind::FsReadlink(_)
+        | work::Kind::FsSetattr(_)
+        | work::Kind::FsGlob(_)
+        | work::Kind::FsGrep(_)) => files::unary(node, file).await,
+        work::Kind::Exec(_)
+        | work::Kind::TermAttach(_)
+        | work::Kind::Git(_)
+        | work::Kind::FsRead(_)
+        | work::Kind::FsWrite(_)
+        | work::Kind::FsPwrite(_)
+        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

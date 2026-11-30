@@ -973,9 +973,10 @@ impl Computers {
     }
 
     /// Mount Claude Code sessions' project directories from their computers (before
-    /// [`Computers::install`]). Starts the shim's control socket.
-    pub fn enable_mounts(&self, mounts: Arc<mount::ProjectMounts>) -> anyhow::Result<()> {
-        let ctl = mount::CtlSocket::start(Arc::downgrade(&mounts))?;
+    /// [`Computers::install`]). Starts the shim's control socket in `sockets`, else in the
+    /// per-user socket directory (SPEC FR-D3a; tests give their own).
+    pub fn enable_mounts(&self, mounts: Arc<mount::ProjectMounts>, sockets: Option<&std::path::Path>) -> anyhow::Result<()> {
+        let ctl = mount::CtlSocket::start(Arc::downgrade(&mounts), sockets)?;
         self.mounts.set((mounts, ctl)).map_err(|_| anyhow::anyhow!("project mounts already enabled"))
     }
 
@@ -2341,9 +2342,9 @@ mod tests {
             Some("/x/ember-exec".into()),
             Some(st.dialer.clone()),
         );
-        let runtime = tempfile::tempdir().unwrap();
-        c.set_runtime_dir(runtime.path().to_path_buf());
-        c.enable_mounts(f.mounts.clone()).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        c.set_runtime_dir(sockets.path().to_path_buf());
+        c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
         let node = PeerAddr::new(ember_network::transport::SecretKey::generate().peer_id());
         let pi = c.register("pi", &node).unwrap();
         for s in ["claude", "codex"] {
@@ -2360,7 +2361,12 @@ mod tests {
         let mut req = StartRequest { cwd: proj.clone(), ..Default::default() };
         c.configure_start(&claude, &mut req).unwrap();
         let ctl = req.env.iter().find(|(k, _)| k == mount::ENV_CTL).map(|(_, v)| v.clone()).unwrap();
-        assert!(ctl.ends_with("ctl.sock"), "{ctl}");
+        #[cfg(unix)]
+        {
+            let ctl = std::path::Path::new(&ctl);
+            assert_eq!(ctl.parent(), Some(sockets.path().join(mount::AGENT_SOCKETS).as_path()), "{}", ctl.display());
+            assert!(ctl.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", ctl.display());
+        }
 
         // Back on this server: the mount is released.
         c.registry().set_session_computer("claude", LOCAL, None, None).unwrap();

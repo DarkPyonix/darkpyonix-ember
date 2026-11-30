@@ -18,11 +18,13 @@ use tokio_tungstenite::tungstenite::Message;
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-fn computers(state: &std::path::Path) -> Arc<Computers> {
+fn computers(state: &std::path::Path, sockets: &std::path::Path) -> Arc<Computers> {
     let c = Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector());
     c.set_local_node_options(LocalNodeOptions {
         state_dir: Some(state.to_path_buf()),
         keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-server"))),
+        // The keepers' sockets stay inside the repository (FR-D3a).
+        socket_dir: Some(sockets.to_path_buf()),
     });
     c
 }
@@ -82,13 +84,14 @@ async fn type_until(ws: &mut Ws, line: &str, needle: &str) {
 #[tokio::test]
 async fn fr_p6_local_terminal_is_listed_and_attachable_after_a_server_restart() {
     let state = tempfile::tempdir().unwrap();
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
     within(async {
         let home = std::env::var("HOME").expect("HOME is set");
         let http = |base: &str, p: &str| format!("http://{base}/api/computers/local/terms{p}");
         let c = reqwest::Client::new();
 
         // First server.
-        let first = computers(state.path());
+        let first = computers(state.path(), sockets.path());
         let (base1, task1) = serve(first.clone()).await;
         let body = json!({
             "program": { "argv": ["/bin/sh"] }, "cwd": home, "env": { "PS1": "$ " },
@@ -109,7 +112,7 @@ async fn fr_p6_local_terminal_is_listed_and_attachable_after_a_server_restart() 
         task1.abort();
 
         // Second server on the same state dir: it resumes at start and lists the session again.
-        let second = computers(state.path());
+        let second = computers(state.path(), sockets.path());
         assert!(second.resume_local_node().unwrap(), "records of the previous run start the local node");
         let (base2, task2) = serve(second.clone()).await;
         let list: Vec<TermInfo> = c.get(http(&base2, "?running=true")).send().await.unwrap().json().await.unwrap();
@@ -173,7 +176,7 @@ fn fr_p6_local_node_options_use_their_own_state_dir_and_honour_keep_pty_off() {
 #[test]
 fn fr_p6_has_records_only_with_term_json_files() {
     let d = tempfile::tempdir().unwrap();
-    let o = LocalNodeOptions { state_dir: Some(d.path().to_path_buf()), keeper: None };
+    let o = LocalNodeOptions { state_dir: Some(d.path().to_path_buf()), keeper: None, socket_dir: None };
     assert!(!o.has_records());
     std::fs::create_dir_all(d.path().join("terms")).unwrap();
     std::fs::write(d.path().join("terms").join("a.snap"), b"x").unwrap();

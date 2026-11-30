@@ -232,25 +232,6 @@ fn allowed_url(kind: IdeKind, url: &str) -> bool {
     }
 }
 
-/// The argv that hands `url` to this OS's URL handler (default browser, Gateway, …).
-pub fn open_command(url: &str) -> Vec<String> {
-    let argv: Vec<&str> = if cfg!(target_os = "macos") {
-        vec!["open", url]
-    } else if cfg!(target_os = "windows") {
-        // Not `cmd /c start`: cmd would split a Gateway link at its `&`s.
-        vec!["rundll32", "url.dll,FileProtocolHandler", url]
-    } else {
-        vec!["xdg-open", url]
-    };
-    argv.into_iter().map(String::from).collect()
-}
-
-/// Open `url` with the OS handler. Spawns and returns; does not wait for the browser.
-pub fn open_external(url: &str) -> std::io::Result<()> {
-    let argv = open_command(url);
-    Command::new(&argv[0]).args(&argv[1..]).spawn().map(|_| ())
-}
-
 /// Environment variable overriding the path to the standalone IDE window binary.
 pub const IDE_WEBVIEW_BIN_ENV: &str = "EMBER_IDE_WEBVIEW_BIN";
 
@@ -857,7 +838,6 @@ mod tests {
             IdeAction::Unavailable(_)
         ));
         assert_eq!(IdeKind::from_key("gateway"), Some(IdeKind::Gateway));
-        assert_eq!(open_command("u").last().map(String::as_str), Some("u"));
     }
 
     /// SPEC FR-L7, FR-W4c (1b), INTENT D55 (#1064): the current server lists VS Code as

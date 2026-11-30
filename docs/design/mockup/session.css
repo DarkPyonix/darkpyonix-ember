@@ -455,10 +455,7 @@ body:not(.view-detail) .sess[data-sessview=status] .statusv{padding-bottom:calc(
 .snew .mdpick{flex:0 1 auto}
 .snew-row{grid-template-columns:minmax(0,1fr)}
 /* D59 chat mode in lists and headers, 에이전트 만들기 (not built yet), web screen card */
-.st-cb{display:flex;flex:none}
-.st-cb .chatbadge{height:18px;font-size:10px;padding:0 6px}
 .st-txt{min-width:0;flex:1 1 auto}
-.st-nr{display:flex;align-items:center;gap:6px;min-width:0}
 .mkagent{border-style:dashed;gap:6px}
 .mkagent .nb{background:var(--c-orange-soft);color:var(--c-orange)}
 .kstrip{display:flex;align-items:center;gap:var(--sp2);flex-wrap:wrap;padding:var(--sp2) var(--sp3);border-radius:var(--r);background:var(--c-sky-soft);color:var(--text-2);min-width:0}
@@ -466,3 +463,7 @@ body:not(.view-detail) .sess[data-sessview=status] .statusv{padding-bottom:calc(
 .webcard{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp3);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:inherit;text-decoration:none;min-width:0;max-width:560px}
 .webcard:hover{border-color:var(--ink)}
 @media(max-width:640px){.webcard .btn{display:none}}
+.cmp-chips{flex-wrap:nowrap;min-width:0}
+.cmp-fixed{cursor:default;max-width:180px;min-width:0}
+.cmp-fixed .ellipsis{min-width:0}
+@media(max-width:640px){.cmp-fixed .ellipsis{display:none}}

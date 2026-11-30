@@ -600,15 +600,15 @@ span.mp-k{background:none}
 @media (max-width:1279px){
 .brand .sidetoggle{width:36px;height:30px}
 }
-/* chat mode (INTENT D59, FR-L42): badge on lists and top bars, required 대화 종류 picker */
+/* chat mode (INTENT D59, FR-L42): badge in the conversation top bar; 대화 종류 toggle at the composer's top-left */
 .chatbadge{gap:3px;flex:none}
 .chatbadge .i{width:12px;height:12px}
 .chatbadge.cb-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
 .chatbadge.cb-agent{background:var(--c-grey-soft);color:var(--text-2)}
-.chatpick{display:inline-flex;align-items:center;gap:4px;padding:3px;border:1px dashed var(--muted);border-radius:var(--pill);flex:none;min-width:0}
-.chatpick.need{border-color:var(--c-red);box-shadow:0 0 0 3px var(--c-red-soft)}
-.chatpick-l{font-size:var(--fs-xs);color:var(--muted);padding:0 6px 0 8px;white-space:nowrap}
-.chatpick button{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:var(--pill);border:1px solid var(--line);background:var(--surface);color:var(--text-2);font:inherit;font-size:var(--fs-sm);cursor:pointer;white-space:nowrap}
-.chatpick button .i{width:14px;height:14px}
-.chatpick button.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
-.chatpick[data-val],.chatpick:has(button.on){border-style:solid}
+.ct-row{display:flex;align-items:flex-start;gap:var(--sp2);min-width:0}
+.ct-row>textarea{flex:1 1 auto;min-width:0}
+.ct-row>.small{align-self:center}
+.chattoggle{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:var(--pill);border:1px solid transparent;font:inherit;font-size:var(--fs-sm);font-weight:var(--fw-medium);cursor:pointer;white-space:nowrap;flex:none}
+.chattoggle .i{width:14px;height:14px}
+.chattoggle.ct-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
+.chattoggle.ct-agent{background:var(--ink);color:var(--bg)}

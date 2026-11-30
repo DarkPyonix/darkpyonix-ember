@@ -36,6 +36,9 @@ function memberList(pid,q){
  var l=projSessions(pid).filter(function(s){return (memFilter==="all"||s.status===memFilter)&&(!q||(s.title+s.agent+s.computer).toLowerCase().indexOf(q)>=0)});
  if(!l.length) return '<div class="empty">일치하는 멤버가 없습니다</div>';
  return ["wait","run","unread","fail","done"].map(function(st){var g=l.filter(function(s){return s.status===st}); return g.length?'<div class="grp">'+ST[st][0]+' · '+g.length+'</div>'+g.map(member).join(""):""}).join("")}
+/* 지식 (INTENT D59, owner review 2026-11-30): this project's 지식 conversations. They are not in the session list; opening one opens the conversation. */
+function knowCard(p){var k=projKnowledge(p.id), last=function(s){var m=s.msgs.slice().reverse().filter(function(x){return x.k==="agent"||x.k==="user"})[0]; return m?m.text:""};
+ return card("circle-stack","지식",(k.length?k.map(function(s){return '<div class="list-row know-row" data-href="conversation.html#'+s.id+'"><div class="tile">'+I("circle-stack")+'</div><div class="spacer col"><span class="t ellipsis">'+esc(s.title)+'</span><span class="s ellipsis">'+esc(last(s))+'</span></div></div>'}).join(""):'<div class="empty">아직 지식 대화가 없습니다. 홈에서 지식으로 시작하면 여기에 쌓입니다.</div>'),'<span class="pill">'+k.length+'</span>')}
 function projectFull(p){
  var l=projSessions(p.id), rts=(D.routines||[]).filter(function(r){return r.project===p.id}), rooms=D.rooms.filter(function(r){return r.project===p.id}), comps=D.computers.filter(function(c){return p.computers.indexOf(c.id)>=0});
  var cnt=function(st){return l.filter(function(s){return s.status===st}).length};
@@ -48,6 +51,7 @@ function projectFull(p){
  '<div class="grid g21 collapse">'+
  card("user","멤버",'<div class="card-b col" style="gap:var(--sp3);padding-bottom:var(--sp2)"><label class="searchbox" style="width:100%">'+I("search")+'<input id="mq" placeholder="멤버 검색" aria-label="멤버 검색"></label>'+seg+'</div><div id="mlist">'+memberList(p.id,"")+'</div>','<span class="pill">'+l.length+'명</span>')+
  '<div class="col" style="gap:var(--sp5)">'+
+ knowCard(p)+
  card("repeat","루틴",(rts.length?rts.map(function(r){var x=r.runs[0];return '<div class="list-row" data-href="routines.html#'+r.id+'"><div class="tile">'+I(r.trigger==="time"?"clock":"zap")+'</div><div class="spacer col"><span class="t ellipsis">'+esc(r.name)+'</span><span class="s ellipsis">'+esc(r.schedule)+'</span></div><div class="right">'+(r.enabled?(x?pill(x.status):""):'<span class="pill">꺼짐</span>')+'</div></div>'}).join(""):'<div class="empty">루틴이 없습니다</div>'),'<a class="btn sm" href="routines.html#p:'+p.id+'">모두 보기</a>')+
  card("hash","채널",(rooms.length?rooms.map(function(r){var lm=lastMsg(r);return '<div class="list-row" data-href="channels.html#'+r.id+'">'+stackAv(r)+'<div class="spacer col"><span class="t ellipsis">'+esc(r.name)+'</span><span class="s ellipsis">'+esc(lm.text)+'</span></div>'+(r.unread?'<span class="redbadge">'+r.unread+'</span>':"")+'</div>'}).join(""):'<div class="empty">채널이 없습니다</div>'))+
  '</div></div></main>';

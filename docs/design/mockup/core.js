@@ -57,14 +57,13 @@ function pill(st){var s=ST[st];return '<span class="pill '+s[1]+'">'+s[0]+'</spa
 var CHAT={knowledge:["지식","circle-stack","sky"],agent:["에이전트","cpu","blue"]};
 function chatKind(s){return s&&s.chat==="knowledge"?"knowledge":"agent"}
 function chatBadge(s){var k=CHAT[chatKind(s)]; return '<span class="pill sm chatbadge cb-'+chatKind(s)+'" title="대화 종류: '+k[0]+'">'+I(k[1])+k[0]+'</span>'}
-/* required picker: no default, the form cannot send until one is chosen */
-function chatPicker(name,val){return '<div class="chatpick" role="radiogroup" aria-label="대화 종류" aria-required="true" data-chatpick="'+name+'"><span class="chatpick-l">대화 종류</span>'+["knowledge","agent"].map(function(k){return '<button type="button" role="radio" aria-checked="'+(val===k)+'" class="'+(val===k?"on":"")+'" data-chatv="'+k+'">'+I(CHAT[k][1])+CHAT[k][0]+'</button>'}).join("")+'</div>'}
-function chatHint(k){return k==="knowledge"?"그냥 채팅입니다. 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다.":k==="agent"?"질문을 list-agent로 보냅니다. 팀원이 일을 맡아 실행합니다.":"지식 또는 에이전트를 골라야 시작합니다."}
-document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-chatv]"); if(!b) return; var g=b.closest("[data-chatpick]");
- g.querySelectorAll("[data-chatv]").forEach(function(x){var on=x===b; x.classList.toggle("on",on); x.setAttribute("aria-checked",on)}); g.dataset.val=b.dataset.chatv; g.classList.remove("need");
- var h=document.querySelector('[data-chathint="'+g.dataset.chatpick+'"]'); if(h) h.textContent=chatHint(b.dataset.chatv)});
-function chatVal(name){var g=document.querySelector('[data-chatpick="'+name+'"]'); return g&&g.dataset.val||""}
-function chatNeed(name){var g=document.querySelector('[data-chatpick="'+name+'"]'); if(g){g.classList.add("need")} toast("대화 종류를 고르세요: 지식 또는 에이전트")}
+/* 대화 종류 toggle (owner 2026-11-30 review of #1250): one button at the composer's top-left, on the text input's line.
+   It starts at 지식; one press switches to 에이전트 and back. */
+function chatToggle(name,val){val=val||"knowledge"; var k=CHAT[val]; return '<button type="button" class="chattoggle ct-'+val+'" data-chattoggle="'+name+'" data-val="'+val+'" aria-pressed="'+(val==="agent")+'" title="대화 종류: '+k[0]+' (누르면 '+CHAT[val==="agent"?"knowledge":"agent"][0]+')" aria-label="대화 종류: '+k[0]+', 눌러서 바꾸기">'+I(k[1])+'<span>'+k[0]+'</span></button>'}
+document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-chattoggle]"); if(!b) return; var n=b.dataset.val==="agent"?"knowledge":"agent"; b.outerHTML=chatToggle(b.dataset.chattoggle,n)});
+function chatVal(name){var g=document.querySelector('[data-chattoggle="'+name+'"]'); return g?g.dataset.val:"knowledge"}
+/* the session list holds 에이전트 conversations only; 지식 conversations are listed on the project screen */
+function projKnowledge(pid){return D.sessions.filter(function(s){return s.project===pid&&chatKind(s)==="knowledge"}).sort(function(a,b){return b.t-a.t})}
 function sdot(st){return st==="run"?'<span class="spin"></span>':'<span class="dot '+ST[st][2]+'"></span>'}
 function av(name,cls){var p=D.people[name]||{av:name[0],cls:"p2"}; if(p.agent) return bot(name,"done",/stack/.test(cls||"")?20:(/sm/.test(cls||"")?28:36),name);return '<div class="av '+(cls||"")+' '+p.cls+'">'+p.av+'</div>'}
 var VC={claude:"var(--v-claude)",codex:"var(--v-codex)",gemini:"var(--v-gemini)"};
@@ -173,10 +172,10 @@ function newSession(projectId,text,agent,comp){
 /* ---------- shared team, channel and sheet helpers (used by more than one screen) ---------- */
 function activity(s){var m=s.msgs.slice().reverse().filter(function(x){return x.k==="agent"||x.k==="approval"||x.k==="user"})[0]; if(!m) return "아직 활동 없음"; return m.k==="approval"?"승인 요청: "+m.cmd:m.text}
 function member(s){
- return '<div class="member" data-href="conversation.html#'+s.id+'">'+bot(s,36)+'<div class="spacer col"><div class="flex"><span class="t ellipsis">'+esc(mname(s))+'</span>'+chatBadge(s)+pill(s.status)+'</div><span class="s ellipsis">'+esc(s.title)+' · '+s.agent+' · '+s.computer+'</span><span class="act ellipsis">'+esc(activity(s))+'</span></div></div>'}
+ return '<div class="member" data-href="conversation.html#'+s.id+'">'+bot(s,36)+'<div class="spacer col"><div class="flex"><span class="t ellipsis">'+esc(mname(s))+'</span>'+pill(s.status)+'</div><span class="s ellipsis">'+esc(s.title)+' · '+s.agent+' · '+s.computer+'</span><span class="act ellipsis">'+esc(activity(s))+'</span></div></div>'}
 function mtile(s){return '<a class="mtile st-'+s.status+'" href="conversation.html#'+s.id+'" title="'+esc(s.title)+' · '+s.computer+'"><span class="mt-top">'+bot(s,34)+'<b class="mt-name">'+esc(mname(s))+'</b></span><span class="mt-task">'+esc(s.title)+'</span><span class="mt-foot">'+pill(s.status)+'</span></a>'}
 var ORDER={wait:0,run:1,unread:2,fail:3,done:4};
-function projSessions(pid){return D.sessions.filter(function(s){return s.project===pid}).sort(function(a,b){return ORDER[a.status]-ORDER[b.status]||b.t-a.t})}
+function projSessions(pid){return D.sessions.filter(function(s){return s.project===pid&&s.chat!=="knowledge"}).sort(function(a,b){return ORDER[a.status]-ORDER[b.status]||b.t-a.t})}
 function lsGet(k,d){try{var v=localStorage.getItem(k);return v==null?d:v}catch(e){return d}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function lastMsg(r){return r.msgs.filter(function(m){return m.from}).slice(-1)[0]||{text:"",time:""}}
@@ -375,13 +374,13 @@ Ember.profileOf=function(harness,projectId){var pr=(D.projects||[]).filter(funct
   return {harness:h, model:mm.id, modelName:mm.name, effort:e, account:o.account||"", project:o.project||"", profile:pf?pf.name:"", label:h+" · "+mm.name+(e?" · "+EFF[e]:"")}}
  function inputs(v,name){var p=name||""; return '<input type="hidden" name="'+p+'agent" value="'+esc(v.harness)+'"><input type="hidden" name="'+p+'model" value="'+esc(v.modelName+(v.effort?" · "+v.effort[0].toUpperCase()+v.effort.slice(1):""))+'">'}
  function chev(){return I("chev").replace('<svg class="i"','<svg class="i mp-chev"')}
- function chipInner(v){return hIcon(v.harness)+'<span class="mp-l ellipsis">'+esc(v.label)+'</span>'+chev()}
+ function chipInner(v,short){return hIcon(v.harness)+'<span class="mp-l ellipsis">'+esc(short?v.modelName+(v.effort?" · "+EFF[v.effort]:""):v.label)+'</span>'+chev()}
  function html(o){o=o||{}; var v=norm(o), id="mp"+(++seq); if(o.onChange) CB[id]=o.onChange;
-  return '<span class="mpick-wrap" data-mpwrap="'+id+'"><button type="button" class="pickchip mpick" data-mpick="'+id+'" data-h="'+esc(v.harness)+'" data-m="'+esc(v.model)+'" data-e="'+(v.effort||"")+'" data-acct="'+esc(o.account||"")+'" data-proj="'+esc(o.project||"")+'" data-name="'+esc(o.name||"")+'" title="'+esc(v.label+(v.profile?" · 프로필 "+v.profile:""))+'" aria-haspopup="dialog" aria-expanded="false" aria-label="하네스와 모델: '+esc(v.label)+(v.profile?", 프로필 "+esc(v.profile):"")+'">'+chipInner(v)+'</button>'+inputs(v,o.name)+'</span>'}
+  return '<span class="mpick-wrap" data-mpwrap="'+id+'"><button type="button" class="pickchip mpick" data-mpick="'+id+'" data-h="'+esc(v.harness)+'" data-m="'+esc(v.model)+'" data-e="'+(v.effort||"")+'" data-acct="'+esc(o.account||"")+'" data-proj="'+esc(o.project||"")+'" data-name="'+esc(o.name||"")+'"'+(o.short?' data-short="1"':"")+' title="'+esc(v.label+(v.profile?" · 프로필 "+v.profile:""))+'" aria-haspopup="dialog" aria-expanded="false" aria-label="하네스와 모델: '+esc(v.label)+(v.profile?", 프로필 "+esc(v.profile):"")+'">'+chipInner(v,o.short)+'</button>'+inputs(v,o.name)+'</span>'}
  function mount(el,o){if(!el) return; el.innerHTML=html(o); return el.querySelector(".mpick")}
  function read(b){return norm({harness:b.dataset.h,model:b.dataset.m,effort:b.dataset.e,account:b.dataset.acct,project:b.dataset.proj})}
  function scopeOf(b){return b.closest("form, .composer, .bigcomposer, [data-pick-anchor]")||b.parentNode.parentNode}
- function apply(b,v){b.dataset.h=v.harness; b.dataset.m=v.model; b.dataset.e=v.effort||""; b.innerHTML=chipInner(v); b.title=v.label+(v.profile?" · 프로필 "+v.profile:""); b.setAttribute("aria-label","하네스와 모델: "+v.label+(v.profile?", 프로필 "+v.profile:""));
+ function apply(b,v){b.dataset.h=v.harness; b.dataset.m=v.model; b.dataset.e=v.effort||""; b.innerHTML=chipInner(v,b.dataset.short==='1'); b.title=v.label+(v.profile?" · 프로필 "+v.profile:""); b.setAttribute("aria-label","하네스와 모델: "+v.label+(v.profile?", 프로필 "+v.profile:""));
   var w=b.parentNode; [].slice.call(w.querySelectorAll("input[type=hidden]")).forEach(function(x){x.remove()}); w.insertAdjacentHTML("beforeend",inputs(v,b.dataset.name));
   if(CB[b.dataset.mpick]) CB[b.dataset.mpick](v); b.dispatchEvent(new CustomEvent("modelchange",{bubbles:true,detail:v}));
   var sc=scopeOf(b); if(sc) [].forEach.call(sc.querySelectorAll(".mdpick"),function(m){if(m.dataset.h!==v.harness) mdApply(m,mdNorm({harness:v.harness,mode:m.dataset.v}))})}

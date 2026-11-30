@@ -4772,10 +4772,10 @@ mod tests {
     #[Composable]
     fn host_clickables() {
         use crate::app::ui::shell::{NavBadge, NavMenu};
-        use crate::app::ui::cr::shell::{NavRow, RailItem, ToolRow};
+        use crate::app::ui::cr::shell::{NavRow, ToolRow};
         { use ::compose_rust::ui::Column; Column!({
-            NavRow(NavMenu::Projects, false, NavBadge::None, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
-            RailItem(NavMenu::Projects, false, NavBadge::None, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
+            NavRow(NavMenu::Projects, false, NavBadge::None, false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
+            NavRow(NavMenu::Projects, false, NavBadge::None, true, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             ToolRow(crate::app::ui::shell::ICON_GEAR_SVG, "설정", false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             MenuRow("항목", 200.0, false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             Clickable(Modifier::new().size(40.0, 40.0), Alignment::Center, || { CLICKS.fetch_add(1, Ordering::SeqCst); }, || {});

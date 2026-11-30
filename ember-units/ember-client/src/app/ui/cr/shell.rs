@@ -178,12 +178,43 @@ pub fn RedBadge(n: usize) {
         }) };
 }
 
+/// The sidebar's side padding, the same expanded and collapsed (mockup `.side` 12, FR-L10.6).
+pub const SIDE_PAD: f32 = SP[2];
+/// The left padding inside a nav row, tool row and the user row, in both widths.
+pub const ROW_PAD: f32 = SP[2];
+/// The user row's own padding (mockup `.me`, 8 dp).
+pub const ME_PAD: f32 = SP[1];
+
+/// Where the icon of a nav row, a tool row or the avatar starts, from the sidebar's left edge.
+/// It does not depend on `rail`: collapsing changes only the width and hides the labels, so no
+/// icon moves (FR-L10.6, mockup `.app.collapsed`).
+pub fn sidebar_icon_x(row: SideRow, _rail: bool) -> f32 {
+    match row {
+        SideRow::Nav | SideRow::Tool => SIDE_PAD + ROW_PAD,
+        SideRow::Me => SIDE_PAD + ME_PAD,
+        SideRow::Brand => SIDE_PAD + 6.0,
+    }
+}
+
+/// The kinds of row the sidebar stacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideRow {
+    Brand,
+    Nav,
+    Tool,
+    Me,
+}
+
 /// One sidebar row: 38 px pill, icon, label, then a muted count or a red badge at the right.
-pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnMut() + 'static) {
+/// Collapsed (`rail`) the row keeps its padding and icon; the label and count are hidden and
+/// the red badge sits on the icon (`top 2, left 30`).
+pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, rail: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let fg = if active { p.ink_text } else { p.text_2 };
     let bg = if active { paint(p.ink) } else { transparent() };
-    Clickable(
+    let tip = menu.label().to_string();
+    NamedClickable(
+        menu.label(),
         Modifier::new()
             .fill_max_width()
             .height(H_NAV_ITEM)
@@ -191,52 +222,38 @@ pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnMut
             .corner_radius(H_NAV_ITEM / 2.0),
         Alignment::CenterStart,
         on_click,
-        || {
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                NavIcon(menu.svg(), fg.to_argb(), 18.0);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                Label(menu.label(), Fs::Md, Weight::Medium, Some(paint(fg)), Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                match badge {
-                    NavBadge::None => {}
-                    NavBadge::Count(n) => {
-                        let ink = if active { p.ink_text } else { p.muted };
-                        Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(ink)), None);
-                    }
-                    NavBadge::Alert(n) => RedBadge(n),
-                }
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-            }) };
-        },
-    );
-}
-
-/// One rail item: a 44 px rounded square with the icon centred and the red badge at its top
-/// right corner. Its accessible name is `menu.label()`, matching the visible tooltip (`core.js`,
-/// FR-L10, #501).
-pub fn RailItem(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnMut() + 'static) {
-    let p = ember_theme().palette;
-    let fg = if active { p.ink_text } else { p.text_2 };
-    let bg = if active { paint(p.ink) } else { transparent() };
-    let tip = menu.label().to_string();
-    NamedClickable(
-        menu.label(),
-        Modifier::new().size(44.0, 44.0).background(bg).corner_radius(12.0),
-        Alignment::Center,
-        on_click,
         move || {
             { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = move || {
-                NavIcon(menu.svg(), fg.to_argb(), 20.0);
-                if let NavBadge::Alert(n) = badge {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), alignment = Alignment::TopEnd, {
-                            // `.nav .redbadge`: top 2, right 0.
-                            { use ::compose_rust::ui::Column; Column!({
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
-                                RedBadge(n);
-                            }) };
-                        }) };
+            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ROW_PAD)) };
+                NavIcon(menu.svg(), fg.to_argb(), 18.0);
+                if !rail {
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                    Label(menu.label(), Fs::Md, Weight::Medium, Some(paint(fg)), Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    match badge {
+                        NavBadge::None => {}
+                        NavBadge::Count(n) => {
+                            let ink = if active { p.ink_text } else { p.muted };
+                            Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(ink)), None);
+                        }
+                        NavBadge::Alert(n) => RedBadge(n),
+                    }
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 }
+            }) };
+            if rail {
+                if let NavBadge::Alert(n) = badge {
+                    // `.app.collapsed .nav .redbadge`: top 2, left 30, on the icon.
+                    { use ::compose_rust::ui::Column; Column!({
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
+                        { use ::compose_rust::ui::Row; Row!({
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(30.0)) };
+                            RedBadge(n);
+                        }) };
+                    }) };
+                }
+            }
             }) };
         },
     );
@@ -259,32 +276,24 @@ pub fn rail_tool_label(label: &str) -> &'static str {
 /// `.tool`: 34 px high (44 x 40 in the rail), 12 px side padding and gap, 13 px medium `--muted`.
 pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    if rail {
-        let a11y = rail_tool_label(label);
-        let tip = a11y.to_string();
-        NamedClickable(
-            a11y,
-            Modifier::new().size(44.0, 40.0).corner_radius(CORNER_SM),
-            Alignment::Center,
-            on_click,
-            move || {
-                { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
-                    NavIcon(svg, p.muted.to_argb(), 20.0);
-                }) };
-            },
-        );
-        return;
-    }
-    Clickable(
+    let a11y = rail_tool_label(label);
+    let tip = a11y.to_string();
+    // The same row collapsed and expanded: only the label goes (FR-L10.6).
+    NamedClickable(
+        a11y,
         Modifier::new().fill_max_width().height(34.0).corner_radius(CORNER_SM),
         Alignment::CenterStart,
         on_click,
-        || {
+        move || {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = move || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ROW_PAD)) };
                 NavIcon(svg, p.muted.to_argb(), 18.0);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                Label(label, Fs::Sm, Weight::Medium, Some(paint(p.muted)), Some(1));
+                if !rail {
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                    Label(label, Fs::Sm, Weight::Medium, Some(paint(p.muted)), Some(1));
+                }
+            }) };
             }) };
         },
     );
@@ -324,9 +333,14 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
     let mark_size = 28.0;
     let mark = leak_doc(crate::app::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
     if compact {
-        { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopCenter, {
-            LogoButton(mark, size, mark_size, on_dash);
-            FoldButton(true, on_fold);
+        // The mark keeps the x it has expanded (`sidebar_icon_x(Brand)`); the fold control
+        // sits under it.
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopStart, {
+                LogoButton(mark, size, mark_size, on_dash);
+                FoldButton(true, on_fold);
+            }) };
         }) };
         return;
     }
@@ -335,7 +349,7 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
         LogoButton(mark, size, mark_size, on_dash);
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(10.0)) };
-        { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().weight(1.0), {
+        { use ::compose_rust::ui::Column; Column!(spacing = 0.0, modifier = Modifier::new().weight(1.0), {
             Label("Ember", Fs::Lg, Weight::Semibold, None, None);
             Label(ORG_NAME, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
         }) };
@@ -387,17 +401,44 @@ fn BrandMark(mark: &'static [u8], slot: f32, size: f32) {
     }) };
 }
 
-/// The user row at the foot of the sidebar: blue round avatar, name, handle. In the rail only
-/// the avatar stays (`.me div { display: none }`). `.me`: 12 8 padding, 12 gap.
+/// The text of the footer's server line and whether it is lit: `<server> · 연결됨`, from the
+/// app's connection state (FR-L10.6). `host` is the server's address; the off states say what
+/// they are rather than "연결됨".
+pub fn server_line(host: &str, state: &crate::core::state::ConnectionState) -> (String, bool) {
+    use crate::core::state::ConnectionState as C;
+    let status = match state {
+        C::Connected => return (format!("{host} \u{b7} 연결됨"), true),
+        C::Offline => "연결 안 됨",
+        C::Connecting { .. } => "연결 중",
+        C::Reconnecting { .. } => "다시 연결 중",
+        C::Unauthorized { .. } => "인증 필요",
+    };
+    (format!("{host} \u{b7} {status}"), false)
+}
+
+/// The main server's name as the footer shows it: its host, without the scheme.
+fn server_host() -> String {
+    match crate::app::services::try_services() {
+        Some(s) if s.demo.is_none() => crate::app::server::host_port(s.client.api().base_url()),
+        _ => "demo".to_string(),
+    }
+}
+
+/// The user row at the foot of the sidebar: blue round avatar, name, and the server line (a dot
+/// and `<server> · 연결됨`). Collapsed only the avatar stays, at the same position
+/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25.
 pub fn UserRow(rail: bool) {
     let p = ember_theme().palette;
-    let (name, handle) = DEMO_USER;
+    let (name, _) = DEMO_USER;
+    let (line, lit) = match crate::app::services::try_services() {
+        Some(s) => {
+            let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));
+            server_line(&host, &state)
+        }
+        None => server_line("demo", &crate::core::state::ConnectionState::Offline),
+    };
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-            if rail {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            } else {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-            }
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ME_PAD)) };
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                         .size(28.0, 28.0)
                         .background(paint(p.blue.strong))
@@ -410,13 +451,16 @@ pub fn UserRow(rail: bool) {
                         None,
                     );
                 }) };
-            if rail {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            } else {
+            if !rail {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                { use ::compose_rust::ui::Column; Column!(spacing = 4.0, {
+                { use ::compose_rust::ui::Column; Column!(spacing = 0.0, {
                     Label(name, Fs::Sm, Weight::Semibold, None, Some(1));
-                    Label(handle, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
+                        let dot = if lit { p.green.strong } else { p.muted };
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(6.0, 6.0).background(paint(dot)).corner_radius(3.0), {}) };
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(5.0)) };
+                        Label(&line, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }) };
                 }) };
             }
         }) };
@@ -435,13 +479,14 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     let pref = ui.theme_pref.get();
     let width = if rail { RAIL_W } else { SIDE_W };
     let theme_svg = if theme.scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
-    let side = if rail { 0.0 } else { SP[2] };
+    let side = SIDE_PAD;
     // Spacers include the column's 2 px gap on either side.
     let top = if rail { 14.0 } else { SP[4] };
     // macOS: the traffic lights float over the sidebar's top-left, so the first row starts below them.
     let top = top + crate::app::ui::safe_area::sidebar_top_inset(crate::app::ui::safe_area::safe_area());
     let below_brand = if rail { 10.0 } else { 20.0 };
-    let bottom = if rail { 26.0 } else { 30.0 };
+    // `.side` bottom padding 8 dp (was 20); the column's 2 dp gap is part of it.
+    let bottom = SP[1] - 2.0;
     let demo_tools = show_demo_tools();
     let plat_ios = remember(|| mutable_state_of(false));
     let plat_label = if plat_ios.get() { "플랫폼: iOS" } else { "플랫폼: 기타" };
@@ -449,7 +494,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(width - 1.0).fill_max_height().background(paint(p.bg)), {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if rail { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
+                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopStart, modifier = Modifier::new().weight(1.0).fill_max_height(), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(top)) };
                             let ud = ui.clone();
                             Brand(rail, move || press_logo(&ud), on_collapse);
@@ -457,18 +502,13 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             for menu in NavMenu::ALL {
                                 let u = ui.clone();
                                 let badge = nav_badge(menu, &counts);
-                                if rail {
-                                    RailItem(menu, menu == active, badge, move || choose(&u, menu));
-                                } else {
-                                    NavRow(menu, menu == active, badge, move || choose(&u, menu));
-                                }
+                                NavRow(menu, menu == active, badge, rail, move || choose(&u, menu));
                             }
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                             // `.sidetools`: 8 margin, a 1 px `--line` border, 8 padding.
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
                             // In the rail the border spans the 44 px tool width only.
-                            let divider = Modifier::new().height(1.0).background(paint(p.line));
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if rail { divider.width(44.0) } else { divider.fill_max_width() }) };
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(1.0).fill_max_width().background(paint(p.line))) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
                             let u = ui.clone();
                             ToolRow(theme_svg, &format!("테마: {}", pref.label()), rail, move || {
@@ -490,9 +530,10 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                                     }
                                 });
                             }
-                            // `.me`: 8 margin and 12 padding above the avatar.
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(16.0)) };
+                            // `.me`: 8 margin and 8 padding above the avatar.
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(ME_PAD + ME_PAD)) };
                             UserRow(rail);
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(ME_PAD)) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(bottom)) };
                         }) };
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
@@ -773,7 +814,7 @@ pub fn shell() {
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_role(SpaceRole::Md), space_role = SpaceRole::Sm, {
                     for menu in MORE_MENUS {
                         let (u, more) = (ui.clone(), more_open.clone());
-                        NavRow(menu, menu == active, NavBadge::None, move || {
+                        NavRow(menu, menu == active, NavBadge::None, false, move || {
                             more.set(false);
                             choose(&u, menu);
                         });
@@ -933,6 +974,38 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
 
 #[cfg(test)]
 mod tests {
+    /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
+    /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
+    /// the one row layout: the rows have no rail-only branch for the icon.
+    #[test]
+    fn fr_l10_6_icons_do_not_move_when_the_sidebar_collapses() {
+        for row in [SideRow::Brand, SideRow::Nav, SideRow::Tool, SideRow::Me] {
+            assert_eq!(sidebar_icon_x(row, true), sidebar_icon_x(row, false), "{row:?}");
+        }
+        // The icon sits inside the narrow width with its 18 dp glyph.
+        assert!(sidebar_icon_x(SideRow::Nav, true) + 18.0 < RAIL_W);
+        let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!prod.contains("fn RailItem"), "one nav row for both widths");
+        let row = prod.split("pub fn NavRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let icon = row.find("NavIcon(menu.svg()").unwrap();
+        assert!(row[..icon].contains("ROW_PAD") && !row[..icon].contains("if rail"), "the icon's x ignores `rail`");
+    }
+
+    /// FR-L10.6: the footer is tight and the server line is real: green and `<server> · 연결됨`
+    /// when connected, and its own words when not.
+    #[test]
+    fn fr_l10_6_the_footer_server_line_follows_the_connection() {
+        use crate::core::state::ConnectionState as C;
+        assert_eq!(server_line("mac-mini", &C::Connected), ("mac-mini \u{b7} 연결됨".to_string(), true));
+        let (t, lit) = server_line("mac-mini", &C::Reconnecting { attempt: 1, retry_in_ms: 500, error: String::new() });
+        assert!(!lit && t.ends_with("다시 연결 중"), "{t}");
+        assert!(!server_line("h", &C::Offline).1 && server_line("h", &C::Offline).0.ends_with("연결 안 됨"));
+        assert!(server_line("h", &C::Unauthorized { error: String::new(), looked_in: vec![] }).0.ends_with("인증 필요"));
+        assert_eq!((SIDE_PAD, ROW_PAD, ME_PAD), (12.0, 12.0, 8.0), "padding unchanged, `.me` 8 dp");
+        let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("let bottom = SP[1] - 2.0;"), "bottom padding 8 dp");
+    }
+
     use super::*;
     use crate::app::ui::cr::a11y;
 

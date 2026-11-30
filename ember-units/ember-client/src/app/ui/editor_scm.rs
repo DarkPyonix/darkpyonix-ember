@@ -1845,7 +1845,7 @@ pub mod view {
         let g = st.load.status().map(groups);
         let branch = st.load.status().map(super::branch_line);
         let open_diff = st.diff.as_ref().map(|d| (d.path.clone(), d.staged));
-        let commit_hint = if cfg!(target_os = "macos") { "\u{2318}Enter" } else { "Ctrl+Enter" };
+        let commit_hint = if ember_platform::os::current().is_macos() { "\u{2318}Enter" } else { "Ctrl+Enter" };
         let commit_title = format!("커밋 ({commit_hint})");
         let (input_s, key_s, click_s, amend_s) = (s.clone(), s.clone(), s.clone(), s.clone());
         let (commit_branch, commit_btn_text) = super::commit_button_label(busy, st.amend, st.load.status());

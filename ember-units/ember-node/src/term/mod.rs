@@ -92,7 +92,7 @@ pub fn default_argv() -> Vec<String> {
         return vec![shell];
     }
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    if cfg!(target_os = "macos") {
+    if ember_platform::os::current().is_macos() {
         vec![shell, "-l".into()]
     } else {
         vec![shell]
@@ -101,9 +101,15 @@ pub fn default_argv() -> Vec<String> {
 
 impl Terms {
     /// Load the records of a previous run from `state_dir` (if any): running sessions whose
-    /// keeper still holds their PTY are re-adopted, the others are reported `lost`.
-    pub fn new(state_dir: Option<&Path>, keeper_exe: Option<PathBuf>, events: Arc<Jobs>) -> Arc<Self> {
-        let store = state_dir.and_then(|d| match Store::open(d) {
+    /// keeper still holds their PTY are re-adopted, the others are reported `lost`. Keeper
+    /// sockets go in `socket_dir`, else in the per-user socket directory (SPEC FR-D3a).
+    pub fn new(
+        state_dir: Option<&Path>,
+        keeper_exe: Option<PathBuf>,
+        socket_dir: Option<PathBuf>,
+        events: Arc<Jobs>,
+    ) -> Arc<Self> {
+        let store = state_dir.and_then(|d| match Store::open(d, socket_dir) {
             Ok(s) => Some(s),
             Err(e) => {
                 tracing::warn!(dir = %d.display(), "terminal state dir unusable, sessions will not be persisted: {e}");
@@ -237,7 +243,7 @@ impl Terms {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (pty, pid) = pty::spawn(&argv, &cwd, &req.env, req.env_clear, size, &id)?;
         let keeper = match (&self.keeper_exe, &self.shared.store) {
-            (Some(exe), Some(store)) => match pty::spawn_keeper(exe, &store.socket_path(&id), &pty, pid) {
+            (Some(exe), Some(store)) => match store.socket_path(&id).and_then(|sock| pty::spawn_keeper(exe, &sock, &pty, pid)) {
                 Ok(k) => Some(k.socket),
                 Err(e) => {
                     tracing::warn!(term = %id, "no PTY keeper; the session will not survive a node restart: {e}");

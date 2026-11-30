@@ -37,7 +37,7 @@ use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
-use crate::app::ide::{open_external, plan, IdeAction, IdeKind};
+use crate::app::ide::{plan, IdeAction, IdeKind};
 use crate::core::api::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{

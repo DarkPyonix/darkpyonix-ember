@@ -484,6 +484,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // The central MCP registry (FR-A7): after the browser hook, so its server keeps its name.
     let mcp = McpRegistry::open(store_for_mcp.clone(), &data_dir)?;
     mcp.install(&sessions);
+    // Registered skills the session's access allows (FR-S18).
+    ember_server::api::tools::install_skills(store_for_mcp.clone(), &sessions);
 
     // Sign in with ChatGPT (FR-U4): self-hosted only; the loopback callback is served below.
     let chatgpt = ember_server::chatgpt::ChatGpt::new(

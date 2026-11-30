@@ -1,6 +1,6 @@
 //! compose-rust Tools screen (FR-L38, #1181, INTENT D58; mockup `tools.html`, `tools.js`,
 //! `toolacc.js`, `tools.css`, `toolacc.css`): the server's Tools section (`FR-S14`,
-//! `GET /api/tools`) in three sections (연동, MCP 서버, 서버 CLI), each tool with its default and
+//! `GET /api/tools`) in three sections (연동, MCP 서버, CLI & Skill), each tool with its default and
 //! its project, agent and session settings, and an access sheet that edits one scoped mode
 //! (`PUT /api/tools/{kind}/{id}/access`). Only the owner edits; another member sees the sheet
 //! read-only. A server CLI is marked as run on the server and relayed to the node terminal
@@ -258,7 +258,7 @@ fn ServerCard(c: &ToolsCatalog) {
             Label(SERVER_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
             Label(
                 &format!(
-                    "연동 연결 {}/{} · MCP 사용 가능 {}/{} · 서버 CLI {}",
+                    "연동 연결 {}/{} · MCP 사용 가능 {}/{} · CLI & Skill {}",
                     on(c.integrations.as_slice()),
                     c.integrations.len(),
                     on(c.mcp_servers.as_slice()),
@@ -274,7 +274,7 @@ fn ServerCard(c: &ToolsCatalog) {
     });
 }
 
-/// `.tl-filter`: 전체, 연동 N, MCP 서버 N, 서버 CLI N.
+/// `.tl-filter`: 전체, 연동 N, MCP 서버 N, CLI & Skill N.
 fn FilterBar(c: &ToolsCatalog, filter: MutableState<Filter>) {
     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
         for (f, label) in filter_chips(c) {
@@ -356,6 +356,12 @@ fn ToolBody(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget
             Pill(text, state_tone(tone), true);
         }
     }) };
+    if r.skill {
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            NavIcon(super::shell::ICON_INFO_SVG, p.blue.strong.to_argb(), 14.0);
+            Label(SKILL_NOTE, Fs::Xs, Weight::Medium, Some(paint(p.blue.strong)), Some(1));
+        }) };
+    }
     if r.relayed {
         { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             NavIcon(super::shell::ICON_INFO_SVG, p.blue.strong.to_argb(), 14.0);
@@ -826,7 +832,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(tools_probe);
-        for want in ["도구", "연동", "MCP 서버", "서버 CLI", "Playwright", "kubectl", "Slack", "기본값 요청 시 확인", "접근 권한", "demo-project 허용", RULE_NOTE] {
+        for want in ["도구", "연동", "MCP 서버", "CLI & Skill", "Playwright", "kubectl", "Slack", "기본값 요청 시 확인", "접근 권한", "demo-project 허용", RULE_NOTE] {
             assert!(text.contains(want), "{want}");
         }
         // Agent and session settings show on the rows (FR-S14's three levels).
@@ -834,6 +840,8 @@ mod tests {
         assert!(text.contains("세션 릴리스 노트 초안 확인"), "github's demo-s4 setting, by name");
         // FR-X8: server CLIs run on the server, relayed to the node terminal.
         assert!(text.contains(SERVER_NOTE) && text.contains(RELAY_NOTE));
+        // FR-S18: the same section holds skills, each marked as handed to the agent.
+        assert!(text.contains("gh-pr") && text.contains(SKILL_NOTE));
         // The GitHub row carries the FR-L35 card, marked as a sample in the demo.
         assert!(text.contains(GITHUB_NAME));
         assert!(text.contains("(예시)"));
@@ -913,7 +921,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(project_list_probe);
-        for want in [PROJECT_SCOPE_INTRO, "연동 6", "MCP 서버 4", "서버 CLI 5", "GitHub", "kubectl", "허용 설정", "설정 안 함 · 기본값 차단", OPEN_IN_TOOLS] {
+        for want in [PROJECT_SCOPE_INTRO, "연동 6", "MCP 서버 4", "CLI & Skill 7", "GitHub", "kubectl", "허용 설정", "설정 안 함 · 기본값 차단", OPEN_IN_TOOLS] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }

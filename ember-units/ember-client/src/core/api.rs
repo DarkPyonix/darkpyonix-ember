@@ -629,6 +629,9 @@ pub struct ToolEntry {
     /// One line under the name (an account, a transport and command, a version and path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// In the CLI & Skill kind (FR-S18): `cli` (or absent) or `skill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_detail: Option<String>,
 }
 
 /// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.

@@ -508,7 +508,7 @@ mod title_strip {
         assert!(!compact.contains("100vh-76px"), "a stylesheet still takes 76px out of the viewport height");
         assert!(!compact.contains("var(--sbh)+76px"), "a stylesheet still adds 76px above the status bar");
         // The mockup's own rule places the overlaid left tool window down to the status bar.
-        assert!(compact.contains("top:52px;bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
+        assert!(compact.contains("top:var(--toph);bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
     }
 
     // #301: the error message clears the title strip the window reports, not a fixed height.

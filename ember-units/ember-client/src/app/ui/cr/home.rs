@@ -1758,7 +1758,40 @@ fn chip_has_chevron(pick: Pick) -> bool {
     matches!(pick, Pick::Model | Pick::Mode)
 }
 
+/// The gap between the 대화 종류 toggle and the composer, and the toggle's inset from the
+/// composer's left edge (mockup `.hm-cwrap`, FR-L42, 8 dp each).
+pub const TOGGLE_GAP: f32 = SP[1];
+pub const TOGGLE_INSET: f32 = SP[1];
+
+/// What a composer chip is at the compact width (390 dp, FR-L42 mockup): the project and device
+/// chips are icons only, the model chip takes the rest of the line, and the mode chip is an icon.
+fn compact_chip_width(i: usize) -> ChipWidth {
+    match i {
+        2 => ChipWidth::Rest,
+        _ => ChipWidth::Circle,
+    }
+}
+
+/// The toggle above the composer at its top-left, then the composer: one column as wide as the
+/// composer (`min(720, 100%)`). The toolkit's TextField has no first-line indent, so the toggle
+/// is not inline (owner 2026-11-30).
 fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
+    let sel = c.selection.get();
+    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(w), {
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TOGGLE_INSET)) };
+            let selection = c.selection.clone();
+            super::components::ChatToggle(sel.chat_mode, move || {
+                let now = selection.get_untracked();
+                selection.set(now.with_chat_mode(now.chat_mode.toggled()));
+            });
+        }) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(TOGGLE_GAP)) };
+        ComposerBox(c, ui, w, l);
+    }) };
+}
+
+fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let theme = ember_theme();
     let p = theme.palette;
     let sel = c.selection.get();
@@ -1812,16 +1845,6 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 .corner_radius(CORNER_XL)
                 .padding(if l.compact { SP[2] } else { COMPOSER_PAD }), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                // FR-L42: the 대화 종류 toggle sits above the input at the composer's top-left (the
-                // toolkit's TextField has no first-line indent, so it is not inline); the input
-                // keeps the composer's full width.
-                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    let selection = c.selection.clone();
-                    super::components::ChatToggle(sel.chat_mode, move || {
-                        let now = selection.get_untracked();
-                        selection.set(now.with_chat_mode(now.chat_mode.toggled()));
-                    });
-                }) };
                 for item in c.attachments.get() {
                     let attachments = c.attachments.clone();
                     let path = item.path.clone();
@@ -1884,8 +1907,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                             let width = match share {
                                 Some(weight) => ChipWidth::Share(weight),
                                 None if !l.compact => ChipWidth::Content,
-                                None if i == 0 => ChipWidth::Rest,
-                                None => ChipWidth::Circle,
+                                None => compact_chip_width(i),
                             };
                             match i {
                                 0 => {
@@ -2683,16 +2705,23 @@ fn ProjectsTile(tiles: &[ProjectTile], ui: &SharedUi, l: Layout) {
 
 #[cfg(test)]
 mod tests {
-    /// FR-L42: the toggle is above the input at the composer's top-left; the input has the
-    /// composer's full width, with no faked indent beside the toggle.
+    /// FR-L42: the toggle is 8 dp above the composer, inset 8 dp from its left edge, in a
+    /// column as wide as the composer; the input keeps the composer's full width; at 390 the
+    /// project and device chips are icons only.
     #[test]
-    fn fr_l42_the_toggle_sits_above_a_full_width_input() {
+    fn fr_l42_the_toggle_sits_above_the_composer_as_the_mockup() {
+        assert_eq!((TOGGLE_GAP, TOGGLE_INSET), (8.0, 8.0));
         let prod = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
-        let toggle = prod.find("super::components::ChatToggle(sel.chat_mode").expect("toggle");
-        let field = prod.find("placeholder,\n                    on_value_change: Some(Box::new(move |v| typed.set(v)))").expect("input");
-        assert!(toggle < field, "the toggle comes first");
-        let input = &prod[field - 300..field];
-        assert!(input.contains("fill_max_width: true") && !input.contains("weight: Some(1.0)"));
+        let wrapper = prod.split("fn ComposerCard(").nth(1).unwrap().split("fn ComposerBox(").next().unwrap();
+        assert!(wrapper.contains("Modifier::new().width(w)") && wrapper.contains("ChatToggle(sel.chat_mode"));
+        assert!(wrapper.find("ChatToggle").unwrap() < wrapper.find("ComposerBox(c").unwrap());
+        let boxed = prod.split("fn ComposerBox(").nth(1).unwrap();
+        assert!(!boxed.contains("ChatToggle"), "the toggle is outside the composer box");
+        assert!(boxed.contains("fill_max_width: true") && !boxed.contains("weight: Some(1.0)"));
+        assert_eq!(compact_chip_width(0), ChipWidth::Circle, "project: icon only");
+        assert_eq!(compact_chip_width(1), ChipWidth::Circle, "device: icon only");
+        assert_eq!(compact_chip_width(2), ChipWidth::Rest, "model: the rest of the line");
+        assert_eq!(compact_chip_width(3), ChipWidth::Circle, "security: icon only");
     }
 
     #[test]

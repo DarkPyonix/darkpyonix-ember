@@ -488,6 +488,65 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
     );
 }
 
+/// A read-only composer chip (FR-L42, mockup): the same pill as a picker chip without the
+/// chevron and without a press, because the project and the device are fixed for the session.
+/// `icon_only` (390 dp) draws a 32 dp circle with the glyph. Named by what it is, not by the
+/// project or device name, which is data the toolkit would keep for good.
+fn ReadOnlyChip(icon: &'static str, name: &'static str, text: &str, icon_only: bool) {
+    let p = ember_theme().palette;
+    let base = Modifier::new().height(H_CTL).background(paint(p.surface_2)).shape_role(ShapeRole::Full).label(name);
+    if icon_only {
+        { use ::compose_rust::ui::Box; Box!(modifier = base.width(H_CTL), alignment = Alignment::Center, {
+            NavIcon(icon, p.muted.to_argb(), 16.0);
+        }) };
+        return;
+    }
+    { use ::compose_rust::ui::Box; Box!(modifier = base, alignment = Alignment::CenterStart, {
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+            NavIcon(icon, p.muted.to_argb(), 16.0);
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
+            Label(text, Fs::Sm, Weight::Medium, Some(paint(p.text_2)), Some(1));
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+        }) };
+    }) };
+}
+
+/// The conversation composer's project and device chips: read-only (FR-L42), icons only at
+/// 390 dp. The device is the one the session runs on (`session_computer`).
+pub fn FixedChips(session: &str, icon_only: bool) {
+    let sid = session.to_string();
+    let project = {
+        let ui = shared_ui().clone();
+        let _ = ui.live.launcher.get();
+        session_project(&sid)
+    };
+    let device = remember_with_key(format!("{sid}:fixed-device"), || mutable_state_of(String::new()));
+    {
+        let (device, sid) = (device.clone(), sid.clone());
+        launched_effect(format!("{sid}:fixed-device"), move || async move {
+            if services().demo.is_some() {
+                device.set("mac-mini".to_string());
+                return;
+            }
+            let (device, sid) = (device.clone(), sid.clone());
+            run_shared(
+                async move { services().server.session_computer(&sid).await.map_err(|e| e.to_string()) },
+                move |r: Result<CurrentComputer, String>| {
+                    if let Ok(c) = r {
+                        device.set(c.computer.name);
+                    }
+                },
+            );
+        });
+    }
+    ReadOnlyChip(ICON_FOLDER_SVG, "프로젝트 (고정)", &project, icon_only);
+    let name = device.get();
+    if !name.is_empty() {
+        ReadOnlyChip(ICON_PC_SVG, "기기 (고정)", &name, icon_only);
+    }
+}
+
 /// The model and mode chips of a composer (FR-L15, FR-L16).
 pub fn ComposerChips(session: &str) {
     let sid = session.to_string();

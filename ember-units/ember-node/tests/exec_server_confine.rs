@@ -16,7 +16,7 @@ use std::time::Duration;
 mod common;
 
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
 use ember_node::exec_server::{CODEX_BIN_ENV, INVALID_PARAMS, METHOD_NOT_FOUND};
 use futures::{SinkExt, StreamExt};

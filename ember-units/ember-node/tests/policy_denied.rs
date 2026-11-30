@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use ember_node::api::{self, Node};
-use ember_node::client::{ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
 
 const TOKEN: &str = "test-token";
 

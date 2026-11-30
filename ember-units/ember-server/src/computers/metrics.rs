@@ -4,7 +4,7 @@
 //! | ------ | ---- | ---------- |
 //! | GET    | `/api/computers/{id}/metrics?top=` | `GET /metrics` |
 //!
-//! The body is the node's `MetricsSample` (`ember_node::proto`), unchanged. A node error keeps
+//! The body is the node's `MetricsSample` (`ember_network::node_proto`), unchanged. A node error keeps
 //! its status and body; an unreachable node is 502; an unknown computer is 404. The local
 //! computer (this server) is answered by the server's in-process node
 //! ([`Computers::relay_client`], #981), and its sample carries the pids of the agents this server
@@ -19,8 +19,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_node::client::ClientError;
-use ember_node::proto::{MetricsQuery, MetricsSample, SessionProcess};
+use ember_network::node_proto::client::ClientError;
+use ember_network::node_proto::{MetricsQuery, MetricsSample, SessionProcess};
 use serde_json::json;
 
 use super::{ComputerError, Computers};

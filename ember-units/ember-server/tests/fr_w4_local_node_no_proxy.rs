@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::proto::*;
+use ember_network::node_proto::wire::*;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 

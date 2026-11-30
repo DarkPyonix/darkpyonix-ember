@@ -213,7 +213,7 @@ pub fn launch_ide_shared(
         }
         IdeAction::OpenUrl(url) => run_shared(
             async move {
-                tokio::task::spawn_blocking(move || open_external(&url))
+                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| e.to_string()))
@@ -4084,7 +4084,7 @@ fn WebMenu(
         });
         match url {
             Ok(url) => {
-                if crate::app::ide::open_external(&url).is_err() {
+                if ember_platform::open::url(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     port_submit.set(String::new());
@@ -4157,13 +4157,13 @@ fn WebMenu(
         on_dismiss,
         move |idx| match web_tap(&load_now, idx) {
             WebTap::Open(url) => {
-                if crate::app::ide::open_external(&url).is_err() {
+                if ember_platform::open::url(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 }
             }
             // An address that is a guess: open it, and say it may not open (FR-L18, #519).
             WebTap::OpenSaying(url, text) => {
-                if crate::app::ide::open_external(&url).is_err() {
+                if ember_platform::open::url(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     notice::post(text);

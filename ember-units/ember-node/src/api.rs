@@ -59,9 +59,9 @@
 //! | POST | `/terms/{id}/control` | [`TermControlRequest`] → 204 |
 //! | POST | `/terms/{id}/kill` | [`KillRequest`] → 204 (default SIGHUP, then SIGKILL) |
 //! | DELETE | `/terms/{id}` | → 204 (409 while running) |
-//! | POST | `/ide/ose` | [`crate::ose_api::OseLaunchRequest`] → [`crate::ose_api::OseLaunchResponse`] (FR-W4b, D55: a launch ticket from the DarkPyonix manager, `{launch_id, path, ticket, ose_commit?}`; 403 outside the roots, 404 for a missing folder, 503 `manager_not_installed` or `ose_not_installed`, 502 `manager_unreachable` or `manager_error`) |
-//! | PUT | `/editor/settings` | [`crate::editor_settings::NodeEditorSettings`] → [`crate::editor_settings::ApplyReport`] (FR-W7a, D56: applied through the DarkPyonix manager; 400 for a bad body) |
-//! | GET | `/editor/settings` | → [`crate::editor_settings::EditorSettingsState`] `{settings, applied}` |
+//! | POST | `/ide/ose` | [`ember_network::node_proto::editor::OseLaunchRequest`] → [`ember_network::node_proto::editor::OseLaunchResponse`] (FR-W4b, D55: a launch ticket from the DarkPyonix manager, `{launch_id, path, ticket, ose_commit?}`; 403 outside the roots, 404 for a missing folder, 503 `manager_not_installed` or `ose_not_installed`, 502 `manager_unreachable` or `manager_error`) |
+//! | PUT | `/editor/settings` | [`ember_network::node_proto::editor::NodeEditorSettings`] → [`ember_network::node_proto::editor::ApplyReport`] (FR-W7a, D56: applied through the DarkPyonix manager; 400 for a bad body) |
+//! | GET | `/editor/settings` | → [`ember_network::node_proto::editor::EditorSettingsState`] `{settings, applied}` |
 //! | GET (WS) | `/ide/ose/{launch_id}/relay` | raw byte relay to the manager's endpoint, nothing replaced ([`crate::ose_api`]; 404 for an unknown launch, 429 at the relay limit) |
 //! | POST | `/ide/extensions` | `{id, version?}` → `{installed, id, output}` (FR-W4b: 400 for a bad id, 409 while another install runs, 502 for a failed run, 503 without an OSE binary) |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
@@ -87,12 +87,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ember_platform::exec::{self, kill_group};
+use ember_platform::types::{EnvInfo, ExecEvent, PortOwner, PortOwnerKind};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::NodeConfig;
-use crate::exec::{self, kill_group};
 use crate::fs::{self, FsError};
 use crate::git::{self, *};
 use crate::git::git_commit;
@@ -102,7 +103,7 @@ use crate::git_conflict::{self, GitConflict, GitConflictRequest, GitResolveReque
 use crate::jobs::{Jobs, Removal};
 use crate::editor_manager::{EditorRelays, ManagerSource};
 use crate::policy::{PathPolicy, PolicyError};
-use crate::proto::*;
+use ember_network::node_proto::*;
 use crate::term::Terms;
 
 struct Inner {
@@ -143,7 +144,7 @@ impl Node {
     pub fn with_editor(config: NodeConfig, editor: Arc<EditorRelays>) -> anyhow::Result<Self> {
         anyhow::ensure!(!config.token.is_empty(), "token must not be empty");
         let jobs = Jobs::new();
-        let terms = Terms::new(config.state_dir.as_deref(), config.pty_keeper.clone(), jobs.clone());
+        let terms = Terms::new(config.state_dir.as_deref(), config.pty_keeper.clone(), config.socket_dir.clone(), jobs.clone());
         let transfers = Arc::new(crate::transfers::Receiver::open(
             config.state_dir.as_deref(),
             config.received_dir.as_deref(),
@@ -379,7 +380,7 @@ impl From<PolicyError> for ApiError {
             // the slash, handled in `resolve_existing`); like ENAMETOOLONG and ELOOP it is the
             // caller's path, not the node's fault.
             PolicyError::Io(_, io)
-                if matches!(crate::fs::io_errno(io), Some("ENOTDIR" | "EINVAL" | "ENAMETOOLONG" | "ELOOP")) =>
+                if matches!(ember_platform::fs::io_errno(io), Some("ENOTDIR" | "EINVAL" | "ENAMETOOLONG" | "ELOOP")) =>
             {
                 ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, e.to_string())
             }
@@ -567,7 +568,7 @@ async fn health() -> Json<Health> {
 }
 
 async fn env(State(n): State<Node>) -> Json<EnvInfo> {
-    Json(crate::envinfo::describe(n.0.policy.roots().to_vec()).await)
+    Json(ember_platform::envinfo::describe(n.0.policy.roots().to_vec()).await)
 }
 
 async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
@@ -899,7 +900,7 @@ async fn exec_session(node: Node, mut ws: WebSocket) {
     let pid = running.pid;
     tracing::debug!(pid, pty = req.pty.is_some(), "exec started");
     if !send_json(&mut ws, &ExecEvent::Started { pid }).await {
-        kill_group(pid, crate::exec::SIGKILL);
+        kill_group(pid, ember_platform::exec::SIGKILL);
         return;
     }
 
@@ -929,7 +930,7 @@ async fn exec_session(node: Node, mut ws: WebSocket) {
                     Ok(ExecInput::Stdin { data }) => running.control.write_stdin(data).await,
                     Ok(ExecInput::CloseStdin) => { running.control.close_stdin(); Ok(()) }
                     Ok(ExecInput::Resize { size }) => running.control.resize(size),
-                    Ok(ExecInput::Kill { signal }) => { kill_group(pid, signal.unwrap_or(crate::exec::SIGTERM)); Ok(()) }
+                    Ok(ExecInput::Kill { signal }) => { kill_group(pid, signal.unwrap_or(ember_platform::exec::SIGTERM)); Ok(()) }
                     Err(e) => Err(anyhow::anyhow!("bad input: {e}")),
                 };
                 if let Err(e) = res {
@@ -941,7 +942,7 @@ async fn exec_session(node: Node, mut ws: WebSocket) {
     if !finished {
         // The controlling connection went away: a foreground command does not outlive it.
         tracing::debug!(pid, "exec connection closed; killing process group");
-        kill_group(pid, crate::exec::SIGKILL);
+        kill_group(pid, ember_platform::exec::SIGKILL);
     }
     let _ = sink.close().await;
     // Read whatever the client still sends until it answers the close. Dropping the socket with
@@ -1026,16 +1027,16 @@ async fn list_ports(State(n): State<Node>) -> Json<PortsResponse> {
     let mut roots = Vec::new();
     for t in n.0.terms.list(&TermListQuery::default()) {
         if let (Some(pid), TermState::Running) = (t.pid, t.state) {
-            roots.push(crate::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Term, id: t.id } });
+            roots.push(ember_platform::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Term, id: t.id } });
         }
     }
     for j in n.0.jobs.list() {
         if let (Some(pid), JobState::Running) = (j.pid, j.state) {
-            roots.push(crate::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: j.id } });
+            roots.push(ember_platform::ports::Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: j.id } });
         }
     }
-    let ports = crate::ports::listening(roots).await;
-    Json(PortsResponse { ports, supported: crate::ports::ports_supported() })
+    let ports = ember_platform::ports::listening(roots).await;
+    Json(PortsResponse { ports, supported: ember_platform::ports::ports_supported() })
 }
 
 async fn list_terms(State(n): State<Node>, Query(q): Query<TermListQuery>) -> Json<Vec<TermInfo>> {

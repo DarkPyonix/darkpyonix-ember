@@ -378,7 +378,8 @@ pub fn press_logo(ui: &SharedUi) {
 /// The brand block (FR-L40, FR-L39): the simplified mark, which opens the Home dashboard
 /// (`.logobtn`, `data-act="dash"`, [`press_logo`]), "Ember" 15 px semibold over the org line
 /// 12 px muted, and the fold control (`.sidetoggle`, 30 px, `sidebar-close`) at the row's end.
-/// In the rail the mark sits over the fold control (`sidebar-open`). Until #1179 the whole
+/// In the automatic rail the mark sits over the fold control (`sidebar-open`); desktop-collapsed
+/// the fold control takes the mark's place (FR-L10.6). Until #1179 the whole
 /// block folded the sidebar; the mockup gives the mark to the dashboard and folding its own
 /// control, so both keep working. Below 1280 dp the width decides the rail and the fold control
 /// changes nothing, as the mark did before (`toggled_collapse`, #218).
@@ -398,18 +399,16 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
             }) };
             return;
         }
-        // The desktop collapse: the mark keeps the x it has expanded
-        // (`sidebar_icon_x(Brand)`); the fold control sits under it.
-        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
+        // The desktop collapse: the expand control takes the mark's place, at the same x
+        // (`sidebar_icon_x(Brand)`) in a row of the expanded height, so nothing below moves.
+        // The mark is not shown: the toolkit has no hover state to reveal it.
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(BRAND_ROW_H), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
-            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopStart, {
-                LogoButton(mark, size, mark_size, on_dash);
-                FoldButton(true, on_fold);
-            }) };
+            FoldButton(true, on_fold);
         }) };
         return;
     }
-    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(BRAND_ROW_H), {
         // 6 side padding, the 32 px mark, then the 10 px gap.
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
         LogoButton(mark, size, mark_size, on_dash);
@@ -421,6 +420,10 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
         FoldButton(false, on_fold);
     }) };
 }
+
+/// The brand row's height, expanded and desktop-collapsed alike: "Ember" over the org line with
+/// their 6 dp gap, so collapsing moves no row vertically (FR-L10.6).
+pub const BRAND_ROW_H: f32 = Fs::Lg.line_height() + 6.0 + Fs::Xs.line_height();
 
 /// `.logobtn`: the mark as a 32 px button named "대시보드 열기" (FR-L39).
 fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
@@ -543,22 +546,32 @@ pub fn show_demo_tools() -> bool {
     crate::app::demo::active_from_env()
 }
 
+/// The sidebar's width: [`SIDE_W`] expanded, [`COLLAPSED_W`] desktop-collapsed (1280 dp and
+/// wider), [`RAIL_W`] for the automatic rail below 1280 dp (FR-L10.6).
+pub fn sidebar_width(rail: bool, auto: bool) -> f32 {
+    match (rail, auto) {
+        (false, _) => SIDE_W,
+        (true, false) => COLLAPSED_W,
+        (true, true) => RAIL_W,
+    }
+}
+
 /// The sidebar, or the rail when `rail`. `.side`: 20 12 padding (16 0 in the rail), 2 gap.
 pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl FnMut() + 'static, on_settings: impl FnMut() + 'static) {
     let ui = shared_ui().clone();
     let theme = ember_theme();
     let p = theme.palette;
     let pref = ui.theme_pref.get();
-    let width = if rail { RAIL_W } else { SIDE_W };
+    let width = sidebar_width(rail, auto_rail());
     let theme_svg = if theme.scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
     // The automatic rail (below 1280 dp) keeps its old centred layout (FR-L10.6).
     let legacy = rail && auto_rail();
     let side = if legacy { 0.0 } else { SIDE_PAD };
     // Spacers include the column's 2 px gap on either side.
-    let top = if rail { 14.0 } else { SP[4] };
+    let top = if legacy { 14.0 } else { SP[4] };
     // macOS: the traffic lights float over the sidebar's top-left, so the first row starts below them.
     let top = top + crate::app::ui::safe_area::sidebar_top_inset(crate::app::ui::safe_area::safe_area());
-    let below_brand = if rail { 10.0 } else { 20.0 };
+    let below_brand = if legacy { 10.0 } else { 20.0 };
     // `.side` bottom padding 8 dp (was 20); the column's 2 dp gap is part of it.
     let bottom = if legacy { 26.0 } else { SP[1] - 2.0 };
     let demo_tools = show_demo_tools();
@@ -1059,8 +1072,20 @@ mod tests {
         for row in [SideRow::Brand, SideRow::Nav, SideRow::Tool, SideRow::Me] {
             assert_eq!(sidebar_icon_x(row, true), sidebar_icon_x(row, false), "{row:?}");
         }
-        // The icon sits inside the narrow width with its 18 dp glyph.
-        assert!(sidebar_icon_x(SideRow::Nav, true) + 18.0 < RAIL_W);
+        // The desktop-collapsed rail is 66 dp and the icon column (24 to 42) sits on its center.
+        assert_eq!(COLLAPSED_W, 66.0);
+        assert_eq!(sidebar_width(true, false), COLLAPSED_W);
+        assert_eq!((sidebar_width(true, true), sidebar_width(false, false)), (RAIL_W, SIDE_W));
+        let x = sidebar_icon_x(SideRow::Nav, true);
+        assert_eq!((x, x + 18.0), (24.0, 42.0));
+        assert_eq!(x + 9.0, COLLAPSED_W / 2.0);
+        assert_eq!(sidebar_icon_x(SideRow::Brand, true), 6.0 + SIDE_PAD, "the expand control sits at the mark's x");
+        let brand = prod_src().split("pub fn Brand(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let desk = brand.split("The desktop collapse").nth(1).unwrap().split("return;").next().unwrap();
+        assert!(desk.contains("height(BRAND_ROW_H)") && desk.contains("width(6.0)") && desk.contains("FoldButton(true"), "{desk}");
+        assert!(!desk.contains("LogoButton") && !desk.contains("Column!"), "the control takes the mark's place, no stack");
+        let side = prod_src().split("pub fn Sidebar(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(side.contains("let top = if legacy {") && side.contains("let below_brand = if legacy {"), "no vertical change on the desktop collapse");
         let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
         let row = prod.split("pub fn NavRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
         let legacy_end = row.find("return;").unwrap();
@@ -1087,6 +1112,10 @@ mod tests {
 
     use super::*;
     use crate::app::ui::cr::a11y;
+
+    fn prod_src() -> &'static str {
+        include_str!("shell.rs").split("#[cfg(test)]").next().unwrap()
+    }
 
     #[test]
     fn fr_l10_choosing_a_menu_changes_the_menu_and_leaves_a_conversation() {

@@ -138,6 +138,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
                 title: Some(demo_session_title(&r.name)),
                 // A routine run is an agent conversation (FR-S19).
                 chat_mode: crate::core::wire::ChatMode::Agent,
+                agent_profile: None,
                 account: None,
                 mode: Some(r.sel.mode.key().to_string()),
                 effort: r.sel.option.effort.map(str::to_string),

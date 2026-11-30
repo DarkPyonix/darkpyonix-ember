@@ -921,6 +921,7 @@ impl Composer {
             model: sel.option.model_id(),
             title: Some(title_from_message(&message)),
             chat_mode,
+            agent_profile: None,
             account: None,
             // FR-L16a: the server starts the session in this mode (bypass included).
             mode: Some(sel.mode.key().to_string()),

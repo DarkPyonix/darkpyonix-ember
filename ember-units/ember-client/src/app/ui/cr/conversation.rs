@@ -935,6 +935,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
     );
     let busy = model::is_busy(status);
     let chat_mode = record.chat_mode;
+    let record_cwd = record.cwd.clone();
     let mut meta = vec![record.project.clone(), record.agent.clone()];
     meta.push(account.unwrap_or_else(|| "서버 로그인".into()));
     if let Some(m) = &record.model {
@@ -1107,16 +1108,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
                             }) };
                     }
 
-                    // FR-L42: a 지식 conversation says what it is. 에이전트 만들기 is not built
-                    // (FR-S19, open), so its button is disabled, has no action and says so.
+                    // FR-L42, FR-S19 (3): a 지식 conversation says what it is and makes agents.
                     if chat_mode == crate::core::wire::ChatMode::Knowledge {
-                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).padding(SP[2]), {
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
-                                Label(ko::KNOWLEDGE_STRIP, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                            }) };
-                            AppButton("에이전트 만들기", None, ButtonKind::Default, true, false, false, || {});
-                            Pill(ko::NOT_BUILT_PILL, PillTone::Orange, true);
-                        }) };
+                        super::knowledge::KnowledgeStrip(&sid, &title, &record_cwd);
                     }
 
                     if let Some(text) = ko::approve_all_banner(approve_all) {
@@ -2518,14 +2512,8 @@ mod tests {
     fn fr_l42_the_conversation_top_bar_shows_the_chat_mode() {
         let prod = include_str!("conversation.rs").split("#[cfg(test)]").next().unwrap();
         assert!(prod.contains("super::components::ChatBadge(chat_mode);"));
-        // The strip of a 지식 conversation, with the disabled 에이전트 만들기 (not built, FR-S19).
-        assert!(prod.contains("ko::KNOWLEDGE_STRIP"));
-        assert!(prod.contains("AppButton(\"에이전트 만들기\", None, ButtonKind::Default, true, false, false, || {});"));
-        assert_eq!(
-            ko::KNOWLEDGE_STRIP,
-            "지식 대화: 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다."
-        );
-        assert_eq!(ko::NOT_BUILT_PILL, "아직 없음");
+        // The strip, its button, the sheet and the list are `cr/knowledge.rs` (FR-S19 (3)).
+        assert!(prod.contains("super::knowledge::KnowledgeStrip(&sid, &title, &record_cwd);"));
     }
 
     use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};

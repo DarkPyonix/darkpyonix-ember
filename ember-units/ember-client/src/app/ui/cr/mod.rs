@@ -12,6 +12,7 @@ pub mod launcher;
 pub mod notice;
 pub mod search;
 pub mod new_session;
+pub mod knowledge;
 pub mod ko;
 pub mod characters;
 pub mod characters_screen;

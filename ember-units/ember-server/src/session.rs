@@ -803,8 +803,13 @@ impl Sessions {
             .clone();
         let env: Vec<(String, String)> =
             self.start_hooks.lock().unwrap().iter().flat_map(|h| h(&rec)).collect();
-        let instructions: Vec<String> =
+        let mut instructions: Vec<String> =
             self.instructions_hooks.lock().unwrap().iter().filter_map(|h| h(&rec)).collect();
+        // A session started with an agent made from a 지식 conversation gets that conversation as
+        // reference (FR-S19 (3)).
+        if let Some(reference) = crate::knowledge_agents::instructions_for(&self.store, id)? {
+            instructions.push(reference);
+        }
         let mut env = env;
         let settings = self.harness_settings(rec.agent)?;
         // Lets the shared spawn helper run the agent under its per-session shim (FR-S8). Left out

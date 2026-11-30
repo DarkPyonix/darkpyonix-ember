@@ -640,6 +640,10 @@ pub struct CreateSession {
     pub title: Option<String>,
     /// 지식 or 에이전트 (FR-S19); the server refuses a conversation without one.
     pub chat_mode: crate::core::wire::ChatMode,
+    /// An agent made from a 지식 conversation (FR-S19 (3)); the session gets that conversation
+    /// as reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
     /// `None` lets the server's router choose (FR-U3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -651,6 +655,25 @@ pub struct CreateSession {
     /// takes the agent's stored effort.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+}
+
+/// An agent made from a 지식 conversation (server `knowledge_agents::KnowledgeAgent`, FR-S19 (3)).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct KnowledgeAgent {
+    pub id: String,
+    pub project: String,
+    /// The 지식 conversation it was made from.
+    pub source_session: String,
+    pub name: String,
+    pub instructions: String,
+    /// The harness its sessions run on.
+    pub harness: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct KnowledgeAgentsResponse {
+    #[serde(default)]
+    agents: Vec<KnowledgeAgent>,
 }
 
 #[derive(Debug, Clone)]
@@ -920,6 +943,20 @@ impl ServerApi {
     pub async fn create_session(&self, body: &CreateSession) -> ServerResult<SessionRecord> {
         let body = serde_json::to_value(body).map_err(|e| ServerError::Client(e.to_string()))?;
         self.json(reqwest::Method::POST, "/sessions", Some(body), false).await
+    }
+
+    /// `POST /api/sessions/{id}/agents`: 에이전트 만들기 on a 지식 conversation (FR-S19 (3)).
+    /// Every call makes another agent.
+    pub async fn make_agent(&self, session: &str, name: &str, instructions: &str) -> ServerResult<KnowledgeAgent> {
+        let body = serde_json::json!({ "name": name, "instructions": instructions });
+        self.json(reqwest::Method::POST, &conversation_agents_path(session), Some(body), false).await
+    }
+
+    /// `GET /api/sessions/{id}/agents`: the agents made from a 지식 conversation, oldest first.
+    pub async fn conversation_agents(&self, session: &str) -> ServerResult<Vec<KnowledgeAgent>> {
+        let r: KnowledgeAgentsResponse =
+            self.json(reqwest::Method::GET, &conversation_agents_path(session), None, false).await?;
+        Ok(r.agents)
     }
 
     /// `GET /api/agents/defaults`: global new-member defaults (`새 팀원 기본값`, FR-L20, #481, #670).
@@ -1334,6 +1371,10 @@ fn default_path(id: &str) -> String {
 
 fn check_path(id: &str) -> String {
     format!("/accounts/{}/check", seg(id))
+}
+
+fn conversation_agents_path(session: &str) -> String {
+    format!("/sessions/{}/agents", seg(session))
 }
 
 fn agent_settings_path(agent: &str) -> String {
@@ -1798,6 +1839,32 @@ mod tests {
     }
 
     #[test]
+    fn fr_s19_agent_paths_and_wire_shapes() {
+        assert_eq!(conversation_agents_path("a b"), "/sessions/a%20b/agents");
+        let a: KnowledgeAgent = serde_json::from_value(json!({
+            "id": "k1", "project": "p", "source_session": "s", "name": "N", "instructions": "I",
+            "harness": "codex", "created_ms": 5
+        }))
+        .unwrap();
+        assert_eq!((a.id.as_str(), a.harness.as_str()), ("k1", "codex"));
+        let r: KnowledgeAgentsResponse = serde_json::from_value(json!({ "agents": [] })).unwrap();
+        assert!(r.agents.is_empty());
+        let with = CreateSession {
+            project: "p".into(),
+            agent: "codex".into(),
+            cwd: "/w".into(),
+            model: None,
+            title: None,
+            chat_mode: crate::core::wire::ChatMode::Agent,
+            agent_profile: Some("k1".into()),
+            account: None,
+            mode: None,
+            effort: None,
+        };
+        assert_eq!(serde_json::to_value(&with).unwrap()["agent_profile"], "k1");
+    }
+
+    #[test]
     fn create_body_omits_unset_fields() {
         let b = CreateSession {
             project: "p".into(),
@@ -1806,6 +1873,7 @@ mod tests {
             model: None,
             title: None,
             chat_mode: crate::core::wire::ChatMode::Knowledge,
+            agent_profile: None,
             account: Some("a1".into()),
             mode: None,
             effort: None,

@@ -4291,6 +4291,7 @@ pub(super) fn NewMemberSheet(
                 title: Some(r_title),
                 // A team member is an agent conversation (FR-S19).
                 chat_mode: crate::core::wire::ChatMode::Agent,
+                agent_profile: None,
                 account: None,
                 // FR-L16a: the server starts the session in this mode (bypass included).
                 mode: Some(chosen_mode.key().to_string()),

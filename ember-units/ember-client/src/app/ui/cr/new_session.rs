@@ -143,6 +143,7 @@ pub fn build_request(
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
         chat_mode,
+        agent_profile: None,
         account: None,
         // FR-L16a: the server starts the session in this mode (bypass included).
         mode: Some(mode.key().to_string()),

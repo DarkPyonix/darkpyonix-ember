@@ -290,7 +290,8 @@ jobs:
           cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins
           bin="$PWD/ember-units/ember-server/target/debug/ember-server.exe"
           test -f "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
-          echo "EMBER_SERVER_BIN=$bin" >> "$GITHUB_ENV"
+          # A Windows path: the test spawns it directly, and `/d/a/...` is only bash's spelling.
+          echo "EMBER_SERVER_BIN=$(cygpath -w "$bin")" >> "$GITHUB_ENV"
       # FR-S12 on Windows (#815): the claim door is a named pipe there. The door tests are the
       # unix ones run against the pipe, plus the Windows twins (access list, a taken name, the
       # process snapshot); the client test claims a key over the real pipe.

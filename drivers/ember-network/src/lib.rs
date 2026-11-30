@@ -22,6 +22,9 @@ pub mod hub;
 #[cfg(feature = "transfer")]
 pub mod transfer;
 
+#[cfg(any(feature = "work", feature = "node-proto"))]
+pub mod editor_config;
+
 #[cfg(feature = "node-proto")]
 pub mod node_proto;
 #[cfg(feature = "work")]

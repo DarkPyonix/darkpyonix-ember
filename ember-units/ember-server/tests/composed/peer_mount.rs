@@ -1,8 +1,8 @@
 //! The project mount for a computer registered by peer (SPEC FR-N1, FR-N5, FR-X2), on the
-//! in-memory fake transport: the mount's file API is opened the way `Computers` opens every
-//! node client (over the transport through the server's dialer), file operations reach a real
-//! ember node, and a peer that stops answering fails within the client's deadline instead of
-//! hanging the mount.
+//! in-memory fake transport: the mount's files are opened the way `Computers` reaches every node
+//! (file work over the transport through the server's dialer, FR-X9j), file operations reach a
+//! real ember node, and a peer that stops answering fails within the deadline instead of hanging
+//! the mount.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,8 @@ use ember_node::api::Node;
 use ember_network::node_proto::client::ClientError;
 use ember_network::node_proto::NODE_SERVICE;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::FileKind;
 use ember_server::agents::AgentKind;
-use ember_server::computers::mount::remote_fs::{CacheConfig, FsErr, RemoteFs, SetAttr, ROOT_ID};
+use ember_server::computers::mount::remote_fs::{CacheConfig, FileKind, FsErr, RemoteFs, SetAttr, ROOT_ID};
 use ember_server::computers::mount::{ActiveMount, MountSettings, Mounter, ProjectMounts};
 use ember_server::computers::{self, Computer, Computers, Registry};
 use ember_server::events::SessionStatus;
@@ -66,22 +65,26 @@ async fn start() -> Fx {
 
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
     let gate = PeerGate::allow_list([server_t.peer_id()]);
-    tokio::spawn(ember_node::transport::serve(&node_t, node, gate).unwrap());
+    tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
 
-    // Stalled peer: streams are accepted and kept open, nothing is ever read or written.
+    // Stalled peer: streams of the node service and of the work service are accepted and kept
+    // open, nothing is ever read or written.
     let held: Arc<Mutex<Vec<BiStream>>> = Arc::default();
-    let mut listener = stuck_t.listen(NODE_SERVICE).unwrap();
-    let h = held.clone();
-    tokio::spawn(async move {
-        while let Some(conn) = listener.accept().await {
-            let h = h.clone();
-            tokio::spawn(async move {
-                while let Ok(s) = conn.accept_bi().await {
-                    h.lock().unwrap().push(s);
-                }
-            });
-        }
-    });
+    for service in [NODE_SERVICE, ember_network::work::SERVICE] {
+        let mut listener = stuck_t.listen(service).unwrap();
+        let h = held.clone();
+        tokio::spawn(async move {
+            while let Some(conn) = listener.accept().await {
+                let h = h.clone();
+                tokio::spawn(async move {
+                    while let Ok(s) = conn.accept_bi().await {
+                        h.lock().unwrap().push(s);
+                    }
+                });
+            }
+        });
+    }
 
     let dialer = Dialer::new(server_t);
     let computers = Computers::with_transport(
@@ -187,7 +190,7 @@ async fn a_stalled_peer_misses_the_deadline() {
     assert!(e.is_timeout() && e.is_transport(), "{e:?}");
     assert!(started.elapsed() < Duration::from_secs(5));
 
-    // The mount's connector applies its deadline: the client gives up before the mount's own
+    // The mount's connector applies its deadline to file work: it gives up before the mount's own
     // (much longer) per-call deadline would, and the outage is recorded.
     let fs = remote_fs(&f, &f.stuck, Duration::from_millis(300), Duration::from_secs(30));
     let started = Instant::now();

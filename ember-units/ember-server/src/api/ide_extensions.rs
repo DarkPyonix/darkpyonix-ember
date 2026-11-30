@@ -8,11 +8,11 @@
 //! | GET | `/api/ide/extensions/search?q=<text>&offset=<n>` | none | 200 `{offset,total,extensions}` |
 //!
 //! Every computer's OSE runs on its node, the local computer's on the node the composing binary
-//! hands this server (SPEC FR-D1): install is forwarded to the node's `POST /ide/extensions` and uninstall is forwarded to the
-//! node's `DELETE /ide/extensions/{extension}`, with the node's status and body returned unchanged
-//! (502 when the node does not answer; a 401 or 403 of the node, which refuses this server and not
-//! the caller, is 502 `node_auth_failed`). An unknown computer is 404. The id and version are
-//! checked against a strict pattern (`ember_network::node_proto::editor::extension_spec`): no VSIX paths, no URLs, nothing
+//! hands this server (SPEC FR-D1): install and uninstall use the node work protocol, and the
+//! manager's status and body are returned unchanged (502 when the node does not answer; a node
+//! that refuses this server, not the caller, is 502 `node_auth_failed`). An unknown computer is
+//! 404. The id and version are checked against a strict pattern
+//! (`ember_network::editor_config::extension_spec`): no VSIX paths, no URLs, nothing
 //! that starts with `-`. The OSE binary runs directly (no shell) with the computer's data dir;
 //! at most one install or uninstall per computer runs at a time (a second answers 409); a run is
 //! killed after 120 s (child and process group). The OSE child gets a cleared environment
@@ -44,7 +44,7 @@ use serde_json::{json, Value};
 
 use crate::computers::{Computers, LOCAL};
 use crate::computers::valid_computer_id;
-use ember_network::node_proto::editor::extension_spec;
+use ember_network::editor_config::extension_spec;
 
 /// The gallery the OSE installs from (`.github/scripts/ose/README.md`, `extensionsGallery`).
 pub const OPEN_VSX: &str = "https://open-vsx.org";
@@ -235,6 +235,13 @@ pub fn router_with_gallery(computers: Arc<Computers>, gallery: Gallery) -> Route
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InstallRequest {
+    id: String,
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SearchParams {
     q: String,
     #[serde(default)]
@@ -270,48 +277,59 @@ fn place(st: &St, computer: &str) -> Place {
 /// Longest wait for a forwarded install: the node's own 120 s run limit plus the round trip.
 const NODE_INSTALL_TIMEOUT: Duration = Duration::from_secs(150);
 
-fn node_response(computer: &str, res: Result<(u16, Vec<u8>), ember_network::node_proto::client::ClientError>) -> Response {
+fn node_response(
+    computer: &str,
+    res: Result<Result<(u16, Vec<u8>), ember_network::work::client::WorkError>, tokio::time::error::Elapsed>,
+) -> Response {
+    use ember_network::work::{client::WorkError, RefusalCode};
+
     match res {
-        // The node refused this server, not the caller: never its 401.
-        Ok((status, _)) if super::ide::node_refused_server(status) => super::ide::node_auth_failed(computer),
-        Ok((status, bytes)) => (
+        Ok(Ok((status, _))) if super::ide::node_refused_server(status) => super::ide::node_auth_failed(computer),
+        Ok(Ok((status, bytes))) => (
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
             [(axum::http::header::CONTENT_TYPE, "application/json")],
             bytes,
-        )
-            .into_response(),
-        Err(e) => error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e}")),
+        ).into_response(),
+        Ok(Err(WorkError::Unauthorized)) => super::ide::node_auth_failed(computer),
+        Ok(Err(WorkError::Refused { code, message, .. })) => {
+            let (status, code) = match code {
+                RefusalCode::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
+                RefusalCode::ManagerNotInstalled => (StatusCode::SERVICE_UNAVAILABLE, super::ide::MANAGER_NOT_INSTALLED),
+                RefusalCode::OseNotInstalled => (StatusCode::SERVICE_UNAVAILABLE, super::ide::OSE_NOT_INSTALLED),
+                RefusalCode::ManagerUnreachable => (StatusCode::BAD_GATEWAY, super::ide::MANAGER_UNREACHABLE),
+                RefusalCode::ManagerError => (StatusCode::BAD_GATEWAY, super::ide::MANAGER_ERROR),
+                _ => (StatusCode::BAD_GATEWAY, super::ide::NODE_ERROR),
+            };
+            (status, Json(json!({ "code": code, "error": message }))).into_response()
+        }
+        Ok(Err(e)) => error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e}")),
+        Err(_) => error(StatusCode::BAD_GATEWAY, "node unreachable: the extension request timed out"),
     }
 }
 
-/// Forwards an install to the node of the registered computer `computer` and answers with the
-/// node's status and body. The node checks the id, runs one install at a time and enforces the
-/// timeout; nothing runs on this server.
 async fn install_on_node(st: &St, computer: &str, body: &[u8]) -> Response {
-    let request: Value = match serde_json::from_slice(body) {
-        Ok(v) => v,
+    let request: InstallRequest = match serde_json::from_slice(body) {
+        Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad request body: {e}")),
     };
-    let node = match st.computers.relay_client(computer) {
-        Ok(n) => n.with_deadline(NODE_INSTALL_TIMEOUT),
+    let node = match st.computers.work(computer) {
+        Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };
-    node_response(computer, node.post_raw("/ide/extensions", &request).await)
+    node_response(computer, tokio::time::timeout(
+        NODE_INSTALL_TIMEOUT, node.install_ose_extension(&request.id, request.version.as_deref())
+    ).await)
 }
 
-/// Forwards an uninstall to the node of the registered computer `computer` and answers with the
-/// node's status and body. The id is validated before building the node path so no path traversal
-/// or query injection can reach the node; nothing runs on this server.
 async fn uninstall_on_node(st: &St, computer: &str, extension: &str) -> Response {
     if let Err(m) = extension_spec(extension, None) {
         return error(StatusCode::BAD_REQUEST, m);
     }
-    let node = match st.computers.relay_client(computer) {
-        Ok(n) => n.with_deadline(NODE_INSTALL_TIMEOUT),
+    let node = match st.computers.work(computer) {
+        Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };
-    let path = format!("/ide/extensions/{extension}");
-    node_response(computer, node.request_raw(axum::http::Method::DELETE, &path, None).await)
+    node_response(computer, tokio::time::timeout(NODE_INSTALL_TIMEOUT, node.remove_ose_extension(extension)).await)
 }
 
 async fn install(State(st): State<St>, Path(computer): Path<String>, body: Bytes) -> Response {

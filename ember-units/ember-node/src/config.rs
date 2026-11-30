@@ -28,7 +28,7 @@ pub struct NodeConfig {
     /// The directory of the PTY keepers' unix sockets. `None`: the per-user socket directory
     /// (SPEC FR-D3a). Tests give their own directory inside the repository.
     pub socket_dir: Option<PathBuf>,
-    /// Which destinations `/egress` may reach (FR-R1); default: enabled, everything allowed.
+    /// Which destinations egress work may reach (FR-R1); default: enabled, everything allowed.
     pub egress: crate::egress::EgressPolicy,
     /// Where received files go (`FR-F13`); `None`: `<state_dir>/received`.
     pub received_dir: Option<PathBuf>,

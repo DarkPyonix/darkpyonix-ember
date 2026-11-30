@@ -27,9 +27,9 @@
 //!
 //! **The editor server is the DarkPyonix manager's** (SPEC FR-W4a, FR-W4b, FR-W4c, D55, #1064).
 //! Ember starts no OSE. A launch asks the manager of the computer for a ticket: a registered
-//! computer's node does it (`POST /ide/ose {folder, target}`), and the local computer's node,
-//! which the composing binary hands this server (SPEC FR-D1 process structure), does it the same
-//! way ([`Computers::relay_client`]). Every target
+//! computer's node does it (`OseLaunch` work), and the local computer's node, which the composing
+//! binary hands this server (SPEC FR-D1 process structure), does it the same way
+//! ([`Computers::work`]). Every target
 //! get the same `ose`: `{relay: "/api/computers/{id}/ide/relay/{launch_id}", path: "/ide/ose/",
 //! ticket, ose_commit?}`, with no endpoint and no token. The relay joins the client's bytes to the
 //! manager's endpoint (the local computer's here, a node's through the node) and replaces nothing.
@@ -61,10 +61,8 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_network::node_proto::client::ClientError;
-use ember_network::node_proto::client::OseRelayStream;
-use ember_network::node_proto::editor::{OseLaunchResponse, OseTarget};
-use ember_network::node_proto::ErrorCode;
+use ember_network::work::client::{OseRelay, WorkError};
+use ember_network::work::{ose_relay_event, OseLaunched, OseTarget, RefusalCode};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -108,7 +106,7 @@ fn connection_of(id: &str, launch_id: &str, path: String, ticket: String, ose_co
 
 /// Why a computer that is neither local nor registered has no Ember target.
 const LOCAL_ONLY: &str = "OSE server is only available on the local computer";
-/// Longest wait for a node's `POST /ide/ose` (SPEC FR-W4c): the node waits up to 20 s for its
+/// Longest wait for a node's OSE launch work (SPEC FR-W4c): the node waits up to 20 s for its
 /// manager to start the editor server, and a node that never answers must not hold the launch
 /// request open.
 pub const NODE_OSE_START_TIMEOUT: Duration = Duration::from_secs(25);
@@ -536,14 +534,14 @@ pub const NODE_ERROR: &str = "node_error";
 /// `code` of a 500 for an internal failure (the store, a task).
 pub const INTERNAL: &str = "internal";
 
-/// The answer to a node's `POST /ide/ose {folder, target: "vscode"}` for computer `id`, as the
+/// The answer to an OSE launch for VS Code on computer `id`, as the
 /// launch of `rec`'s folder or the error of route (1c). The node's manager codes pass through.
 /// Pure, for tests.
 pub fn node_vscode_launch(
     rec: &SessionRecord,
     target: &IdeComputer,
     server_url: Option<&str>,
-    answer: Result<OseLaunchResponse, ClientError>,
+    answer: Result<OseLaunched, WorkError>,
 ) -> Result<EmberLaunch, VscodeLaunchError> {
     let id = target.id.as_str();
     match answer {
@@ -554,27 +552,23 @@ pub fn node_vscode_launch(
             }
             Err(m) => Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, NODE_ERROR, m)),
         },
-        // A 403 for a path outside the node's roots is the node's answer, not a refused server.
-        Err(ClientError::Api { status, body })
-            if node_refused_server(status) && body.code != ErrorCode::ForbiddenPath =>
-        {
+        Err(WorkError::Unauthorized) => {
             Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, NODE_AUTH_FAILED, node_auth_failed_message(id)))
         }
-        Err(ClientError::Api { body, .. }) if body.code == ErrorCode::ManagerNotInstalled => {
-            Err(VscodeLaunchError::new(StatusCode::SERVICE_UNAVAILABLE, MANAGER_NOT_INSTALLED, body.error))
+        Err(WorkError::Refused { code: RefusalCode::UnknownKind, .. }) => {
+            Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, NODE_TOO_OLD_FOR_VSCODE_CODE, NODE_TOO_OLD_FOR_VSCODE))
         }
-        Err(ClientError::Api { body, .. }) if body.code == ErrorCode::ManagerUnreachable => {
-            Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE, body.error))
+        Err(WorkError::Refused { code, message, .. }) => {
+            let (status, code) = match code {
+                RefusalCode::ManagerNotInstalled => (StatusCode::SERVICE_UNAVAILABLE, MANAGER_NOT_INSTALLED),
+                RefusalCode::OseNotInstalled => (StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED),
+                RefusalCode::ManagerUnreachable => (StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE),
+                RefusalCode::ManagerError => (StatusCode::BAD_GATEWAY, MANAGER_ERROR),
+                _ => (StatusCode::BAD_GATEWAY, NODE_ERROR),
+            };
+            Err(VscodeLaunchError::new(status, code, message))
         }
-        Err(ClientError::Api { body, .. }) if body.code == ErrorCode::ManagerError => {
-            Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, MANAGER_ERROR, body.error))
-        }
-        // `ose_not_installed`, or the 503 of a node older than D55 (no OSE binary).
-        Err(ClientError::Api { status, body }) if status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
-            Err(VscodeLaunchError::new(StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED, body.error))
-        }
-        Err(ClientError::Api { body, .. }) => Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, NODE_ERROR, body.error)),
-        Err(e) => Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, NODE_UNREACHABLE, format!("node unreachable: {e}"))),
+        Err(error) => Err(VscodeLaunchError::new(StatusCode::BAD_GATEWAY, NODE_UNREACHABLE, format!("node unreachable: {error}"))),
     }
 }
 
@@ -646,14 +640,13 @@ fn safe_launch_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// The message of a launch from a node older than D55: it answers a token and an endpoint, no
-/// ticket (#1064).
+/// The message when the node does not support manager-backed OSE launches.
 pub const NODE_TOO_OLD_FOR_VSCODE: &str =
     "the node of this computer is too old for the DarkPyonix manager's editor server: update ember-node on that computer";
 
 /// The connection of a node's launch, with this server's relay path for computer `id`. The launch
-/// must carry a ticket and an `/ide/` path (a node older than D55 answers neither). Pure, for tests.
-pub fn connection_from_node(id: &str, launch: OseLaunchResponse) -> Result<EmberOseConnection, String> {
+/// must carry a ticket and an `/ide/` path.
+pub fn connection_from_node(id: &str, launch: OseLaunched) -> Result<EmberOseConnection, String> {
     if !safe_launch_id(&launch.launch_id) {
         return Err("the node answered an invalid OSE launch id".into());
     }
@@ -663,40 +656,45 @@ pub fn connection_from_node(id: &str, launch: OseLaunchResponse) -> Result<Ember
     Ok(connection_of(id, &launch.launch_id, launch.path, launch.ticket, launch.ose_commit))
 }
 
-/// The launch of `folder` for `target` on the node of the registered computer `id` (SPEC FR-W4c):
-/// the node asks its manager, and the answer is turned into this server's relay path. An error is
-/// the reason the target is unavailable.
+async fn launch_on_node(computers: &Computers, id: &str, folder: &str, target: OseTarget) -> Result<OseLaunched, WorkError> {
+    let node = computers.work(id).map_err(|error| WorkError::Transport(format!("{error:#}")))?;
+    tokio::time::timeout(NODE_OSE_START_TIMEOUT, node.ide_ose_for(folder, target))
+        .await
+        .map_err(|_| WorkError::Transport("the node did not answer the OSE launch in time".into()))?
+}
+
 async fn node_ose_connection(
     computers: &Computers,
     id: &str,
     folder: &str,
     target: OseTarget,
 ) -> Result<EmberOseConnection, String> {
-    let node = computers.relay_client(id).map_err(|e| format!("{e:#}"))?.with_deadline(NODE_OSE_START_TIMEOUT);
-    match node.ide_ose_for(folder, target).await {
+    match launch_on_node(computers, id, folder, target).await {
         Ok(launch) => connection_from_node(id, launch),
-        Err(ClientError::Api { body, .. }) => Err(body.error),
-        Err(e) => Err(format!("node unreachable: {e}")),
+        Err(WorkError::Refused { message, .. }) => Err(message),
+        Err(error) => Err(format!("node unreachable: {error}")),
     }
 }
 
-/// The relay of a registered computer (SPEC FR-W4c). The node's relay socket is opened first, so
-/// its refusal (unknown launch 404, relay limit 429) and an unreachable node (502) are plain
-/// answers; only then is the client upgraded and the two sockets bridged. A node that refuses
-/// this server itself (401, 403) is [`node_auth_failed`], not its own status.
+/// Open work before upgrading so an unknown launch or a full relay returns an HTTP error.
 async fn node_relay(computers: &Computers, computer: &str, launch_id: &str, ws: WebSocketUpgrade) -> Response {
     if !safe_launch_id(launch_id) {
         return error(StatusCode::NOT_FOUND, format!("unknown OSE launch: {launch_id}"));
     }
-    let node = match computers.relay_client(computer) {
-        Ok(n) => n,
+    let node = match computers.work(computer) {
+        Ok(node) => node,
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e:#}")),
     };
     let upstream = match tokio::time::timeout(NODE_RELAY_OPEN_TIMEOUT, node.ide_ose_relay(launch_id)).await {
-        Ok(Ok(u)) => u,
-        Ok(Err(ClientError::Api { status, .. })) if node_refused_server(status) => return node_auth_failed(computer),
-        Ok(Err(ClientError::Api { status, body })) => {
-            return error(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body.error)
+        Ok(Ok(upstream)) => upstream,
+        Ok(Err(WorkError::Unauthorized)) => return node_auth_failed(computer),
+        Ok(Err(WorkError::Refused { code, message, .. })) => {
+            let status = match code {
+                RefusalCode::NotFound => StatusCode::NOT_FOUND,
+                RefusalCode::Conflict => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            return error(status, message);
         }
         Ok(Err(e)) => return error(StatusCode::BAD_GATEWAY, format!("node unreachable: {e}")),
         Err(_) => return error(StatusCode::BAD_GATEWAY, "node unreachable: the relay did not open in time".into()),
@@ -704,98 +702,52 @@ async fn node_relay(computers: &Computers, computer: &str, launch_id: &str, ws: 
     ws.on_upgrade(move |socket| bridge_node_relay(socket, upstream)).into_response()
 }
 
-/// How a bridged relay ended.
-enum BridgeEnd {
-    /// The client sent a text frame: it is told 1003, as on the local relay.
-    ClientText,
-    /// The node closed, with its close code and reason when it sent one (1011: no OSE to dial).
-    NodeClosed(Option<(u16, String)>),
-    /// The client closed or was cut off (a revoked device, `FR-N3`), or a send failed.
-    Other,
-}
-
-/// Bridges one client relay socket to the node's relay socket, binary frames both ways. The two
-/// directions run under one `tokio::select!`: when either side ends, the other socket is closed
-/// too, so a revoked device's stream (the transport closes it within one heartbeat, `FR-N3`) takes
-/// the node's socket, and with it the node's connection to its manager, down with it. Nothing is
-/// rewritten here or on the node (D55).
-///
-/// Pings are carried across, because the node's idle clock counts every frame of its client: the
-/// client's Ping and Pong go to the node, the node's Ping goes to the client. A client that keeps
-/// alive with WebSocket pings alone therefore stays inside the idle timeout, as on the local
-/// relay. The Pong that answers a Ping is still sent by each socket itself, so it is not
-/// forwarded a second time from the node.
-async fn bridge_node_relay(socket: WebSocket, upstream: OseRelayStream) {
-    use tokio_tungstenite::tungstenite::Message as NodeMessage;
-
+/// When the browser leaves, dropping the work stream closes the node's connection to the manager.
+async fn bridge_node_relay(socket: WebSocket, upstream: OseRelay) {
     let (mut client_tx, mut client_rx) = socket.split();
-    let (mut node_tx, mut node_rx) = upstream.split();
-    let end = {
+    let (mut node_tx, mut node_rx) = upstream.into_split();
+    let close = {
         let up = async {
-            loop {
-                match client_rx.next().await {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        if node_tx.send(NodeMessage::Binary(bytes)).await.is_err() {
-                            return BridgeEnd::Other;
-                        }
-                    }
-                    Some(Ok(Message::Text(_))) => return BridgeEnd::ClientText,
-                    Some(Ok(Message::Ping(payload))) => {
-                        if node_tx.send(NodeMessage::Ping(payload)).await.is_err() {
-                            return BridgeEnd::Other;
-                        }
-                    }
-                    Some(Ok(Message::Pong(payload))) => {
-                        if node_tx.send(NodeMessage::Pong(payload)).await.is_err() {
-                            return BridgeEnd::Other;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return BridgeEnd::Other,
+            while let Some(Ok(message)) = client_rx.next().await {
+                let sent = match message {
+                    Message::Binary(bytes) => node_tx.send_bytes(&bytes).await,
+                    Message::Ping(_) | Message::Pong(_) => node_tx.keepalive().await,
+                    Message::Text(_) => return Some(CloseFrame {
+                        code: 1003,
+                        reason: "text frames are not allowed on the OSE binary relay".into(),
+                    }),
+                    Message::Close(_) => break,
+                };
+                if sent.is_err() {
+                    break;
                 }
             }
+            None
         };
         let down = async {
-            loop {
-                match node_rx.next().await {
-                    Some(Ok(NodeMessage::Binary(bytes))) => {
-                        if client_tx.send(Message::Binary(bytes)).await.is_err() {
-                            return BridgeEnd::Other;
+            while let Ok(Some(event)) = node_rx.next().await {
+                match event {
+                    ose_relay_event::Kind::Data(bytes) => {
+                        if client_tx.send(Message::Binary(bytes.into())).await.is_err() {
+                            break;
                         }
                     }
-                    Some(Ok(NodeMessage::Close(frame))) => {
-                        return BridgeEnd::NodeClosed(
-                            frame.map(|f| (u16::from(f.code), f.reason.as_str().to_string())),
-                        )
-                    }
-                    Some(Ok(NodeMessage::Ping(payload))) => {
-                        if client_tx.send(Message::Ping(payload)).await.is_err() {
-                            return BridgeEnd::Other;
-                        }
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => return BridgeEnd::NodeClosed(None),
+                    ose_relay_event::Kind::ManagerUnavailable(_) => return Some(CloseFrame {
+                        code: 1011,
+                        reason: "cannot connect to the DarkPyonix manager".into(),
+                    }),
                 }
             }
+            None
         };
         tokio::select! {
-            end = up => end,
-            end = down => end,
+            frame = up => frame,
+            frame = down => frame,
         }
     };
-    let close = async {
-        let frame = match end {
-            BridgeEnd::ClientText => Some(CloseFrame {
-                code: 1003,
-                reason: "text frames are not allowed on the OSE binary relay".into(),
-            }),
-            BridgeEnd::NodeClosed(Some((code, reason))) => Some(CloseFrame { code, reason: reason.as_str().into() }),
-            BridgeEnd::NodeClosed(None) | BridgeEnd::Other => None,
-        };
-        // Both at once: a node that hangs must not use up the budget before the client is told.
-        let _ = tokio::join!(node_tx.close(), client_tx.send(Message::Close(frame)));
-    };
-    // A peer that is gone never answers a close: do not wait for it.
-    let _ = tokio::time::timeout(NODE_RELAY_CLOSE_TIMEOUT, close).await;
+    let _ = tokio::time::timeout(NODE_RELAY_CLOSE_TIMEOUT, async {
+        let _ = tokio::join!(node_tx.close(), client_tx.send(Message::Close(close)));
+    }).await;
 }
 
 #[derive(Deserialize)]
@@ -926,10 +878,7 @@ async fn ide_vscode(
     };
     let launch = match &st.computers {
         Some(computers) if on_node => {
-            let answer = match computers.relay_client(&computer.id) {
-                Ok(node) => node.with_deadline(NODE_OSE_START_TIMEOUT).ide_ose_for(&rec.cwd, OseTarget::Vscode).await,
-                Err(e) => Err(ClientError::Transport(format!("{e:#}"))),
-            };
+            let answer = launch_on_node(computers, &computer.id, &rec.cwd, OseTarget::Vscode).await;
             node_vscode_launch(&rec, &computer, server_url.as_deref(), answer)
         }
         // Known only from `EMBER_IDE_COMPUTERS` and not local: no manager to relay to.
@@ -1026,14 +975,13 @@ mod tests {
     /// manager codes pass through.
     #[test]
     fn fr_w4c_node_vscode_pick_answers_the_launch_or_a_coded_error() {
-        use ember_network::node_proto::ErrorBody;
         let dir = tempfile::tempdir().unwrap();
         let rec = record(dir.path());
         let computer = IdeComputer {
             id: "c1".into(), name: "box".into(), ide: ComputerIde::default(), aliases: vec![], named: true,
         };
         let id = "0123456789abcdef0123456789abcdef".to_string();
-        let ok = OseLaunchResponse {
+        let ok = OseLaunched {
             launch_id: id.clone(), path: "/ide/ose/".into(), ticket: "tkt".into(), ose_commit: Some("abc".into()),
         };
         let launch = node_vscode_launch(&rec, &computer, Some("http://s"), Ok(ok)).unwrap();
@@ -1047,32 +995,24 @@ mod tests {
             })
         );
 
-        let api = |status: u16, code: ErrorCode, error: &str| ClientError::Api {
-            status,
-            body: ErrorBody { code, error: error.into(), actual_sha256: None, errno: None },
+        let refusal = |code, message: &str| WorkError::Refused {
+            code, message: message.into(), errno: String::new(),
         };
-        // A node older than D55: a token and an endpoint, which decode to an empty ticket.
-        let old: OseLaunchResponse = serde_json::from_value(serde_json::json!({
-            "launch_id": id, "endpoint": "http://127.0.0.1:1", "connection_token": "p".repeat(64)
-        }))
-        .unwrap();
         let cases = [
-            (Ok(old), StatusCode::BAD_GATEWAY, NODE_TOO_OLD_FOR_VSCODE_CODE),
-            (Err(api(503, ErrorCode::ManagerNotInstalled, "no manager")), StatusCode::SERVICE_UNAVAILABLE, MANAGER_NOT_INSTALLED),
-            (Err(api(503, ErrorCode::OseNotInstalled, "no ose")), StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED),
-            (Err(api(503, ErrorCode::Internal, "old node without a binary")), StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED),
-            (Err(api(502, ErrorCode::ManagerUnreachable, "down")), StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE),
-            (Err(api(502, ErrorCode::ManagerError, "refused")), StatusCode::BAD_GATEWAY, MANAGER_ERROR),
-            (Err(ClientError::Transport("refused".into())), StatusCode::BAD_GATEWAY, NODE_UNREACHABLE),
-            (Err(ClientError::Timeout(NODE_OSE_START_TIMEOUT)), StatusCode::BAD_GATEWAY, NODE_UNREACHABLE),
-            (Err(api(401, ErrorCode::Unauthorized, "bad token")), StatusCode::BAD_GATEWAY, NODE_AUTH_FAILED),
-            (Err(api(403, ErrorCode::ForbiddenPath, "outside the allowed roots")), StatusCode::BAD_GATEWAY, NODE_ERROR),
+            (Err(refusal(RefusalCode::UnknownKind, "old node")), StatusCode::BAD_GATEWAY, NODE_TOO_OLD_FOR_VSCODE_CODE),
+            (Err(refusal(RefusalCode::ManagerNotInstalled, "no manager")), StatusCode::SERVICE_UNAVAILABLE, MANAGER_NOT_INSTALLED),
+            (Err(refusal(RefusalCode::OseNotInstalled, "no ose")), StatusCode::SERVICE_UNAVAILABLE, OSE_NOT_INSTALLED),
+            (Err(refusal(RefusalCode::ManagerUnreachable, "down")), StatusCode::BAD_GATEWAY, MANAGER_UNREACHABLE),
+            (Err(refusal(RefusalCode::ManagerError, "refused")), StatusCode::BAD_GATEWAY, MANAGER_ERROR),
+            (Err(WorkError::Transport("refused".into())), StatusCode::BAD_GATEWAY, NODE_UNREACHABLE),
+            (Err(WorkError::Unauthorized), StatusCode::BAD_GATEWAY, NODE_AUTH_FAILED),
+            (Err(refusal(RefusalCode::ForbiddenPath, "outside the allowed roots")), StatusCode::BAD_GATEWAY, NODE_ERROR),
         ];
         for (answer, status, code) in cases {
             let e = node_vscode_launch(&rec, &computer, None, answer).unwrap_err();
             assert_eq!((e.status, e.code), (status, code), "{e:?}");
         }
-        let forbidden = node_vscode_launch(&rec, &computer, None, Err(api(403, ErrorCode::ForbiddenPath, "outside the allowed roots"))).unwrap_err();
+        let forbidden = node_vscode_launch(&rec, &computer, None, Err(refusal(RefusalCode::ForbiddenPath, "outside the allowed roots"))).unwrap_err();
         assert_eq!(forbidden.error, "outside the allowed roots");
     }
 
@@ -1081,15 +1021,15 @@ mod tests {
     #[test]
     fn fr_w4c_node_launch_needs_a_ticket() {
         let id = "0123456789abcdef0123456789abcdef".to_string();
-        let ok = OseLaunchResponse { launch_id: id.clone(), path: "/ide/ose/".into(), ticket: "t".into(), ose_commit: None };
+        let ok = OseLaunched { launch_id: id.clone(), path: "/ide/ose/".into(), ticket: "t".into(), ose_commit: None };
         let conn = connection_from_node("c1", ok.clone()).unwrap();
         assert_eq!(
             serde_json::to_value(&conn).unwrap(),
             serde_json::json!({ "relay": format!("/api/computers/c1/ide/relay/{id}"), "path": "/ide/ose/", "ticket": "t" })
         );
-        let no_ticket = OseLaunchResponse { ticket: String::new(), ..ok.clone() };
+        let no_ticket = OseLaunched { ticket: String::new(), ..ok.clone() };
         assert_eq!(connection_from_node("c1", no_ticket), Err(NODE_TOO_OLD_FOR_VSCODE.to_string()));
-        let bad = OseLaunchResponse { launch_id: "../x".into(), ..ok };
+        let bad = OseLaunched { launch_id: "../x".into(), ..ok };
         assert!(connection_from_node("c1", bad).is_err());
     }
 

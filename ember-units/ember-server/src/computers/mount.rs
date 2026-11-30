@@ -53,7 +53,7 @@ pub mod nfs;
 pub mod remote_fs;
 
 use cmd::{MountPoint, Os};
-use remote_fs::{CacheConfig, FsErr, NodeFs, RemoteFs, ROOT_ID};
+use remote_fs::{CacheConfig, FileKind, FsErr, NodeFs, RemoteFs, WorkFs, ROOT_ID};
 
 /// Whether this build mounts with FUSE: the `mount-fuse` feature on an OS where the platform
 /// driver has FUSE (Linux).
@@ -295,17 +295,16 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
 // ---------------------------------------------------------------------------------------------
 // Orchestration
 
-/// Opens the node file API for a computer; the `Duration` is the per-request deadline.
+/// Opens a computer's files for the mount; the `Duration` is the per-request deadline.
 pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc<dyn NodeFs>> + Send + Sync>;
 
-/// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
-/// over the transport through `dialer` (FR-X9h),
-/// with every request bounded by the deadline
-/// ([`ember_network::node_proto::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
-/// get one with the server's own dialer.
+/// A computer's files as file work ([`WorkFs`], FR-X9j) on its work client
+/// ([`super::work_client`]): over the transport through `dialer` (FR-X9h), with every call
+/// bounded by the deadline. Use [`super::Computers::node_fs`] to get one with the server's own
+/// dialer.
 pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {
-        Ok(Arc::new(super::node_client(c, dialer.as_ref())?.with_deadline(timeout)))
+        Ok(Arc::new(WorkFs::new(super::work_client(c, dialer.as_ref())?, timeout)))
     })
 }
 
@@ -467,7 +466,7 @@ impl ProjectMounts {
             .map_err(|e| MountError::Unreachable { computer: computer.name.clone(), error: format!("{e:#}") })?;
         let fs = Arc::new(RemoteFs::new(node, root.to_path_buf(), self.settings.cache.clone()));
         match fs.getattr(ROOT_ID).await {
-            Ok(a) if a.kind == ember_network::node_proto::FileKind::Dir => {}
+            Ok(a) if a.kind == FileKind::Dir => {}
             Ok(_) => return Err(MountError::NotADirectory { path: root.into(), computer: computer.name.clone() }),
             Err(FsErr::NoEnt) => {
                 return Err(MountError::MissingOnNode { path: root.into(), computer: computer.name.clone() })

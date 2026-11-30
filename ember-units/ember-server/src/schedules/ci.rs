@@ -4,7 +4,7 @@
 //! "branch"?}`. The [`CiWatcher`] polls a [`CiSource`] for each project that has such a schedule
 //! (unpaused), every [`POLL_SECS`] seconds by default (`EMBER_CI_POLL_SECS`). The source answers
 //! the project's repository and its recent failed runs; the real one is [`NodeCiSource`], which
-//! asks the project's computer `POST /git/github` with `failed_runs: true` through the same path
+//! asks the project's computer GitHub work with `failed_runs: true` through the same path
 //! as the Home GitHub card (`api::integrations`, FR-G13), so it uses that computer's `gh` and
 //! Ember stores no token. There is no webhook (no public endpoint is assumed) [provisional, #759].
 //!
@@ -159,7 +159,7 @@ impl CiWatcher {
     }
 }
 
-/// The real source: the project's computer's `gh`, through `POST /git/github` (FR-G13). The
+/// The real source: the project's computer's `gh`, through GitHub work (FR-G13). The
 /// project's repository is the working directory of its newest unarchived session on that
 /// session's computer, as in `api::integrations`.
 pub struct NodeCiSource {
@@ -184,17 +184,12 @@ impl NodeCiSource {
             Some(sc) => sc.computer_id,
             None => p.computers.iter().find(|c| *c != LOCAL).cloned().unwrap_or_else(|| LOCAL.to_string()),
         };
-        let body = json!({ "repo": rec.cwd, "failed_runs": true });
-        let path = "/git/github";
-        // The local computer's node answers like a registered one (FR-D1).
-        let (status, bytes) = self
-            .computers
-            .relay_client(&computer_id)?
-            .post_raw(path, &body)
-            .await
-            .map_err(|e| anyhow::anyhow!("computer {computer_id}: {e}"))?;
+        use ember_network::work::git::{GitOperation, Request};
+        let request = Request::new(GitOperation::Github, rec.cwd, json!({"failed_runs": true}))?;
+        let client = self.computers.work(&computer_id)?.serving(rec.agent.as_str(), rec.id);
+        let (status, value) = client.git(request).await?;
         anyhow::ensure!(status == 200, "node answered {status}");
-        parse_node_answer(&serde_json::from_slice(&bytes)?)
+        parse_node_answer(&value)
     }
 }
 
@@ -204,7 +199,7 @@ impl CiSource for NodeCiSource {
     }
 }
 
-/// The node's `/git/github` answer as a report. A node too old to list failed runs is an error,
+/// The node's GitHub work answer as a report. A node too old to list failed runs is an error,
 /// not "no failures".
 pub fn parse_node_answer(v: &Value) -> anyhow::Result<CiReport> {
     let runs = v["failed_runs"].as_array().ok_or_else(|| anyhow::anyhow!("the node did not list failed runs (update ember-node)"))?;

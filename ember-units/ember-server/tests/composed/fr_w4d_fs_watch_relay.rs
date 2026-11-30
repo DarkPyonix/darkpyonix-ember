@@ -1,16 +1,17 @@
-//! FR-W4d (#460): `GET /api/computers/{id}/fs/watch` relays the node's file watch socket, with
-//! the gates of the other fs relay routes. A real `ember_node` registered by its peer id and
-//! reached over the in-memory transport (FR-X9h), a real server listener, and the in-memory
-//! transport for the device paths. The node's own TCP listener is used only by the test to compare
-//! with a direct socket.
+//! FR-W4d (#460), FR-X9j: `GET /api/computers/{id}/fs/watch` relays each watch as `FsWatch` work
+//! on the node, with the gates of the other fs relay routes. A real `ember_node` registered by its
+//! peer id and reached over the in-memory transport (FR-X9h), a real server listener, and the
+//! in-memory transport for the device paths. The test also reaches the node's work directly, to
+//! see a watch given back.
 //!
 //! File system event timing varies, so every wait polls with a generous bound.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ember_node::api::{self, Node};
-use ember_network::node_proto::client::NodeClient;
+use ember_network::work::client::WorkClient;
+use ember_network::work::FsWatch;
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_node::fs_watch::WatchLimits;
 use ember_server::computers::{self, Computers, Registry};
@@ -37,8 +38,10 @@ struct Fx {
     cid: String,
     root: std::path::PathBuf,
     outside: std::path::PathBuf,
-    node: NodeClient,
+    /// The node's work client, straight from the test (bypassing the server).
+    work: WorkClient,
     app: axum::Router,
+    computers: Arc<Computers>,
     store: Arc<Store>,
     _mem: MemNet,
     _dir: tempfile::TempDir,
@@ -53,21 +56,19 @@ async fn fx(limits: WatchLimits) -> Fx {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_watch_limits(limits);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node.clone()));
     let mem = MemNet::new();
     let peer = mem.serve(node).addr;
+    let work = WorkClient::new(mem.dialer(), peer.clone());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let computers = mem.computers(Registry::new(store.clone()));
     let cid = computers.register("box", &peer).unwrap().id;
-    let app = computers::fs::router(computers);
+    let app = computers::fs::router(computers.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("127.0.0.1:{}", l.local_addr().unwrap().port());
     let served = app.clone();
     tokio::spawn(async move { axum::serve(l, served).await.unwrap() });
-    Fx { base, cid, root, outside, node: NodeClient::new(&node_url, TOKEN).unwrap(), app, store, _mem: mem, _dir: dir }
+    Fx { base, cid, root, outside, work, app, computers, store, _mem: mem, _dir: dir }
 }
 
 async fn send<S>(ws: &mut S, v: Value)
@@ -124,11 +125,33 @@ async fn fr_w4d_relay_round_trip_to_a_node() {
 
     send(&mut ws, json!({ "op": "watch", "id": 2, "path": f.outside, "recursive": true })).await;
     let refused = until(&mut ws, "the refusal", |v| v["id"] == 2).await;
-    assert_eq!(refused["code"], "forbidden_path", "the node's answer passes unchanged: {refused}");
+    assert_eq!(refused["code"], "forbidden_path", "the node's refusal: {refused}");
 
     // A binary frame ends the relay.
     ws.send(Message::Binary(vec![1, 2, 3].into())).await.unwrap();
     assert!(next(&mut ws, BOUND).await.is_none(), "the socket stayed open after a binary frame");
+}
+
+#[tokio::test]
+async fn fr_w4d_relay_answers_duplicate_ids_unknown_watches_and_its_per_socket_cap() {
+    let f = fx(WatchLimits::default()).await;
+    let app = computers::fs_watch::router_with(f.computers.clone(), 4, 2);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = l.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{base}/api/computers/{}/fs/watch", f.cid)).await.unwrap();
+    send(&mut ws, json!({ "op": "watch", "id": 1, "path": f.root, "recursive": true })).await;
+    assert_eq!(until(&mut ws, "watching 1", |v| v["id"] == 1).await["op"], "watching");
+    send(&mut ws, json!({ "op": "watch", "id": 1, "path": f.root, "recursive": true })).await;
+    assert_eq!(until(&mut ws, "the duplicate", |v| v["id"] == 1).await["code"], "duplicate_id");
+    send(&mut ws, json!({ "op": "watch", "id": 2, "path": f.root, "recursive": false })).await;
+    assert_eq!(until(&mut ws, "watching 2", |v| v["id"] == 2).await["op"], "watching");
+    send(&mut ws, json!({ "op": "watch", "id": 3, "path": f.root, "recursive": true })).await;
+    assert_eq!(until(&mut ws, "the cap", |v| v["id"] == 3).await["code"], "too_many_watches");
+    send(&mut ws, json!({ "op": "unwatch", "id": 2 })).await;
+    assert_eq!(until(&mut ws, "unwatched", |v| v["id"] == 2).await["op"], "unwatched");
+    send(&mut ws, json!({ "op": "unwatch", "id": 2 })).await;
+    assert_eq!(until(&mut ws, "unknown", |v| v["id"] == 2).await["code"], "unknown_watch");
 }
 
 #[tokio::test]
@@ -226,18 +249,13 @@ async fn fr_w4d_relay_full_device_works_and_a_revoke_ends_both_sockets() {
     }
     assert!(started.elapsed() <= HEARTBEAT + Duration::from_secs(1), "ended after {:?}", started.elapsed());
 
-    // The node socket closed too: its watch was given back.
-    let mut direct = f.node.fs_watch_socket().await.unwrap();
+    // The watch stream ended too: its watch was given back on the node.
     let deadline = Instant::now() + BOUND;
-    let mut id = 1;
     loop {
-        send(&mut direct, json!({ "op": "watch", "id": id, "path": f.root, "recursive": true })).await;
-        let v = until(&mut direct, "an answer", |v| v["id"] == id).await;
-        if v["op"] == "watching" {
-            break;
+        match f.work.fs_watch(FsWatch { path: f.root.display().to_string(), recursive: true }).await {
+            Ok(_) => break,
+            Err(e) => assert!(Instant::now() < deadline, "the relayed watch kept its place: {e}"),
         }
-        assert!(Instant::now() < deadline, "the relayed node socket kept its watch: {v}");
-        id += 1;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

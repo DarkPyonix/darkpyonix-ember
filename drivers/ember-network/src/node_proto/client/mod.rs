@@ -21,13 +21,13 @@
 //! # async fn demo() -> Result<(), ember_network::node_proto::client::ClientError> {
 //! use ember_network::node_proto::client::NodeClient;
 //! let node = NodeClient::new("http://127.0.0.1:8741", "secret")?;
-//! let file = node.read_file("/home/me/project/README.md").await?;
-//! println!("{} bytes, sha256 {:?}", file.size, file.sha256);
+//! let env = node.env().await?;
+//! println!("{} on {}", env.hostname, env.os);
 //! # Ok(()) }
 //! ```
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::transport::{Dialer, PeerAddr};
@@ -48,14 +48,9 @@ use tokio_tungstenite::WebSocketStream;
 use crate::node_proto::wire::*;
 use crate::node_proto::NODE_SERVICE;
 
-mod editor_settings;
-mod egress;
 mod exec_server;
-mod ose;
 
-pub use egress::{bridge, EgressStream};
 pub use exec_server::ExecServerStream;
-pub use ose::OseRelayStream;
 
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";
@@ -69,8 +64,6 @@ pub type NodeIo = Box<dyn NodeStream>;
 
 type Ws = WebSocketStream<NodeIo>;
 
-/// The node's file watch WebSocket (`FR-W4d`).
-pub type FsWatchSocket = WebSocketStream<NodeIo>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -96,7 +89,7 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// The portable errno name of a failed file operation (`ENOENT`, `ENOTEMPTY`, …).
+    /// The portable errno name of a failed operation (`ENOENT`, `ENOTEMPTY`, …).
     pub fn errno(&self) -> Option<&str> {
         match self {
             ClientError::Api { body, .. } => body.errno.as_deref(),
@@ -126,16 +119,6 @@ impl ClientError {
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
             ClientError::Api { body, .. } => Some(body.code),
-            _ => None,
-        }
-    }
-
-    /// For a failed write precondition: `Some(current hash or None if absent)`.
-    pub fn precondition_actual(&self) -> Option<Option<&str>> {
-        match self {
-            ClientError::Api { body, .. } if body.code == ErrorCode::PreconditionFailed => {
-                Some(body.actual_sha256.as_deref())
-            }
             _ => None,
         }
     }
@@ -351,7 +334,7 @@ impl NodeClient {
     }
 
     /// POST `body` to `path` and return the node's status and body untouched, success or not.
-    /// For relays that forward a request as is (the server's `/projects/{name}/git/...`, FR-G4).
+    /// For relays that forward a request as is, such as editor extension operations.
     pub async fn post_raw(&self, path: &str, body: &serde_json::Value) -> Result<(u16, Vec<u8>)> {
         let raw = self.send(Method::POST, path, Some(Self::json(body)), true).await?;
         Ok((raw.status.as_u16(), raw.body.to_vec()))
@@ -443,85 +426,6 @@ impl NodeClient {
         }
     }
 
-    /// Listening TCP ports of processes under this node's terminals and jobs (FR-P7).
-    pub async fn ports(&self) -> Result<PortsResponse> {
-        self.get("/ports").await
-    }
-
-    pub async fn stat(&self, path: impl AsRef<Path>) -> Result<Stat> {
-        self.post("/fs/stat", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    /// Read a whole file (up to [`MAX_READ`]) with its hash.
-    pub async fn read_file(&self, path: impl AsRef<Path>) -> Result<ReadResponse> {
-        self.read(&ReadRequest { path: path.as_ref().into(), offset: 0, len: None, hash: true }).await
-    }
-
-    pub async fn read(&self, req: &ReadRequest) -> Result<ReadResponse> {
-        self.post("/fs/read", req).await
-    }
-
-    pub async fn write(&self, req: &WriteRequest) -> Result<WriteResponse> {
-        self.post("/fs/write", req).await
-    }
-
-    /// Write `data`, optionally only if the file is unchanged since it was read with `expect`.
-    pub async fn write_file(
-        &self,
-        path: impl AsRef<Path>,
-        data: impl Into<Vec<u8>>,
-        expect: Option<Expect>,
-    ) -> Result<WriteResponse> {
-        self.write(&WriteRequest { path: path.as_ref().into(), data: data.into(), expect, create_parents: false })
-            .await
-    }
-
-    pub async fn list(&self, path: impl AsRef<Path>) -> Result<ListResponse> {
-        self.post("/fs/list", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    /// Like [`NodeClient::stat`] but a final symbolic link is described, not followed.
-    pub async fn lstat(&self, path: impl AsRef<Path>) -> Result<Stat> {
-        self.post("/fs/lstat", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    pub async fn readlink(&self, path: impl AsRef<Path>) -> Result<ReadlinkResponse> {
-        self.post("/fs/readlink", &PathRequest { path: path.as_ref().into() }).await
-    }
-
-    pub async fn symlink(&self, path: impl AsRef<Path>, target: impl AsRef<Path>) -> Result<Stat> {
-        self.post("/fs/symlink", &SymlinkRequest { path: path.as_ref().into(), target: target.as_ref().into() })
-            .await
-    }
-
-    pub async fn mkdir(&self, req: &MkdirRequest) -> Result<Stat> {
-        self.post("/fs/mkdir", req).await
-    }
-
-    pub async fn remove(&self, path: impl AsRef<Path>, recursive: bool) -> Result<()> {
-        let body = RemoveRequest { path: path.as_ref().into(), recursive };
-        self.no_content(Method::POST, "/fs/remove", Some(Self::json(&body))).await
-    }
-
-    pub async fn rename(&self, req: &RenameRequest) -> Result<()> {
-        self.no_content(Method::POST, "/fs/rename", Some(Self::json(req))).await
-    }
-
-    pub async fn setattr(&self, req: &SetAttrRequest) -> Result<Stat> {
-        self.post("/fs/setattr", req).await
-    }
-
-    pub async fn pwrite(&self, path: impl AsRef<Path>, offset: u64, data: impl Into<Vec<u8>>) -> Result<Stat> {
-        self.post("/fs/pwrite", &PwriteRequest { path: path.as_ref().into(), offset, data: data.into() }).await
-    }
-
-    pub async fn glob(&self, req: &GlobRequest) -> Result<GlobResponse> {
-        self.post("/fs/glob", req).await
-    }
-
-    pub async fn grep(&self, req: &GrepRequest) -> Result<GrepResponse> {
-        self.post("/fs/grep", req).await
-    }
 
     pub async fn start_job(&self, req: &JobRequest) -> Result<JobInfo> {
         self.post("/jobs", req).await
@@ -550,13 +454,6 @@ impl NodeClient {
     /// Subscribe to node events with `seq > after` (0 for everything still in history).
     pub async fn events(&self, after: u64) -> Result<EventStream> {
         Ok(EventStream { ws: self.websocket(&format!("/events?after={after}")).await? })
-    }
-
-    /// Open the file watch socket (`GET /fs/watch`, SPEC `FR-W4d`, #460). The frames are the
-    /// JSON text frames of the node's `fs_watch` module; the server relays them unchanged, so this hands
-    /// out the raw socket.
-    pub async fn fs_watch_socket(&self) -> Result<FsWatchSocket> {
-        self.websocket("/fs/watch").await
     }
 
     // -----------------------------------------------------------------------------------------

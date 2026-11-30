@@ -1,5 +1,5 @@
 /* Ember editor screen (D32): the plain Ember island style (rounded panels, tabs, tool windows) with JetBrains-style 40px icon stripes on both sides, owner decision 2026-10-25. Palette and type tokens come from style.css. */
-.ed{--row:30px;--tabh:40px;--twh:44px;--stw:calc(40px + var(--gap));--toph:36px;--sbh:32px;--gap:var(--sp2);--rad:var(--r-lg);--code-lh:22px;--code-fs:13px;--tree-ind:16px;
+.ed{--row:30px;--tabh:40px;--twh:44px;--sti:5px;--stw:calc(30px + 2 * var(--sti) - var(--gap));--toph:36px;--sbh:32px;--gap:var(--sp2);--rad:var(--r-lg);--code-lh:22px;--code-fs:13px;--tree-ind:16px;
  display:grid;height:100vh;overflow:hidden;background:var(--bg);gap:var(--gap);padding:0;
  grid-template-columns:var(--stw) 280px minmax(0,1fr) var(--stw);grid-template-rows:var(--toph) minmax(0,1fr) 260px var(--sbh);
  grid-template-areas:"top top top top" "sl left main sr" "sl bot bot sr" "st st st st"}
@@ -25,8 +25,8 @@
 /* stripes */
 .ed-stripe{display:flex;flex-direction:column;align-items:center;gap:var(--sp1);padding:var(--sp2) 0;min-height:0;overflow:hidden}
 .ed-rail{grid-area:sl;display:flex;flex-direction:column;min-height:0}.ed-stripe-l{flex:1}.ed-stripe-r{grid-area:sr}.ed-stripe-b{justify-content:flex-end}
-/* The grid gap sits on the inner side of each stripe, so the outer side gets the same space and the buttons centre between the window edge and the tool window. */
-.ed-rail{padding-left:var(--gap)}.ed-stripe.ed-stripe-r{padding-right:var(--gap)}
+/* A stripe button sits --sti from the window edge and --sti from the tool window: the stripe reaches into the grid gap beside it, so the gap does not add to the inner side. */
+.ed-rail{padding-left:var(--sti);margin-right:calc(var(--sti) - var(--gap))}.ed-stripe.ed-stripe-r{padding-right:var(--sti);margin-left:calc(var(--sti) - var(--gap))}
 .ed-sb{width:44px;min-height:44px;border:0;border-radius:var(--r);background:none;color:var(--text-2);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 0}
 .ed-sb .ed-sbl{font-size:10px;line-height:12px}
 .ed-sb:hover{background:var(--hover)}

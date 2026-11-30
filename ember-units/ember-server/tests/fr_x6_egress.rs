@@ -1,5 +1,5 @@
 //! FR-X6 / INTENT D19: the agent CLI's API traffic leaves through the session's current
-//! computer. A loopback HTTP CONNECT proxy per session tunnels over the node's `/egress`
+//! computer. A loopback HTTP CONNECT proxy per session tunnels over the node's egress work
 //! (in-process fake nodes here; a node that denies loopback shows up as 403, so the status tells
 //! which node dialled). The nodes are real nodes on the in-memory transport, reached through the
 //! server's dialer (FR-X9h).
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use ember_node::api::Node;
-use ember_network::node_proto::client::NodeClient;
+use ember_network::work::client::WorkClient;
 use ember_node::config::NodeConfig;
 use ember_node::egress::EgressPolicy;
 use ember_server::agents::{AcpName, AgentKind};
@@ -26,13 +26,13 @@ use mem_node::MemNet;
 const TOKEN: &str = "node-token";
 
 /// A node; `deny_loopback` makes its egress refuse 127.0.0.0/8 (the "wrong" computer in tests).
-async fn start_node(mem: &MemNet, deny_loopback: bool) -> NodeClient {
+async fn start_node(mem: &MemNet, deny_loopback: bool) -> WorkClient {
     let mut cfg = NodeConfig::new(TOKEN, vec![std::env::temp_dir()]);
     if deny_loopback {
         cfg.egress = EgressPolicy::with_deny_list("loopback").unwrap();
     }
     let node = mem.serve(Node::new(cfg).unwrap());
-    NodeClient::over_transport(mem.dialer(), node.addr)
+    WorkClient::new(mem.dialer(), node.addr)
 }
 
 async fn echo() -> SocketAddr {
@@ -85,7 +85,7 @@ async fn echoes(s: &mut TcpStream) {
     assert_eq!(&got, b"ping");
 }
 
-fn route_to(current: Arc<Mutex<Option<NodeClient>>>) -> Route {
+fn route_to(current: Arc<Mutex<Option<WorkClient>>>) -> Route {
     Arc::new(move |_sid| Ok(current.lock().unwrap().clone()))
 }
 

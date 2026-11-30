@@ -16,6 +16,7 @@ message Work {
   oneof kind {
     Describe describe = 1;
     ListPorts list_ports = 70;
+    EgressOpen egress = 71;
     ExecStart exec = 10;
     TermCreate term_create = 20;
     TermList term_list = 21;
@@ -79,6 +80,7 @@ message Input {
     // End the work: an exec is killed, an attach detaches. A stream lost without Cancel
     // leaves a running exec detached for re-attach by its work id.
     Cancel cancel = 1;
+    PipeFrame pipe = 71;
     ExecInput exec = 10;
     TermInput term = 24;
     // The bytes of an FsWrite or FsPwrite, in order, at most MAX_CHUNK each.
@@ -91,6 +93,8 @@ message Input {
 message Output {
   oneof kind {
     Refused refused = 1;
+    PipeReady pipe_ready = 71;
+    PipeFrame pipe = 72;
     NodeDescription description = 2;
     PortList port_list = 70;
     ExecEvent exec = 10;
@@ -180,6 +184,20 @@ enum NodeKind {
   COMPUTER_USE = 2;
   MOBILE_USE = 3;
   BROWSER_USE = 4;
+}
+
+// ------------------------------------------------------------------------------------------
+// Bidirectional stream to the node's SOCKS5 exit. The admitted server runs the SOCKS client.
+message EgressOpen {}
+
+message PipeReady {}
+
+message PipeFrame {
+  oneof kind {
+    bytes data = 1;
+    // No more bytes will be sent in this direction. The other direction stays open.
+    Empty eof = 2;
+  }
 }
 
 // ------------------------------------------------------------------------------------------

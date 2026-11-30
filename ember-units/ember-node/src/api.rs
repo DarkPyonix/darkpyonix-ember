@@ -9,7 +9,6 @@
 //! | GET  | `/health` | → [`Health`] (no auth) |
 //! | GET  | `/env` | → [`EnvInfo`] |
 //! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
-//! | GET (WS) | `/egress` | one proxied TCP connection as a raw SOCKS5 byte stream ([`crate::egress`]; 403 when disabled) |
 //! | POST | `/jobs` | [`JobRequest`] → [`JobInfo`] |
 //! | GET  | `/jobs` | → `[JobInfo]` |
 //! | GET  | `/jobs/{id}?tail=<bytes>` | → [`JobDetail`] |
@@ -39,7 +38,7 @@
 //! The router is transport-agnostic: [`serve`] accepts any [`axum::serve::Listener`], so the same
 //! API runs over TCP and over the peer-to-peer transport ([`crate::transport`], service
 //! `ember-node`, peer allow-list in front). The remote browser's SOCKS5 egress (FR-R1) is the
-//! `/egress` route, so it rides the same authenticated connection; an optional plain SOCKS5
+//! egress work service, which admits only the enrolled server; an optional plain SOCKS5
 //! listener is in [`crate::egress`].
 
 use std::sync::Arc;
@@ -236,7 +235,6 @@ fn routes() -> Router<Node> {
         // FR-G7 routes begin.
         // FR-G7 routes end.
         .route("/exec-server", get(crate::exec_server::ws))
-        .route("/egress", get(crate::egress::ws))
         .route("/jobs", get(list_jobs).post(start_job))
         .route("/jobs/{id}", get(get_job).delete(remove_job))
         .route("/jobs/{id}/kill", post(kill_job))

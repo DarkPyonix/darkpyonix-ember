@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use prost::Message;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
 
@@ -251,6 +251,15 @@ impl WorkClient {
             }
         };
         WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
+    }
+
+    /// Opens one SOCKS5 byte tunnel to the selected computer.
+    pub async fn open_egress(&self) -> Result<Pipe> {
+        let mut stream = self.start(work::Kind::Egress(super::EgressOpen {})).await?;
+        match stream.read().await? {
+            output::Kind::PipeReady(_) => Ok(Pipe(stream)),
+            other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
+        }
     }
 
     /// Sends a bounded Git request and reads its protobuf reply.
@@ -586,6 +595,72 @@ async fn read_output(reader: &mut FrameReader, recv: &mut RecvHalf) -> Result<Op
         Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
         Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
         Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+    }
+}
+
+/// One admitted byte tunnel. Dropping it closes the work stream.
+pub struct Pipe(WorkStream);
+
+impl Pipe {
+    /// Copy both directions concurrently, translating each local EOF into a typed half-close.
+    pub async fn bridge<IO: tokio::io::AsyncRead + tokio::io::AsyncWrite>(self, io: IO) -> std::io::Result<()> {
+        let (read, write) = tokio::io::split(io);
+        let WorkStream { conn: _connection, send, recv, writer, reader } = self.0;
+        tokio::try_join!(
+            super::pipe::send_input(read, send, writer),
+            super::pipe::receive_output(recv, write, reader),
+        )?;
+        Ok(())
+    }
+
+    /// Exposes the tunnel as a byte stream and closes it when that stream is dropped.
+    pub fn into_io(self) -> PipeIo {
+        let (io, remote) = tokio::io::duplex(2 * super::MAX_CHUNK);
+        let task = tokio::spawn(async move {
+            if let Err(error) = self.bridge(remote).await {
+                tracing::debug!("node work tunnel ended: {error}");
+            }
+        });
+        PipeIo { io, task }
+    }
+}
+
+pub struct PipeIo {
+    io: tokio::io::DuplexStream,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for PipeIo {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AsyncRead for PipeIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PipeIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 

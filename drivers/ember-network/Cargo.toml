@@ -60,7 +60,7 @@ node-client = [
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
 # The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
 # the types from the descriptors it returns.
-work = ["dep:serde_json", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
+work = ["dep:anyhow", "dep:serde_json", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
 
 [dependencies]
 async-trait = "0.1"

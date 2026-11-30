@@ -25,6 +25,8 @@ pub use v1::*;
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 pub mod git;
+pub mod pipe;
+pub mod socks5;
 
 /// The schema package this crate speaks, as [`NodeDescription::versions`] lists it.
 pub const VERSION: &str = "ember.work.v1";
@@ -172,6 +174,7 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output
 /// messages. These kinds also open bulk streams (SPEC `FR-X9g`). A new kind has to answer here.
 pub fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
+        work::Kind::Egress(_) => true,
         work::Kind::Git(_) => true,
         work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
         work::Kind::ListPorts(_)
@@ -368,6 +371,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         }
         (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
+        (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
         (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_), kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_))) => {
             Ok(kind)
@@ -381,6 +385,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
     match work {
         work::Kind::Describe(_) => "describe",
         work::Kind::ListPorts(_) => "list_ports",
+        work::Kind::Egress(_) => "egress",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
         work::Kind::TermList(_) => "term_list",

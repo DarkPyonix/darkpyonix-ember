@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use ember_node::api::{self, Node};
 use ember_node::config::NodeConfig;
-use ember_node::proto::MAX_READ;
+use ember_network::node_proto::MAX_READ;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::auth::{self, ServerAuth};

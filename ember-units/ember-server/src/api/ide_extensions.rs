@@ -12,7 +12,7 @@
 //! node's `DELETE /ide/extensions/{extension}`, with the node's status and body returned unchanged
 //! (502 when the node does not answer; a 401 or 403 of the node, which refuses this server and not
 //! the caller, is 502 `node_auth_failed`). An unknown computer is 404. The id and version are
-//! checked against a strict pattern (`ose::extension_spec`): no VSIX paths, no URLs, nothing
+//! checked against a strict pattern (`ember_network::node_proto::editor::extension_spec`): no VSIX paths, no URLs, nothing
 //! that starts with `-`. The OSE binary runs directly (no shell) with the computer's data dir;
 //! at most one install or uninstall per computer runs at a time (a second answers 409); a run is
 //! killed after 120 s (child and process group). The OSE child gets a cleared environment
@@ -43,7 +43,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::computers::{Computers, LOCAL};
-use crate::ose::{extension_spec, valid_computer_id, InstallError, OseManager};
+use ember_node::ose::{valid_computer_id, InstallError, OseManager};
+use ember_network::node_proto::editor::extension_spec;
 
 /// The gallery the OSE installs from (`.github/scripts/ose/README.md`, `extensionsGallery`).
 pub const OPEN_VSX: &str = "https://open-vsx.org";
@@ -279,7 +280,7 @@ fn place(st: &St, computer: &str) -> Place {
 /// Longest wait for a forwarded install: the node's own 120 s run limit plus the round trip.
 const NODE_INSTALL_TIMEOUT: Duration = Duration::from_secs(150);
 
-fn node_response(computer: &str, res: Result<(u16, Vec<u8>), ember_node::client::ClientError>) -> Response {
+fn node_response(computer: &str, res: Result<(u16, Vec<u8>), ember_network::node_proto::client::ClientError>) -> Response {
     match res {
         // The node refused this server (a stale node token), not the caller: never its 401.
         Ok((status, _)) if super::ide::node_refused_server(status) => super::ide::node_auth_failed(computer),
@@ -328,7 +329,7 @@ async fn uninstall_on_node(st: &St, computer: &str, extension: &str) -> Response
 fn failure(err: InstallError, id: &str, done: &str) -> Response {
     match err {
         InstallError::Bad(m) => error(StatusCode::BAD_REQUEST, m),
-        InstallError::NotInstalled => error(StatusCode::SERVICE_UNAVAILABLE, crate::ose::NOT_INSTALLED),
+        InstallError::NotInstalled => error(StatusCode::SERVICE_UNAVAILABLE, ember_node::ose::NOT_INSTALLED),
         InstallError::Busy => error(StatusCode::CONFLICT, "an install is already running on this computer"),
         InstallError::Failed { message, output } => {
             let mut body = json!({ "error": message, "id": id, "output": output });

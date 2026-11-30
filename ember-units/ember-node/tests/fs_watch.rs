@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_node::client::{FsWatchSocket, NodeClient};
+use ember_network::node_proto::client::{FsWatchSocket, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::fs_watch::WatchLimits;
 use futures::{SinkExt, StreamExt};

@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use portable_pty::{native_pty_system, CommandBuilder};
 
-use crate::proto::PtySize;
+use crate::types::PtySize;
 
 /// The master side of a session's PTY.
 #[cfg(unix)]

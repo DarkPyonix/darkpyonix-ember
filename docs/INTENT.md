@@ -1270,3 +1270,15 @@ The owner, 2026-11-30, after the Mac rebooted from a memory panic and herdr brou
 Ember guarantees the same (`FR-P8`, #1259). After the server and every node restart, whether from a reboot, a crash or a kill, every agent session, terminal and IDE or editor window comes back as it was, and the client shows it as resumed. Until now only a server restart with the machine still up was covered: the shims and PTY keepers outlive the server (`FR-S8`, `FR-P6`), and a reboot kills them too. *[provisional]* How it comes back: agent sessions through the harness's own resume with the stored session id (`FR-A4`), never a new session; terminals recreated with their command, folder and environment, with the saved screen shown above the new shell (a process that died cannot be revived); windows reopened by the client from its own record.
 
 Rejected: relaunching only on the next message for sessions that had a live agent (a herdr pane comes back running, so an Ember session must too); a fresh session that copies the transcript (it loses the harness's own state and breaks `FR-A4`).
+
+### D61: Persistent terminals are the core keepers; the node and the VS Code extension are their clients *[user, 2026-11-30; leader, 2026-12-01]*
+
+The owner answered #1238 (2026-11-30): terminals live in keeper processes of the core darkpyonix package, found by multicast like kernels, with no record files; they outlive the editor server and the manager, and they are the default terminals of OSE and of Microsoft's `code serve-web`. Reboot restore follows herdr: cwd, label, kind and an agent's resume id only, no environment and no screen (core INTENT D28, core SPEC FR-M11, FR-M12). The leader, 2026-12-01: the move to them is one Ember PR that also deletes the old path, because no interim code merges.
+
+So Ember owns no PTY for a persistent terminal. *[provisional]*
+
+- The `vscode-darkpyonix` extension talks to the keepers directly (`darkpyonix term` and the keeper socket or pipe, core PROTOCOL §7). Its profile is "DarkPyonix (persistent)" and it works with only the manager running.
+- ember node keeps its terminal API for the Ember client, agents and A2A (`FR-P1` to `FR-P7`, `FR-X9e`), with its screen model, input order and control. Each node session is a client of one core keeper: `darkpyonix term new` creates it, the node attaches over PROTOCOL §7 and lists the keepers through discovery. Terminals made by VS Code and by Ember are then one list.
+- Deleted in the same PR: `ember-term`, the node's own PTY spawn and PTY keeper (`ember_platform::pty` keeper and adopt), the node terminal record store, and the `/__terms` route that only `ember-term` used.
+
+Rejected: keeping the node's own PTY sessions beside the keepers (two terminal systems, one of them unreachable without Ember, and two restore rules); moving the node's screen model into the keeper (the core keeper stays a byte ring with offsets, standard library only).

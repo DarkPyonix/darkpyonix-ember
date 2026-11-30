@@ -3,11 +3,12 @@
 use std::time::{Duration, Instant};
 
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
-use ember_node::exec::SIGKILL;
-use ember_node::proto::TermListQuery;
-use ember_node::term::{Terms, pty};
+use ember_network::node_proto::TermListQuery;
+use ember_node::term::Terms;
+use ember_platform::exec::SIGKILL;
+use ember_platform::pty;
 use tokio::task::JoinHandle;
 
 pub struct TermServer {
@@ -20,10 +21,11 @@ pub struct TermServer {
 impl TermServer {
     pub async fn start(config: NodeConfig, token: &str) -> (NodeClient, Self) {
         #[cfg(unix)]
-        let keepers = config.state_dir
+        // Keepers bind in the socket directory (FR-D3a); a test without one gives none here.
+        let keepers = config.socket_dir
             .as_ref()
             .zip(config.pty_keeper.as_ref())
-            .map(|(state, executable)| KeeperProcesses::new(state.join("terms"), executable.clone()));
+            .map(|(sockets, executable)| KeeperProcesses::new(sockets.clone(), executable.clone()));
         let node = Node::new(config).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

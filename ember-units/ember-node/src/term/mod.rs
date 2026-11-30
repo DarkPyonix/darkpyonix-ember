@@ -9,7 +9,8 @@
 //! - [`screen`]: the terminal model (alacritty_terminal): snapshot on attach, 10,000 lines of
 //!   scrollback.
 //! - [`session`]: one session: PTY threads, clients, input order, control, size policy.
-//! - [`pty`]: PTY spawn and the keeper process that lets a session outlive a node restart.
+//! - `ember_platform::pty` (the platform driver, SPEC FR-D3): PTY spawn and the keeper process
+//!   that lets a session outlive a node restart.
 //! - [`store`]: metadata on disk, so a restarted node re-adopts or reports what died.
 //!
 //! Lifetimes: a session survives client disconnects and ember server restarts (ember server is
@@ -19,7 +20,6 @@
 //! the exit status of a re-adopted process is unknown. Sessions whose PTY cannot be recovered
 //! are listed as `lost`.
 
-pub mod pty;
 pub mod screen;
 pub mod session;
 pub mod store;
@@ -29,11 +29,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use ember_platform::pty;
+use ember_platform::types::PtySize;
+
 use crate::jobs::{now_ms, Jobs, Removal};
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 #[cfg(unix)]
-use self::pty::Pty;
+use ember_platform::pty::Pty;
 use self::session::{Child, Session, TermRecord};
 use self::store::Store;
 
@@ -88,7 +91,7 @@ pub fn default_argv() -> Vec<String> {
         return vec![shell];
     }
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    if cfg!(target_os = "macos") {
+    if ember_platform::os::current().is_macos() {
         vec![shell, "-l".into()]
     } else {
         vec![shell]
@@ -97,9 +100,15 @@ pub fn default_argv() -> Vec<String> {
 
 impl Terms {
     /// Load the records of a previous run from `state_dir` (if any): running sessions whose
-    /// keeper still holds their PTY are re-adopted, the others are reported `lost`.
-    pub fn new(state_dir: Option<&Path>, keeper_exe: Option<PathBuf>, events: Arc<Jobs>) -> Arc<Self> {
-        let store = state_dir.and_then(|d| match Store::open(d) {
+    /// keeper still holds their PTY are re-adopted, the others are reported `lost`. Keeper
+    /// sockets go in `socket_dir`, else in the per-user socket directory (SPEC FR-D3a).
+    pub fn new(
+        state_dir: Option<&Path>,
+        keeper_exe: Option<PathBuf>,
+        socket_dir: Option<PathBuf>,
+        events: Arc<Jobs>,
+    ) -> Arc<Self> {
+        let store = state_dir.and_then(|d| match Store::open(d, socket_dir) {
             Ok(s) => Some(s),
             Err(e) => {
                 tracing::warn!(dir = %d.display(), "terminal state dir unusable, sessions will not be persisted: {e}");
@@ -226,14 +235,14 @@ impl Terms {
             return Err(TermLimit(max).into());
         }
         let argv = match &req.program {
-            Some(p) => crate::exec::argv(p)?,
+            Some(p) => ember_platform::exec::argv(p)?,
             None => default_argv(),
         };
         let size = req.size.filter(|s| s.rows > 0 && s.cols > 0).unwrap_or(DEFAULT_SIZE);
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (pty, pid) = pty::spawn(&argv, &cwd, &req.env, req.env_clear, size, &id)?;
         let keeper = match (&self.keeper_exe, &self.shared.store) {
-            (Some(exe), Some(store)) => match pty::spawn_keeper(exe, &store.socket_path(&id), &pty, pid) {
+            (Some(exe), Some(store)) => match store.socket_path(&id).and_then(|sock| pty::spawn_keeper(exe, &sock, &pty, pid)) {
                 Ok(k) => Some(k.socket),
                 Err(e) => {
                     tracing::warn!(term = %id, "no PTY keeper; the session will not survive a node restart: {e}");

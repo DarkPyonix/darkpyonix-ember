@@ -82,13 +82,17 @@ pub enum Os {
 }
 
 impl Os {
+    /// The mount OS of the OS the platform driver reports; `None` where nothing is mounted.
     pub fn current() -> Option<Os> {
-        if cfg!(target_os = "macos") {
-            Some(Os::MacOs)
-        } else if cfg!(target_os = "linux") {
-            Some(Os::Linux)
-        } else {
-            None
+        Os::of(ember_platform::os::current())
+    }
+
+    /// The mount OS of `os`: macOS and desktop Linux; `None` for the rest.
+    pub fn of(os: ember_platform::os::Os) -> Option<Os> {
+        match os {
+            ember_platform::os::Os::MacOs => Some(Os::MacOs),
+            ember_platform::os::Os::Linux => Some(Os::Linux),
+            _ => None,
         }
     }
 }
@@ -276,6 +280,17 @@ pub fn setup_hint(os: Os, at: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_d3_the_mount_os_follows_the_driver_os() {
+        use ember_platform::os::Os as P;
+        assert_eq!(Os::of(P::MacOs), Some(Os::MacOs));
+        assert_eq!(Os::of(P::Linux), Some(Os::Linux));
+        for none in [P::Windows, P::Android, P::Ios, P::Other] {
+            assert_eq!(Os::of(none), None);
+        }
+        assert_eq!(Os::current(), Os::of(ember_platform::os::current()));
+    }
 
     #[test]
     fn macos_mount_is_a_soft_loopback_nfsv3_mount() {

@@ -1,6 +1,8 @@
 # Repository checks. Rust builds and tests run here, not on developer machines.
 #
-#   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5), when present
+#   transport-isolation  .github/scripts/checks/check-transport-isolation.sh (SPEC FR-N5, FR-D2) and its --self-test, when present
+#   unit-isolation       .github/scripts/checks/check-no-agent-launch.sh (SPEC FR-A12, --self-test, allow-list) and
+#                        check-no-target-os-in-units.sh (SPEC FR-D3, --self-test, strict)
 #   editor-conn-pin      ember-units/ember-client/src/editor_conn/rpc_ids.rs + PINNED_VERSION/PINNED_COMMIT match the
 #                        Code-OSS tag in .github/scripts/ose/VERSION (regenerated with gen_rpc_ids.sh), and
 #                        src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT
@@ -21,7 +23,8 @@
 #                        fetches the matching OSE release, #83)
 #   no-em-dash           .github/scripts/checks/check-no-em-dash.sh (AGENTS.md writing rules)
 #   rust                 cargo test for each crate (ember-units/ember-server, ember-units/ember-node,
-#                        drivers/ember-network, ember-units/ember-client), plus Clippy for server.
+#                        drivers/ember-platform, drivers/ember-network, ember-units/ember-client),
+#                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
 #   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
@@ -49,6 +52,23 @@ jobs:
           else
             echo ".github/scripts/checks/check-transport-isolation.sh not present on this ref; skipping"
           fi
+      - name: Self-test .github/scripts/checks/check-transport-isolation.sh (FR-D2, must fail on a plant)
+        run: bash .github/scripts/checks/check-transport-isolation.sh --self-test
+
+  unit-isolation:
+    name: Unit isolation (FR-A12, FR-D3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run .github/scripts/checks/check-no-agent-launch.sh
+        run: bash .github/scripts/checks/check-no-agent-launch.sh
+      - name: Self-test .github/scripts/checks/check-no-agent-launch.sh
+        run: bash .github/scripts/checks/check-no-agent-launch.sh --self-test
+      - name: Run .github/scripts/checks/check-no-target-os-in-units.sh
+        run: bash .github/scripts/checks/check-no-target-os-in-units.sh
+      - name: Self-test .github/scripts/checks/check-no-target-os-in-units.sh
+        run: bash .github/scripts/checks/check-no-target-os-in-units.sh --self-test
 
   sync-release:
     name: Release sync script
@@ -280,13 +300,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [server, node, network, client]
+        crate: [server, node, platform, network, client]
         # Each crate's folder under the D58 layout (#1173): a unit or driver folder is its crate
         # root. `network` is the former transport, transfer and hub crates; `client` is the
-        # former app, client, bridge, gateway, ide-webview, editor-conn and editor crates.
+        # former app, client, bridge, gateway, ide-webview, editor-conn and editor crates. `platform`
+        # is the platform driver (FR-D3, #1178).
         include:
           - { crate: server, dir: ember-units/ember-server }
           - { crate: node, dir: ember-units/ember-node }
+          - { crate: platform, dir: drivers/ember-platform }
           - { crate: network, dir: drivers/ember-network }
           - { crate: client, dir: ember-units/ember-client }
     env:

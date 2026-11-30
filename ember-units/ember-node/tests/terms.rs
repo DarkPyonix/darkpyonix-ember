@@ -7,9 +7,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ember_node::client::{NodeClient, TermAttachment};
+use ember_network::node_proto::client::{NodeClient, TermAttachment};
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
+use ember_platform::test_support::ScratchSocketDir;
+use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
 mod term_server;
@@ -23,11 +25,14 @@ struct Fixture {
     root: PathBuf,
     state: PathBuf,
     _dir: tempfile::TempDir,
+    /// The keepers' sockets, inside the repository (FR-D3a); dropped after the node.
+    sockets: ScratchSocketDir,
 }
 
-fn config(root: &Path, state: &Path) -> NodeConfig {
+fn config(root: &Path, state: &Path, sockets: &Path) -> NodeConfig {
     NodeConfig {
         state_dir: Some(state.to_path_buf()),
+        socket_dir: Some(sockets.to_path_buf()),
         pty_keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-node"))),
         ..NodeConfig::new(TOKEN, vec![root.to_path_buf()])
     }
@@ -37,11 +42,11 @@ async fn start() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let root = base.join("root");
-    // Short: keeper sockets live here and unix socket paths are limited to ~104 bytes.
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
-    let (client, node) = TermServer::start(config(&root, &state), TOKEN).await;
-    Fixture { client, node, root, state, _dir: dir }
+    let sockets = ScratchSocketDir::new();
+    let (client, node) = TermServer::start(config(&root, &state, sockets.path()), TOKEN).await;
+    Fixture { client, node, root, state, _dir: dir, sockets }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -347,7 +352,7 @@ async fn kill_ends_the_session_and_finished_sessions_replay_their_output() {
         // Finished sessions can be forgotten; running ones cannot.
         let running = f.client.term_create(&req(&f.root, &["sleep", "30"])).await.unwrap().term;
         let e = f.client.term_remove(&running.id).await.unwrap_err();
-        assert!(matches!(e, ember_node::client::ClientError::Api { status: 409, .. }), "{e:?}");
+        assert!(matches!(e, ember_network::node_proto::client::ClientError::Api { status: 409, .. }), "{e:?}");
         f.client.term_remove(&t.id).await.unwrap();
         assert_eq!(f.client.term(&t.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
         f.client.term_kill(&running.id, Some(9)).await.unwrap();
@@ -424,7 +429,7 @@ async fn a_new_node_readopts_running_sessions_and_reports_lost_ones() {
 
         // "Restart": a second node on the same state dir. (The first one still runs in this
         // process; only the second is used from here on.)
-        let (c2, _node2) = TermServer::start(config(&f.root, &f.state), TOKEN).await;
+        let (c2, _node2) = TermServer::start(config(&f.root, &f.state, f.sockets.path()), TOKEN).await;
         let t2 = c2.term(&t.id).await.unwrap();
         assert_eq!(t2.state, TermState::Running);
         assert!(t2.adopted);
@@ -484,6 +489,32 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
     .await;
 }
 
+/// FR-D3a: a state dir deeper than 100 bytes still gets a PTY keeper, because its socket is in the
+/// short per-user socket directory, not under the state dir.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_d3a_keeper_binds_under_a_deep_state_dir() {
+    within(async {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("root");
+        let state = base.join("d".repeat(60)).join("e".repeat(60));
+        std::fs::create_dir_all(&root).unwrap();
+        let sockets = ScratchSocketDir::new();
+        let (client, node) = TermServer::start(config(&root, &state, sockets.path()), TOKEN).await;
+        let term = client.term_create(&req(&root, &["/bin/sh"])).await.unwrap().term;
+        let socket = node.terms().get(&term.id).unwrap().record().keeper_socket.expect("a keeper started");
+        assert_eq!(socket.parent(), Some(sockets.path()));
+        assert!(socket.file_name().unwrap().to_str().unwrap().starts_with("pty-"), "{}", socket.display());
+        assert!(socket.as_os_str().len() <= ember_platform::socket::max_path_len());
+        assert!(socket.exists());
+        assert!(state.join("terms").join(format!("{}.json", term.id)).as_os_str().len() > 108);
+        client.term_kill(&term.id, None).await.unwrap();
+        drop((client, node, dir, sockets));
+    })
+    .await;
+}
+
 /// The test finds its own keeper by the fixture's socket and shell PID, then waits for that
 /// keeper process to exit. Removing the temporary directory alone also removes the socket.
 #[cfg(unix)]
@@ -498,7 +529,7 @@ async fn fr_p6_panicking_fixture_reaps_its_terminal_and_keeper() {
     struct StopSession(std::sync::Arc<ember_node::term::session::Session>);
     impl Drop for StopSession {
         fn drop(&mut self) {
-            self.0.kill(Some(ember_node::exec::SIGKILL));
+            self.0.kill(Some(ember_platform::exec::SIGKILL));
         }
     }
     let cleanup = StopSession(session);
@@ -514,7 +545,7 @@ async fn fr_p6_panicking_fixture_reaps_its_terminal_and_keeper() {
 
     let wait_for_exit = || async {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while ember_node::term::pty::alive(shell) || ember_node::term::pty::alive(keeper) {
+            while ember_platform::pty::alive(shell) || ember_platform::pty::alive(keeper) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -548,7 +579,7 @@ fn keeper_pid(socket: &Path, shell: u32) -> Option<u32> {
                 && matches!(
                     process.cmd(),
                     [_, cmd, socket_flag, path, pid_flag, pid, fd_flag, _]
-                        if cmd == ember_node::term::pty::KEEPER_SUBCOMMAND
+                        if cmd == ember_platform::pty::KEEPER_SUBCOMMAND
                             && socket_flag == "--socket" && path == socket.as_os_str()
                             && pid_flag == "--pid" && pid == OsStr::new(&shell_arg)
                             && fd_flag == "--fd"

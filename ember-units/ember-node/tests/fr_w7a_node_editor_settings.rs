@@ -21,12 +21,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use ember_node::api::{self, Node};
-use ember_node::client::{ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource, OSE_RELEASE};
 use ember_node::editor_settings::{
-    self, EditorServer, NodeEditorSettings, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_EXTENSIONS, VSC_LICENCE,
+    self, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_EXTENSIONS, VSC_LICENCE,
 };
+use ember_network::node_proto::editor::{EditorServer, EditorSettingsState, NodeEditorSettings};
 use serde_json::{json, Value};
 
 const TOKEN: &str = "node-token";
@@ -377,7 +378,7 @@ async fn fr_w7a_node_applies_the_kept_settings_again_at_start() {
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (bin, _log) = fake_cli(&base);
-    let kept = editor_settings::EditorSettingsState {
+    let kept = EditorSettingsState {
         settings: Some(settings(json!({ "editor_server": "code_ose", "theme": "Kept Theme" }))),
         applied: None,
     };
@@ -414,7 +415,7 @@ async fn fr_w7a_node_reapply_waits_for_the_manager() {
     let (bin, _log) = fake_cli(&base);
     editor_settings::save(
         &state,
-        &editor_settings::EditorSettingsState { settings: Some(settings(json!({ "editor_server": "code_ose" }))), applied: None },
+        &EditorSettingsState { settings: Some(settings(json!({ "editor_server": "code_ose" }))), applied: None },
     )
     .unwrap();
     let node = node_with(&state, &root, ManagerSource::fixed(format!("http://{addr}"), MANAGER_TOKEN), &bin);

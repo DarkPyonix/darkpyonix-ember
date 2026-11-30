@@ -23,6 +23,9 @@ pub struct NodeConfig {
     /// The `ember-node` binary, started as a PTY keeper per terminal session so sessions can
     /// survive a node restart. `None` disables keepers.
     pub pty_keeper: Option<PathBuf>,
+    /// The directory of the PTY keepers' unix sockets. `None`: the per-user socket directory
+    /// (SPEC FR-D3a). Tests give their own directory inside the repository.
+    pub socket_dir: Option<PathBuf>,
     /// Which destinations `/egress` may reach (FR-R1); default: enabled, everything allowed.
     pub egress: crate::egress::EgressPolicy,
     /// Where received files go (`FR-F13`); `None`: `<state_dir>/received`.
@@ -40,6 +43,7 @@ impl NodeConfig {
             denied: Vec::new(),
             state_dir: None,
             pty_keeper: None,
+            socket_dir: None,
             egress: Default::default(),
             received_dir: None,
             receive: Default::default(),
@@ -97,7 +101,7 @@ impl NodeConfig {
         let denied = parse_deny(std::env::var_os("EMBER_NODE_DENY").as_deref());
         let received_dir = std::env::var_os("EMBER_NODE_RECEIVED_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
         let receive = crate::transfers::ReceivePolicy::parse(std::env::var("EMBER_NODE_RECEIVE").ok().as_deref())?;
-        Ok(Self { token, roots, denied, state_dir, pty_keeper, egress, received_dir, receive })
+        Ok(Self { token, roots, denied, state_dir, pty_keeper, socket_dir: None, egress, received_dir, receive })
     }
 }
 

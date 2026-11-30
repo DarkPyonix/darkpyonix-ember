@@ -8,8 +8,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::client::TermAttachment;
-use ember_node::proto::*;
+use ember_network::node_proto::client::TermAttachment;
+use ember_network::node_proto::wire::*;
+use ember_platform::types::{Program, PtySize};
 use ember_server::computers::local_node::new_token;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;

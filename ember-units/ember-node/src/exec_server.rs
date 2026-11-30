@@ -64,9 +64,8 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::api::{ApiError, Node};
-use crate::client::{ClientError, NodeClient};
 use crate::policy::{PathPolicy, PolicyError};
-use crate::proto::ErrorCode;
+use ember_network::node_proto::ErrorCode;
 
 /// Codex binary on the node (default `codex` on `PATH`).
 pub const CODEX_BIN_ENV: &str = "EMBER_NODE_CODEX_BIN";
@@ -607,18 +606,6 @@ async fn bridge(node: Node, bin: PathBuf, ws: WebSocket) {
     }
     if tokio::time::timeout(EXIT_GRACE, child.wait()).await.is_err() {
         let _ = child.kill().await;
-    }
-}
-
-/// Client side of `/exec-server`: a byte stream to a fresh codex exec-server on the node.
-/// Over TCP or the transport alike ([`crate::client::NodeIo`]).
-pub type ExecServerStream = tokio_tungstenite::WebSocketStream<crate::client::NodeIo>;
-
-impl NodeClient {
-    /// Open `/exec-server`. Send newline-delimited JSON-RPC as Binary (or Text) frames; codex's
-    /// stdout and the node's refusals arrive as Binary frames.
-    pub async fn exec_server(&self) -> Result<ExecServerStream, ClientError> {
-        self.websocket("/exec-server").await
     }
 }
 

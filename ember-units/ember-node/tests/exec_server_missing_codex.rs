@@ -3,10 +3,10 @@
 //! WebSocket with no reason. The only test in this binary, because it sets process environment.
 
 use ember_node::api::{self, Node};
-use ember_node::client::{ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_node::exec_server::CODEX_BIN_ENV;
-use ember_node::proto::ErrorCode;
+use ember_network::node_proto::ErrorCode;
 
 #[tokio::test]
 async fn fr_x5_missing_codex_answers_a_named_error() {

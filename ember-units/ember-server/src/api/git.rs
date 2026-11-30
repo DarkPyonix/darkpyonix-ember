@@ -26,7 +26,8 @@
 //! The server does not interpret the body. It adds `repo`, the working directory of the
 //! project's most recent unarchived session (or of the session named by `?session=<id>`), and
 //! sends Git work to that session's computer (the project's first assigned remote
-//! computer when the session has none recorded, else this server, through an in-process node).
+//! computer when the session has none recorded, else this machine's node, which the composing
+//! binary hands the server, SPEC FR-D1).
 //! The node's status and body come back unchanged, so a 404 `not_a_repo` or a 409 reaches the
 //! client as the node sent it. An unreachable node is 502; an unknown project, op or a project
 //! without a session is 404.
@@ -114,7 +115,7 @@ async fn relay(
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, e.to_string()),
     };
-    let client = match s.computers.relay_work(&computer_id) {
+    let client = match s.computers.work(&computer_id) {
         Ok(client) => client.serving(rec.agent.as_str(), rec.id),
         Err(e) => return error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     };

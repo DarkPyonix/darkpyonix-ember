@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 use ember_network::work as wire;
 use ember_network::work::{fs_write, input, output, set_time, work, RefusalCode};
 
-use tokio::io::AsyncWrite;
-
-use super::{out, Inputs, Out};
+use super::{out, Inputs, Outputs};
 use crate::api::Node;
 use crate::fs::{self, FsError};
 use crate::fs_watch::{ChangeKind, Next, WatchRefusal, Watching};
@@ -308,7 +306,7 @@ pub(super) async fn write(node: &Node, kind: work::Kind, data: Vec<u8>) -> wire:
 
 /// Runs one `FsWatch`: `watching` or the refusal, then its changes and overflows until the server
 /// sends `Cancel`, drops the stream, or the stream fails.
-pub(super) async fn watch<W: AsyncWrite + Unpin>(node: &Node, watch: wire::FsWatch, inputs: &mut Inputs, out: &mut Out<W>) {
+pub(super) async fn watch(node: &Node, watch: wire::FsWatch, inputs: &mut Inputs, out: &mut Outputs) {
     let mut watching = match Watching::open(node, Path::new(&watch.path), watch.recursive) {
         Ok(watching) => watching,
         Err((refusal, message)) => {

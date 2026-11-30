@@ -62,7 +62,6 @@ pub mod egress;
 pub mod enrol;
 pub mod fs;
 pub mod fs_watch;
-pub mod local_node;
 pub mod metrics;
 pub mod mount;
 pub mod observations;
@@ -696,6 +695,30 @@ impl NodeApi for LocalNode {
     }
 }
 
+/// This machine's node as the composing binary hands it to the server (SPEC FR-D1 process
+/// structure). The server never links the node: it reaches it through this.
+pub trait LocalComputer: Send + Sync {
+    /// The node API, for the route groups not yet moved to the work wire (#1171).
+    fn node_client(&self) -> anyhow::Result<NodeClient>;
+    /// The node's work, handed over in memory ([`WorkClient::in_process`]).
+    fn work(&self) -> WorkClient;
+    /// Graceful stop: the node saves each running terminal's screen (FR-P6).
+    fn shutdown(&self);
+}
+
+/// Starts this machine's node; see [`Computers::set_local_start`].
+pub type LocalStart = Arc<dyn Fn() -> anyhow::Result<Arc<dyn LocalComputer>> + Send + Sync>;
+
+/// True for an id that is safe as one path segment: only `[A-Za-z0-9._-]`, not empty, no `..`,
+/// not `.`, at most 64 bytes.
+pub fn valid_computer_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id != "."
+        && !id.contains("..")
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Opens an API handle for a computer; `None` is [`LOCAL`].
 pub type Connector =
     Arc<dyn Fn(Option<&Computer>) -> anyhow::Result<Arc<dyn NodeApi>> + Send + Sync>;
@@ -891,8 +914,10 @@ pub struct Computers {
     register_listeners: Mutex<Vec<RegisterListener>>,
     /// This machine's in-process node, started on first use of the local computer's terminals
     /// (FR-W4, #455). Dropping it closes the loopback port.
-    local_node: Mutex<Option<local_node::LocalNode>>,
-    local_node_options: Mutex<local_node::LocalNodeOptions>,
+    /// Starts this machine's node, as the composing binary hands it (SPEC FR-D1); `None`: this
+    /// server runs without one, and the local computer's node routes answer that.
+    local_start: Mutex<Option<LocalStart>>,
+    local: Mutex<Option<Arc<dyn LocalComputer>>>,
     /// One work client per registered computer, with the peer it was made for, so clones share
     /// the node's description (FR-X9j). Dropped when the computer is removed; replaced when its
     /// peer changes.
@@ -966,8 +991,8 @@ impl Computers {
             flap: Mutex::new(HashMap::new()),
             move_listeners: Mutex::new(Vec::new()),
             register_listeners: Mutex::new(Vec::new()),
-            local_node: Mutex::new(None),
-            local_node_options: Mutex::new(local_node::LocalNodeOptions::default()),
+            local_start: Mutex::new(None),
+            local: Mutex::new(None),
             works: Mutex::new(HashMap::new()),
         })
     }
@@ -990,7 +1015,7 @@ impl Computers {
             m.shutdown().await;
         }
         // Save the local terminals' screens for the next server's local node (FR-P6).
-        if let Some(n) = self.local_node.lock().unwrap().as_ref() {
+        if let Some(n) = self.local.lock().unwrap().as_ref() {
             n.shutdown();
         }
     }
@@ -1038,40 +1063,6 @@ impl Computers {
         Ok(node_client(&c, self.dialer.as_ref())?)
     }
 
-    /// The work client of a registered computer, over the transport (FR-X9b, FR-X9j).
-    pub fn work(&self, id: &str) -> Result<WorkClient, ComputerError> {
-        let c = self.resolve(id)?.ok_or_else(|| {
-            ComputerError::BadRequest("the local computer has no work client over the transport".into())
-        })?;
-        let peer = peer_addr(&c)?;
-        let mut works = self.works.lock().unwrap();
-        if let Some((cached, client)) = works.get(&c.id) {
-            if *cached == peer {
-                return Ok(client.clone());
-            }
-        }
-        let client = work_client(&c, self.dialer.as_ref())?;
-        works.insert(c.id.clone(), (peer, client.clone()));
-        Ok(client)
-    }
-
-    /// The work client of any computer a relay route serves: this machine's in-process node for
-    /// [`LOCAL`] ([`Computers::local_work`]), else [`Computers::work`]. The file relay uses it, so
-    /// the local computer answers like a registered one (#981, FR-X9j).
-    pub fn relay_work(&self, id: &str) -> Result<WorkClient, ComputerError> {
-        if id == LOCAL {
-            self.local_work()
-        } else {
-            self.work(id)
-        }
-    }
-
-    /// The work client of this machine's in-process node, which is started on the first call
-    /// (FR-X9j); its work runs on in-process streams.
-    pub fn local_work(&self) -> Result<WorkClient, ComputerError> {
-        self.with_local_node(|node| Ok(node.work()))
-    }
-
     /// A [`NodeClient`] for any computer a relay route serves: this machine's in-process node for
     /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`].
     pub fn relay_client(&self, id: &str) -> Result<NodeClient, ComputerError> {
@@ -1082,46 +1073,49 @@ impl Computers {
         }
     }
 
-    /// A [`NodeClient`] for this machine's in-process node, which is started on the first call
-    /// (loopback, random token, rooted at `$HOME`). Needs a Tokio runtime (FR-W4, #455).
+    /// Hands this server the start of this machine's node (SPEC FR-D1 process structure): the
+    /// binary that composes the server and the node calls it before serving. The node starts on
+    /// first use, or at once with [`Computers::start_local`].
+    pub fn set_local_start(&self, start: LocalStart) {
+        *self.local_start.lock().unwrap() = Some(start);
+    }
+
+    /// This machine's node, started on the first call.
+    pub fn start_local(&self) -> Result<Arc<dyn LocalComputer>, ComputerError> {
+        let mut slot = self.local.lock().unwrap();
+        if let Some(local) = slot.as_ref() {
+            return Ok(local.clone());
+        }
+        let start = self.local_start.lock().unwrap().clone().ok_or_else(|| {
+            ComputerError::BadRequest("this server runs without the local computer's node".into())
+        })?;
+        let local = start()?;
+        *slot = Some(local.clone());
+        Ok(local)
+    }
+
+    /// A [`NodeClient`] for this machine's node, for the route groups not yet on the work wire.
     pub fn local_node_client(&self) -> Result<NodeClient, ComputerError> {
-        self.with_local_node(|node| Ok(node.client()?))
+        Ok(self.start_local()?.node_client()?)
     }
 
-    /// Runs `f` on this machine's in-process node, starting it on the first call.
-    fn with_local_node<T>(
-        &self,
-        f: impl FnOnce(&local_node::LocalNode) -> Result<T, ComputerError>,
-    ) -> Result<T, ComputerError> {
-        let mut slot = self.local_node.lock().unwrap();
-        if slot.is_none() {
-            let opts = self.local_node_options.lock().unwrap().clone();
-            *slot = Some(local_node::LocalNode::start_with(&opts)?);
+    /// The work client of computer `id` (FR-X9b, FR-X9j): this machine's node in memory for
+    /// [`LOCAL`] (SPEC FR-D1), else the work wire over the transport, one client per computer.
+    pub fn work(&self, id: &str) -> Result<WorkClient, ComputerError> {
+        if id == LOCAL {
+            return Ok(self.start_local()?.work());
         }
-        f(slot.as_ref().expect("just set"))
-    }
-
-    /// Set where the local node keeps terminal records and which binary keeps PTYs (FR-P6).
-    /// Takes effect when the local node starts; call it before the first terminal request.
-    /// Default: none, so terminals end with the server (tests).
-    pub fn set_local_node_options(&self, opts: local_node::LocalNodeOptions) {
-        *self.local_node_options.lock().unwrap() = opts;
-    }
-
-    /// Start the local node now when its state dir holds records of a previous run, so the
-    /// re-adopted programs are read again without waiting for a client (FR-P6). Returns whether
-    /// it started.
-    pub fn resume_local_node(&self) -> Result<bool, ComputerError> {
-        if !self.local_node_options.lock().unwrap().has_records() {
-            return Ok(false);
+        let c = self.resolve(id)?.ok_or_else(|| ComputerError::BadRequest(format!("unknown computer {id}")))?;
+        let peer = peer_addr(&c)?;
+        let mut works = self.works.lock().unwrap();
+        if let Some((cached, client)) = works.get(&c.id) {
+            if *cached == peer {
+                return Ok(client.clone());
+            }
         }
-        self.local_node_client()?;
-        Ok(true)
-    }
-
-    /// Where the local node listens, or `None` while it has not been started (a test accessor).
-    pub fn local_node_addr(&self) -> Option<std::net::SocketAddr> {
-        self.local_node.lock().unwrap().as_ref().map(|n| n.addr())
+        let client = work_client(&c, self.dialer.as_ref())?;
+        works.insert(c.id.clone(), (peer, client.clone()));
+        Ok(client)
     }
 
     pub fn registry(&self) -> &Registry {
@@ -1623,7 +1617,7 @@ impl Computers {
                 anyhow::anyhow!("computer {} is reached over the transport, but this server has none", c.name)
             })?;
             let dir = self.runtime_dir.lock().unwrap().clone().unwrap_or_else(|| {
-                ember_node::ose::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
+                crate::runtime_dir::runtime_dir(&crate::runtime_dir::data_dir_from_vars(|name| std::env::var_os(name)))
             });
             *bridge = Some(bridge::ExecBridge::start(dialer, &dir)?);
         }
@@ -1875,19 +1869,19 @@ mod tests {
     /// FR-X9j: one work client per computer, so its node is described once; removing the computer
     /// drops it.
     #[tokio::test]
-    async fn fr_x9j_relay_work_client_is_kept_per_computer_until_removed() {
+    async fn fr_x9j_work_client_is_kept_per_computer_until_removed() {
         let net = ember_network::transport::mem::MemNetwork::new();
         let dialer = Dialer::new(net.transport());
         let computers =
             Computers::with_transport(Registry::open_in_memory().unwrap(), connector(Some(dialer.clone())), None, Some(dialer));
         let node = net.transport();
         let c = computers.register("pi", &PeerAddr::new(node.peer_id())).unwrap();
-        computers.relay_work(&c.id).unwrap();
-        computers.relay_work(&c.id).unwrap();
+        computers.work(&c.id).unwrap();
+        computers.work(&c.id).unwrap();
         assert_eq!(computers.works.lock().unwrap().len(), 1, "one cached client for the computer");
         computers.remove(&c.id).unwrap();
         assert!(computers.works.lock().unwrap().is_empty(), "removing the computer drops its client");
-        assert!(computers.relay_work(&c.id).is_err());
+        assert!(computers.work(&c.id).is_err());
     }
 
     // ---- The address clients see (FR-L18, #519) ----------------------------------------------

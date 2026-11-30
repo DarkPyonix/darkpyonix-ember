@@ -42,6 +42,15 @@ pub mod socks5;
 /// Converts persistent editor settings and reports to and from work frames.
 pub mod editor_settings;
 
+/// The node's side as values, and the framed adapter that carries it over a stream.
+pub mod handler;
+
+pub use handler::{serve_stream, Inputs, Outputs, WorkHandler};
+
+/// A fake node for unit tests (SPEC FR-D1).
+#[cfg(feature = "fake")]
+pub mod fake;
+
 /// The schema package this crate speaks, as [`NodeDescription::versions`] lists it.
 pub const VERSION: &str = "ember.work.v1";
 

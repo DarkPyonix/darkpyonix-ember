@@ -2,14 +2,17 @@
 //! the OSE data root, so `/fs` cannot read the server token, the OSE connection token files or
 //! `ember.db`. Not a sandbox: terminals and agents run as the server user (D37).
 //!
-//! The local node is tested through `Computers::local_work()`, the work client the file relay
+//! The local node is tested through `Computers::work(LOCAL)`, the work client the file relay
 //! uses for `local` (FR-X9j).
 #![cfg(unix)]
+
+#[path = "compose/mod.rs"]
+mod compose;
 
 use std::path::PathBuf;
 
 use ember_network::work::{FsRead, FsWrite, RefusalCode};
-use ember_server::computers::local_node::denied_paths;
+use compose::local_node::denied_paths;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 
@@ -52,8 +55,8 @@ async fn fr_w4_local_node_denied_refuses_fs_inside_the_server_data_dir() {
     std::env::set_var("EMBER_OSE_DATA_DIR", &ose);
 
     let store = std::sync::Arc::new(Store::open_in_memory().unwrap());
-    let computers = Computers::new(Registry::new(store), computers::default_connector());
-    let c = computers.local_work().unwrap();
+    let computers = compose::composed(Computers::new(Registry::new(store), computers::default_connector()), Default::default());
+    let c = computers.work(computers::LOCAL).unwrap();
     let s = |p: &std::path::Path| p.display().to_string();
     let read = |p: &std::path::Path| FsRead { path: s(p), offset: 0, len: None, hash: true };
 

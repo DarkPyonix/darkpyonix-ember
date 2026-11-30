@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use ember_network::editor_config::extension_spec;
 
-use super::{input, out, output, policy_refusal, wire, Inputs, Node, Out, RefusalCode};
+use super::{input, out, output, policy_refusal, wire, Inputs, Node, Outputs, RefusalCode};
 use crate::editor_manager::{
     connect_endpoint, ManagerError, RelayLookupError, CONNECT_TIMEOUT, OSE_RUNTIME,
 };
@@ -86,11 +86,11 @@ fn relay_event(kind: wire::ose_relay_event::Kind) -> wire::Output {
     }))
 }
 
-pub(super) async fn relay<W: AsyncWrite + Unpin>(
+pub(super) async fn relay(
     node: &Node,
     launch_id: &str,
     inputs: &mut Inputs,
-    output: &mut Out<W>,
+    output: &mut Outputs,
 ) {
     use wire::{ose_relay_event, ose_relay_input};
 

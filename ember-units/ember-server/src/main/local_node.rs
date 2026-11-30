@@ -1,8 +1,7 @@
-//! The in-process node of this machine, behind a loopback listener (FR-W4, #455).
-//!
-//! Terminal attach is a WebSocket through [`NodeClient`], which needs a real URL, so the
-//! in-process `oneshot` of `api/git.rs` cannot carry it. File operations reach the same node as
-//! work over in-process streams ([`LocalNode::work`], SPEC `FR-X9j`), not through the listener. This starts ONE node for the server's own
+//! This machine's node, composed into the server binary (SPEC FR-D1 process structure, the one
+//! exception; FR-W4, #455). The server reaches it only through [`LocalComputer`]: its work in
+//! memory ([`WorkClient::in_process`]), and for the route groups not yet on the work wire its node
+//! API behind a loopback listener. This starts ONE node for the server's own
 //! machine on `127.0.0.1:0`, the first time the local computer's terminals are used (a server that
 //! never opens one binds nothing). Dropping the value aborts the accept task and closes the port.
 //!
@@ -33,9 +32,9 @@ use std::net::SocketAddr;
 use anyhow::Context;
 use ember_node::api::{self, Node};
 use ember_network::node_proto::client::NodeClient;
-use ember_network::transport::{RecvHalf, SendHalf};
-use ember_network::work::client::{OpenStream, WorkClient};
+use ember_network::work::client::WorkClient;
 use ember_node::config::{LocalEndpoint, NodeConfig};
+use ember_server::computers::{LocalComputer, LocalStart};
 
 /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,
 /// where `ember.db`, `secret.key`, the server token and `accounts/` live) and the OSE data root
@@ -57,12 +56,21 @@ pub fn denied_paths(
         (None, Some(h)) => out.push(h.join(".ember")),
         (None, None) => {}
     }
-    if let Ok(ose) = ember_node::ose::data_root_from(ose_dir, data_dir, home) {
+    if let Ok(ose) = ember_server::runtime_dir::ose_data_root_from(ose_dir, data_dir, home) {
         if !out.iter().any(|p| ose.starts_with(p)) {
             out.push(ose);
         }
     }
     out
+}
+
+/// Where `ember-term` is: `EMBER_TERM_BIN` (a file), else next to the server binary (`exe`).
+pub fn find_ember_term_dir(env_bin: Option<std::ffi::OsString>, exe: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    if let Some(p) = env_bin.filter(|v| !v.is_empty()).map(std::path::PathBuf::from) {
+        return p.is_file().then(|| p.parent().map(std::path::Path::to_path_buf)).flatten();
+    }
+    let dir = exe?.parent()?.to_path_buf();
+    dir.join("ember-term").is_file().then_some(dir)
 }
 
 /// The most terminals the local node runs at once (#474); creating one more answers 409.
@@ -144,8 +152,9 @@ impl LocalNodeOptions {
 pub struct LocalNode {
     addr: SocketAddr,
     token: String,
-    work: WorkClient,
     terms: std::sync::Arc<ember_node::term::Terms>,
+    /// The node's work, handed over in memory (SPEC FR-D1 process structure).
+    work: WorkClient,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -164,6 +173,12 @@ impl LocalNode {
 
     /// [`LocalNode::start`] with a state dir and keeper ([`LocalNodeOptions`], FR-P6).
     pub fn start_with(opts: &LocalNodeOptions) -> anyhow::Result<LocalNode> {
+        Self::start_node(opts, Node::new)
+    }
+
+    /// [`LocalNode::start_with`] with the node built by `make` from its configuration (a test
+    /// gives the node a fixed DarkPyonix manager with `Node::with_editor`).
+    pub fn start_node(opts: &LocalNodeOptions, make: impl FnOnce(NodeConfig) -> anyhow::Result<Node>) -> anyhow::Result<LocalNode> {
         let handle = tokio::runtime::Handle::try_current().context("the local node needs a Tokio runtime")?;
         let token = new_token()?;
         let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p| absolute("HOME", p)).into_iter().collect();
@@ -171,10 +186,10 @@ impl LocalNode {
         config.state_dir = opts.state_dir.clone();
         config.pty_keeper = opts.keeper.clone();
         config.socket_dir = opts.socket_dir.clone();
-        let node = Node::new(config)?;
+        let node = make(config)?;
         node.terms().set_max_running(MAX_LOCAL_TERMS);
         let terms = node.terms().clone();
-        let work = WorkClient::over_streams(InProcessStreams(ember_node::work::InProcess::new(node.clone())));
+        let work = WorkClient::in_process(ember_node::work::handler(node.clone()));
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let addr = std_listener.local_addr()?;
@@ -194,42 +209,34 @@ impl LocalNode {
                 tracing::warn!("local node stopped: {e}");
             }
         });
-        Ok(LocalNode { addr, token, work, terms, task })
-    }
-
-    /// Graceful stop: save each running terminal's screen next to its record, so the next
-    /// server's local node restores scrollback and screen (FR-P2, FR-P6). No-op without a state dir.
-    pub fn shutdown(&self) {
-        self.terms.shutdown();
+        Ok(LocalNode { addr, token, terms, work, task })
     }
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
-    /// The work client of this node: each unit of work runs on an in-process stream (SPEC
-    /// `FR-X9j`). Clones share the node's description.
-    pub fn work(&self) -> WorkClient {
+}
+
+impl LocalComputer for LocalNode {
+    fn node_client(&self) -> anyhow::Result<NodeClient> {
+        Ok(NodeClient::new_local(format!("http://{}", self.addr), self.token.clone())?)
+    }
+
+    fn work(&self) -> WorkClient {
         self.work.clone()
     }
 
-    pub fn client(&self) -> anyhow::Result<NodeClient> {
-        Ok(NodeClient::new_local(format!("http://{}", self.addr), self.token.clone())?)
+    fn shutdown(&self) {
+        self.terms.shutdown();
     }
 }
 
-/// The buffer of one in-process work stream in each direction: room for a few file chunks.
-const STREAM_BUFFER: usize = 256 * 1024;
-
-/// Opens each unit of work as an in-process stream to the local node's work receiver.
-struct InProcessStreams(ember_node::work::InProcess);
-
-impl OpenStream for InProcessStreams {
-    fn open(&self) -> futures::future::BoxFuture<'_, std::io::Result<(SendHalf, RecvHalf)>> {
-        let (ours, theirs) = tokio::io::duplex(STREAM_BUFFER);
-        self.0.serve(theirs);
-        let (recv, send) = tokio::io::split(ours);
-        let halves: (SendHalf, RecvHalf) = (Box::pin(send), Box::pin(recv));
-        Box::pin(async move { Ok(halves) })
-    }
+/// The start the server binary hands [`ember_server::computers::Computers::set_local_start`].
+pub fn start(opts: LocalNodeOptions) -> LocalStart {
+    std::sync::Arc::new(move || {
+        let node: std::sync::Arc<dyn LocalComputer> = std::sync::Arc::new(LocalNode::start_with(&opts)?);
+        Ok(node)
+    })
 }
+

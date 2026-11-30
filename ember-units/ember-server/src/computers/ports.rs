@@ -63,7 +63,7 @@ async fn ports(
     State(c): State<Arc<Computers>>,
     Path(id): Path<String>,
 ) -> Result<Json<PortsResponse>, Response> {
-    let node = c.relay_work(&id).map_err(|e| {
+    let node = c.work(&id).map_err(|e| {
         let code = match &e {
             ComputerError::NotFound(_) | ComputerError::SessionNotFound(_) => StatusCode::NOT_FOUND,
             ComputerError::BadRequest(_) => StatusCode::BAD_REQUEST,

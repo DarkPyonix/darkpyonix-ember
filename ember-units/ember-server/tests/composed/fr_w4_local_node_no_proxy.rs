@@ -3,6 +3,9 @@
 //! environment variables.
 //! Written test first; not compiled by the author (sub-agents do not build).
 
+#[path = "compose/mod.rs"]
+mod compose;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +34,7 @@ async fn fr_w4_local_node_client_does_not_use_a_proxy_from_the_environment() {
         std::env::remove_var(k);
     }
 
-    let c = Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector());
+    let c = compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default());
     let client = c.local_node_client().unwrap();
     let list = tokio::time::timeout(Duration::from_secs(20), client.terms(&TermListQuery::default()))
         .await

@@ -4,6 +4,7 @@
 //! which node dialled). The nodes are real nodes on the in-memory transport, reached through the
 //! server's dialer (FR-X9h).
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::net::SocketAddr;

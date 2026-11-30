@@ -146,12 +146,8 @@ wry = { version = "0.51", optional = true }
 tempfile = "3"
 # The in-process hub for the hub pairing tests (`tests/fr_n9_hub_pairing.rs`, #1044).
 ember-network = { path = "../../drivers/ember-network", default-features = false, features = ["fake"] }
-# An in-process server for the device-link tests (SPEC FR-N9, `tests/fr_n9_device_link.rs`) and
-# the core's transport tests.
-ember-server = { path = "../ember-server" }
-# The manager's launch registry the in-process server relays through (`tests/fr_n9_device_editor.rs`,
-# FR-W4c, INTENT D55).
-ember-node = { path = "../ember-node" }
+# The server is never linked (SPEC FR-D1): tests drive the real binary, `EMBER_SERVER_BIN`
+# (`tests/server_bin/`).
 # Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
 ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # Serves the in-process server on a loopback listener for the editor relay over HTTP

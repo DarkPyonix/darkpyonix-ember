@@ -261,7 +261,7 @@ async fn call_node(s: &State_, computer_id: &str, cwd: &str) -> Outcome {
     let result = async {
         let request = Request::new(GitOperation::Github, cwd.into(), json!({}))
             .map_err(|e| e.to_string())?;
-        let client = s.computers.relay_work(computer_id).map_err(|e| format!("{e:#}"))?;
+        let client = s.computers.work(computer_id).map_err(|e| format!("{e:#}"))?;
         client.git(request).await.map_err(|e| format!("computer {computer_id}: {e}"))
     }.await;
     match result {

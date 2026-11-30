@@ -5,19 +5,22 @@
 //! Written test first; not compiled by the author (sub-agents do not build).
 #![cfg(unix)]
 
+#[path = "compose/mod.rs"]
+mod compose;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use ember_network::node_proto::client::TermAttachment;
 use ember_network::node_proto::wire::*;
 use ember_platform::types::{Program, PtySize};
-use ember_server::computers::local_node::new_token;
+use compose::local_node::new_token;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 fn computers() -> Arc<Computers> {
-    Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector())
+    compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default())
 }
 
 async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -84,7 +87,7 @@ async fn fr_w4_local_node_websocket_upgrade_needs_the_token_whatever_the_origin(
         let c = computers();
         let client = c.local_node_client().unwrap();
         let made = client.term_create(&create_req()).await.unwrap();
-        let addr = c.local_node_addr().unwrap();
+        let addr = compose::local_addr(&c).unwrap();
         let url = format!("ws://{addr}/terms/{}/attach", made.term.id);
 
         let status = |r: Result<_, tokio_tungstenite::tungstenite::Error>| match r {
@@ -117,7 +120,7 @@ async fn fr_w4_local_node_attach_in_flight_outlives_dropped_computers() {
         let client = c.local_node_client().unwrap();
         let made = client.term_create(&create_req()).await.unwrap();
         let mut a = client.term_attach(&made.term.id, &hello()).await.unwrap();
-        let addr = c.local_node_addr().unwrap();
+        let addr = compose::local_addr(&c).unwrap();
         drop(c);
         // The listener closes...
         let mut closed = false;

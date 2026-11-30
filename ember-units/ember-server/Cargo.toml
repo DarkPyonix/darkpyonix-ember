@@ -7,8 +7,9 @@ license = "Apache-2.0"
 
 [dependencies]
 anyhow = "1"
-# The node run in this process for the local computer, its editor manager and the OSE code.
-ember-node = { path = "../ember-node" }
+# The one exception to FR-D1 (owner, 2026-11-30, "이거만 예외로 허용"): only the binary entry,
+# src/main.rs, composes this machine's node, behind the feature `local-node`.
+ember-node = { path = "../ember-node", optional = true }
 # The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
 ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
@@ -72,6 +73,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [features]
+default = ["local-node"]
+# The server binary with this machine's node in the same process (SPEC FR-D1 process structure).
+local-node = ["dep:ember-node"]
 # Mount a Claude Code session's project directory from its computer (src/computers/mount.rs).
 # macOS: `mount-nfs`; Linux: `mount-fuse` (or `mount-nfs`, which needs root to mount there).
 mount-nfs = ["dep:nfsserve"]
@@ -80,6 +84,143 @@ mount-nfs = ["dep:nfsserve"]
 mount-fuse = ["ember-platform/fuse"]
 # The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
 letify = ["ember-network/letify"]
+
+# The server binary's composition (SPEC FR-D1, the one exception): tests/composed/, one process
+# per file as before, each built only with the feature `local-node`.
+[[test]]
+name = "browser_egress"
+path = "tests/composed/browser_egress.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_c2_enrol_node"
+path = "tests/composed/fr_c2_enrol_node.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_f14_transfer_relay"
+path = "tests/composed/fr_f14_transfer_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_l31_14_extensions"
+path = "tests/composed/fr_l31_14_extensions.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_n3_revocation_streams"
+path = "tests/composed/fr_n3_revocation_streams.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p3_ws_origin"
+path = "tests/composed/fr_p3_ws_origin.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p5_local_node_endpoint_file"
+path = "tests/composed/fr_p5_local_node_endpoint_file.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p6_local_terms_survive_restart"
+path = "tests/composed/fr_p6_local_terms_survive_restart.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p7_ports_relay"
+path = "tests/composed/fr_p7_ports_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_fs_relay"
+path = "tests/composed/fr_w4_fs_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_node_denied"
+path = "tests/composed/fr_w4_local_node_denied.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_node_hardening"
+path = "tests/composed/fr_w4_local_node_hardening.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_node_no_proxy"
+path = "tests/composed/fr_w4_local_node_no_proxy.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_terms"
+path = "tests/composed/fr_w4_local_terms.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_ose_relay"
+path = "tests/composed/fr_w4_ose_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4c_node_ose_relay"
+path = "tests/composed/fr_w4c_node_ose_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4d_fs_watch_relay"
+path = "tests/composed/fr_w4d_fs_watch_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w7_editor_settings"
+path = "tests/composed/fr_w7_editor_settings.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_x6_egress"
+path = "tests/composed/fr_x6_egress.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_x7_metrics_relay"
+path = "tests/composed/fr_x7_metrics_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "git_relay"
+path = "tests/composed/git_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "hub"
+path = "tests/composed/hub.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "letify_e2e_node"
+path = "tests/composed/letify_e2e_node.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "letify_e2e_relay"
+path = "tests/composed/letify_e2e_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "peer_mount"
+path = "tests/composed/peer_mount.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "terms_relay"
+path = "tests/composed/terms_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "transport"
+path = "tests/composed/transport.rs"
+required-features = ["local-node"]
 
 [dev-dependencies]
 # Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).

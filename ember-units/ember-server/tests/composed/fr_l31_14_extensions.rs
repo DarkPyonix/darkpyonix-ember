@@ -2,15 +2,14 @@
 //!
 //! The gallery is a loopback axum server that records what it was asked and answers what the test
 //! set; `tests/fixtures/open_vsx/search.json` is an answer recorded from
-//! `https://open-vsx.org/api/-/search?query=rust-analyzer&size=2` on 2026-11-13. The OSE is a fake
-//! `dpx-ose-server` (a shell script that records its argv), as in `fr_w4_ose_data_dir.rs`. No
-//! real gallery and no real OSE is contacted.
+//! `https://open-vsx.org/api/-/search?query=rust-analyzer&size=2` on 2026-11-13. No real gallery
+//! is contacted. An uninstall goes to the computer's node, the local computer's too (SPEC FR-D1);
+//! the node's route is tested in `fr_w4c_node_ose_relay.rs`.
 #![cfg(unix)]
 
-mod common;
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,14 +25,13 @@ use ember_server::api::ide_extensions::{
 use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::{self, Computers, Registry};
 use mem_node::{nobody, MemNet};
-use ember_node::ose::{InstallError, OseManager};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const LISTEN: &str = "127.0.0.1:8740";
-const RECORDED: &str = include_str!("fixtures/open_vsx/search.json");
+const RECORDED: &str = include_str!("../fixtures/open_vsx/search.json");
 
 /// What the fake gallery answers next, and what it was asked.
 /// A fake gallery answer: status, headers and body.
@@ -62,19 +60,14 @@ struct Fx {
     app: Router,
     token: String,
     upstream: Upstream,
-    argv: PathBuf,
-    root: PathBuf,
     dir: tempfile::TempDir,
     computers: Arc<Computers>,
     /// The server's transport network, kept alive for the test.
     _mem: MemNet,
 }
 
-const RECORD: &str = r#"printf '%s\n' "$@" > "$(dirname "$0")/argv.txt"; echo "ran $$" >> "$(dirname "$0")/runs.txt""#;
-
-/// A router with a fake gallery (answering `RECORDED` until told otherwise) and a fake OSE that
-/// runs `script` after recording its argv.
-async fn fx(script: &str) -> Fx {
+/// A router with a fake gallery (answering `RECORDED` until told otherwise).
+async fn fx() -> Fx {
     let upstream = Upstream {
         answer: Arc::new(Mutex::new((200, Vec::new(), RECORDED.as_bytes().to_vec()))),
         seen: Arc::new(Mutex::new(Vec::new())),
@@ -87,17 +80,13 @@ async fn fx(script: &str) -> Fx {
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("fake-ose");
-    common::write_exec_ready(&bin, &format!("#!/bin/sh\n{RECORD}\n{script}\n"));
-    let root = dir.path().join("ose-data");
-    let ose = Arc::new(OseManager::with_data_root(Some(bin), root.clone()).with_install_timeout(Duration::from_millis(5000)));
     let store = Arc::new(Store::open_in_memory().unwrap());
     let mem = MemNet::new();
     let computers = mem.computers(Registry::new(store));
-    let router = ide_extensions::router_with_gallery(computers.clone(), ose, Gallery::with_base(&base));
+    let router = ide_extensions::router_with_gallery(computers.clone(), Gallery::with_base(&base));
     let token = auth::load_or_create_token(dir.path()).unwrap();
     let a = ServerAuth::new(token.clone(), LISTEN.parse().unwrap(), []);
-    Fx { app: auth::protect(router, a), token, upstream, argv: dir.path().join("argv.txt"), root, dir, computers, _mem: mem }
+    Fx { app: auth::protect(router, a), token, upstream, dir, computers, _mem: mem }
 }
 
 fn set_answer(f: &Fx, status: u16, headers: &[(&str, &str)], body: &[u8]) {
@@ -122,22 +111,6 @@ async fn search(f: &Fx, query: &str) -> (StatusCode, Value) {
 
 async fn uninstall(f: &Fx, computer: &str, id: &str) -> (StatusCode, Value) {
     call(f, Method::DELETE, &format!("/api/computers/{computer}/ide/extensions/{id}"), true).await
-}
-
-fn argv(f: &Fx) -> Vec<String> {
-    std::fs::read_to_string(&f.argv).unwrap().lines().map(String::from).collect()
-}
-
-fn ran(f: &Fx) -> bool {
-    f.dir.path().join("runs.txt").exists()
-}
-
-fn arg_after<'a>(v: &'a [String], flag: &str) -> &'a str {
-    &v[v.iter().position(|a| a == flag).unwrap() + 1]
-}
-
-fn exists(p: &Path) -> bool {
-    p.exists()
 }
 
 // ---- parsing ----
@@ -220,7 +193,7 @@ fn fr_l31_14_the_query_text_is_trimmed_and_bounded() {
 
 #[tokio::test]
 async fn fr_l31_14_search_asks_the_gallery_with_fixed_parameters_and_no_credential() {
-    let f = fx("").await;
+    let f = fx().await;
     let (st, body) = search(&f, "q=rust%20analyzer%26size%3D999&offset=30").await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["total"], 566);
@@ -240,7 +213,7 @@ async fn fr_l31_14_search_asks_the_gallery_with_fixed_parameters_and_no_credenti
 
 #[tokio::test]
 async fn fr_l31_14_search_refuses_bad_input_without_asking_the_gallery() {
-    let f = fx("").await;
+    let f = fx().await;
     let too_long = format!("q={}", "x".repeat(SEARCH_QUERY_MAX + 1));
     let too_far = format!("q=a&offset={}", SEARCH_OFFSET_MAX + 1);
     for query in [
@@ -258,7 +231,7 @@ async fn fr_l31_14_search_refuses_bad_input_without_asking_the_gallery() {
 
 #[tokio::test]
 async fn fr_l31_14_a_failing_gallery_is_502_and_a_redirect_is_not_followed() {
-    let f = fx("").await;
+    let f = fx().await;
     set_answer(&f, 500, &[], b"down");
     let (st, body) = search(&f, "q=a").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
@@ -286,13 +259,12 @@ async fn fr_l31_14_a_failing_gallery_is_502_and_a_redirect_is_not_followed() {
 
 #[tokio::test]
 async fn fr_l31_14_an_unreachable_gallery_is_502() {
-    let f = fx("").await;
+    let f = fx().await;
     // A port nothing listens on: bound, read, released.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let store = Arc::new(Store::open_in_memory().unwrap());
     let computers = Computers::new(Registry::new(store), computers::default_connector());
-    let ose = Arc::new(OseManager::with_data_root(None, f.dir.path().join("other")));
-    let app = ide_extensions::router_with_gallery(computers, ose, Gallery::with_base(&format!("http://127.0.0.1:{port}")));
+    let app = ide_extensions::router_with_gallery(computers, Gallery::with_base(&format!("http://127.0.0.1:{port}")));
     let req = Request::builder().uri("/api/ide/extensions/search?q=a").body(Body::empty()).unwrap();
     let r = app.oneshot(req).await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
@@ -305,97 +277,41 @@ async fn fr_l31_14_an_unreachable_gallery_is_502() {
 
 #[tokio::test]
 async fn fr_l31_14_search_and_uninstall_need_the_server_token() {
-    let f = fx("").await;
+    let f = fx().await;
     let (st, _) = call(&f, Method::GET, "/api/ide/extensions/search?q=a", false).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let (st, _) = call(&f, Method::DELETE, "/api/computers/local/ide/extensions/a.b", false).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(f.upstream.seen.lock().unwrap().is_empty());
-    assert!(!ran(&f));
 }
 
 // ---- the uninstall route ----
 
 #[tokio::test]
-async fn fr_l31_14_uninstall_runs_the_ose_cli_with_the_computer_data_dir() {
-    let f = fx("echo \"Extension 'redhat.java' was successfully uninstalled!\"").await;
-    let (st, body) = uninstall(&f, "local", "redhat.java").await;
-    assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["uninstalled"], true);
-    assert_eq!(body["id"], "redhat.java");
-    assert!(body["output"].as_str().unwrap().contains("successfully uninstalled"));
-    let v = argv(&f);
-    let local = f.root.join("local");
-    assert_eq!(v[0], "--uninstall-extension");
-    assert_eq!(v[1], "redhat.java");
-    assert_eq!(arg_after(&v, "--server-data-dir"), local.to_str().unwrap());
-    assert_eq!(arg_after(&v, "--extensions-dir"), local.join("extensions").to_str().unwrap());
-    assert!(!v.iter().any(|a| a == "--install-extension"));
-}
-
-#[tokio::test]
-async fn fr_l31_14_uninstall_refuses_bad_ids_and_the_binary_never_runs() {
-    let f = fx("").await;
+async fn fr_l31_14_uninstall_refuses_bad_ids_before_asking_any_node() {
+    let f = fx().await;
     for id in ["x", "a.b.c", "--force.x", "a.b%401.2.3", "a%20b.c", "..%2Fa.b", "a.b%0A--force", "%24(id).x", "-a.b"] {
         let (st, body) = uninstall(&f, "local", id).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{id:?}: {body}");
     }
-    assert!(!ran(&f), "the fake binary must never run for a bad id");
-    assert!(!exists(&f.root), "no data dir is created for a bad request");
-    let m = OseManager::with_data_root(None, f.dir.path().join("r"));
-    assert!(matches!(m.uninstall_extension("../x", "a.b"), Err(InstallError::Bad(_))));
-    assert!(matches!(m.uninstall_extension("local", "a.b@1.0.0"), Err(InstallError::Bad(_))));
-    assert!(matches!(m.uninstall_extension("local", "a.b"), Err(InstallError::NotInstalled)));
 }
 
 #[tokio::test]
-async fn fr_l31_14_a_failed_uninstall_is_502_with_the_output() {
-    let f = fx("echo \"Extension 'a.b' is not installed.\" >&2; exit 1").await;
+async fn fr_l31_14_uninstall_on_the_local_computer_goes_to_its_node() {
+    // This server has no local node composed: the answer is the node's absence, not a local run.
+    let f = fx().await;
     let (st, body) = uninstall(&f, "local", "a.b").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
-    assert_eq!(body["uninstalled"], false);
-    assert_eq!(body["id"], "a.b");
-    assert!(body["error"].as_str().unwrap().starts_with("uninstall failed"));
-    assert!(body["output"].as_str().unwrap().contains("is not installed"));
+    assert!(body["error"].as_str().unwrap().contains("without the local computer's node"), "{body}");
 }
 
 #[tokio::test]
 async fn fr_l31_14_uninstall_on_an_unreachable_computer_is_502_and_an_unknown_one_404() {
-    let f = fx("").await;
+    let f = fx().await;
     let (st, _) = uninstall(&f, "nope", "a.b").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let c = f.computers.registry().insert_peer("peer", &nobody()).unwrap();
     let (st, body) = uninstall(&f, &c.id, "a.b").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
     assert!(body["error"].as_str().unwrap().starts_with("node unreachable"), "{body}");
-    assert!(!ran(&f));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fr_l31_14_an_uninstall_during_an_install_is_409() {
-    let f = fx(r#"case "$1" in --install-extension) sleep 2;; esac"#).await;
-    let app = f.app.clone();
-    let token = f.token.clone();
-    let install = tokio::spawn(async move {
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/api/computers/local/ide/extensions")
-            .header("host", LISTEN)
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"id":"a.b"}"#))
-            .unwrap();
-        app.oneshot(req).await.unwrap().status()
-    });
-    // Wait until the install's child has started (it records its run first).
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !ran(&f) {
-        assert!(std::time::Instant::now() < deadline, "the install never started");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let (st, body) = uninstall(&f, "local", "a.b").await;
-    assert_eq!(st, StatusCode::CONFLICT, "{body}");
-    assert_eq!(install.await.unwrap(), StatusCode::OK);
-    let (st, _) = uninstall(&f, "local", "a.b").await;
-    assert_eq!(st, StatusCode::OK, "the computer is free again after the install");
 }

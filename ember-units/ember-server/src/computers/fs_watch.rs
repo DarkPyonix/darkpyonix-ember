@@ -13,7 +13,7 @@
 //! | server | `{"op":"overflow","id":n}`: events were lost, read the tree again |
 //!
 //! Each `watch` opens one `FsWatch` work stream on the computer's node (the local computer's
-//! in-process node, `Computers::relay_work`, #455), and its `unwatch` cancels that stream. The
+//! in-process node, `Computers::work`, #455), and its `unwatch` cancels that stream. The
 //! node checks every path against its roots and deny list, coalesces and bounds the events, and
 //! caps the watches of the whole computer; this relay answers `duplicate_id`, `unknown_watch` and
 //! its own per-socket cap ([`MAX_WATCHES_PER_SOCKET`]), and maps the node's refusals to the codes
@@ -147,7 +147,7 @@ async fn watch(State(r): State<Relay>, Path(id): Path<String>, headers: HeaderMa
     if let Err(code) = crate::api::origin::check_origin(&headers) {
         return plain(code, "origin not allowed".into());
     }
-    let work = match r.computers.relay_work(&id) {
+    let work = match r.computers.work(&id) {
         Ok(w) => w,
         Err(e) => return computer_error(e),
     };

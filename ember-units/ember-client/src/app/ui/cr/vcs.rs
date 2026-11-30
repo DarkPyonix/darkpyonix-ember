@@ -191,7 +191,7 @@ new file mode 100644
 --- /dev/null
 +++ b/ember-units/ember-server/tests/session_flow.rs
 @@ -0,0 +1,9 @@
-+use ember_server::session_shim::SessionShim;
++use demo_server::session_shim::SessionShim;
 +
 +#[tokio::test]
 +async fn attach_clones_handle_before_router() {

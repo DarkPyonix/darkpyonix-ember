@@ -25,7 +25,7 @@
 //! 412 `precondition_failed` with `actual_sha256`, 413, 504, else 500), with its `errno`; an
 //! unreachable node is 502; an unknown computer is 404. The local computer (this server) is
 //! served by the server's in-process node, rooted at `$HOME` and refusing the server data dir
-//! ([`Computers::relay_work`], #981), over in-process work streams.
+//! ([`Computers::work`], #981), its work handed over in memory (SPEC FR-D1).
 //!
 //! The write relay carries the content operations `write`, `pwrite` and `setattr` and the
 //! namespace operations `mkdir`, `remove`, `rename` and `symlink`. On Unix the node opens the
@@ -388,7 +388,7 @@ async fn relay(
 
 async fn run(r: Relay, id: String, op: &str, v: Value) -> Response {
     debug_assert!(READ_OPS.contains(&op) || WRITE_OPS.contains(&op) || NAMESPACE_OPS.contains(&op));
-    let node = match r.computers.relay_work(&id) {
+    let node = match r.computers.work(&id) {
         Ok(n) => n,
         Err(e) => return computer_error(e),
     };

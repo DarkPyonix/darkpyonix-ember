@@ -186,7 +186,7 @@ impl NodeCiSource {
         };
         use ember_network::work::git::{GitOperation, Request};
         let request = Request::new(GitOperation::Github, rec.cwd, json!({"failed_runs": true}))?;
-        let client = self.computers.relay_work(&computer_id)?.serving(rec.agent.as_str(), rec.id);
+        let client = self.computers.work(&computer_id)?.serving(rec.agent.as_str(), rec.id);
         let (status, value) = client.git(request).await?;
         anyhow::ensure!(status == 200, "node answered {status}");
         parse_node_answer(&value)

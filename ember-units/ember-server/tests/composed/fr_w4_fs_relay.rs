@@ -26,6 +26,7 @@ use ember_server::store::Store;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 use mem_node::MemNet;
 

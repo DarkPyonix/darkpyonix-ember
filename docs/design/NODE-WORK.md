@@ -209,8 +209,8 @@ answers a `FileReadHead` and then `FileChunk` frames with exactly the bytes it n
 and `FsPwrite` name their size and take the bytes as `FileChunk` inputs; the node acts once all
 of them arrived. The three data kinds open bulk streams and compress chunk by chunk. A refused
 file operation carries the portable `errno`, and a failed `FsWrite` precondition is
-`PRECONDITION_FAILED` with `actual_sha256`. The server's own computer takes the same work over
-in-process streams. `FsWatch` streams one watched path: `watching`, then `changes` and
+`PRECONDITION_FAILED` with `actual_sha256`. The server's own computer takes the same work as values,
+handed over in memory (SPEC `FR-D1`). `FsWatch` streams one watched path: `watching`, then `changes` and
 `overflow` events, until the server cancels or drops the stream.
 
 ## Moving callers

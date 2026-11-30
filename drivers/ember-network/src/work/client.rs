@@ -8,6 +8,9 @@
 //! - **Given streams** ([`WorkClient::over_streams`]): each unit of work runs on a stream that an
 //!   [`OpenStream`] opens, such as the `ember-exec` shim's connection to the server's bridge,
 //!   which forwards it to the node (SPEC `FR-X9i`).
+//! - **In process** ([`WorkClient::in_process`]): the node composed into the same binary (SPEC
+//!   `FR-D1` process structure). Each unit of work goes to its [`WorkHandler`] as values over
+//!   channels: nothing is encoded, framed or compressed.
 //!
 //!  The first frame is the [`Work`]; it carries a fresh 16-byte work id
 //! (`FR-X9c`) and names [`Encoding::Zstd`] only when the node's [`NodeDescription`] lists it, so
@@ -28,7 +31,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::{future::BoxFuture, FutureExt};
 use prost::Message;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings};
 
@@ -37,12 +40,14 @@ use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, Send
 mod ose;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
 
+use super::handler::{self, WorkHandler, DEPTH};
 use super::{
     carries_chunks, chunks, compression, exec_event, exec_input, fs_write, input, output, work, write_frame, Cancel,
     Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
     FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
     FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
-    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE, SERVICE,
+    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE,
+    SERVICE,
 };
 
 /// Why a unit of work did not go as asked.
@@ -152,6 +157,7 @@ pub trait OpenStream: Send + Sync {
 enum Reach {
     Peer { dialer: Dialer, addr: PeerAddr },
     Streams(Arc<dyn OpenStream>),
+    InProcess(Arc<dyn WorkHandler>),
 }
 
 /// Sends work to one node. Cheap to clone; clones share the dialer's connection and the node's
@@ -169,6 +175,7 @@ impl std::fmt::Debug for WorkClient {
         match &self.reach {
             Reach::Peer { addr, .. } => write!(f, "WorkClient(peer:{})", addr.peer),
             Reach::Streams(_) => f.write_str("WorkClient(streams)"),
+            Reach::InProcess(_) => f.write_str("WorkClient(in process)"),
         }
     }
 }
@@ -182,6 +189,12 @@ impl WorkClient {
     /// A client whose every unit of work runs on a stream `opener` opens.
     pub fn over_streams(opener: impl OpenStream + 'static) -> Self {
         Self::with_reach(Reach::Streams(Arc::new(opener)))
+    }
+
+    /// A client of the node composed into this process: every unit of work is handed to
+    /// `handler` as values (SPEC `FR-D1`).
+    pub fn in_process(handler: Arc<dyn WorkHandler>) -> Self {
+        Self::with_reach(Reach::InProcess(handler))
     }
 
     fn with_reach(reach: Reach) -> Self {
@@ -199,7 +212,7 @@ impl WorkClient {
     pub fn peer(&self) -> Option<&PeerAddr> {
         match &self.reach {
             Reach::Peer { addr, .. } => Some(addr),
-            Reach::Streams(_) => None,
+            Reach::Streams(_) | Reach::InProcess(_) => None,
         }
     }
 
@@ -234,6 +247,10 @@ impl WorkClient {
 
     /// The encoding for the frames after a `Work`: zstd when both sides speak it.
     async fn encoding(&self) -> Result<Encoding> {
+        if matches!(self.reach, Reach::InProcess(_)) {
+            // Nothing is encoded in process, so nothing is compressed.
+            return Ok(Encoding::None);
+        }
         let description = self.describe().await?;
         let zstd = description.encodings.contains(&(Encoding::Zstd as i32)) && ENCODINGS.contains(&Encoding::Zstd);
         Ok(if zstd { Encoding::Zstd } else { Encoding::None })
@@ -261,6 +278,7 @@ impl WorkClient {
                 let halves = opener.open().await.map_err(transport_err)?;
                 return WorkStream::start(None, halves, &work, compression).await;
             }
+            Reach::InProcess(handler) => return Ok(WorkStream::in_process(handler, work)),
         };
         let open_on = |conn: Connection| async move {
             let stream = if bulk { conn.open_bi_bulk().await } else { conn.open_bi().await };
@@ -323,9 +341,9 @@ impl WorkClient {
         let compression = compression(&work, &kind).map_err(refusal_error)?;
         let mut stream = self.open(work, compression).await?;
         for chunk in git::payload_chunks(&payload) {
-            stream.writer.write(&mut stream.send, &Input { kind: Some(input::Kind::Git(chunk)) }).await?;
+            stream.sending.write(Input { kind: Some(input::Kind::Git(chunk)) }).await?;
         }
-        stream.send.flush().await.map_err(transport_err)?;
+        stream.sending.flush().await?;
 
         let mut payload = Vec::new();
         loop {
@@ -503,9 +521,9 @@ impl WorkClient {
             }
             other => return Err(WorkError::Protocol(format!("expected the exec to start, got {other:?}"))),
         };
-        let WorkStream { conn, send, recv, writer, reader } = stream;
-        let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(Sending { send, writer })), _conn: conn.clone() };
-        let events = ExecEvents { recv, reader, done: false, _conn: conn };
+        let WorkStream { conn, sending, receiving } = stream;
+        let sender = ExecSender { inner: Arc::new(tokio::sync::Mutex::new(sending)), _conn: conn.clone() };
+        let events = ExecEvents { receiving, done: false, _conn: conn };
         Ok(Exec { pid, work_id, sender, events })
     }
 }
@@ -525,7 +543,7 @@ impl FsWatchStream {
     /// The next changes or overflow. `None` when the node ended the stream. Not cancel safe: a
     /// stream whose `next` was dropped mid-frame is only good for [`FsWatchStream::cancel`].
     pub async fn next(&mut self) -> Result<Option<super::fs_watch_event::Kind>> {
-        match read_output(&mut self.stream.reader, &mut self.stream.recv).await? {
+        match self.stream.receiving.next().await? {
             None => Ok(None),
             Some(output::Kind::FsWatchEvent(super::FsWatchEvent { kind: Some(kind) })) => Ok(Some(kind)),
             Some(other) => Err(unexpected("a watch event", other)),
@@ -534,10 +552,7 @@ impl FsWatchStream {
 
     /// Ends the watch on the node.
     pub async fn cancel(mut self) -> Result<()> {
-        let WorkStream { send, writer, .. } = &mut self.stream;
-        writer.write(send, &Input { kind: Some(input::Kind::Cancel(Cancel {})) }).await?;
-        send.flush().await.map_err(transport_err)?;
-        Ok(())
+        self.stream.sending.send(Input { kind: Some(input::Kind::Cancel(Cancel {})) }).await
     }
 }
 
@@ -588,26 +603,37 @@ fn refusal_error(output: Output) -> WorkError {
     }
 }
 
-/// One stream of one unit of work, with the codec of its encoding. `conn` keeps a dialed stream's
-/// connection open.
+/// One unit of work: a stream with the codec of its encoding, or the channels to a handler in
+/// this process. `conn` keeps a dialed stream's connection open.
 struct WorkStream {
     conn: Option<Connection>,
-    send: SendHalf,
-    recv: RecvHalf,
-    writer: FrameWriter,
-    reader: FrameReader,
+    sending: Sending,
+    receiving: Receiving,
 }
 
 impl WorkStream {
     async fn start(conn: Option<Connection>, (mut send, recv): (SendHalf, RecvHalf), work: &Work, compression: Compression) -> Result<Self> {
         write_frame(&mut send, work).await.map_err(|error| stream_error(conn.as_ref(), error.into()))?;
         send.flush().await.map_err(|error| stream_error(conn.as_ref(), transport_err(error)))?;
-        Ok(Self { conn, send, recv, writer: FrameWriter::new(compression)?, reader: FrameReader::new(compression)? })
+        Ok(Self {
+            conn,
+            sending: Sending::Framed { send, writer: FrameWriter::new(compression)? },
+            receiving: Receiving::Framed { recv, reader: FrameReader::new(compression)? },
+        })
+    }
+
+    /// Hands `work` to `handler` as a value; its inputs and outputs go over channels.
+    fn in_process(handler: &Arc<dyn WorkHandler>, work: Work) -> Self {
+        let (inputs, taken) = tokio::sync::mpsc::channel(DEPTH);
+        let (outputs, produced) = handler::outputs();
+        tokio::spawn(handler.handle(work, taken, outputs));
+        Self { conn: None, sending: Sending::InProcess(inputs), receiving: Receiving::InProcess(produced) }
     }
 
     /// The next output; a refusal is an error and the end of the stream is [`WorkError::Closed`].
     async fn read(&mut self) -> Result<output::Kind> {
-        read_output(&mut self.reader, &mut self.recv)
+        self.receiving
+            .next()
             .await
             .and_then(|output| output.ok_or(WorkError::Closed))
             .map_err(|error| stream_error(self.conn.as_ref(), error))
@@ -629,21 +655,32 @@ impl WorkStream {
         let mut at = offset;
         for chunk in chunks(data) {
             let input = Input { kind: Some(input::Kind::FileChunk(FileChunk { offset: at, data: chunk.to_vec() })) };
-            self.writer.write(&mut self.send, &input).await?;
+            self.sending.write(input).await?;
             at += chunk.len() as u64;
         }
-        self.send.flush().await.map_err(transport_err)?;
-        Ok(())
+        self.sending.flush().await
     }
 }
 
-/// The next output of a stream, `None` when the node finished it. A refusal is an error.
-async fn read_output(reader: &mut FrameReader, recv: &mut RecvHalf) -> Result<Option<output::Kind>> {
-    match reader.read::<_, Output>(recv).await? {
-        None => Ok(None),
-        Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
-        Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
-        Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+/// Where the outputs of one unit of work come from.
+enum Receiving {
+    Framed { recv: RecvHalf, reader: FrameReader },
+    InProcess(tokio::sync::mpsc::Receiver<Output>),
+}
+
+impl Receiving {
+    /// The next output, `None` when the node finished. A refusal is an error.
+    async fn next(&mut self) -> Result<Option<output::Kind>> {
+        let output = match self {
+            Receiving::Framed { recv, reader } => reader.read::<_, Output>(recv).await?,
+            Receiving::InProcess(produced) => produced.recv().await,
+        };
+        match output {
+            None => Ok(None),
+            Some(Output { kind: Some(output::Kind::Refused(refused)) }) => Err(WorkError::refused(refused)),
+            Some(Output { kind: Some(kind) }) => Ok(Some(kind)),
+            Some(Output { kind: None }) => Err(WorkError::Protocol("an output with no kind".into())),
+        }
     }
 }
 
@@ -653,12 +690,34 @@ pub struct Pipe(WorkStream);
 impl Pipe {
     /// Copy both directions concurrently, translating each local EOF into a typed half-close.
     pub async fn bridge<IO: tokio::io::AsyncRead + tokio::io::AsyncWrite>(self, io: IO) -> std::io::Result<()> {
-        let (read, write) = tokio::io::split(io);
-        let WorkStream { conn: _connection, send, recv, writer, reader } = self.0;
-        tokio::try_join!(
-            super::pipe::send_input(read, send, writer),
-            super::pipe::receive_output(recv, write, reader),
-        )?;
+        let (mut read, mut write) = tokio::io::split(io);
+        let WorkStream { conn: _connection, mut sending, mut receiving } = self.0;
+        let send = async move {
+            let mut buf = vec![0; super::MAX_CHUNK];
+            loop {
+                let n = read.read(&mut buf).await?;
+                let input = Input { kind: Some(input::Kind::Pipe(super::pipe::frame(&buf[..n]))) };
+                sending.send(input).await.map_err(std::io::Error::other)?;
+                if n == 0 {
+                    return Ok::<_, std::io::Error>(());
+                }
+            }
+        };
+        let receive = async move {
+            loop {
+                let frame = match receiving.next().await.map_err(std::io::Error::other)? {
+                    Some(output::Kind::Pipe(frame)) => Some(frame),
+                    Some(_) => {
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected node work tunnel frame"))
+                    }
+                    None => None,
+                };
+                if super::pipe::deliver(&mut write, frame).await? {
+                    return Ok(());
+                }
+            }
+        };
+        tokio::try_join!(send, receive)?;
         Ok(())
     }
 
@@ -748,9 +807,42 @@ impl Exec {
     }
 }
 
-struct Sending {
-    send: SendHalf,
-    writer: FrameWriter,
+/// Where the inputs of one unit of work go.
+enum Sending {
+    Framed { send: SendHalf, writer: FrameWriter },
+    InProcess(tokio::sync::mpsc::Sender<std::result::Result<Input, FrameError>>),
+}
+
+impl Sending {
+    /// Sends one input; a framed input waits in the stream until [`Sending::flush`].
+    async fn write(&mut self, input: Input) -> Result<()> {
+        match self {
+            Sending::Framed { send, writer } => Ok(writer.write(send, &input).await?),
+            Sending::InProcess(inputs) => inputs.send(Ok(input)).await.map_err(|_| WorkError::Closed),
+        }
+    }
+
+    /// Pushes the inputs written so far to the node.
+    async fn flush(&mut self) -> Result<()> {
+        match self {
+            Sending::Framed { send, .. } => send.flush().await.map_err(transport_err),
+            Sending::InProcess(_) => Ok(()),
+        }
+    }
+
+    /// Sends one input and flushes it.
+    async fn send(&mut self, input: Input) -> Result<()> {
+        self.write(input).await?;
+        self.flush().await
+    }
+
+    /// Ends the inputs: a framed stream half-closes, the in-process channel drops.
+    async fn close(self) -> Result<()> {
+        match self {
+            Sending::Framed { mut send, .. } => send.shutdown().await.map_err(transport_err),
+            Sending::InProcess(_) => Ok(()),
+        }
+    }
 }
 
 /// The input half of an exec. Cheap to clone; clones send on the same stream, one frame at a
@@ -763,11 +855,7 @@ pub struct ExecSender {
 
 impl ExecSender {
     async fn input(&self, kind: input::Kind) -> Result<()> {
-        let mut sending = self.inner.lock().await;
-        let Sending { send, writer } = &mut *sending;
-        writer.write(send, &Input { kind: Some(kind) }).await?;
-        send.flush().await.map_err(transport_err)?;
-        Ok(())
+        self.inner.lock().await.send(Input { kind: Some(kind) }).await
     }
 
     async fn exec_input(&self, kind: exec_input::Kind) -> Result<()> {
@@ -776,6 +864,10 @@ impl ExecSender {
 
     /// Writes `data` to the command's stdin, cut into chunks of [`super::MAX_CHUNK`].
     pub async fn stdin(&self, data: &[u8]) -> Result<()> {
+        if matches!(&*self.inner.lock().await, Sending::InProcess(_)) {
+            // In process nothing is framed, so the bytes go as one value.
+            return self.exec_input(exec_input::Kind::Stdin(data.to_vec())).await;
+        }
         for chunk in super::chunks(data) {
             self.exec_input(exec_input::Kind::Stdin(chunk.to_vec())).await?;
         }
@@ -805,8 +897,7 @@ impl ExecSender {
 
 /// The event half of an exec.
 pub struct ExecEvents {
-    recv: RecvHalf,
-    reader: FrameReader,
+    receiving: Receiving,
     done: bool,
     _conn: Option<Connection>,
 }
@@ -819,7 +910,7 @@ impl ExecEvents {
         if self.done {
             return Ok(None);
         }
-        let kind = match read_output(&mut self.reader, &mut self.recv).await {
+        let kind = match self.receiving.next().await {
             Ok(Some(output::Kind::Exec(super::ExecEvent { kind: Some(kind) }))) => kind,
             Ok(Some(other)) => return Err(WorkError::Protocol(format!("expected an exec event, got {other:?}"))),
             Ok(None) => {

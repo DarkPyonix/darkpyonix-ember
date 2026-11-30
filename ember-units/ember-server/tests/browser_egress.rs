@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ember_node::api::{self as node_api, Node};
 use ember_node::config::NodeConfig;
-use ember_node::egress::{self, reply, Target};
+use ember_network::node_proto::socks5::{self, reply, Target};
 use ember_server::browser::{BrowserConfig, BrowserManager, Egress, EgressResolver, EgressStore, ScreencastOptions};
 use ember_server::computers::{self, ComputerError, Computers, Registry, LOCAL};
 use ember_server::store::Store;
@@ -66,7 +66,7 @@ async fn loopback_listener_egresses_through_the_node() {
         for t in [Target::Ip(target), Target::Domain("localhost".into(), target.port())] {
             let mut s = tokio::net::TcpStream::connect(proxy_addr(&url)).await.unwrap();
             // What Chrome does: no-auth SOCKS5, then CONNECT.
-            assert_eq!(egress::client_connect(&mut s, &t, None).await.unwrap(), reply::SUCCEEDED, "{t}");
+            assert_eq!(socks5::client_connect(&mut s, &t, None).await.unwrap(), reply::SUCCEEDED, "{t}");
             s.write_all(b"via the node").await.unwrap();
             let mut got = [0u8; 12];
             s.read_exact(&mut got).await.unwrap();
@@ -113,7 +113,7 @@ async fn unreachable_node_closes_the_proxied_connection() {
     let url = computers.egress_proxy(&c.id).unwrap().unwrap();
     within(async {
         let mut s = tokio::net::TcpStream::connect(proxy_addr(&url)).await.unwrap();
-        let r = egress::client_connect(&mut s, &Target::Ip(dead), None).await;
+        let r = socks5::client_connect(&mut s, &Target::Ip(dead), None).await;
         assert!(r.is_err(), "{r:?}");
     })
     .await;

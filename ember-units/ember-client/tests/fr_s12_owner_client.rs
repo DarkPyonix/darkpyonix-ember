@@ -147,7 +147,8 @@ async fn fr_s12_client_claims_a_key_the_server_accepts() {
     use ember_server::session::Sessions;
     use ember_server::store::Store;
 
-    let dir = tempfile::tempdir().unwrap();
+    // The data dir holds the owner door socket: inside the repository (FR-D3a).
+    let dir = ember_platform::test_support::ScratchSocketDir::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server_auth = ServerAuth::with_token_file(dir.path(), addr, []).unwrap();

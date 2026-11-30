@@ -153,7 +153,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # compose-rust develop at the merge of DarkPyonix/compose-rust#777 (Velopack packager).
       COMPOSE_RUST_REF: 10590ba75945dd3ed24c06cab4dba75b55699e09
-      # Matches the velopack crate in ember-units/ember-client/Cargo.toml.
+      # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
     steps:
       - uses: actions/checkout@v5

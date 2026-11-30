@@ -17,11 +17,11 @@ function home(){
  '<button class="dash-grip" data-act="dash" title="아래로 당기거나 DarkPyonix 로고를 눌러도 열립니다" aria-label="대시보드 열기: 오늘의 팀" aria-controls="dash" aria-expanded="false"><span class="dash-grip-l">오늘의 팀</span>'+I("chev")+'</button>'+
  '<div class="dash-hint" aria-hidden="true"><span class="dash-ring"></span><span class="dash-hint-t">더 당기면 대시보드가 열립니다</span></div>'+
  '<section class="hero"><div class="hero-bots" aria-hidden="true">'+bot("claude","done",40)+bot("codex","run",40)+bot("gemini","wait",40)+'</div><h1 class="greet">BREW, 무엇을 도와줄까요?</h1>'+
- '<div class="bigcomposer"><textarea id="quickText" placeholder="무엇이든 물어보세요. 새 대화는 고른 프로젝트의 팀원이 됩니다." aria-label="메시지"></textarea>'+
+ '<div class="bigcomposer"><div class="ct-row">'+chatToggle("quick","knowledge")+'<textarea id="quickText" placeholder="무엇이든 물어보세요" aria-label="메시지"></textarea></div>'+
  '<div class="flex"><button class="icon-btn sm" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button>'+
  '<label class="pickchip hm-sel qproj" title="프로젝트">'+I("folder")+'<select id="quickProj" aria-label="프로젝트">'+hmProjOrder().map(function(p){return '<option value="'+p.id+'">'+esc(hmProjName(p))+'</option>'}).join("")+'</select></label>'+
+ '<label class="pickchip hm-sel qcomp" title="기기">'+I("pc")+'<select id="quickComp" aria-label="기기"></select></label>'+
  '<span class="hm-pick" id="quickPick"></span><span class="hm-pick hm-mode" id="quickMode"></span>'+
- '<label class="pickchip hm-sel qcomp" title="컴퓨터">'+I("pc")+'<select id="quickComp" aria-label="컴퓨터"></select></label>'+
  '<div class="spacer"></div><button class="sendround" data-act="quick" title="보내기" aria-label="보내기">'+I("send")+'</button></div></div>'+
  '<div class="sugg">'+sugg.map(function(x){return '<button class="chip outline" data-suggest="'+esc(x[1])+'">'+I(x[0])+esc(x[1])+'</button>'}).join("")+'</div>'+
  '</section></main>'+
@@ -155,16 +155,16 @@ var hmPickV=null, hmModeV=null;
 function hmFillProj(pid){var p=proj(pid)||{computers:[]}, l=projSessions(pid), cnt={};
  l.forEach(function(s){cnt[s.agent]=(cnt[s.agent]||0)+1});
  var d=p.defaults||{}, top=["Claude Code","Codex","Gemini CLI"].sort(function(a,b){return (cnt[b]||0)-(cnt[a]||0)})[0];
- var opts={harness:d.agent||p.agent||top, model:d.model||"", account:d.account||"ncmnd · Max", name:"quick", onChange:function(v){hmPickV=v}};
+ var opts={harness:d.agent||p.agent||top, model:d.model||"", account:d.account||"ncmnd · Max", name:"quick", short:true, onChange:function(v){hmPickV=v}};
  var box=$("#quickPick"); box.innerHTML=Ember.modelPicker.html(opts); hmPickV=Ember.modelPicker.value(box);
  var mb=$("#quickMode"); if(Ember.modePicker){mb.innerHTML=Ember.modePicker.html({harness:hmPickV.harness, mode:d.mode||"", name:"quick", onChange:function(v){hmModeV=v}}); hmModeV=Ember.modePicker.value(mb)}
  var cs=(p.computers||[]).map(function(id){return D.computers.filter(function(c){return c.id===id})[0]}).filter(function(c){return c&&c.status==="online"});
  if(!cs.length) cs=D.computers.filter(function(c){return c.status==="online"});
  $("#quickComp").innerHTML=cs.map(function(c){return '<option>'+c.id+'</option>'}).join("")}
 /* send with the picked harness, model and effort (core newSession has no model argument) */
-function hmSend(text){var v=Ember.modelPicker.value($("#quickPick")), md=Ember.modePicker?Ember.modePicker.value($("#quickMode")):hmModeV, pid=$("#quickProj").value, comp=$("#quickComp").value;
+function hmSend(text){var ck=chatVal("quick"); var v=Ember.modelPicker.value($("#quickPick")), md=Ember.modePicker?Ember.modePicker.value($("#quickMode")):hmModeV, pid=$("#quickProj").value, comp=$("#quickComp").value;
  var eff=v.effort?" · "+v.effort.charAt(0).toUpperCase()+v.effort.slice(1):"";
- var s={id:"n"+Date.now(),title:text.slice(0,40),project:pid,agent:v.harness,model:v.modelName+eff,computer:comp||(proj(pid).computers||[])[0]||"mac-mini",account:v.account||"ncmnd · Max",mode:md?md.mode:"ask",modeName:md?md.modeName:"",status:"run",t:maxT(),msgs:[{k:"user",text:text},{k:"working",text:"작업 중"}]};
+ var s={id:"n"+Date.now(),title:text.slice(0,40),project:pid,agent:v.harness,model:v.modelName+eff,computer:comp||(proj(pid).computers||[])[0]||"mac-mini",account:v.account||"ncmnd · Max",mode:md?md.mode:"ask",modeName:md?md.modeName:"",chat:ck,status:"run",t:maxT(),msgs:[{k:"user",text:text},{k:"working",text:"작업 중"}]};
  D.sessions.push(s); save(); location.href="conversation.html#"+s.id}
 
 var hmRange=14;

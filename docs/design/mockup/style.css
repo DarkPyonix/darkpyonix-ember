@@ -50,11 +50,11 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .wrap{flex-wrap:wrap}
 .ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app{display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);height:100vh}
-.side{padding:var(--sp5) var(--sp3);display:flex;flex-direction:column;gap:2px;border-right:1px solid var(--line);background:var(--bg);overflow:auto}
+.side{padding:var(--sp5) var(--sp3) var(--sp2);display:flex;flex-direction:column;gap:2px;border-right:1px solid var(--line);background:var(--bg);overflow:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:0 6px var(--sp5)}
 .logo{width:32px;height:32px;border-radius:var(--r-sm);background:var(--ink);color:var(--ink-text);display:grid;place-items:center;font-weight:var(--fw-semibold);flex:none}
-.brand b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-semibold)}
-.brand small{font-size:var(--fs-xs);color:var(--muted)}
+.brand b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-semibold);line-height:1.2}
+.brand small{display:block;font-size:var(--fs-xs);color:var(--muted);line-height:1.2}
 .navlabel{font-size:var(--fs-xs);color:var(--muted);padding:var(--sp4) var(--sp3) var(--sp2)}
 .nav{position:relative;display:flex;align-items:center;gap:var(--sp3);height:38px;padding:0 var(--sp3);border-radius:var(--pill);color:var(--text-2);cursor:pointer;font-weight:var(--fw-medium)}
 .nav:hover{background:var(--hover)}
@@ -62,7 +62,10 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .nav .count{margin-left:auto;font-size:var(--fs-xs);color:var(--muted)}
 .nav.on .count{color:inherit;opacity:.7}
 .nav .redbadge{margin-left:auto}
-.me{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp3) var(--sp2);margin-top:var(--sp2)}
+.me{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp2);margin-top:var(--sp2)}
+.me>div:not(.av){min-width:0;line-height:1.25}
+.me-srv{display:flex;align-items:center;gap:5px;line-height:1.25}
+.me-srv i{width:6px;height:6px;border-radius:50%;background:var(--c-green);flex:none}
 .main{overflow:auto;padding:var(--sp8) var(--sp8) var(--sp8);min-width:0}
 .head{display:flex;align-items:flex-start;gap:var(--sp3);margin-bottom:var(--sp6);flex-wrap:wrap}
 .head h1{font-size:var(--fs-3xl);font-weight:var(--fw-regular);letter-spacing:var(--ls-tight);margin:0;line-height:var(--lh-3xl)}
@@ -202,14 +205,15 @@ body.view-detail .listpane,body.view-detail .side{display:none}
 .sidetoggle:hover{background:var(--hover);color:var(--text)}
 .sidetoggle .i-open{display:none}
 .app.collapsed{--side-w:72px}
-.app.collapsed .side{align-items:center;padding:var(--sp4) 0}
-.app.collapsed .brand{flex-direction:column;padding:0 0 var(--sp3);gap:8px}
-.app.collapsed .brand div,.app.collapsed .navlabel,.app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .me div{display:none}
-.app.collapsed .sidetoggle{margin:0}
-.app.collapsed .sidetoggle .i-open{display:block}
-.app.collapsed .sidetoggle .i-close{display:none}
-.app.collapsed .nav{width:44px;height:44px;padding:0;justify-content:center;border-radius:var(--r)}
-.app.collapsed .nav .redbadge{position:absolute;top:2px;right:0;margin:0}
+/* collapse (owner review 2026-11-30, FR-L10.6): only the width changes. Padding, row heights and every icon's x and y stay
+   as expanded; the rail clips the rest and labels fade. Animated, none under prefers-reduced-motion. */
+.app{transition:grid-template-columns .22s cubic-bezier(.2,0,0,1)}
+.side{overflow-x:hidden;min-width:0}
+.side .nav,.side .tool,.side .me,.side .brand{white-space:nowrap;flex-wrap:nowrap}
+.side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:opacity .16s ease}
+.app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .tool .lbl,.app.collapsed .me>div:not(.av),.app.collapsed .brand>div,.app.collapsed .sidetoggle,.app.collapsed .navlabel{opacity:0;pointer-events:none}
+.app.collapsed .nav .redbadge{position:absolute;top:2px;left:30px;margin:0}
+@media (prefers-reduced-motion:reduce){.app,.side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:none}}
 @media (min-width:1280px) and (max-width:1439px){
 .app:not(.collapsed) .split{grid-template-columns:300px minmax(0,1fr)}
 }
@@ -307,7 +311,6 @@ a.kpi .l svg{width:12px;height:12px;vertical-align:middle}
 .sendround,.chip.outline,.selchip{corner-shape:round}
 }
 .util{display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--line);padding-top:var(--sp2);margin-top:var(--sp2)}
-.app.collapsed .util{align-items:center}
 @media (max-width:1279px){
 .util{align-items:center}
 .app.overlay .util{align-items:stretch}
@@ -329,9 +332,6 @@ body.view-detail .phonemenu{display:none}
 .sidetools{display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--line);padding-top:var(--sp2);margin-top:var(--sp2)}
 .tool{display:flex;align-items:center;gap:var(--sp3);height:34px;padding:0 var(--sp3);border:0;background:none;border-radius:var(--r-sm);color:var(--muted);font:var(--fw-medium) var(--fs-sm) var(--font);cursor:pointer;text-align:left}
 .tool:hover{background:var(--hover);color:var(--text)}
-.app.collapsed .sidetools{align-items:center}
-.app.collapsed .tool{width:44px;height:40px;padding:0;justify-content:center}
-.app.collapsed .tool .lbl{display:none}
 @media (max-width:1279px){
 .sidetools{align-items:center}
 .tool{width:44px;height:40px;padding:0;justify-content:center}
@@ -600,3 +600,15 @@ span.mp-k{background:none}
 @media (max-width:1279px){
 .brand .sidetoggle{width:36px;height:30px}
 }
+/* chat mode (INTENT D59, FR-L42): badge in the conversation top bar; 대화 종류 toggle at the composer's top-left */
+.chatbadge{gap:3px;flex:none}
+.chatbadge .i{width:12px;height:12px}
+.chatbadge.cb-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
+.chatbadge.cb-agent{background:var(--c-grey-soft);color:var(--text-2)}
+.ct-row{display:flex;align-items:flex-start;gap:var(--sp2);min-width:0}
+.ct-row>textarea{flex:1 1 auto;min-width:0}
+.ct-row>.small{align-self:center}
+.chattoggle{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:var(--pill);border:1px solid transparent;font:inherit;font-size:var(--fs-sm);font-weight:var(--fw-medium);cursor:pointer;white-space:nowrap;flex:none}
+.chattoggle .i{width:14px;height:14px}
+.chattoggle.ct-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
+.chattoggle.ct-agent{background:var(--ink);color:var(--bg)}

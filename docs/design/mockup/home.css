@@ -303,3 +303,4 @@
 
 /* while pulling, the hint takes the grip's place, so the two texts never overlap */
 .main.home.pulling .dash-grip{opacity:0;pointer-events:none}
+.bigcomposer .ct-row>textarea{padding-top:2px}

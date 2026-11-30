@@ -1,7 +1,7 @@
 //! File watching of a computer, relayed from its node (SPEC `FR-W4d`, #460).
 //!
 //! `GET /api/computers/{id}/fs/watch` is a WebSocket carried frame by frame to the node's
-//! `GET /fs/watch` (protocol in `ember_node::fs_watch`); the local computer goes to the
+//! `GET /fs/watch` (protocol in ember-node's `fs_watch` module); the local computer goes to the
 //! in-process node (`Computers::local_node_client`, #455). The server keeps no watch state: the
 //! node checks every path against its roots and deny list, coalesces and bounds the events.
 //!
@@ -27,7 +27,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_node::client::{ClientError, FsWatchSocket};
+use ember_network::node_proto::client::{ClientError, FsWatchSocket};
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};

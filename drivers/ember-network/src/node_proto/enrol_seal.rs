@@ -15,8 +15,8 @@
 //! recorded from another run does not verify, and a machine in the middle that swaps the key
 //! cannot produce a valid proof for the swapped key without the server's private key.
 //!
-//! Both sides use this one module (the server depends on `ember-node`), so the two ends cannot
-//! disagree about the construction.
+//! Both sides use this one module (ember-server and ember-node both depend on this driver crate,
+//! #1182), so the two ends cannot disagree about the construction.
 //!
 //! | Piece | Value |
 //! | ----- | ----- |
@@ -233,7 +233,7 @@ pub fn proof_message(enrol_id: &str, node_key_hex: &str) -> Option<Vec<u8>> {
 
 /// The server's proof for one redeem: its Ed25519 signature over [`proof_message`], 128 lowercase
 /// hex characters. `None` when the enrol id or the node key has the wrong shape.
-pub fn sign_proof(server_key: &ember_network::transport::SecretKey, enrol_id: &str, node_key_hex: &str) -> Option<String> {
+pub fn sign_proof(server_key: &crate::transport::SecretKey, enrol_id: &str, node_key_hex: &str) -> Option<String> {
     let message = proof_message(enrol_id, node_key_hex)?;
     Some(hex::encode(server_key.sign(&message)))
 }
@@ -244,7 +244,7 @@ pub fn verify_proof(server_peer_id: &str, enrol_id: &str, node_key_hex: &str, pr
     if !is_key_hex(server_peer_id) || proof_hex.len() != 128 {
         return false;
     }
-    let Ok(peer) = server_peer_id.parse::<ember_network::transport::PeerId>() else { return false };
+    let Ok(peer) = server_peer_id.parse::<crate::transport::PeerId>() else { return false };
     let Some(message) = proof_message(enrol_id, node_key_hex) else { return false };
     let Ok(sig) = hex::decode(proof_hex) else { return false };
     let Ok(sig) = <[u8; 64]>::try_from(sig) else { return false };
@@ -356,14 +356,14 @@ mod tests {
 
     #[test]
     fn fr_c2j_proof_verifies_for_the_signing_server_only() {
-        let server = ember_network::transport::SecretKey::generate();
+        let server = crate::transport::SecretKey::generate();
         let sid = server.peer_id().to_string();
         let node = NodeKey::generate().public_hex();
         let proof = sign_proof(&server, ID, &node).unwrap();
         assert_eq!(proof.len(), 128);
         assert!(verify_proof(&sid, ID, &node, &proof));
         // Another server's id, another enrol id, another node key: all refused.
-        let rogue = ember_network::transport::SecretKey::generate();
+        let rogue = crate::transport::SecretKey::generate();
         assert!(!verify_proof(&rogue.peer_id().to_string(), ID, &node, &proof));
         assert!(!verify_proof(&sid, "another-enrol", &node, &proof));
         assert!(!verify_proof(&sid, ID, &NodeKey::generate().public_hex(), &proof));
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn fr_c2j_proof_refuses_malformed_input() {
-        let server = ember_network::transport::SecretKey::generate();
+        let server = crate::transport::SecretKey::generate();
         let sid = server.peer_id().to_string();
         let node = NodeKey::generate().public_hex();
         let proof = sign_proof(&server, ID, &node).unwrap();

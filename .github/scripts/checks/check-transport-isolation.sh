@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPEC FR-N5: no letify-link type appears outside the transport module, and iroh is gone.
+# SPEC FR-N5 and FR-D2: no letify-link type appears outside the transport module, and iroh is gone.
 # The network driver is one crate, drivers/ember-network/ (INTENT D58), and the transport is its
 # module drivers/ember-network/src/transport/. Fails if "letify-link" or "letify_link" is
 # mentioned in a .rs file outside that folder, or in a Cargo.toml other than
@@ -11,9 +11,45 @@
 # refused there too.
 # The legacy iroh backend is removed (#1163): iroh may not be a dependency of any crate, the
 # network crate included, and no .rs file outside drivers/ember-network/src/transport/ may name it.
+# SPEC FR-D2: the same scan covers every unit and every driver (drivers/ember-platform included),
+# so letify-link is reachable only through drivers/ember-network.
+#
+# `--self-test` runs the check on a clean tree that must pass and on planted trees (a driver
+# module outside transport/, a unit manifest) that must fail. `CHECK_ROOT` overrides the root.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ "${1:-}" = "--self-test" ]; then
+  repo="$(cd "$here/../../.." && pwd)"
+  mkdir -p "$repo/.scratch"
+  tmp="$(mktemp -d "$repo/.scratch/selftest-d2.XXXXXX")"
+  trap '[ -n "${tmp:-}" ] && [ -d "$tmp" ] && rm -rf "$tmp"' EXIT
+  for t in ok bad-driver bad-unit bad-platform; do
+    mkdir -p "$tmp/$t/drivers/ember-network/src/transport" "$tmp/$t/drivers/ember-network/src/hub" \
+             "$tmp/$t/drivers/ember-network/tests" "$tmp/$t/drivers/ember-platform/src" \
+             "$tmp/$t/ember-units/ember-node/src"
+    echo 'use letify_link::Link;' > "$tmp/$t/drivers/ember-network/src/transport/mod.rs"
+    printf '[dependencies]\nletify-link = "1"\n' > "$tmp/$t/drivers/ember-network/Cargo.toml"
+    printf '[features]\nletify = ["ember-network/letify"]\n' > "$tmp/$t/ember-units/ember-node/Cargo.toml"
+    echo 'fn main() {}' > "$tmp/$t/ember-units/ember-node/src/lib.rs"
+  done
+  echo 'use letify_link::Link;' > "$tmp/bad-driver/drivers/ember-network/src/hub/mod.rs"
+  printf '[dependencies]\nletify-link = "1"\n' > "$tmp/bad-unit/ember-units/ember-node/Cargo.toml"
+  echo 'use letify_link::Link;' > "$tmp/bad-platform/drivers/ember-platform/src/lib.rs"
+  CHECK_ROOT="$tmp/ok" bash "${BASH_SOURCE[0]}" >/dev/null \
+    || { echo "self-test FAILED: the clean tree was rejected" >&2; exit 1; }
+  for t in bad-driver bad-unit bad-platform; do
+    if CHECK_ROOT="$tmp/$t" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
+      echo "self-test FAILED: the planted violation in $t was not detected" >&2
+      exit 1
+    fi
+  done
+  echo "self-test OK: clean tree passes; letify-link outside transport/ (driver module, unit manifest, other driver) fails"
+  exit 0
+fi
+
+root="${CHECK_ROOT:-$(cd "$here/../../.." && pwd)}"
 cd "$root"
 
 transport=./drivers/ember-network/src/transport

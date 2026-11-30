@@ -20,12 +20,16 @@ struct Fixture {
     base: String,
     token: String,
     _server: Child,
-    _dir: tempfile::TempDir,
+    /// The server's data dir (with its owner door socket) and socket directory, inside the
+    /// repository (FR-D3a); dropped after the server.
+    _dir: ember_platform::test_support::ScratchSocketDir,
+    _sockets: ember_platform::test_support::ScratchSocketDir,
 }
 
 impl Fixture {
     async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ember_platform::test_support::ScratchSocketDir::new();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -33,7 +37,10 @@ impl Fixture {
             .port();
         let base = format!("http://127.0.0.1:{port}");
         let server = Command::new(env!("CARGO_BIN_EXE_ember-server"))
-            .env("EMBER_DATA_DIR", dir.path())
+            // `data/`, so the runtime dir beside it (`data-runtime`) is inside `dir` too.
+            .env("EMBER_DATA_DIR", dir.path().join("data"))
+            // EMBER_SOCKET_DIR (`ember_platform::socket::DIR_ENV`, unix-only), ignored on Windows.
+            .env("EMBER_SOCKET_DIR", sockets.path())
             .env("EMBER_LISTEN", format!("127.0.0.1:{port}"))
             .env("EMBER_TRANSPORT", "0")
             .env("EMBER_OWNER_PRESENCE", "warn")
@@ -56,7 +63,7 @@ impl Fixture {
         })
         .await
         .expect("server did not become ready");
-        let token = std::fs::read_to_string(dir.path().join("server-token"))
+        let token = std::fs::read_to_string(dir.path().join("data").join("server-token"))
             .unwrap()
             .trim()
             .to_owned();
@@ -66,6 +73,7 @@ impl Fixture {
             token,
             _server: server,
             _dir: dir,
+            _sockets: sockets,
         }
     }
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ember_node::proto::{FileKind, SetTime};
+use ember_network::node_proto::{FileKind, SetTime};
 use nfsserve::nfs::{
     fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfsstring, nfstime3, sattr3, set_atime, set_mode3,
     set_mtime, set_size3, specdata3,

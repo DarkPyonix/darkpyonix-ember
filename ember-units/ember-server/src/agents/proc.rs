@@ -46,8 +46,11 @@ pub type AgentStdout = Box<dyn AsyncRead + Send + Unpin>;
 pub struct ShimRuntime {
     /// The `ember-shim` binary.
     pub bin: PathBuf,
-    /// The shim directory (sockets, metadata).
+    /// The shim directory (metadata, specs, logs).
     pub dir: PathBuf,
+    /// The shims' socket directory; `None`: the per-user socket directory (SPEC FR-D3a). Tests
+    /// give their own directory inside the repository.
+    pub sockets: Option<PathBuf>,
     pub store: Arc<Store>,
 }
 
@@ -326,7 +329,7 @@ pub async fn reattach_agent(env: &[(String, String)]) -> anyhow::Result<Option<A
     let Some(session) = env.iter().find(|(k, _)| k == SESSION_ENV).map(|(_, v)| v.clone()) else { return Ok(None) };
     if !safe_id(&session) { return Ok(None) }
     let stored = rt.store.shim_offset(&session)?;
-    let Ok(client) = session_shim::attach(&rt.dir, &session, stored).await else {
+    let Ok(client) = session_shim::attach(&rt.dir, rt.sockets.as_deref(), &session, stored).await else {
         return Ok(None);
     };
     let pid = agent_pid(&rt.dir, &session).await;
@@ -382,13 +385,14 @@ fn spawn_direct(cmd: AgentCommand) -> anyhow::Result<AgentProc> {
 
 async fn spawn_shimmed(rt: Arc<ShimRuntime>, session: String, cmd: AgentCommand) -> anyhow::Result<AgentProc> {
     let dir = rt.dir.clone();
+    let sockets = rt.sockets.clone();
     let stored = rt.store.shim_offset(&session)?;
-    let (client, reattached) = match session_shim::attach_or_resume(&dir, &session, stored).await {
+    let (client, reattached) = match session_shim::attach_or_resume(&dir, sockets.as_deref(), &session, stored).await {
         Reattach::Live(c) if cmd.reattachable => (c, true),
         Reattach::Live(c) => {
             // A live agent whose protocol cannot be rejoined: stop it, then start again through
             // the agent's native resume.
-            stop_shim(c, &dir, &session).await;
+            stop_shim(c, &dir, sockets.as_deref(), &session).await;
             rt.store.clear_shim_offset(&session)?;
             (start_shim(&rt, &session, &cmd).await?, false)
         }
@@ -417,11 +421,11 @@ async fn start_shim(rt: &ShimRuntime, session: &str, cmd: &AgentCommand) -> anyh
         mem_poll_ms: std::env::var("EMBER_SESSION_MEM_POLL_MS").ok().and_then(|v| v.parse().ok()),
         linger_secs: None,
     };
-    session_shim::spawn_shim(&rt.bin, &rt.dir, &spec).await
+    session_shim::spawn_shim(&rt.bin, &rt.dir, rt.sockets.as_deref(), &spec).await
 }
 
 /// Kill a shim's agent, drain its end and acknowledge it so the shim exits and cleans up.
-async fn stop_shim(mut c: ShimClient, dir: &Path, id: &str) {
+async fn stop_shim(mut c: ShimClient, dir: &Path, sockets: Option<&Path>, id: &str) {
     let _ = c.kill().await;
     // The shim reports the end only after the agent's output ended, which may take its whole
     // stdout limit (5 s); wait longer than that in total, not 5 s per event, so the end is
@@ -435,13 +439,13 @@ async fn stop_shim(mut c: ShimClient, dir: &Path, id: &str) {
         }
     }
     drop(c);
-    wait_gone(dir, id).await;
+    wait_gone(dir, sockets, id).await;
 }
 
 /// Wait until the shim of `id` no longer accepts connections.
-async fn wait_gone(dir: &Path, id: &str) {
+async fn wait_gone(dir: &Path, sockets: Option<&Path>, id: &str) {
     for _ in 0..100 {
-        if session_shim::attach(dir, id, u64::MAX).await.is_err() {
+        if session_shim::attach(dir, sockets, id, u64::MAX).await.is_err() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -660,7 +664,7 @@ fn bridge(
 pub async fn live_shim_sessions(rt: &ShimRuntime) -> anyhow::Result<Vec<String>> {
     let offsets: HashMap<String, u64> = rt.store.shim_offsets()?;
     let mut live = Vec::new();
-    for (id, r) in session_shim::reattach_all(&rt.dir, &offsets).await {
+    for (id, r) in session_shim::reattach_all(&rt.dir, rt.sockets.as_deref(), &offsets).await {
         match r {
             // Dropping the probe connection detaches; the real attach happens at spawn.
             Reattach::Live(_) => live.push(id),
@@ -686,7 +690,7 @@ pub async fn drain_surviving_lines(
         return Ok(Vec::new());
     }
     let stored = rt.store.shim_offset(session)?;
-    let Reattach::Live(mut c) = session_shim::attach_or_resume(&rt.dir, session, stored).await else {
+    let Reattach::Live(mut c) = session_shim::attach_or_resume(&rt.dir, rt.sockets.as_deref(), session, stored).await else {
         rt.store.clear_shim_offset(session)?;
         return Ok(Vec::new());
     };
@@ -726,9 +730,9 @@ pub async fn drain_surviving_lines(
     if exited {
         let _ = c.ack(u64::MAX).await;
         drop(c);
-        wait_gone(&rt.dir, session).await;
+        wait_gone(&rt.dir, rt.sockets.as_deref(), session).await;
     } else {
-        stop_shim(c, &rt.dir, session).await;
+        stop_shim(c, &rt.dir, rt.sockets.as_deref(), session).await;
     }
     rt.store.clear_shim_offset(session)?;
     Ok(lines)

@@ -128,40 +128,6 @@ fn read_token_file(path: &Path) -> Option<String> {
     read_token_file_hooks(path, || {}, || {})
 }
 
-/// `O_NONBLOCK` for the platforms the client runs on, so opening a FIFO at the token path returns
-/// at once instead of waiting for a writer (the kind is refused right after). `ember-client` has no
-/// `libc` dependency, so the value is spelled here (#430). It is checked twice so no platform gets
-/// a wrong flag silently: a unix target not listed here fails to COMPILE (below), and the test
-/// `fr_s11_o_nonblock_matches_libc` compares the value with `libc::O_NONBLOCK` (a dev-dependency).
-#[cfg(unix)]
-const O_NONBLOCK: i32 = if cfg!(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-)) {
-    0x0004
-} else {
-    0x0800
-};
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android"
-    ))
-))]
-compile_error!("ember-client: O_NONBLOCK is not known for this unix target; add it in token.rs");
-
 /// [`read_token_file`] with `between` run after the open and before the path is checked, so a test
 /// can swap the path in that window (FR-S11).
 #[cfg(test)]
@@ -188,14 +154,9 @@ fn read_token_file_hooks(path: &Path, before_open: impl FnOnce(), between: impl 
         Err(_) => return None,
     }
     before_open();
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(O_NONBLOCK);
-    }
-    let mut file = options.open(path).ok()?;
+    // Non-blocking on unix (the platform driver), so a FIFO swapped in after the kind check does
+    // not wait for a writer; its kind is refused below.
+    let mut file = ember_platform::file::open_read_nonblocking(path).ok()?;
     between();
     let handle = file.metadata().ok()?;
     let refuse = |why: &str| {
@@ -618,12 +579,6 @@ mod tests {
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the read of a FIFO must not block");
         assert_eq!(got, None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fr_s11_o_nonblock_matches_libc() {
-        assert_eq!(O_NONBLOCK, libc::O_NONBLOCK);
     }
 
     /// #430: the path passes the kind check as a regular file and is replaced by a FIFO before the

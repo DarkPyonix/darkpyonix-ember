@@ -29,8 +29,9 @@ pub enum Os {
 }
 
 impl Os {
+    /// The modifier set of the OS the platform driver reports.
     pub fn current() -> Os {
-        if cfg!(target_os = "macos") {
+        if ember_platform::os::current().is_macos() {
             Os::Mac
         } else {
             Os::Other

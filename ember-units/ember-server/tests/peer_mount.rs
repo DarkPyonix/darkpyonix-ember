@@ -269,13 +269,15 @@ fn record(id: &str, cwd: &Path) -> SessionRecord {
 #[tokio::test]
 async fn claude_session_on_a_peer_computer_gets_its_project_mounted() {
     let f = start().await;
+    // The mount control socket stays inside the repository (FR-D3a).
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
     let proj = f.proj();
     let rec = Arc::new(Recorder::default());
     let mut settings = MountSettings::from_vars(|_| None);
     settings.cache.attr_ttl = Duration::ZERO;
     settings.cache.op_timeout = Duration::from_millis(500);
     // The same connector `main` passes to `ProjectMounts::from_env`.
-    f.computers.enable_mounts(ProjectMounts::new(rec.clone(), f.computers.node_fs(), settings)).unwrap();
+    f.computers.enable_mounts(ProjectMounts::new(rec.clone(), f.computers.node_fs(), settings), Some(sockets.path())).unwrap();
 
     let env = within(f.computers.client(&f.pi.id).unwrap().env()).await.unwrap();
     f.computers.registry().set_session_computer("claude", &f.pi.id, Some(&env), None).unwrap();

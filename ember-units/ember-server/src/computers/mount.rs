@@ -10,7 +10,7 @@
 //! | Server OS | Mechanism (feature) | Privileges |
 //! |-|-|-|
 //! | macOS (Mac mini) | loopback NFSv3 server in this process ([`nfs`], `nfsserve`) + `/sbin/mount_nfs` (`mount-nfs`) | none for a mount point this user owns **[U]**; creating a missing mount point outside the user's directories needs a one-time `sudo` (and `/etc/auto_master` for `/home`, `/etc/synthetic.conf` for a new top-level directory) |
-//! | Linux (Raspberry Pi) | FUSE in this process ([`fuse`], `fuser`) via setuid `fusermount3` (`mount-fuse`) | none for an owned mount point (package `fuse3`); creating `/Users/<u>/…` or `/home/<other>/…` needs a one-time `sudo mkdir`+`chown` |
+//! | Linux (Raspberry Pi) | FUSE in this process ([`fuse`] over `ember_platform::fuse`, `fuser`) via setuid `fusermount3` (`mount-fuse`) | none for an owned mount point (package `fuse3`); creating `/Users/<u>/…` or `/home/<other>/…` needs a one-time `sudo mkdir`+`chown` |
 //!
 //! Without either feature, or with `EMBER_MOUNT=off`, nothing is mounted and the file tools stay
 //! local (the behaviour before this module).
@@ -46,7 +46,7 @@ use ember_network::transport::Dialer;
 use super::Computer;
 
 pub mod cmd;
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 pub mod fuse;
 #[cfg(feature = "mount-nfs")]
 pub mod nfs;
@@ -54,6 +54,13 @@ pub mod remote_fs;
 
 use cmd::{MountPoint, Os};
 use remote_fs::{CacheConfig, FsErr, NodeFs, RemoteFs, ROOT_ID};
+
+/// Whether this build mounts with FUSE: the `mount-fuse` feature on an OS where the platform
+/// driver has FUSE (Linux).
+#[cfg(feature = "mount-fuse")]
+const FUSE: bool = ember_platform::fuse::AVAILABLE;
+#[cfg(not(feature = "mount-fuse"))]
+const FUSE: bool = false;
 
 /// `off`, `nfs`, `fuse` or `auto` (default): which mechanism mounts project directories.
 pub const ENV_MOUNT: &str = "EMBER_MOUNT";
@@ -88,7 +95,7 @@ impl MountSettings {
     }
 
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> MountSettings {
-        let auto = if cfg!(all(feature = "mount-fuse", target_os = "linux")) {
+        let auto = if FUSE {
             Mechanism::Fuse
         } else if cfg!(feature = "mount-nfs") {
             Mechanism::Nfs
@@ -234,16 +241,16 @@ impl Mounter for NfsMounter {
     }
 }
 
-/// In-process FUSE (Linux).
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+/// In-process FUSE (Linux; the driver answers `Unsupported` elsewhere).
+#[cfg(feature = "mount-fuse")]
 pub struct FuseMounter {
     pub ttl: Duration,
 }
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 struct FuseActive(fuse::FuseMount);
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 #[async_trait]
 impl ActiveMount for FuseActive {
     async fn unmount(self: Box<Self>) -> anyhow::Result<()> {
@@ -253,7 +260,7 @@ impl ActiveMount for FuseActive {
     }
 }
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 #[async_trait]
 impl Mounter for FuseMounter {
     fn name(&self) -> &'static str {
@@ -279,8 +286,8 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
             Some(os) => Arc::new(NfsMounter { os }),
             None => Arc::new(NoMount),
         },
-        #[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-        Mechanism::Fuse => Arc::new(FuseMounter { ttl: settings.cache.attr_ttl }),
+        #[cfg(feature = "mount-fuse")]
+        Mechanism::Fuse if FUSE => Arc::new(FuseMounter { ttl: settings.cache.attr_ttl }),
         _ => Arc::new(NoMount),
     }
 }
@@ -650,6 +657,9 @@ fn remove_dirs(created: &[PathBuf]) {
 // ---------------------------------------------------------------------------------------------
 // Control socket for the `ember-exec` shim
 
+/// The subdirectory of the socket directory for the sockets agents reach (SPEC FR-D3a, FR-A11).
+pub const AGENT_SOCKETS: &str = "agent";
+
 /// A private datagram socket the shim notifies after each remote command (`invalidate`).
 pub struct CtlSocket {
     pub path: PathBuf,
@@ -657,13 +667,19 @@ pub struct CtlSocket {
 }
 
 impl CtlSocket {
-    /// Bind `<dir>/ctl.sock` in a fresh 0700 directory under the temp dir.
+    /// Bind `agent/mount-<12 hex>.sock` in the per-user socket directory (SPEC FR-D3a), which
+    /// is private to this user (0700) and short enough for `sun_path` whatever `TMPDIR` is. The
+    /// agent sandbox hides the socket directory but lets agents reach [`AGENT_SOCKETS`], because
+    /// `ember-exec` runs inside it (FR-A11).
+    /// `sockets` replaces the per-user socket directory (tests give their own).
     #[cfg(unix)]
-    pub fn start(mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("ember-mount-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join("ctl.sock");
+    pub fn start(mounts: std::sync::Weak<ProjectMounts>, sockets: Option<&Path>) -> anyhow::Result<CtlSocket> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("mount-{}.sock", &id[..12]);
+        let path = match sockets {
+            Some(dir) => ember_platform::socket::socket_path_under_in(dir, AGENT_SOCKETS, &name)?,
+            None => ember_platform::socket::socket_path_under(AGENT_SOCKETS, &name)?,
+        };
         let sock = tokio::net::UnixDatagram::bind(&path)?;
         let task = tokio::spawn(async move {
             let mut buf = [0u8; 4096];
@@ -679,7 +695,7 @@ impl CtlSocket {
     }
 
     #[cfg(not(unix))]
-    pub fn start(_mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
+    pub fn start(_mounts: std::sync::Weak<ProjectMounts>, _sockets: Option<&Path>) -> anyhow::Result<CtlSocket> {
         anyhow::bail!("mount control socket is only supported on Unix")
     }
 }
@@ -688,9 +704,6 @@ impl Drop for CtlSocket {
     fn drop(&mut self) {
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
-        if let Some(d) = self.path.parent() {
-            let _ = std::fs::remove_dir(d);
-        }
     }
 }
 
@@ -711,6 +724,20 @@ pub(crate) mod tests {
     use super::remote_fs::tests::FakeNode;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn fr_d3_fuse_is_chosen_only_where_it_is_built_and_the_driver_has_it() {
+        let auto = MountSettings::from_vars(|_| None);
+        if FUSE {
+            assert_eq!(auto.mechanism, Mechanism::Fuse);
+        } else {
+            assert_ne!(auto.mechanism, Mechanism::Fuse);
+        }
+        let asked = MountSettings::from_vars(|k| (k == ENV_MOUNT).then(|| "fuse".to_string()));
+        assert_eq!(asked.mechanism, Mechanism::Fuse);
+        let m = mounter_for(&asked);
+        assert_eq!(m.name(), if FUSE { "fuse" } else { "none" }, "no FUSE mounter where it cannot mount");
+    }
 
     /// Records mounts instead of calling the kernel.
     #[derive(Default)]
@@ -904,7 +931,8 @@ pub(crate) mod tests {
         assert_eq!(fs.read(a.id, 0, 10).await.unwrap().0, b"1");
         f.node.put_file(proj.join("a").to_str().unwrap(), b"2");
 
-        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts)).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap();
         notify_invalidate(&ctl.path);
         let mut seen = Vec::new();
         for _ in 0..50 {
@@ -915,6 +943,24 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(seen, b"2");
+    }
+
+    /// The control socket is in the socket directory's `agent/`, never under `TMPDIR` or the data
+    /// dir, fits `sun_path`, and is removed when the socket is dropped (SPEC FR-D3a). The test's
+    /// socket directory is inside the repository.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_ctl_socket_lives_in_the_socket_dir() {
+        let f = fx(false);
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap();
+        let path = ctl.path.clone();
+        assert_eq!(path.parent(), Some(sockets.path().join(AGENT_SOCKETS).as_path()));
+        assert!(path.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", path.display());
+        assert!(path.as_os_str().len() <= ember_platform::socket::max_path_len());
+        assert!(path.exists());
+        drop(ctl);
+        assert!(!path.exists(), "dropping the socket removes its file");
     }
 
     #[test]

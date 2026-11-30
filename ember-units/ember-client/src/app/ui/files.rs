@@ -52,7 +52,7 @@ pub const OFFLINE_TAG: &str = "오프라인";
 /// compose-rust#483, in v0.0.11). On desktop in v0.0.11 only macOS shows a native dialog;
 /// Windows, Linux, iOS and Android answer "unavailable". Dropped files stay with
 /// compose-rust#485.
-pub const FILE_PICKER_AVAILABLE: bool = cfg!(target_os = "macos");
+pub const FILE_PICKER_AVAILABLE: bool = ember_platform::os::CURRENT.is_macos();
 
 /// The title of the file dialog 파일 고르기 opens.
 pub const FILE_DIALOG_TITLE: &str = "보낼 파일 선택";
@@ -2278,7 +2278,7 @@ mod tests {
     fn fr_l27_5_the_file_picker_follows_the_platform_and_its_answer_fills_the_draft() {
         // compose-rust#483 (#673): macOS has the dialog in the pin, the others answer
         // "unavailable".
-        assert_eq!(FILE_PICKER_AVAILABLE, cfg!(target_os = "macos"));
+        assert_eq!(FILE_PICKER_AVAILABLE, ember_platform::os::current() == ember_platform::os::Os::MacOs);
         let paths = vec!["/tmp/a.txt".to_string(), "/tmp/b.png".to_string()];
         assert_eq!(
             pick_outcome(Some(paths.clone()), true),

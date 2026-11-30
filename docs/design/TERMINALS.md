@@ -106,7 +106,7 @@ someone kills it. Attaching and detaching never start or stop it.
   (below). A graceful stop saves the screens; after a crash the screens start empty.
   `EMBER_NODE_KEEP_PTY=0` turns it off. [provisional] (#26)
 - **ember node restart:** the process survives **only through its PTY keeper.** When a session
-  starts, node launches `ember-node __keep-pty --socket <state>/terms/<id12>.sock --pid <pid> --fd
+  starts, node launches `ember-node __keep-pty --socket <socket dir>/pty-<id12>.sock --pid <pid> --fd
   <n>` in its **own process session** (`setsid`), holding a duplicate of the PTY master. When
   node exits, the kernel does not hang up the terminal (an open master remains), so the shell
   keeps running. A restarted node reads the records, asks each live keeper for the master over

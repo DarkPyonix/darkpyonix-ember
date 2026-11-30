@@ -15,6 +15,7 @@ package ember.work.v1;
 message Work {
   oneof kind {
     Describe describe = 1;
+    ListPorts list_ports = 70;
     EgressOpen egress = 71;
     ExecStart exec = 10;
     TermCreate term_create = 20;
@@ -24,6 +25,24 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    // Files (SPEC FR-X9j). The data kinds (read, write, pwrite) open bulk streams.
+    FsStat fs_stat = 40;
+    FsLstat fs_lstat = 41;
+    FsList fs_list = 42;
+    FsRead fs_read = 43;
+    FsWrite fs_write = 44;
+    FsPwrite fs_pwrite = 45;
+    FsMkdir fs_mkdir = 46;
+    FsRemove fs_remove = 47;
+    FsRename fs_rename = 48;
+    FsSymlink fs_symlink = 49;
+    FsReadlink fs_readlink = 50;
+    FsSetattr fs_setattr = 51;
+    FsGlob fs_glob = 52;
+    FsGrep fs_grep = 53;
+    // Streams the changes of one watched path until the server cancels or drops it.
+    FsWatch fs_watch = 54;
+    GitStart git = 60;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -64,6 +83,9 @@ message Input {
     PipeFrame pipe = 71;
     ExecInput exec = 10;
     TermInput term = 24;
+    // The bytes of an FsWrite or FsPwrite, in order, at most MAX_CHUNK each.
+    FileChunk file_chunk = 44;
+    GitChunk git = 60;
   }
 }
 
@@ -74,6 +96,7 @@ message Output {
     PipeReady pipe_ready = 71;
     PipeFrame pipe = 72;
     NodeDescription description = 2;
+    PortList port_list = 70;
     ExecEvent exec = 10;
     TermCreated term_created = 20;
     TermInfoList term_list = 21;
@@ -82,6 +105,18 @@ message Output {
     TermEvent term_event = 24;
     // A unary kind that has nothing to return (control, kill) succeeded.
     Done done = 25;
+    // Files (SPEC FR-X9j).
+    FileStat file_stat = 40;
+    DirListing dir_listing = 42;
+    // The first answer to an FsRead; FileChunk frames with the bytes follow.
+    FileReadHead file_read = 43;
+    FileChunk file_chunk = 44;
+    FileWritten file_written = 45;
+    LinkTarget link_target = 50;
+    GlobMatches glob_matches = 52;
+    GrepMatches grep_matches = 53;
+    FsWatchEvent fs_watch_event = 54;
+    GitChunk git = 60;
   }
 }
 
@@ -97,6 +132,8 @@ message Refused {
   string message = 2;
   // For a failed file operation: the portable name of the OS error (ENOENT, EACCES, ...).
   string errno = 3;
+  // For PRECONDITION_FAILED: the file's current SHA-256 (hex); unset when the file is absent.
+  optional string actual_sha256 = 4;
 }
 
 enum RefusalCode {
@@ -120,6 +157,8 @@ enum RefusalCode {
   CONFLICT = 14;
   TIMEOUT = 15;
   TOO_LARGE = 16;
+  // An FsWrite whose expect does not hold; Refused.actual_sha256 has the file's hash.
+  PRECONDITION_FAILED = 20;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -439,4 +478,402 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+// ------------------------------------------------------------------------------------------
+// Files (SPEC FR-X9j)
+//
+// Every path is absolute and checked by the node's path policy. A failed operation is Refused
+// with the portable errno name. Byte payloads travel in FileChunk frames of at most MAX_CHUNK
+// bytes, each with its offset in the file.
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_FILE = 1;
+  FILE_KIND_DIR = 2;
+  FILE_KIND_SYMLINK = 3;
+  FILE_KIND_OTHER = 4;
+}
+
+message FileStat {
+  // The canonical path (symlinks resolved; for lstat, the parent's canonical path plus the final
+  // component as given).
+  string path = 1;
+  FileKind kind = 2;
+  uint64 size = 3;
+  // Milliseconds since the Unix epoch.
+  optional uint64 mtime_ms = 4;
+  // Unix permission bits.
+  uint32 mode = 5;
+  bool readonly = 6;
+  optional uint64 ino = 7;
+  optional uint64 nlink = 8;
+  optional uint64 atime_ms = 9;
+  optional uint64 ctime_ms = 10;
+}
+
+// Follows symbolic links. Replaces POST /fs/stat.
+message FsStat {
+  string path = 1;
+}
+
+// Does not follow a final symbolic link. Replaces POST /fs/lstat.
+message FsLstat {
+  string path = 1;
+}
+
+// Lists a directory. Replaces POST /fs/list.
+message FsList {
+  string path = 1;
+}
+
+message DirEntry {
+  string name = 1;
+  FileKind kind = 2;
+  uint64 size = 3;
+  optional uint64 mtime_ms = 4;
+  // Mode bits of the entry itself (not following a symbolic link).
+  optional uint32 mode = 5;
+  optional uint64 ino = 6;
+}
+
+message DirListing {
+  string path = 1;
+  // Sorted by name.
+  repeated DirEntry entries = 2;
+}
+
+// Reads a range of a file: a FileReadHead, then FileChunk frames carrying exactly its len bytes.
+// Replaces POST /fs/read.
+message FsRead {
+  string path = 1;
+  uint64 offset = 2;
+  // Most bytes to return; unset and the cap are MAX_READ.
+  optional uint64 len = 3;
+  // Hash the whole file.
+  bool hash = 4;
+}
+
+message FileReadHead {
+  string path = 1;
+  // Size of the whole file.
+  uint64 size = 2;
+  optional uint64 mtime_ms = 3;
+  // SHA-256 of the whole file (hex), when the read asked for it.
+  optional string sha256 = 4;
+  uint64 offset = 5;
+  // The number of bytes the FileChunk frames after this one carry.
+  uint64 len = 6;
+  // The range reaches the end of the file.
+  bool eof = 7;
+}
+
+// Bytes of a file at an offset.
+message FileChunk {
+  uint64 offset = 1;
+  bytes data = 2;
+}
+
+// Writes a whole file atomically (a temporary file renamed over the target); its size bytes follow
+// as FileChunk inputs. Replaces POST /fs/write.
+message FsWrite {
+  string path = 1;
+  // The number of bytes the inputs carry, at most MAX_WRITE.
+  uint64 size = 2;
+  // A precondition checked right before the rename; unset writes unconditionally.
+  oneof expect {
+    // The file must not exist (create only).
+    Empty absent = 3;
+    // The file must exist with exactly this SHA-256 (hex).
+    string sha256 = 4;
+  }
+  // Create missing parent directories inside an allowed root.
+  bool create_parents = 5;
+}
+
+message FileWritten {
+  string path = 1;
+  uint64 size = 2;
+  string sha256 = 3;
+}
+
+// Writes bytes at an offset into an existing regular file, in place and not atomically; its size
+// bytes follow as FileChunk inputs. Answers the file's FileStat. Replaces POST /fs/pwrite.
+message FsPwrite {
+  string path = 1;
+  uint64 offset = 2;
+  uint64 size = 3;
+}
+
+// Answers the new directory's FileStat. Replaces POST /fs/mkdir.
+message FsMkdir {
+  string path = 1;
+  // Create missing parents too, and succeed when the directory exists (mkdir -p).
+  bool parents = 2;
+  // Permission bits; unset is 0o777 minus the node's umask.
+  optional uint32 mode = 3;
+}
+
+// Removes a file, a symbolic link (never its target) or a directory. Replaces POST /fs/remove.
+message FsRemove {
+  string path = 1;
+  // For a directory: remove its contents too; otherwise only an empty one (ENOTEMPTY).
+  bool recursive = 2;
+}
+
+// Renames within the roots; a symbolic link is moved, not its target. Replaces POST /fs/rename.
+message FsRename {
+  string from = 1;
+  string to = 2;
+  // Replace an existing `to`, as rename(2); when false an existing `to` is EEXIST.
+  bool overwrite = 3;
+}
+
+// Creates a symbolic link at path pointing to target; a target outside the roots is refused.
+// Answers the link's FileStat. Replaces POST /fs/symlink.
+message FsSymlink {
+  string path = 1;
+  string target = 2;
+}
+
+// Replaces POST /fs/readlink.
+message FsReadlink {
+  string path = 1;
+}
+
+message LinkTarget {
+  string path = 1;
+  // The target exactly as stored (may be relative).
+  string target = 2;
+}
+
+message SetTime {
+  oneof kind {
+    // The node's current time.
+    Empty now = 1;
+    // Milliseconds since the Unix epoch.
+    uint64 unix_ms = 2;
+  }
+}
+
+// Changes attributes in one call, in the order size, mode, times; fields left unset are kept.
+// Follows a symbolic link. Answers the FileStat after the change. Replaces POST /fs/setattr.
+message FsSetattr {
+  string path = 1;
+  optional uint32 mode = 2;
+  // Truncate or extend with zeros.
+  optional uint64 size = 3;
+  SetTime atime = 4;
+  SetTime mtime = 5;
+}
+
+// Finds files whose path relative to root matches pattern. Replaces POST /fs/glob.
+message FsGlob {
+  string root = 1;
+  string pattern = 2;
+  // Skip files ignored by .gitignore and .ignore, and hidden files.
+  bool respect_ignore = 3;
+  optional uint32 limit = 4;
+}
+
+message GlobMatches {
+  // Absolute paths, most recently modified first.
+  repeated string paths = 1;
+  bool truncated = 2;
+}
+
+// Searches files for a regular expression. Replaces POST /fs/grep.
+message FsGrep {
+  string root = 1;
+  string pattern = 2;
+  // Only files whose path relative to root matches this glob.
+  optional string glob = 3;
+  bool case_insensitive = 4;
+  bool respect_ignore = 5;
+  // Most matching lines; unset is 1000.
+  optional uint32 limit = 6;
+}
+
+message GrepMatch {
+  string path = 1;
+  // 1-based.
+  uint64 line = 2;
+  string text = 3;
+}
+
+message GrepMatches {
+  repeated GrepMatch matches = 1;
+  bool truncated = 2;
+}
+
+// Watches one path and streams its changes (SPEC FR-X9j, FR-W4d). The first answer is
+// FsWatchEvent.watching or Refused; Cancel, or the server dropping the stream, ends the watch.
+// Replaces GET /fs/watch.
+message FsWatch {
+  string path = 1;
+  // Also watch everything below the path; otherwise its direct children only.
+  bool recursive = 2;
+}
+
+enum FsChangeKind {
+  FS_CHANGE_KIND_UNSPECIFIED = 0;
+  FS_CHANGE_KIND_CREATED = 1;
+  FS_CHANGE_KIND_CHANGED = 2;
+  FS_CHANGE_KIND_REMOVED = 3;
+  FS_CHANGE_KIND_RENAMED = 4;
+}
+
+message FsChange {
+  FsChangeKind kind = 1;
+  string path = 2;
+  // The new path of a rename.
+  optional string to = 3;
+}
+
+message FsChanges {
+  // One entry per path, in first-seen order.
+  repeated FsChange events = 1;
+}
+
+message FsWatchEvent {
+  oneof kind {
+    // First event: the canonical path watched; event paths are below it.
+    string watching = 1;
+    // Changes collected over the debounce window.
+    FsChanges changes = 2;
+    // Events were lost: read the tree again.
+    Empty overflow = 3;
+  }
+}
+
+// Git request and reply bodies are protobuf messages carried in consecutive chunks.
+// The operation and repository are in the first frame. No git command string is accepted.
+message GitStart {
+  GitOperation operation = 1;
+  string repo = 2;
+}
+
+enum GitOperation {
+  GIT_OPERATION_UNSPECIFIED = 0;
+  GIT_OPERATION_STATUS = 1;
+  GIT_OPERATION_TOPLEVEL = 2;
+  GIT_OPERATION_DIFF = 3;
+  GIT_OPERATION_STAGE = 4;
+  GIT_OPERATION_UNSTAGE = 5;
+  GIT_OPERATION_APPLY = 6;
+  GIT_OPERATION_COMMIT = 7;
+  GIT_OPERATION_CHECKOUT = 8;
+  GIT_OPERATION_BRANCH = 9;
+  GIT_OPERATION_FETCH = 10;
+  GIT_OPERATION_PULL = 11;
+  GIT_OPERATION_PUSH = 12;
+  GIT_OPERATION_CONFLICTS = 13;
+  GIT_OPERATION_LOG = 14;
+  GIT_OPERATION_BRANCHES = 15;
+  GIT_OPERATION_PRS = 16;
+  GIT_OPERATION_PR = 17;
+  GIT_OPERATION_PR_REVIEW = 18;
+  GIT_OPERATION_PR_MERGE = 19;
+  GIT_OPERATION_PR_CREATE = 20;
+  GIT_OPERATION_COMMIT_SHOW = 21;
+  GIT_OPERATION_REVERT = 22;
+  GIT_OPERATION_CHERRY_PICK = 23;
+  GIT_OPERATION_MERGE = 24;
+  GIT_OPERATION_MERGE_ABORT = 25;
+  GIT_OPERATION_MERGE_COMMIT = 26;
+  GIT_OPERATION_STASH_LIST = 27;
+  GIT_OPERATION_STASH_PUSH = 28;
+  GIT_OPERATION_STASH_APPLY = 29;
+  GIT_OPERATION_STASH_POP = 30;
+  GIT_OPERATION_STASH_DROP = 31;
+  GIT_OPERATION_CONFLICT = 32;
+  GIT_OPERATION_RESOLVE = 33;
+  GIT_OPERATION_BLAME = 34;
+  GIT_OPERATION_GITHUB = 35;
+}
+
+message GitChunk {
+  bytes data = 1;
+  bool last = 2;
+}
+
+// Public Git fields use this lossless protobuf tree at the node boundary. In particular, GitHub
+// ids use unsigned integers, so they do not pass through a double.
+message GitValue {
+  oneof kind {
+    Empty null = 1;
+    bool boolean = 2;
+    sint64 signed = 3;
+    uint64 unsigned = 4;
+    double real = 5;
+    string text = 6;
+    GitList list = 7;
+    GitObject object = 8;
+  }
+}
+
+message GitList {
+  repeated GitValue values = 1;
+}
+
+message GitObject {
+  map<string, GitValue> fields = 1;
+}
+
+message GitReply {
+  oneof result {
+    GitValue value = 1;
+    Done done = 2;
+    GitFailure failure = 3;
+  }
+}
+
+enum GitFailureCode {
+  GIT_FAILURE_CODE_UNSPECIFIED = 0;
+  GIT_FAILURE_CODE_FORBIDDEN_PATH = 1;
+  GIT_FAILURE_CODE_NOT_A_REPO = 2;
+  GIT_FAILURE_CODE_NOT_FOUND = 3;
+  GIT_FAILURE_CODE_BAD_REQUEST = 4;
+  GIT_FAILURE_CODE_CONFLICT = 5;
+  GIT_FAILURE_CODE_INTERNAL = 6;
+  GIT_FAILURE_CODE_TIMEOUT = 7;
+  GIT_FAILURE_CODE_TOO_LARGE = 8;
+  GIT_FAILURE_CODE_INVALID_ARGUMENTS = 9;
+}
+
+message GitFailure {
+  GitFailureCode code = 1;
+  string message = 2;
+
+// Listening TCP ports of processes under this node's running terminals and jobs.
+message ListPorts {}
+
+message PortList {
+  repeated ListeningPortEntry ports = 1;
+  // False when the platform has no port collector. The list is then empty.
+  bool supported = 2;
+}
+
+message ListeningPortEntry {
+  uint32 port = 1;
+  ListeningPortScope scope = 2;
+  // Executable name only.
+  string process = 3;
+  ListeningPortOwner owner_kind = 4;
+  string owner_id = 5;
+  // The concrete bind address for loopback and LAN listeners.
+  optional string address = 6;
+}
+
+enum ListeningPortScope {
+  LISTENING_PORT_SCOPE_UNSPECIFIED = 0;
+  LISTENING_PORT_SCOPE_LOOPBACK = 1;
+  LISTENING_PORT_SCOPE_LAN = 2;
+  LISTENING_PORT_SCOPE_ANY = 3;
+}
+
+enum ListeningPortOwner {
+  LISTENING_PORT_OWNER_UNSPECIFIED = 0;
+  LISTENING_PORT_OWNER_TERM = 1;
+  LISTENING_PORT_OWNER_JOB = 2;
 }

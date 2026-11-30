@@ -24,6 +24,7 @@ pub use v1::*;
 
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
+pub mod git;
 pub mod pipe;
 pub mod socks5;
 
@@ -40,6 +41,12 @@ pub const MAX_FRAME: usize = 1 << 20;
 /// cut into chunks of this size ([`chunks`]). A frame of one chunk and its fields fits one
 /// data frame of the transport, which carries at most 48 KiB.
 pub const MAX_CHUNK: usize = 48 * 1024 - 64;
+
+/// The most bytes one [`FsRead`] returns (SPEC `FR-X9j`).
+pub const MAX_READ: u64 = 16 * 1024 * 1024;
+
+/// The most bytes one [`FsWrite`] or [`FsPwrite`] carries (SPEC `FR-X9j`).
+pub const MAX_WRITE: u64 = 64 * 1024 * 1024;
 
 /// The encodings this crate reads and writes besides [`Encoding::None`], as
 /// [`NodeDescription::encodings`] lists them.
@@ -164,11 +171,14 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output
 }
 
 /// Whether a kind's frames are mostly byte chunks (files, relayed bytes) rather than small
-/// messages. A new kind has to answer here.
-fn carries_chunks(kind: &work::Kind) -> bool {
+/// messages. These kinds also open bulk streams (SPEC `FR-X9g`). A new kind has to answer here.
+pub fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
         work::Kind::Egress(_) => true,
-        work::Kind::Describe(_)
+        work::Kind::Git(_) => true,
+        work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
+        work::Kind::ListPorts(_)
+        | work::Kind::Describe(_)
         | work::Kind::Exec(_)
         | work::Kind::TermCreate(_)
         | work::Kind::TermList(_)
@@ -176,7 +186,19 @@ fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermSnapshot(_)
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
-        | work::Kind::TermKill(_) => false,
+        | work::Kind::TermKill(_)
+        | work::Kind::FsStat(_)
+        | work::Kind::FsLstat(_)
+        | work::Kind::FsList(_)
+        | work::Kind::FsMkdir(_)
+        | work::Kind::FsRemove(_)
+        | work::Kind::FsRename(_)
+        | work::Kind::FsSymlink(_)
+        | work::Kind::FsReadlink(_)
+        | work::Kind::FsSetattr(_)
+        | work::Kind::FsGlob(_)
+        | work::Kind::FsGrep(_)
+        | work::Kind::FsWatch(_) => false,
     }
 }
 
@@ -317,8 +339,18 @@ pub fn refused(code: RefusalCode, message: impl Into<String>) -> Output {
             code: code as i32,
             message: message.into(),
             errno: String::new(),
+            actual_sha256: None,
         })),
     }
+}
+
+/// An [`Output`] refusing a file operation, with the portable name of its OS error.
+pub fn refused_errno(code: RefusalCode, message: impl Into<String>, errno: Option<&str>) -> Output {
+    let mut output = refused(code, message);
+    if let (Some(output::Kind::Refused(refused)), Some(errno)) = (output.kind.as_mut(), errno) {
+        refused.errno = errno.to_string();
+    }
+    output
 }
 
 /// The kind a [`Work`] frame names, or the refusal for one whose kind this schema does not
@@ -334,10 +366,16 @@ pub fn work_kind(work: &Work) -> Result<&work::Kind, Output> {
 pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Output> {
     let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
-        (work::Kind::Exec(_) | work::Kind::TermAttach(_), kind @ input::Kind::Cancel(_)) => Ok(kind),
+        (work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWatch(_), kind @ input::Kind::Cancel(_)) => {
+            Ok(kind)
+        }
         (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
+        (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
+        (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_), kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_))) => {
+            Ok(kind)
+        }
         _ => Err(wrong()),
     }
 }
@@ -346,6 +384,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
 pub fn work_name(work: &work::Kind) -> &'static str {
     match work {
         work::Kind::Describe(_) => "describe",
+        work::Kind::ListPorts(_) => "list_ports",
         work::Kind::Egress(_) => "egress",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
@@ -355,6 +394,22 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::FsStat(_) => "fs_stat",
+        work::Kind::FsLstat(_) => "fs_lstat",
+        work::Kind::FsList(_) => "fs_list",
+        work::Kind::FsRead(_) => "fs_read",
+        work::Kind::FsWrite(_) => "fs_write",
+        work::Kind::FsPwrite(_) => "fs_pwrite",
+        work::Kind::FsMkdir(_) => "fs_mkdir",
+        work::Kind::FsRemove(_) => "fs_remove",
+        work::Kind::FsRename(_) => "fs_rename",
+        work::Kind::FsSymlink(_) => "fs_symlink",
+        work::Kind::FsReadlink(_) => "fs_readlink",
+        work::Kind::FsSetattr(_) => "fs_setattr",
+        work::Kind::FsGlob(_) => "fs_glob",
+        work::Kind::FsGrep(_) => "fs_grep",
+        work::Kind::FsWatch(_) => "fs_watch",
+        work::Kind::Git(_) => "git",
     }
 }
 

@@ -626,7 +626,7 @@ fn row_to_computer(r: &rusqlite::Row<'_>) -> rusqlite::Result<Computer> {
 // ---------------------------------------------------------------------------------------------
 // Talking to a computer
 
-/// The part of the node API the registry needs; implemented by [`NodeClient`] and by fakes.
+/// The part of a node the registry needs; implemented by [`RemoteNode`] and by fakes.
 #[async_trait]
 pub trait NodeApi: Send + Sync {
     async fn health(&self) -> anyhow::Result<Health>;
@@ -638,26 +638,32 @@ pub trait NodeApi: Send + Sync {
     }
 }
 
+/// A registered computer's node over the transport: health and environment through its node
+/// client, file hashes as file work (FR-X9j).
+pub struct RemoteNode {
+    pub node: NodeClient,
+    pub work: WorkClient,
+}
+
 #[async_trait]
-impl NodeApi for NodeClient {
+impl NodeApi for RemoteNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(NodeClient::health(self).await?)
+        Ok(self.node.health().await?)
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
-        Ok(NodeClient::env(self).await?)
+        Ok(self.node.env().await?)
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
-        use ember_network::node_proto::client::ClientError;
-        use ember_network::node_proto::{ErrorCode, ReadRequest};
-        let req = ReadRequest { path: path.into(), offset: 0, len: Some(0), hash: true };
-        match NodeClient::read(self, &req).await {
+        let read = ember_network::work::FsRead { path: path.into(), offset: 0, len: Some(0), hash: true };
+        match self.work.fs_read(read).await {
             Ok(r) => r
+                .head
                 .sha256
                 .map(observations::FileState::Hash)
                 .ok_or_else(|| anyhow::anyhow!("node returned no hash")),
-            Err(ClientError::Api { body, .. }) if body.code == ErrorCode::NotFound => {
+            Err(e) if e.code() == Some(ember_network::work::RefusalCode::NotFound) => {
                 Ok(observations::FileState::Missing)
             }
             Err(e) => Err(e.into()),
@@ -732,12 +738,15 @@ pub fn default_connector() -> Connector {
     connector(None)
 }
 
-/// The real connector: [`node_client`] for nodes (the transport through `dialer`),
+/// The real connector: [`RemoteNode`] for nodes (the transport through `dialer`),
 /// [`LocalNode`] (roots = `$HOME`) for this server.
 pub fn connector(dialer: Option<Dialer>) -> Connector {
     Arc::new(move |c: Option<&Computer>| -> anyhow::Result<Arc<dyn NodeApi>> {
         match c {
-            Some(c) => Ok(Arc::new(node_client(c, dialer.as_ref())?)),
+            Some(c) => Ok(Arc::new(RemoteNode {
+                node: node_client(c, dialer.as_ref())?,
+                work: work_client(c, dialer.as_ref())?,
+            })),
             None => Ok(Arc::new(LocalNode {
                 roots: std::env::var_os("HOME").map(PathBuf::from).into_iter().collect(),
             })),
@@ -884,6 +893,10 @@ pub struct Computers {
     /// (FR-W4, #455). Dropping it closes the loopback port.
     local_node: Mutex<Option<local_node::LocalNode>>,
     local_node_options: Mutex<local_node::LocalNodeOptions>,
+    /// One work client per registered computer, with the peer it was made for, so clones share
+    /// the node's description (FR-X9j). Dropped when the computer is removed; replaced when its
+    /// peer changes.
+    works: Mutex<HashMap<String, (PeerAddr, WorkClient)>>,
 }
 
 /// Probes in a row that must agree before a fallback or return happens (FR-X3).
@@ -955,6 +968,7 @@ impl Computers {
             register_listeners: Mutex::new(Vec::new()),
             local_node: Mutex::new(None),
             local_node_options: Mutex::new(local_node::LocalNodeOptions::default()),
+            works: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1008,9 +1022,9 @@ impl Computers {
         self.dialer.as_ref()
     }
 
-    /// The project mount's way to open a computer's file API: the same client as
-    /// [`Computers::client`] (the transport through this server's dialer), with the
-    /// mount's per-request deadline. For [`mount::ProjectMounts::from_env`].
+    /// The project mount's way to reach a computer's files: its work client (the transport
+    /// through this server's dialer, FR-X9j), with the mount's per-request deadline. For
+    /// [`mount::ProjectMounts::from_env`].
     pub fn node_fs(&self) -> mount::NodeFsConnector {
         mount::node_fs(self.dialer.clone())
     }
@@ -1023,10 +1037,42 @@ impl Computers {
         Ok(node_client(&c, self.dialer.as_ref())?)
     }
 
+    /// The work client of a registered computer, over the transport (FR-X9b, FR-X9j).
+    pub fn work(&self, id: &str) -> Result<WorkClient, ComputerError> {
+        let c = self.resolve(id)?.ok_or_else(|| {
+            ComputerError::BadRequest("the local computer has no work client over the transport".into())
+        })?;
+        let peer = peer_addr(&c)?;
+        let mut works = self.works.lock().unwrap();
+        if let Some((cached, client)) = works.get(&c.id) {
+            if *cached == peer {
+                return Ok(client.clone());
+            }
+        }
+        let client = work_client(&c, self.dialer.as_ref())?;
+        works.insert(c.id.clone(), (peer, client.clone()));
+        Ok(client)
+    }
+
+    /// The work client of any computer a relay route serves: this machine's in-process node for
+    /// [`LOCAL`] ([`Computers::local_work`]), else [`Computers::work`]. The file relay uses it, so
+    /// the local computer answers like a registered one (#981, FR-X9j).
+    pub fn relay_work(&self, id: &str) -> Result<WorkClient, ComputerError> {
+        if id == LOCAL {
+            self.local_work()
+        } else {
+            self.work(id)
+        }
+    }
+
+    /// The work client of this machine's in-process node, which is started on the first call
+    /// (FR-X9j); its work runs on in-process streams.
+    pub fn local_work(&self) -> Result<WorkClient, ComputerError> {
+        self.with_local_node(|node| Ok(node.work()))
+    }
+
     /// A [`NodeClient`] for any computer a relay route serves: this machine's in-process node for
-    /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`]. The metrics,
-    /// ports and file relays use it, so the local computer answers like a registered one instead
-    /// of 400 (#981).
+    /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`].
     pub fn relay_client(&self, id: &str) -> Result<NodeClient, ComputerError> {
         if id == LOCAL {
             self.local_node_client()
@@ -1038,12 +1084,20 @@ impl Computers {
     /// A [`NodeClient`] for this machine's in-process node, which is started on the first call
     /// (loopback, random token, rooted at `$HOME`). Needs a Tokio runtime (FR-W4, #455).
     pub fn local_node_client(&self) -> Result<NodeClient, ComputerError> {
+        self.with_local_node(|node| Ok(node.client()?))
+    }
+
+    /// Runs `f` on this machine's in-process node, starting it on the first call.
+    fn with_local_node<T>(
+        &self,
+        f: impl FnOnce(&local_node::LocalNode) -> Result<T, ComputerError>,
+    ) -> Result<T, ComputerError> {
         let mut slot = self.local_node.lock().unwrap();
         if slot.is_none() {
             let opts = self.local_node_options.lock().unwrap().clone();
             *slot = Some(local_node::LocalNode::start_with(&opts)?);
         }
-        Ok(slot.as_ref().expect("just set").client()?)
+        f(slot.as_ref().expect("just set"))
     }
 
     /// Set where the local node keeps terminal records and which binary keeps PTYs (FR-P6).
@@ -1173,6 +1227,7 @@ impl Computers {
             }
         }
         self.relays.lock().unwrap().remove(id);
+        self.works.lock().unwrap().remove(id);
         if let (Some(c), Some(b)) = (existing_peer, self.bridge.lock().unwrap().as_ref()) {
             b.revoke_peer(&c);
         }
@@ -1619,14 +1674,10 @@ impl Computers {
             }
             AgentKind::Scripted => {}
             // ACP agents ask the client (Ember) to read/write files and run commands; the ACP
-            // adapter serves those requests through this computer's node API.
+            // adapter serves those requests as work on this computer's node (FR-X9b, FR-X9j),
+            // over the transport.
             AgentKind::Acp(_) => {
-                // File calls through the node client, commands over the work wire (FR-X9b), both
-                // over the transport.
-                req.computer = Some(crate::agents::RemoteComputer {
-                    node: node_client(&c, self.dialer.as_ref())?,
-                    work: work_client(&c, self.dialer.as_ref()).ok(),
-                });
+                req.computer = Some(crate::agents::RemoteComputer { work: work_client(&c, self.dialer.as_ref())? });
             }
         }
         Ok(())
@@ -1818,6 +1869,24 @@ mod tests {
         // FR-L18 (#519): the host is the IP of its first transport address, never the port.
         assert_eq!(view["address"], serde_json::json!({ "kind": "host", "host": "192.0.2.1" }));
         assert!(!view.to_string().contains("7777"), "{view}");
+    }
+
+    /// FR-X9j: one work client per computer, so its node is described once; removing the computer
+    /// drops it.
+    #[tokio::test]
+    async fn fr_x9j_relay_work_client_is_kept_per_computer_until_removed() {
+        let net = ember_network::transport::mem::MemNetwork::new();
+        let dialer = Dialer::new(net.transport());
+        let computers =
+            Computers::with_transport(Registry::open_in_memory().unwrap(), connector(Some(dialer.clone())), None, Some(dialer));
+        let node = net.transport();
+        let c = computers.register("pi", &PeerAddr::new(node.peer_id())).unwrap();
+        computers.relay_work(&c.id).unwrap();
+        computers.relay_work(&c.id).unwrap();
+        assert_eq!(computers.works.lock().unwrap().len(), 1, "one cached client for the computer");
+        computers.remove(&c.id).unwrap();
+        assert!(computers.works.lock().unwrap().is_empty(), "removing the computer drops its client");
+        assert!(computers.relay_work(&c.id).is_err());
     }
 
     // ---- The address clients see (FR-L18, #519) ----------------------------------------------

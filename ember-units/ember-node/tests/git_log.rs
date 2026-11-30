@@ -1,7 +1,8 @@
-//! FR-G5 history over HTTP, using repositories under `.scratch/`.
+//! FR-G5 history over the work protocol, using repositories under `.scratch/`.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -12,7 +13,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
+async fn setup() -> (tempfile::TempDir, PathBuf, ember_network::work::client::WorkClient) {
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-log-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::Builder::new().prefix("g").tempdir_in(scratch).unwrap();
@@ -22,10 +23,7 @@ async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
     git(&repo, &["config", "user.email", "tester@example.com"]);
     git(&repo, &["config", "commit.gpgsign", "false"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/git/log", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    (dir, repo, url, reqwest::Client::new())
+    (dir, repo, ember_node::work::local_client(node))
 }
 
 fn commit(repo: &Path, file: &str, subject: &str) -> String {
@@ -35,17 +33,15 @@ fn commit(repo: &Path, file: &str, subject: &str) -> String {
     git(repo, &["rev-parse", "HEAD"])
 }
 
-async fn log(client: &reqwest::Client, url: &str, body: Value) -> Value {
-    let response = client.post(url).bearer_auth("token").json(&body).send().await.unwrap();
-    let status = response.status();
-    let text = response.text().await.unwrap();
-    assert_eq!(status, 200, "{text}");
-    serde_json::from_str(&text).unwrap()
+async fn log(client: &ember_network::work::client::WorkClient, body: Value) -> Value {
+    let (status, value) = git_support::call(client, "log", body).await;
+    assert_eq!(status, 200, "{value}");
+    value
 }
 
 #[tokio::test]
 async fn fr_g5_merge_refs_and_pagination() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     let root = commit(&repo, "root", "root");
     git(&repo, &["checkout", "-q", "-b", "feature"]);
     let feature = commit(&repo, "feature", "feature");
@@ -56,7 +52,7 @@ async fn fr_g5_merge_refs_and_pagination() {
     git(&repo, &["merge", "-q", "--no-ff", "feature", "-m", "merge"]);
     let merge = git(&repo, &["rev-parse", "HEAD"]);
     let body = json!({"repo": repo});
-    let result = log(&client, &url, body.clone()).await;
+    let result = log(&client, body.clone()).await;
     let commits = result["commits"].as_array().unwrap();
     assert_eq!(commits.len(), 4);
     assert_eq!(commits[0]["sha"], merge);
@@ -72,9 +68,9 @@ async fn fr_g5_merge_refs_and_pagination() {
     for (name, kind) in [("refs/heads/feature", "branch"), ("refs/tags/v1", "tag"), ("refs/remotes/origin/feature", "remote")] {
         assert!(tip["refs"].as_array().unwrap().contains(&json!({"name":name, "kind":kind})));
     }
-    let page = log(&client, &url, json!({"repo":repo, "limit":1, "skip":1})).await;
+    let page = log(&client, json!({"repo":repo, "limit":1, "skip":1})).await;
     assert_eq!(page["commits"], json!([commits[1]]));
-    let branch = log(&client, &url, json!({"repo":repo, "branch":"feature"})).await;
+    let branch = log(&client, json!({"repo":repo, "branch":"feature"})).await;
     assert_eq!(branch["commits"].as_array().unwrap().len(), 2);
     assert_eq!(branch["commits"][0]["sha"], feature);
     assert_eq!(branch["commits"][1]["sha"], root);
@@ -82,29 +78,27 @@ async fn fr_g5_merge_refs_and_pagination() {
 
 #[tokio::test]
 async fn fr_g5_unborn_branch_is_empty() {
-    let (_dir, repo, url, client) = setup().await;
-    assert_eq!(log(&client, &url, json!({"repo":repo})).await, json!({"commits":[]}));
-    assert_eq!(log(&client, &url, json!({"repo":repo, "branch":"main"})).await, json!({"commits":[]}));
+    let (_dir, repo, client) = setup().await;
+    assert_eq!(log(&client, json!({"repo":repo})).await, json!({"commits":[]}));
+    assert_eq!(log(&client, json!({"repo":repo, "branch":"main"})).await, json!({"commits":[]}));
 }
 
 #[tokio::test]
 async fn fr_g5_nonexistent_branch_returns_korean_conflict() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     commit(&repo, "root", "root");
-    let response = client.post(&url).bearer_auth("token")
-        .json(&json!({"repo":repo, "branch":"missing"})).send().await.unwrap();
-    assert_eq!(response.status(), 409);
-    let body: Value = response.json().await.unwrap();
+    let (status, body) = git_support::call(&client, "log", json!({"repo":repo, "branch":"missing"})).await;
+    assert_eq!(status, 409);
     assert!(body["error"].as_str().unwrap().contains("브랜치를 찾을 수 없습니다"));
 }
 
 #[tokio::test]
 async fn fr_g5_detached_head_has_head_ref_without_branch() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     let root = commit(&repo, "root", "root");
     commit(&repo, "next", "next");
     git(&repo, &["checkout", "-q", "--detach", &root]);
-    let result = log(&client, &url, json!({"repo":repo})).await;
+    let result = log(&client, json!({"repo":repo})).await;
     let commit = &result["commits"][0];
     assert_eq!(commit["sha"], root);
     let refs = commit["refs"].as_array().unwrap();
@@ -114,9 +108,9 @@ async fn fr_g5_detached_head_has_head_ref_without_branch() {
 
 #[tokio::test]
 async fn fr_g5_rejects_invalid_limit_and_branch() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     for body in [json!({"repo":repo, "limit":501}), json!({"repo":repo, "branch":"--all"})] {
-        let response = client.post(&url).bearer_auth("token").json(&body).send().await.unwrap();
-        assert_eq!(response.status(), 400);
+        let (status, _) = git_support::call(&client, "log", body).await;
+        assert_eq!(status, 400);
     }
 }

@@ -10,8 +10,8 @@ use std::time::Duration;
 use ember_node::api::Node;
 use ember_network::node_proto::client::{shell, NodeClient};
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::{JobRequest, PortsResponse};
-use ember_platform::types::{PortOwnerKind, PortScope};
+use ember_network::node_proto::JobRequest;
+use ember_platform::types::{ListeningPort, PortOwnerKind, PortScope};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
@@ -21,6 +21,12 @@ use mem_node::MemNet;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "node-token";
+
+#[derive(serde::Deserialize)]
+struct PortsResponse {
+    ports: Vec<ListeningPort>,
+    supported: bool,
+}
 
 async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), f).await.expect("timed out")
@@ -77,6 +83,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
                 c.get(format!("{base}/api/computers/{cid}/ports")).send().await.unwrap().json().await.unwrap();
             let p = got.ports.iter().find(|p| p.port == port).expect("job port relayed");
             assert_eq!(p.scope, PortScope::Loopback);
+            assert_eq!(p.address.as_deref(), Some("127.0.0.1"));
             assert_eq!(p.owner.kind, PortOwnerKind::Job);
             assert_eq!(p.owner.id, job.id);
             assert!(got.supported);

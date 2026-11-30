@@ -2,15 +2,13 @@
 //! the OSE data root, so `/fs` cannot read the server token, the OSE connection token files or
 //! `ember.db`. Not a sandbox: terminals and agents run as the server user (D37).
 //!
-//! `/api/computers/local/fs/*` answers 400 for the local computer (the fs relay uses
-//! `Computers::client`, which has no client for `local`), so the local node is tested through
-//! `Computers::local_node_client()`, the same client the terminals use.
+//! The local node is tested through `Computers::local_work()`, the work client the file relay
+//! uses for `local` (FR-X9j).
 #![cfg(unix)]
 
 use std::path::PathBuf;
 
-use ember_network::node_proto::client::ClientError;
-use ember_network::node_proto::ErrorCode;
+use ember_network::work::{FsRead, FsWrite, RefusalCode};
 use ember_server::computers::local_node::denied_paths;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
@@ -55,19 +53,20 @@ async fn fr_w4_local_node_denied_refuses_fs_inside_the_server_data_dir() {
 
     let store = std::sync::Arc::new(Store::open_in_memory().unwrap());
     let computers = Computers::new(Registry::new(store), computers::default_connector());
-    let c = computers.local_node_client().unwrap();
+    let c = computers.local_work().unwrap();
+    let s = |p: &std::path::Path| p.display().to_string();
+    let read = |p: &std::path::Path| FsRead { path: s(p), offset: 0, len: None, hash: true };
 
-    assert!(c.read_file(home.join("project/readme.txt")).await.is_ok());
+    assert!(c.fs_read(read(&home.join("project/readme.txt"))).await.is_ok());
     for p in [data.join("server.token"), ose.join("local/tokens/abc.token"), data.join("accounts")] {
-        let e = c.read_file(&p).await.map(drop).unwrap_err();
-        assert!(matches!(&e, ClientError::Api { status: 403, .. }), "{p:?}: {e:?}");
-        assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath), "{p:?}");
-        let e = c.stat(&p).await.unwrap_err();
-        assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath), "{p:?}");
+        let e = c.fs_read(read(&p)).await.unwrap_err();
+        assert_eq!(e.code(), Some(RefusalCode::ForbiddenPath), "{p:?}: {e:?}");
+        let e = c.fs_stat(s(&p)).await.unwrap_err();
+        assert_eq!(e.code(), Some(RefusalCode::ForbiddenPath), "{p:?}");
     }
-    let e = c.list(&data).await.unwrap_err();
-    assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath));
-    let e = c.write_file(data.join("planted"), "x", None).await.unwrap_err();
-    assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath));
+    let e = c.fs_list(s(&data)).await.unwrap_err();
+    assert_eq!(e.code(), Some(RefusalCode::ForbiddenPath));
+    let e = c.fs_write(FsWrite { path: s(&data.join("planted")), ..Default::default() }, b"x").await.unwrap_err();
+    assert_eq!(e.code(), Some(RefusalCode::ForbiddenPath));
     assert!(!data.join("planted").exists());
 }

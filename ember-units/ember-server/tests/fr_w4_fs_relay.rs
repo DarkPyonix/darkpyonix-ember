@@ -13,9 +13,10 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use ember_node::api::{self, Node};
+use ember_network::work::client::{WorkClient, WorkError};
+use ember_network::work::{FsGlob, FsMkdir, FsRead, FsRename, MAX_READ};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::MAX_READ;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::auth::{self, ServerAuth};
@@ -39,7 +40,8 @@ struct Fx {
     cid: String,
     root: std::path::PathBuf,
     outside: std::path::PathBuf,
-    node_url: String,
+    /// The node's work client, straight from the test (bypassing the server).
+    work: WorkClient,
     c: reqwest::Client,
     _mem: MemNet,
     _dir: tempfile::TempDir,
@@ -52,12 +54,37 @@ impl Fx {
         (st, r.json::<Value>().await.unwrap_or(Value::Null))
     }
 
-    /// The same operation sent straight to the node's own TCP listener, bypassing the server
-    /// (the server reaches the node over the transport only, FR-X9h).
-    async fn direct(&self, op: &str, body: Value) -> (StatusCode, Value) {
-        let r = self.c.post(format!("{}/fs/{op}", self.node_url)).bearer_auth(TOKEN).json(&body).send().await.unwrap();
-        let st = StatusCode::from_u16(r.status().as_u16()).unwrap();
-        (st, r.json::<Value>().await.unwrap_or(Value::Null))
+    /// The same operation sent straight to the node as file work, bypassing the server
+    /// (FR-X9j): whether it succeeded, and the errno of its refusal.
+    async fn direct(&self, op: &str, body: Value) -> (bool, Option<String>) {
+        let p = |k: &str| body[k].as_str().unwrap().to_string();
+        let w = &self.work;
+        let r: Result<(), WorkError> = match op {
+            "stat" => w.fs_stat(p("path")).await.map(drop),
+            "read" => w.fs_read(FsRead { path: p("path"), offset: 0, len: None, hash: true }).await.map(drop),
+            "list" => w.fs_list(p("path")).await.map(drop),
+            "glob" => {
+                let glob = FsGlob { root: p("root"), pattern: p("pattern"), respect_ignore: true, limit: Some(1000) };
+                w.fs_glob(glob).await.map(drop)
+            }
+            "remove" => w.fs_remove(p("path"), body["recursive"].as_bool().unwrap_or(false)).await,
+            "mkdir" => w.fs_mkdir(FsMkdir { path: p("path"), ..Default::default() }).await.map(drop),
+            "rename" => w.fs_rename(FsRename { from: p("from"), to: p("to"), overwrite: true }).await,
+            other => panic!("no direct call for {other}"),
+        };
+        match r {
+            Ok(()) => (true, None),
+            Err(e) => (false, e.errno().map(str::to_string)),
+        }
+    }
+
+    /// Checks that the relay answers `op` as the node does: success or refusal, with its errno.
+    async fn same_as_direct(&self, op: &str, body: Value) -> (StatusCode, Value) {
+        let relayed = self.post(op, body.clone()).await;
+        let (ok, errno) = self.direct(op, body.clone()).await;
+        assert_eq!(relayed.0.is_success(), ok, "{op} {body}: {relayed:?}");
+        assert_eq!(relayed.1["errno"].as_str().map(str::to_string), errno, "{op} {body}: {relayed:?}");
+        relayed
     }
 }
 
@@ -79,11 +106,10 @@ async fn fx() -> Fx {
     // `<root>/.ember` is denied, like the local node's data dir (#521). It is not created, so
     // the read tests see the same tree as before.
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()]).with_denied(vec![root.join(".ember")])).unwrap();
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node.clone()));
     let mem = MemNet::new();
-    let peer = mem.serve(node).addr.peer.to_string();
+    let served = mem.serve(node);
+    let peer = served.addr.peer.to_string();
+    let work = WorkClient::new(mem.dialer(), served.addr.clone());
 
     let store = Arc::new(Store::open_in_memory().unwrap());
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
@@ -98,7 +124,7 @@ async fn fx() -> Fx {
     let r = c.post(format!("{base}/api/computers")).json(&json!({ "name": "box", "peer": peer })).send().await.unwrap();
     assert_eq!(r.status(), 201);
     let cid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
-    Fx { base, cid, root, outside, node_url, c, _mem: mem, _dir: dir }
+    Fx { base, cid, root, outside, work, c, _mem: mem, _dir: dir }
 }
 
 #[tokio::test]
@@ -244,16 +270,14 @@ async fn fr_w4_fs_relay_namespace_operations_reach_the_node() {
         assert_eq!(st, 204, "{v}");
         assert!(!f.root.join("newdir").exists());
 
-        // The node's answer is relayed unchanged: status and body equal a direct call.
+        // The node's answer is relayed: the same outcome and errno as a direct call.
         for (op, body) in [
             ("remove", json!({ "path": f.root.join("missing"), "recursive": false })),
             ("remove", json!({ "path": f.root, "recursive": true })),
             ("mkdir", json!({ "path": f.root.join("no/parent") })),
             ("rename", json!({ "from": f.root.join("missing"), "to": f.root.join("x") })),
         ] {
-            let relayed = f.post(op, body.clone()).await;
-            let direct = f.direct(op, body).await;
-            assert_eq!(relayed, direct, "{op}");
+            f.same_as_direct(op, body).await;
         }
         assert!(f.root.exists(), "a root is never removed");
 
@@ -648,7 +672,7 @@ async fn fr_w4_fs_relay_glob_and_grep_limit_is_clamped_by_the_server() {
     .await;
 }
 
-/// The node's answer to an odd path is relayed unchanged: same status, same body.
+/// The node's answer to an odd path is relayed: the same outcome and errno as a direct call.
 #[tokio::test]
 async fn fr_w4_fs_relay_path_edge_cases_pass_the_nodes_answer_unchanged() {
     within(async {
@@ -672,9 +696,7 @@ async fn fr_w4_fs_relay_path_edge_cases_pass_the_nodes_answer_unchanged() {
             ("glob", json!({ "root": format!("{root}/"), "pattern": "*.txt" })),
         ];
         for (op, body) in cases {
-            let relayed = f.post(op, body.clone()).await;
-            let direct = f.direct(op, body.clone()).await;
-            assert_eq!(relayed, direct, "{op} {body}");
+            let relayed = f.same_as_direct(op, body.clone()).await;
             assert!(!relayed.1.to_string().contains("TOP-SECRET"), "{op} {body}");
         }
         // The node refuses a NUL byte and a file with a trailing slash; nothing is read.
@@ -688,21 +710,43 @@ async fn fr_w4_fs_relay_path_edge_cases_pass_the_nodes_answer_unchanged() {
     .await;
 }
 
-/// A fake node that answers `/fs/stat` only after `delay`, served on `mem`.
+/// A stand-in node on `mem` that answers `FsStat` work only after `delay`, counting the stats
+/// that reached it in `started`.
 async fn slow_node(mem: &MemNet, delay: Duration, started: Arc<std::sync::atomic::AtomicUsize>) -> String {
-    use axum::routing::post;
-    let app = Router::new().route(
-        "/fs/stat",
-        post(move || {
+    use ember_network::work::{output, read_frame, work, write_frame, FileStat, NodeDescription, Output, Work, VERSION};
+    use tokio::io::AsyncWriteExt;
+    let node = mem.stand_in();
+    let mut listener = node.transport.listen(ember_network::work::SERVICE).unwrap();
+    tokio::spawn(async move {
+        while let Some(conn) = listener.accept().await {
             let started = started.clone();
-            async move {
-                started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                tokio::time::sleep(delay).await;
-                axum::Json(json!({ "kind": "file", "size": 0 }))
-            }
-        }),
-    );
-    mem.serve_router(app).addr.peer.to_string()
+            tokio::spawn(async move {
+                while let Ok(stream) = conn.accept_bi().await {
+                    let started = started.clone();
+                    tokio::spawn(async move {
+                        let (mut send, mut recv) = stream.into_split();
+                        let Ok(Some(first)) = read_frame::<_, Work>(&mut recv).await else { return };
+                        let answer = match first.kind {
+                            // No encodings: the client sends and reads plain frames.
+                            Some(work::Kind::Describe(_)) => output::Kind::Description(NodeDescription {
+                                versions: vec![VERSION.into()],
+                                ..Default::default()
+                            }),
+                            Some(work::Kind::FsStat(_)) => {
+                                started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                tokio::time::sleep(delay).await;
+                                output::Kind::FileStat(FileStat::default())
+                            }
+                            other => panic!("the stand-in node takes no {other:?}"),
+                        };
+                        let _ = write_frame(&mut send, &Output { kind: Some(answer) }).await;
+                        let _ = send.shutdown().await;
+                    });
+                }
+            });
+        }
+    });
+    node.addr.peer.to_string()
 }
 
 async fn limited_server(mem: &MemNet, limits: computers::fs::FsLimits, peer: &str) -> (String, String) {

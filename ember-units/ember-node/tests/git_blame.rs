@@ -2,7 +2,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use ember_node::git::git_blame::{check_path, is_crlf, match_eol, parse_porcelain};
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -13,7 +14,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
+async fn setup() -> (tempfile::TempDir, PathBuf, ember_network::work::client::WorkClient) {
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-blame-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::Builder::new().prefix("g").tempdir_in(scratch).unwrap();
@@ -23,10 +24,7 @@ async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
     git(&repo, &["config", "user.email", "tester@example.com"]);
     git(&repo, &["config", "commit.gpgsign", "false"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/git/blame", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    (dir, repo, url, reqwest::Client::new())
+    (dir, repo, ember_node::work::local_client(node))
 }
 
 fn commit(repo: &Path, file: &str, text: &str, subject: &str) -> String {
@@ -39,11 +37,8 @@ fn commit(repo: &Path, file: &str, text: &str, subject: &str) -> String {
     git(repo, &["rev-parse", "HEAD"])
 }
 
-async fn post(client: &reqwest::Client, url: &str, body: Value) -> (u16, Value) {
-    let response = client.post(url).bearer_auth("token").json(&body).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+async fn post(client: &ember_network::work::client::WorkClient, body: Value) -> (u16, Value) {
+    git_support::call(client, "blame", body).await
 }
 
 #[test]
@@ -88,10 +83,10 @@ fn fr_l31_8_path_must_stay_inside_the_work_tree() {
 
 #[tokio::test]
 async fn fr_l31_8_committed_line_names_its_commit() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     let first = commit(&repo, "src/a.txt", "one\ntwo\n", "first");
     let second = commit(&repo, "src/a.txt", "one\nTWO\n", "second: change line two");
-    let (status, body) = post(&client, &url, json!({"repo": repo, "path": "src/a.txt", "line": 1})).await;
+    let (status, body) = post(&client, json!({"repo": repo, "path": "src/a.txt", "line": 1})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["line"], 1);
     assert_eq!(body["commit"]["sha"], first);
@@ -99,44 +94,44 @@ async fn fr_l31_8_committed_line_names_its_commit() {
     assert_eq!(body["commit"]["email"], "tester@example.com");
     assert_eq!(body["commit"]["summary"], "first");
     assert!(body["commit"]["time"].as_i64().unwrap() > 0);
-    let (_, body) = post(&client, &url, json!({"repo": repo, "path": "src/a.txt", "line": 2})).await;
+    let (_, body) = post(&client, json!({"repo": repo, "path": "src/a.txt", "line": 2})).await;
     assert_eq!(body["commit"]["sha"], second);
     assert_eq!(body["commit"]["summary"], "second: change line two");
 }
 
 #[tokio::test]
 async fn fr_l31_8_saved_and_unsaved_edits_are_not_committed() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     let first = commit(&repo, "a.txt", "one\ntwo\n", "first");
     // An edit saved to disk and not committed.
     std::fs::write(repo.join("a.txt"), "one\nedited\n").unwrap();
-    let (status, body) = post(&client, &url, json!({"repo": repo, "path": "a.txt", "line": 2})).await;
+    let (status, body) = post(&client, json!({"repo": repo, "path": "a.txt", "line": 2})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, json!({"line": 2, "commit": null}));
     // The editor's unsaved buffer: a line inserted above shifts the committed line down.
     let contents = "inserted\none\nedited\n";
-    let (_, body) = post(&client, &url, json!({"repo": repo, "path": "a.txt", "line": 1, "contents": contents})).await;
+    let (_, body) = post(&client, json!({"repo": repo, "path": "a.txt", "line": 1, "contents": contents})).await;
     assert_eq!(body["commit"], Value::Null);
-    let (_, body) = post(&client, &url, json!({"repo": repo, "path": "a.txt", "line": 2, "contents": contents})).await;
+    let (_, body) = post(&client, json!({"repo": repo, "path": "a.txt", "line": 2, "contents": contents})).await;
     assert_eq!(body["commit"]["sha"], first);
 }
 
 #[tokio::test]
 async fn fr_l31_8_untracked_file_and_empty_repository_are_not_committed() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     std::fs::write(repo.join("new.txt"), "x\n").unwrap();
-    let (status, body) = post(&client, &url, json!({"repo": repo, "path": "new.txt", "line": 1})).await;
+    let (status, body) = post(&client, json!({"repo": repo, "path": "new.txt", "line": 1})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["commit"], Value::Null);
     commit(&repo, "a.txt", "a\n", "first");
-    let (status, body) = post(&client, &url, json!({"repo": repo, "path": "new.txt", "line": 1})).await;
+    let (status, body) = post(&client, json!({"repo": repo, "path": "new.txt", "line": 1})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["commit"], Value::Null);
 }
 
 #[tokio::test]
 async fn fr_l31_8_rejects_bad_paths_and_lines() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     commit(&repo, "a.txt", "a\nb\n", "first");
     for body in [
         json!({"repo": repo, "path": "../a.txt", "line": 1}),
@@ -144,7 +139,7 @@ async fn fr_l31_8_rejects_bad_paths_and_lines() {
         json!({"repo": repo, "path": "a.txt", "line": 0}),
         json!({"repo": repo, "path": "a.txt", "line": 99}),
     ] {
-        let (status, out) = post(&client, &url, body.clone()).await;
+        let (status, out) = post(&client, body.clone()).await;
         assert_eq!(status, 400, "{body} -> {out}");
     }
 }
@@ -165,14 +160,14 @@ fn fr_l31_8_lf_buffer_takes_the_saved_files_crlf() {
 
 #[tokio::test]
 async fn fr_l31_8_crlf_file_with_unsaved_edit_blames_only_the_edited_line() {
-    let (_dir, repo, url, client) = setup().await;
+    let (_dir, repo, client) = setup().await;
     git(&repo, &["config", "core.autocrlf", "false"]);
     let first = commit(&repo, "w.txt", "one\r\ntwo\r\nthree\r\n", "crlf file");
     // The buffer in the document's own CRLF form, and as the editor widget holds it (LF).
     for contents in ["one\r\nTWO\r\nthree\r\n", "one\nTWO\nthree\n"] {
         for (line, committed) in [(1, true), (2, false), (3, true)] {
             let (status, body) =
-                post(&client, &url, json!({"repo": repo, "path": "w.txt", "line": line, "contents": contents})).await;
+                post(&client, json!({"repo": repo, "path": "w.txt", "line": line, "contents": contents})).await;
             assert_eq!(status, 200, "{body}");
             if committed {
                 assert_eq!(body["commit"]["sha"], first, "line {line} of {contents:?}");

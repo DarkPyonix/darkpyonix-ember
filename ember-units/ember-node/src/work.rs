@@ -1,10 +1,9 @@
-//! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`).
+//! The node's work receiver (SPEC `FR-X9a`, `FR-X9b`, `FR-X9j`).
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec and listening-port queries run here. Terminals are served here and still over
-//! HTTP until their callers move, and the rest of the node answers over HTTP
-//! (`docs/design/NODE-WORK.md`).
+//! frames. Exec, files, Git and listening-port queries run on this service. Terminals still
+//! have an HTTP route until their callers move (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -30,6 +29,9 @@ use crate::api::Node;
 use ember_platform::exec::{self, kill_group};
 use ember_platform::types::{ListeningPort, PortOwner, PortOwnerKind, PortScope};
 use crate::policy::PolicyError;
+
+mod git;
+mod files;
 
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
 mod proto {
@@ -162,28 +164,104 @@ where
             attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
-        unary => {
-            let answer = match id {
-                Some(id) => match works.begin(id) {
-                    Unary::Run(running) => {
-                        let answer = unary_work(&node, unary).await;
-                        running.finish(answer.clone());
-                        answer
+        work::Kind::Git(start) => {
+            let mut frames = input_frames;
+            let mut payload = Vec::new();
+            let args = loop {
+                match frames.read::<_, wire::Input>(&mut reader).await {
+                    Ok(Some(wire::Input { kind: Some(input::Kind::Git(chunk)) })) => {
+                        match wire::git::append_chunk(&mut payload, chunk, wire::git::MAX_REQUEST) {
+                            Ok(false) => continue,
+                            Ok(true) => break wire::git::decode_arguments(&payload).map_err(|e| e.to_string()),
+                            Err(error) => break Err(error.to_string()),
+                        }
                     }
-                    Unary::Done(answer) => answer,
-                    // The same work is running for another stream: its result is this one's.
-                    Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
-                        Ok(answer) => answer.clone().expect("waited for a result"),
-                        Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
-                    },
-                    Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
-                },
-                None => unary_work(&node, unary).await,
+                    Ok(_) => break Err("expected another Git request chunk".into()),
+                    Err(error) => break Err(error.to_string()),
+                }
             };
+            let answer = match args {
+                Ok(args) => once(&works, id, async {
+                    let payload = wire::git::encode_reply(git::dispatch(&node, start, args).await);
+                    if payload.len() > wire::git::MAX_REPLY {
+                        wire::refused(RefusalCode::TooLarge, "Git reply exceeds the work limit")
+                    } else {
+                        // Cache the logical result as one value and frame it at the send boundary.
+                        self::out(output::Kind::Git(wire::GitChunk { data: payload, last: true }))
+                    }
+                }).await,
+                Err(error) => wire::refused(RefusalCode::BadFrame, error),
+            };
+            if let Some(output::Kind::Git(chunk)) = &answer.kind {
+                for chunk in wire::git::payload_chunks(&chunk.data) {
+                    if out.send(&self::out(output::Kind::Git(chunk))).await.is_err() {
+                        break;
+                    }
+                }
+            } else {
+                let _ = out.send(&answer).await;
+            }
+        }
+        // A watch is never deduplicated: it lives as long as its stream (FR-X9j).
+        work::Kind::FsWatch(watch) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            files::watch(&node, watch, &mut inputs, &mut out).await;
+            reading.abort();
+        }
+        // A read is not kept by its work id: it is read again (FR-X9j).
+        work::Kind::FsRead(read) => match files::read(&node, read).await {
+            Ok((head, data)) => {
+                let mut at = head.offset;
+                if out.send(&self::out(output::Kind::FileRead(head))).await.is_ok() {
+                    for chunk in wire::chunks(&data) {
+                        let frame = self::out(output::Kind::FileChunk(wire::FileChunk { offset: at, data: chunk.to_vec() }));
+                        if out.send(&frame).await.is_err() {
+                            break;
+                        }
+                        at += chunk.len() as u64;
+                    }
+                }
+            }
+            Err(refusal) => {
+                let _ = out.send(&refusal).await;
+            }
+        },
+        // A write takes its bytes first, then runs once per work id like unary work.
+        write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
+            let (mut inputs, reading) = read_inputs(reader, input_frames);
+            let answer = match files::receive(&write, &mut inputs).await {
+                Ok(data) => once(&works, id, files::write(&node, write, data)).await,
+                Err(refusal) => refusal,
+            };
+            reading.abort();
+            let _ = out.send(&answer).await;
+        }
+        unary => {
+            let answer = once(&works, id, unary_work(&node, unary)).await;
             let _ = out.send(&answer).await;
         }
     }
     let _ = out.writer.shutdown().await;
+}
+
+/// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
+/// already holds, the kept result, or the result of the same work running for another stream.
+async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire::Output>) -> wire::Output {
+    let Some(id) = id else { return run.await };
+    match works.begin(id) {
+        Unary::Run(running) => {
+            let answer = run.await;
+            running.finish(answer.clone());
+            answer
+        }
+        Unary::Done(answer) => answer,
+        // The same work is running for another stream: its result is this one's.
+        Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
+            Ok(answer) => answer.clone().expect("waited for a result"),
+            Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
+        },
+        Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
+    }
 }
 
 /// Answers a stream whose `Work` frame was not taken, in plain protobuf, and finishes it.
@@ -364,7 +442,24 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) => unreachable!("streaming kinds are handled apart"),
+        file @ (work::Kind::FsStat(_)
+        | work::Kind::FsLstat(_)
+        | work::Kind::FsList(_)
+        | work::Kind::FsMkdir(_)
+        | work::Kind::FsRemove(_)
+        | work::Kind::FsRename(_)
+        | work::Kind::FsSymlink(_)
+        | work::Kind::FsReadlink(_)
+        | work::Kind::FsSetattr(_)
+        | work::Kind::FsGlob(_)
+        | work::Kind::FsGrep(_)) => files::unary(node, file).await,
+        work::Kind::Exec(_)
+        | work::Kind::TermAttach(_)
+        | work::Kind::Git(_)
+        | work::Kind::FsRead(_)
+        | work::Kind::FsWrite(_)
+        | work::Kind::FsPwrite(_)
+        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

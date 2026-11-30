@@ -1,7 +1,8 @@
 //! The in-process node of this machine, behind a loopback listener (FR-W4, #455).
 //!
 //! Terminal attach is a WebSocket through [`NodeClient`], which needs a real URL, so the
-//! in-process `oneshot` of `api/git.rs` cannot carry it. The local work client opens in-process streams to the same node ([`LocalNode::work`]). This starts ONE node for the server's own
+//! in-process `oneshot` of `api/git.rs` cannot carry it. File operations reach the same node as
+//! work over in-process streams ([`LocalNode::work`], SPEC `FR-X9j`), not through the listener. This starts ONE node for the server's own
 //! machine on `127.0.0.1:0`, the first time the local computer's terminals are used (a server that
 //! never opens one binds nothing). Dropping the value aborts the accept task and closes the port.
 //!

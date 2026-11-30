@@ -10,7 +10,7 @@ use crate::core::wire::{DailyUsage, DetectedAgent};
 
 use crate::app::model::{self, RowContext};
 use crate::app::prefs::Prefs;
-use crate::app::server::{Account, ChatGptAccount};
+use crate::core::api::{Account, ChatGptAccount};
 use crate::app::services::{save_prefs, services, try_services};
 use crate::app::ui::editor::EditorTarget;
 use crate::app::ui::shell::NavMenu;
@@ -51,7 +51,7 @@ pub struct SharedLive {
     /// When the agent detection last answered (ms since epoch); `None` before the first answer.
     pub agents_checked_ms: MutableState<Option<u64>>,
     /// Global new-member defaults (`GET /api/agents/defaults`, FR-L20, #481, #670).
-    pub agent_defaults: MutableState<crate::app::server::AgentDefaults>,
+    pub agent_defaults: MutableState<crate::core::api::AgentDefaults>,
     /// Revision counter incremented when server-stored agent defaults or settings change.
     pub agent_store_rev: MutableState<u64>,
     /// Tokens per account per UTC day, last 14 days (FR-U7); empty until loaded.
@@ -62,6 +62,12 @@ pub struct SharedLive {
     pub github: MutableState<crate::app::ui::github_card::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
     pub project_day: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<UsageSummary>>>,
+    /// Every computer's CPU and memory load (FR-X7a), read while Home or a session shows it.
+    pub computer_load: MutableState<crate::app::ui::usage::Load<Vec<crate::core::api::ComputerLoad>>>,
+    /// Sub-agent threads per session id (FR-S16), read while the session's tree is shown.
+    pub subagents: MutableState<std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>>,
+    /// The open pull requests per project, keyed by project name (the PR과 CI card, FR-L18.4).
+    pub project_prs: MutableState<std::collections::HashMap<String, crate::app::ui::session::PrList>>,
 }
 
 impl Default for SharedLive {
@@ -90,6 +96,9 @@ impl SharedLive {
             usage_summary: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),
+            computer_load: mutable_state_of(Default::default()),
+            subagents: mutable_state_of(Default::default()),
+            project_prs: mutable_state_of(Default::default()),
         }
     }
 
@@ -252,12 +261,12 @@ impl SharedUi {
     /// shell is a Compose root and the editor an HTML page, and a Compose root does not yet deliver
     /// events to the editor's `WidgetView`s inside an `HtmlView` (#161; see `open_window` in lib.rs).
     pub fn open_editor(&self, project: String, folder: String) {
-        self.open_editor_connection(crate::app::server::EditorConnection { project, folder, ..Default::default() });
+        self.open_editor_connection(crate::app::ide::EditorConnection { project, folder, ..Default::default() });
     }
 
     /// Open an editor with the remote connection when one is available: the relay route, the
     /// DarkPyonix manager's path and ticket (FR-W4c (1), INTENT D55), or the demo's endpoint.
-    pub fn open_editor_connection(&self, c: crate::app::server::EditorConnection) {
+    pub fn open_editor_connection(&self, c: crate::app::ide::EditorConnection) {
         // The VS Code target travels as the session whose launch the button asks for (SPEC
         // FR-E10, FR-W4c (1c)).
         let mut target = EditorTarget {
@@ -384,7 +393,7 @@ mod tests {
     #[test]
     fn editor_connection_is_retained_in_target() {
         let ui = SharedUi::new(Prefs::default());
-        ui.open_editor_connection(crate::app::server::EditorConnection {
+        ui.open_editor_connection(crate::app::ide::EditorConnection {
             project: "project".into(),
             folder: "/work".into(),
             endpoint: None,

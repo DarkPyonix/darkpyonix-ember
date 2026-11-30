@@ -377,6 +377,160 @@ async fn fetch_project_days(s: &'static Services) {
     }
 }
 
+/// Sessions whose sub-agent tree is shown (FR-S16); the slow timer refreshes them.
+static WATCHED_SUBAGENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// When a screen that shows computer load last asked for it (FR-X7a). The load is read only
+/// while such a screen is shown: a request within the last minute keeps the slow timer reading.
+static LOAD_ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Ask for every computer's load now (Home's 컴퓨터 부하, the Session 컴퓨터 block).
+pub fn request_computer_load() {
+    let first = {
+        let mut asked = LOAD_ASKED.lock().unwrap();
+        let first = asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+        *asked = Some(std::time::Instant::now());
+        first
+    };
+    if first {
+        if let Some(s) = crate::app::services::try_services() {
+            s.spawn(async move { fetch_computer_load(s).await });
+        }
+    }
+}
+
+async fn fetch_computer_load(s: &'static Services) {
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::computer_load(crate::app::demo::now_ms().max(0) as u64)),
+        None => s.client.api().computer_load().await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.computer_load.get_untracked();
+    let new = match got {
+        Ok(l) => Load::Ready(l),
+        Err(e) if matches!(old, Load::Ready(_)) => {
+            tracing::debug!("computer load refresh failed: {e}");
+            old.clone()
+        }
+        Err(e) => Load::Failed(e),
+    };
+    if new != old {
+        s.ui.live.computer_load.set(new);
+    }
+}
+
+/// Ask for a session's sub-agent threads (FR-S16). The first call per session starts a request;
+/// the slow timer refreshes it.
+pub fn request_subagents(session_id: &str) {
+    {
+        let mut w = WATCHED_SUBAGENTS.lock().unwrap();
+        if w.iter().any(|p| p == session_id) {
+            return;
+        }
+        w.push(session_id.to_string());
+    }
+    let id = session_id.to_string();
+    if let Some(s) = crate::app::services::try_services() {
+        s.spawn(async move { fetch_subagents(s, &id).await });
+    }
+}
+
+async fn fetch_subagents(s: &'static Services, id: &str) {
+    let got = match &s.demo {
+        Some(_) => Ok(crate::app::demo::subagents(id)),
+        None => s.client.api().subagents(id).await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.subagents.get_untracked().get(id).cloned().unwrap_or_default();
+    let new = match got {
+        Ok(v) => Load::Ready(v),
+        Err(e) if matches!(old, Load::Ready(_)) => {
+            tracing::debug!("sub-agent refresh failed: {e}");
+            old.clone()
+        }
+        Err(e) => Load::Failed(e),
+    };
+    if new != old {
+        s.ui.live.subagents.update(|m| {
+            m.insert(id.to_string(), new);
+        });
+    }
+}
+
+/// Projects whose PR과 CI card was shown; the slow timer refreshes them (FR-L18.4).
+static WATCHED_PR_PROJECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Ask for a project's open pull requests now (the status view opened). Cheap to call on every
+/// composition; the slow timer keeps it current after that.
+pub fn request_project_prs(project: &str) {
+    {
+        let mut w = WATCHED_PR_PROJECTS.lock().unwrap_or_else(|e| e.into_inner());
+        if w.iter().any(|p| p == project) {
+            return;
+        }
+        w.push(project.to_string());
+    }
+    let project = project.to_string();
+    services().spawn(async move { fetch_project_prs(services(), &project).await });
+}
+
+/// Read `git/prs` (open, FR-G8) for one project; the demo's git source answers in the demo.
+async fn fetch_project_prs(s: &'static Services, project: &str) {
+    use crate::app::ui::session::PrList;
+    use crate::app::ui::vcs::{fetch_prs, PrFilter};
+    let got = PrList::from_result(fetch_prs(project, PrFilter::Open).await);
+    let old = s.ui.live.project_prs.get_untracked().get(project).cloned().unwrap_or_default();
+    let new = old.settle(got);
+    if new != old {
+        s.ui.live.project_prs.update(|m| {
+            m.insert(project.to_string(), new);
+        });
+    }
+}
+
+/// Every session's latest activity (FR-S17); the event pushes keep it after that.
+async fn fetch_activities(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
+    match s.client.api().session_activities().await {
+        Ok(list) => {
+            s.client.apply(Input::ActivitiesLoaded(list));
+        }
+        Err(e) => tracing::debug!("activity refresh failed: {e}"),
+    }
+}
+
+/// Which computer each session runs on (FR-X7b), read with the computer list.
+async fn fetch_placements(s: &'static Services) {
+    if s.demo.is_some() {
+        return;
+    }
+    match s.client.api().placements().await {
+        Ok(p) => {
+            s.client.apply(Input::PlacementsLoaded { default: p.default, sessions: p.sessions.into_iter().collect() });
+        }
+        Err(e) => tracing::debug!("placements refresh failed: {e}"),
+    }
+}
+
+/// The slow timer's part for load and sub-agents: only what a shown screen asked for.
+async fn refresh_watched_metrics(s: &'static Services) {
+    let watching = LOAD_ASKED.lock().unwrap().is_some_and(|t| t.elapsed() <= Duration::from_secs(60));
+    if watching {
+        fetch_computer_load(s).await;
+    }
+    let ids = WATCHED_SUBAGENTS.lock().unwrap().clone();
+    for id in ids {
+        fetch_subagents(s, &id).await;
+    }
+}
+
+async fn fetch_projects_prs(s: &'static Services) {
+    let projects = WATCHED_PR_PROJECTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for p in projects {
+        fetch_project_prs(s, &p).await;
+    }
+}
+
 /// The 에이전트 data the server stores (FR-L20, FR-L20c to FR-L20e): the new-member defaults,
 /// each harness's settings, the profiles and the pickers' model list. A part that fails keeps
 /// what the screen had. Also called after the screen wrote a change.
@@ -384,9 +538,9 @@ pub async fn refresh_agent_settings(s: &'static Services) {
     if s.demo.is_some() {
         return;
     }
-    let defaults = s.server.agent_defaults().await.ok();
-    let settings = s.server.agent_settings().await.ok();
-    let profiles = s.server.agent_profiles().await.ok();
+    let defaults = s.client.api().agent_defaults().await.ok();
+    let settings = s.client.api().agent_settings().await.ok();
+    let profiles = s.client.api().agent_profiles().await.ok();
     if let Some(ref d) = defaults {
         if s.ui.live.agent_defaults.get_untracked() != *d {
             s.ui.live.agent_defaults.set(d.clone());
@@ -395,7 +549,7 @@ pub async fn refresh_agent_settings(s: &'static Services) {
     if defaults.is_some() || settings.is_some() || profiles.is_some() {
         crate::app::ui::cr::agents::sync_from_server(defaults.as_ref(), settings.as_ref(), profiles.as_deref());
     }
-    match s.server.agent_models().await {
+    match s.client.api().agent_models().await {
         Ok(list) => {
             for a in list.iter().filter(|a| a.error.is_some()) {
                 tracing::debug!(agent = %a.agent, "model list unavailable: {:?}", a.error);
@@ -421,24 +575,30 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         crate::app::ui::home::install_catalog(crate::app::ui::home::catalog_from_server(&crate::app::demo::agent_models()));
         fetch_usage_summary(s).await;
         fetch_project_days(s).await;
+        refresh_watched_metrics(s).await;
+        fetch_projects_prs(s).await;
         return;
     }
     // Computers: list at once without probing so the list renders before reachability is
     // known (FR-L3), then probe and update in place.
     if first {
-        if let Ok(list) = s.server.computers(false).await {
+        if let Ok(list) = s.client.api().computers(false).await {
             crate::app::ui::files_service::note_computers(&list);
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));
             s.client.apply(Input::ComputersLoaded(merged));
         }
     }
-    match s.server.accounts().await {
+    // Every slow round: a switch or activity push missed while disconnected is caught here.
+    fetch_placements(s).await;
+    fetch_activities(s).await;
+    refresh_watched_metrics(s).await;
+    match s.client.api().accounts().await {
         Ok(a) => {
             s.ui.live.accounts.set(a);
         }
         Err(e) => tracing::debug!("accounts refresh failed: {e}"),
     }
-    let g = s.server.chatgpt_accounts().await.unwrap_or_default();
+    let g = s.client.api().chatgpt_accounts().await.unwrap_or_default();
     s.ui.live.chatgpt.set(g);
     match s.client.api().usage(Some(14)).await {
         Ok(u) => {
@@ -451,6 +611,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         fetch_github(s, false).await;
     }
     fetch_project_days(s).await;
+    fetch_projects_prs(s).await;
     match s.client.agents().await {
         Ok(a) => {
             s.ui.live.agents_checked_ms
@@ -460,14 +621,76 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         Err(e) => tracing::debug!("agents refresh failed: {e}"),
     }
     refresh_agent_settings(s).await;
+    move_device_styles(s).await;
     // Probing asks every node and can take a while; last.
-    match s.server.computers(true).await {
+    match s.client.api().computers(true).await {
         Ok(list) => {
             crate::app::ui::files_service::note_computers(&list);
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));
             s.client.apply(Input::ComputersLoaded(merged));
         }
         Err(e) => tracing::debug!("computers refresh failed: {e}"),
+    }
+}
+
+/// The one on-read migration of FR-L26.3 (removal date 2026-12-31): the team character styles and
+/// per-member character overrides an older client kept in this device's prefs move to the
+/// projects on the server. The plans read a freshly loaded project list, so an entry is never
+/// dropped because the list was not loaded yet. The server wins. An upload the server refuses as
+/// invalid (400) can never move and is dropped; any other failure stays for the next refresh.
+async fn move_device_styles(s: &'static Services) {
+    let prefs = s.ui.prefs.get_untracked();
+    if prefs.character_styles.is_empty() && prefs.character_overrides.is_empty() {
+        return;
+    }
+    let projects = match s.client.load_projects().await {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::debug!("projects for the character migration failed: {e}");
+            return;
+        }
+    };
+    let find = |name: &str| projects.iter().find(|p| p.name == name);
+    let styles = prefs.style_migration(|name| find(name).map(|p| p.character_style.clone()));
+    let overrides = prefs.overrides_migration(|name| find(name).map(|p| !p.character_overrides.is_empty()));
+
+    let mut styles_done = styles.drop;
+    for (project, style) in styles.upload {
+        let patch = crate::core::wire::ProjectPatch { character_style: Some(style.id().to_string()), ..Default::default() };
+        if moved(s.client.patch_project(&project, &patch).await) {
+            styles_done.push(project);
+        }
+    }
+    let mut overrides_done = overrides.drop;
+    for (project, map) in overrides.upload {
+        let patch = crate::core::wire::ProjectPatch {
+            character_overrides: Some(map.into_iter().map(|(k, v)| (k, Some(v))).collect()),
+            ..Default::default()
+        };
+        if moved(s.client.patch_project(&project, &patch).await) {
+            overrides_done.push(project);
+        }
+    }
+    if !styles_done.is_empty() || !overrides_done.is_empty() {
+        s.ui.update_prefs(|p| {
+            p.drop_device_styles(&styles_done);
+            p.drop_device_overrides(&overrides_done);
+        });
+    }
+}
+
+/// Whether a migration upload is finished: accepted, or refused as invalid so it can never move.
+fn moved<T>(r: Result<T, crate::core::api::ProjectPatchError>) -> bool {
+    match r {
+        Ok(_) => true,
+        Err(e) if e.status() == Some(400) => {
+            tracing::info!("the server refused a device character setting as invalid; it is dropped: {e}");
+            true
+        }
+        Err(e) => {
+            tracing::info!("moving a device character setting to the server failed: {e}");
+            false
+        }
     }
 }
 
@@ -506,5 +729,23 @@ mod push_read_tests {
         assert_eq!(pushed_reads(&ch), (true, true));
         let ch = Changes { projects: true, ..Default::default() };
         assert_eq!(pushed_reads(&ch), (false, false));
+    }
+}
+
+#[cfg(test)]
+mod device_move_tests {
+    use super::moved;
+    use crate::core::api::{ApiError, ProjectPatchError};
+
+    /// FR-L26.3: an accepted upload or one refused as invalid is finished; a refusal for any other
+    /// reason (owner key, server down) waits for the next refresh.
+    #[test]
+    fn fr_l26_3_invalid_upload_is_dropped_and_others_wait() {
+        assert!(moved::<()>(Ok(())));
+        let invalid = ProjectPatchError::Rejected { status: 400, code: Some("invalid_field".into()), message: "x".into() };
+        assert!(moved::<()>(Err(invalid)));
+        let owner = ProjectPatchError::Rejected { status: 403, code: Some("owner_required".into()), message: "x".into() };
+        assert!(!moved::<()>(Err(owner)));
+        assert!(!moved::<()>(Err(ProjectPatchError::Api(ApiError::Peer("down".into())))));
     }
 }

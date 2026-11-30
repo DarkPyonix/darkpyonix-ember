@@ -8,6 +8,7 @@
 //!   (`ri_energy_nj`, nanojoules, in the SDK header `sys/resource.h`) ([`process_energy_nj`]).
 //!   [`PROCESS_ENERGY`] says whether this build has a reader.
 //! - GPU: Linux only, the AMDGPU driver's sysfs counters under `/sys/class/drm` ([`amd_gpus`]).
+//! - Fans: Linux only, the hwmon sysfs interface under `/sys/class/hwmon` ([`fans`], `FR-X7c`).
 
 use std::io;
 use std::path::Path;
@@ -147,6 +148,61 @@ pub fn amd_gpus_at(drm: &Path) -> Vec<AmdGpu> {
     devices.into_iter().map(|(_, device)| device).collect()
 }
 
+/// One fan's speed from the hwmon sysfs interface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fan {
+    /// `fan<N>_label`, else the chip's `name` and N, else `fan<N>`.
+    pub label: String,
+    /// Revolutions per minute (`fan<N>_input`).
+    pub rpm: u32,
+}
+
+/// The fans of this computer; `None` where the driver has no fan reader (every OS but Linux:
+/// macOS and Windows offer no fan reading to an unprivileged process through a public interface).
+pub fn fans() -> Option<Vec<Fan>> {
+    os::current().is_linux().then(|| fans_at(Path::new("/sys/class/hwmon")))
+}
+
+/// Every `fan<N>_input` (RPM) under a hwmon class directory, in the kernel's hwmon sysfs
+/// interface: `hwmon<M>/fan<N>_input`, labelled by `fan<N>_label`, else by the chip's `name` and N.
+/// An input that cannot be read or parsed is left out. Ordered by hwmon index, then fan index.
+pub fn fans_at(hwmon: &Path) -> Vec<Fan> {
+    let mut out: Vec<(u32, u32, Fan)> = Vec::new();
+    for entry in std::fs::read_dir(hwmon).into_iter().flatten().filter_map(Result::ok) {
+        let dir_name = entry.file_name();
+        let Some(m) = dir_name.to_str().and_then(|n| n.strip_prefix("hwmon")).and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let dir = entry.path();
+        let chip = std::fs::read_to_string(dir.join("name")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        for file in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+            let file_name = file.file_name();
+            let Some(n) = file_name
+                .to_str()
+                .and_then(|f| f.strip_prefix("fan"))
+                .and_then(|f| f.strip_suffix("_input"))
+                .and_then(|f| f.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(rpm) = std::fs::read_to_string(file.path()).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
+                continue;
+            };
+            let label = std::fs::read_to_string(dir.join(format!("fan{n}_label")))
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| match &chip {
+                    Some(c) => format!("{c} fan{n}"),
+                    None => format!("fan{n}"),
+                });
+            out.push((m, n, Fan { label, rpm }));
+        }
+    }
+    out.sort_by_key(|(m, n, _)| (*m, *n));
+    out.into_iter().map(|(_, _, f)| f).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +300,42 @@ mod tests {
         assert!(second >= first, "the counter does not go down for a live process");
         // A pid that does not exist is an error, not a value.
         assert!(process_energy_nj(u32::MAX >> 1).is_err());
+    }
+
+    #[test]
+    fn fr_x7c_hwmon_fans_give_rpm_and_label() {
+        let root = tempfile::tempdir().unwrap();
+        let h1 = root.path().join("hwmon1");
+        let h0 = root.path().join("hwmon0");
+        std::fs::create_dir_all(&h1).unwrap();
+        std::fs::create_dir_all(&h0).unwrap();
+        std::fs::write(h0.join("name"), "nct6775\n").unwrap();
+        std::fs::write(h0.join("fan2_input"), "1180\n").unwrap();
+        std::fs::write(h0.join("fan1_input"), "950\n").unwrap();
+        std::fs::write(h0.join("fan1_label"), "CPU Fan\n").unwrap();
+        // Unreadable values are left out, and other files are not fans.
+        std::fs::write(h0.join("fan3_input"), "n/a\n").unwrap();
+        std::fs::write(h0.join("temp1_input"), "41000\n").unwrap();
+        std::fs::write(h1.join("fan1_input"), "2400\n").unwrap();
+        // A directory that is not `hwmon<N>` is skipped.
+        std::fs::create_dir_all(root.path().join("other")).unwrap();
+        std::fs::write(root.path().join("other/fan1_input"), "1\n").unwrap();
+
+        assert_eq!(
+            fans_at(root.path()),
+            vec![
+                Fan { label: "CPU Fan".into(), rpm: 950 },
+                Fan { label: "nct6775 fan2".into(), rpm: 1180 },
+                Fan { label: "fan1".into(), rpm: 2400 },
+            ]
+        );
+    }
+
+    #[test]
+    fn fr_x7c_no_hwmon_gives_no_fans() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(fans_at(root.path()).is_empty());
+        assert!(fans_at(&root.path().join("missing")).is_empty());
+        assert_eq!(fans().is_some(), os::current().is_linux());
     }
 }

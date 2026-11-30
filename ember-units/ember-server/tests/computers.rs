@@ -51,7 +51,7 @@ struct FakeNode {
 impl NodeApi for FakeNode {
     async fn health(&self) -> anyhow::Result<Health> {
         anyhow::ensure!(self.up, "connection refused");
-        Ok(Health { ok: true, version: "test".into() })
+        Ok(Health { ok: true, version: "test".into(), ..Default::default() })
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
@@ -176,7 +176,7 @@ struct HashNode {
 #[async_trait]
 impl NodeApi for HashNode {
     async fn health(&self) -> anyhow::Result<Health> {
-        Ok(Health { ok: true, version: "test".into() })
+        Ok(Health { ok: true, version: "test".into(), ..Default::default() })
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
@@ -799,4 +799,46 @@ fn fr_x3_fallback_probes_and_interval_are_configurable() {
     assert_eq!(computers::parse_fallback(None, None), (2, 10));
     assert_eq!(computers::parse_fallback(Some("5"), Some("3")), (5, 3));
     assert_eq!(computers::parse_fallback(Some("0"), Some("x")), (2, 10), "invalid values keep the defaults");
+}
+
+/// FR-X7b: a switched session is listed under its computer, a session never switched is not
+/// (it runs on `local`), and the switch is pushed as `session_computer`.
+#[tokio::test]
+async fn fr_x7b_a_switch_is_listed_in_placements_and_pushed() {
+    let f = fixture();
+    let app = computers::api::router(f.computers.clone(), f.sessions.clone());
+    let pi = f.computers.register("pi", "http://pi:8741", "tok").unwrap();
+    let moved = new_session(&f.sessions);
+    let stays = new_session(&f.sessions);
+
+    let (st, v) = call(&app, Method::GET, "/api/computers/placements", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "default": LOCAL, "sessions": {} }));
+
+    let mut pushes = f.sessions.subscribe();
+    f.computers.switch(&f.sessions, &moved, &pi.id).await.unwrap();
+    let (_, v) = call(&app, Method::GET, "/api/computers/placements", None).await;
+    assert_eq!(v["sessions"][moved.as_str()], pi.id.as_str());
+    assert!(v["sessions"].get(stays.as_str()).is_none(), "{v}");
+
+    let pushed: Vec<Value> = std::iter::from_fn(|| pushes.try_recv().ok())
+        .map(|p| serde_json::to_value(p).unwrap())
+        .filter(|p| p["type"] == "session_computer")
+        .collect();
+    assert_eq!(pushed, [json!({ "type": "session_computer", "session_id": moved, "computer_id": pi.id })]);
+}
+
+/// FR-X10a: a probed computer carries what its node announced; the fake node sends nothing, so
+/// nothing is listed for it.
+#[tokio::test]
+async fn fr_x10a_a_probe_lists_no_announcement_the_node_did_not_send() {
+    let f = fixture();
+    let app = computers::api::router(f.computers.clone(), f.sessions.clone());
+    f.computers.register("pi", "http://pi:8741", "tok").unwrap();
+    let (_, list) = call(&app, Method::GET, "/api/computers", None).await;
+    let pi = list.as_array().unwrap().iter().find(|c| c["name"] == "pi").unwrap().clone();
+    assert_eq!(pi["reachable"], true);
+    for key in ["os", "os_name", "os_version", "arch", "kinds"] {
+        assert!(pi.get(key).is_none(), "{key} in {pi}");
+    }
 }

@@ -31,7 +31,7 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use ember_node::api::{self, Node};
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::{LocalEndpoint, NodeConfig};
 
 /// The paths the local node refuses: the server data dir (`EMBER_DATA_DIR`, else `<home>/.ember`,
@@ -54,7 +54,7 @@ pub fn denied_paths(
         (None, Some(h)) => out.push(h.join(".ember")),
         (None, None) => {}
     }
-    if let Ok(ose) = crate::ose::data_root_from(ose_dir, data_dir, home) {
+    if let Ok(ose) = ember_node::ose::data_root_from(ose_dir, data_dir, home) {
         if !out.iter().any(|p| ose.starts_with(p)) {
             out.push(ose);
         }
@@ -89,11 +89,13 @@ pub fn new_token() -> anyhow::Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// Where the local node keeps terminal records and which executable runs its PTY keepers.
+/// Where the local node keeps terminal records, which executable runs its PTY keepers and where
+/// their sockets go (`None`: the per-user socket directory, SPEC FR-D3a; tests give their own).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalNodeOptions {
     pub state_dir: Option<std::path::PathBuf>,
     pub keeper: Option<std::path::PathBuf>,
+    pub socket_dir: Option<std::path::PathBuf>,
 }
 
 impl LocalNodeOptions {
@@ -111,7 +113,7 @@ impl LocalNodeOptions {
             return LocalNodeOptions::default();
         }
         let state_dir = state_override.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| data_dir.join("local-node"));
-        LocalNodeOptions { state_dir: Some(state_dir), keeper: exe }
+        LocalNodeOptions { state_dir: Some(state_dir), keeper: exe, socket_dir: None }
     }
 
     /// [`LocalNodeOptions::choose`] from the environment and `std::env::current_exe`.
@@ -164,6 +166,7 @@ impl LocalNode {
         let mut config = NodeConfig::new(token.clone(), roots).with_denied(denied_from_env());
         config.state_dir = opts.state_dir.clone();
         config.pty_keeper = opts.keeper.clone();
+        config.socket_dir = opts.socket_dir.clone();
         let node = Node::new(config)?;
         node.terms().set_max_running(MAX_LOCAL_TERMS);
         let terms = node.terms().clone();

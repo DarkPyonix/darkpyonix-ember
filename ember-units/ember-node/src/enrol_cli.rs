@@ -9,7 +9,7 @@
 //! new tests in `ember-units/ember-server/tests/fr_c2_enrol_node.rs`) is written and not yet compiled.
 //!
 //! Sealed delivery (#540) and the server proof (#541) are written, not compiled: each run makes a
-//! one-time key ([`crate::enrol_seal::NodeKey`]), the credential arrives sealed to it and is
+//! one-time key ([`ember_network::node_proto::enrol_seal::NodeKey`]), the credential arrives sealed to it and is
 //! never accepted in clear, and with `--server-fingerprint` the server must prove that identity
 //! in its redeem answer before this node polls for any credential.
 //!
@@ -35,7 +35,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::enrol::{is_peer_hex, lock_state_dir, preflight, validate, write_enrolment, Enrolment, WriteError, ENROL_FILE};
-use crate::enrol_seal::{verify_proof, NodeKey, Sealed};
+use ember_network::node_proto::enrol_seal::{verify_proof, NodeKey, Sealed};
 
 /// The most of a response body that is read (64 KiB).
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -895,7 +895,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     preflight(&lock, replace)?;
 
     // 4. What this node tells the server about itself.
-    let mut hostname = strip_display(crate::envinfo::hostname().trim(), MAX_HOSTNAME_CHARS).trim().to_string();
+    let mut hostname = strip_display(ember_platform::envinfo::hostname().trim(), MAX_HOSTNAME_CHARS).trim().to_string();
     if hostname.is_empty() {
         hostname = "node".into();
     }
@@ -916,7 +916,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             obj.insert("url".into(), json!(u));
         }
         if opts.transport {
-            let key = crate::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
+            let key = ember_network::node_proto::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
                 .map_err(|e| anyhow!("cannot load the transport key: {e}"))?;
             let id = key.peer_id().to_string();
             own_fingerprint = ember_network::transport::fingerprint_hex(&id);
@@ -1763,7 +1763,7 @@ mod tests {
 
     #[test]
     fn fr_c2j_node_cli_check_identity_table() {
-        use crate::enrol_seal::sign_proof;
+        use ember_network::node_proto::enrol_seal::sign_proof;
         let server = ember_network::transport::SecretKey::generate();
         let sid = server.peer_id().to_string();
         let key = NodeKey::generate().public_hex();
@@ -1800,7 +1800,7 @@ mod tests {
         let clear = r#"{"status":"joined","credential":{"node_token":"dpn_clear","name":"n","computer_id":"c"}}"#;
         assert!(serde_json::from_str::<PollAnswer>(clear).is_err(), "a token in clear is never accepted");
         let key = NodeKey::generate();
-        let sealed = crate::enrol_seal::seal("enrol-1", &key.public_hex(), "dpn_sealed").unwrap();
+        let sealed = ember_network::node_proto::enrol_seal::seal("enrol-1", &key.public_hex(), "dpn_sealed").unwrap();
         let body = json!({ "status": "joined", "credential": { "sealed_token": sealed, "name": "n", "computer_id": "c" } });
         let a: PollAnswer = serde_json::from_value(body).unwrap();
         let c = a.credential.expect("credential");

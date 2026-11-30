@@ -826,7 +826,7 @@ Security boundary:
   ways with backpressure (text frames from the client close with 1003), closes both sides after 120 s of idle in
   both directions, and in the first 8 KiB (`8192` bytes) of client-to-OSE bytes replaces every occurrence of the
   64-byte ASCII `placeholder` with the 64-byte real token (including across frame boundaries). Revoking a device
-  (`FR-N3`) ends its open relay within one heartbeat and drops the TCP connection to the OSE. The OSE gets the proxy variables (`HTTPS_PROXY`, `NO_PROXY`) from the core manager's environment (core `FR-M9`). Tests:
+  (`FR-N3`) ends its open relay within one heartbeat and drops the TCP connection to the OSE. The OSE gets the proxy variables (`HTTPS_PROXY`, `NO_PROXY`) from the core manager's environment, and not the manager's own secrets (core `FR-M9`: `test_fr_m9_editor_does_not_inherit_the_managers_secrets`, `test_fr_m9_manager_secret_names`, DarkPyonix/darkpyonix#177, not yet run in CI). Tests:
   `fr_w4_relay_*`, `fr_n3_ide_relay_*`,
   `fr_t14_guest_door_does_not_serve_the_ide_relay` in `ember-units/ember-server/tests/fr_w4_ose_relay.rs`. Unverified
   with the real `dpx-ose-server`: that it reads the file once at start and honours it, whether it expects

@@ -25,8 +25,6 @@ use ember_network::transport::{BackendKind, Dialer, PeerAddr, PeerGate, SecretKe
 
 /// Transport service name of the server API for clients.
 pub const SERVER_SERVICE: &str = "ember-server";
-/// Transport service name of the node API (re-exported for convenience).
-pub use ember_node::client::NODE_SERVICE;
 
 pub const ENABLE_ENV: &str = "EMBER_TRANSPORT";
 pub const KEY_FILE: &str = "transport.key";
@@ -205,7 +203,7 @@ pub async fn bind(data_dir: &Path) -> anyhow::Result<Transport> {
 /// The server's persistent transport key (`<data dir>/transport.key`, created on first use):
 /// its identity to nodes, clients and the hub.
 pub fn load_key(data_dir: &Path) -> anyhow::Result<SecretKey> {
-    ember_node::keystore::load_transport_key(&data_dir.join(KEY_FILE))
+    ember_network::node_proto::keystore::load_transport_key(&data_dir.join(KEY_FILE))
 }
 
 /// The transport configuration with the hub (FR-N2): when this server is `registered`, or the

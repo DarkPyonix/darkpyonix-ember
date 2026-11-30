@@ -3,7 +3,8 @@
 //! and the toolkit's `JNI_OnLoad` calls the entry point declared here.
 //!
 //! Only the entry, the paths and the battery saver are platform code; back is the toolkit's
-//! `BackRequested` ([`crate::app::ui::back`]). The Activity sets `EMBER_DATA_DIR`
+//! `BackRequested` ([`crate::app::ui::back`]). The toolkit's macro decides where the entry is
+//! exported, so this file has no OS condition of its own (SPEC `FR-D3`). The Activity sets `EMBER_DATA_DIR`
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
 //! settings below are read exactly as the desktop reads them ([`crate::app::config::AppConfig`],
@@ -25,8 +26,10 @@ pub fn config_for(files_dir: &str, server_url: Option<String>) -> AppConfig {
     AppConfig::from_values(server_url, Some(PathBuf::from(files_dir)), None)
 }
 
-#[cfg(target_os = "android")]
-mod entry {
+/// The entry the toolkit's `android_application!` names. It is built on every OS so the desktop
+/// build type checks it; the toolkit macro emits the exported `compose_rust_android_main` only for
+/// Android, so the desktop has no Android entry symbol of the toolkit's.
+pub mod entry {
     use std::sync::OnceLock;
 
     use crate::app::services::services;

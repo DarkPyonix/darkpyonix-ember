@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::Stdio;
 use std::time::Duration;
 
-use crate::proto::{ListeningPort, PortOwner, PortScope};
+use crate::types::{ListeningPort, PortOwner, PortScope};
 
 /// A terminal or job the node tracks: its root pid and who it is.
 #[derive(Debug, Clone)]
@@ -398,7 +398,7 @@ pub async fn run_lsof(pids: &[u32]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::PortOwnerKind;
+    use crate::types::PortOwnerKind;
 
     const TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 12345 1 0000000000000000 100 0 0 10 0

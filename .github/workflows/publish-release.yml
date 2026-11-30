@@ -156,7 +156,7 @@ jobs:
       # and the Velopack packager (with --msi) are in it.
       COMPOSE_RUST_REF: 9171cd5c2abc04e448a135acc1183236d0860097
       FLATPAK_RUNTIME: "25.08"
-      # Matches the velopack crate in ember-units/ember-client/Cargo.toml.
+      # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
     steps:
       - uses: actions/checkout@v5

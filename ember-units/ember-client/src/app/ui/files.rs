@@ -2290,9 +2290,7 @@ mod tests {
     #[test]
     fn fr_l27_5_the_file_picker_follows_the_platform_and_its_answer_fills_the_draft() {
         // compose-rust#483: the Renderer answers for its platform (macOS and Windows have the
-        // panel), so the app names no platform and never picks one with `cfg`.
-        let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(!production.contains(concat!("cfg!(target_os", " = \"macos\")")));
+        // panel), so the app names no platform (`check-no-target-os-in-units.sh`, FR-D3).
         let paths = vec!["/tmp/a.txt".to_string(), "/tmp/b.png".to_string()];
         assert_eq!(
             pick_outcome(Some(paths.clone()), true),

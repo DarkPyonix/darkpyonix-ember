@@ -3,10 +3,10 @@
 //!
 //! **No OSE is started here** (`INTENT.md` D55, #1064). The editor server of every computer is the
 //! DarkPyonix manager's ([`crate::editor_manager`]): the manager installs it and runs it on a 0700
-//! Unix socket, and Ember only asks it for a launch ticket and relays bytes to it. What stays here
-//! is the server's local extension install and uninstall (`ember_server::ose` re-exports this
-//! module), which still runs the OSE binary found by `EMBER_OSE_SERVER` or under
-//! `~/.local/share/dpx-ose-*`, until those routes go to the manager too.
+//! Unix socket, and Ember only asks it for a launch ticket and relays bytes to it. This module is
+//! the server's local extension install and uninstall (ember-server imports it as
+//! `ember_node::ose`): it runs the OSE binary found by `EMBER_OSE_SERVER` or under
+//! `~/.local/share/dpx-ose-*` with the extension commands.
 //!
 //! Each computer has its own OSE data dir, `<data root>/<computer id>`, passed as
 //! `--server-data-dir` to every extension command for it (SPEC FR-W4, #459). On the server the
@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 mod process;
 use process::ManagedChild;
+
+use ember_network::node_proto::editor::extension_spec;
 
 /// The message of an extension command refused because there is no OSE binary on the server's
 /// machine. It names the install step (SPEC FR-W4 acceptance step 6, #83).
@@ -79,10 +81,10 @@ pub const NETWORK_WATCH_POLL_MS: u32 = 5000;
 /// #789). A local disk, wherever it is mounted, uses native file events and gets no flag. Only a
 /// real network filesystem is polled, because native events do not report what another machine
 /// changes on a share.
-pub fn watcher_args(kind: crate::fs_kind::FsKind) -> Vec<String> {
+pub fn watcher_args(kind: ember_platform::fs_kind::FsKind) -> Vec<String> {
     match kind {
-        crate::fs_kind::FsKind::Local => Vec::new(),
-        crate::fs_kind::FsKind::Network => vec![FLAG_WATCHER_POLLING.to_string(), NETWORK_WATCH_POLL_MS.to_string()],
+        ember_platform::fs_kind::FsKind::Local => Vec::new(),
+        ember_platform::fs_kind::FsKind::Network => vec![FLAG_WATCHER_POLLING.to_string(), NETWORK_WATCH_POLL_MS.to_string()],
     }
 }
 
@@ -170,40 +172,6 @@ pub fn valid_computer_id(id: &str) -> bool {
         && id != "."
         && !id.contains("..")
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn slug_ok(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b[0].is_ascii_alphanumeric()
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
-}
-
-/// Checks `publisher.name` (`^[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*$`, at most 128 bytes) and an
-/// optional `major.minor.patch[-+suffix]` version, and returns the argument for
-/// `--install-extension` (`publisher.name` or `publisher.name@version`). Paths, URLs and
-/// anything starting with `-` fail the pattern.
-pub fn extension_spec(id: &str, version: Option<&str>) -> Result<String, String> {
-    let ok_id = id.len() <= 128
-        && matches!(id.split_once('.'), Some((p, n)) if slug_ok(p) && slug_ok(n));
-    if !ok_id {
-        return Err("extension id must look like publisher.name (letters, digits, '-')".into());
-    }
-    let Some(v) = version else { return Ok(id.to_string()) };
-    let (core, rest) = match v.find(['-', '+']) {
-        Some(i) => (&v[..i], Some(&v[i + 1..])),
-        None => (v, None),
-    };
-    let nums: Vec<&str> = core.split('.').collect();
-    let nums_ok = nums.len() == 3
-        && nums.iter().all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()));
-    let rest_ok = rest.is_none_or(|r| {
-        !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    });
-    if v.len() > 64 || !nums_ok || !rest_ok {
-        return Err("version must look like 1.2.3 or 1.2.3-pre.1".into());
-    }
-    Ok(format!("{id}@{v}"))
 }
 
 /// The OSE data root from the environment values (kept pure so tests need no env). With no
@@ -767,7 +735,7 @@ mod tests {
 
     #[test]
     fn fr_l31_24_only_a_network_share_makes_the_ose_poll() {
-        use crate::fs_kind::FsKind;
+        use ember_platform::fs_kind::FsKind;
         assert!(watcher_args(FsKind::Local).is_empty());
         assert_eq!(watcher_args(FsKind::Network), ["--file-watcher-polling", "5000"]);
     }

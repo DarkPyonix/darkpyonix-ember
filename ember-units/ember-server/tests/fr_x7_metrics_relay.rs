@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ember_node::api::{self, Node};
 use ember_node::config::NodeConfig;
-use ember_node::proto::MetricsSample;
+use ember_network::node_proto::MetricsSample;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Computers, Registry};
@@ -152,7 +152,7 @@ async fn fr_x7a_load_lists_every_computer_and_an_unreachable_one_without_numbers
 /// no memory.
 #[test]
 fn fr_x7a_load_of_a_sample_is_cpu_and_memory_percent() {
-    use ember_node::proto::{CpuMetrics, GpuReport, MemoryMetrics};
+    use ember_network::node_proto::{CpuMetrics, GpuReport, MemoryMetrics};
     use ember_server::computers::metrics::ComputerLoad;
     let mut s = MetricsSample {
         at_ms: 1,

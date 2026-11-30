@@ -985,7 +985,7 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
         }
         IdeAction::OpenUrl(url) => run_shared(
             async move {
-                tokio::task::spawn_blocking(move || open_external(&url))
+                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| e.to_string()))

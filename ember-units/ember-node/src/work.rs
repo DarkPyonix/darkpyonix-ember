@@ -2,7 +2,7 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec runs only here (its HTTP route is gone); terminals are served here and still over
+//! frames. Exec and listening-port queries run here. Terminals are served here and still over
 //! HTTP until their callers move, and the rest of the node answers over HTTP
 //! (`docs/design/NODE-WORK.md`).
 //!
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 
 use crate::api::Node;
 use ember_platform::exec::{self, kill_group};
+use ember_platform::types::{ListeningPort, PortOwner, PortOwnerKind, PortScope};
 use crate::policy::PolicyError;
 
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
@@ -87,6 +88,29 @@ pub fn serve_with(
             });
         }
     })
+}
+
+/// A node served in this process, such as ember-server's own computer (SPEC `FR-X9j`): each
+/// stream handed to [`InProcess::serve`] carries one unit of work, as a transport stream from the
+/// enrolled server would. Clones share the work ids the node holds.
+#[derive(Clone)]
+pub struct InProcess {
+    node: Node,
+    works: Arc<Works>,
+}
+
+impl InProcess {
+    pub fn new(node: Node) -> Self {
+        Self { node, works: Arc::new(Works::new(WorkTimes::default())) }
+    }
+
+    /// Carries out the unit of work `stream` holds, on a task of its own.
+    pub fn serve<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        tokio::spawn(handle(self.node.clone(), self.works.clone(), stream));
+    }
 }
 
 /// Carries out the one unit of work `stream` holds, then finishes the stream.
@@ -226,6 +250,45 @@ fn policy_refusal(error: &PolicyError) -> wire::Output {
     wire::refused(code, error.to_string())
 }
 
+/// Gather only the roots that belong to live node-managed processes.
+async fn list_ports(node: &Node) -> wire::PortList {
+    use ember_platform::ports::{listening, ports_supported, Root};
+
+    let mut roots = Vec::new();
+    for term in node.terms().list(&proto::TermListQuery::default()) {
+        if let (Some(pid), proto::TermState::Running) = (term.pid, term.state) {
+            roots.push(Root { pid, owner: PortOwner { kind: PortOwnerKind::Term, id: term.id } });
+        }
+    }
+    for job in node.jobs().list() {
+        if let (Some(pid), proto::JobState::Running) = (job.pid, job.state) {
+            roots.push(Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: job.id } });
+        }
+    }
+    let ports = listening(roots).await.into_iter().map(port_entry).collect();
+    wire::PortList { ports, supported: ports_supported() }
+}
+
+fn port_entry(port: ListeningPort) -> wire::ListeningPortEntry {
+    let scope = match port.scope {
+        PortScope::Loopback => wire::ListeningPortScope::Loopback,
+        PortScope::Lan => wire::ListeningPortScope::Lan,
+        PortScope::Any => wire::ListeningPortScope::Any,
+    };
+    let owner = match port.owner.kind {
+        PortOwnerKind::Term => wire::ListeningPortOwner::Term,
+        PortOwnerKind::Job => wire::ListeningPortOwner::Job,
+    };
+    wire::ListeningPortEntry {
+        port: u32::from(port.port),
+        scope: scope as i32,
+        process: port.process,
+        owner_kind: owner as i32,
+        owner_id: port.owner.id,
+        address: port.address,
+    }
+}
+
 fn no_term(id: &str) -> wire::Output {
     wire::refused(RefusalCode::NotFound, format!("no terminal session {id}"))
 }
@@ -241,6 +304,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
             arch: std::env::consts::ARCH.into(),
             encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
         })),
+        work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
         work::Kind::TermCreate(create) => {
             let request = term_create_request(create);
             let cwd = match node.policy().resolve_existing(&request.cwd) {

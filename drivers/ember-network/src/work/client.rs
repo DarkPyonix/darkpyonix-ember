@@ -150,6 +150,19 @@ impl WorkClient {
         }
     }
 
+    /// The listening TCP ports owned by this node's running terminals and jobs.
+    pub async fn list_ports(&self) -> Result<super::PortList> {
+        let encoding = self.encoding().await?;
+        let kind = work::Kind::ListPorts(super::ListPorts {});
+        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let compression = compression(&work, &kind).map_err(refusal_error)?;
+        let mut stream = self.open(work, compression).await?;
+        match stream.read().await? {
+            output::Kind::PortList(list) => Ok(list),
+            other => Err(WorkError::Protocol(format!("expected a port list, got {other:?}"))),
+        }
+    }
+
     /// The node's description (`Describe`), asked on first use and kept.
     pub async fn describe(&self) -> Result<NodeDescription> {
         let kept = self.description.lock().unwrap().clone();

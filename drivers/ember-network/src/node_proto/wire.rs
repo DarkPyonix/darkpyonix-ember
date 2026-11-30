@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 // The value types the platform driver takes and returns (`ember_platform::types`, SPEC FR-D3)
 // are part of this wire; callers name them by their driver path.
-use ember_platform::types::{b64, CommandSpec, ListeningPort, Program, PtySize};
+use ember_platform::types::{b64, CommandSpec, Program, PtySize};
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -198,23 +198,6 @@ pub struct ProcessMetrics {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetricsQuery {
     pub top: Option<usize>,
-}
-
-// ---------------------------------------------------------------------------------------------
-// Listening ports of node-owned sessions (FR-P7)
-// ---------------------------------------------------------------------------------------------
-
-/// `GET /ports`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PortsResponse {
-    pub ports: Vec<ListeningPort>,
-    /// False where the node cannot look (platforms other than Linux and macOS); `ports` is then empty.
-    #[serde(default = "ports_supported_default")]
-    pub supported: bool,
-}
-
-fn ports_supported_default() -> bool {
-    true
 }
 
 // ---------------------------------------------------------------------------------------------

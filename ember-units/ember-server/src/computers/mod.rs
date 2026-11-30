@@ -884,6 +884,10 @@ pub struct Computers {
     /// (FR-W4, #455). Dropping it closes the loopback port.
     local_node: Mutex<Option<local_node::LocalNode>>,
     local_node_options: Mutex<local_node::LocalNodeOptions>,
+    /// One work client per registered computer, with the peer it was made for, so clones share
+    /// the node's description (FR-X9j). Dropped when the computer is removed; replaced when its
+    /// peer changes.
+    works: Mutex<HashMap<String, (PeerAddr, WorkClient)>>,
 }
 
 /// Probes in a row that must agree before a fallback or return happens (FR-X3).
@@ -955,6 +959,7 @@ impl Computers {
             register_listeners: Mutex::new(Vec::new()),
             local_node: Mutex::new(None),
             local_node_options: Mutex::new(local_node::LocalNodeOptions::default()),
+            works: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1023,10 +1028,41 @@ impl Computers {
         Ok(node_client(&c, self.dialer.as_ref())?)
     }
 
+    /// The work client of a registered computer, over the transport (FR-X9b, FR-X9j).
+    pub fn work(&self, id: &str) -> Result<WorkClient, ComputerError> {
+        let c = self.resolve(id)?.ok_or_else(|| {
+            ComputerError::BadRequest("the local computer has no work client over the transport".into())
+        })?;
+        let peer = peer_addr(&c)?;
+        let mut works = self.works.lock().unwrap();
+        if let Some((cached, client)) = works.get(&c.id) {
+            if *cached == peer {
+                return Ok(client.clone());
+            }
+        }
+        let client = work_client(&c, self.dialer.as_ref())?;
+        works.insert(c.id.clone(), (peer, client.clone()));
+        Ok(client)
+    }
+
+    /// The work client of any computer a relay route serves: this machine's in-process node for
+    /// [`LOCAL`] ([`Computers::local_work`]), else [`Computers::work`].
+    pub fn relay_work(&self, id: &str) -> Result<WorkClient, ComputerError> {
+        if id == LOCAL {
+            self.local_work()
+        } else {
+            self.work(id)
+        }
+    }
+
+    /// The work client of this machine's in-process node, which is started on the first call
+    /// (FR-X9j); its work runs on in-process streams.
+    pub fn local_work(&self) -> Result<WorkClient, ComputerError> {
+        self.with_local_node(|node| Ok(node.work()))
+    }
+
     /// A [`NodeClient`] for any computer a relay route serves: this machine's in-process node for
-    /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`]. The metrics,
-    /// ports and file relays use it, so the local computer answers like a registered one instead
-    /// of 400 (#981).
+    /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`].
     pub fn relay_client(&self, id: &str) -> Result<NodeClient, ComputerError> {
         if id == LOCAL {
             self.local_node_client()
@@ -1038,12 +1074,20 @@ impl Computers {
     /// A [`NodeClient`] for this machine's in-process node, which is started on the first call
     /// (loopback, random token, rooted at `$HOME`). Needs a Tokio runtime (FR-W4, #455).
     pub fn local_node_client(&self) -> Result<NodeClient, ComputerError> {
+        self.with_local_node(|node| Ok(node.client()?))
+    }
+
+    /// Runs `f` on this machine's in-process node, starting it on the first call.
+    fn with_local_node<T>(
+        &self,
+        f: impl FnOnce(&local_node::LocalNode) -> Result<T, ComputerError>,
+    ) -> Result<T, ComputerError> {
         let mut slot = self.local_node.lock().unwrap();
         if slot.is_none() {
             let opts = self.local_node_options.lock().unwrap().clone();
             *slot = Some(local_node::LocalNode::start_with(&opts)?);
         }
-        Ok(slot.as_ref().expect("just set").client()?)
+        f(slot.as_ref().expect("just set"))
     }
 
     /// Set where the local node keeps terminal records and which binary keeps PTYs (FR-P6).
@@ -1173,6 +1217,7 @@ impl Computers {
             }
         }
         self.relays.lock().unwrap().remove(id);
+        self.works.lock().unwrap().remove(id);
         if let (Some(c), Some(b)) = (existing_peer, self.bridge.lock().unwrap().as_ref()) {
             b.revoke_peer(&c);
         }

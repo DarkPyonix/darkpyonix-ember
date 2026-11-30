@@ -15,6 +15,7 @@ package ember.work.v1;
 message Work {
   oneof kind {
     Describe describe = 1;
+    ListPorts list_ports = 70;
     ExecStart exec = 10;
     TermCreate term_create = 20;
     TermList term_list = 21;
@@ -70,6 +71,7 @@ message Output {
   oneof kind {
     Refused refused = 1;
     NodeDescription description = 2;
+    PortList port_list = 70;
     ExecEvent exec = 10;
     TermCreated term_created = 20;
     TermInfoList term_list = 21;
@@ -421,4 +423,37 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+// Listening TCP ports of processes under this node's running terminals and jobs.
+message ListPorts {}
+
+message PortList {
+  repeated ListeningPortEntry ports = 1;
+  // False when the platform has no port collector. The list is then empty.
+  bool supported = 2;
+}
+
+message ListeningPortEntry {
+  uint32 port = 1;
+  ListeningPortScope scope = 2;
+  // Executable name only.
+  string process = 3;
+  ListeningPortOwner owner_kind = 4;
+  string owner_id = 5;
+  // The concrete bind address for loopback and LAN listeners.
+  optional string address = 6;
+}
+
+enum ListeningPortScope {
+  LISTENING_PORT_SCOPE_UNSPECIFIED = 0;
+  LISTENING_PORT_SCOPE_LOOPBACK = 1;
+  LISTENING_PORT_SCOPE_LAN = 2;
+  LISTENING_PORT_SCOPE_ANY = 3;
+}
+
+enum ListeningPortOwner {
+  LISTENING_PORT_OWNER_UNSPECIFIED = 0;
+  LISTENING_PORT_OWNER_TERM = 1;
+  LISTENING_PORT_OWNER_JOB = 2;
 }

@@ -15,9 +15,8 @@
 //!   `FR-C2d`, `FR-C2j`).
 //! - [`NODE_SERVICE`]: the transport service name of the node API.
 //!
-//! The value types of the platform driver (`CommandSpec`, `ExecEvent`, `PtySize`, `EnvInfo`,
-//! `ListeningPort` and the rest of `ember_platform::types`) live in ember-platform, because its
-//! exec, PTY, environment and ports code takes and returns them. [`wire`]'s messages embed them,
+//! The value types of the platform driver (`CommandSpec`, `ExecEvent`, `PtySize` and `EnvInfo`)
+//! live in ember-platform, where the exec, PTY and environment code uses them. [`wire`]'s messages embed them,
 //! and callers name them by their `ember_platform::types` path.
 
 #[cfg(feature = "node-client")]

@@ -165,7 +165,8 @@ pub fn compression(work: &Work, kind: &work::Kind) -> Result<Compression, Output
 /// messages. A new kind has to answer here.
 fn carries_chunks(kind: &work::Kind) -> bool {
     match kind {
-        work::Kind::Describe(_)
+        work::Kind::ListPorts(_)
+        | work::Kind::Describe(_)
         | work::Kind::Exec(_)
         | work::Kind::TermCreate(_)
         | work::Kind::TermList(_)
@@ -342,6 +343,7 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
 pub fn work_name(work: &work::Kind) -> &'static str {
     match work {
         work::Kind::Describe(_) => "describe",
+        work::Kind::ListPorts(_) => "list_ports",
         work::Kind::Exec(_) => "exec",
         work::Kind::TermCreate(_) => "term_create",
         work::Kind::TermList(_) => "term_list",

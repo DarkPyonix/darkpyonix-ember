@@ -266,6 +266,14 @@ pub enum ChatMode {
 }
 
 impl ChatMode {
+    /// The other mode: the one press of the toggle (FR-L42).
+    pub fn toggled(self) -> ChatMode {
+        match self {
+            ChatMode::Knowledge => ChatMode::Agent,
+            ChatMode::Agent => ChatMode::Knowledge,
+        }
+    }
+
     /// The mode the way people see it: 지식 or 에이전트.
     pub fn label(self) -> &'static str {
         match self {
@@ -970,6 +978,8 @@ mod chat_mode_tests {
         assert_eq!(serde_json::to_value(ChatMode::Agent).unwrap(), "agent");
         assert_eq!(serde_json::from_str::<ChatMode>("\"knowledge\"").unwrap(), ChatMode::Knowledge);
         assert!(serde_json::from_str::<ChatMode>("\"chat\"").is_err());
+        assert_eq!(ChatMode::Knowledge.toggled(), ChatMode::Agent);
+        assert_eq!(ChatMode::Agent.toggled(), ChatMode::Knowledge);
         assert_eq!(ChatMode::Knowledge.label(), "지식");
         assert_eq!(ChatMode::Agent.label(), "에이전트");
     }

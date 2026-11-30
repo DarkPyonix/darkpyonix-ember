@@ -1220,7 +1220,7 @@ pub fn schedule_to_routine(s: &Schedule) -> Routine {
             option: default_option(harness),
             mode: default_mode(harness),
             computer: s.computer_id.clone().filter(|c| c != "local"),
-            chat_mode: None,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         },
         continue_session,
     }

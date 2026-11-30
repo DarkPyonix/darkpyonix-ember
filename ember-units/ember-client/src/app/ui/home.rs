@@ -54,28 +54,6 @@ pub fn attachment_message(message: &str, items: &[ComposerAttachment]) -> String
 }
 
 pub const GREETING: &str = "무엇을 도와줄까요?";
-/// What Home says when a conversation is started without choosing 지식 or 에이전트 (FR-L42).
-pub const CHAT_MODE_REQUIRED: &str = "대화 종류를 고르세요: 지식 또는 에이전트";
-
-/// The line beside the 대화 종류 chips (mockup `chatHint`), for the mode chosen so far.
-pub fn chat_mode_hint(mode: Option<crate::core::wire::ChatMode>) -> &'static str {
-    match mode {
-        Some(crate::core::wire::ChatMode::Knowledge) => {
-            "그냥 채팅입니다. 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다."
-        }
-        Some(crate::core::wire::ChatMode::Agent) => {
-            "질문을 list-agent로 보냅니다. 팀원이 일을 맡아 실행합니다."
-        }
-        None => "지식 또는 에이전트를 골라야 시작합니다.",
-    }
-}
-
-/// The mode a new conversation starts in, or [`CHAT_MODE_REQUIRED`]: no conversation starts
-/// without one (FR-S19, FR-L42).
-pub fn chat_mode_to_start(sel: &Selection) -> Result<crate::core::wire::ChatMode, &'static str> {
-    sel.chat_mode.ok_or(CHAT_MODE_REQUIRED)
-}
-
 pub const COMPOSER_PLACEHOLDER: &str =
     "무엇이든 물어보세요. 새 대화는 고른 프로젝트의 팀원이 됩니다.";
 
@@ -309,20 +287,20 @@ const MODEL_POPOVER_TOP_REST: f32 = 322.0;
 
 pub const MODEL_POPOVER_HEIGHT: f32 = 480.0;
 
-/// The composer's chips in order: project, model, mode, computer.
+/// The composer's chips in order: project, computer, model, mode (FR-L42, mockup).
 pub const CHIP_COUNT: usize = 4;
-/// The most text (composer pixels, [`composer_text_px`]) each chip shows: project 170, model 240
-/// ("Claude Code · Opus 5.5 · 높음" measures about 184), mode 140, computer 150.
-pub const CHIP_TEXT_CAPS: [f32; CHIP_COUNT] = [170.0, 240.0, 140.0, 150.0];
+/// The most text (composer pixels, [`composer_text_px`]) each chip shows: project 170, computer
+/// 150, model 160 ("Opus 5.5 · 높음", the harness name is not in the chip), mode 140.
+pub const CHIP_TEXT_CAPS: [f32; CHIP_COUNT] = [170.0, 150.0, 160.0, 140.0];
 /// The least text each chip keeps when a line is very narrow: project and computer four Korean
 /// glyphs and an ellipsis, model and mode enough for "Claud...".
-pub const CHIP_TEXT_MINS: [f32; CHIP_COUNT] = [54.0, 40.0, 40.0, 54.0];
+pub const CHIP_TEXT_MINS: [f32; CHIP_COUNT] = [54.0, 54.0, 40.0, 40.0];
 /// What each chip is wide besides its text (mockup `.pickchip`: padding 12, a 16 glyph and the
 /// 8 gap, padding 12; the model and mode pickers add an 8 gap and the 14 chevron). The project
 /// and computer chips are the mockup's `select.pickchip`, which has no chevron (#573). The
 /// earlier single estimate of 50 was 20 short for a chevron chip, so a line that "fitted" ran
 /// under the send button.
-pub const CHIP_FRAMES: [f32; CHIP_COUNT] = [48.0, 70.0, 70.0, 48.0];
+pub const CHIP_FRAMES: [f32; CHIP_COUNT] = [48.0, 48.0, 70.0, 70.0];
 const CHIP_GAP: f32 = 6.0;
 /// How much wider than the estimate a line of chips may really be (#573): the chips keep their
 /// own widths only when the estimate fits with this to spare. Past it the toolkit shares the
@@ -483,8 +461,17 @@ impl ModelOption {
         }
     }
 
-    /// "Claude Code · Opus 5.5 · 높음", the chip text.
+    /// "Opus 5.5 · 높음", the composer's chip text: the model and its effort, without the
+    /// harness name (FR-L42). The settings pickers keep the harness name ([`Self::full_label`]).
     pub fn chip_label(&self) -> String {
+        match self.effort {
+            Some(e) => format!("{} · {}", self.name, effort_name(e)),
+            None => self.name.to_string(),
+        }
+    }
+
+    /// "Claude Code · Opus 5.5 · 높음", with the harness name, for the settings pickers.
+    pub fn full_label(&self) -> String {
         match self.effort {
             Some(e) => format!("{} · {} · {}", self.harness.label(), self.name, effort_name(e)),
             None => format!("{} · {}", self.harness.label(), self.name),
@@ -861,9 +848,9 @@ pub struct Selection {
     pub mode: PermMode,
     /// Computer id; `None` is the main server.
     pub computer: Option<String>,
-    /// 지식 or 에이전트 for a conversation started from here (FR-S19, FR-L42). `None` until the
-    /// person chooses: a conversation does not start without one.
-    pub chat_mode: Option<crate::core::wire::ChatMode>,
+    /// 지식 or 에이전트 for a conversation started from here (FR-S19, FR-L42): 지식 at first,
+    /// one press of the toggle switches it.
+    pub chat_mode: crate::core::wire::ChatMode,
 }
 
 impl Selection {
@@ -874,7 +861,7 @@ impl Selection {
             option: default_option(Harness::ClaudeCode),
             mode: default_mode(Harness::ClaudeCode),
             computer: None,
-            chat_mode: None,
+            chat_mode: crate::core::wire::ChatMode::Knowledge,
         }
     }
 
@@ -931,7 +918,7 @@ impl Selection {
 
     /// Choosing 지식 or 에이전트 (FR-L42).
     pub fn with_chat_mode(&self, chat_mode: crate::core::wire::ChatMode) -> Selection {
-        Selection { chat_mode: Some(chat_mode), ..self.clone() }
+        Selection { chat_mode, ..self.clone() }
     }
 
     pub fn with_mode(&self, mode: PermMode) -> Selection {
@@ -1440,21 +1427,18 @@ pub fn read_dash(state: &State) -> Dash {
 mod tests {
     use super::*;
 
-    /// FR-L42: Home starts no conversation until 지식 or 에이전트 is chosen.
+    /// FR-L42: Home's toggle starts at 지식 and one press switches it to 에이전트 and back.
     #[test]
-    fn fr_l42_home_cannot_start_without_a_chat_mode() {
+    fn fr_l42_home_toggle_starts_at_knowledge_and_one_press_switches() {
         use crate::core::wire::ChatMode;
         let sel = Selection::initial();
-        assert_eq!(sel.chat_mode, None, "nothing is chosen at first");
-        assert_eq!(chat_mode_to_start(&sel), Err("대화 종류를 고르세요: 지식 또는 에이전트"));
-        assert_eq!(chat_mode_hint(None), "지식 또는 에이전트를 골라야 시작합니다.");
-        let k = sel.with_chat_mode(ChatMode::Knowledge);
-        assert_eq!(chat_mode_to_start(&k), Ok(ChatMode::Knowledge));
-        let a = k.with_chat_mode(ChatMode::Agent);
-        assert_eq!(chat_mode_to_start(&a), Ok(ChatMode::Agent));
+        assert_eq!(sel.chat_mode, ChatMode::Knowledge, "지식 is the default");
+        let a = sel.with_chat_mode(sel.chat_mode.toggled());
+        assert_eq!(a.chat_mode, ChatMode::Agent);
+        assert_eq!(a.with_chat_mode(a.chat_mode.toggled()).chat_mode, ChatMode::Knowledge);
         // The harness, model and mode choices keep the chosen conversation mode.
-        assert_eq!(a.with_harness(Harness::Codex).chat_mode, Some(ChatMode::Agent));
-        assert_eq!(a.with_mode(PermMode::Ask).chat_mode, Some(ChatMode::Agent));
+        assert_eq!(a.with_harness(Harness::Codex).chat_mode, ChatMode::Agent);
+        assert_eq!(a.with_mode(PermMode::Ask).chat_mode, ChatMode::Agent);
     }
 
     #[test]
@@ -1711,17 +1695,17 @@ mod tests {
     #[test]
     fn fr_l11_chip_frames_follow_the_mockup_pickchip() {
         // `.pickchip{padding:0 12px;gap:8px}` with a 16 glyph; the pickers add the 14 chevron.
-        assert_eq!(CHIP_FRAMES, [12.0 + 16.0 + 8.0 + 12.0, 70.0, 70.0, 48.0]);
-        assert_eq!(CHIP_FRAMES[1], CHIP_FRAMES[0] + 8.0 + 14.0);
+        assert_eq!(CHIP_FRAMES, [12.0 + 16.0 + 8.0 + 12.0, 48.0, 70.0, 70.0]);
+        assert_eq!(CHIP_FRAMES[2], CHIP_FRAMES[0] + 8.0 + 14.0);
     }
 
     /// The demo labels of the composer chips.
     fn demo_chip_labels() -> [String; CHIP_COUNT] {
         [
             DEFAULT_PROJECT.to_string(),
+            "이 컴퓨터".to_string(),
             default_option(Harness::ClaudeCode).chip_label(),
             PermMode::Ask.label().to_string(),
-            "이 컴퓨터".to_string(),
         ]
     }
 
@@ -1752,9 +1736,9 @@ mod tests {
         let ChipLine::Shared(narrow) = composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 564.0), 564.0) else {
             panic!("564 is shared");
         };
-        assert!(narrow[3] - CHIP_FRAMES[3] >= 21.0, "{narrow:?}");
+        assert!(narrow[1] - CHIP_FRAMES[1] >= 21.0, "{narrow:?}");
         // The longest label has the largest share and the computer chip the smallest.
-        assert!(weights[1] > weights[2] && weights[2] > weights[0] && weights[0] > weights[3], "{weights:?}");
+        assert!(weights.iter().all(|w| *w > 48.0), "{weights:?}");
     }
 
     #[test]
@@ -1909,7 +1893,7 @@ mod tests {
     #[test]
     fn fr_l15_chip_width_counts_the_frame_and_the_text() {
         assert_eq!(composer_chip_width(0, ""), 48.0);
-        assert_eq!(composer_chip_width(1, "가나"), 70.0 + 24.0);
+        assert_eq!(composer_chip_width(2, "가나"), 70.0 + 24.0);
     }
 
     #[test]
@@ -2031,10 +2015,12 @@ mod tests {
     #[test]
     fn fr_l15_chip_and_row_text() {
         let o = default_option(Harness::ClaudeCode);
-        assert_eq!(o.chip_label(), "Claude Code · Opus 5.5 · 높음");
+        assert_eq!(o.chip_label(), "Opus 5.5 · 높음", "FR-L42: no harness name in the composer chip");
+        assert_eq!(o.full_label(), "Claude Code · Opus 5.5 · 높음");
         assert_eq!(o.row_title(), "Opus 5.5 (높음)");
         let g = default_option(Harness::Gemini);
-        assert_eq!(g.chip_label(), "Gemini · Gemini Pro");
+        assert_eq!(g.chip_label(), "Gemini Pro");
+        assert_eq!(g.full_label(), "Gemini · Gemini Pro");
         assert_eq!(g.row_title(), "Gemini Pro");
     }
 

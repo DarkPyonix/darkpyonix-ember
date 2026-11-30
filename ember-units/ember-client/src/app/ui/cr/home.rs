@@ -891,14 +891,7 @@ impl Composer {
             return;
         }
         let sel = self.selection.get_untracked();
-        // FR-L42: a conversation does not start without 지식 or 에이전트.
-        let chat_mode = match crate::app::ui::home::chat_mode_to_start(&sel) {
-            Ok(m) => m,
-            Err(why) => {
-                notice::post(why);
-                return;
-            }
-        };
+        let chat_mode = sel.chat_mode;
         let prefs = ui.prefs.get_untracked();
         let remembered = prefs.last_used.get(&sel.project).map(|l| l.cwd.clone());
         let (latest_in_project, latest_any) = services().client.read(|s| {
@@ -957,9 +950,9 @@ impl Composer {
                 busy.set(false);
                 match r {
                     Ok((rec, note)) => {
-                        // The next conversation asks again (FR-L42).
+                        // The next conversation starts at 지식 again (FR-L42).
                         let mut next = selection.get_untracked();
-                        next.chat_mode = None;
+                        next.chat_mode = crate::core::wire::ChatMode::Knowledge;
                         selection.set(next);
                         let mut remaining = attachments.get_untracked();
                         remaining.retain(|item| !staged.contains(item));
@@ -1852,27 +1845,25 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 // v0.0.7: #374 and #376 fixed (`TextField::text`, and the field takes the node's
                 // frame); workaround kept until checked on a display (a controlled value must not
                 // move the caret while typing), so a suggestion shows as the placeholder.
-                EmberField(FieldOptions {
-                    fill_max_width: true,
-                    multiline: true,
-                    bare: true,
-                    inset: Some((2.0, 2.0)),
-                    height: Some(if l.compact { 64.0 } else { 84.0 }),
-                    placeholder,
-                    on_value_change: Some(Box::new(move |v| typed.set(v))),
-                    on_submit: Some(Box::new(move |_| c2.send(&ui2))),
-                    ..Default::default()
-                });
-                // FR-L42: 지식 or 에이전트, chosen before a conversation starts.
-                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    Label("대화 종류", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                    for m in [crate::core::wire::ChatMode::Knowledge, crate::core::wire::ChatMode::Agent] {
-                        let selection = c.selection.clone();
-                        PickChip(m.label(), None, sel.chat_mode == Some(m), false, move || {
-                            selection.set(selection.get_untracked().with_chat_mode(m));
-                        });
-                    }
-                    Label(crate::app::ui::home::chat_mode_hint(sel.chat_mode), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                // FR-L42: the 대화 종류 toggle is at the composer's top-left, on the input's line,
+                // and the text starts beside it.
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
+                    let selection = c.selection.clone();
+                    super::components::ChatToggle(sel.chat_mode, move || {
+                        let now = selection.get_untracked();
+                        selection.set(now.with_chat_mode(now.chat_mode.toggled()));
+                    });
+                    EmberField(FieldOptions {
+                        weight: Some(1.0),
+                        multiline: true,
+                        bare: true,
+                        inset: Some((2.0, 2.0)),
+                        height: Some(if l.compact { 64.0 } else { 84.0 }),
+                        placeholder,
+                        on_value_change: Some(Box::new(move |v| typed.set(v))),
+                        on_submit: Some(Box::new(move |_| c2.send(&ui2))),
+                        ..Default::default()
+                    });
                 }) };
                 if c.suggestion.get().is_some() {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
@@ -1903,7 +1894,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                         c.project_menu(ui, share, || chip(text, ICON_FOLDER, Pick::Project, width));
                                     }
                                 }
-                                1 => {
+                                2 => {
                                     let close = {
                                         let o = c.open.clone();
                                         move || o.set(None)
@@ -1915,7 +1906,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                         c.model_popover(ui, &sel, share, one, close);
                                     }
                                 }
-                                2 => {
+                                3 => {
                                     let one = || chip(text, ICON_SHIELD, Pick::Mode, width);
                                     if l.compact {
                                         one();
@@ -1923,16 +1914,17 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                         c.mode_menu(&sel, share, one);
                                     }
                                 }
-                                _ => {
+                                1 => {
                                     if l.compact {
                                         chip(text, ICON_PC, Pick::Computer, width);
                                     } else {
                                         c.computer_menu(ui, share, || chip(text, ICON_PC, Pick::Computer, width));
                                     }
                                 }
+                                _ => {}
                             }
                         };
-                        let texts = [sel.project.clone(), model_text.clone(), mode_text.clone(), computer_text.clone()];
+                        let texts = [sel.project.clone(), computer_text.clone(), model_text.clone(), mode_text.clone()];
                         if l.compact {
                             { use ::compose_rust::ui::Row; Row!(spacing = gap, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                                 for (i, t) in texts.iter().enumerate() {
@@ -3226,8 +3218,8 @@ mod tests {
         let sel = c.selection.get_untracked();
         assert!(tree.has(&sel.option.chip_label()), "the model label is whole: {:?}", tree.sent);
         assert!(tree.has(PermMode::Ask.label()) && tree.has(&sel.project));
-        let model = composer_chip_width(1, &sel.option.chip_label());
-        let mode = composer_chip_width(2, PermMode::Ask.label());
+        let model = composer_chip_width(2, &sel.option.chip_label());
+        let mode = composer_chip_width(3, PermMode::Ask.label());
         let shares: Vec<f32> = tree.weight.values().copied().filter(|w| *w > 1.0).collect();
         assert_eq!(shares.len(), 4, "one share per chip: {shares:?}");
         // A share is the chip's frame plus the part of its label the line has room for.

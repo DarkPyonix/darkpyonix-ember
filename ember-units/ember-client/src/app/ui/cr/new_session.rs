@@ -12,10 +12,10 @@
 
 use compose_rust::runtime::{mutable_state_of, remember_with_key, MutableState};
 use compose_rust::ui::Modifier;
-use compose_rust::{Alignment, ColorRole, Paint, SpaceRole, TypeRole};
+use compose_rust::{ColorRole, Paint, SpaceRole, TypeRole};
 
 use super::components::{
-    AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, NamedSelect, PickChip, Select,
+    AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, NamedSelect, Select,
     SheetFooter, Txt,
 };
 use super::notice;
@@ -53,11 +53,13 @@ pub fn NewSessionDialog() {
     }
 }
 
-/// Whether Start is enabled: not already starting, and a project, a folder, an agent and a
-/// conversation mode (지식 or 에이전트, FR-L42) chosen.
-pub fn can_start(busy: bool, project: &str, cwd: &str, agent: &str, chat_mode: Option<ChatMode>) -> bool {
-    !busy && !project.is_empty() && !cwd.is_empty() && !agent.is_empty() && chat_mode.is_some()
+/// Whether Start is enabled: not already starting, and a project, a folder and an agent chosen.
+pub fn can_start(busy: bool, project: &str, cwd: &str, agent: &str) -> bool {
+    !busy && !project.is_empty() && !cwd.is_empty() && !agent.is_empty()
 }
+
+/// The hint under the 대화 종류 toggle (FR-L42, mockup).
+pub const CHAT_MODE_HINT: &str = "기본은 지식입니다. 누르면 에이전트로 바뀝니다.";
 
 /// Selectable catalog rows for the new-session picker (FR-L15): excludes harnesses marked
 /// unavailable (such as Gemini) or uninstalled when `GET /agents` has answered, while keeping
@@ -207,8 +209,8 @@ fn NewSessionForm(preset: &str) {
     let computer = remember_with_key(key.clone(), || mutable_state_of(initial.3.clone()));
     let cwd = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let title = remember_with_key(key.clone(), || mutable_state_of(String::new()));
-    // FR-L42: nothing is chosen at first, and every opening asks again.
-    let chat_mode = remember_with_key(key.clone(), || mutable_state_of(None::<ChatMode>));
+    // FR-L42: 지식 at first; one press of the toggle switches it.
+    let chat_mode = remember_with_key(key.clone(), || mutable_state_of(ChatMode::Knowledge));
     let busy = remember_with_key(key, || mutable_state_of(false));
 
     // ---- options ---------------------------------------------------------------------------
@@ -304,7 +306,6 @@ fn NewSessionForm(preset: &str) {
         &effective_project,
         &cwd_value,
         effective_option.harness.kind(),
-        chat_mode_now,
     );
 
     let close = {
@@ -321,9 +322,9 @@ fn NewSessionForm(preset: &str) {
         let (ui, busy, title) = (ui.clone(), busy.clone(), title.clone());
         let (effective_project, cwd_value) = (effective_project.clone(), cwd_value.clone());
         move || {
-            let Some(chat_mode_now) = chat_mode_now.filter(|_| can_start) else {
+            if !can_start {
                 return;
-            };
+            }
             busy.set(true);
             let computer_id = computers.get(computer_index).and_then(|c| c.value.clone());
             let t = title.get_untracked();
@@ -428,21 +429,10 @@ fn NewSessionForm(preset: &str) {
                         });
                     });
                 }
-                Field("대화 종류 (필수)", || {
-                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                        Label("대화 종류", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                        for m in [ChatMode::Knowledge, ChatMode::Agent] {
-                            let chat_mode = chat_mode.clone();
-                            PickChip(m.label(), None, chat_mode_now == Some(m), false, move || chat_mode.set(Some(m)));
-                        }
-                    }) };
-                    Label(
-                        crate::app::ui::home::chat_mode_hint(chat_mode_now),
-                        Fs::Xs,
-                        Weight::Regular,
-                        Some(paint(p.muted)),
-                        Some(2),
-                    );
+                Field("대화 종류", || {
+                    let chat_mode = chat_mode.clone();
+                    super::components::ChatToggle(chat_mode_now, move || chat_mode.set(chat_mode.get_untracked().toggled()));
+                    Label(CHAT_MODE_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 });
                 Field("컴퓨터의 폴더", || {
                     let v = cwd.clone();
@@ -572,21 +562,17 @@ mod tests {
 
     #[test]
     fn fr_l8_start_needs_a_project_a_folder_and_an_agent() {
-        let m = Some(ChatMode::Agent);
-        assert!(can_start(false, "ember", "/work", "codex", m));
-        assert!(!can_start(true, "ember", "/work", "codex", m));
-        assert!(!can_start(false, "", "/work", "codex", m));
-        assert!(!can_start(false, "ember", "", "codex", m));
-        assert!(!can_start(false, "ember", "/work", "", m));
+        assert!(can_start(false, "ember", "/work", "codex"));
+        assert!(!can_start(true, "ember", "/work", "codex"));
+        assert!(!can_start(false, "", "/work", "codex"));
+        assert!(!can_start(false, "ember", "", "codex"));
+        assert!(!can_start(false, "ember", "/work", ""));
     }
 
-    /// FR-L42: the dialog cannot start a conversation until 지식 or 에이전트 is chosen, and
-    /// the choice goes to the server.
+    /// FR-L42: the dialog's toggle starts at 지식, and the choice goes to the server.
     #[test]
-    fn fr_l42_start_needs_a_chat_mode_and_the_request_carries_it() {
-        assert!(!can_start(false, "ember", "/work", "codex", None), "no mode, no start");
+    fn fr_l42_the_request_carries_the_toggled_chat_mode() {
         for m in [ChatMode::Knowledge, ChatMode::Agent] {
-            assert!(can_start(false, "ember", "/work", "codex", Some(m)));
             let (body, _) = build_request("p", m, default_option(Harness::ClaudeCode), PermMode::Ask, "/w", "t", None);
             assert_eq!(body.chat_mode, m);
             let wire = if m == ChatMode::Knowledge { "knowledge" } else { "agent" };
@@ -595,12 +581,12 @@ mod tests {
     }
 
     #[test]
-    fn fr_l42_the_dialog_labels_follow_the_mockup() {
+    fn fr_l42_the_dialog_toggle_follows_the_mockup() {
         let prod = include_str!("new_session.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(prod.contains("Field(\"대화 종류 (필수)\""));
-        assert!(prod.contains("Label(\"대화 종류\""));
-        assert!(prod.contains("chat_mode_hint(chat_mode_now)"));
-        assert_eq!(crate::app::ui::home::chat_mode_hint(None), "지식 또는 에이전트를 골라야 시작합니다.");
+        assert!(prod.contains("Field(\"대화 종류\""));
+        assert!(prod.contains("mutable_state_of(ChatMode::Knowledge)"));
+        assert!(prod.contains("ChatToggle(chat_mode_now"));
+        assert_eq!(CHAT_MODE_HINT, "기본은 지식입니다. 누르면 에이전트로 바뀝니다.");
     }
 
     #[test]

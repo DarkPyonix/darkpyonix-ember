@@ -316,15 +316,8 @@ pub fn ModelChip(session: &str, compact_label: bool) {
     };
 
     let base_text = model_chip_label(&agent, model.as_deref());
-    let shown_text = if compact_label {
-        base_text
-            .split(" · ")
-            .next()
-            .unwrap_or(&base_text)
-            .to_string()
-    } else {
-        format!("{base_text} · 높음")
-    };
+    // FR-L42: the model and its effort, without the harness name.
+    let shown_text = if compact_label { base_text } else { format!("{base_text} \u{00b7} 높음") };
     let dot_col = harness_dot_color(&agent, p);
 
     let rows = model_chip_rows();
@@ -4432,7 +4425,7 @@ pub(super) fn NewMemberSheet(
                         let model_rows: Vec<PopRow> = catalog
                             .iter()
                             .map(|opt| PopRow {
-                                title: opt.chip_label(),
+                                title: opt.full_label(),
                                 chosen: *opt == cur_model,
                                 ..Default::default()
                             })

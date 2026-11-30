@@ -396,7 +396,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 option: default_option(Harness::ClaudeCode),
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
-                chat_mode: None,
+                chat_mode: crate::core::wire::ChatMode::Agent,
             },
             continue_session: None,
         },

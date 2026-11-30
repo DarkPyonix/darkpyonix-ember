@@ -953,7 +953,7 @@ pub fn member_default_model_choices() -> Vec<MemberDefaultModelChoice> {
         out.push(MemberDefaultModelChoice {
             agent: kind,
             model: opt.model,
-            label: opt.chip_label(),
+            label: opt.full_label(),
             description: None,
         });
     }

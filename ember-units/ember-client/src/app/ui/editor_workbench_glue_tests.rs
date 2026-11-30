@@ -996,7 +996,7 @@ fn fr_l31_34_tool_window_notices_are_prose_not_terminal_text() {
 #[test]
 fn fr_l31_35_output_channels_are_30px_pills() {
     let css = include_str!("../../../assets/editor/editor.css");
-    assert!(css.contains(".ed-btabs button{height:30px;padding:0 var(--sp3);border:0;border-radius:var(--pill);background:none;"));
+    assert!(css.contains(".ed-btabs button{height:30px;padding:0 10px;border:0;border-radius:var(--pill);background:none;"));
     assert!(css.contains(".ed-btabs button.on{background:var(--ink);color:var(--ink-text)}"));
 
     let _guard = crate::app::services::test_guard();

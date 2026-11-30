@@ -303,3 +303,5 @@
 
 /* while pulling, the hint takes the grip's place, so the two texts never overlap */
 .main.home.pulling .dash-grip{opacity:0;pointer-events:none}
+.hm-chatrow{display:flex;align-items:center;gap:var(--sp2);min-width:0;margin:0 0 var(--sp2);flex-wrap:wrap}
+.hm-chatrow>.small{flex:1 1 200px;min-width:0}

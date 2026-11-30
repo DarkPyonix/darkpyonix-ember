@@ -18,6 +18,7 @@ function home(){
  '<div class="dash-hint" aria-hidden="true"><span class="dash-ring"></span><span class="dash-hint-t">더 당기면 대시보드가 열립니다</span></div>'+
  '<section class="hero"><div class="hero-bots" aria-hidden="true">'+bot("claude","done",40)+bot("codex","run",40)+bot("gemini","wait",40)+'</div><h1 class="greet">BREW, 무엇을 도와줄까요?</h1>'+
  '<div class="bigcomposer"><textarea id="quickText" placeholder="무엇이든 물어보세요. 새 대화는 고른 프로젝트의 팀원이 됩니다." aria-label="메시지"></textarea>'+
+ '<div class="hm-chatrow">'+chatPicker("quick","")+'<span class="small muted ellipsis" data-chathint="quick">'+chatHint("")+'</span></div>'+
  '<div class="flex"><button class="icon-btn sm" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button>'+
  '<label class="pickchip hm-sel qproj" title="프로젝트">'+I("folder")+'<select id="quickProj" aria-label="프로젝트">'+hmProjOrder().map(function(p){return '<option value="'+p.id+'">'+esc(hmProjName(p))+'</option>'}).join("")+'</select></label>'+
  '<span class="hm-pick" id="quickPick"></span><span class="hm-pick hm-mode" id="quickMode"></span>'+
@@ -162,9 +163,9 @@ function hmFillProj(pid){var p=proj(pid)||{computers:[]}, l=projSessions(pid), c
  if(!cs.length) cs=D.computers.filter(function(c){return c.status==="online"});
  $("#quickComp").innerHTML=cs.map(function(c){return '<option>'+c.id+'</option>'}).join("")}
 /* send with the picked harness, model and effort (core newSession has no model argument) */
-function hmSend(text){var v=Ember.modelPicker.value($("#quickPick")), md=Ember.modePicker?Ember.modePicker.value($("#quickMode")):hmModeV, pid=$("#quickProj").value, comp=$("#quickComp").value;
+function hmSend(text){var ck=chatVal("quick"); if(!ck){chatNeed("quick"); return} var v=Ember.modelPicker.value($("#quickPick")), md=Ember.modePicker?Ember.modePicker.value($("#quickMode")):hmModeV, pid=$("#quickProj").value, comp=$("#quickComp").value;
  var eff=v.effort?" · "+v.effort.charAt(0).toUpperCase()+v.effort.slice(1):"";
- var s={id:"n"+Date.now(),title:text.slice(0,40),project:pid,agent:v.harness,model:v.modelName+eff,computer:comp||(proj(pid).computers||[])[0]||"mac-mini",account:v.account||"ncmnd · Max",mode:md?md.mode:"ask",modeName:md?md.modeName:"",status:"run",t:maxT(),msgs:[{k:"user",text:text},{k:"working",text:"작업 중"}]};
+ var s={id:"n"+Date.now(),title:text.slice(0,40),project:pid,agent:v.harness,model:v.modelName+eff,computer:comp||(proj(pid).computers||[])[0]||"mac-mini",account:v.account||"ncmnd · Max",mode:md?md.mode:"ask",modeName:md?md.modeName:"",chat:ck,status:"run",t:maxT(),msgs:[{k:"user",text:text},{k:"working",text:"작업 중"}]};
  D.sessions.push(s); save(); location.href="conversation.html#"+s.id}
 
 var hmRange=14;

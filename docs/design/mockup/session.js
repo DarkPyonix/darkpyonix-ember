@@ -15,7 +15,7 @@ function sIp(c){return (SX.ips||{})[c]||"192.168.0.10"}
 var stQ="", stClosed=JSON.parse(lsGet("ember-mock-stclosed","{}")||"{}");
 function stItem(s){
  return '<div class="sthread'+(sessView==="single"&&cur&&s.id===cur.id?" on":"")+'" data-open="'+s.id+'" data-sdrag="'+s.id+'" title="'+esc(mname(s)+" · "+s.title)+'">'+bot(s,26)+
- '<span class="col st-txt"><span class="st-n ellipsis">'+esc(mname(s))+'</span><span class="st-s ellipsis">'+esc(s.title)+'</span></span>'+sdot(s.status)+'</div>'}
+ '<span class="col st-txt"><span class="st-nr"><span class="st-n ellipsis">'+esc(mname(s))+'</span><span class="st-cb">'+chatBadge(s)+'</span></span><span class="st-s ellipsis">'+esc(s.title)+'</span></span>'+sdot(s.status)+'</div>'}
 function renderSTab(){
  var el=$("#stlist"); if(!el) return; var q=stQ.toLowerCase(), html="";
  D.projects.forEach(function(p){
@@ -129,6 +129,7 @@ function msgHtml(m,i){
  if(m.k==="user") return '<div class="ubub">'+esc(m.text)+'</div>';
  if(m.k==="agent") return '<div class="agent"><p>'+esc(m.text)+'</p></div>';
  if(m.k==="working") return '<div class="working">'+esc(m.text)+'</div>';
+ if(m.k==="web") return '<a class="webcard" href="pwa.html#'+cur.id+'" title="PWA 창으로 열기"><span class="tile">'+I("globe")+'</span><span class="col" style="min-width:0;gap:2px"><b class="ellipsis">'+esc(m.title)+'</b><span class="small muted ellipsis mono">'+esc(m.files)+'</span></span><span class="spacer"></span><span class="btn sm">'+I("arrow-up-tray")+'PWA 창으로 열기</span></a>';
  if(m.k==="sys") return '<div class="small" style="align-self:center;color:var(--muted)">'+esc(m.text)+'</div>';
  if(m.k==="cmds") return '<details><summary class="cmd">'+I("cmd")+(m.running?'<span class="spin"></span>실행 중 <span class="mono">'+esc(m.items[0].cmd)+'</span>':'명령 '+m.items.length+'개 실행')+chev+'</summary>'+m.items.map(function(c){return '<details><summary class="cmd" style="padding-left:28px"><span class="mono">'+esc(c.cmd)+'</span>'+chev+'</summary><div class="out">'+esc(c.out)+'</div></details>'}).join("")+'</details>';
  if(m.k==="edit") return '<details open><summary class="cmd">'+I("code")+'<span class="mono">'+esc(m.file)+'</span><span class="pill green">+'+m.add+'</span><span class="pill red">-'+m.del+'</span>'+chev+'</summary><div class="out">'+m.diff.map(function(d){return '<span class="'+(d[0]==="+"?"add":"del")+'">'+esc(d)+'</span>'}).join("\n")+'</div></details>';
@@ -182,8 +183,8 @@ document.addEventListener("keydown",function(e){var i=e.target.closest&&e.target
 /* ---------- single view: conversation plus the right panel (environment, context, outputs, changes) ---------- */
 function renderConv(){
  var s=cur, p=proj(s.project), d=$(".detail");
- d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+pill(s.status)+'<div class="spacer"></div><button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
- '<div class="scroll"><div class="doc">'+s.msgs.map(msgHtml).join("")+'</div></div>'+
+ d.innerHTML='<div class="topbar"><button class="icon-btn sm backbtn" data-back>'+I("back")+'</button><span class="crumb-bot">'+bot(s,24)+'</span><b class="ellipsis crumb-t" title="'+esc(s.title)+'">'+esc(mname(s))+'</b>'+chatBadge(s)+pill(s.status)+'<div class="spacer"></div>'+'<button class="icon-btn sm" data-act="tasheet" title="이 세션의 도구 접근" aria-label="이 세션의 도구 접근">'+I("shield")+'</button><button class="icon-btn sm rp-btn" data-act="rptoggle" title="환경과 변경 사항 패널" aria-label="환경과 변경 사항 패널">'+I("sidebar-open")+'</button></div>'+
+ '<div class="scroll"><div class="doc">'+(chatKind(s)==="knowledge"?'<div class="kstrip">'+I("circle-stack")+'<span class="small">지식 대화: 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다.</span><div class="spacer"></div><button class="btn sm mkagent" data-act="mkagent" title="이 지식으로 에이전트 만들기 (아직 없음, #1244)" aria-label="에이전트 만들기, 아직 만들지 않음">'+I("cpu")+'에이전트 만들기<span class="pill sm nb">아직 없음</span></button></div>':"")+s.msgs.map(msgHtml).join("")+'</div></div>'+
  '<div class="composer"><textarea id="msg" placeholder="무엇이든 물어보세요. @로 파일, /로 명령"></textarea><div class="flex"><button class="pickchip" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button><span class="smodel" data-msid="'+cur.id+'">'+sModeChip(cur)+'</span><div class="spacer"></div><span class="smodel" data-msid="'+s.id+'">'+sPicker(s)+'</span>'+
  (s.status==="run"||s.status==="wait"?'<button class="stop" title="중단" aria-label="중단" data-act="stop"><i></i></button>':'<button class="icon-btn sm" style="background:var(--ink);color:var(--ink-text)" data-act="send" title="보내기" aria-label="보내기">'+I("send")+'</button>')+'</div></div>';
  var sc=$(".scroll"); sc.scrollTop=sc.scrollHeight;
@@ -396,7 +397,7 @@ document.addEventListener("modelchange",function(e){var nf=e.target.closest&&e.t
 function snewOpen(){
  var p=sessP, accs=(D.accounts||[]).map(function(a){return a.id+" · "+a.tier+" ("+a.name+")"});
  sheet('<form class="snew" data-snew><div class="sheet-h"><b class="sheet-t">새 팀원</b><span class="muted ellipsis">'+esc(p.name)+'</span><div class="spacer"></div><button type="button" class="icon-btn sm" data-act="closemodal" title="닫기" aria-label="닫기">'+I("close")+'</button></div>'+
- '<div class="snew-b"><label class="snew-f"><span>역할 이름</span><input class="field" name="role" placeholder="예: 구현, 리뷰, 문서" required></label>'+
+ '<div class="snew-b"><div class="snew-f"><span>대화 종류 (필수)</span>'+chatPicker("snew","")+'<span class="small muted" data-chathint="snew">'+chatHint("")+'</span></div><label class="snew-f"><span>역할 이름</span><input class="field" name="role" placeholder="예: 구현, 리뷰, 문서" required></label>'+
  '<label class="snew-f"><span>첫 지시 (선택)</span><textarea class="field" name="text" placeholder="이 팀원이 할 일을 적으세요"></textarea></label>'+
  '<div class="snew-f"><span>하네스, 모델, 권한 모드</span><div class="snew-picks">'+(Ember.modelPicker?Ember.modelPicker.html({harness:"Claude Code",project:p.id,name:"n_"}):"")+(Ember.modePicker?Ember.modePicker.html({harness:"Claude Code",name:"n_"}):"")+'</div><span class="small muted snew-prof">프로필 '+esc(sProfName("Claude Code")||"기본")+'</span></div>'+
  '<div class="snew-row"><label class="snew-f"><span>컴퓨터</span><select class="field" name="computer">'+p.computers.map(function(c){return '<option>'+c+'</option>'}).join("")+'</select></label>'+
@@ -404,8 +405,8 @@ function snewOpen(){
  '<div class="snew-foot"><div class="spacer"></div><button type="button" class="btn sm" data-act="closemodal">취소</button><button class="btn primary sm">만들기</button></div></form>',"snewm");
  var f=$(".snewm [name=role]"); if(f) f.focus()}
 document.addEventListener("submit",function(e){if(!e.target.matches("[data-snew]")) return; e.preventDefault(); var f=e.target, v=Ember.modelPicker?Ember.modelPicker.value(f):{harness:"Claude Code",modelName:"Opus",effort:"high"};
- var role=f.role.value.trim(); if(!role){toast("역할 이름을 입력하세요"); return} var text=f.text.value.trim();
- var s={id:"n"+Date.now(),title:text?text.slice(0,40):"새 세션",role:role,project:sessP.id,agent:v.harness,model:sModelText(v),computer:f.computer.value,account:(Ember.profileOf&&Ember.profileOf(v.harness,sessP.id)||{}).account||"ncmnd · Max",mode:(Ember.modePicker?Ember.modePicker.value(f).mode:"ask"),status:"done",t:maxT(),msgs:[]};
+ var ck=chatVal("snew"); if(!ck){chatNeed("snew"); return} var role=f.role.value.trim(); if(!role){toast("역할 이름을 입력하세요"); return} var text=f.text.value.trim();
+ var s={id:"n"+Date.now(),title:text?text.slice(0,40):"새 세션",chat:ck,role:role,project:sessP.id,agent:v.harness,model:sModelText(v),computer:f.computer.value,account:(Ember.profileOf&&Ember.profileOf(v.harness,sessP.id)||{}).account||"ncmnd · Max",mode:(Ember.modePicker?Ember.modePicker.value(f).mode:"ask"),status:"done",t:maxT(),msgs:[]};
  if(text){s.msgs.push({k:"user",text:text},{k:"working",text:"작업 중"}); s.status="run"}
  D.sessions.push(s); save(); closeSheet("snewm"); toast(mname(s)+" 팀원을 만들었습니다"); location.hash=s.id});
 /* version control popup: the vcs screen mounted in a large sheet for this project */
@@ -445,6 +446,7 @@ Ember.screens.conversation={render:conversation,onHash:conversation,onModalClose
   refreshConv(); toast(how==="deny"?"거부했습니다":"승인했습니다"); return true}
  if((a=t.closest("[data-act]"))){var act=a.dataset.act;
   if(act==="newin"){snewOpen(); return true}
+  if(act==="mkagent"){toast("에이전트 만들기는 아직 없습니다. 무엇을 만들지 정하는 중입니다 (FR-S19, #1244)"); return true}
   if(act==="tasheet"){taOpen(cur); return true}
   if(act==="focus"){setView("single"); return true}
   if(act==="vcsopen"){vcsOpen(); return true}

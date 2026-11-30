@@ -30,6 +30,8 @@ if(!D) D=JSON.parse(JSON.stringify(window.EMBER_DEMO));
 (D.sessions||[]).forEach(function(s){if(s.project==="unsorted"&&s.lead) delete s.lead});
 /* leader flags added after v7 data was saved */
 (window.EMBER_DEMO.sessions||[]).forEach(function(ds){if(ds.lead){var s=(D.sessions||[]).filter(function(x){return x.id===ds.id})[0]; if(s&&s.lead===undefined) s.lead=true}});
+/* D59 chat modes: demo sessions added later (k1) and their chat field reach saved state */
+(window.EMBER_DEMO.sessions||[]).forEach(function(ds){var s=(D.sessions||[]).filter(function(x){return x.id===ds.id})[0]; if(!s) D.sessions.push(JSON.parse(JSON.stringify(ds))); else if(ds.chat&&!s.chat) s.chat=ds.chat});
 /* data blocks appended later (e.g. EMBER_DEMO.vcs, EMBER_DEMO.integrations) reach saved state too */
 Object.keys(window.EMBER_DEMO).forEach(function(k){if(!(k in D)) D[k]=JSON.parse(JSON.stringify(window.EMBER_DEMO[k]))});
 /* team character style per project (v10 리더 결정): saved projects without one get 몽글 */
@@ -49,6 +51,20 @@ function sess(id){return D.sessions.filter(function(s){return s.id===id})[0]}
 function maxT(){return Math.max.apply(null,D.sessions.map(function(s){return s.t}).concat(D.rooms.map(function(r){return r.t})))+1}
 var ST={run:["실행 중","blue","run"],wait:["승인 대기","orange","wait"],unread:["새 결과","sky","run"],done:["완료","green","ok"],fail:["실패","red","fail"]};
 function pill(st){var s=ST[st];return '<span class="pill '+s[1]+'">'+s[0]+'</span>'}
+/* chat mode of a project conversation (INTENT D59, FR-S19, FR-L42): 지식 (plain chat kept as the project's knowledge,
+   searched like RAG) or 에이전트 (the question goes to list-agent). Chosen when the conversation starts; sessions saved
+   without one are 에이전트. */
+var CHAT={knowledge:["지식","circle-stack","sky"],agent:["에이전트","cpu","blue"]};
+function chatKind(s){return s&&s.chat==="knowledge"?"knowledge":"agent"}
+function chatBadge(s){var k=CHAT[chatKind(s)]; return '<span class="pill sm chatbadge cb-'+chatKind(s)+'" title="대화 종류: '+k[0]+'">'+I(k[1])+k[0]+'</span>'}
+/* required picker: no default, the form cannot send until one is chosen */
+function chatPicker(name,val){return '<div class="chatpick" role="radiogroup" aria-label="대화 종류" aria-required="true" data-chatpick="'+name+'"><span class="chatpick-l">대화 종류</span>'+["knowledge","agent"].map(function(k){return '<button type="button" role="radio" aria-checked="'+(val===k)+'" class="'+(val===k?"on":"")+'" data-chatv="'+k+'">'+I(CHAT[k][1])+CHAT[k][0]+'</button>'}).join("")+'</div>'}
+function chatHint(k){return k==="knowledge"?"그냥 채팅입니다. 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다.":k==="agent"?"질문을 list-agent로 보냅니다. 팀원이 일을 맡아 실행합니다.":"지식 또는 에이전트를 골라야 시작합니다."}
+document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-chatv]"); if(!b) return; var g=b.closest("[data-chatpick]");
+ g.querySelectorAll("[data-chatv]").forEach(function(x){var on=x===b; x.classList.toggle("on",on); x.setAttribute("aria-checked",on)}); g.dataset.val=b.dataset.chatv; g.classList.remove("need");
+ var h=document.querySelector('[data-chathint="'+g.dataset.chatpick+'"]'); if(h) h.textContent=chatHint(b.dataset.chatv)});
+function chatVal(name){var g=document.querySelector('[data-chatpick="'+name+'"]'); return g&&g.dataset.val||""}
+function chatNeed(name){var g=document.querySelector('[data-chatpick="'+name+'"]'); if(g){g.classList.add("need")} toast("대화 종류를 고르세요: 지식 또는 에이전트")}
 function sdot(st){return st==="run"?'<span class="spin"></span>':'<span class="dot '+ST[st][2]+'"></span>'}
 function av(name,cls){var p=D.people[name]||{av:name[0],cls:"p2"}; if(p.agent) return bot(name,"done",/stack/.test(cls||"")?20:(/sm/.test(cls||"")?28:36),name);return '<div class="av '+(cls||"")+' '+p.cls+'">'+p.av+'</div>'}
 var VC={claude:"var(--v-claude)",codex:"var(--v-codex)",gemini:"var(--v-gemini)"};
@@ -157,7 +173,7 @@ function newSession(projectId,text,agent,comp){
 /* ---------- shared team, channel and sheet helpers (used by more than one screen) ---------- */
 function activity(s){var m=s.msgs.slice().reverse().filter(function(x){return x.k==="agent"||x.k==="approval"||x.k==="user"})[0]; if(!m) return "아직 활동 없음"; return m.k==="approval"?"승인 요청: "+m.cmd:m.text}
 function member(s){
- return '<div class="member" data-href="conversation.html#'+s.id+'">'+bot(s,36)+'<div class="spacer col"><div class="flex"><span class="t ellipsis">'+esc(mname(s))+'</span>'+pill(s.status)+'</div><span class="s ellipsis">'+esc(s.title)+' · '+s.agent+' · '+s.computer+'</span><span class="act ellipsis">'+esc(activity(s))+'</span></div></div>'}
+ return '<div class="member" data-href="conversation.html#'+s.id+'">'+bot(s,36)+'<div class="spacer col"><div class="flex"><span class="t ellipsis">'+esc(mname(s))+'</span>'+chatBadge(s)+pill(s.status)+'</div><span class="s ellipsis">'+esc(s.title)+' · '+s.agent+' · '+s.computer+'</span><span class="act ellipsis">'+esc(activity(s))+'</span></div></div>'}
 function mtile(s){return '<a class="mtile st-'+s.status+'" href="conversation.html#'+s.id+'" title="'+esc(s.title)+' · '+s.computer+'"><span class="mt-top">'+bot(s,34)+'<b class="mt-name">'+esc(mname(s))+'</b></span><span class="mt-task">'+esc(s.title)+'</span><span class="mt-foot">'+pill(s.status)+'</span></a>'}
 var ORDER={wait:0,run:1,unread:2,fail:3,done:4};
 function projSessions(pid){return D.sessions.filter(function(s){return s.project===pid}).sort(function(a,b){return ORDER[a.status]-ORDER[b.status]||b.t-a.t})}

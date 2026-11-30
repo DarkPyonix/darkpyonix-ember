@@ -17,12 +17,13 @@ function home(){
  '<button class="dash-grip" data-act="dash" title="아래로 당기거나 DarkPyonix 로고를 눌러도 열립니다" aria-label="대시보드 열기: 오늘의 팀" aria-controls="dash" aria-expanded="false"><span class="dash-grip-l">오늘의 팀</span>'+I("chev")+'</button>'+
  '<div class="dash-hint" aria-hidden="true"><span class="dash-ring"></span><span class="dash-hint-t">더 당기면 대시보드가 열립니다</span></div>'+
  '<section class="hero"><div class="hero-bots" aria-hidden="true">'+bot("claude","done",40)+bot("codex","run",40)+bot("gemini","wait",40)+'</div><h1 class="greet">BREW, 무엇을 도와줄까요?</h1>'+
- '<div class="bigcomposer"><div class="ct-row">'+chatToggle("quick","knowledge")+'<textarea id="quickText" placeholder="무엇이든 물어보세요" aria-label="메시지"></textarea></div>'+
+ '<div class="hm-cwrap"><div class="hm-ct">'+chatToggle("quick","knowledge")+'</div>'+
+ '<div class="bigcomposer"><textarea id="quickText" placeholder="무엇이든 물어보세요" aria-label="메시지"></textarea>'+
  '<div class="flex"><button class="icon-btn sm" data-act="attach" title="첨부" aria-label="첨부">'+I("plus")+'</button>'+
  '<label class="pickchip hm-sel qproj" title="프로젝트">'+I("folder")+'<select id="quickProj" aria-label="프로젝트">'+hmProjOrder().map(function(p){return '<option value="'+p.id+'">'+esc(hmProjName(p))+'</option>'}).join("")+'</select></label>'+
  '<label class="pickchip hm-sel qcomp" title="기기">'+I("pc")+'<select id="quickComp" aria-label="기기"></select></label>'+
  '<span class="hm-pick" id="quickPick"></span><span class="hm-pick hm-mode" id="quickMode"></span>'+
- '<div class="spacer"></div><button class="sendround" data-act="quick" title="보내기" aria-label="보내기">'+I("send")+'</button></div></div>'+
+ '<div class="spacer"></div><button class="sendround" data-act="quick" title="보내기" aria-label="보내기">'+I("send")+'</button></div></div></div>'+
  '<div class="sugg">'+sugg.map(function(x){return '<button class="chip outline" data-suggest="'+esc(x[1])+'">'+I(x[0])+esc(x[1])+'</button>'}).join("")+'</div>'+
  '</section></main>'+
  /* phone has no sidebar brand: the mark sits at the top left of Home, opposite the menu button */

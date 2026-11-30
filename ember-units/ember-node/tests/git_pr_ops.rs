@@ -8,7 +8,8 @@ use std::sync::Once;
 
 mod common;
 
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn scratch() -> PathBuf {
@@ -33,7 +34,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-struct Fixture { _dir: tempfile::TempDir, repo: PathBuf, base: String, client: reqwest::Client }
+struct Fixture { _dir: tempfile::TempDir, repo: PathBuf, client: ember_network::work::client::WorkClient }
 
 async fn setup() -> Fixture {
     install_fake_gh();
@@ -41,20 +42,16 @@ async fn setup() -> Fixture {
     let repo = dir.path().canonicalize().unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/git/pr", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { _dir: dir, repo, base, client: reqwest::Client::new() }
+    let client = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
+    Fixture { _dir: dir, repo, client }
 }
 
 impl Fixture {
     /// `op` is "" for the detail, else "review", "merge" or "create".
     async fn post(&self, op: &str, mut body: Value) -> (u16, Value) {
         body["repo"] = json!(self.repo);
-        let url = if op.is_empty() { self.base.clone() } else { format!("{}/{op}", self.base) };
-        let response = self.client.post(&url).bearer_auth("token").json(&body).send().await.unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap())
+        let operation = if op.is_empty() { "pr".to_owned() } else { format!("pr/{op}") };
+        git_support::call(&self.client, &operation, body).await
     }
 
     /// Every gh call so far, as its argument list.

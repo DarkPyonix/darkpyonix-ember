@@ -68,4 +68,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "DarkPyonix OSE ${TAG#ose-v}" \
-            --notes "DarkPyonix OSE built from Code-OSS ${code_oss} (MIT, https://github.com/microsoft/vscode/tree/${code_oss}) by run ${{ github.event.workflow_run.html_url }}. Extensions gallery: Open VSX. Telemetry off. See .github/scripts/ose/README.md for running it with ember/proxy/dpx."
+            --notes "DarkPyonix OSE built from Code-OSS ${code_oss} (MIT, https://github.com/microsoft/vscode/tree/${code_oss}) by run ${{ github.event.workflow_run.html_url }}. Extensions gallery: Open VSX. Telemetry off. See .github/scripts/ose/README.md for running it."

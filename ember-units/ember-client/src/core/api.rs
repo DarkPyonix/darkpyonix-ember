@@ -29,6 +29,9 @@ use crate::core::wire::{
 use crate::core::channels::{Allowance, AllowanceBody, Channel, ChannelMessage, CreatedInvite, Guest, Invite, FeedAnswer, FeedDecision, FeedItem, MentionPreview, MentionPreviewRequest, MessagesQuery, NewChannel, NewChannelMessage, ReadBody};
 use crate::core::wire::{NewSchedule, Schedule, SchedulePatch, ScheduleRun};
 
+mod admin;
+pub use admin::*;
+
 /// Transport service name of the server API (matches `ember_server::transport::SERVER_SERVICE`).
 pub const SERVER_SERVICE: &str = "ember-server";
 
@@ -473,6 +476,217 @@ pub struct GithubTotals {
     /// Null when no run is known.
     #[serde(default)]
     pub ci_pass_percent: Option<u64>,
+}
+
+// ---- the server's Tools section (FR-S14, read by the Tools screen of FR-L38) ------------------
+
+/// How a tool may be used in a scope: 허용 (`allow`), 요청 시 확인 (`ask`: every use waits for an
+/// approval) or 차단 (`deny`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolMode {
+    Allow,
+    /// The mockup's default for a tool with no setting yet (`tlAcc`).
+    #[default]
+    Ask,
+    Deny,
+}
+
+impl ToolMode {
+    /// How restrictive the mode is: allow 0, ask 1, deny 2 (FR-S14).
+    pub fn rank(self) -> u8 {
+        match self {
+            ToolMode::Allow => 0,
+            ToolMode::Ask => 1,
+            ToolMode::Deny => 2,
+        }
+    }
+
+    pub fn is_stricter_than(self, other: ToolMode) -> bool {
+        self.rank() > other.rank()
+    }
+}
+
+/// The level an effective mode came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessLevel {
+    /// No level was set; the tool's default applies.
+    Default,
+    Project,
+    /// The agent kind (`claude-code`, `codex`, ...).
+    Agent,
+    /// One conversation session.
+    Session,
+}
+
+/// The mode that applies to a session and the level it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveMode {
+    pub mode: ToolMode,
+    pub level: AccessLevel,
+}
+
+/// The FR-S14 rule in one place: the most restrictive of the levels that are set (any deny
+/// wins, ask beats allow). An unset level takes no part; the default applies only when all three
+/// are unset. A tie names the earlier level (project, then agent, then session).
+pub fn effective_mode(default: ToolMode, project: Option<ToolMode>, agent: Option<ToolMode>, session: Option<ToolMode>) -> EffectiveMode {
+    let mut best: Option<EffectiveMode> = None;
+    for (level, mode) in [(AccessLevel::Project, project), (AccessLevel::Agent, agent), (AccessLevel::Session, session)] {
+        let Some(mode) = mode else { continue };
+        if best.is_none_or(|b| mode.is_stricter_than(b.mode)) {
+            best = Some(EffectiveMode { mode, level });
+        }
+    }
+    best.unwrap_or(EffectiveMode { mode: default, level: AccessLevel::Default })
+}
+
+/// What a session setting cannot loosen: the stricter of the project's and the agent's setting,
+/// or `None` when neither is set.
+pub fn access_cap(project: Option<ToolMode>, agent: Option<ToolMode>) -> Option<EffectiveMode> {
+    if project.is_none() && agent.is_none() {
+        return None;
+    }
+    Some(effective_mode(ToolMode::Ask, project, agent, None))
+}
+
+/// The three sections of `GET /api/tools`, in the screen's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ToolKind {
+    Integration,
+    McpServer,
+    Cli,
+}
+
+impl ToolKind {
+    pub const ALL: [ToolKind; 3] = [ToolKind::Integration, ToolKind::McpServer, ToolKind::Cli];
+
+    /// The `{kind}` segment of `PUT /api/tools/{kind}/{id}/access`: the section's key in the
+    /// `GET /api/tools` body.
+    pub fn path_segment(self) -> &'static str {
+        match self {
+            ToolKind::Integration => "integrations",
+            ToolKind::McpServer => "mcp_servers",
+            ToolKind::Cli => "clis",
+        }
+    }
+}
+
+/// A tool's access (FR-S14): the default, used only when no level is set, and the explicit
+/// modes per project id, per agent kind and per session id. A missing entry is unset and takes no
+/// part ([`effective_mode`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolAccess {
+    #[serde(default)]
+    pub default: ToolMode,
+    #[serde(default)]
+    pub projects: std::collections::BTreeMap<String, ToolMode>,
+    #[serde(default)]
+    pub agents: std::collections::BTreeMap<String, ToolMode>,
+    #[serde(default)]
+    pub sessions: std::collections::BTreeMap<String, ToolMode>,
+}
+
+impl ToolAccess {
+    /// The explicit mode of one level, `None` when unset. The default scope reads the default.
+    pub fn level(&self, scope: AccessScope, id: &str) -> Option<ToolMode> {
+        match scope {
+            AccessScope::Default => Some(self.default),
+            AccessScope::Project => self.projects.get(id).copied(),
+            AccessScope::Agent => self.agents.get(id).copied(),
+            AccessScope::Session => self.sessions.get(id).copied(),
+        }
+    }
+
+    /// The mode that applies to a session in `project`, run by agent kind `agent`.
+    pub fn effective(&self, project: &str, agent: &str, session: &str) -> EffectiveMode {
+        effective_mode(
+            self.default,
+            self.projects.get(project).copied(),
+            self.agents.get(agent).copied(),
+            self.sessions.get(session).copied(),
+        )
+    }
+
+    /// What a session in `project` with agent kind `agent` cannot loosen.
+    pub fn cap(&self, project: &str, agent: &str) -> Option<EffectiveMode> {
+        access_cap(self.projects.get(project).copied(), self.agents.get(agent).copied())
+    }
+}
+
+/// One row of `GET /api/tools`. `id`, `name` and `access` are the contract; the other fields are
+/// optional display details the screen shows when the server sends them, and unknown fields are
+/// ignored.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub access: ToolAccess,
+    /// The GitHub integration's status endpoint (the `FR-L35` card's `GET /api/integrations/github`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_path: Option<String>,
+    /// `on`, `warn`, `off` or `busy` when the server reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// One line under the name (an account, a transport and command, a version and path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolsCatalog {
+    #[serde(default)]
+    pub integrations: Vec<ToolEntry>,
+    #[serde(default)]
+    pub mcp_servers: Vec<ToolEntry>,
+    #[serde(default)]
+    pub clis: Vec<ToolEntry>,
+}
+
+impl ToolsCatalog {
+    pub fn of(&self, kind: ToolKind) -> &[ToolEntry] {
+        match kind {
+            ToolKind::Integration => &self.integrations,
+            ToolKind::McpServer => &self.mcp_servers,
+            ToolKind::Cli => &self.clis,
+        }
+    }
+
+    pub fn of_mut(&mut self, kind: ToolKind) -> &mut Vec<ToolEntry> {
+        match kind {
+            ToolKind::Integration => &mut self.integrations,
+            ToolKind::McpServer => &mut self.mcp_servers,
+            ToolKind::Cli => &mut self.clis,
+        }
+    }
+}
+
+/// Which level of a tool's access one edit changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessScope {
+    Default,
+    Project,
+    Agent,
+    Session,
+}
+
+/// The body of `PUT /api/tools/{kind}/{id}/access` (owner only): one scoped mode. `id` names the
+/// project, the agent kind or the session and is absent for the default; `mode` null resets that
+/// entry to unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolAccessEdit {
+    pub scope: AccessScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub mode: Option<ToolMode>,
+}
+
+/// Path of `PUT /tools/{kind}/{id}/access`, the id encoded.
+pub fn tool_access_path(kind: ToolKind, id: &str) -> String {
+    format!("/tools/{}/{}/access", kind.path_segment(), seg(id))
 }
 
 /// Pull requests of the repository's GitHub remote (`POST /projects/{id}/git/prs`, FR-G8).
@@ -999,9 +1213,14 @@ impl Api {
             return Ok(raw);
         }
         let body = String::from_utf8_lossy(&raw.body).into_owned();
+        // Ember's `{error: "<text>"}`, or the DarkPyonix manager's `{error: {code, message}}`
+        // passed through by a node (FR-M10).
         let message = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .and_then(|v| {
+                let e = v.get("error")?;
+                e.as_str().or_else(|| e.get("message").and_then(|m| m.as_str())).map(str::to_string)
+            })
             .unwrap_or_else(|| body.clone());
         if raw.status == StatusCode::UNAUTHORIZED {
             return Err(ApiError::Unauthorized(message));
@@ -1044,9 +1263,10 @@ impl Api {
     }
 
     /// One request below `/api` (`path` may carry a query string), answered with the status and
-    /// the body as they came, whatever the status. For the app's calls this crate does not wrap
-    /// yet (`ember-units/ember-client/src/app/server.rs`), so they take the same reach, over plain HTTP with the
-    /// token and owner key rules of every other call, or over the transport (SPEC `FR-N9`).
+    /// the body as they came, whatever the status: for a caller that reads the status itself
+    /// (the terminal relay's create, `crate::app::terminal_stream`). It takes the same reach as
+    /// every other call, over plain HTTP with the token and owner key rules, or over the
+    /// transport (SPEC `FR-N9`).
     pub async fn raw_request(
         &self,
         method: Method,
@@ -1210,6 +1430,22 @@ impl Api {
         self.get("/integrations/github").await
     }
 
+    // ---- tools (FR-S14, FR-L38) ------------------------------------------------------------
+
+    /// The server's Tools section: integrations, MCP servers and CLIs, each with its access per
+    /// project and per agent.
+    pub async fn tools(&self) -> ApiResult<ToolsCatalog> {
+        self.get("/tools").await
+    }
+
+    /// Change one scoped mode of a tool's access (owner only; another member gets 403
+    /// `owner_required`). The answer's body is not read.
+    pub async fn set_tool_access(&self, kind: ToolKind, id: &str, edit: &ToolAccessEdit) -> ApiResult<()> {
+        let body = serde_json::to_value(edit).expect("ToolAccessEdit serialises");
+        Self::check(self.send(Method::PUT, &tool_access_path(kind, id), Some(body)).await?)?;
+        Ok(())
+    }
+
     /// Every project with its assigned computers.
     pub async fn projects(&self) -> ApiResult<Vec<Project>> {
         self.get("/projects").await
@@ -1244,6 +1480,17 @@ impl Api {
     /// demo source can answer the same shapes.
     pub async fn git_raw(&self, project: &str, op: &str, body: serde_json::Value) -> ApiResult<serde_json::Value> {
         let raw = self.git_post(project, op, body).await?;
+        if raw.body.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_slice(&raw.body).map_err(|e| ApiError::Decode(e.to_string()))
+    }
+
+    /// [`Api::git_raw`] in the folder of one session of the project (`?session=<id>`, FR-G4): the
+    /// server runs the operation in that session's `cwd`, so a member in its own worktree reads
+    /// its own branch (FR-L18.3). A session of another project answers 404.
+    pub async fn git_raw_in(&self, project: &str, session: &str, op: &str, body: serde_json::Value) -> ApiResult<serde_json::Value> {
+        let raw = self.post(&format!("/projects/{}/git/{op}?session={}", seg(project), seg(session)), body).await?;
         if raw.body.is_empty() {
             return Ok(serde_json::Value::Null);
         }
@@ -1892,6 +2139,179 @@ impl Api {
     }
 }
 
+// ---- received files on the receiving computer (FR-F8, #1221) ---------------------------------
+
+/// Path of `GET /transfers/received/{*path}` for a received file's `name` (the path below the
+/// received-files folder, `/`-separated, as the snapshot lists it): each part encoded, the `/`
+/// between them kept.
+pub(crate) fn received_file_path(name: &str) -> String {
+    let parts: Vec<String> = name.split('/').map(seg).collect();
+    format!("/transfers/received/{}", parts.join("/"))
+}
+
+/// The file a download writes before it is complete: `<dest>.part`.
+pub fn received_part_path(dest: &std::path::Path) -> std::path::PathBuf {
+    let mut name = dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+/// A response body read chunk by chunk, whichever way the server is reached.
+enum Download {
+    Http(reqwest::Response),
+    Peer(hyper::body::Incoming),
+}
+
+impl Download {
+    async fn chunk(&mut self) -> ApiResult<Option<Bytes>> {
+        match self {
+            Download::Http(r) => Ok(r.chunk().await?),
+            Download::Peer(b) => loop {
+                match b.frame().await {
+                    None => return Ok(None),
+                    Some(Err(e)) => return Err(peer_err(e)),
+                    Some(Ok(f)) => {
+                        if let Ok(data) = f.into_data() {
+                            return Ok(Some(data));
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+impl Api {
+    /// Opens `GET <path>` and answers its body unread with the declared length; a refusal is
+    /// read whole and answered as [`Api::check`] would.
+    async fn open_get(&self, path: &str) -> ApiResult<(Download, Option<u64>)> {
+        match &self.reach {
+            Reach::Http(http) => {
+                let url = format!("{}/api{path}", self.base);
+                let request = |auth: Option<header::HeaderMap>| {
+                    let mut req = http.get(&url);
+                    if let Some(headers) = auth {
+                        req = req.headers(headers);
+                    }
+                    req.send()
+                };
+                let mut res = request(self.auth_headers()).await?;
+                // A rotated server token (#369): re-read it once and retry when it changed.
+                if res.status() == StatusCode::UNAUTHORIZED && self.reload_token() {
+                    res = request(self.auth_headers()).await?;
+                }
+                let status = res.status();
+                if !status.is_success() {
+                    let body = res.bytes().await?;
+                    return Err(Self::check(Raw { status, body }).expect_err("a failure status is an error"));
+                }
+                let len = res.content_length();
+                Ok((Download::Http(res), len))
+            }
+            Reach::Peer { dialer, addr } => {
+                let stream = dialer.open_bi(addr, SERVER_SERVICE).await.map_err(peer_err)?;
+                let mut sender =
+                    ember_network::transport::http::http1_handshake::<Full<Bytes>>(stream).await.map_err(peer_err)?;
+                let req = hyper::Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("http://{PEER_HOST}/api{path}"))
+                    .header(header::HOST, PEER_HOST)
+                    .body(Full::default())
+                    .map_err(peer_err)?;
+                let resp = sender.send_request(req).await.map_err(peer_err)?;
+                let status = resp.status();
+                let len = resp
+                    .headers()
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok());
+                if !status.is_success() {
+                    let body = resp.into_body().collect().await.map_err(peer_err)?.to_bytes();
+                    return Err(Self::check(Raw { status, body }).expect_err("a failure status is an error"));
+                }
+                Ok((Download::Peer(resp.into_body()), len))
+            }
+        }
+    }
+
+    /// Downloads the received file `name` from the receiving computer (`FR-F8`, #1221,
+    /// `GET /api/transfers/received/{*path}`) into `dest`, a chunk at a time, and answers the
+    /// bytes written. `progress` gets the bytes so far and the declared total after each chunk.
+    ///
+    /// The bytes go to `<dest>.part` ([`received_part_path`]) and are renamed to `dest` only
+    /// when every declared byte arrived, so `dest` is never a partial file; a failed download
+    /// removes the part file. The parent folders of `dest` are created.
+    pub async fn download_received_file(
+        &self,
+        name: &str,
+        dest: &std::path::Path,
+        mut progress: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<u64, crate::core::transfers::ReceivedFileError> {
+        use crate::core::transfers::ReceivedFileError;
+        // A URL resolves `.` and `..` parts before it is sent, so such a name would reach
+        // another route; it is refused here, as the server refuses it (`FR-F8`).
+        let climbs = name.split('/').any(|p| p.is_empty() || p == "." || p == "..");
+        if climbs || name.contains('\\') || name.contains('\0') {
+            return Err(ReceivedFileError::Refused);
+        }
+        let (mut body, total) = self.open_get(&received_file_path(name)).await.map_err(|e| {
+            tracing::warn!("downloading a received file failed: {e}");
+            ReceivedFileError::from_api(&e)
+        })?;
+        let part = received_part_path(dest);
+        let written = Self::write_download(&mut body, total, &part, &mut progress).await;
+        let written = match written {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e);
+            }
+        };
+        if let Err(e) = tokio::fs::rename(&part, dest).await {
+            tracing::warn!("storing a received file in the cache failed: {e}");
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ReceivedFileError::Disk);
+        }
+        Ok(written)
+    }
+
+    async fn write_download(
+        body: &mut Download,
+        total: Option<u64>,
+        part: &std::path::Path,
+        progress: &mut (impl FnMut(u64, Option<u64>) + Send),
+    ) -> Result<u64, crate::core::transfers::ReceivedFileError> {
+        use crate::core::transfers::ReceivedFileError;
+        use tokio::io::AsyncWriteExt;
+        let disk = |e: std::io::Error| {
+            tracing::warn!("writing a received file to the cache failed: {e}");
+            ReceivedFileError::Disk
+        };
+        if let Some(dir) = part.parent() {
+            tokio::fs::create_dir_all(dir).await.map_err(disk)?;
+        }
+        let mut file = tokio::fs::File::create(part).await.map_err(disk)?;
+        let mut done = 0u64;
+        progress(done, total);
+        loop {
+            let chunk = body.chunk().await.map_err(|e| {
+                tracing::warn!("a received file's download broke off: {e}");
+                ReceivedFileError::Incomplete
+            })?;
+            let Some(chunk) = chunk else { break };
+            file.write_all(&chunk).await.map_err(disk)?;
+            done += chunk.len() as u64;
+            progress(done, total);
+        }
+        file.flush().await.map_err(disk)?;
+        file.sync_all().await.map_err(disk)?;
+        if total.is_some_and(|t| t != done) {
+            return Err(ReceivedFileError::Incomplete);
+        }
+        Ok(done)
+    }
+}
+
 /// Percent-encode one path segment (ids are UUIDs today, but approval ids come from agents).
 pub(crate) fn seg(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -2214,6 +2634,20 @@ pub struct MetricsSample {
     /// the computer its agents run on.
     #[serde(default)]
     pub sessions: Vec<SessionProcess>,
+    /// Fan speeds the node can read (FR-X7c); empty with `fan_reason` where it cannot.
+    #[serde(default)]
+    pub fans: Vec<FanMetrics>,
+    #[serde(default)]
+    pub fan_reason: Option<String>,
+}
+
+/// One fan and its speed in RPM (FR-X7c).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct FanMetrics {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub rpm: u32,
 }
 
 /// One agent process of a session: the process row with this pid is the member's (FR-L21).
@@ -2322,6 +2756,124 @@ fn metrics_path(computer_id: &str, top: u32) -> String {
     format!("/computers/{}/metrics?top={top}", seg(computer_id))
 }
 
+// ---- computer load and session placement (FR-X7a, FR-X7b) -------------------------------------
+
+/// One computer's load in `GET /api/computers/load` (FR-X7a). A value the node does not report
+/// is `None`; an unreachable computer has `reachable: false` and its error.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ComputerLoad {
+    pub computer_id: String,
+    pub reachable: bool,
+    pub cpu_percent: Option<f32>,
+    pub memory_percent: Option<f32>,
+    pub error: Option<String>,
+}
+
+/// `GET /api/computers/placements` (FR-X7b): the computer of every session that has one
+/// recorded; a session not listed runs on `default` (the main server's computer).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Placements {
+    pub default: String,
+    pub sessions: std::collections::BTreeMap<String, String>,
+}
+
+impl Api {
+    /// CPU and memory load of every computer, the local one first (FR-X7a).
+    pub async fn computer_load(&self) -> ApiResult<Vec<ComputerLoad>> {
+        self.get("/computers/load").await
+    }
+
+    /// Which computer each session runs on (FR-X7b).
+    pub async fn placements(&self) -> ApiResult<Placements> {
+        self.get("/computers/placements").await
+    }
+}
+
+// ---- sub-agent threads (FR-S16) ---------------------------------------------------------------
+
+/// One sub-agent thread of a session. `status` is the harness's own word (`running`,
+/// `completed`, `failed`, ...).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SubAgentThread {
+    pub task_id: String,
+    pub call_id: Option<String>,
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+    pub status: String,
+    pub started_at: i64,
+    pub updated_at: i64,
+}
+
+/// `GET /api/sessions/{id}/subagents`. `supported: false`: the session's harness reports no
+/// sub-agents, so an empty list says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SubAgents {
+    pub session_id: String,
+    pub supported: bool,
+    pub threads: Vec<SubAgentThread>,
+}
+
+impl Api {
+    /// Every session's latest activity (FR-S17).
+    pub async fn session_activities(&self) -> ApiResult<Vec<crate::core::wire::SessionActivity>> {
+        self.get("/sessions/activity").await
+    }
+
+    /// A session's sub-agent threads (FR-S16).
+    pub async fn subagents(&self, session_id: &str) -> ApiResult<SubAgents> {
+        self.get(&format!("/sessions/{}/subagents", seg(session_id))).await
+    }
+}
+
+#[cfg(test)]
+mod load_placement_subagent_tests {
+    use super::*;
+
+    #[test]
+    fn fr_x7a_load_decodes_numbers_and_an_unreachable_computer() {
+        let l: Vec<ComputerLoad> = serde_json::from_value(json!([
+            {"computer_id": "local", "reachable": true, "cpu_percent": 12.5, "memory_percent": 40.0},
+            {"computer_id": "pi", "reachable": false, "cpu_percent": null, "memory_percent": null, "error": "refused"}
+        ]))
+        .unwrap();
+        assert_eq!(l[0].cpu_percent, Some(12.5));
+        assert!(!l[1].reachable && l[1].cpu_percent.is_none());
+        assert_eq!(l[1].error.as_deref(), Some("refused"));
+    }
+
+    #[test]
+    fn fr_x7b_placements_decode() {
+        let p: Placements = serde_json::from_value(json!({"default": "local", "sessions": {"s1": "pi"}})).unwrap();
+        assert_eq!(p.default, "local");
+        assert_eq!(p.sessions.get("s1").map(String::as_str), Some("pi"));
+    }
+
+    #[test]
+    fn fr_s16_sub_agents_decode() {
+        let s: SubAgents = serde_json::from_value(json!({
+            "session_id": "s", "supported": true,
+            "threads": [{"task_id": "t", "call_id": "c", "agent_type": "Explore", "description": "find", "status": "running", "started_at": 1, "updated_at": 2}]
+        }))
+        .unwrap();
+        assert!(s.supported);
+        assert_eq!(s.threads[0].agent_type.as_deref(), Some("Explore"));
+        let none: SubAgents = serde_json::from_value(json!({"session_id": "s"})).unwrap();
+        assert!(!none.supported && none.threads.is_empty());
+    }
+
+    #[test]
+    fn fr_x7c_a_sample_decodes_fans_and_an_older_node_has_none() {
+        let s: MetricsSample = serde_json::from_value(json!({"fans": [{"label": "CPU Fan", "rpm": 950}]})).unwrap();
+        assert_eq!(s.fans, vec![FanMetrics { label: "CPU Fan".into(), rpm: 950 }]);
+        let s: MetricsSample = serde_json::from_value(json!({})).unwrap();
+        assert!(s.fans.is_empty() && s.fan_reason.is_none());
+    }
+}
+
 #[cfg(test)]
 mod metrics_tests {
     use super::*;
@@ -2417,6 +2969,19 @@ mod whoami_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-F8 (#1221): a received file's path keeps its folders and encodes each part.
+    #[test]
+    fn received_download_path_encodes_each_part() {
+        assert_eq!(received_file_path("notes.pdf"), "/transfers/received/notes.pdf");
+        assert_eq!(received_file_path("photos/a b.png"), "/transfers/received/photos/a%20b.png");
+        assert_eq!(received_file_path("스샷.png"), "/transfers/received/%EC%8A%A4%EC%83%B7.png");
+        assert_eq!(received_file_path("a?b#c"), "/transfers/received/a%3Fb%23c");
+        assert_eq!(
+            received_part_path(std::path::Path::new("/cache/ember/received/s/a.png")),
+            std::path::PathBuf::from("/cache/ember/received/s/a.png.part")
+        );
+    }
 
     #[test]
     fn fr_t11_answer_question_posts_exact_body() {
@@ -3198,9 +3763,10 @@ pub struct EnrolNodeInfo {
     #[serde(default)]
     pub node_version: String,
     #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
     pub peer_id: Option<String>,
+    /// `host:port` of the node's letify listener, transport dial hints (FR-X9h).
+    #[serde(default)]
+    pub addrs: Vec<String>,
 }
 
 impl fmt::Debug for EnrolNodeInfo {
@@ -3219,15 +3785,13 @@ pub struct EnrolStatus {
     pub node_info: Option<EnrolNodeInfo>,
     #[serde(default)]
     pub observed_addr: Option<String>,
-    #[serde(default)]
-    pub proposed_url: Option<String>,
     /// Short form of the NODE's peer id, to compare with the node's screen.
     #[serde(default)]
     pub fingerprint: Option<String>,
     #[serde(default)]
     pub confirm_deadline_ms: Option<i64>,
-    /// How the server will register the computer: `url`, `peer` or `observed`. Appears while the
-    /// owner can decide; absent from an older server.
+    /// How the server will register the computer: `peer` (FR-X9h). Appears while the owner can
+    /// decide and the server would register the node.
     #[serde(default)]
     pub registered_by: Option<String>,
 }
@@ -3399,7 +3963,7 @@ mod enrol_tests {
         let st: EnrolStatus = serde_json::from_value(json!({
             "status": "awaiting_confirmation", "name": "lab", "observed_addr": "10.0.0.5:5000",
             "node_info": {"hostname": "box", "os": "linux", "arch": "x86_64", "node_version": "0.1"},
-            "fingerprint": "ab12 cd34", "confirm_deadline_ms": 9, "proposed_url": "http://10.0.0.5:8741"
+            "fingerprint": "ab12 cd34", "confirm_deadline_ms": 9
         }))
         .unwrap();
         assert_eq!(st.node_info.as_ref().map(|n| n.hostname.as_str()), Some("box"));
@@ -3474,5 +4038,134 @@ mod device_scope_tests {
         let d: DeviceRecord =
             serde_json::from_str(r#"{"peer_id":"p","name":"n","created_at":1,"source":"local"}"#).unwrap();
         assert_eq!(d.scope, DeviceScope::Full);
+    }
+}
+
+#[cfg(test)]
+mod tools_tests {
+    use super::*;
+
+    #[test]
+    fn fr_l38_tools_catalog_decodes_the_server_body_and_ignores_unknown_fields() {
+        let c: ToolsCatalog = serde_json::from_value(json!({
+            "integrations": [
+                {"id": "github", "name": "GitHub", "status_path": "/api/integrations/github",
+                 "access": {"default": "ask", "projects": {"ember": "allow", "site": "deny"},
+                            "agents": {"s12": "ask"}},
+                 "state": "on", "later_field": {"x": 1}}
+            ],
+            "mcp_servers": [
+                {"id": "playwright", "name": "Playwright", "access": {"default": "deny"}}
+            ],
+            "clis": [{"id": "gh", "name": "gh"}],
+            "future_section": []
+        }))
+        .unwrap();
+        let g = &c.integrations[0];
+        assert_eq!(g.status_path.as_deref(), Some("/api/integrations/github"));
+        assert_eq!(g.access.default, ToolMode::Ask);
+        assert_eq!(g.access.projects.get("ember"), Some(&ToolMode::Allow));
+        assert_eq!(g.access.projects.get("site"), Some(&ToolMode::Deny));
+        assert_eq!(g.access.agents.get("s12"), Some(&ToolMode::Ask));
+        assert_eq!(g.state.as_deref(), Some("on"));
+        assert_eq!(c.mcp_servers[0].access.default, ToolMode::Deny);
+        assert!(c.mcp_servers[0].access.projects.is_empty());
+        // A row with no access reads as the default with no exceptions.
+        assert_eq!(c.clis[0].access, ToolAccess::default());
+        assert!(g.access.sessions.is_empty());
+        assert_eq!(c.of(ToolKind::Cli).len(), 1);
+        // An empty body is an empty catalog.
+        assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
+    }
+
+    #[test]
+    fn fr_l38_access_edit_bodies_and_path() {
+        let set = ToolAccessEdit { scope: AccessScope::Project, id: Some("ember".into()), mode: Some(ToolMode::Deny) };
+        assert_eq!(serde_json::to_value(&set).unwrap(), json!({"scope": "project", "id": "ember", "mode": "deny"}));
+        let reset = ToolAccessEdit { scope: AccessScope::Agent, id: Some("s1".into()), mode: None };
+        assert_eq!(serde_json::to_value(&reset).unwrap(), json!({"scope": "agent", "id": "s1", "mode": null}));
+        let def = ToolAccessEdit { scope: AccessScope::Default, id: None, mode: Some(ToolMode::Allow) };
+        assert_eq!(serde_json::to_value(&def).unwrap(), json!({"scope": "default", "mode": "allow"}));
+        assert_eq!(tool_access_path(ToolKind::Integration, "github"), "/tools/integrations/github/access");
+        assert_eq!(tool_access_path(ToolKind::McpServer, "a b"), "/tools/mcp_servers/a%20b/access");
+        assert_eq!(tool_access_path(ToolKind::Cli, "gh"), "/tools/clis/gh/access");
+        let session = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(ToolMode::Ask) };
+        assert_eq!(serde_json::to_value(&session).unwrap(), json!({"scope": "session", "id": "s9", "mode": "ask"}));
+        let session_reset = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: None };
+        assert_eq!(serde_json::to_value(&session_reset).unwrap(), json!({"scope": "session", "id": "s9", "mode": null}));
+    }
+
+    #[test]
+    fn fr_s14_access_decodes_the_session_level() {
+        let a: ToolAccess = serde_json::from_value(json!({
+            "default": "deny",
+            "projects": {"ember": "allow"},
+            "agents": {"codex": "ask"},
+            "sessions": {"s1": "deny", "s2": "allow"}
+        }))
+        .unwrap();
+        assert_eq!(a.sessions.get("s1"), Some(&ToolMode::Deny));
+        assert_eq!(a.sessions.get("s2"), Some(&ToolMode::Allow));
+        assert_eq!(a.level(AccessScope::Session, "s1"), Some(ToolMode::Deny));
+        assert_eq!(a.level(AccessScope::Agent, "codex"), Some(ToolMode::Ask));
+        assert_eq!(a.level(AccessScope::Project, "core"), None);
+        // A body from before the session level reads with no session entries.
+        let old: ToolAccess = serde_json::from_value(json!({"default": "ask", "agents": {"codex": "deny"}})).unwrap();
+        assert!(old.sessions.is_empty());
+    }
+
+    use ToolMode::{Allow, Ask, Deny};
+
+    #[test]
+    fn fr_s14_effective_mode_all_unset_takes_the_default() {
+        for d in [Allow, Ask, Deny] {
+            assert_eq!(effective_mode(d, None, None, None), EffectiveMode { mode: d, level: AccessLevel::Default });
+        }
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_deny_at_any_level_wins() {
+        // The default does not take part once a level is set, so a default deny does not block.
+        assert_eq!(effective_mode(Deny, Some(Allow), None, None).mode, Allow);
+        assert_eq!(effective_mode(Allow, Some(Deny), Some(Allow), Some(Allow)), EffectiveMode { mode: Deny, level: AccessLevel::Project });
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Deny), Some(Allow)), EffectiveMode { mode: Deny, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Ask), Some(Deny)), EffectiveMode { mode: Deny, level: AccessLevel::Session });
+        assert_eq!(effective_mode(Allow, None, None, Some(Deny)).mode, Deny);
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_ask_beats_allow() {
+        assert_eq!(effective_mode(Allow, Some(Allow), Some(Ask), None), EffectiveMode { mode: Ask, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Deny, Some(Ask), None, Some(Allow)), EffectiveMode { mode: Ask, level: AccessLevel::Project });
+        // A session allow never loosens its project's ask.
+        assert_eq!(effective_mode(Allow, Some(Ask), None, Some(Allow)).mode, Ask);
+        // A tie names the earlier level: project, then agent, then session.
+        assert_eq!(effective_mode(Allow, Some(Ask), Some(Ask), Some(Ask)).level, AccessLevel::Project);
+        assert_eq!(effective_mode(Allow, None, Some(Allow), Some(Allow)).level, AccessLevel::Agent);
+    }
+
+    #[test]
+    fn fr_s14_effective_mode_skips_unset_levels() {
+        // An unset level does not bring in the default: a project allow is enough with a default deny.
+        assert_eq!(effective_mode(Deny, Some(Allow), None, None), EffectiveMode { mode: Allow, level: AccessLevel::Project });
+        assert_eq!(effective_mode(Deny, None, Some(Allow), None), EffectiveMode { mode: Allow, level: AccessLevel::Agent });
+        assert_eq!(effective_mode(Ask, None, None, Some(Allow)), EffectiveMode { mode: Allow, level: AccessLevel::Session });
+        // The cap a session cannot loosen comes from the project and the agent only.
+        assert_eq!(access_cap(None, None), None);
+        assert_eq!(access_cap(Some(Allow), Some(Ask)), Some(EffectiveMode { mode: Ask, level: AccessLevel::Agent }));
+        assert_eq!(access_cap(None, Some(Deny)), Some(EffectiveMode { mode: Deny, level: AccessLevel::Agent }));
+        // Through a held access: the session's project, agent kind and id.
+        let a = ToolAccess {
+            default: Deny,
+            projects: [("ember".to_string(), Allow)].into_iter().collect(),
+            agents: [("codex".to_string(), Ask)].into_iter().collect(),
+            sessions: [("s2".to_string(), Deny)].into_iter().collect(),
+        };
+        assert_eq!(a.effective("ember", "claude-code", "s1").mode, Allow);
+        assert_eq!(a.effective("ember", "codex", "s1").mode, Ask);
+        assert_eq!(a.effective("ember", "claude-code", "s2").mode, Deny);
+        assert_eq!(a.effective("site", "claude-code", "s3"), EffectiveMode { mode: Deny, level: AccessLevel::Default });
+        assert_eq!(a.cap("ember", "codex"), Some(EffectiveMode { mode: Ask, level: AccessLevel::Agent }));
+        assert!(Deny.is_stricter_than(Ask) && Ask.is_stricter_than(Allow) && !Allow.is_stricter_than(Allow));
     }
 }

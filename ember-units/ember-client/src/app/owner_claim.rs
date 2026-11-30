@@ -334,9 +334,8 @@ pub fn sheet_open(view: &ClaimView, dismissed: Option<&str>) -> bool {
     prompt_key(view).is_some_and(|k| dismissed != Some(k.as_str()))
 }
 
-/// True for error text that carries a 403 `owner_required`: the code itself (as
-/// [`crate::app::server::ServerError`] prints it), or the server's message behind a 403 (as
-/// [`crate::core::api::ApiError`] prints it).
+/// True for error text that carries a 403 `owner_required`: the code itself, or the server's
+/// message behind a 403 (as [`crate::core::api::ApiError`] prints it).
 pub fn text_is_owner_required(text: &str) -> bool {
     text.contains("owner_required") || (text.contains("403") && text.contains("needs owner presence"))
 }

@@ -1,24 +1,17 @@
-//! The schedules wrapper against a real ember-server router in-process (SPEC FR-A8, FR-L25).
+//! The schedules wrapper against the real ember-server binary as a subprocess (SPEC FR-A8,
+//! FR-L25, FR-D1), through its `/api/schedules` routes.
 
-use std::sync::Arc;
+#[path = "server_bin/mod.rs"]
+mod server_bin;
 
 use ember_client::core::api::Api;
 use ember_client::core::wire::{NewSchedule, RunStatus, ScheduleKind, SchedulePatch, ScheduleTarget};
-use ember_server::agents::scripted::ScriptedAdapter;
-use ember_server::agents::AgentAdapter;
-use ember_server::schedules::{ManualClock, Scheduler};
-use ember_server::session::Sessions;
-use ember_server::store::Store;
 
-async fn start() -> Api {
-    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
-    let sessions = Sessions::new(Arc::new(Store::open_in_memory().unwrap()), adapters);
-    let scheduler = Scheduler::new(sessions, ManualClock::new(1_700_000_000_000));
-    let app = ember_server::schedules::api::router(scheduler);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Api::new(&format!("http://{addr}")).unwrap()
+/// The server (kept alive by the caller) and an `Api` with its token.
+async fn start() -> Option<(server_bin::Server, Api)> {
+    let server = server_bin::start(server_bin::Options::default()).await?;
+    let api = Api::with_token(&server.url, Some(server.token.clone())).unwrap();
+    Some((server, api))
 }
 
 fn daily(project: &str, prompt: &str) -> NewSchedule {
@@ -38,7 +31,7 @@ fn daily(project: &str, prompt: &str) -> NewSchedule {
 
 #[tokio::test]
 async fn create_list_and_filter_by_project() {
-    let api = start().await;
+    let Some((_server, api)) = start().await else { return };
     assert!(api.schedules(None).await.unwrap().is_empty());
 
     let a = api.create_schedule(&daily("acme", "summarise")).await.unwrap();
@@ -56,7 +49,7 @@ async fn create_list_and_filter_by_project() {
 
 #[tokio::test]
 async fn pause_resume_and_update() {
-    let api = start().await;
+    let Some((_server, api)) = start().await else { return };
     let s = api.create_schedule(&daily("acme", "summarise")).await.unwrap();
 
     let paused = api.pause_schedule(&s.id).await.unwrap();
@@ -92,7 +85,7 @@ async fn pause_resume_and_update() {
 
 #[tokio::test]
 async fn run_now_records_a_run_in_the_history() {
-    let api = start().await;
+    let Some((_server, api)) = start().await else { return };
     let s = api.create_schedule(&daily("acme", "summarise")).await.unwrap();
     assert!(api.schedule_runs(&s.id, None).await.unwrap().is_empty());
 
@@ -107,7 +100,7 @@ async fn run_now_records_a_run_in_the_history() {
 
 #[tokio::test]
 async fn errors_carry_the_server_status_and_delete_removes() {
-    let api = start().await;
+    let Some((_server, api)) = start().await else { return };
     let missing = api.pause_schedule("nope").await.unwrap_err();
     assert_eq!(missing.status(), Some(404));
 
@@ -124,7 +117,7 @@ async fn errors_carry_the_server_status_and_delete_removes() {
 #[tokio::test]
 async fn fr_l23_event_routine_round_trips() {
     use ember_client::core::wire::EventOn;
-    let api = start().await;
+    let Some((_server, api)) = start().await else { return };
     let mut new = daily("acme", "fix the build");
     new.kind = ScheduleKind::Event { on: EventOn::CiFailed, repository: "o/r".into(), branch: Some("main".into()) };
     let s = api.create_schedule(&new).await.unwrap();

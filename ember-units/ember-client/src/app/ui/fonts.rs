@@ -504,7 +504,8 @@ mod tests {
         }
         let components = include_str!("cr/components.rs").split("#[cfg(test)]").next().unwrap();
         assert!(components.contains("type_role = o.type_role.map(crate::app::ui::fonts::text_role)"), "fields resolve their role");
-        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 2, "Txt and the name measure");
+        // Txt; a mono name in a row is a `MonoLine` since the measuring copy went (#1201).
+        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 1, "Txt");
         assert_eq!(components.matches("type_role = crate::app::ui::fonts::text_role(TypeRole::Mono)").count(), 2, "MonoLabel and MonoLine");
     }
 

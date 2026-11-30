@@ -229,11 +229,11 @@ fn every_tool_window_has_a_name_and_every_action_a_label() {
 // FR-L31 (#186): the session view IDE menu opens the editor on the launch project and folder.
 #[test]
 fn fr_l31_editor_target_is_empty_until_the_launch_arrives() {
-    use ember_client::app::server::IdeLaunch;
+    use ember_client::app::ide::editor_target;
     let none = (String::new(), String::new());
-    assert_eq!(IdeLaunch::editor_target(None), none);
+    assert_eq!(editor_target(None), none);
     let err = Err("down".to_string());
-    assert_eq!(IdeLaunch::editor_target(Some(&err)), none);
+    assert_eq!(editor_target(Some(&err)), none);
 }
 
 // FR-L30: JetBrains' search everywhere is Shift pressed twice, so two Shift presses close together make
@@ -485,7 +485,7 @@ mod status {
     #[test]
     fn fr_l31_status_path_is_the_folder_name_then_the_file_directories() {
         assert_eq!(status_crumbs("/w/p/", None), "p");
-        assert_eq!(status_crumbs("/w/p", Some("/w/p/ember/proxy/src/shim.rs")), "p \u{203A} ember \u{203A} proxy \u{203A} src");
+        assert_eq!(status_crumbs("/w/p", Some("/w/p/ember-units/ember-server/src/session_shim.rs")), "p \u{203A} ember-units \u{203A} ember-server \u{203A} src");
         assert_eq!(status_crumbs("/w/p", Some("/w/p/README.md")), "p");
     }
 }
@@ -1352,8 +1352,8 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
 
     let g = groups(&status(&d));
     // A file with staged and unstaged hunks is listed in both groups.
-    assert!(g.staged.iter().any(|e| e.path == "ember/app/src/ui/vcs.rs" && e.letter == 'M'));
-    assert!(g.changes.iter().any(|e| e.path == "ember/app/src/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.staged.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
+    assert!(g.changes.iter().any(|e| e.path == "ember-units/ember-client/src/app/ui/vcs.rs" && e.letter == 'M'));
     let docs = g.changes.iter().find(|e| e.path == "docs/GIT.md").unwrap().clone();
     assert_eq!(docs.letter, 'U');
 
@@ -1505,12 +1505,12 @@ fn fr_l31_close_others_keeps_only_active_tab_and_returns_closed_paths() {
 fn fr_l31_ancestor_dirs_to_expand_reveals_active_file_below_root() {
     use ember_client::app::ui::editor::ancestor_dirs_to_expand;
     assert_eq!(
-        ancestor_dirs_to_expand("/w/p", "/w/p/ember/proxy/src/shim.rs"),
+        ancestor_dirs_to_expand("/w/p", "/w/p/ember-units/ember-server/src/session_shim.rs"),
         vec![
             "/w/p".to_string(),
-            "/w/p/ember".to_string(),
-            "/w/p/ember/proxy".to_string(),
-            "/w/p/ember/proxy/src".to_string(),
+            "/w/p/ember-units".to_string(),
+            "/w/p/ember-units/ember-server".to_string(),
+            "/w/p/ember-units/ember-server/src".to_string(),
         ]
     );
     assert_eq!(

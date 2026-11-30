@@ -7,8 +7,9 @@
 //! screen shows the user's real computers as devices and "준비 중입니다" for the rest;
 //! `EMBER_CR_FILES_SAMPLE=1` fills it with sample data so every section can be reviewed.
 //!
-//! #166 workarounds carry over: no drag and drop and no file picker (the send sheet picks the
-//! receiver and then says the file choice is not ready), and tiles carry a small button.
+//! A whole tile is the click target (container `on_click`, compose-rust#372). Files come from the
+//! platform's file dialog ([`pick_send_files`], compose-rust#483) or are dropped on a device tile
+//! (`FileDropTarget`, compose-rust#485), which opens the send sheet with that device and the files.
 
 #![allow(non_snake_case)]
 
@@ -24,7 +25,7 @@ pub use crate::app::ui::files::{
     path_label, percent, progress_line, send_blocker, sendable_devices, transfer_service,
     offer_card_shown, user_actions, visible_offers, Answer, Device, DeviceKind, Direction, FilesKpi, FilesModel,
     HistoryEntry, HistoryResult, Offer, PathKind, Presence, ReceivedFile, SendDraft, SendTarget,
-    Transfer, TransferAction, TransferService, action_button_name, TransferState, FILE_DIALOG_TITLE, FILE_PICKER_AVAILABLE, FILE_PICK_REASON, PickOutcome, pick_outcome,
+    Transfer, TransferAction, TransferService, action_button_name, TransferState, FILE_DIALOG_TITLE, file_picker_available, note_file_picker_unavailable, FILE_PICK_REASON, PickOutcome, pick_outcome,
     FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name, demo_files, is_demo,
 };
 use crate::app::ui::files::{choose_target, chip_avail, chip_label, chip_rows, chip_text_max_for, chip_width_est, files_line, fit_chip_text, send_state_at, server_status, share_tap_at, tile_tap_notice};
@@ -32,7 +33,7 @@ use super::compat::Banner;
 use crate::app::model::Tone;
 use super::characters::{CharState, Character};
 use super::components::{EmberSheetSized, AppButton, ButtonKind, Clickable, EmberCard, EmberSheet, FilterChip, InkIconButton, Label, NamedClickable, NamedDisabled, Pill, PillTone};
-use super::home::{fit_label, text_px, Cols, Part};
+use super::home::{fit_label, text_px, CaptureScroll, Cols, Part};
 use super::notice;
 use super::project::{HeaderGap, ThemeButton};
 use super::shell::NavIcon;
@@ -406,74 +407,73 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
     let cells = kpi_cells(&live_model);
     let offers = visible_offers(&live_pending, &st.answered.get());
     let ready = live_model.ready;
-    let skip = Skip::from_env(EST_HEAD + EST_DEVICES + EST_AGENTS + EST_TRAY + EST_TRANSFERS + EST_HISTORY, window.height_dp);
+    let page_scroll = cu::remember_scroll_state();
+    match capture_scroll(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+        Some(CaptureScroll::End) => super::project::ScrollToEnd(page_scroll.clone()),
+        Some(CaptureScroll::To(dp)) => super::project::ScrollToOnce(page_scroll.clone(), dp),
+        None => {}
+    }
 
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad), {
-                if skip.show(EST_HEAD) {
-                    // On a phone the header keeps the menu button's room beside the title.
-                    let subtitle = "연결된 모든 장비 사이에서 파일을 주고받습니다. 휴대폰과 태블릿도 포함됩니다.";
-                    let secondary = || {
-                        ShareButton(compact, {
-                            let o = share_open.clone();
-                            move || o.set(true)
-                        });
-                        ThemeButton(&ui);
-                    };
-                    let primary = || {
-                        let s = st.sheet.clone();
-                        let open = move || s.set(Some(SendDraft::default()));
-                        if compact {
-                            InkIconButton(IconRole::Send, open);
-                        } else {
-                            AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, false, true, false, open);
-                        }
-                    };
-                    if compact || w > 900.0 {
-                        HeaderGap("파일", subtitle, compact, compact, 6.0, compact, || {
-                            secondary();
-                            primary();
-                        });
+                // On a phone the header keeps the menu button's room beside the title.
+                let subtitle = "연결된 모든 장비 사이에서 파일을 주고받습니다. 휴대폰과 태블릿도 포함됩니다.";
+                let secondary = || {
+                    ShareButton(compact, {
+                        let o = share_open.clone();
+                        move || o.set(true)
+                    });
+                    ThemeButton(&ui);
+                };
+                let primary = || {
+                    let s = st.sheet.clone();
+                    let open = move || s.set(Some(SendDraft::default()));
+                    if compact {
+                        InkIconButton(IconRole::Send, open);
                     } else {
-                        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
-                                    Label("파일", Fs::Xl2, PAGE_TITLE_WEIGHT, None, Some(1));
-                                }) };
-                                secondary();
+                        AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, false, true, false, open);
+                    }
+                };
+                if compact || w > 900.0 {
+                    HeaderGap("파일", subtitle, compact, compact, 6.0, compact, || {
+                        secondary();
+                        primary();
+                    });
+                } else {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                                Label("파일", Fs::Xl2, PAGE_TITLE_WEIGHT, None, Some(1));
                             }) };
-                            Label(subtitle, Fs::Xs, Weight::Regular, Some(paint(ember_theme().palette.muted)), Some(2));
-                            primary();
+                            secondary();
                         }) };
-                    }
-                    // The lost server, said on the screen and not only in the send sheet (FR-L27.9).
-                    if let Some(line) = server_status(&live_model) {
-                        Banner(&line, Tone::Error);
-                    }
-                    Cols(
-                        if w > 1279.0 { 4 } else { 2 },
-                        SP[4],
-                        cells.iter().map(|c| -> Part { Box::new(move || KpiView(c, compact)) }).collect(),
-                    );
+                        Label(subtitle, Fs::Xs, Weight::Regular, Some(paint(ember_theme().palette.muted)), Some(2));
+                        primary();
+                    }) };
                 }
-                Stage(&live_model, &members, extras, &st, &ui, w, &skip);
-                if skip.show(EST_TRANSFERS) {
-                    let transfers = || TransfersCard(&live_model, &st, ready);
-                    let received = || ReceivedCard(&live_model, extras, ready, w);
-                    if side_by_side(w) {
-                        { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.1), content = transfers) };
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = received) };
-                        }) };
-                    } else {
-                        transfers();
-                        received();
-                    }
+                // The lost server, said on the screen and not only in the send sheet (FR-L27.9).
+                if let Some(line) = server_status(&live_model) {
+                    Banner(&line, Tone::Error);
                 }
-                if skip.show(EST_HISTORY) {
-                    HistoryCard(&live_model, &st, ready, w);
+                Cols(
+                    if w > 1279.0 { 4 } else { 2 },
+                    SP[4],
+                    cells.iter().map(|c| -> Part { Box::new(move || KpiView(c, compact)) }).collect(),
+                );
+                Stage(&live_model, &members, extras, &st, &ui, w);
+                let transfers = || TransfersCard(&live_model, &st, ready);
+                let received = || ReceivedCard(&live_model, extras, ready, w);
+                if side_by_side(w) {
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.1), content = transfers) };
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = received) };
+                    }) };
+                } else {
+                    transfers();
+                    received();
                 }
+                HistoryCard(&live_model, &st, ready, w);
             }) };
         }) };
         // The incoming offer floats over the page, at the top right (above the tab bar on a phone),
@@ -503,46 +503,28 @@ pub fn page_pad(width_dp: f32) -> f32 {
 }
 
 
-/// `EMBER_CR_SCROLL=<dp|bottom|agents|tray|transfers|history>` for review captures: the toolkit
-/// could not scroll a column from code before v0.0.5 (v0.0.7: #385 fixed with
-/// `ScrollState::scroll_to`; workaround kept until checked on a display, because the capture
-/// script relies on it), so the blocks that would have
-/// scrolled out, by estimated height, are left out.
-struct Skip(std::cell::Cell<f32>);
+/// Where `EMBER_CR_SCROLL=<dp|bottom|agents|tray|transfers|history>` starts the screen for
+/// review captures: the page scrolls there with the toolkit's scroll state
+/// (`ScrollState::scroll_to`, compose-rust#385) and every block is composed. Named starts put
+/// that block at the top, by the estimated heights of the blocks above it.
+fn capture_scroll(value: Option<&str>) -> Option<CaptureScroll> {
+    let to = match value.map(str::trim)? {
+        "bottom" => return Some(CaptureScroll::End),
+        "agents" => EST_HEAD + EST_DEVICES,
+        "tray" => EST_HEAD + EST_DEVICES + EST_AGENTS,
+        "transfers" => EST_HEAD + EST_DEVICES + EST_AGENTS + EST_TRAY,
+        "history" => EST_HEAD + EST_DEVICES + EST_AGENTS + EST_TRAY + EST_TRANSFERS,
+        n => n.parse::<f32>().ok()?,
+    };
+    (to > 0.0).then_some(CaptureScroll::To(to))
+}
 
+/// Estimated heights of the blocks, for the named starts of [`capture_scroll`].
 const EST_HEAD: f32 = 230.0;
 const EST_DEVICES: f32 = 470.0;
 const EST_AGENTS: f32 = 250.0;
 const EST_TRAY: f32 = 130.0;
 const EST_TRANSFERS: f32 = 330.0;
-const EST_HISTORY: f32 = 400.0;
-
-impl Skip {
-    fn from_env(total_est: f32, window_h: f32) -> Skip {
-        let v = match std::env::var("EMBER_CR_SCROLL").ok().as_deref() {
-            Some("bottom") => (total_est - window_h).max(0.0),
-            Some("agents") => EST_HEAD + EST_DEVICES,
-            Some("tray") => EST_HEAD + EST_DEVICES + EST_AGENTS,
-            Some("transfers") => EST_HEAD + EST_DEVICES + EST_AGENTS + EST_TRAY,
-            Some("history") => EST_HEAD + EST_DEVICES + EST_AGENTS + EST_TRAY + EST_TRANSFERS,
-            Some(n) => n.parse::<f32>().unwrap_or(0.0),
-            None => 0.0,
-        };
-        Skip(std::cell::Cell::new(v))
-    }
-
-    /// Whether a block of about `est` dp is still in view.
-    fn show(&self, est: f32) -> bool {
-        let left = self.0.get();
-        if left >= est {
-            self.0.set(left - est);
-            false
-        } else {
-            self.0.set(0.0);
-            true
-        }
-    }
-}
 
 /// One KPI of the strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -704,134 +686,131 @@ fn KpiView(c: &KpiCell, compact: bool) {
 }
 
 /// 장비: my devices, the agents and the tray, in one card (`.fl-stage`).
-fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State, ui: &SharedUi, w: f32, skip: &Skip) {
+fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State, ui: &SharedUi, w: f32) {
     let p = ember_theme().palette;
     let ready = model.ready;
-    let (devices, agents, tray) = (skip.show(EST_DEVICES), skip.show(EST_AGENTS), skip.show(EST_TRAY));
-    if !(devices || agents || tray) {
-        return;
-    }
     super::components::EmberCard(false, true, None, None, None, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width(), {
             let cols = device_cols(w);
             // The card's inner width, for the spanning tiles to line up with the columns.
             let avail = super::home::content_width(w, page_pad(w)) - 2.0 * PAD_CARD_H;
-            if devices {
-                let demo = is_demo();
-                let sender = if demo { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
-                { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    NavIcon(ICON_DESKTOP, p.text_2.to_argb(), 28.0);
-                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                        Label("보내는 장비", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                        Label(&sender, Fs::Xl, Weight::Semibold, None, Some(1));
-                    }) };
-                    if model.lost {
-                        Pill("오프라인", PillTone::Red, true);
-                    } else if demo {
-                        super::home::Dot(p.green.strong);
-                        Label("근처 장비를 찾는 중입니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                    }
+            let demo = is_demo();
+            let sender = if demo { "mac-mini".to_string() } else { crate::app::terminal_stream::device_name() };
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                NavIcon(ICON_DESKTOP, p.text_2.to_argb(), 28.0);
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
+                    Label("보내는 장비", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    Label(&sender, Fs::Xl, Weight::Semibold, None, Some(1));
                 }) };
-                if model.devices.is_empty() {
-                    Label(empty_text(crate::app::ui::files::Section::Devices, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+                if model.lost {
+                    Pill("오프라인", PillTone::Red, true);
+                } else if demo {
+                    super::home::Dot(p.green.strong);
+                    Label("근처 장비를 찾는 중입니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 }
-                TileGrid(
-                    cols,
-                    SP[2],
-                    avail,
-                    false,
-                    model
-                        .devices
-                        .iter()
-                        .map(|d| -> Part {
-                            let s = st.sheet.clone();
-                            let d_id = d.id.clone();
-                            let d_name = d.name.clone();
-                            let presence = d.presence;
-                            let lost = model.lost;
-                            let demo = is_demo();
-                            let tile_device = d.clone();
-                            Box::new(move || {
-                                DeviceTile(&tile_device, extras.devices.get(&tile_device.id), move |_| {
-                                    if let Some(why) = tile_tap_notice(lost, presence, &d_name) {
-                                        notice::post(why);
+            }) };
+            if model.devices.is_empty() {
+                Label(empty_text(crate::app::ui::files::Section::Devices, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+            }
+            TileGrid(
+                cols,
+                SP[2],
+                avail,
+                false,
+                model
+                    .devices
+                    .iter()
+                    .map(|d| -> Part {
+                        let s = st.sheet.clone();
+                        let d_id = d.id.clone();
+                        let d_name = d.name.clone();
+                        let presence = d.presence;
+                        let lost = model.lost;
+                        let demo = is_demo();
+                        let tile_device = d.clone();
+                        Box::new(move || {
+                            DeviceTile(&tile_device, extras.devices.get(&tile_device.id), move |dropped: Vec<String>| {
+                                if let Some(why) = tile_tap_notice(lost, presence, &d_name) {
+                                    notice::post(why);
+                                } else if let Some(draft) = drop_draft(&d_id, &dropped) {
+                                    s.set(Some(draft));
+                                } else {
+                                    let initial_files = if demo {
+                                        vec![demo_files()[0].to_string()]
                                     } else {
-                                        let initial_files = if demo {
-                                            vec![demo_files()[0].to_string()]
-                                        } else {
-                                            Vec::new()
-                                        };
-                                        s.set(Some(SendDraft {
-                                            target: Some(SendTarget::Device(d_id.clone())),
-                                            files: initial_files,
-                                        }));
-                                    }
-                                })
+                                        Vec::new()
+                                    };
+                                    s.set(Some(SendDraft {
+                                        target: Some(SendTarget::Device(d_id.clone())),
+                                        files: initial_files,
+                                    }));
+                                }
                             })
                         })
-                        .collect(),
-                );
-            }
-            if agents {
-                // The title and its hint share a line, the hint wrapping below on a phone.
-                { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    Label("에이전트에게 보내기", Fs::Lg, Weight::Semibold, None, Some(1));
-                    if w > 900.0 {
-                        Label("팀원이 일하는 컴퓨터의 작업 폴더로 보내고 그 대화에 첨부합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                    }
-                }) };
-                if w <= 900.0 {
-                    Label("팀원이 일하는 컴퓨터의 작업 폴더로 보내고 그 대화에 첨부합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                    })
+                    .collect(),
+            );
+            // The title and its hint share a line, the hint wrapping below on a phone.
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                Label("에이전트에게 보내기", Fs::Lg, Weight::Semibold, None, Some(1));
+                if w > 900.0 {
+                    Label("팀원이 일하는 컴퓨터의 작업 폴더로 보내고 그 대화에 첨부합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }
-                if members.is_empty() {
-                    Label(empty_text(crate::app::ui::files::Section::Agents, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
-                }
-                let a_cols = cols;
-                let text_w = tile_width(avail, a_cols, SP[2]) - 2.0 * SP[2] - 2.0;
-                TileGrid(
-                    a_cols,
-                    SP[2],
-                    avail,
-                    true,
-                    members
-                        .iter()
-                        .map(|m| -> Part { Box::new(move || AgentTile(m, ui, text_w)) })
-                        .collect(),
-                );
+            }) };
+            if w <= 900.0 {
+                Label("팀원이 일하는 컴퓨터의 작업 폴더로 보내고 그 대화에 첨부합니다", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
             }
-            if tray {
-                // `.fl-tray`: the files to send.
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    Label("보낼 파일", Fs::Md, Weight::Semibold, None, Some(1));
-                    Label(if w > 560.0 { "장비를 누르면 받는 곳을 고르고 파일을 보냅니다." } else { "장비를 누르면 보낼 파일을 고릅니다." }, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                }) };
-                let demo = is_demo();
-                let can_pick = FILE_PICKER_AVAILABLE || demo;
-                let s = st.sheet.clone();
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
-                    AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, can_pick, false, move || {
-                        if demo {
-                            s.set(Some(SendDraft {
-                                target: None,
-                                files: vec![demo_files()[0].to_string()],
-                            }));
-                        } else {
-                            let s = s.clone();
-                            pick_send_files(move |draft| s.set(Some(draft)));
-                        }
-                    });
-                    if !can_pick {
-                        Label(FILE_PICK_REASON, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
+            if members.is_empty() {
+                Label(empty_text(crate::app::ui::files::Section::Agents, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+            }
+            let a_cols = cols;
+            let text_w = tile_width(avail, a_cols, SP[2]) - 2.0 * SP[2] - 2.0;
+            TileGrid(
+                a_cols,
+                SP[2],
+                avail,
+                true,
+                members
+                    .iter()
+                    .map(|m| -> Part { Box::new(move || AgentTile(m, ui, text_w)) })
+                    .collect(),
+            );
+            // `.fl-tray`: the files to send.
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                Label("보낼 파일", Fs::Md, Weight::Semibold, None, Some(1));
+                Label(if w > 560.0 { "장비를 누르면 받는 곳을 고르고 파일을 보냅니다." } else { "장비를 누르면 보낼 파일을 고릅니다." }, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+            }) };
+            let demo = is_demo();
+            let can_pick = file_picker_available() || demo;
+            let (s, version) = (st.sheet.clone(), st.version.clone());
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
+                AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, can_pick, false, move || {
+                    if demo {
+                        s.set(Some(SendDraft {
+                            target: None,
+                            files: vec![demo_files()[0].to_string()],
+                        }));
+                    } else {
+                        let (s, version) = (s.clone(), version.clone());
+                        pick_send_files(move |draft| s.set(Some(draft)), move || version.set(version.get_untracked() + 1));
                     }
-                }) };
-            }
+                });
+                if !can_pick {
+                    Label(FILE_PICK_REASON, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
+                }
+            }) };
         }) };
     });
 }
 
-fn pick_send_files(on_pick: impl FnOnce(SendDraft) + 'static) {
+/// Opens the platform's file dialog for the files to send. The Renderer shows its own panel where
+/// it has one (macOS and Windows) and answers "unavailable" where it has none; that answer is
+/// remembered ([`note_file_picker_unavailable`]), said once, and `redraw` lets the screen stop
+/// offering the dialog.
+fn pick_send_files(on_pick: impl FnOnce(SendDraft) + 'static, redraw: impl FnOnce() + 'static) {
     compose_rust::FileDialog::open_files().title(FILE_DIALOG_TITLE).show(move |result| {
+        let available = !matches!(result, compose_rust::FileDialogResult::Unavailable);
         let outcome = match result {
             compose_rust::FileDialogResult::Chosen { paths, .. } => pick_outcome(Some(paths), true),
             compose_rust::FileDialogResult::Cancelled => pick_outcome(None, true),
@@ -840,9 +819,21 @@ fn pick_send_files(on_pick: impl FnOnce(SendDraft) + 'static) {
         match outcome {
             PickOutcome::Draft(draft) => on_pick(draft),
             PickOutcome::Nothing => {}
-            PickOutcome::Say(why) => notice::post(why),
+            PickOutcome::Say(why) => {
+                if !available {
+                    note_file_picker_unavailable();
+                    redraw();
+                }
+                notice::post(why);
+            }
         }
     });
+}
+
+/// The send sheet's draft for files dropped on the device `target` (`.fl-dev` drop, `files.js`
+/// `flSend`); `None` when the drop carried no path.
+pub fn drop_draft(target: &str, dropped: &[String]) -> Option<SendDraft> {
+    (!dropped.is_empty()).then(|| SendDraft { target: Some(SendTarget::Device(target.to_string())), files: dropped.to_vec() })
 }
 
 /// "근처", "직접 연결" or "릴레이".
@@ -857,15 +848,17 @@ pub fn path_name(p: PathKind) -> &'static str {
 /// `.fl-dev`: a device card: the kind glyph with its presence dot, the name, the system line, and
 /// the path pill with the latency beside it (or the state and when it was last seen). The whole
 /// tile sends to the device (it opens the send sheet), as in the mockup. The tile is the
-/// container's `on_click` (compose-rust#372); its text names it.
-fn DeviceTile(d: &Device, info: Option<&DeviceInfo>, on_send: impl FnMut(String) + 'static) {
+/// container's `on_click` (compose-rust#372); its text names it. Files dropped on it
+/// (`FileDropTarget`, compose-rust#485) go to `on_send` with their paths; a tap sends none.
+fn DeviceTile(d: &Device, info: Option<&DeviceInfo>, on_send: impl FnMut(Vec<String>) + 'static) {
     let p = ember_theme().palette;
-    let id = d.id.clone();
-    let mut on_send = on_send;
-    let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[3]);
+    let on_send = std::rc::Rc::new(std::cell::RefCell::new(on_send));
+    let on_drop = on_send.clone();
+    let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[3]);
     let offline = matches!(d.presence, Presence::Offline | Presence::Unknown);
     let sub = info.map(|i| i.os.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| d.kind.label().to_string());
-    Clickable(if offline { m.alpha(0.62) } else { m }, Alignment::TopStart, move || on_send(id.clone()), || {
+    { use ::compose_rust::ui::FileDropTarget; FileDropTarget!(move |drop: compose_rust::FileDrop| (&mut *on_drop.borrow_mut())(drop.paths().to_vec()), modifier = Modifier::new().fill_max_width(), content = move || {
+    Clickable(if offline { m.alpha(0.62) } else { m }, Alignment::TopStart, move || (&mut *on_send.borrow_mut())(Vec::new()), || {
         { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(48.0, 48.0), {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(48.0, 48.0).background(paint(p.surface_2)).border(1.0, paint(p.line)).shape_role(ShapeRole::Full), content = || NavIcon(kind_icon(d.kind), p.text.to_argb(), 24.0)) };
@@ -899,16 +892,12 @@ fn DeviceTile(d: &Device, info: Option<&DeviceInfo>, on_send: impl FnMut(String)
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(3.0)) };
         }) };
     });
+    }) };
 }
 
-/// The computer an agent works on: the first computer assigned to its project (the client does
-/// not know which computer a session runs on, TODO(FR-X7)), else [`UNAVAILABLE`].
-pub fn agent_host(project: &str) -> String {
-    services().client.read(|s| {
-        let id = s.project_computers(project).first().cloned()?;
-        s.computers().iter().find(|c| c.id == id).map(|c| crate::app::ui::files::computer_display_name(&c.id, &c.name))
-    })
-    .unwrap_or_else(|| format!("컴퓨터 정보는 {UNAVAILABLE}"))
+/// The computer an agent's session runs on (FR-X7b).
+pub fn agent_host(session_id: &str) -> String {
+    services().client.read(|s| crate::app::ui::project::session_computer_name(s, session_id))
 }
 
 /// An agent's tile: its character (48 px, as the mockup's `.fl-dev-ic.bot`), name, computer and
@@ -921,9 +910,9 @@ fn AgentTile(m: &CrewMember, ui: &SharedUi, text_w: f32) {
     let ui_open = ui.clone();
     let name = clean_member_name(&m.project, &m.agent, &m.title);
     let state = if m.waiting { CharState::Wait } else { CharState::Run };
-    let host = agent_host(&m.project);
+    let host = agent_host(&m.id);
     Clickable(
-        Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[3]),
+        Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[3]),
         Alignment::TopStart,
         move || ui_open.open_conversation(&open_id),
         || {
@@ -944,12 +933,267 @@ fn AgentTile(m: &CrewMember, ui: &SharedUi, text_w: f32) {
     );
 }
 
-/// Where received files land. TODO(FR-F8): the real inbox comes from the transfer settings.
-pub const DEFAULT_INBOX: &str = "~/Downloads/Ember";
+/// The receiving computer's folder for received files, from its transfer settings (`FR-F8`);
+/// `None` until the service has read them, and then no folder is shown.
+fn inbox() -> Option<String> {
+    transfer_service().inbox()
+}
 
-/// The receiver's real folder when the service knows it (`FR-F8`), else the mockup's.
-fn inbox_label() -> String {
-    transfer_service().inbox().unwrap_or_else(|| DEFAULT_INBOX.to_string())
+/// The notice when a received file is not in its folder any more (`FR-F8`).
+pub const RECEIVED_FILE_MISSING: &str = crate::core::transfers::ReceivedFileError::Missing.text_ko();
+/// The notice when the OS could not open a received file.
+pub const RECEIVED_FILE_OPEN_FAILED: &str = "파일을 열 수 없습니다";
+/// The notice when the OS could not show a received file in its folder.
+pub const RECEIVED_FILE_REVEAL_FAILED: &str = "폴더를 열 수 없습니다";
+
+/// The file `name` (the path below the received-files folder, with `/`, as the server lists it)
+/// inside `inbox` (`FR-F8`). `None` for a folder that is not absolute or a name that is empty,
+/// absolute or climbs out of the folder, so nothing outside the received-files folder is opened.
+pub fn received_path(inbox: &str, name: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path};
+    let dir = Path::new(inbox.trim());
+    if !dir.is_absolute() || name.contains('\\') || name.contains('\0') {
+        return None;
+    }
+    let mut out = dir.to_path_buf();
+    let mut parts = 0;
+    for part in name.split('/') {
+        let mut comps = Path::new(part).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(c)), None) => out.push(c),
+            _ => return None,
+        }
+        parts += 1;
+    }
+    (parts > 0).then_some(out)
+}
+
+/// Whether the receiving computer is this device: the app reaches its main server over plain
+/// HTTP on a loopback address (`localhost`, `127.0.0.0/8`, `::1`). Only then is a received file
+/// a file on this device that the OS can open or show (`FR-F8`).
+pub fn receiver_is_this_device(server_url: &str, over_transport: bool) -> bool {
+    if over_transport {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(server_url) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    }
+}
+
+/// The OS command that shows `path` selected in its folder (`FR-F8`): Finder's `open -R`,
+/// Explorer's `/select,`, or the folder itself with `xdg-open`. Never a shell. `os` is the
+/// running platform's name (`std::env::consts::OS`), passed in so no `cfg` picks it (FR-D3).
+pub fn reveal_file_command(os: &str, path: &std::path::Path) -> (&'static str, Vec<std::ffi::OsString>) {
+    use std::ffi::OsString;
+    match os {
+        "macos" => ("open", vec![OsString::from("-R"), path.as_os_str().to_os_string()]),
+        "windows" => {
+            let mut arg = OsString::from("/select,");
+            arg.push(path.as_os_str());
+            ("explorer", vec![arg])
+        }
+        _ => {
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(path);
+            ("xdg-open", vec![dir.as_os_str().to_os_string()])
+        }
+    }
+}
+
+/// Opens a received file with the OS handler; a missing file is said, not passed to the OS.
+pub fn open_received_file(path: &std::path::Path) -> Result<(), &'static str> {
+    if !path.is_file() {
+        return Err(RECEIVED_FILE_MISSING);
+    }
+    let target = path.to_str().ok_or(RECEIVED_FILE_OPEN_FAILED)?;
+    ember_platform::open::url(target).map_err(|e| {
+        tracing::warn!("opening a received file failed: {e}");
+        RECEIVED_FILE_OPEN_FAILED
+    })
+}
+
+/// Shows a received file in the OS file manager; a missing file is said, not passed to the OS.
+pub fn reveal_received_file(path: &std::path::Path) -> Result<(), &'static str> {
+    if !path.is_file() {
+        return Err(RECEIVED_FILE_MISSING);
+    }
+    let (program, args) = reveal_file_command(std::env::consts::OS, path);
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        // Explorer parses `/select,` itself and refuses the whole argument quoted, which std
+        // would do for a path with a space.
+        use std::os::windows::process::CommandExt;
+        let _ = args;
+        cmd.raw_arg(format!("/select,\"{}\"", path.display()));
+    }
+    #[cfg(not(windows))]
+    cmd.args(&args);
+    cmd.spawn().map(|_| ()).map_err(|e| {
+        tracing::warn!("revealing a received file failed: {e}");
+        RECEIVED_FILE_REVEAL_FAILED
+    })
+}
+
+/// Where 열기 and 폴더에서 보기 find a received file's bytes (`FR-F8`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReceivedAt {
+    /// The receiving computer is this device: the file itself.
+    Here(std::path::PathBuf),
+    /// The receiving computer is another device: a copy downloaded into this device's cache
+    /// (#1221).
+    Remote,
+}
+
+/// Where the received file `name` is reached; `None` in the demo and before the receiving
+/// computer's folder is known (`FR-F8`).
+fn received_at(name: &str) -> Option<ReceivedAt> {
+    let s = crate::app::services::try_services()?;
+    if s.demo.is_some() {
+        return None;
+    }
+    let inbox = inbox()?;
+    if receiver_is_this_device(&s.config.server_url, s.client.api().peer().is_some()) {
+        return received_path(&inbox, name).map(ReceivedAt::Here);
+    }
+    Some(ReceivedAt::Remote)
+}
+
+/// This device's cache folder for files it downloads (`FR-F8`, #1221): the OS cache folder's
+/// `ember/`, else `cache/` in the app's data folder. `None` when neither is an absolute folder.
+pub fn cache_root(os_cache: Option<std::path::PathBuf>, data_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    os_cache
+        .map(|d| d.join("ember"))
+        .or_else(|| data_dir.map(|d| d.join("cache")))
+        .filter(|d| d.is_absolute())
+}
+
+/// One folder name per server, from its base URL (`http://host:port` or `peer:<id>`): every
+/// character other than an ASCII letter, a digit, `.` or `-` becomes `_`, so the name is safe
+/// on every OS and two servers do not share their cached copies.
+pub fn server_cache_key(server_url: &str) -> String {
+    let key: String = server_url
+        .trim_end_matches('/')
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    if key.is_empty() || key.chars().all(|c| c == '.') { "_".into() } else { key }
+}
+
+/// Where the downloaded copy of the received file `name` goes:
+/// `<cache>/received/<server>/<name>`, with the same rules as [`received_path`].
+pub fn received_cache_path(cache: &std::path::Path, server_url: &str, name: &str) -> Option<std::path::PathBuf> {
+    let folder = cache.join("received").join(server_cache_key(server_url));
+    received_path(folder.to_str()?, name)
+}
+
+/// The received files being downloaded, by name, with the bytes so far and the total.
+#[derive(Debug, Default)]
+pub struct Downloads(std::collections::HashMap<String, (u64, Option<u64>)>);
+
+impl Downloads {
+    /// Starts `name`; `false` when it is already downloading, so a second tap starts nothing.
+    pub fn begin(&mut self, name: &str) -> bool {
+        if self.0.contains_key(name) {
+            return false;
+        }
+        self.0.insert(name.to_string(), (0, None));
+        true
+    }
+
+    pub fn set(&mut self, name: &str, done: u64, total: Option<u64>) {
+        if let Some(p) = self.0.get_mut(name) {
+            *p = (done, total);
+        }
+    }
+
+    pub fn end(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
+    pub fn progress(&self, name: &str) -> Option<(u64, Option<u64>)> {
+        self.0.get(name).copied()
+    }
+}
+
+fn downloads() -> std::sync::MutexGuard<'static, Downloads> {
+    static DOWNLOADS: std::sync::OnceLock<std::sync::Mutex<Downloads>> = std::sync::OnceLock::new();
+    DOWNLOADS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The percent done, when the total is known and not zero.
+pub fn download_percent(done: u64, total: Option<u64>) -> Option<u32> {
+    total.filter(|t| *t > 0).map(|t| ((done.min(t) as u128 * 100) / t as u128) as u32)
+}
+
+/// The card's line while a received file downloads.
+pub fn download_label(done: u64, total: Option<u64>) -> String {
+    match download_percent(done, total) {
+        Some(pct) => format!("내려받는 중 {pct}% \u{b7} {} / {}", format_bytes(done), format_bytes(total.unwrap_or(done))),
+        None => format!("내려받는 중 {}", format_bytes(done)),
+    }
+}
+
+/// How often a download redraws the card: each percent, or each MiB without a total.
+fn download_step(done: u64, total: Option<u64>) -> u64 {
+    download_percent(done, total).map(u64::from).unwrap_or(done >> 20)
+}
+
+/// What to do with a downloaded copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterDownload {
+    Open,
+    Reveal,
+}
+
+/// Downloads the received file `name` from the receiving computer into this device's cache,
+/// then opens it or shows it in its folder (`FR-F8`, #1221). A tap while it downloads starts
+/// nothing; a failure is said in one sentence.
+fn download_received(name: &str, then: AfterDownload) {
+    use crate::core::transfers::ReceivedFileError;
+    let Some(s) = crate::app::services::try_services() else { return };
+    let Some(cache) = cache_root(dirs::cache_dir(), s.config.data_dir.as_deref()) else {
+        notice::post(ReceivedFileError::NoCache.text_ko());
+        return;
+    };
+    let Some(dest) = received_cache_path(&cache, &s.config.server_url, name) else {
+        notice::post(ReceivedFileError::Refused.text_ko());
+        return;
+    };
+    if !downloads().begin(name) {
+        return;
+    }
+    crate::app::ui::files_service::redraw();
+    let api = s.client.api().clone();
+    let name = name.to_string();
+    s.spawn(async move {
+        let mut step = None;
+        let got = api
+            .download_received_file(&name, &dest, |done, total| {
+                downloads().set(&name, done, total);
+                let now = download_step(done, total);
+                if step != Some(now) {
+                    step = Some(now);
+                    crate::app::ui::files_service::redraw();
+                }
+            })
+            .await;
+        downloads().end(&name);
+        crate::app::ui::files_service::redraw();
+        let shown = match got {
+            Ok(_) => match then {
+                AfterDownload::Open => open_received_file(&dest),
+                AfterDownload::Reveal => reveal_received_file(&dest),
+            },
+            Err(e) => Err(e.text_ko()),
+        };
+        if let Err(e) = shown {
+            notice::post(e);
+        }
+    });
 }
 
 /// The incoming offer (FR-F3) as the mockup's floating card (`.fl-offer`): the sender's icon and
@@ -961,7 +1205,7 @@ fn OfferCard(offer: &Offer, pending: &[Offer], devices: &[Device], st: &State, w
     let card_w = (w - 2.0 * SP[3]).min(360.0);
     let route = sender.and_then(|d| d.path).map(path_name);
     let card = || {
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(card_w).background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[3]), {
+        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(card_w).background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[3]), {
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(40.0, 40.0).background(paint(p.surface_2)).border(1.0, paint(p.line)).shape_role(ShapeRole::Full), content = || NavIcon(kind_icon(sender.map(|d| d.kind).unwrap_or(DeviceKind::Computer)), p.text.to_argb(), 20.0)) };
@@ -976,7 +1220,9 @@ fn OfferCard(offer: &Offer, pending: &[Offer], devices: &[Device], st: &State, w
                         }
                         Label(&fit_label(&offer.files.join(", "), card_w - 150.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                     }) };
-                    Label(&format!("저장 위치 {}", inbox_label()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    if let Some(dir) = inbox() {
+                        Label(&format!("저장 위치 {dir}"), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
                     if transfer_service().encrypted() { { use ::compose_rust::ui::Row; Row!(spacing = 4.0, alignment = Alignment::CenterStart, {
                         NavIcon(ICON_LOCK, p.muted.to_argb(), 12.0);
                         let text = match route {
@@ -1027,7 +1273,7 @@ fn OfferCard(offer: &Offer, pending: &[Offer], devices: &[Device], st: &State, w
 fn FileChip(icon: &'static str, tone: PillTone) {
     let p = ember_theme().palette;
     let (fg, bg) = super::components::pill_colors(tone, p);
-    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(bg)).corner_radius(CORNER_SM), content = || NavIcon(icon, fg.to_argb(), 16.0)) };
+    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(32.0, 32.0).background(paint(bg)).squircle(CORNER_SM), content = || NavIcon(icon, fg.to_argb(), 16.0)) };
 }
 
 /// A 32 px round icon button with a line glyph (`.icon-btn.sm`), named by `label` for assistive
@@ -1145,7 +1391,9 @@ fn ReceivedCard(model: &FilesModel, extras: &Extras, ready: bool, w: f32) {
     EmberCard(false, true, None, None, None, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
             super::home::CardHead(ICON_DOWN, "받은 파일", || {
-                Label(&inbox_label(), Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                if let Some(dir) = inbox() {
+                    Label(&dir, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }
             });
             if model.received.is_empty() {
                 Label(empty_text(crate::app::ui::files::Section::Received, ready), Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
@@ -1171,7 +1419,7 @@ fn ReceivedTile(f: &ReceivedFile, at: Option<&str>) {
     let kind = FileKind::of(&f.name);
     let (fg, bg) = super::components::pill_colors(kind.tone(), p);
     { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width(), {
-        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().height(84.0).background(paint(bg)).corner_radius(CORNER_MD), {
+        { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().height(84.0).background(paint(bg)).squircle(CORNER_MD), {
                 NavIcon(kind.icon(), fg.to_argb(), 28.0);
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width().height(84.0).padding(SP[1]), {
                     Label(kind.label(), Fs::Xs2, Weight::Medium, Some(paint(fg)), Some(1));
@@ -1183,12 +1431,47 @@ fn ReceivedTile(f: &ReceivedFile, at: Option<&str>) {
         if let Some(at) = at {
             Label(at, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
         }
-        Label(&inbox_label(), Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
-        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
-            // TODO(FR-F8): opening and revealing a received file need the transfer client.
-            AppButton("열기", None, ButtonKind::Default, true, true, false, || notice::post(UNAVAILABLE));
-            RoundGlyph(ICON_FOLDER, "폴더에서 보기", || notice::post(UNAVAILABLE));
-        }) };
+        if let Some(dir) = inbox() {
+            Label(&dir, Fs::Xs2, Weight::Regular, Some(paint(p.muted)), Some(1));
+        }
+        // Open and show in folder act on the file itself where the receiving computer is this
+        // device, and on a copy downloaded into this device's cache where it is another (FR-F8).
+        match received_at(&f.name) {
+            Some(ReceivedAt::Here(path)) => {
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
+                    let open = path.clone();
+                    AppButton("열기", None, ButtonKind::Default, true, true, false, move || {
+                        if let Err(e) = open_received_file(&open) {
+                            notice::post(e);
+                        }
+                    });
+                    RoundGlyph(ICON_FOLDER, "폴더에서 보기", move || {
+                        if let Err(e) = reveal_received_file(&path) {
+                            notice::post(e);
+                        }
+                    });
+                }) };
+            }
+            Some(ReceivedAt::Remote) => match downloads().progress(&f.name) {
+                Some((done, total)) => {
+                    Bar(download_percent(done, total).unwrap_or(0), 6.0, p.blue.strong);
+                    Label(&download_label(done, total), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }
+                None => {
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
+                        let open = f.name.clone();
+                        AppButton("열기", None, ButtonKind::Default, true, true, false, move || {
+                            download_received(&open, AfterDownload::Open);
+                        });
+                        let reveal = f.name.clone();
+                        RoundGlyph(ICON_FOLDER, "폴더에서 보기", move || {
+                            download_received(&reveal, AfterDownload::Reveal);
+                        });
+                    }) };
+                }
+            },
+            None => {}
+        }
     }) };
 }
 
@@ -1352,7 +1635,8 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
     let open = draft.is_some();
     let d = draft.unwrap_or_default();
     let demo = is_demo();
-    let (blocker, can_send) = send_state_at(&d, devices, FILE_PICKER_AVAILABLE || demo, ready, lost);
+    let picker = file_picker_available();
+    let (blocker, can_send) = send_state_at(&d, devices, picker || demo, ready, lost);
     let target_device = match &d.target {
         Some(SendTarget::Device(id)) => Some(id.clone()),
         _ => None,
@@ -1426,17 +1710,20 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
                 }) };
             }
             Label("파일", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
-            Label(&files_line(d.files.len(), FILE_PICKER_AVAILABLE || demo), Fs::Sm, Weight::Regular, None, Some(2));
-            if FILE_PICKER_AVAILABLE && !demo {
-                let sheet = st.sheet.clone();
+            Label(&files_line(d.files.len(), picker || demo), Fs::Sm, Weight::Regular, None, Some(2));
+            if picker && !demo {
+                let (sheet, version) = (st.sheet.clone(), st.version.clone());
                 AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, !lost, false, move || {
-                    let sheet = sheet.clone();
-                    pick_send_files(move |picked| {
-                        if let Some(mut draft) = sheet.get_untracked() {
-                            draft.files = picked.files;
-                            sheet.set(Some(draft));
-                        }
-                    });
+                    let (sheet, version) = (sheet.clone(), version.clone());
+                    pick_send_files(
+                        move |picked| {
+                            if let Some(mut draft) = sheet.get_untracked() {
+                                draft.files = picked.files;
+                                sheet.set(Some(draft));
+                            }
+                        },
+                        move || version.set(version.get_untracked() + 1),
+                    );
                 });
             }
             if demo {
@@ -1587,10 +1874,14 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
     let agents = share_agents(members);
     let picked = remember(|| mutable_state_of(Vec::<String>::new()));
     let files = picked.get();
-    let (file_title, file_why) = share_file_card(&files, FILE_PICKER_AVAILABLE);
+    // Redrawn when the platform answers that it has no file dialog.
+    let picker_answer = remember(|| mutable_state_of(0_u32));
+    let _ = picker_answer.get();
+    let picker = file_picker_available();
+    let (file_title, file_why) = share_file_card(&files, picker);
     let tap = {
         let (devices, o, files, picked_clear) = (devices.to_vec(), open.clone(), files.clone(), picked.clone());
-        move |target: SendTarget| match share_tap_at(&target, &devices, &files, FILE_PICKER_AVAILABLE, ready, lost) {
+        move |target: SendTarget| match share_tap_at(&target, &devices, &files, picker, ready, lost) {
             ShareTap::Blocked(why) => notice::post(why),
             ShareTap::Send(SendTarget::Device(id)) => match transfer_service().send(&id, files.clone()) {
                 Ok(()) => {
@@ -1621,10 +1912,10 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                             }) };
                         }
                         // The file being shared, with the sheet's close button (`.fl-share-file`).
-                        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().background(paint(p.surface)).corner_radius(CORNER_MD).padding(SP[2]), {
+                        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().background(paint(p.surface)).squircle(CORNER_MD).padding(SP[2]), {
                                 let pick_content = || {
                                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(44.0, 44.0).background(paint(p.surface_2)).corner_radius(CORNER_LG), alignment = Alignment::Center, content = || NavIcon(ICON_DOC, p.text_2.to_argb(), 22.0)) };
+                                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(44.0, 44.0).background(paint(p.surface_2)).squircle(CORNER_LG), alignment = Alignment::Center, content = || NavIcon(ICON_DOC, p.text_2.to_argb(), 22.0)) };
                                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                             Label(&file_title, Fs::Md, Weight::Semibold, None, Some(1));
                                             if let Some(why) = file_why {
@@ -1633,26 +1924,15 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                                         }) };
                                     }) };
                                 };
-                                if FILE_PICKER_AVAILABLE {
-                                    let picked = picked.clone();
+                                if picker {
+                                    let (picked, answer) = (picked.clone(), picker_answer.clone());
                                     NamedClickable(
                                         "파일 고르기",
-                                        Modifier::new().weight(1.0).corner_radius(CORNER_SM),
+                                        Modifier::new().weight(1.0).squircle(CORNER_SM),
                                         Alignment::CenterStart,
                                         move || {
-                                            let picked = picked.clone();
-                                            compose_rust::FileDialog::open_files().title(FILE_DIALOG_TITLE).show(move |result| {
-                                                let outcome = match result {
-                                                    compose_rust::FileDialogResult::Chosen { paths, .. } => pick_outcome(Some(paths), true),
-                                                    compose_rust::FileDialogResult::Cancelled => pick_outcome(None, true),
-                                                    compose_rust::FileDialogResult::Unavailable => pick_outcome(None, false),
-                                                };
-                                                match outcome {
-                                                    PickOutcome::Draft(draft) => picked.set(draft.files),
-                                                    PickOutcome::Nothing => {}
-                                                    PickOutcome::Say(why) => notice::post(why),
-                                                }
-                                            });
+                                            let (picked, answer) = (picked.clone(), answer.clone());
+                                            pick_send_files(move |draft| picked.set(draft.files), move || answer.set(answer.get_untracked() + 1));
                                         },
                                         pick_content,
                                     );
@@ -1683,7 +1963,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                                 for m in agents.iter() {
                                     let name = clean_member_name(&m.project, &m.agent, &m.title);
                                     let (t, id) = (tap.clone(), m.id.clone());
-                                    let host = agent_host(&m.project);
+                                    let host = agent_host(&m.id);
                                     ShareTile(&name, &host, false, false, None, move || t(SendTarget::Agent(id.clone())), || {
                                         Character(&m.agent, false, 30.0, &name, &m.project, if m.waiting { CharState::Wait } else { CharState::Run }, None);
                                     });
@@ -1692,7 +1972,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                         }
                         // The sheet's own actions (`.fl-share-acts`, rows `--pad-row` 12 16): not
                         // built, so each says so.
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().background(paint(p.surface)).corner_radius(CORNER_MD), {
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().background(paint(p.surface)).squircle(CORNER_MD), {
                                 for (i, label) in SHARE_ACTIONS.iter().enumerate() {
                                     if i > 0 {
                                         { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
@@ -1746,11 +2026,120 @@ pub const SHARE_SHEET_WIDTH: f32 = 400.0;
 
 #[cfg(test)]
 mod tests {
+    /// FR-F8: a received file is `<received_dir>/<name>`, with the name's `/` parts below the
+    /// folder; nothing that leaves the folder or is not under an absolute folder resolves.
+    #[test]
+    fn fr_f8_received_path_stays_inside_the_received_folder() {
+        let inbox = if cfg!(windows) { r"C:\ember\received" } else { "/data/received" };
+        let base = std::path::PathBuf::from(inbox);
+        assert_eq!(received_path(inbox, "notes.pdf"), Some(base.join("notes.pdf")));
+        assert_eq!(received_path(inbox, "스크린샷 (1).png"), Some(base.join("스크린샷 (1).png")));
+        assert_eq!(received_path(inbox, "photos/a.png"), Some(base.join("photos").join("a.png")));
+        for bad in ["", ".", "..", "../x", "a/../x", "a//b", "/etc/passwd", "a\\b", "a\0b", "./a"] {
+            assert_eq!(received_path(inbox, bad), None, "{bad:?}");
+        }
+        assert_eq!(received_path("received", "a"), None, "a relative folder is not this device's");
+        assert_eq!(received_path("", "a"), None);
+    }
+
+    /// FR-F8: only a main server on this device (plain HTTP, loopback) has its received files here.
+    #[test]
+    fn fr_f8_the_receiver_is_this_device_only_on_a_loopback_server() {
+        for url in ["http://127.0.0.1:8740", "http://localhost:8740/", "http://[::1]:8740", "https://LOCALHOST"] {
+            assert!(receiver_is_this_device(url, false), "{url}");
+        }
+        for url in ["http://192.168.0.2:8740", "http://mini.local:8740", "not a url", "peer:abc"] {
+            assert!(!receiver_is_this_device(url, false), "{url}");
+        }
+        assert!(!receiver_is_this_device("http://127.0.0.1:8740", true), "over the transport the server is another device");
+    }
+
+    /// FR-F8: open and reveal run the OS's own opener and file manager, never a shell.
+    #[test]
+    fn fr_f8_reveal_uses_the_file_manager_without_a_shell() {
+        use std::ffi::OsString;
+        let target = std::path::Path::new("/data/received/notes.pdf");
+        for os in ["macos", "windows", "linux"] {
+            let (bin, _) = reveal_file_command(os, target);
+            assert!(!matches!(bin, "sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell"), "{os}");
+        }
+        assert_eq!(reveal_file_command("macos", target), ("open", vec![OsString::from("-R"), OsString::from(target)]));
+        assert_eq!(reveal_file_command("windows", target), ("explorer", vec![OsString::from(format!("/select,{}", target.display()))]));
+        assert_eq!(reveal_file_command("linux", target), ("xdg-open", vec![OsString::from("/data/received")]));
+    }
+
+    /// FR-F8 (#1221): the cache is the OS cache folder's `ember/`, else the data folder's
+    /// `cache/`; a relative folder is not a cache.
+    #[test]
+    fn fr_f8_received_cache_root_prefers_the_os_cache() {
+        use std::path::{Path, PathBuf};
+        let abs = |s: &str| if cfg!(windows) { PathBuf::from(format!("C:\\{s}")) } else { PathBuf::from(format!("/{s}")) };
+        assert_eq!(cache_root(Some(abs("cache")), Some(&abs("data"))), Some(abs("cache").join("ember")));
+        assert_eq!(cache_root(None, Some(&abs("data"))), Some(abs("data").join("cache")));
+        assert_eq!(cache_root(None, None), None);
+        assert_eq!(cache_root(None, Some(Path::new("data"))), None);
+    }
+
+    /// FR-F8 (#1221): a downloaded copy is `<cache>/received/<server>/<name>`, one folder per
+    /// server, and nothing that leaves the folder resolves.
+    #[test]
+    fn fr_f8_received_cache_path_is_per_server_and_stays_inside() {
+        let cache = if cfg!(windows) { std::path::PathBuf::from(r"C:\cache\ember") } else { std::path::PathBuf::from("/cache/ember") };
+        assert_eq!(server_cache_key("http://192.168.0.2:8740/"), "http___192.168.0.2_8740");
+        assert_eq!(server_cache_key("peer:ab12"), "peer_ab12");
+        assert_eq!(server_cache_key(".."), "_");
+        assert_eq!(server_cache_key(""), "_");
+        assert_ne!(server_cache_key("http://a:1"), server_cache_key("http://b:1"));
+        let base = cache.join("received").join("peer_ab12");
+        assert_eq!(received_cache_path(&cache, "peer:ab12", "photos/a.png"), Some(base.join("photos").join("a.png")));
+        for bad in ["", "..", "../x", "a/../../x", "/etc/passwd", "a\\b"] {
+            assert_eq!(received_cache_path(&cache, "peer:ab12", bad), None, "{bad:?}");
+        }
+    }
+
+    /// FR-F8 (#1221): one download per file at a time, and the card's progress line.
+    #[test]
+    fn fr_f8_received_download_progress_and_one_at_a_time() {
+        let mut d = Downloads::default();
+        assert!(d.begin("a.png"));
+        assert!(!d.begin("a.png"), "a second tap starts nothing");
+        assert!(d.begin("b.png"));
+        d.set("a.png", 512 << 10, Some(1 << 20));
+        assert_eq!(d.progress("a.png"), Some((512 << 10, Some(1 << 20))));
+        d.end("a.png");
+        assert_eq!(d.progress("a.png"), None);
+        assert!(d.begin("a.png"), "a finished download can run again");
+
+        assert_eq!(download_percent(0, Some(0)), None);
+        assert_eq!(download_percent(5, None), None);
+        assert_eq!(download_percent(1, Some(3)), Some(33));
+        assert_eq!(download_percent(9, Some(3)), Some(100));
+        assert_eq!(download_percent(u64::MAX, Some(u64::MAX)), Some(100));
+        assert!(download_label(512 << 10, Some(1 << 20)).starts_with("내려받는 중 50% \u{b7} "));
+        assert!(download_label(3, None).starts_with("내려받는 중 "));
+    }
+
+    /// FR-F8 (#1221): the card's missing-file sentence is the download error's.
+    #[test]
+    fn fr_f8_missing_sentence_is_shared_with_the_download() {
+        assert_eq!(RECEIVED_FILE_MISSING, crate::core::transfers::ReceivedFileError::Missing.text_ko());
+    }
+
+    /// FR-F8: a received file that is gone is said, and the OS is not asked to open it.
+    #[test]
+    fn fr_f8_a_missing_received_file_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.pdf");
+        assert_eq!(open_received_file(&missing), Err(RECEIVED_FILE_MISSING));
+        assert_eq!(reveal_received_file(&missing), Err(RECEIVED_FILE_MISSING));
+        assert_eq!(open_received_file(dir.path()), Err(RECEIVED_FILE_MISSING), "a folder is not a received file");
+    }
+
     #[test]
     fn fr_l27_10_the_phone_title_has_no_extra_row_above_it() {
         let src = include_str!("files.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        let head = &production[production.find("if skip.show(EST_HEAD) {").unwrap()..];
+        let head = &production[production.find("ScrollColumn!(scroll_state = &page_scroll,").unwrap()..];
         let head = &head[..head.find("HeaderGap(").unwrap()];
         assert!(!head.contains("Spacer()"), "no row of the screen's own above the header");
         assert!(production.contains("HeaderGap(\"파일\""));
@@ -1947,11 +2336,17 @@ mod tests {
     }
 
     #[test]
-    fn capture_scroll_skips_whole_blocks() {
-        let s = Skip(std::cell::Cell::new(700.0));
-        assert!(!s.show(230.0));
-        assert!(!s.show(470.0));
-        assert!(s.show(250.0));
+    fn capture_scroll_names_a_start_and_composes_every_block() {
+        // compose-rust#385: the review start scrolls the page; no block is left out.
+        assert_eq!(capture_scroll(None), None);
+        assert_eq!(capture_scroll(Some("bottom")), Some(CaptureScroll::End));
+        assert_eq!(capture_scroll(Some("agents")), Some(CaptureScroll::To(EST_HEAD + EST_DEVICES)));
+        assert_eq!(capture_scroll(Some("history")), Some(CaptureScroll::To(EST_HEAD + EST_DEVICES + EST_AGENTS + EST_TRAY + EST_TRANSFERS)));
+        assert_eq!(capture_scroll(Some("700")), Some(CaptureScroll::To(700.0)));
+        assert_eq!(capture_scroll(Some("junk")), None);
+        let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("skip", ".show(")));
+        assert!(production.contains("ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(),"));
     }
 
     #[test]
@@ -1992,8 +2387,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn fr_l27_5_a_real_send_sheet_offers_the_native_picker() {
+        if !file_picker_available() {
+            return; // the Renderer answered that this platform has no dialog (compose-rust#483)
+        }
         let _guard = crate::app::services::test_guard();
         let mut host = Host::new(|| {
             Box::new(Recomposer::new(|| {
@@ -2157,18 +2554,50 @@ mod tests {
         let (stage, rest) = production.split_once("\nfn pick_send_files(").unwrap();
         let stage = stage.split_once("\nfn Stage(").unwrap().1;
         let picker = rest.split_once("\n}\n").unwrap().0;
-        assert!(stage.contains("pick_send_files(move |draft| s.set(Some(draft)));"));
+        assert!(stage.contains("pick_send_files(move |draft| s.set(Some(draft)), move || version.set(version.get_untracked() + 1));"));
         assert!(picker.contains("compose_rust::FileDialog::open_files().title(FILE_DIALOG_TITLE).show(move |result| {"));
         for arm in [
             "compose_rust::FileDialogResult::Chosen { paths, .. } => pick_outcome(Some(paths), true),",
             "compose_rust::FileDialogResult::Cancelled => pick_outcome(None, true),",
             "compose_rust::FileDialogResult::Unavailable => pick_outcome(None, false),",
             "PickOutcome::Draft(draft) => on_pick(draft),",
-            "PickOutcome::Say(why) => notice::post(why),",
+            "note_file_picker_unavailable();",
+            "notice::post(why);",
         ] {
             assert!(picker.contains(arm), "{arm}");
         }
-        assert!(stage.contains("let can_pick = FILE_PICKER_AVAILABLE || demo;"), "the button is off where there is no dialog");
+        // The platform answers whether it has a dialog (macOS and Windows do); the button turns
+        // off only after an "unavailable" answer, never by a `cfg` on the platform.
+        assert!(stage.contains("let can_pick = file_picker_available() || demo;"), "the button is off where there is no dialog");
+    }
+
+    #[test]
+    fn fr_l27_5_files_dropped_on_a_device_open_the_send_sheet_for_it() {
+        // `files.js` drop on `.fl-dev`: the dropped files go to that device (compose-rust#485).
+        let paths = vec!["/tmp/a.txt".to_string(), "/tmp/b.png".to_string()];
+        assert_eq!(
+            drop_draft("d1", &paths),
+            Some(SendDraft { target: Some(SendTarget::Device("d1".into())), files: paths })
+        );
+        assert_eq!(drop_draft("d1", &[]), None, "a drop with no path is a tap");
+        // Each device tile is a drop target around the clickable card.
+        let _guard = crate::app::services::test_guard();
+        fn tile() {
+            let (model, _) = sample_model();
+            let extras = sample_extras();
+            DeviceTile(&model.devices[0], extras.devices.get(&model.devices[0].id), |_| {});
+        }
+        let mut host = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(tile)));
+        let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let widgets: Vec<String> = batch
+            .iter()
+            .filter_map(|m| match m {
+                compose_rust::protocol::Mutation::Create { widget, .. } => Some(format!("{widget:?}")),
+                _ => None,
+            })
+            .collect();
+        assert!(widgets.iter().any(|w| w == "FileDropTarget"), "{widgets:?}");
+        assert!(batch.iter().any(|m| matches!(m, compose_rust::protocol::Mutation::SetProp { property: compose_rust::PropertyKind::OnFilesDropped, .. })));
     }
 
     #[test]
@@ -2176,15 +2605,15 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
         let sheet = &production[production.find("fn ShareSheet(").unwrap()..];
-        assert!(sheet.contains("share_file_card(&files, FILE_PICKER_AVAILABLE)"));
-        assert!(sheet.contains("compose_rust::FileDialog::open_files().title(FILE_DIALOG_TITLE).show("));
+        assert!(sheet.contains("share_file_card(&files, picker)"));
+        assert!(sheet.contains("pick_send_files(move |draft| picked.set(draft.files), move || answer.set(answer.get_untracked() + 1));"));
         let nodes = share_nodes((1440.0, 900.0));
         let has_picker = nodes.iter().any(|n| {
             n.0 == "Box"
                 && n.1.iter().any(|p| p == "AccessibleName=String(\"파일 고르기\")")
                 && n.1.iter().any(|p| p.starts_with("OnClick="))
         });
-        assert_eq!(has_picker, FILE_PICKER_AVAILABLE);
+        assert_eq!(has_picker, file_picker_available());
     }
 
     #[test]

@@ -5,14 +5,14 @@
 //! agent CLI --HTTPS_PROXY=http://ember:<pw>@127.0.0.1:<port>--> session proxy (this server)
 //!    CONNECT host:port ─▶ route(session)
 //!       None (main server)  ─▶ TCP connect from this server
-//!       Some(node)          ─▶ node `/egress` (SOCKS5 CONNECT, DNS on the node) ─▶ TCP target
+//!       Some(node)          ─▶ node egress work (SOCKS5 CONNECT, DNS on the node) ─▶ TCP target
 //! ```
 //!
 //! One loopback HTTP CONNECT proxy runs per session, with its own random credential (any other
 //! local process lacks it). The route is asked **on every CONNECT**, so after a computer switch
 //! new connections follow the new computer; a tunnel already open stays on the computer it was
-//! opened through until it closes or the session ends. The node side is the existing `/egress` route
-//! ([`ember_node::egress`]), so no new node API is needed. Plain `http://` proxying (absolute-URI
+//! opened through until it closes or the session ends. The node side is the egress work handler
+//! (ember-node's `egress` module), so no new node API is needed. Plain `http://` proxying (absolute-URI
 //! requests) is not supported: model providers speak HTTPS.
 
 use std::collections::HashMap;
@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use base64::Engine;
-use ember_node::client::NodeClient;
-use ember_node::egress::{self, reply, Target};
+use ember_network::work::client::WorkClient;
+use ember_network::work::socks5::{self, reply, Target};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -31,7 +31,7 @@ use crate::session::{EndHook, StartHook};
 
 /// Where a session's traffic leaves now: `Ok(None)` is this server (direct), `Ok(Some(node))`
 /// is the node of the session's current computer. Called once per CONNECT.
-pub type Route = Arc<dyn Fn(&str) -> anyhow::Result<Option<NodeClient>> + Send + Sync>;
+pub type Route = Arc<dyn Fn(&str) -> anyhow::Result<Option<WorkClient>> + Send + Sync>;
 
 const MAX_HEAD: usize = 16 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -235,7 +235,7 @@ async fn open(session_id: &str, target: &Target, route: &Route) -> Result<Box<dy
                     Target::Domain(h, p) => TcpStream::connect((h.as_str(), *p)).await,
                 }
             };
-            match tokio::time::timeout(egress::CONNECT_TIMEOUT, connect).await {
+            match tokio::time::timeout(socks5::CONNECT_TIMEOUT, connect).await {
                 Ok(Ok(s)) => {
                     let _ = s.set_nodelay(true);
                     Ok(Box::new(s))
@@ -245,14 +245,10 @@ async fn open(session_id: &str, target: &Target, route: &Route) -> Result<Box<dy
             }
         }
         Some(node) => {
-            let ws = node.egress().await.map_err(|e| ("502 Bad Gateway", format!("node /egress: {e}")))?;
-            // `bridge` copies bytes between a stream and the WebSocket; the SOCKS5 client runs
-            // on the near end, then the same stream carries the tunnel.
-            let (mut near, far) = tokio::io::duplex(64 * 1024);
-            tokio::spawn(async move {
-                let _ = egress::bridge(far, ws).await;
-            });
-            let code = tokio::time::timeout(egress::HANDSHAKE_TIMEOUT, egress::client_connect(&mut near, target, None))
+            let mut near = node.open_egress().await
+                .map_err(|e| ("502 Bad Gateway", format!("node egress work: {e}")))?
+                .into_io();
+            let code = tokio::time::timeout(socks5::HANDSHAKE_TIMEOUT, socks5::client_connect(&mut near, target, None))
                 .await
                 .map_err(|_| ("504 Gateway Timeout", "node handshake timed out".to_string()))?
                 .map_err(|e| ("502 Bad Gateway", format!("node handshake: {e:#}")))?;

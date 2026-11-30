@@ -1,0 +1,107 @@
+//! FR-L40 test (1) (#1177): where the DarkPyonix logo appears.
+//!
+//! The app bar (the console's brand block, `src/app/ui/cr/shell.rs` `Brand`) draws the simplified mark
+//! `assets/brand/mark-simple.svg`. The full logo (`mark.svg`, `mark-sm.svg`) is drawn only at the
+//! Ember editor's top left, whose `icon:mark` image `src/app/ui/editor_icons.rs` resolves. The app icon
+//! (`app-icon.svg`, `favicon.svg`) goes only to the icon bundle the release workflow packs; no
+//! screen draws it. This scans the sources as text, so it needs no renderer.
+
+use std::path::{Path, PathBuf};
+
+fn app_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Every `.rs` file under `dir`, recursively.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The source files (relative to `src/`, with `/` separators) whose text contains `needle`.
+fn files_naming(needle: &str) -> Vec<String> {
+    let src = app_dir().join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    let mut hits: Vec<String> = files
+        .iter()
+        .filter(|f| std::fs::read_to_string(f).expect("read source").contains(needle))
+        .map(|f| f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"))
+        .collect();
+    hits.sort();
+    hits
+}
+
+/// The files that may draw the full logo: the editor top bar's image resolver.
+const EDITOR_TOP_BAR: &[&str] = &["app/ui/editor_icons.rs"];
+
+#[test]
+fn fr_l40_full_logo_only_in_the_editor_top_bar() {
+    for asset in ["brand/mark.svg", "brand/mark-sm.svg"] {
+        for file in files_naming(asset) {
+            assert!(
+                EDITOR_TOP_BAR.contains(&file.as_str()),
+                "src/{file} names the full logo {asset}; only the editor's top left may draw it (FR-L40)"
+            );
+        }
+    }
+    // The editor top bar still draws it.
+    assert_eq!(files_naming("brand/mark-sm.svg"), vec!["app/ui/editor_icons.rs".to_string()]);
+    let workbench = std::fs::read_to_string(app_dir().join("src/app/ui/editor_workbench.rs")).unwrap();
+    assert!(workbench.contains("src: \"icon:mark\""), "the editor top bar lost its logo image");
+}
+
+#[test]
+fn fr_l40_app_icon_only_in_the_icon_bundle() {
+    for asset in ["brand/app-icon.svg", "brand/app-icon.png", "brand/app-icon.ico", "brand/favicon.svg"] {
+        assert!(
+            files_naming(asset).is_empty(),
+            "a screen names the app icon {asset}: {:?} (FR-L40: it is the taskbar/dock icon only)",
+            files_naming(asset)
+        );
+    }
+    // The icon bundle is Dioxus.toml's [bundle] icon: app-icon.png and app-icon.ico, rendered from
+    // app-icon.svg, which every packager reads; the release workflow passes the same PNG.
+    let dioxus = std::fs::read_to_string(app_dir().join("Dioxus.toml")).expect("Dioxus.toml");
+    assert!(
+        dioxus.contains("icon = [\"assets/brand/app-icon.png\", \"assets/brand/app-icon.ico\"]"),
+        "the package icon bundle no longer names app-icon.png and app-icon.ico"
+    );
+    let workflow = app_dir().join("../../.github/workflows/publish-release.yml");
+    let workflow = std::fs::read_to_string(workflow).expect("publish-release.yml");
+    assert!(
+        workflow.contains("ember-units/ember-client/assets/brand/app-icon.png"),
+        "the release workflow no longer packs app-icon.png"
+    );
+}
+
+#[test]
+fn fr_l40_app_bar_draws_the_simplified_mark() {
+    assert_eq!(files_naming("brand/mark-simple.svg"), vec!["app/ui/shell.rs".to_string()]);
+    let cr_shell = std::fs::read_to_string(app_dir().join("src/app/ui/cr/shell.rs")).unwrap();
+    let start = cr_shell.find("pub fn Brand(").expect("the app bar's Brand block");
+    let end = start + cr_shell[start..].find("\n}\n").expect("end of Brand");
+    let brand = &cr_shell[start..end];
+    assert!(brand.contains("brand_mark_doc("), "the app bar does not draw the simplified mark");
+    assert!(!brand.contains("MARK_SM_SVG") && !brand.contains("mark_svg_for"), "the app bar draws the full logo");
+}
+
+#[test]
+fn fr_l40_brand_assets_are_svg() {
+    let brand = app_dir().join("assets/brand");
+    for name in ["mark-simple.svg", "mark.svg", "mark-sm.svg", "app-icon.svg", "favicon.svg"] {
+        let svg = std::fs::read_to_string(brand.join(name)).expect(name);
+        assert!(svg.trim_start().starts_with("<svg"), "{name} is not an SVG");
+        assert!(svg.contains("</svg>"), "{name} is not closed");
+    }
+    // The simplified mark is one flat colour the app tints (no gradient of the full logo).
+    let simple = std::fs::read_to_string(brand.join("mark-simple.svg")).unwrap();
+    assert!(simple.contains("currentColor"));
+    assert!(!simple.contains("linearGradient"));
+}

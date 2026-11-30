@@ -26,7 +26,8 @@ use crate::core::wire::{
     SessionRecord, SessionStatus, StoredEvent, TurnOutcome,
 };
 
-use crate::app::server::{Account, ChatGptAccount, CreateSession};
+use crate::core::api::{Account, ChatGptAccount};
+use crate::core::wire::NewSession;
 
 /// The switch the demo launch sets (the server and the editor read the same one).
 pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
@@ -51,7 +52,7 @@ pub fn unavailable(demo_active: bool) -> Option<&'static str> {
 
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
-pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::app::server::IdeLaunch {
+pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::core::api::IdeLaunch {
     ide_launch_with(session, project, cwd, demo_ose_from_env())
 }
 
@@ -78,8 +79,8 @@ pub fn ide_launch_with(
     project: &str,
     cwd: &str,
     ose: Option<crate::core::wire::EmberOseConnection>,
-) -> crate::app::server::IdeLaunch {
-    use crate::app::server::{IdeComputer, IdeLaunch, IdeTarget};
+) -> crate::core::api::IdeLaunch {
+    use crate::core::api::{EditorDefaultIde, IdeComputer, IdeLaunch, IdeTarget};
     let target = |kind: &str, available: bool| IdeTarget {
         kind: kind.to_string(),
         available,
@@ -110,8 +111,9 @@ pub fn ide_launch_with(
             target("vscode", false),
             target("gateway", false),
         ],
-        // The demo has no editor settings record: the chooser opens until a pick (FR-W7b).
-        default_ide: None,
+        // The demo has no editor settings record, so its computer has a fresh server's
+        // `default_ide`, as the server sends it then (FR-W7b).
+        default_ide: EditorDefaultIde::Ember,
     }
 }
 
@@ -218,8 +220,57 @@ pub fn usage(now: i64) -> Vec<DailyUsage> {
 /// The 14-day token summary of `GET /api/usage/summary` for the demo, oldest day first, with
 /// sample numbers. The cost stays unknown, as on the server.
 /// The Home GitHub card's sample in the demo (FR-L35). The card marks it (예시).
-pub fn github_state() -> crate::app::ui::home::GithubState {
-    crate::app::ui::home::sample_github_state(crate::app::ui::home::GithubSampleKind::Ok)
+pub fn github_state() -> crate::app::ui::github_card::GithubState {
+    crate::app::ui::github_card::sample_github_state(crate::app::ui::github_card::GithubSampleKind::Ok)
+}
+
+/// The Tools screen's catalog in the demo (FR-L38): the mockup's tools (`data.js`
+/// `EMBER_DEMO.integrations` and `EMBER_DEMO.tools`), with its defaults and its settings moved
+/// onto the demo's two projects, its two agent kinds (`claude-code`, `codex`) and its sessions
+/// (`demo-s1` to `demo-s9`). The screen marks it (예시).
+pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
+    use crate::core::api::ToolMode::{Allow, Ask, Deny};
+    use crate::core::api::{ToolAccess, ToolEntry, ToolMode, ToolsCatalog};
+    type Lv<'a> = &'a [(&'a str, ToolMode)];
+    let map = |v: Lv| -> std::collections::BTreeMap<String, ToolMode> { v.iter().map(|(k, m)| (k.to_string(), *m)).collect() };
+    let tool = |id: &str, name: &str, state: &str, detail: &str, def: ToolMode, projects: Lv, agents: Lv, sessions: Lv| ToolEntry {
+        id: id.into(),
+        name: name.into(),
+        access: ToolAccess { default: def, projects: map(projects), agents: map(agents), sessions: map(sessions) },
+        status_path: None,
+        state: Some(state.into()),
+        detail: Some(detail.into()),
+    };
+    const P1: &str = "demo-project";
+    const P2: &str = "second-project";
+    const CC: &str = "claude-code";
+    const CX: &str = "codex";
+    ToolsCatalog {
+        integrations: vec![
+            ToolEntry {
+                status_path: Some("/api/integrations/github".into()),
+                ..tool("github", "GitHub", "on", "DarkPyonix · 1분 전 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[], &[("demo-s4", Ask), ("demo-s9", Deny)])
+            },
+            tool("calendar", "Google 캘린더", "on", "ncmnd13 · 5분 전 동기화", Deny, &[(P1, Ask)], &[], &[("demo-s5", Allow)]),
+            tool("slack", "Slack", "on", "darkpyonix · 방금 동기화", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[]),
+            tool("discord", "Discord", "off", "연결 안 됨", Deny, &[], &[], &[]),
+            tool("mail", "Gmail", "warn", "me@example.com · 2일 전 동기화", Deny, &[(P2, Ask)], &[(CC, Ask)], &[("demo-s5", Allow)]),
+            tool("linear", "Linear", "off", "연결 안 됨", Deny, &[], &[], &[]),
+        ],
+        mcp_servers: vec![
+            tool("playwright", "Playwright", "on", "stdio · npx @playwright/mcp · 도구 21개", Ask, &[(P1, Allow)], &[], &[("demo-s2", Deny), ("demo-s1", Allow)]),
+            tool("github-mcp", "GitHub MCP", "on", "http · https://api.githubcopilot.com/mcp · 도구 38개", Ask, &[(P1, Allow), (P2, Allow)], &[], &[]),
+            tool("postgres", "Postgres (읽기 전용)", "warn", "stdio · uv run mcp-server-postgres · 도구 4개", Deny, &[(P2, Ask)], &[(CX, Deny)], &[("demo-s3", Allow)]),
+            tool("figma", "Figma", "off", "http · http://127.0.0.1:3845/mcp · 도구 7개", Deny, &[(P1, Ask)], &[], &[("demo-s2", Allow)]),
+        ],
+        clis: vec![
+            tool("gh", "gh", "on", "2.62.0 · /opt/homebrew/bin/gh · 서버 로그인 DarkPyonix", Allow, &[], &[], &[("demo-s4", Ask)]),
+            tool("gcloud", "gcloud", "on", "497.0.0 · ~/google-cloud-sdk/bin/gcloud · 서버 로그인 ncmnd13", Deny, &[(P2, Ask)], &[], &[("demo-s6", Allow)]),
+            tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
+            tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
+            tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
+        ],
+    }
 }
 
 pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
@@ -441,6 +492,9 @@ pub fn metrics_sample(now_ms: u64) -> crate::core::api::MetricsSample {
         power_reason: None,
         // The `claude` process is the first demo member's agent.
         sessions: vec![SessionProcess { pid: pid(1), session: "demo-s1".into() }],
+        // A Mac: the node reads no fans there (FR-X7c).
+        fans: Vec::new(),
+        fan_reason: Some("fan speed is not collected: this OS offers no fan reading to an unprivileged process through a public interface".into()),
     }
 }
 
@@ -457,14 +511,97 @@ pub fn computers() -> Vec<Computer> {
             name: "이 컴퓨터".into(),
             reachability: Reachability::Online,
             projects: vec!["demo-project".into(), "second-project".into()],
+            os: Some("macOS 15.2".into()),
+            kinds: vec!["common_agent".into()],
         },
         Computer {
             id: "studio".into(),
             name: "스튜디오 PC".into(),
             reachability: Reachability::Offline,
             projects: Vec::new(),
+            ..Default::default()
         },
     ]
+}
+
+/// The demo's computer load (FR-X7a): the local computer's CPU and memory from the demo
+/// sample; the studio PC is offline.
+pub fn computer_load(now_ms: u64) -> Vec<crate::core::api::ComputerLoad> {
+    let s = metrics_sample(now_ms);
+    let memory_percent = s.memory.as_ref().map(|m| (m.used_bytes as f64 / m.total_bytes as f64 * 100.0) as f32);
+    vec![
+        crate::core::api::ComputerLoad {
+            computer_id: "local".into(),
+            reachable: true,
+            cpu_percent: s.cpu.total_percent,
+            memory_percent,
+            error: None,
+        },
+        crate::core::api::ComputerLoad {
+            computer_id: "studio".into(),
+            reachable: false,
+            error: Some("연결이 끊겼습니다".into()),
+            ..Default::default()
+        },
+    ]
+}
+
+/// The demo's latest activity per session (FR-S17), as `GET /api/sessions/activity` would give
+/// it for the demo transcripts: the two members waiting on an approval show its request line,
+/// the others their last message, and `demo-s9` (just added, no message) has none.
+pub fn activities(now: i64) -> Vec<crate::core::wire::SessionActivity> {
+    let act = |id: &str, kind: &str, text: &str, ago: i64| crate::core::wire::SessionActivity {
+        session_id: id.into(),
+        kind: kind.into(),
+        text: text.into(),
+        at: now - ago,
+    };
+    vec![
+        act("demo-s1", "approval", "cargo test --locked", 0),
+        act("demo-s2", "agent_message", "README.md 에 실행 방법을 추가했습니다.", 600_000),
+        act("demo-s3", "agent_message", "스크립트를 확인하고 있습니다.", 60_000),
+        act("demo-s4", "agent_message", "초안을 작성했습니다.", 900_000),
+        act("demo-s5", "agent_message", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
+        act("demo-s6", "approval", "git status", 120_000),
+        act("demo-s7", "agent_message", "의존성을 갱신했습니다.", 1_800_000),
+        act("demo-s8", "agent_message", "캐시 키를 살펴보고 있습니다.", 240_000),
+    ]
+}
+
+/// The activity a demo event sets, as the server's push carries it (FR-S17): a message or an
+/// approval request; other events leave the line as it is.
+fn demo_activity(ev: &StoredEvent) -> Option<crate::core::wire::SessionActivity> {
+    let (kind, text) = match &ev.event {
+        AgentEvent::UserMessage { text } => ("user_message", text.clone()),
+        AgentEvent::AssistantMessage { text } => ("agent_message", text.clone()),
+        AgentEvent::ApprovalRequested { tool, input, .. } => {
+            ("approval", input.get("command").and_then(|c| c.as_str()).map(str::to_string).unwrap_or_else(|| tool.clone()))
+        }
+        _ => return None,
+    };
+    Some(crate::core::wire::SessionActivity { session_id: ev.session_id.clone(), kind: kind.into(), text, at: ev.at })
+}
+
+/// The demo's sub-agent threads (FR-S16): two threads under `demo-s1` (Claude Code), none
+/// elsewhere. A Codex member is not `supported`.
+pub fn subagents(session_id: &str) -> crate::core::api::SubAgents {
+    use crate::core::api::{SubAgentThread, SubAgents};
+    let claude = !matches!(session_id, "demo-s3" | "demo-s5" | "demo-s7" | "demo-s9");
+    let thread = |id: &str, kind: &str, what: &str, status: &str| SubAgentThread {
+        task_id: id.into(),
+        call_id: None,
+        agent_type: Some(kind.into()),
+        description: Some(what.into()),
+        status: status.into(),
+        started_at: 0,
+        updated_at: 0,
+    };
+    let threads = if session_id == "demo-s1" {
+        vec![thread("t1", "Explore", "proxy router", "completed"), thread("t2", "general-purpose", "단위 테스트", "running")]
+    } else {
+        Vec::new()
+    };
+    SubAgents { session_id: session_id.into(), supported: claude, threads }
 }
 
 /// The listening ports of the demo computer (FR-P7): two LAN ports and one loopback port, so the
@@ -481,6 +618,38 @@ pub fn ports() -> crate::core::api::Ports {
 
 /// The address the demo computer's ports are served on.
 pub const DEMO_HOST: &str = "192.168.0.10";
+
+/// The demo's model list, in the shape of `GET /api/agents/models` (FR-L20e). Demo data only.
+pub fn agent_models() -> Vec<crate::core::api::AgentModels> {
+    use crate::core::api::{AgentModelInfo, AgentModels};
+    let m = |id: &str, name: &str, efforts: &[&str], d: Option<&str>| AgentModelInfo {
+        id: id.into(),
+        name: name.into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        default_effort: d.map(str::to_string),
+    };
+    let three = ["High", "Medium", "Low"];
+    let agent = |name: &str, models: Vec<AgentModelInfo>| AgentModels { agent: name.into(), models, modes: Vec::new(), error: None };
+    vec![
+        agent(
+            "claude-code",
+            vec![
+                m("opus", "Opus 5.5", &three, Some("High")),
+                m("sonnet", "Sonnet 5.5", &three, Some("High")),
+                m("haiku", "Haiku 5.5", &three, Some("High")),
+            ],
+        ),
+        agent(
+            "codex",
+            vec![
+                m("gpt-5", "GPT-5", &three, Some("Medium")),
+                m("gpt-5-codex", "GPT-5 Codex", &three, Some("Medium")),
+                m("gpt-5-mini", "GPT-5 mini", &three, Some("Medium")),
+            ],
+        ),
+        agent("gemini", vec![m("gemini-2.5-pro", "Gemini Pro", &[], None), m("gemini-2.5-flash", "Gemini Flash", &[], None)]),
+    ]
+}
 
 pub fn agents() -> Vec<DetectedAgent> {
     vec![
@@ -514,6 +683,7 @@ pub fn accounts() -> Vec<Account> {
             status: "signed_in".into(),
             is_default: true,
             limited: false,
+            used_percent_now: Some(42),
         },
         Account {
             id: "demo-codex".into(),
@@ -522,6 +692,7 @@ pub fn accounts() -> Vec<Account> {
             status: "signed_in".into(),
             is_default: false,
             limited: false,
+            used_percent_now: None,
         },
     ]
 }
@@ -770,14 +941,14 @@ fn seed_events(now: i64) -> HashMap<String, Vec<StoredEvent>> {
     let mut events = HashMap::new();
     events.insert("demo-s1".to_string(), script_waiting(now));
     events.insert("demo-s2".to_string(), script_done(now - 600_000));
-    let brief: [(&str, SessionStatus, &str, &str, i64); 7] = [
+    // demo-s9 was just added and has no transcript yet.
+    let brief: [(&str, SessionStatus, &str, &str, i64); 6] = [
         ("demo-s3", SessionStatus::Running, "빌드 스크립트가 맞는지 점검해 줘", "스크립트를 확인하고 있습니다.", 60_000),
         ("demo-s4", SessionStatus::Finished, "릴리스 노트 초안을 써 줘", "초안을 작성했습니다.", 900_000),
         ("demo-s5", SessionStatus::Failed, "플레이크가 나는 테스트를 조사해 줘", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
         ("demo-s6", SessionStatus::WaitingForApproval, "문서 링크를 정리해 줘", "링크 상태를 확인하겠습니다.", 120_000),
         ("demo-s7", SessionStatus::Finished, "의존성을 업데이트해 줘", "의존성을 갱신했습니다.", 1_800_000),
         ("demo-s8", SessionStatus::Running, "CI 캐시를 정리해 줘", "캐시 키를 살펴보고 있습니다.", 240_000),
-        ("demo-s9", SessionStatus::Finished, "로그 형식을 통일해 줘", "로그 형식을 맞췄습니다.", 2_400_000),
     ];
     for (id, status, prompt, reply, ago) in brief {
         events.insert(id.to_string(), script_brief(id, status, prompt, reply, now - ago));
@@ -926,7 +1097,8 @@ impl DemoSource {
                 "second-project",
                 "codex",
                 "로그 형식 통일",
-                SessionStatus::Finished,
+                // Just added: no message yet, so its row shows no activity (FR-S17).
+                SessionStatus::Idle,
                 now - 2_400_000,
                 n("demo-s9"),
             ),
@@ -940,6 +1112,7 @@ impl DemoSource {
             Input::SessionsLoaded(self.sessions(now)),
             Input::ProjectsLoaded(projects()),
             Input::ComputersLoaded(computers()),
+            Input::ActivitiesLoaded(activities(now)),
             Input::TeamLoaded { session_id: "demo-s3".into(), team: Some(second_team()) },
             Input::Connection(ConnectionState::Connected),
         ]
@@ -979,7 +1152,8 @@ impl DemoSource {
             .entry(id.to_string())
             .or_default()
             .push(ev.clone());
-        client.apply(Input::Push(Push::Event { status, event: ev }));
+        let activity = demo_activity(&ev);
+        client.apply(Input::Push(Push::Event { status, event: ev, activity }));
     }
 
     /// A message the user sent: the demo answers with a fixed line.
@@ -1061,7 +1235,7 @@ impl DemoSource {
     }
 
     /// A new session, kept in this run only.
-    pub fn create_session(&self, client: &Client, body: &CreateSession) -> SessionRecord {
+    pub fn create_session(&self, client: &Client, body: &NewSession) -> SessionRecord {
         let n = {
             let mut c = self.created.lock().unwrap();
             *c += 1;
@@ -1083,6 +1257,10 @@ impl DemoSource {
         }
         rec.model = body.model.clone();
         client.apply(Input::SessionLoaded(rec.clone()));
+        // As the server does for a bypass session (FR-L16a).
+        if body.mode.as_deref() == Some("bypass") {
+            client.apply(Input::ApproveAllLoaded { session_id: rec.id.clone(), enabled: true });
+        }
         rec
     }
 
@@ -1266,18 +1444,18 @@ fn demo_log(now: i64) -> Vec<Value> {
 /// first parent; the last row is the root commit.
 type DemoCommitFile = (&'static str, Option<&'static str>, &'static str, u64, u64, bool);
 const DEMO_COMMIT_FILES: &[&[DemoCommitFile]] = &[
-    &[("ember/node/src/git_log.rs", None, "added", 85, 0, false), ("ember/node/tests/git_log.rs", None, "added", 120, 0, false), ("ember/server/src/api/git.rs", None, "modified", 3, 1, false)],
-    &[("ember/app/src/ui/vcs.rs", None, "modified", 18, 6, false), ("ember/app/src/ui/cr/vcs.rs", None, "modified", 9, 2, false)],
+    &[("ember-units/ember-node/src/git_log.rs", None, "added", 85, 0, false), ("ember-units/ember-node/tests/git_log.rs", None, "added", 120, 0, false), ("ember-units/ember-server/src/api/git.rs", None, "modified", 3, 1, false)],
+    &[("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 18, 6, false), ("ember-units/ember-client/src/app/ui/cr/vcs.rs", None, "modified", 9, 2, false)],
     &[("docs/SPEC.md", None, "modified", 14, 2, false), ("AGENTS.md", None, "modified", 4, 1, false), ("docs/INTENT.md", None, "modified", 6, 0, false)],
-    &[("ember/node/tests/git_log.rs", None, "modified", 22, 0, false), ("ember/node/src/git.rs", None, "modified", 2, 0, false)],
-    &[("ember/app/src/ui/hunks.rs", None, "added", 58, 0, false), ("ember/app/src/ui/vcs.rs", None, "modified", 53, 10, false), ("ember/node/src/git.rs", None, "modified", 30, 4, false)],
-    &[("ember/app/src/ui/hunks.rs", None, "added", 58, 0, false), ("ember/app/src/ui/vcs.rs", None, "modified", 12, 3, false)],
-    &[("ember/node/src/git.rs", None, "modified", 88, 131, false), ("ember/node/src/git_status.rs", None, "added", 140, 0, false)],
-    &[("ember/node/src/git.rs", None, "modified", 9, 3, false), ("ember/node/tests/git_api.rs", None, "modified", 31, 0, false), ("docs/notes.md", Some("docs/old-notes.md"), "renamed", 2, 1, false)],
-    &[("Cargo.lock", None, "modified", 120, 118, false), ("ember/node/Cargo.toml", None, "modified", 3, 3, false), ("ember/app/assets/icon.png", None, "modified", 0, 0, true)],
-    &[("ember/node/src/git.rs", None, "modified", 64, 2, false), ("ember/client/src/api.rs", None, "modified", 11, 0, false)],
-    &[("ember/node/src/git.rs", None, "modified", 140, 0, false), ("ember/app/src/ui/vcs.rs", None, "modified", 33, 5, false), ("ember/node/src/old_commit.rs", None, "deleted", 0, 40, false)],
-    &[("README.md", None, "added", 20, 0, false), ("Cargo.toml", None, "added", 12, 0, false), ("ember/node/src/main.rs", None, "added", 45, 0, false), (".gitignore", None, "added", 6, 0, false)],
+    &[("ember-units/ember-node/tests/git_log.rs", None, "modified", 22, 0, false), ("ember-units/ember-node/src/git.rs", None, "modified", 2, 0, false)],
+    &[("ember-units/ember-client/src/app/ui/hunks.rs", None, "added", 58, 0, false), ("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 53, 10, false), ("ember-units/ember-node/src/git.rs", None, "modified", 30, 4, false)],
+    &[("ember-units/ember-client/src/app/ui/hunks.rs", None, "added", 58, 0, false), ("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 12, 3, false)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 88, 131, false), ("ember-units/ember-node/src/git_status.rs", None, "added", 140, 0, false)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 9, 3, false), ("ember-units/ember-node/tests/git_api.rs", None, "modified", 31, 0, false), ("docs/notes.md", Some("docs/old-notes.md"), "renamed", 2, 1, false)],
+    &[("Cargo.lock", None, "modified", 120, 118, false), ("ember-units/ember-node/Cargo.toml", None, "modified", 3, 3, false), ("ember-units/ember-client/assets/icon.png", None, "modified", 0, 0, true)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 64, 2, false), ("ember-units/ember-client/src/core/api.rs", None, "modified", 11, 0, false)],
+    &[("ember-units/ember-node/src/git.rs", None, "modified", 140, 0, false), ("ember-units/ember-client/src/app/ui/vcs.rs", None, "modified", 33, 5, false), ("ember-units/ember-node/src/old_commit.rs", None, "deleted", 0, 40, false)],
+    &[("README.md", None, "added", 20, 0, false), ("Cargo.toml", None, "added", 12, 0, false), ("ember-units/ember-node/src/main.rs", None, "added", 45, 0, false), (".gitignore", None, "added", 6, 0, false)],
 ];
 
 /// An error answer of a demo git route: the status and the `ErrorBody` fields.
@@ -1457,7 +1635,7 @@ fn demo_conflicts() -> Vec<DemoConflict> {
     };
     vec![
         DemoConflict {
-            path: "ember/app/src/ui/cr/shell.rs".into(),
+            path: "ember-units/ember-client/src/app/ui/cr/shell.rs".into(),
             blocks: vec![
                 common("use compose_rust::ui as cu;\n"),
                 block("use crate::ui::vcs::Section;\n", "use crate::ui::vcs::{Section, SectionNav};\n"),
@@ -1535,7 +1713,7 @@ impl GitState {
             staged,
             unstaged,
         };
-        let vcs = "ember/app/src/ui/vcs.rs";
+        let vcs = "ember-units/ember-client/src/app/ui/vcs.rs";
         GitState {
             current: "feat/git-api".into(),
             branches: vec![
@@ -1556,7 +1734,7 @@ impl GitState {
                     ],
                 ),
                 f(
-                    "ember/server/src/git.rs",
+                    "ember-units/ember-server/src/git.rs",
                     None,
                     Kind::New,
                     vec![hunk("@@ -0,0 +1,6 @@", &["+//! Git routes (FR-G4).", "+", "+pub fn routes() -> Vec<&'static str> {", "+    vec![\"status\", \"diff\"]", "+}", "+"])],
@@ -1570,14 +1748,14 @@ impl GitState {
                     vec![hunk("@@ -0,0 +1,4 @@", &["+# Git", "+", "+노드가 git CLI로 저장소를 읽습니다.", "+"])],
                 ),
                 f(
-                    "ember/app/src/ui/diff_view.rs",
-                    Some("ember/app/src/ui/review.rs"),
+                    "ember-units/ember-client/src/app/ui/diff_view.rs",
+                    Some("ember-units/ember-client/src/app/ui/review.rs"),
                     Kind::Renamed,
                     vec![],
                     vec![hunk("@@ -1,4 +1,4 @@", &["-//! The review view.", "+//! The diff view.", " ", " use dioxus_compose::prelude::*;", " "])],
                 ),
                 f(
-                    "ember/app/src/legacy.rs",
+                    "ember-units/ember-client/src/app/legacy.rs",
                     None,
                     Kind::Deleted,
                     vec![],
@@ -1601,7 +1779,7 @@ impl GitState {
                     unstaged: vec![hunk("@@ -1,1 +1,2 @@", &[" //! demo", &format!("+{line}")])],
                 };
                 vec![
-                    DemoStash { message: "세션 shim 작업 중".into(), branch: "feat/git-api".into(), time: now - 60 * 40, files: vec![held("ember/node/src/shim.rs", "// wip")] },
+                    DemoStash { message: "세션 shim 작업 중".into(), branch: "feat/git-api".into(), time: now - 60 * 40, files: vec![held("ember-units/ember-node/src/shim.rs", "// wip")] },
                     DemoStash { message: "릴리스 문서 초안".into(), branch: "main".into(), time: now - 86_400 * 2, files: vec![held("docs/RELEASE.md", "초안")] },
                 ]
             },
@@ -2188,7 +2366,7 @@ fn demo_head_sha(number: u64) -> String {
     format!("{:040x}", 0xdec0de00_0000_0000u64 + number)
 }
 
-/// The merge gate of FR-L19 with the node's Korean texts (`ember/node/src/git_prs.rs`).
+/// The merge gate of FR-L19 with the node's Korean texts (`ember-units/ember-node/src/git_prs.rs`).
 fn demo_gate(state: &str, draft: bool, review: &str, checks: (u32, u32, u32)) -> Value {
     let (can, reason) = if state == "merged" {
         (false, "이미 병합되었습니다.".to_string())
@@ -2309,7 +2487,7 @@ mod tests {
             ose_commit: None,
         };
         let l = ide_launch_with("s", "p", "/w", Some(ose));
-        let c = crate::app::server::IdeLaunch::editor_connection(Some(&Ok(l)));
+        let c = crate::app::ide::editor_connection(Some(&Ok(l)));
         assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:18765"));
         assert_eq!(c.computer, None, "the demo has no computer id, so the editor must not try a terminal relay");
         let none = ide_launch_with("s", "p", "/w", None);
@@ -2418,7 +2596,7 @@ mod tests {
             l.target("gateway").unwrap().reason.as_deref(),
             Some(UNAVAILABLE)
         );
-        let (p, f) = crate::app::server::IdeLaunch::editor_target(Some(&Ok(l)));
+        let (p, f) = crate::app::ide::editor_target(Some(&Ok(l)));
         assert_eq!(
             (p.as_str(), f.as_str()),
             ("demo-project", "C:/demo/demo-project")
@@ -2863,7 +3041,7 @@ mod tests {
         assert_eq!(b["line"], 2);
         assert!(b["commit"]["sha"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(b["commit"]["summary"].is_string());
-        let changed = gs(&d, "blame", json!({ "path": "ember/app/src/ui/vcs.rs", "line": 1 })).unwrap();
+        let changed = gs(&d, "blame", json!({ "path": "ember-units/ember-client/src/app/ui/vcs.rs", "line": 1 })).unwrap();
         assert_eq!(changed["commit"], Value::Null);
         let unsaved = gs(&d, "blame", json!({ "path": "README.md", "line": 1, "contents": "x" })).unwrap();
         assert_eq!(unsaved["commit"], Value::Null);
@@ -2912,7 +3090,7 @@ mod tests {
         gs(&d, "stash/pop", json!({ "index": 0 })).unwrap();
         assert_eq!(stash_list(&d).len(), 1);
         assert_eq!(stash_list(&d)[0]["message"], "릴리스 문서 초안");
-        assert!(!file(&status(&d), "ember/node/src/shim.rs").is_null());
+        assert!(!file(&status(&d), "ember-units/ember-node/src/shim.rs").is_null());
     }
 
     #[test]
@@ -2999,12 +3177,12 @@ mod tests {
         let files = st["files"].as_array().unwrap();
         assert!((4..=6).contains(&files.len()));
         let ch = |p: &str| (file(&st, p)["index"].as_str().unwrap().to_string(), file(&st, p)["worktree"].as_str().unwrap().to_string());
-        assert_eq!(ch("ember/app/src/ui/vcs.rs"), ("M".into(), "M".into()));
-        assert_eq!(ch("ember/server/src/git.rs"), ("A".into(), ".".into()));
+        assert_eq!(ch("ember-units/ember-client/src/app/ui/vcs.rs"), ("M".into(), "M".into()));
+        assert_eq!(ch("ember-units/ember-server/src/git.rs"), ("A".into(), ".".into()));
         assert_eq!(ch("docs/GIT.md"), ("?".into(), "?".into()));
-        assert_eq!(ch("ember/app/src/ui/diff_view.rs").0, "R");
-        assert_eq!(file(&st, "ember/app/src/ui/diff_view.rs")["old_path"], "ember/app/src/ui/review.rs");
-        assert_eq!(ch("ember/app/src/legacy.rs"), (".".into(), "D".into()));
+        assert_eq!(ch("ember-units/ember-client/src/app/ui/diff_view.rs").0, "R");
+        assert_eq!(file(&st, "ember-units/ember-client/src/app/ui/diff_view.rs")["old_path"], "ember-units/ember-client/src/app/ui/review.rs");
+        assert_eq!(ch("ember-units/ember-client/src/app/legacy.rs"), (".".into(), "D".into()));
     }
 
     #[test]
@@ -3029,16 +3207,16 @@ mod tests {
     fn git_diff_has_hunks_for_staged_unstaged_and_deleted() {
         let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
         let p = |staged: bool, path: Option<&str>| gs(&d, "diff", json!({"path": path, "staged": staged})).unwrap()["patch"].as_str().unwrap().to_string();
-        let un = p(false, Some("ember/app/src/ui/vcs.rs"));
+        let un = p(false, Some("ember-units/ember-client/src/app/ui/vcs.rs"));
         assert_eq!(un.matches("\n@@ ").count() + usize::from(un.starts_with("@@")), 2);
         assert!(un.contains("@@ -140,0 +141,3 @@"));
-        let st = p(true, Some("ember/app/src/ui/vcs.rs"));
+        let st = p(true, Some("ember-units/ember-client/src/app/ui/vcs.rs"));
         assert_eq!(st.matches("\n@@ ").count(), 1);
-        assert!(p(false, Some("ember/app/src/legacy.rs")).contains("deleted file mode"));
-        assert!(p(true, Some("ember/server/src/git.rs")).contains("--- /dev/null"));
+        assert!(p(false, Some("ember-units/ember-client/src/app/legacy.rs")).contains("deleted file mode"));
+        assert!(p(true, Some("ember-units/ember-server/src/git.rs")).contains("--- /dev/null"));
         let all = p(false, None);
-        assert!(all.contains("diff --git a/docs/GIT.md") && all.contains("diff --git a/ember/app/src/legacy.rs"));
-        assert!(!all.contains("ember/server/src/git.rs"));
+        assert!(all.contains("diff --git a/docs/GIT.md") && all.contains("diff --git a/ember-units/ember-client/src/app/legacy.rs"));
+        assert!(!all.contains("ember-units/ember-server/src/git.rs"));
     }
 
     #[test]
@@ -3058,14 +3236,14 @@ mod tests {
         gs(&d, "unstage", json!({"paths": ["docs/GIT.md"]})).unwrap();
         assert_eq!(file(&status(&d), "docs/GIT.md")["index"], "?");
         // Stage one hunk by patch, leaving the other unstaged, then reverse it.
-        let patch = "diff --git a/ember/app/src/ui/vcs.rs b/ember/app/src/ui/vcs.rs\n--- a/ember/app/src/ui/vcs.rs\n+++ b/ember/app/src/ui/vcs.rs\n@@ -140,0 +141,3 @@ impl Section {\n+    pub fn demo(self) -> bool {\n+        true\n+    }\n";
+        let patch = "diff --git a/ember-units/ember-client/src/app/ui/vcs.rs b/ember-units/ember-client/src/app/ui/vcs.rs\n--- a/ember-units/ember-client/src/app/ui/vcs.rs\n+++ b/ember-units/ember-client/src/app/ui/vcs.rs\n@@ -140,0 +141,3 @@ impl Section {\n+    pub fn demo(self) -> bool {\n+        true\n+    }\n";
         gs(&d, "apply", json!({"patch": patch, "reverse": false})).unwrap();
-        let staged = gs(&d, "diff", json!({"path": "ember/app/src/ui/vcs.rs", "staged": true})).unwrap();
+        let staged = gs(&d, "diff", json!({"path": "ember-units/ember-client/src/app/ui/vcs.rs", "staged": true})).unwrap();
         assert!(staged["patch"].as_str().unwrap().contains("@@ -140,0 +141,3 @@"));
-        let unstaged = gs(&d, "diff", json!({"path": "ember/app/src/ui/vcs.rs", "staged": false})).unwrap();
+        let unstaged = gs(&d, "diff", json!({"path": "ember-units/ember-client/src/app/ui/vcs.rs", "staged": false})).unwrap();
         assert!(!unstaged["patch"].as_str().unwrap().contains("@@ -140,0 +141,3 @@"));
         gs(&d, "apply", json!({"patch": patch, "reverse": true})).unwrap();
-        let again = gs(&d, "diff", json!({"path": "ember/app/src/ui/vcs.rs", "staged": false})).unwrap();
+        let again = gs(&d, "diff", json!({"path": "ember-units/ember-client/src/app/ui/vcs.rs", "staged": false})).unwrap();
         assert!(again["patch"].as_str().unwrap().contains("@@ -140,0 +141,3 @@"));
         let err = gs(&d, "apply", json!({"patch": patch, "reverse": true})).unwrap_err();
         assert_eq!(err.status, 409);
@@ -3081,9 +3259,9 @@ mod tests {
         let st = status(&d);
         assert_eq!(st["ahead"], 3);
         // The staged added file is gone from the list as a change; the unstaged parts remain.
-        assert!(file(&st, "ember/server/src/git.rs").is_null());
-        assert_eq!(file(&st, "ember/app/src/ui/vcs.rs")["index"], ".");
-        assert_eq!(file(&st, "ember/app/src/ui/vcs.rs")["worktree"], "M");
+        assert!(file(&st, "ember-units/ember-server/src/git.rs").is_null());
+        assert_eq!(file(&st, "ember-units/ember-client/src/app/ui/vcs.rs")["index"], ".");
+        assert_eq!(file(&st, "ember-units/ember-client/src/app/ui/vcs.rs")["worktree"], "M");
         assert!(st["files"].as_array().unwrap().iter().all(|f| f["index"] != "A" && f["index"] != "M"));
         // Nothing staged now: a plain commit is a conflict, an amend is allowed and keeps ahead.
         assert_eq!(gs(&d, "commit", json!({"summary": "x"})).unwrap_err().status, 409);
@@ -3129,10 +3307,40 @@ mod tests {
         d.reset(&s.client, 0);
         let st = status(&d);
         assert_eq!((st["branch"].as_str().unwrap(), st["ahead"].as_u64().unwrap()), ("feat/git-api", 2));
-        assert_eq!(file(&st, "ember/server/src/git.rs")["index"], "A");
+        assert_eq!(file(&st, "ember-units/ember-server/src/git.rs")["index"], "A");
         // Each project has its own repository.
         gs(&d, "checkout", json!({"branch": "main"})).unwrap();
         assert_eq!(d.git("second-project", "status", &json!({})).unwrap()["branch"], "feat/git-api");
+    }
+
+    #[test]
+    fn fr_s17_demo_activity_matches_the_demo_sessions() {
+        let now = 1_788_000_000_000;
+        let data = tempfile::tempdir().unwrap();
+        let demo = DemoSource::new(now, data.path().to_path_buf());
+        let mut st = State::new();
+        for i in demo.inputs(now) {
+            st.apply(i);
+        }
+        // The members waiting on an approval show its request; demo-s9 was just added.
+        for id in ["demo-s1", "demo-s6"] {
+            assert_eq!(st.activity(id).unwrap().kind, "approval", "{id}");
+            assert_eq!(st.session(id).unwrap().record.status, SessionStatus::WaitingForApproval);
+        }
+        assert!(st.activity("demo-s9").is_none());
+        assert!(demo.events_for("demo-s9").is_empty(), "no message, so no activity");
+        assert_eq!(st.activity("demo-s3").unwrap().kind, "agent_message");
+        // Each line is what the demo transcript ends with.
+        for a in activities(now) {
+            let ev = demo.events_for(&a.session_id);
+            let last = ev.iter().rev().find_map(|e| match &e.event {
+                AgentEvent::UserMessage { text } | AgentEvent::AssistantMessage { text } => Some(text.clone()),
+                _ => None,
+            });
+            if a.kind != "approval" {
+                assert_eq!(last.as_deref(), Some(a.text.as_str()), "{}", a.session_id);
+            }
+        }
     }
 
     #[test]
@@ -3222,7 +3430,8 @@ mod tests {
         let demo = DemoSource::new(now, std::env::temp_dir());
         for s in demo.sessions(now) {
             let ev = demo.events_for(&s.id);
-            assert!(!ev.is_empty(), "{} has a transcript", s.id);
+            // demo-s9 is the just-added member with no message yet (FR-S17).
+            assert_eq!(ev.is_empty(), s.id == "demo-s9", "{} transcript presence", s.id);
             assert_eq!(ev.len() as i64, s.last_seq, "{}", s.id);
         }
     }

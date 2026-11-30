@@ -15,9 +15,13 @@
 // (`dev.darkpyonix.ember`, from Dioxus.toml).
 package dev.dioxus.main
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.os.PowerManager
 import android.system.Os
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +40,21 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             AndroidNotifications.permissionAnswered()
         }
+
+    // Android's battery saver, on or off (ember-units/ember-client/src/core/client.rs, #229):
+    // while it is on, the transport sends no keepalives.
+    private external fun emberPowerSave(on: Boolean)
+
+    private val powerSaveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            reportPowerSave()
+        }
+    }
+
+    private fun reportPowerSave() {
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        emberPowerSave(power.isPowerSaveMode)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSystemChrome(this)
@@ -59,6 +78,9 @@ class MainActivity : ComponentActivity() {
             ComposeRustContent(host, Modifier.fillMaxSize())
         }
         setContentView(view)
+        // The battery saver now, and every change while this Activity lives.
+        registerReceiver(powerSaveReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        reportPowerSave()
     }
 
     // The settings the desktop reads from its environment, under the same names.
@@ -93,6 +115,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         // The process may stay without an Activity, and a worker's notification still has to
         // go out from it.
+        unregisterReceiver(powerSaveReceiver)
         ComposeRustRuntime.detached()
         super.onDestroy()
     }

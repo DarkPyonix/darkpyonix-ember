@@ -131,8 +131,8 @@ settings and what each program stores.
 
 | Component | What it is |
 | --------- | ---------- |
-| **ember** | This repository: `ember-server`, `ember-node`, the client, and the IDE window. The IDE window wraps VS Code Web through `ember/proxy/`. |
-| **vscode-darkpyonix** | VS Code extension that renders DarkPyonix notebooks. Tested against a fake manager, not yet the real one. Installed by default in Ember's VS Code runtime. |
+| **ember** | This repository: `ember-server`, `ember-node`, the client, and the IDE window. The IDE window opens VS Code Web (OSE) through the server's relay. |
+| **vscode-darkpyonix** | VS Code extension that renders DarkPyonix notebooks and carries Ember's persistent terminals. Tested against a fake manager, not yet the real one. Installed by default in Ember's VS Code runtime. |
 | **vscode-darkpyonix-theme** | VS Code theme in the DarkPyonix (phoenix) design language. In progress. |
 | **intellij-darkpyonix** | IntelliJ and PyCharm plugin with the same notebook features. In progress, built and tested in CI. |
 
@@ -165,11 +165,12 @@ darkpyonix-ember/
 │  │                     updates. vectors/ holds recorded transcript and bridge test vectors
 │  └─ ember-node/        ember-node: carries out work on each computer
 ├─ drivers/              drivers each unit takes (INTENT D58). A driver folder is its crate root
-│  └─ ember-network/     one crate (ember-network). Modules under src/: transport
-│                        (letify-link and an in-memory fake), hub (darkpyonix.dev hub
-│                        client, feature hub), transfer (device-to-device files, feature
-│                        transfer)
-├─ ember/proxy/          the VS Code Web wrapping layer (Python, FastAPI); its place is open
+│  ├─ ember-network/     one crate (ember-network). Modules under src/: transport
+│  │                     (letify-link and an in-memory fake), hub (darkpyonix.dev hub
+│  │                     client, feature hub), transfer (device-to-device files, feature
+│  │                     transfer)
+│  └─ ember-platform/    one crate (ember-platform): the OS abstraction. PTY and its
+│                        keeper, exec, env description, fs kind, file hashes, ports
 ├─ .github/scripts/ose/  the OSE build pipeline: DarkPyonix's build of Code-OSS, the default IDE-window runtime
 ├─ docs/
 │  └─ guide/             the user guide, served at darkpyonix.dev/darkpyonix-ember

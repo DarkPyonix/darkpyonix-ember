@@ -1,8 +1,9 @@
 //! FR-G8 when `gh` is not installed: a separate test binary, because `EMBER_GH_BIN` is read
 //! from the process environment.
 use std::path::{Path, PathBuf};
-use ember_node::{api::{self, Node}, config::NodeConfig};
-use serde_json::{json, Value};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
+use serde_json::json;
 
 #[tokio::test]
 async fn fr_g8_gh_missing_answers_409_in_korean() {
@@ -14,12 +15,10 @@ async fn fr_g8_gh_missing_answers_409_in_korean() {
     assert!(init.success());
     std::env::set_var("EMBER_GH_BIN", scratch.join("no-such-gh"));
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/git/prs", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    let response = reqwest::Client::new().post(&url).bearer_auth("token").json(&json!({"repo": repo})).send().await.unwrap();
-    assert_eq!(response.status(), 409);
-    let body: Value = response.json().await.unwrap();
+    let work = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
+    let operation = "prs";
+    let (status, body) = git_support::call(&work, operation, json!({"repo": repo})).await;
+    assert_eq!(status, 409);
     let message = body["error"].as_str().unwrap();
     assert!(message.contains("gh") && message.contains("설치"), "{message}");
 }
@@ -34,12 +33,10 @@ async fn fr_g10_gh_missing_answers_409_for_the_detail() {
     assert!(init.success());
     std::env::set_var("EMBER_GH_BIN", scratch.join("no-such-gh"));
     let node = Node::new(NodeConfig::new("token", vec![repo.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/git/pr", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    let response = reqwest::Client::new().post(&url).bearer_auth("token").json(&json!({"repo": repo, "number": 3})).send().await.unwrap();
-    assert_eq!(response.status(), 409);
-    let body: Value = response.json().await.unwrap();
+    let work = ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node));
+    let operation = "pr";
+    let (status, body) = git_support::call(&work, operation, json!({"repo": repo, "number": 3})).await;
+    assert_eq!(status, 409);
     let message = body["error"].as_str().unwrap();
     assert!(message.contains("gh") && message.contains("설치"), "{message}");
 }

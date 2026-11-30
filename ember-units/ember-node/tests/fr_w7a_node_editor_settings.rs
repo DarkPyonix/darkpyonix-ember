@@ -21,12 +21,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use ember_node::api::{self, Node};
-use ember_node::client::{ClientError, NodeClient};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::work::{client::WorkClient, RefusalCode};
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerSource, OSE_RELEASE};
 use ember_node::editor_settings::{
-    self, EditorServer, NodeEditorSettings, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_EXTENSIONS, VSC_LICENCE,
+    self, NOT_READY, NO_MANAGER, SCRIPT_FILE, SETTINGS_FILE, VSC_EXTENSIONS, VSC_LICENCE,
 };
+use ember_network::editor_config::{EditorServer, EditorSettingsState, NodeEditorSettings};
 use serde_json::{json, Value};
 
 const TOKEN: &str = "node-token";
@@ -119,7 +122,10 @@ fn cli_calls(log: &Path) -> Vec<String> {
 }
 
 struct Fx {
-    client: NodeClient,
+    client: WorkClient,
+    http: String,
+    _transport: Transport,
+    _net: MemNetwork,
     state: PathBuf,
     log: PathBuf,
     _dir: tempfile::TempDir,
@@ -134,21 +140,22 @@ async fn start_node(source: ManagerSource) -> Fx {
     std::fs::create_dir_all(&root).unwrap();
     let (bin, log) = fake_cli(&base);
     let node = node_with(&state, &root, source, &bin);
-    let client = serve(node).await;
-    Fx { client, state, log, _dir: dir }
+    let net = MemNetwork::new();
+    let (node_t, server_t) = (net.transport(), net.transport());
+    let gate = PeerGate::allow_list([server_t.peer_id()]);
+    gate.attach(&node_t);
+    tokio::spawn(ember_node::work::serve(&node_t, node.clone(), gate).unwrap());
+    let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(api::serve(listener, node));
+    Fx { client, http, state, log, _transport: node_t, _net: net, _dir: dir }
 }
 
 fn node_with(state: &Path, root: &Path, source: ManagerSource, bin: &Path) -> Node {
     let mut cfg = NodeConfig::new(TOKEN, vec![root.to_path_buf()]);
     cfg.state_dir = Some(state.to_path_buf());
     Node::with_editor(cfg, Arc::new(EditorRelays::new(source))).unwrap().with_darkpyonix_bin(bin)
-}
-
-async fn serve(node: Node) -> NodeClient {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    NodeClient::new(&base, TOKEN).unwrap()
 }
 
 fn settings(v: Value) -> NodeEditorSettings {
@@ -199,9 +206,7 @@ async fn fr_w7a_node_installs_a_missing_ose_and_applies_the_presets() {
     assert_eq!(kept["applied"]["fields"]["theme"]["applied"], true);
 
     // The exact report JSON: four fields, no reason on an applied one.
-    let (status, body) = f.client.request_raw(axum::http::Method::GET, "/editor/settings", None).await.unwrap();
-    assert_eq!(status, 200);
-    let v: Value = serde_json::from_slice(&body).unwrap();
+    let v = serde_json::to_value(&state).unwrap();
     assert_eq!(v["applied"]["fields"], json!({
         "editor_server": { "applied": true }, "extensions": { "applied": true },
         "theme": { "applied": true }, "settings": { "applied": true }
@@ -337,33 +342,35 @@ async fn fr_w7a_node_without_a_manager_reports_every_field() {
     assert!(report.fields.theme.reason.as_deref().unwrap().contains("연결할 수 없습니다"), "{report:?}");
 }
 
-/// FR-W7a: a bad body is 400 and reaches neither the CLI nor the manager; the routes sit behind
-/// the node's token.
+/// Invalid settings are refused before reaching the CLI or the manager.
 #[tokio::test]
 async fn fr_w7a_node_refuses_a_bad_body() {
     let (url, m) = start_manager(&[], "").await;
     let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
     for bad in [
-        json!({ "editor_server": "emacs" }),
         json!({ "editor_server": "code_ose", "extensions": [{ "id": "../../etc" }] }),
         json!({ "editor_server": "code_ose", "extensions": [{ "id": "a.b", "version": "--force" }] }),
         json!({ "editor_server": "manual_script" }),
         json!({ "editor_server": "code_ose", "theme": "" }),
-        json!([1, 2]),
     ] {
-        let (status, body) = f.client.request_raw(axum::http::Method::PUT, "/editor/settings", Some(&bad)).await.unwrap();
-        assert_eq!(status, 400, "{bad}: {}", String::from_utf8_lossy(&body));
+        let error = f.client.put_editor_settings(&settings(bad)).await.unwrap_err();
+        assert_eq!(error.code(), Some(RefusalCode::BadRequest), "{error}");
     }
     assert!(cli_calls(&f.log).is_empty());
     assert!(m.presets.lock().unwrap().is_empty());
     assert_eq!(*m.status_calls.lock().unwrap(), 0);
+}
 
-    let base = f.client.base_url().unwrap().to_string();
-    let wrong = NodeClient::new(&base, "wrong").unwrap();
-    let e = wrong.editor_settings().await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
-    let e = wrong.put_editor_settings(&NodeEditorSettings::default()).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
+#[tokio::test]
+async fn fr_x9_editor_settings_have_no_node_http_route() {
+    let (url, _) = start_manager(&[], "").await;
+    let f = start_node(ManagerSource::fixed(url, MANAGER_TOKEN)).await;
+    let client = reqwest::Client::new();
+    for method in [reqwest::Method::GET, reqwest::Method::PUT] {
+        let response = client.request(method, format!("{}/editor/settings", f.http))
+            .bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 404);
+    }
 }
 
 /// FR-W7a: a node started with settings in its state dir applies them again once the manager
@@ -377,7 +384,7 @@ async fn fr_w7a_node_applies_the_kept_settings_again_at_start() {
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (bin, _log) = fake_cli(&base);
-    let kept = editor_settings::EditorSettingsState {
+    let kept = EditorSettingsState {
         settings: Some(settings(json!({ "editor_server": "code_ose", "theme": "Kept Theme" }))),
         applied: None,
     };
@@ -414,7 +421,7 @@ async fn fr_w7a_node_reapply_waits_for_the_manager() {
     let (bin, _log) = fake_cli(&base);
     editor_settings::save(
         &state,
-        &editor_settings::EditorSettingsState { settings: Some(settings(json!({ "editor_server": "code_ose" }))), applied: None },
+        &EditorSettingsState { settings: Some(settings(json!({ "editor_server": "code_ose" }))), applied: None },
     )
     .unwrap();
     let node = node_with(&state, &root, ManagerSource::fixed(format!("http://{addr}"), MANAGER_TOKEN), &bin);

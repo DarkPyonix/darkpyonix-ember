@@ -16,11 +16,9 @@
 //! receiver's snapshot under one prefix, and the server's own receiver stays as it is.
 //!
 //! Each call is forwarded with the node's status and body unchanged. A chunk is held in memory
-//! only while it is forwarded; nothing is written on this server's disk (`FR-F6`). Only a
-//! computer reached over the transport is a target: one registered by plain HTTP answers 403
-//! `InsecureTarget` before anything is sent to it, because the bytes would cross the network in
-//! clear. The server's own computer is 400 (its receiver is `/api/transfers`), an unknown computer
-//! 404, an unreachable node 502.
+//! only while it is forwarded; nothing is written on this server's disk (`FR-F6`). Every computer
+//! is reached over the encrypted transport (FR-X9h). The server's own computer is 400 (its
+//! receiver is `/api/transfers`), an unknown computer 404, an unreachable node 502.
 //!
 //! Every caller of this router is the owner (the owner API, `INTENT.md` D37), and every
 //! registered computer is one the owner enrolled, so a relayed offer is marked `owner: true` and
@@ -35,7 +33,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use serde_json::{json, Value};
 
 use super::{Computers, LOCAL};
@@ -76,14 +74,8 @@ fn target(c: &Computers, id: &str) -> Result<NodeClient, Response> {
         Err(e) => return Err(plain(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))),
     };
     if computer.peer.is_none() {
-        return Err(plain(
-            StatusCode::FORBIDDEN,
-            format!(
-                "InsecureTarget: computer {} is reached over plain HTTP; files are sent only to computers on the \
-                 encrypted transport",
-                computer.name
-            ),
-        ));
+        // A stored identity that failed revalidation (FR-N6): nothing can reach it.
+        return Err(plain(StatusCode::BAD_GATEWAY, format!("computer {} has no valid peer id", computer.name)));
     }
     match c.client(id) {
         Ok(n) => Ok(n.with_deadline(DEADLINE)),

@@ -1,7 +1,6 @@
 //! Native `tao` window and `wry` webview event loop.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::time::Duration;
 
 use crate::bridge::{BridgeError, BridgeHost, HostOutcome, WebviewBridge};
@@ -17,7 +16,7 @@ use crate::ide_webview::cli::{
     MIN_WINDOW_WIDTH,
 };
 use crate::ide_webview::opener::{
-    init_script, receive_eval_script, OpenWindowCommand, QueuedWindowOpener, WindowRegistry,
+    receive_eval_script, vscode_init_script, OpenWindowCommand, QueuedWindowOpener, WindowRegistry,
 };
 use crate::ide_webview::parent;
 
@@ -61,14 +60,7 @@ impl WebviewBridge for ManagedWindow {
 
 /// Opens an external `http://` or `https://` link in the OS default browser.
 fn open_external_link(url: &str) {
-    let argv: Vec<&str> = if cfg!(target_os = "macos") {
-        vec!["open", url]
-    } else if cfg!(target_os = "windows") {
-        vec!["rundll32", "url.dll,FileProtocolHandler", url]
-    } else {
-        vec!["xdg-open", url]
-    };
-    if let Err(err) = Command::new(argv[0]).args(&argv[1..]).spawn() {
+    if let Err(err) = ember_platform::open::url(url) {
         tracing::warn!(url = %url, error = %err, "failed to open external link");
     }
 }
@@ -79,7 +71,6 @@ fn spawn_window(
     web_context: &mut WebContext,
     session_origin: &str,
     chrome_mode: ChromeMode,
-    vscode: bool,
     cmd: &OpenWindowCommand,
 ) -> Result<(WindowId, ManagedWindow), String> {
     let mut wb = WindowBuilder::new()
@@ -88,17 +79,9 @@ fn spawn_window(
         .with_min_inner_size(LogicalSize::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT))
         .with_theme(Some(Theme::Dark));
 
-    #[cfg(target_os = "macos")]
     if chrome_mode == ChromeMode::Integrated {
-        use tao::platform::macos::WindowBuilderExtMacOS;
-        wb = wb
-            .with_titlebar_transparent(true)
-            .with_fullsize_content_view(true)
-            .with_title_hidden(true);
+        wb = ember_platform::webview::integrated_title_bar(wb);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    let _ = chrome_mode;
 
     if let Some(pos) = cmd.screen {
         wb = wb.with_position(LogicalPosition::new(pos.x.max(0.0), pos.y.max(0.0)));
@@ -114,9 +97,9 @@ fn spawn_window(
     let title_proxy = proxy;
     let nav_origin = session_origin.to_owned();
     let popup_origin = session_origin.to_owned();
-    // The VS Code target (`--vscode`) has no proxy in front of the workbench (INTENT D55), so the
-    // window injects tab detach and the workbench defaults itself; behind the proxy the proxy does.
-    let init_js = init_script(&cmd.window_id, chrome_mode, vscode);
+    // The VS Code target has no proxy in front of the workbench (INTENT D55), so the window
+    // injects tab detach and the workbench defaults itself.
+    let init_js = vscode_init_script(&cmd.window_id, chrome_mode);
 
     let builder = WebViewBuilder::with_web_context(web_context)
         .with_url(&cmd.url)
@@ -168,22 +151,7 @@ fn spawn_window(
             });
         });
 
-    #[cfg(target_os = "linux")]
-    let webview = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        let vbox = window
-            .default_vbox()
-            .ok_or_else(|| "GTK window has no default vbox".to_owned())?;
-        builder
-            .build_gtk(vbox)
-            .map_err(|e| format!("failed to create GTK webview: {e}"))?
-    };
-
-    #[cfg(not(target_os = "linux"))]
-    let webview = builder
-        .build(&window)
-        .map_err(|e| format!("failed to create webview: {e}"))?;
+    let webview = ember_platform::webview::build(builder, &window)?;
 
     Ok((
         tao_id,
@@ -199,11 +167,10 @@ fn spawn_window(
 pub fn run(config: Config) -> Result<(), String> {
     if config.validate_only {
         println!(
-            "ember-ide-webview ok: window_id={} origin={} url={} vscode={} chrome={:?} data_dir={}",
+            "ember-ide-webview ok: window_id={} origin={} url={} chrome={:?} data_dir={}",
             config.window_id,
             config.origin,
             config.url,
-            config.vscode,
             config.chrome_mode,
             config
                 .data_dir
@@ -223,8 +190,6 @@ pub fn run(config: Config) -> Result<(), String> {
             );
         }
     }
-
-    let vscode = config.vscode;
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -248,7 +213,6 @@ pub fn run(config: Config) -> Result<(), String> {
         &mut web_context,
         &session_origin,
         chrome_mode,
-        vscode,
         &initial,
     )?;
     tao_to_logical.insert(first_tao_id, first_win.logical_id.clone());
@@ -342,7 +306,6 @@ pub fn run(config: Config) -> Result<(), String> {
                         &mut web_context,
                         &session_origin,
                         chrome_mode,
-                        vscode,
                         &cmd,
                     ) {
                         Ok((tao_id, managed)) => {

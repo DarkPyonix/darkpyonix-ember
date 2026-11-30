@@ -174,7 +174,6 @@ target, no webview API named in the app's or `ember-client`'s sources.
 | `src/app/config.rs` | `EMBER_SERVER_URL`, data paths |
 | `src/app/services.rs` | Global services; `run()` = tokio work then a UI-thread continuation |
 | `src/app/bridge.rs` | `Client::subscribe` / `watch_revision` → sync signals; refresh of accounts, agents, computers |
-| `src/app/server.rs` | Endpoints the core does not wrap yet: accounts, computers, session computer, IDE targets, create-with-account |
 | `src/app/model.rs` | Pure view models: project badges, rows, search, time, outbox (FR-L6) |
 | `src/app/prefs.rs` | Per-device choices: last-used per project (FR-L8), last project, IDE target (FR-L7) |
 | `src/app/ide.rs` | "Open IDE": URL safety check and OS URL handler |

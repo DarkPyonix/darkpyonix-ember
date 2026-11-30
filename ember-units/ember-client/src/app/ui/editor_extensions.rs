@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use dioxus_compose::prelude::*;
 use crate::editor::extensions::{group, id_key, InstalledExtension};
 
-use crate::app::server::{GalleryExtension, GallerySearch, ServerError};
+use crate::core::api::{ApiError, GalleryExtension, GallerySearch};
 
 /// The pause in typing before a search is sent.
 pub const SEARCH_DEBOUNCE_MS: u64 = 300;
@@ -354,30 +354,35 @@ impl ExtState {
 }
 
 /// The Korean reason for a failed search.
-pub fn search_failure_text(error: &ServerError) -> String {
+pub fn search_failure_text(error: &ApiError) -> String {
     match error {
-        ServerError::Status { status: 502, message } => format!("확장 갤러리(Open VSX)에서 결과를 받지 못했습니다: {message}"),
-        ServerError::Status { status: 400, message } => format!("검색어를 보낼 수 없습니다: {message}"),
+        ApiError::Status { status: 502, message, .. } => format!("확장 갤러리(Open VSX)에서 결과를 받지 못했습니다: {message}"),
+        ApiError::Status { status: 400, message, .. } => format!("검색어를 보낼 수 없습니다: {message}"),
         other => common_failure_text(other),
     }
 }
 
 /// The Korean reason for a failed install or uninstall. A 502 carries the command's own output.
-pub fn op_failure_text(op: Op, name: &str, error: &ServerError) -> String {
+pub fn op_failure_text(op: Op, name: &str, error: &ApiError) -> String {
     let reason = match error {
-        ServerError::Status { status: 409, .. } => "이 컴퓨터에서 다른 설치 또는 제거가 진행 중입니다. 끝난 뒤 다시 시도하세요.".to_string(),
-        ServerError::Status { status: 503, .. } => "서버에 OSE가 설치되어 있지 않습니다.".to_string(),
-        ServerError::Status { status: 400, message } | ServerError::Status { status: 502, message } => message.clone(),
+        ApiError::Status { status: 409, .. } => "이 컴퓨터에서 다른 설치 또는 제거가 진행 중입니다. 끝난 뒤 다시 시도하세요.".to_string(),
+        ApiError::Status { status: 503, .. } => "서버에 OSE가 설치되어 있지 않습니다.".to_string(),
+        ApiError::Status { status: 400, message, .. } | ApiError::Status { status: 502, message, .. } => message.clone(),
         other => common_failure_text(other),
     };
     format!("{name} {} 실패: {reason}", op.noun())
 }
 
-fn common_failure_text(error: &ServerError) -> String {
+fn common_failure_text(error: &ApiError) -> String {
     match error {
-        ServerError::Transport(_) | ServerError::Client(_) => "서버에 연결할 수 없습니다.".to_string(),
-        ServerError::Unauthorized(_) => "서버가 인증을 거부했습니다.".to_string(),
-        ServerError::Status { status, message } => format!("서버 오류({status}): {message}"),
+        ApiError::Transport(_)
+        | ApiError::Peer(_)
+        | ApiError::Push(_)
+        | ApiError::BadUrl(_)
+        | ApiError::Decode(_) => "서버에 연결할 수 없습니다.".to_string(),
+        ApiError::Unauthorized(_) => "서버가 인증을 거부했습니다.".to_string(),
+        ApiError::Status { status, message, .. } => format!("서버 오류({status}): {message}"),
+        ApiError::NotAMember { message, .. } => format!("서버 오류(400): {message}"),
     }
 }
 
@@ -490,7 +495,7 @@ impl ExtState {
                 st.op_error = Some(op_failure_text(
                     Op::Install,
                     "CodeLLDB",
-                    &ServerError::Status { status: 502, message: "install failed: exit status: 1\nExtension 'vadimcn.vscode-lldb' not found.".into() },
+                    &ApiError::Status { status: 502, message: "install failed: exit status: 1\nExtension 'vadimcn.vscode-lldb' not found.".into(), code: None },
                 ));
             }
         }
@@ -564,7 +569,7 @@ impl Extensions {
                         return None;
                     }
                 }
-                Some(crate::app::services::services().server.ide_extension_search(&q, 0).await.map_err(|e| search_failure_text(&e)))
+                Some(crate::app::services::services().client.api().ide_extension_search(&q, 0).await.map_err(|e| search_failure_text(&e)))
             },
             move |result| {
                 let Some(result) = result else { return };
@@ -581,7 +586,7 @@ impl Extensions {
         Self::redraw(self.revision);
         let (state, revision) = (self.state.clone(), self.revision);
         crate::app::services::run_shared(
-            async move { crate::app::services::services().server.ide_extension_search(&q, offset).await.map_err(|e| search_failure_text(&e)) },
+            async move { crate::app::services::services().client.api().ide_extension_search(&q, offset).await.map_err(|e| search_failure_text(&e)) },
             move |result| {
                 if state.lock().unwrap_or_else(|e| e.into_inner()).finish_more(seq, result) {
                     Self::redraw(revision);
@@ -607,7 +612,7 @@ impl Extensions {
         let window = crate::app::open_editors::current();
         crate::app::services::run_shared(
             async move {
-                let server = &crate::app::services::services().server;
+                let server = crate::app::services::services().client.api();
                 match op {
                     Op::Install => server.ide_extension_install(&computer, &id).await,
                     Op::Uninstall => server.ide_extension_uninstall(&computer, &id).await,
@@ -1134,7 +1139,7 @@ mod tests {
 
     #[test]
     fn fr_l31_14_failures_have_korean_reasons() {
-        let status = |status: u16, message: &str| ServerError::Status { status, message: message.into() };
+        let status = |status: u16, message: &str| ApiError::Status { status, message: message.into(), code: None };
         assert_eq!(
             op_failure_text(Op::Install, "Go", &status(409, "an install is already running on this computer")),
             "Go 설치 실패: 이 컴퓨터에서 다른 설치 또는 제거가 진행 중입니다. 끝난 뒤 다시 시도하세요."
@@ -1144,8 +1149,8 @@ mod tests {
             op_failure_text(Op::Install, "Go", &status(502, "install failed: exit status: 1\nExtension 'golang.go' not found.")),
             "Go 설치 실패: install failed: exit status: 1\nExtension 'golang.go' not found."
         );
-        assert_eq!(op_failure_text(Op::Install, "Go", &ServerError::Unauthorized("no".into())), "Go 설치 실패: 서버가 인증을 거부했습니다.");
-        assert_eq!(op_failure_text(Op::Install, "Go", &ServerError::Client("tls".into())), "Go 설치 실패: 서버에 연결할 수 없습니다.");
+        assert_eq!(op_failure_text(Op::Install, "Go", &ApiError::Unauthorized("no".into())), "Go 설치 실패: 서버가 인증을 거부했습니다.");
+        assert_eq!(op_failure_text(Op::Install, "Go", &ApiError::Peer("tls".into())), "Go 설치 실패: 서버에 연결할 수 없습니다.");
         assert_eq!(search_failure_text(&status(502, "the extension gallery answered 500")), "확장 갤러리(Open VSX)에서 결과를 받지 못했습니다: the extension gallery answered 500");
         assert_eq!(search_failure_text(&status(400, "q must not be empty")), "검색어를 보낼 수 없습니다: q must not be empty");
         assert_eq!(search_failure_text(&status(500, "boom")), "서버 오류(500): boom");

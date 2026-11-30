@@ -41,8 +41,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ember_node::client::NodeClient;
-use ember_node::proto::{EnvInfo, Health};
+use ember_network::node_proto::client::NodeClient;
+use ember_network::node_proto::Health;
+use ember_platform::types::EnvInfo;
 use ember_network::transport::{Dialer, PeerAddr};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -682,8 +683,8 @@ impl NodeApi for NodeClient {
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
-        use ember_node::client::ClientError;
-        use ember_node::proto::{ErrorCode, ReadRequest};
+        use ember_network::node_proto::client::ClientError;
+        use ember_network::node_proto::{ErrorCode, ReadRequest};
         let req = ReadRequest { path: path.into(), offset: 0, len: Some(0), hash: true };
         match NodeClient::read(self, &req).await {
             Ok(r) => r
@@ -710,12 +711,12 @@ impl NodeApi for LocalNode {
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
-        Ok(ember_node::envinfo::describe(self.roots.clone()).await)
+        Ok(ember_platform::envinfo::describe(self.roots.clone()).await)
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
         let p = PathBuf::from(path);
-        match tokio::task::spawn_blocking(move || ember_node::fs::sha256_file(&p)).await? {
+        match tokio::task::spawn_blocking(move || ember_platform::fs::sha256_file(&p)).await? {
             Ok(h) => Ok(observations::FileState::Hash(h)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(observations::FileState::Missing),
             Err(e) => Err(e.into()),
@@ -974,9 +975,10 @@ impl Computers {
     }
 
     /// Mount Claude Code sessions' project directories from their computers (before
-    /// [`Computers::install`]). Starts the shim's control socket.
-    pub fn enable_mounts(&self, mounts: Arc<mount::ProjectMounts>) -> anyhow::Result<()> {
-        let ctl = mount::CtlSocket::start(Arc::downgrade(&mounts))?;
+    /// [`Computers::install`]). Starts the shim's control socket in `sockets`, else in the
+    /// per-user socket directory (SPEC FR-D3a; tests give their own).
+    pub fn enable_mounts(&self, mounts: Arc<mount::ProjectMounts>, sockets: Option<&std::path::Path>) -> anyhow::Result<()> {
+        let ctl = mount::CtlSocket::start(Arc::downgrade(&mounts), sockets)?;
         self.mounts.set((mounts, ctl)).map_err(|_| anyhow::anyhow!("project mounts already enabled"))
     }
 
@@ -1741,7 +1743,7 @@ mod tests {
         let mut toolchains = BTreeMap::new();
         toolchains.insert(
             "cargo".to_string(),
-            ember_node::proto::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
+            ember_platform::types::Toolchain { path: "/usr/bin/cargo".into(), version: Some("cargo 1.90.0".into()) },
         );
         EnvInfo {
             os: "linux".into(),
@@ -2170,7 +2172,8 @@ mod tests {
         let f = mount::tests::fx(false);
         let proj = f.base.join("proj");
         let c = Computers::with_shim(Registry::open_in_memory().unwrap(), default_connector(), Some("/x/ember-exec".into()));
-        c.enable_mounts(f.mounts.clone()).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        c.enable_mounts(f.mounts.clone(), Some(sockets.path())).unwrap();
         let pi = c.register("pi", "http://pi:8741", "tok").unwrap();
         for s in ["claude", "codex"] {
             c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
@@ -2186,7 +2189,12 @@ mod tests {
         let mut req = StartRequest { cwd: proj.clone(), ..Default::default() };
         c.configure_start(&claude, &mut req).unwrap();
         let ctl = req.env.iter().find(|(k, _)| k == mount::ENV_CTL).map(|(_, v)| v.clone()).unwrap();
-        assert!(ctl.ends_with("ctl.sock"), "{ctl}");
+        #[cfg(unix)]
+        {
+            let ctl = std::path::Path::new(&ctl);
+            assert_eq!(ctl.parent(), Some(sockets.path().join(mount::AGENT_SOCKETS).as_path()), "{}", ctl.display());
+            assert!(ctl.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", ctl.display());
+        }
 
         // Back on this server: the mount is released.
         c.registry().set_session_computer("claude", LOCAL, None, None).unwrap();

@@ -391,7 +391,7 @@ pub fn codex_layer_paths(codex_home: Option<&Path>, managed: &[PathBuf]) -> Code
 /// check). The exact locations Codex reads are NOT MEASURED.
 pub fn codex_managed_locations() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if cfg!(target_os = "macos") {
+    if ember_platform::os::current().is_macos() {
         let managed = PathBuf::from("/Library/Managed Preferences");
         out.push(managed.join("com.openai.codex.plist"));
         if let Some(user) = std::env::var_os("USER").filter(|u| !u.is_empty()) {
@@ -3144,7 +3144,7 @@ mod channel_tool_tests {
         assert_eq!(p.managed, [PathBuf::from("/m")]);
         assert_eq!(codex_layer_paths(None, &[]), CodexLayerPaths::default());
         let real = codex_managed_locations();
-        if cfg!(target_os = "macos") {
+        if ember_platform::os::current().is_macos() {
             assert!(real.contains(&PathBuf::from("/Library/Managed Preferences/com.openai.codex.plist")));
             assert!(real.contains(&PathBuf::from("/Library/Preferences/com.openai.codex.plist")));
         } else if !cfg!(windows) {

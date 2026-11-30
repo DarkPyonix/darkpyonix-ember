@@ -5,9 +5,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_node::client::{ClientError, NodeClient};
+use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
-use ember_node::egress::{self, reply, EgressPolicy, Target};
+use ember_network::node_proto::client::bridge;
+use ember_network::node_proto::socks5::{client_connect, reply, Target};
+use ember_node::egress::EgressPolicy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const TOKEN: &str = "egress-token";
@@ -44,7 +46,7 @@ async fn echo() -> SocketAddr {
 async fn egress_stream(client: &NodeClient) -> tokio::io::DuplexStream {
     let ws = client.egress().await.unwrap();
     let (ours, theirs) = tokio::io::duplex(64 * 1024);
-    tokio::spawn(egress::bridge(theirs, ws));
+    tokio::spawn(bridge(theirs, ws));
     ours
 }
 
@@ -60,7 +62,7 @@ async fn socks5_connect_through_the_node_stream() {
     within(async {
         // IPv4 CONNECT, data both ways.
         let mut s = egress_stream(&client).await;
-        assert_eq!(egress::client_connect(&mut s, &Target::Ip(target), None).await.unwrap(), reply::SUCCEEDED);
+        assert_eq!(client_connect(&mut s, &Target::Ip(target), None).await.unwrap(), reply::SUCCEEDED);
         s.write_all(b"hello through the node").await.unwrap();
         let mut got = vec![0u8; 22];
         s.read_exact(&mut got).await.unwrap();
@@ -76,7 +78,7 @@ async fn socks5_connect_through_the_node_stream() {
         // Domain CONNECT, resolved on the node.
         let mut s = egress_stream(&client).await;
         let t = Target::Domain("localhost".into(), target.port());
-        assert_eq!(egress::client_connect(&mut s, &t, None).await.unwrap(), reply::SUCCEEDED);
+        assert_eq!(client_connect(&mut s, &t, None).await.unwrap(), reply::SUCCEEDED);
         s.write_all(b"x").await.unwrap();
         let mut one = [0u8; 1];
         s.read_exact(&mut one).await.unwrap();
@@ -96,7 +98,7 @@ async fn token_and_policy_are_enforced() {
     let client = NodeClient::new(&base, TOKEN).unwrap();
     within(async {
         let mut s = egress_stream(&client).await;
-        assert_eq!(egress::client_connect(&mut s, &Target::Ip(target), None).await.unwrap(), reply::NOT_ALLOWED);
+        assert_eq!(client_connect(&mut s, &Target::Ip(target), None).await.unwrap(), reply::NOT_ALLOWED);
     })
     .await;
 

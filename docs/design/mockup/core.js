@@ -141,7 +141,7 @@ function shell(active,inner){
   '<button class="tool" data-act="settings" title="설정" aria-label="설정">'+I("gear")+'<span class="lbl">설정</span></button>'+
   '<button class="tool" data-act="platform" title="플랫폼 미리보기 전환" aria-label="플랫폼 미리보기: '+platLabel()+'">'+I("cpu")+'<span class="lbl">플랫폼: '+platLabel()+'</span></button>'+
   '<button class="tool" data-act="reset" title="데모 초기화" aria-label="데모 초기화">'+I("refresh")+'<span class="lbl">데모 초기화</span></button></div>'+
-  '<div class="me">'+av("BREW","round sm")+'<div><b style="font-size:13px">BREW</b><div class="small muted">ncmnd</div></div></div>'+
+  '<div class="me">'+av("BREW","round sm")+'<div><b style="font-size:13px;display:block">BREW</b><div class="small muted me-srv" title="연결된 메인 서버"><i></i>mac-mini · 연결됨</div></div></div>'+
   '</aside>'+inner+
   '<div class="phonemenu"><button class="icon-btn sm" data-act="pmenu" title="메뉴" aria-label="도구 메뉴" aria-haspopup="true">'+I("menu")+'</button><div class="pmenu-pop" role="menu"><button data-act="theme" role="menuitem">'+I("moon")+'테마 전환</button><button data-act="settings" role="menuitem">'+I("gear")+'설정</button><button data-act="platform" role="menuitem">'+I("cpu")+'플랫폼: '+platLabel()+'</button><button data-act="reset" role="menuitem">'+I("refresh")+'데모 초기화</button></div></div></div>'
 }

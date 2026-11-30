@@ -23,6 +23,7 @@
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use prost::Message;
 use tokio::io::AsyncWriteExt;
 
 use crate::transport::{Connection, Dialer, PeerAddr, RecvHalf, SendHalf};
@@ -206,6 +207,37 @@ impl WorkClient {
             }
         };
         WorkStream::start(Some(conn), stream.into_split(), &work, compression).await
+    }
+
+    /// Sends a bounded Git request and reads its protobuf reply.
+    pub async fn git(&self, request: super::git::Request) -> Result<(u16, serde_json::Value)> {
+        use super::{GitReply, GitStart};
+        use super::git::{self, MAX_REPLY, MAX_REQUEST};
+
+        let payload = request.arguments.encode_to_vec();
+        if payload.len() > MAX_REQUEST {
+            return Err(WorkError::Protocol("Git arguments exceed the work limit".into()));
+        }
+        let encoding = self.encoding().await?;
+        let kind = work::Kind::Git(GitStart { operation: request.operation as i32, repo: request.repo });
+        let work = Work { kind: Some(kind.clone()), context: Some(self.context()), encoding: encoding as i32 };
+        let compression = compression(&work, &kind).map_err(refusal_error)?;
+        let mut stream = self.open(work, compression).await?;
+        for chunk in git::payload_chunks(&payload) {
+            stream.writer.write(&mut stream.send, &Input { kind: Some(input::Kind::Git(chunk)) }).await?;
+        }
+        stream.send.flush().await.map_err(transport_err)?;
+
+        let mut payload = Vec::new();
+        loop {
+            let output::Kind::Git(chunk) = stream.read().await? else {
+                return Err(WorkError::Protocol("expected a Git reply chunk".into()));
+            };
+            if git::append_chunk(&mut payload, chunk, MAX_REPLY)? {
+                let reply = GitReply::decode(payload.as_slice()).map_err(FrameError::Decode)?;
+                return git::response(reply);
+            }
+        }
     }
 
     /// Starts a command on the node and returns its live handle once the node reports it started.

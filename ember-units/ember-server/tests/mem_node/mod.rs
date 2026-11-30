@@ -4,6 +4,7 @@
 //! a TCP listener of its own as well; the server never uses it.
 #![allow(dead_code)]
 
+use std::future::Future;
 use std::sync::Arc;
 
 use ember_network::transport::mem::MemNetwork;
@@ -64,6 +65,77 @@ impl MemNet {
         MemNode { transport, gate, addr }
     }
 
+    /// Serves one Git work fixture on the same framed protocol as a node.
+    pub fn serve_git<F, Fut>(&self, answer: F) -> MemNode
+    where
+        F: Fn(ember_network::work::GitStart, Option<ember_network::work::WorkContext>, serde_json::Value) -> Fut
+            + Send + Sync + 'static,
+        Fut: Future<Output = ember_network::work::GitReply> + Send + 'static,
+    {
+        use ember_network::work as wire;
+        use tokio::io::AsyncWriteExt;
+
+        let transport = self.net.transport();
+        let gate = PeerGate::allow_list([self.st.transport.peer_id()]);
+        gate.attach(&transport);
+        let mut listener = transport.listen(wire::SERVICE).unwrap();
+        let admit = gate.clone();
+        let answer = Arc::new(answer);
+        tokio::spawn(async move {
+            while let Some(connection) = listener.accept().await {
+                let Some(connection) = admit.admit(connection) else { continue };
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    while let Ok(stream) = connection.accept_bi().await {
+                        let answer = answer.clone();
+                        tokio::spawn(async move {
+                            let (mut send, mut recv) = stream.into_split();
+                            let work = wire::read_frame::<_, wire::Work>(&mut recv).await.unwrap().unwrap();
+                            let kind = wire::work_kind(&work).unwrap().clone();
+                            let compression = wire::compression(&work, &kind).unwrap();
+                            let mut writer = wire::FrameWriter::new(compression).unwrap();
+                            match kind {
+                                wire::work::Kind::Describe(_) => {
+                                    let description = wire::NodeDescription {
+                                        versions: vec![wire::VERSION.into()],
+                                        ..Default::default()
+                                    };
+                                    let output = wire::Output { kind: Some(wire::output::Kind::Description(description)) };
+                                    writer.write(&mut send, &output).await.unwrap();
+                                }
+                                wire::work::Kind::Git(start) => {
+                                    let mut reader = wire::FrameReader::new(compression).unwrap();
+                                    let mut bytes = Vec::new();
+                                    loop {
+                                        let input = reader.read::<_, wire::Input>(&mut recv).await.unwrap().unwrap();
+                                        let Some(wire::input::Kind::Git(chunk)) = input.kind else { panic!("expected Git arguments") };
+                                        if wire::git::append_chunk(&mut bytes, chunk, wire::git::MAX_REQUEST).unwrap() {
+                                            break;
+                                        }
+                                    }
+                                    let mut body = wire::git::into_object(wire::git::decode_arguments(&bytes).unwrap()).unwrap();
+                                    body.insert("repo".into(), serde_json::Value::String(start.repo.clone()));
+                                    let reply = answer(start, work.context, serde_json::Value::Object(body)).await;
+                                    for chunk in wire::git::payload_chunks(&wire::git::encode_reply(reply)) {
+                                        let output = wire::Output { kind: Some(wire::output::Kind::Git(chunk)) };
+                                        if writer.write(&mut send, &output).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                }
+                                other => panic!("unexpected work {other:?}"),
+                            }
+                            let _ = send.shutdown().await;
+                        });
+                    }
+                });
+            }
+        });
+        let addr = PeerAddr::new(transport.peer_id());
+        self.served.lock().unwrap().push(transport.clone());
+        MemNode { transport, gate, addr }
+    }
+
     /// Serves `app` as a stand-in node API on [`ember_network::node_proto::NODE_SERVICE`] of a new
     /// transport of this network that admits only this server.
     pub fn serve_router(&self, app: axum::Router) -> MemNode {
@@ -93,4 +165,26 @@ pub struct MemNode {
 /// computer.
 pub fn nobody() -> PeerAddr {
     PeerAddr::new(SecretKey::generate().peer_id())
+}
+
+pub fn git_reply(status: u16, value: serde_json::Value) -> ember_network::work::GitReply {
+    use ember_network::work::{git, git_reply::Result, Done, GitFailure, GitFailureCode, GitReply};
+    let result = match status {
+        200 => Result::Value(git::from_json(value)),
+        204 => Result::Done(Done {}),
+        error => {
+            let code = match error {
+                404 => GitFailureCode::NotFound,
+                409 => GitFailureCode::Conflict,
+                500 => GitFailureCode::Internal,
+                504 => GitFailureCode::Timeout,
+                _ => panic!("unsupported test response status {error}"),
+            };
+            Result::Failure(GitFailure {
+                code: code as i32,
+                message: value["error"].as_str().unwrap_or_default().into(),
+            })
+        }
+    };
+    GitReply { result: Some(result) }
 }

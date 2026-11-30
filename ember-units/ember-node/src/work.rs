@@ -30,6 +30,8 @@ use crate::api::Node;
 use ember_platform::exec::{self, kill_group};
 use crate::policy::PolicyError;
 
+mod git;
+
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
 mod proto {
     pub use ember_network::node_proto::*;
@@ -89,6 +91,29 @@ pub fn serve_with(
     })
 }
 
+/// Talks to the same receiver in process, using the work framing over a duplex stream.
+pub fn local_client(node: Node) -> wire::client::WorkClient {
+    use ember_network::transport::{RecvHalf, SendHalf};
+
+    struct Local {
+        node: Node,
+        works: Arc<Works>,
+    }
+
+    impl wire::client::OpenStream for Local {
+        fn open(&self) -> futures::future::BoxFuture<'_, io::Result<(SendHalf, RecvHalf)>> {
+            Box::pin(async move {
+                let (client, receiver) = tokio::io::duplex(wire::MAX_CHUNK * 2);
+                tokio::spawn(handle(self.node.clone(), self.works.clone(), receiver));
+                let (recv, send) = tokio::io::split(client);
+                Ok((Box::pin(send) as SendHalf, Box::pin(recv) as RecvHalf))
+            })
+        }
+    }
+
+    wire::client::WorkClient::over_streams(Local { node, works: Arc::new(Works::new(WorkTimes::default())) })
+}
+
 /// Carries out the one unit of work `stream` holds, then finishes the stream.
 async fn handle<S>(node: Node, works: Arc<Works>, stream: S)
 where
@@ -138,28 +163,67 @@ where
             attach_work(&node, attach, &mut inputs, &mut out).await;
             reading.abort();
         }
-        unary => {
-            let answer = match id {
-                Some(id) => match works.begin(id) {
-                    Unary::Run(running) => {
-                        let answer = unary_work(&node, unary).await;
-                        running.finish(answer.clone());
-                        answer
+        work::Kind::Git(start) => {
+            let mut frames = input_frames;
+            let mut payload = Vec::new();
+            let args = loop {
+                match frames.read::<_, wire::Input>(&mut reader).await {
+                    Ok(Some(wire::Input { kind: Some(input::Kind::Git(chunk)) })) => {
+                        match wire::git::append_chunk(&mut payload, chunk, wire::git::MAX_REQUEST) {
+                            Ok(false) => continue,
+                            Ok(true) => break wire::git::decode_arguments(&payload).map_err(|e| e.to_string()),
+                            Err(error) => break Err(error.to_string()),
+                        }
                     }
-                    Unary::Done(answer) => answer,
-                    // The same work is running for another stream: its result is this one's.
-                    Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
-                        Ok(answer) => answer.clone().expect("waited for a result"),
-                        Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
-                    },
-                    Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
-                },
-                None => unary_work(&node, unary).await,
+                    Ok(_) => break Err("expected another Git request chunk".into()),
+                    Err(error) => break Err(error.to_string()),
+                }
             };
+            let answer = match args {
+                Ok(args) => once(&works, id, async {
+                    let payload = wire::git::encode_reply(git::dispatch(&node, start, args).await);
+                    if payload.len() > wire::git::MAX_REPLY {
+                        wire::refused(RefusalCode::TooLarge, "Git reply exceeds the work limit")
+                    } else {
+                        // Cache the logical result as one value and frame it at the send boundary.
+                        self::out(output::Kind::Git(wire::GitChunk { data: payload, last: true }))
+                    }
+                }).await,
+                Err(error) => wire::refused(RefusalCode::BadFrame, error),
+            };
+            if let Some(output::Kind::Git(chunk)) = &answer.kind {
+                for chunk in wire::git::payload_chunks(&chunk.data) {
+                    if out.send(&self::out(output::Kind::Git(chunk))).await.is_err() {
+                        break;
+                    }
+                }
+            } else {
+                let _ = out.send(&answer).await;
+            }
+        }
+        unary => {
+            let answer = once(&works, id, unary_work(&node, unary)).await;
             let _ = out.send(&answer).await;
         }
     }
     let _ = out.writer.shutdown().await;
+}
+
+async fn once(works: &Works, id: Option<Vec<u8>>, run: impl Future<Output = wire::Output>) -> wire::Output {
+    let Some(id) = id else { return run.await };
+    match works.begin(id) {
+        Unary::Run(running) => {
+            let answer = run.await;
+            running.finish(answer.clone());
+            answer
+        }
+        Unary::Done(answer) => answer,
+        Unary::Wait(mut result) => match result.wait_for(Option::is_some).await {
+            Ok(answer) => answer.clone().expect("waited for a result"),
+            Err(_) => wire::refused(RefusalCode::Internal, "the work with this id ended without a result"),
+        },
+        Unary::Exec => wire::refused(RefusalCode::Conflict, "this work id belongs to an exec"),
+    }
 }
 
 /// Answers a stream whose `Work` frame was not taken, in plain protobuf, and finishes it.
@@ -300,7 +364,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) => unreachable!("streaming kinds are handled apart"),
+        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::Git(_) => unreachable!("streaming kinds are handled apart"),
     }
 }
 

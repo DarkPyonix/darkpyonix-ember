@@ -1023,6 +1023,19 @@ impl Computers {
         Ok(node_client(&c, self.dialer.as_ref())?)
     }
 
+    /// Work access for a registered computer or the in-process local node.
+    pub fn work(&self, id: &str) -> Result<WorkClient, ComputerError> {
+        if let Some(computer) = self.resolve(id)? {
+            return Ok(work_client(&computer, self.dialer.as_ref())?);
+        }
+        let mut slot = self.local_node.lock().unwrap();
+        if slot.is_none() {
+            let opts = self.local_node_options.lock().unwrap().clone();
+            *slot = Some(local_node::LocalNode::start_with(&opts)?);
+        }
+        Ok(slot.as_ref().expect("local node is started").work())
+    }
+
     /// A [`NodeClient`] for any computer a relay route serves: this machine's in-process node for
     /// [`LOCAL`] ([`Computers::local_node_client`]), else [`Computers::client`]. The metrics,
     /// ports and file relays use it, so the local computer answers like a registered one instead

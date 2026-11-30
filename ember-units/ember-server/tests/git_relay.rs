@@ -7,13 +7,13 @@ mod mem_node;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, Method, Request, StatusCode};
-use axum::routing::post;
-use axum::{Json, Router};
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_network::transport::PeerAddr;
+use ember_network::work::git::{GitOperation, OPERATIONS};
+use ember_network::work::WorkContext;
 use ember_server::computers::{Computers, Registry};
 use mem_node::{nobody, MemNet};
 use ember_server::session::{NewSession, Sessions};
@@ -22,30 +22,26 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-type Seen = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
+type Seen = Arc<Mutex<Vec<(String, WorkContext, Value)>>>;
 
-/// A node on `mem` that records each `/git/<op>` call (op, bearer token, body) and answers per op.
-async fn stub_node(mem: &MemNet) -> (PeerAddr, Seen) {
+fn stub_node(mem: &MemNet) -> (PeerAddr, Seen) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-    async fn git(
-        State(seen): State<Seen>,
-        Path(op): Path<String>,
-        headers: HeaderMap,
-        Json(body): Json<Value>,
-    ) -> (StatusCode, Json<Value>) {
-        let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(String::from);
-        seen.lock().unwrap().push((op.clone(), auth, body.clone()));
-        match op.as_str() {
-            "status" if body["repo"] == "/not/a/repo" => {
-                (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found", "error": "not_a_repo" })))
-            }
-            "commit" => (StatusCode::CONFLICT, Json(json!({ "code": "conflict", "error": "nothing to commit" }))),
-            "stage" => (StatusCode::OK, Json(Value::Null)),
-            _ => (StatusCode::OK, Json(json!({ "op": op, "echo": body }))),
+    let capture = seen.clone();
+    let node = mem.serve_git(move |start, context, body| {
+        let capture = capture.clone();
+        async move {
+            let op = GitOperation::try_from(start.operation).unwrap().path().unwrap();
+            capture.lock().unwrap().push((op.into(), context.unwrap(), body.clone()));
+            let (status, value) = match op {
+                "status" if body["repo"] == "/not/a/repo" => (404, json!({ "error": "not_a_repo" })),
+                "commit" => (409, json!({ "error": "nothing to commit" })),
+                "stage" => (204, Value::Null),
+                _ => (200, json!({ "op": op, "echo": body })),
+            };
+            mem_node::git_reply(status, value)
         }
-    }
-    let app = Router::new().route("/git/{*op}", post(git)).with_state(seen.clone());
-    (mem.serve_router(app).addr, seen)
+    });
+    (node.addr, seen)
 }
 
 struct Fixture {
@@ -95,7 +91,7 @@ async fn call(app: &Router, uri: &str, body: Option<Value>) -> (StatusCode, Valu
 /// A project `alpha` whose session lives at `cwd` on the stub node.
 async fn on_node(cwd: &str) -> (Fixture, Seen) {
     let f = fixture();
-    let (addr, seen) = stub_node(&f.mem).await;
+    let (addr, seen) = stub_node(&f.mem);
     new_session(&f.sessions, "alpha", cwd);
     let c = f.computers.registry().insert_peer("studio", &addr).unwrap();
     f.sessions.store().assign_computer("alpha", &c.id).unwrap();
@@ -103,24 +99,25 @@ async fn on_node(cwd: &str) -> (Fixture, Seen) {
 }
 
 #[tokio::test]
-async fn fr_g4_every_op_is_forwarded_with_repo_and_no_bearer_token() {
+async fn fr_x9j_every_project_git_op_reaches_the_work_service_with_context() {
     let (f, seen) = on_node("/work/alpha").await;
     for op in computers_ops() {
         let (st, out) = call(&f.app, &format!("/api/projects/alpha/git/{op}"), Some(json!({ "x": 1 }))).await;
-        assert!(st == StatusCode::OK || st == StatusCode::CONFLICT, "{op}: {st} {out}");
+        assert!(st == StatusCode::OK || st == StatusCode::CONFLICT || st == StatusCode::NO_CONTENT, "{op}: {st} {out}");
     }
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), computers_ops().len());
-    for (op, auth, body) in seen.iter() {
-        // Over the transport the allow-listed peer id is the identity (FR-X9h): no bearer token.
-        assert_eq!(auth.as_deref(), None, "{op}");
+    for (op, context, body) in seen.iter() {
+        assert_eq!(context.work_id.len(), 16, "{op}");
+        assert_eq!(context.agent, "scripted", "{op}");
+        assert!(!context.session.is_empty(), "{op}");
         assert_eq!(body["repo"], "/work/alpha", "{op}");
         assert_eq!(body["x"], 1, "{op}: the body is forwarded");
     }
 }
 
 fn computers_ops() -> Vec<&'static str> {
-    ember_server::api::git::OPS.to_vec()
+    OPERATIONS.iter().filter(|(_, op)| *op != GitOperation::Github).map(|(path, _)| *path).collect()
 }
 
 #[test]
@@ -227,7 +224,7 @@ async fn fr_g4_unknown_project_op_or_missing_session_is_404_and_a_dead_node_is_5
     assert_eq!(st, StatusCode::BAD_GATEWAY);
 }
 
-/// The in-process local node serves `/git/status` with no remote computer. The node is rooted at
+/// The in-process local node serves Git status work with no remote computer. The node is rooted at
 /// `$HOME`, so the test points `HOME` at a scratch directory first (this is the only test in the
 /// binary that reads `HOME`, and the node is built on first use).
 #[tokio::test]

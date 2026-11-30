@@ -51,6 +51,15 @@ On each stream:
    a terminal attach detaches, and an exec is detached and kept for 10 minutes so a new
    stream with the same work id can re-attach (FR-X9c).
 
+### Git work (FR-X9j)
+
+The start frame names one Git operation and its repository. The request arguments and result are
+encoded as protobuf values and sent in Git chunks, each below the byte payload limit. Signed and
+unsigned integers have separate representations, which keeps GitHub IDs exact. The receiver reads
+through the last request chunk before starting Git. It keeps the complete result under the work ID
+and frames it for each reply. Application failures carry a Git failure code and message. The server
+translates those to the public project API's JSON and status.
+
 ## Framing policy and stability (FR-X9c to FR-X9g)
 
 *[user, 2026-11-29, INTENT D58]* The wire is chosen by transfer efficiency and link stability

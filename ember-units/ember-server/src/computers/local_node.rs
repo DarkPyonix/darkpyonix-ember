@@ -139,6 +139,7 @@ impl LocalNodeOptions {
 pub struct LocalNode {
     addr: SocketAddr,
     token: String,
+    work: ember_network::work::client::WorkClient,
     terms: std::sync::Arc<ember_node::term::Terms>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -167,6 +168,7 @@ impl LocalNode {
         let node = Node::new(config)?;
         node.terms().set_max_running(MAX_LOCAL_TERMS);
         let terms = node.terms().clone();
+        let work = ember_node::work::local_client(node.clone());
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let addr = std_listener.local_addr()?;
@@ -186,13 +188,17 @@ impl LocalNode {
                 tracing::warn!("local node stopped: {e}");
             }
         });
-        Ok(LocalNode { addr, token, terms, task })
+        Ok(LocalNode { addr, token, work, terms, task })
     }
 
     /// Graceful stop: save each running terminal's screen next to its record, so the next
     /// server's local node restores scrollback and screen (FR-P2, FR-P6). No-op without a state dir.
     pub fn shutdown(&self) {
         self.terms.shutdown();
+    }
+
+    pub fn work(&self) -> ember_network::work::client::WorkClient {
+        self.work.clone()
     }
 
     pub fn addr(&self) -> SocketAddr {

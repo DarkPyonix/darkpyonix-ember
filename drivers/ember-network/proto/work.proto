@@ -23,6 +23,7 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    GitStart git = 60;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -62,6 +63,7 @@ message Input {
     Cancel cancel = 1;
     ExecInput exec = 10;
     TermInput term = 24;
+    GitChunk git = 60;
   }
 }
 
@@ -78,6 +80,7 @@ message Output {
     TermEvent term_event = 24;
     // A unary kind that has nothing to return (control, kill) succeeded.
     Done done = 25;
+    GitChunk git = 60;
   }
 }
 
@@ -421,4 +424,104 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+// Git request and reply bodies are protobuf messages carried in consecutive chunks.
+// The operation and repository are in the first frame. No git command string is accepted.
+message GitStart {
+  GitOperation operation = 1;
+  string repo = 2;
+}
+
+enum GitOperation {
+  GIT_OPERATION_UNSPECIFIED = 0;
+  GIT_OPERATION_STATUS = 1;
+  GIT_OPERATION_TOPLEVEL = 2;
+  GIT_OPERATION_DIFF = 3;
+  GIT_OPERATION_STAGE = 4;
+  GIT_OPERATION_UNSTAGE = 5;
+  GIT_OPERATION_APPLY = 6;
+  GIT_OPERATION_COMMIT = 7;
+  GIT_OPERATION_CHECKOUT = 8;
+  GIT_OPERATION_BRANCH = 9;
+  GIT_OPERATION_FETCH = 10;
+  GIT_OPERATION_PULL = 11;
+  GIT_OPERATION_PUSH = 12;
+  GIT_OPERATION_CONFLICTS = 13;
+  GIT_OPERATION_LOG = 14;
+  GIT_OPERATION_BRANCHES = 15;
+  GIT_OPERATION_PRS = 16;
+  GIT_OPERATION_PR = 17;
+  GIT_OPERATION_PR_REVIEW = 18;
+  GIT_OPERATION_PR_MERGE = 19;
+  GIT_OPERATION_PR_CREATE = 20;
+  GIT_OPERATION_COMMIT_SHOW = 21;
+  GIT_OPERATION_REVERT = 22;
+  GIT_OPERATION_CHERRY_PICK = 23;
+  GIT_OPERATION_MERGE = 24;
+  GIT_OPERATION_MERGE_ABORT = 25;
+  GIT_OPERATION_MERGE_COMMIT = 26;
+  GIT_OPERATION_STASH_LIST = 27;
+  GIT_OPERATION_STASH_PUSH = 28;
+  GIT_OPERATION_STASH_APPLY = 29;
+  GIT_OPERATION_STASH_POP = 30;
+  GIT_OPERATION_STASH_DROP = 31;
+  GIT_OPERATION_CONFLICT = 32;
+  GIT_OPERATION_RESOLVE = 33;
+  GIT_OPERATION_BLAME = 34;
+  GIT_OPERATION_GITHUB = 35;
+}
+
+message GitChunk {
+  bytes data = 1;
+  bool last = 2;
+}
+
+// Public Git fields use this lossless protobuf tree at the node boundary. In particular, GitHub
+// ids use unsigned integers, so they do not pass through a double.
+message GitValue {
+  oneof kind {
+    Empty null = 1;
+    bool boolean = 2;
+    sint64 signed = 3;
+    uint64 unsigned = 4;
+    double real = 5;
+    string text = 6;
+    GitList list = 7;
+    GitObject object = 8;
+  }
+}
+
+message GitList {
+  repeated GitValue values = 1;
+}
+
+message GitObject {
+  map<string, GitValue> fields = 1;
+}
+
+message GitReply {
+  oneof result {
+    GitValue value = 1;
+    Done done = 2;
+    GitFailure failure = 3;
+  }
+}
+
+enum GitFailureCode {
+  GIT_FAILURE_CODE_UNSPECIFIED = 0;
+  GIT_FAILURE_CODE_FORBIDDEN_PATH = 1;
+  GIT_FAILURE_CODE_NOT_A_REPO = 2;
+  GIT_FAILURE_CODE_NOT_FOUND = 3;
+  GIT_FAILURE_CODE_BAD_REQUEST = 4;
+  GIT_FAILURE_CODE_CONFLICT = 5;
+  GIT_FAILURE_CODE_INTERNAL = 6;
+  GIT_FAILURE_CODE_TIMEOUT = 7;
+  GIT_FAILURE_CODE_TOO_LARGE = 8;
+  GIT_FAILURE_CODE_INVALID_ARGUMENTS = 9;
+}
+
+message GitFailure {
+  GitFailureCode code = 1;
+  string message = 2;
 }

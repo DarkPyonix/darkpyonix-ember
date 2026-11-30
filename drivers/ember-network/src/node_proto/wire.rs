@@ -42,15 +42,10 @@ pub enum ErrorCode {
     PreconditionFailed,
     BadRequest,
     Internal,
-    /// The git API (FR-G1): the path is not a git repository (404).
-    NotARepo,
-    /// The git API (FR-G2, FR-G3): git refused the operation, e.g. an empty index or a diverged
-    /// pull (409); the message is git's own. Also a terminal create refused at the node's
-    /// running-session cap (409, #474).
+    /// The operation conflicts with current state, for example a terminal create at its limit.
     Conflict,
-    /// The git API: a network operation hit its deadline (504).
     Timeout,
-    /// The git API: the output exceeded the cap (413). The file receiver: above the size limit.
+    /// The receiver's output or request limit was exceeded (413).
     TooLarge,
     /// The file receiver (FR-F16): not enough free space for an offer (507).
     NoSpace,

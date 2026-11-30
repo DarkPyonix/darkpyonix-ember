@@ -25,49 +25,36 @@
 //!
 //! The server does not interpret the body. It adds `repo`, the working directory of the
 //! project's most recent unarchived session (or of the session named by `?session=<id>`), and
-//! posts it to `/git/<op>` on that session's computer (the project's first assigned remote
+//! sends Git work to that session's computer (the project's first assigned remote
 //! computer when the session has none recorded, else this server, through an in-process node).
 //! The node's status and body come back unchanged, so a 404 `not_a_repo` or a 409 reaches the
 //! client as the node sent it. An unreachable node is 502; an unknown project, op or a project
 //! without a session is 404.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, Request, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ember_node::api::Node;
-use ember_node::config::NodeConfig;
+use ember_network::work::git::{GitOperation, Request};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 use crate::computers::{Computers, LOCAL};
 use crate::session::Sessions;
-
-/// Every operation the node serves under `/git/`.
-pub const OPS: &[&str] =
-    &["status", "toplevel", "diff", "stage", "unstage", "apply", "commit", "checkout", "branch", "fetch", "pull", "push", "conflicts", "log", "branches", "prs", "pr", "pr/review", "pr/merge", "pr/create", "commit/show", "revert", "cherry-pick", "merge", "merge/abort", "merge/commit", "stash/list", "stash/push", "stash/apply", "stash/pop", "stash/drop", "conflict", "resolve", "blame"];
 
 #[derive(Clone)]
 struct GitState {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
-    local: Arc<Mutex<Option<Router>>>,
-}
-
-/// A fresh slot for the in-process node used by [`local_call`].
-pub(crate) fn new_local() -> Arc<Mutex<Option<Router>>> {
-    Arc::new(Mutex::new(None))
 }
 
 pub fn router(sessions: Arc<Sessions>, computers: Arc<Computers>) -> Router {
     Router::new()
         .route("/api/projects/{name}/git/{*op}", post(relay))
-        .with_state(GitState { sessions, computers, local: Arc::new(Mutex::new(None)) })
+        .with_state(GitState { sessions, computers })
 }
 
 fn error(code: StatusCode, msg: impl Into<String>) -> Response {
@@ -85,16 +72,16 @@ async fn relay(
     Query(q): Query<Q>,
     body: Option<Json<Value>>,
 ) -> Response {
-    if !OPS.contains(&op.as_str()) {
+    let Some(operation) = GitOperation::from_path(&op).filter(|op| *op != GitOperation::Github) else {
         return error(StatusCode::NOT_FOUND, format!("unknown git operation {op}"));
-    }
+    };
     let store = s.sessions.store();
     match store.project(&name) {
         Ok(Some(_)) => {}
         Ok(None) => return error(StatusCode::NOT_FOUND, format!("project {name} not found")),
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
-    let mut body = match body.map(|b| b.0).unwrap_or_else(|| json!({})) {
+    let body = match body.map(|b| b.0).unwrap_or_else(|| json!({})) {
         Value::Object(m) => m,
         _ => return error(StatusCode::BAD_REQUEST, "the body must be a JSON object"),
     };
@@ -123,52 +110,19 @@ async fn relay(
             .unwrap_or_else(|| LOCAL.to_string()),
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
-    body.insert("repo".into(), Value::String(rec.cwd));
-    let body = Value::Object(body);
-    let path = format!("/git/{op}");
-
-    let (status, bytes) = if computer_id == LOCAL {
-        match local_call(&s.local, &path, &body).await {
-            Ok(r) => r,
-            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        }
-    } else {
-        let client = match s.computers.client(&computer_id) {
-            Ok(c) => c,
-            Err(e) => return error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
-        };
-        match client.post_raw(&path, &body).await {
-            Ok(r) => r,
-            Err(e) => return error(StatusCode::BAD_GATEWAY, format!("computer {computer_id}: {e}")),
-        }
+    let request = match Request::new(operation, rec.cwd, Value::Object(body)) {
+        Ok(request) => request,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.to_string()),
     };
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    let mut resp = (status, bytes).into_response();
-    resp.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-    resp
-}
-
-/// This server as a computer: an in-process node rooted at `$HOME`, built on first use. It is
-/// called in process only (`oneshot`), never through a listener, so it uses the node's router
-/// without a bearer check ([`ember_node::api::peer_router`]). The node's configuration still
-/// needs a loopback token, which nothing here serves: a random one, never sent or written.
-pub(crate) async fn local_call(local: &Mutex<Option<Router>>, path: &str, body: &Value) -> anyhow::Result<(u16, Vec<u8>)> {
-    let app = {
-        let mut slot = local.lock().unwrap();
-        if slot.is_none() {
-            let roots = std::env::var_os("HOME").map(std::path::PathBuf::from).into_iter().collect();
-            let token = crate::computers::local_node::new_token()?;
-            *slot = Some(ember_node::api::peer_router(Node::new(NodeConfig::new(token, roots))?));
-        }
-        slot.clone().expect("just set")
+    let client = match s.computers.work(&computer_id) {
+        Ok(client) => client.serving(rec.agent.as_str(), rec.id),
+        Err(e) => return error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     };
-    let req = Request::builder()
-        .method("POST")
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))?;
-    let resp = app.oneshot(req).await?;
-    let status = resp.status().as_u16();
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await?;
-    Ok((status, bytes.to_vec()))
+    match client.git(request).await {
+        Ok((204, _)) => StatusCode::NO_CONTENT.into_response(),
+        Ok((status, body)) => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)
+        ).into_response(),
+        Err(e) => error(StatusCode::BAD_GATEWAY, format!("computer {computer_id}: {e}")),
+    }
 }

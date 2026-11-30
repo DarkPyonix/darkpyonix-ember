@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_node::client::{shell, NodeClient};
+use ember_network::node_proto::client::{shell, NodeClient};
 use ember_node::config::NodeConfig;
 
 const TOKEN: &str = "test-token";

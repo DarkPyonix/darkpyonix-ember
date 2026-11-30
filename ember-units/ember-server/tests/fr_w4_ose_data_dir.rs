@@ -17,7 +17,8 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use ember_server::auth::{self, ServerAuth};
 use ember_server::computers::{self, Computers, Registry};
-use ember_server::ose::{data_root_from, extension_spec, valid_computer_id, OseManager};
+use ember_network::node_proto::editor::extension_spec;
+use ember_node::ose::{data_root_from, valid_computer_id, OseManager};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -171,7 +172,7 @@ fn fr_w4_ose_data_dir_a_computer_id_cannot_escape_the_root() {
     assert_eq!(ok, dir.path().join("root/local"));
     assert_eq!(mode(&ok), 0o700);
     let err = m.install_extension("../x", "a.b", None).unwrap_err();
-    assert!(matches!(err, ember_server::ose::InstallError::Bad(_)));
+    assert!(matches!(err, ember_node::ose::InstallError::Bad(_)));
 }
 
 #[test]
@@ -255,7 +256,7 @@ fn fr_w4_ose_data_dir_a_timeout_kills_the_whole_process_group() {
     let m = OseManager::with_data_root(Some(bin), dir.path().join("ose-data"))
         .with_install_timeout(Duration::from_millis(500));
     let err = m.install_extension("local", "a.b", None).unwrap_err();
-    assert!(matches!(err, ember_server::ose::InstallError::Failed { .. }), "{err:?}");
+    assert!(matches!(err, ember_node::ose::InstallError::Failed { .. }), "{err:?}");
     let pid = std::fs::read_to_string(dir.path().join("gpid.txt")).unwrap().trim().to_string();
     let mut alive = true;
     for _ in 0..100 {
@@ -295,7 +296,11 @@ async fn fr_w4_ose_shutdown_cancels_an_active_install_and_its_descendant() {
     let dir = tempfile::tempdir().unwrap();
     let install = RunningFixture(dir.path().join("install-pids"));
     let binary = fake(dir.path(), r#"sleep 60 & printf '%s %s\n' "$$" "$!" > "$(dirname "$0")/install-pids"; wait"#);
-    let data = dir.path().join("server-data");
+    // The data dir holds the owner door socket: it and the socket directory stay inside the
+    // repository (FR-D3a).
+    let door = ember_platform::test_support::ScratchSocketDir::new();
+    let sockets = ember_platform::test_support::ScratchSocketDir::new();
+    let data = door.path().join("data");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let base = format!("http://{port}");
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_ember-server"))
@@ -303,6 +308,7 @@ async fn fr_w4_ose_shutdown_cancels_an_active_install_and_its_descendant() {
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", dir.path())
         .env("EMBER_DATA_DIR", &data)
+        .env(ember_platform::socket::DIR_ENV, sockets.path())
         .env("EMBER_LISTEN", port.to_string())
         .env("EMBER_TRANSPORT", "0")
         .env("EMBER_OWNER_PRESENCE", "warn")

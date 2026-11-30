@@ -235,7 +235,7 @@ impl AntigravityAdapter {
     pub fn from_env(data_dir: &Path, hooks: Arc<HookBroker>) -> Self {
         let adapter = Self::new(
             std::env::var_os("EMBER_AGY_BIN").unwrap_or_else(|| "agy".into()),
-            crate::runtime_dir::runtime_dir(data_dir).join("agy"),
+            ember_node::ose::runtime_dir(data_dir).join("agy"),
             hooks,
         );
         if std::env::var("EMBER_AGY_SANDBOX").as_deref() == Ok("1") {

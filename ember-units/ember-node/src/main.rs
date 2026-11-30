@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use ember_node::api::{self, Node};
 use ember_node::config::{self, LocalEndpoint, NodeConfig};
-use ember_node::term::pty;
 use ember_node::hub;
 use ember_node::transport;
+use ember_platform::pty;
 use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
@@ -36,7 +36,7 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no
 ///   authentication; others use the token as RFC 1929 password)
 ///
-/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_node::term::pty`).
+/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 /// `ember-node exec-server` instead becomes `codex exec-server --listen stdio` on this process's
@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
         return Err(ember_node::exec_server::run_stdio());
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_node::keystore::install_from_env()?;
+    ember_network::node_proto::keystore::install_from_env()?;
     if args.get(1).map(String::as_str) == Some("hub") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -141,7 +141,7 @@ async fn serve() -> anyhow::Result<()> {
         println!("ember node peer addr: {}", serde_json::to_string(&addr)?);
         tracing::info!(
             peer = %t.peer_id(),
-            service = transport::NODE_SERVICE,
+            service = ember_network::node_proto::NODE_SERVICE,
             allowed = allowed.len(),
             "ember node serving over the transport"
         );

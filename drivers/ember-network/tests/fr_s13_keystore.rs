@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ember_node::keystore::{
+use ember_network::node_proto::keystore::{
     account_for, choose, load_transport_key_with, migrated_marker, KeyStore, MemoryKeyStore, Mode,
 };
 

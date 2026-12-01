@@ -630,8 +630,43 @@ mod windows_projection {
         assert!(l.fs.get("README.md").is_some(), "and nothing was deleted on the computer");
     }
 
-    /// Post-operation notifications (created, overwritten, handle closed) are informational and
-    /// can reach the provider after the call that caused them returns, so wait for their effect.
+    /// Runs `script` in a separate PowerShell process and says whether it succeeded. The file
+    /// operations of the write test come from another process, as an editor's or a shell's do:
+    /// ProjFS calls the provider back for reads and listings of its own process (the test above),
+    /// but its notifications (new file, overwritten, handle closed, delete, rename) were never
+    /// delivered for I/O of the provider's process (run 46592698657), so an in-process write
+    /// proves nothing about the mount.
+    fn other_process(script: &str) -> bool {
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference = 'Stop'; {script}")])
+            .status()
+            .expect("start powershell")
+            .success()
+    }
+
+    /// `path` as a single-quoted PowerShell string.
+    fn ps(path: &std::path::Path) -> String {
+        format!("'{}'", path.display().to_string().replace('\'', "''"))
+    }
+
+    /// A rename from another process the way `std::fs::rename` does it on Windows: `MoveFileExW`
+    /// with `MOVEFILE_REPLACE_EXISTING` and no copy fallback (.NET's `File.Move` would copy and
+    /// delete across volumes instead).
+    fn rename_elsewhere(from: &std::path::Path, to: &std::path::Path) -> bool {
+        other_process(&format!(
+            "Add-Type -Namespace Ember -Name K -MemberDefinition '[DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileExW(string a, string b, int f);'; if (-not [Ember.K]::MoveFileExW({}, {}, 1)) {{ exit 1 }}",
+            ps(from),
+            ps(to)
+        ))
+    }
+
+    fn write_elsewhere(path: &std::path::Path, text: &str) -> bool {
+        other_process(&format!("[IO.File]::WriteAllBytes({}, [Text.Encoding]::ASCII.GetBytes('{text}'))", ps(path)))
+    }
+
+    /// Post-operation notifications (created, overwritten, handle closed) report what already
+    /// happened and may reach the provider after the writing process returns, so wait for their
+    /// effect for a bounded time.
     fn eventually(what: &str, ok: impl Fn() -> bool) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ok() {
@@ -643,22 +678,25 @@ mod windows_projection {
     #[test]
     fn fr_x8_projfs_windows_writes_creates_renames_and_deletes_reach_the_computer() {
         let mut l = live();
-        std::fs::write(l.root.join("README.md"), b"# changed").unwrap();
+        let new = l.root.join("new");
+        assert!(write_elsewhere(&l.root.join("README.md"), "# changed"));
         eventually("README.md", || l.fs.data("README.md").as_deref() == Some(b"# changed".as_slice()));
-        std::fs::create_dir(l.root.join("new")).unwrap();
-        std::fs::write(l.root.join("new").join("a.txt"), b"a").unwrap();
+        assert!(other_process(&format!("[IO.Directory]::CreateDirectory({}) | Out-Null", ps(&new))));
+        assert!(write_elsewhere(&new.join("a.txt"), "a"));
         eventually("new/a.txt", || l.fs.data("new/a.txt").as_deref() == Some(b"a".as_slice()));
-        std::fs::rename(l.root.join("new").join("a.txt"), l.root.join("new").join("b.txt")).unwrap();
+        // Rename and delete are pre-operation notifications: the provider has answered before
+        // the other process's call returns.
+        assert!(rename_elsewhere(&new.join("a.txt"), &new.join("b.txt")));
         assert!(l.fs.get("new/a.txt").is_none() && l.fs.data("new/b.txt").unwrap() == b"a");
-        std::fs::remove_file(l.root.join("new").join("b.txt")).unwrap();
+        assert!(other_process(&format!("[IO.File]::Delete({})", ps(&new.join("b.txt")))));
         assert!(l.fs.get("new/b.txt").is_none());
         // A refused delete fails on Windows too.
         l.fs.refuse("src/Main.rs", libc::EACCES);
-        assert!(std::fs::remove_file(l.root.join("src").join("Main.rs")).is_err());
+        assert!(!other_process(&format!("[IO.File]::Delete({})", ps(&l.root.join("src").join("Main.rs")))));
         assert!(l.root.join("src").join("Main.rs").exists());
         // Out of the root is another volume.
         let outside = l.root.parent().unwrap().join("out.md");
-        assert!(std::fs::rename(l.root.join("README.md"), &outside).is_err());
+        assert!(!rename_elsewhere(&l.root.join("README.md"), &outside));
         l.stop().unwrap();
         assert!(!l.root.exists());
         assert_eq!(l.fs.data("README.md").unwrap(), b"# changed", "stopping deletes nothing on the computer");

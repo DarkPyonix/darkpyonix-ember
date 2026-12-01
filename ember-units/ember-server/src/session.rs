@@ -402,6 +402,29 @@ pub struct Sessions {
     draining: std::sync::Mutex<HashSet<String>>,
     /// Approvals Ember raised itself and waits for, by approval id (FR-S14).
     held: std::sync::Mutex<HashMap<String, HeldApproval>>,
+    /// Approvals the server itself waits on, by approval id: a call of a server CLI whose Tools
+    /// access is ask (FR-X8). Each holds its session and the sender of the person's answer.
+    server_approvals: std::sync::Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<ApprovalDecision>)>>,
+}
+
+/// Withdraws a server approval nobody answered when its waiter goes away (FR-X8: the node
+/// terminal hung up while the person was being asked).
+struct ServerApprovalWait<'a> {
+    sessions: &'a Sessions,
+    session: String,
+    approval_id: String,
+}
+
+impl Drop for ServerApprovalWait<'_> {
+    fn drop(&mut self) {
+        let pending = self.sessions.server_approvals.lock().unwrap().remove(&self.approval_id);
+        if pending.is_some() {
+            let withdrawn = AgentEvent::PromptWithdrawn { prompt_id: self.approval_id.clone() };
+            if let Err(e) = self.sessions.record(&self.session, &withdrawn) {
+                tracing::warn!(session = %self.session, "withdrawing server approval {} failed: {e}", self.approval_id);
+            }
+        }
+    }
 }
 
 impl Sessions {
@@ -433,7 +456,32 @@ impl Sessions {
             mem_limits: std::sync::Mutex::new(HashMap::new()),
             draining: std::sync::Mutex::new(HashSet::new()),
             held: std::sync::Mutex::new(HashMap::new()),
+            server_approvals: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Ask the person in session `id` to approve one use of `tool` that the server carries out
+    /// itself (FR-X8: a server CLI call whose Tools access is ask), and wait for the answer.
+    /// Recorded as [`AgentEvent::ApprovalRequested`] with `needs_person`, so no automatic mode
+    /// answers it, and answered through [`Sessions::answer`] like an agent's approval. Each use
+    /// asks again: the caller treats allow-always as allow-once. Dropping the future withdraws
+    /// the request.
+    pub async fn ask_server_approval(
+        &self,
+        id: &str,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> anyhow::Result<ApprovalDecision> {
+        self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
+        let approval_id = format!("server-{}", uuid::Uuid::new_v4());
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        self.server_approvals.lock().unwrap().insert(approval_id.clone(), (id.to_string(), answer));
+        let _wait = ServerApprovalWait { sessions: self, session: id.to_string(), approval_id: approval_id.clone() };
+        self.record(
+            id,
+            &AgentEvent::ApprovalRequested { approval_id, tool: tool.to_string(), input, needs_person: true },
+        )?;
+        Ok(answered.await?)
     }
 
     /// Set (`Some(mb)`) or clear (`None`, `Some(0)`) the memory limit for agents of `agent`
@@ -1226,6 +1274,19 @@ impl Sessions {
     ) -> Result<(), SessionError> {
         if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
             return self.answer_held(id, approval_id, decision);
+        }
+        // An approval the server itself waits on (FR-X8) needs no running agent.
+        let server_wait = {
+            let mut waits = self.server_approvals.lock().unwrap();
+            match waits.get(approval_id) {
+                Some((session, _)) if session == id => waits.remove(approval_id).map(|(_, answer)| answer),
+                _ => None,
+            }
+        };
+        if let Some(answer) = server_wait {
+            self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
+            let _ = answer.send(decision);
+            return Ok(());
         }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))

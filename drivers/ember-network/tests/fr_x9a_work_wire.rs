@@ -61,6 +61,7 @@ fn works() -> Vec<work::Kind> {
             env: HashMap::from([("RUST_LOG".into(), "debug".into())]),
             env_clear: false,
             pty: size(),
+            server_clis: Some(ServerClis { commands: vec!["gh".into()], project_root: "/work/app".into() }),
         }),
         work::Kind::TermCreate(TermCreate {
             program: Some(term_create::Program::Shell("make watch".into())),
@@ -74,6 +75,7 @@ fn works() -> Vec<work::Kind> {
             key: Some("k".into()),
             tags: HashMap::from([("a".into(), "b".into())]),
             session: Some("s1".into()),
+            server_clis: Some(ServerClis { commands: vec!["gh".into(), "gcloud".into()], project_root: "/work/app".into() }),
         }),
         work::Kind::TermList(TermList { project: Some("/work/app".into()), origin: Some(TermOrigin::User as i32), running: Some(true), session: Some("s1".into()) }),
         work::Kind::TermGet(TermGet { id: "t1".into() }),
@@ -125,6 +127,14 @@ fn works() -> Vec<work::Kind> {
             limit: None,
         }),
         work::Kind::FsWatch(FsWatch { path: "/work/app".into(), recursive: true }),
+        work::Kind::ServerCli(ServerCliCall {
+            command: "gh".into(),
+            args: vec!["auth".into(), "status".into()],
+            pty: size(),
+            origin: vec![9; 16],
+            node_cwd: "/work/app".into(),
+            project_cwd: "src".into(),
+        }),
     ]
 }
 
@@ -159,6 +169,7 @@ fn inputs() -> Vec<input::Kind> {
         term(term_input::Kind::Kill(15)),
         term(term_input::Kind::Detach(Empty {})),
         input::Kind::FileChunk(FileChunk { offset: 1 << 33, data: b"fn main() {}".to_vec() }),
+        input::Kind::ServerCliAnswer(ServerCliAnswer { allow: true }),
     ]
 }
 
@@ -245,6 +256,7 @@ fn outputs() -> Vec<output::Kind> {
             })),
         }),
         output::Kind::FsWatchEvent(FsWatchEvent { kind: Some(fs_watch_event::Kind::Overflow(Empty {})) }),
+        output::Kind::ServerCliAsk(ServerCliAsk { prompt: "Run gh on the server?".into() }),
     ]
 }
 
@@ -343,11 +355,17 @@ async fn fr_x9a_a_frame_that_does_not_decode_is_a_bad_frame() {
     assert!(matches!(error, FrameError::Truncated), "{error:?}");
 }
 
-/// The kinds that take inputs: exec, attach, the file writes and the file watch (SPEC `FR-X9j`).
+/// The kinds that take inputs: exec, attach, the file writes, the file watch (SPEC `FR-X9j`) and
+/// the server CLI call (FR-X8).
 fn takes_input(kind: &work::Kind) -> bool {
     matches!(
         kind,
-        work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::FsWatch(_)
+        work::Kind::Exec(_)
+            | work::Kind::TermAttach(_)
+            | work::Kind::FsWrite(_)
+            | work::Kind::FsPwrite(_)
+            | work::Kind::FsWatch(_)
+            | work::Kind::ServerCli(_)
     )
 }
 
@@ -356,6 +374,7 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
     let works = works();
     let exec = works.iter().find(|w| matches!(w, work::Kind::Exec(_))).unwrap();
     let attach = works.iter().find(|w| matches!(w, work::Kind::TermAttach(_))).unwrap();
+    let server_cli = works.iter().find(|w| matches!(w, work::Kind::ServerCli(_))).unwrap();
     let writes: Vec<_> = works.iter().filter(|w| matches!(w, work::Kind::FsWrite(_) | work::Kind::FsPwrite(_))).collect();
     assert_eq!(writes.len(), 2);
     for input in inputs() {
@@ -364,8 +383,12 @@ fn fr_x9a_an_input_of_another_kind_is_refused() {
         let for_exec = matches!(input.kind, Some(input::Kind::Exec(_)));
         let for_term = matches!(input.kind, Some(input::Kind::Term(_)));
         let chunk = matches!(input.kind, Some(input::Kind::FileChunk(_)));
+        let answer = matches!(input.kind, Some(input::Kind::ServerCliAnswer(_)));
         assert_eq!(input_for(exec, &input).is_ok(), for_exec || cancel);
         assert_eq!(input_for(attach, &input).is_ok(), for_term || cancel);
+        // A server CLI call takes an exec's input and the terminal's answer, sent by the node
+        // (FR-X8).
+        assert_eq!(input_for(server_cli, &input).is_ok(), for_exec || cancel || answer);
         for write in &writes {
             assert_eq!(input_for(write, &input).is_ok(), chunk || cancel, "{}", work_name(write));
         }

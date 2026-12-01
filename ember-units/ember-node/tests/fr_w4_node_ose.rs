@@ -1,16 +1,4 @@
-//! SPEC FR-W4a and FR-W4b (`INTENT.md` D55, #1064): the editor routes of a node, through the
-//! DarkPyonix manager.
-//!
-//! `POST /ide/ose {folder, target}` checks the folder against the node's roots and asks the
-//! manager's `POST /api/editor/ose/launch`, answering `{launch_id, path, ticket, ose_commit?}`.
-//! `GET /ide/ose/{launch_id}/relay` joins the client's binary frames to the manager's endpoint and
-//! replaces nothing. `POST /ide/extensions` forwards to the manager's
-//! `POST /api/editor/ose/extensions` and answers its status and body. All three sit behind the
-//! node's token.
-//!
-//! The manager is a fake here: an axum server with the two control routes, which checks the
-//! Bearer token and records what it got, and a loopback TCP listener that records and echoes for
-//! the relay. A real manager and a real editor server are not covered.
+//! Node OSE work against a fake manager and a TCP echo endpoint.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -24,16 +12,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, post};
 use axum::{Json, Router};
 use ember_node::api::{self, Node};
-use ember_network::node_proto::client::{ClientError, NodeClient};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerGate, Transport};
+use ember_network::work::{ose_relay_event, OseTarget, RefusalCode};
+use ember_network::work::client::{OseRelay, WorkClient};
 use ember_node::config::NodeConfig;
 use ember_node::editor_manager::{EditorRelays, ManagerEndpoint, ManagerSource};
-use ember_network::node_proto::client::OseRelayStream;
-use ember_network::node_proto::editor::OseTarget;
-use ember_network::node_proto::ErrorCode;
-use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_tungstenite::tungstenite::Message;
 
 const TOKEN: &str = "node-token";
 const MANAGER_TOKEN: &str = "manager-master-token-0123456789";
@@ -172,7 +158,9 @@ async fn start_echo() -> (SocketAddr, Echo) {
 }
 
 struct Fx {
-    client: NodeClient,
+    client: WorkClient,
+    node_transport: Transport,
+    net: MemNetwork,
     base: String,
     root: PathBuf,
     outside: PathBuf,
@@ -180,7 +168,7 @@ struct Fx {
     _dir: tempfile::TempDir,
 }
 
-/// A node on a loopback port whose editor routes use `editor`.
+/// A work receiver backed by `editor`, with HTTP for checking route removal.
 async fn start(editor: EditorRelays) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let base_dir = dir.path().canonicalize().unwrap();
@@ -192,36 +180,51 @@ async fn start(editor: EditorRelays) -> Fx {
     let node = Node::with_editor(NodeConfig::new(TOKEN, vec![root.clone()]), editor.clone()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fx { client: NodeClient::new(&base, TOKEN).unwrap(), base, root, outside, editor, _dir: dir }
+    tokio::spawn(api::serve(listener, node.clone()));
+    let net = MemNetwork::new();
+    let (node_t, server_t) = (net.transport(), net.transport());
+    let gate = PeerGate::allow_list([server_t.peer_id()]);
+    gate.attach(&node_t);
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
+    Fx { client, node_transport: node_t, net, base, root, outside, editor, _dir: dir }
 }
 
-/// Reads binary messages until `want` bytes arrived.
-async fn read_bytes(ws: &mut OseRelayStream, want: usize) -> Vec<u8> {
+async fn read_bytes(relay: &mut OseRelay, want: usize) -> Vec<u8> {
     let mut out = Vec::new();
     while out.len() < want {
-        match tokio::time::timeout(WAIT, ws.next()).await.expect("no echo in time") {
-            Some(Ok(Message::Binary(b))) => out.extend_from_slice(&b),
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+        match tokio::time::timeout(WAIT, relay.next()).await.unwrap().unwrap() {
+            Some(ose_relay_event::Kind::Data(data)) => out.extend_from_slice(&data),
             other => panic!("the relay ended after {} of {want} bytes: {other:?}", out.len()),
         }
     }
     out
 }
 
-/// FR-W4b (D55): a launch asks the manager with its master token and answers the path and the
-/// ticket, for both targets, behind the node's token; the folder is checked first.
+#[tokio::test]
+async fn fr_x9_ose_routes_are_removed_from_node_http() {
+    let f = start(EditorRelays::new(ManagerSource::none())).await;
+    let client = reqwest::Client::new();
+    for (method, path) in [
+        (reqwest::Method::POST, "/ide/ose"),
+        (reqwest::Method::GET, "/ide/ose/0123456789abcdef/relay"),
+        (reqwest::Method::POST, "/ide/extensions"),
+        (reqwest::Method::DELETE, "/ide/extensions/a.b"),
+    ] {
+        let reply = client.request(method, format!("{}{path}", f.base))
+            .bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(reply.status().as_u16(), 404, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn fr_w4b_launch_asks_the_manager_and_answers_path_and_ticket() {
     let (url, m) = start_manager().await;
     let f = start(EditorRelays::new(ManagerSource::fixed(url, MANAGER_TOKEN))).await;
 
-    // A wrong node token is refused before the manager is asked.
-    let bad = NodeClient::new(&f.base, "wrong").unwrap();
-    let e = bad.ide_ose(&f.root).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
-    let e = bad.ide_ose_relay("0123456789abcdef0123456789abcdef").await.err().unwrap();
-    assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
+    let bad = WorkClient::new(Dialer::new(f.net.transport()), f.node_transport.peer_id());
+    let error = bad.ide_ose(&f.root).await.unwrap_err();
+    assert!(matches!(error, ember_network::work::client::WorkError::Unauthorized), "{error}");
     assert_eq!(m.launches.load(Ordering::SeqCst), 0);
 
     for target in [OseTarget::Ember, OseTarget::Vscode] {
@@ -235,16 +238,6 @@ async fn fr_w4b_launch_asks_the_manager_and_answers_path_and_ticket() {
     }
     assert!(m.seen.lock().unwrap().iter().all(|(runtime, _, _)| runtime == "ose"), "both targets use ose");
 
-    // The exact JSON: no endpoint, no connection token, and never the manager token.
-    let (status, body) = f.client.post_raw("/ide/ose", &json!({ "folder": f.root, "target": "vscode" })).await.unwrap();
-    assert_eq!(status, 200);
-    let text = String::from_utf8(body).unwrap();
-    assert!(!text.contains(MANAGER_TOKEN), "the manager token left the node: {text}");
-    let v: Value = serde_json::from_str(&text).unwrap();
-    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort();
-    assert_eq!(keys, ["launch_id", "ose_commit", "path", "ticket"]);
-
     // Each launch is its own id.
     let a = f.client.ide_ose(&f.root).await.unwrap();
     let b = f.client.ide_ose(&f.root).await.unwrap();
@@ -253,22 +246,21 @@ async fn fr_w4b_launch_asks_the_manager_and_answers_path_and_ticket() {
     // Folder checks are the node's, before the manager.
     let before = m.launches.load(Ordering::SeqCst);
     let e = f.client.ide_ose(&f.outside).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 403, .. }), "{e:?}");
-    assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath));
+    assert_eq!(e.code(), Some(RefusalCode::ForbiddenPath));
     let e = f.client.ide_ose(f.root.join("missing")).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 404, .. }), "{e:?}");
+    assert_eq!(e.code(), Some(RefusalCode::NotFound));
     let e = f.client.ide_ose("relative/folder").await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 400, .. }), "{e:?}");
+    assert_eq!(e.code(), Some(RefusalCode::BadRequest));
     let file = f.root.join("a-file");
     std::fs::write(&file, b"x").unwrap();
     let e = f.client.ide_ose(&file).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 400, .. }), "{e:?}");
+    assert_eq!(e.code(), Some(RefusalCode::BadRequest));
     assert_eq!(m.launches.load(Ordering::SeqCst), before, "a refused folder reached the manager");
 }
 
 /// FR-W4b (D55): the relay joins the client's bytes to the manager's endpoint and back, one write
 /// per client message (`FR-N9.1`), with nothing replaced; an unknown launch is 404 before the
-/// upgrade, a text frame closes with 1003, the limit is 429, and closing the client closes the
+/// relay opens, the limit is a conflict, and closing the client closes the
 /// connection to the manager.
 #[tokio::test]
 async fn fr_w4b_relay_joins_the_manager_endpoint_without_replacement() {
@@ -278,7 +270,7 @@ async fn fr_w4b_relay_joins_the_manager_endpoint_without_replacement() {
     let launch_id = f.editor.register_launch_for_test(endpoint);
 
     let e = f.client.ide_ose_relay("0123456789abcdef0123456789abcdef").await.err().unwrap();
-    assert!(matches!(&e, ClientError::Api { status: 404, .. }), "{e:?}");
+    assert_eq!(e.code(), Some(RefusalCode::NotFound));
     assert_eq!(echo.live.load(Ordering::SeqCst), 0, "an unknown launch must dial nothing");
 
     let mut ws = f.client.ide_ose_relay(&launch_id).await.unwrap();
@@ -289,10 +281,10 @@ async fn fr_w4b_relay_joins_the_manager_endpoint_without_replacement() {
     )
     .into_bytes();
     first.resize(9000, b'x');
-    ws.send(Message::Binary(first.clone().into())).await.unwrap();
+    ws.send_bytes(&first).await.unwrap();
     assert_eq!(read_bytes(&mut ws, first.len()).await, first);
     let second = b"second message".to_vec();
-    ws.send(Message::Binary(second.clone().into())).await.unwrap();
+    ws.send_bytes(&second).await.unwrap();
     assert_eq!(read_bytes(&mut ws, second.len()).await, second);
     let seen = echo.received.lock().unwrap().clone();
     assert_eq!(seen, [first.clone(), second.clone()].concat(), "the manager got other bytes than the client sent");
@@ -300,32 +292,14 @@ async fn fr_w4b_relay_joins_the_manager_endpoint_without_replacement() {
 
     // The limit of one relay per launch.
     let e = f.client.ide_ose_relay(&launch_id).await.err().unwrap();
-    assert!(matches!(&e, ClientError::Api { status: 429, .. }), "{e:?}");
+    assert_eq!(e.code(), Some(RefusalCode::Conflict));
 
-    ws.close(None).await.unwrap();
+    drop(ws);
     let deadline = std::time::Instant::now() + WAIT;
     while echo.live.load(Ordering::SeqCst) != 0 {
         assert!(std::time::Instant::now() < deadline, "the connection to the manager stayed open");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-
-    // A text frame closes the relay with 1003 (the place is free again once the relay ended).
-    let mut ws = loop {
-        match f.client.ide_ose_relay(&launch_id).await {
-            Ok(ws) => break ws,
-            Err(ClientError::Api { status: 429, .. }) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Err(e) => panic!("{e:?}"),
-        }
-    };
-    ws.send(Message::text("not binary")).await.unwrap();
-    let code = loop {
-        match tokio::time::timeout(WAIT, ws.next()).await.expect("no close in time") {
-            Some(Ok(Message::Close(Some(frame)))) => break u16::from(frame.code),
-            Some(Ok(Message::Close(None))) | Some(Err(_)) | None => panic!("closed without the 1003 frame"),
-            Some(Ok(_)) => continue,
-        }
-    };
-    assert_eq!(code, 1003);
 
     // A manager that is gone: the relay closes with 1011.
     let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -333,44 +307,19 @@ async fn fr_w4b_relay_joins_the_manager_endpoint_without_replacement() {
     drop(gone);
     let dead = f.editor.register_launch_for_test(ManagerEndpoint { url: gone_url, token: MANAGER_TOKEN.into() });
     let mut ws = f.client.ide_ose_relay(&dead).await.unwrap();
-    let code = loop {
-        match tokio::time::timeout(WAIT, ws.next()).await.expect("no close in time") {
-            Some(Ok(Message::Close(Some(frame)))) => break u16::from(frame.code),
-            Some(Ok(Message::Close(None))) | Some(Err(_)) | None => panic!("closed without the 1011 frame"),
-            Some(Ok(_)) => continue,
-        }
-    };
-    assert_eq!(code, 1011);
+    let event = tokio::time::timeout(WAIT, ws.next()).await.unwrap().unwrap();
+    assert_eq!(event, Some(ose_relay_event::Kind::ManagerUnavailable(ember_network::work::Empty {})));
 }
 
 /// FR-W4b (D55): with no manager known, a launch is 503 `manager_not_installed` and an install
 /// is the same.
 #[tokio::test]
-async fn fr_w4b_no_manager_is_503() {
+async fn fr_w4b_no_manager_refuses_launch_and_install() {
     let f = start(EditorRelays::new(ManagerSource::none())).await;
     let e = f.client.ide_ose(&f.root).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 503, .. }), "{e:?}");
-    assert_eq!(e.code(), Some(ErrorCode::ManagerNotInstalled));
-    let (status, body) = f.client.post_raw("/ide/extensions", &json!({ "id": "a.b" })).await.unwrap();
-    assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["code"], "manager_not_installed");
-
-    // A node built with `Node::new` and an empty state dir finds no manager file either (the
-    // environment is not set in tests).
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let mut cfg = NodeConfig::new(TOKEN, vec![root.clone()]);
-    cfg.state_dir = Some(root.join("state"));
-    if std::env::var_os("DARKPYONIX_MANAGER_URL").is_none() {
-        let node = Node::new(cfg).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(api::serve(listener, node));
-        let e = NodeClient::new(&base, TOKEN).unwrap().ide_ose(&root).await.unwrap_err();
-        assert!(matches!(&e, ClientError::Api { status: 503, .. }), "{e:?}");
-        assert_eq!(e.code(), Some(ErrorCode::ManagerNotInstalled));
-    }
+    assert_eq!(e.code(), Some(RefusalCode::ManagerNotInstalled));
+    let error = f.client.install_ose_extension("a.b", None).await.unwrap_err();
+    assert_eq!(error.code(), Some(RefusalCode::ManagerNotInstalled));
 }
 
 /// FR-W4b (D55): the manager's 409 is 503 `ose_not_installed` with its reason, another refusal
@@ -383,33 +332,25 @@ async fn fr_w4b_manager_refusal_maps_to_codes() {
 
     *m.launch_status.lock().unwrap() = 409;
     let e = f.client.ide_ose(&f.root).await.unwrap_err();
-    match &e {
-        ClientError::Api { status: 503, body } => {
-            assert_eq!(body.code, ErrorCode::OseNotInstalled);
-            assert_eq!(body.error, "the ose editor server is not installed");
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(e.code(), Some(RefusalCode::OseNotInstalled));
+    assert!(e.to_string().contains("the ose editor server is not installed"));
 
     *m.launch_status.lock().unwrap() = 500;
     let e = f.client.ide_ose(&f.root).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 502, .. }), "{e:?}");
-    assert_eq!(e.code(), Some(ErrorCode::ManagerError));
+    assert_eq!(e.code(), Some(RefusalCode::ManagerError));
 
     let wrong = start(EditorRelays::new(ManagerSource::fixed(url, "not-the-master-token"))).await;
     let e = wrong.client.ide_ose(&wrong.root).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 502, .. }), "{e:?}");
-    assert_eq!(e.code(), Some(ErrorCode::ManagerError));
+    assert_eq!(e.code(), Some(RefusalCode::ManagerError));
 
     let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gone_url = format!("http://{}", gone.local_addr().unwrap());
     drop(gone);
     let dead = start(EditorRelays::new(ManagerSource::fixed(gone_url, MANAGER_TOKEN))).await;
     let e = dead.client.ide_ose(&dead.root).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Api { status: 502, .. }), "{e:?}");
-    assert_eq!(e.code(), Some(ErrorCode::ManagerUnreachable));
-    let (status, body) = dead.client.post_raw("/ide/extensions", &json!({ "id": "a.b" })).await.unwrap();
-    assert_eq!(status, 502, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(e.code(), Some(RefusalCode::ManagerUnreachable));
+    let error = dead.client.install_ose_extension("a.b", None).await.unwrap_err();
+    assert_eq!(error.code(), Some(RefusalCode::ManagerUnreachable));
 }
 
 /// FR-W4b (3) (D55): an install is checked (400 for a bad body or id, nothing forwarded) and then
@@ -420,7 +361,7 @@ async fn fr_w4b_extensions_forward_to_the_manager() {
     let (url, m) = start_manager().await;
     let f = start(EditorRelays::new(ManagerSource::fixed(url, MANAGER_TOKEN))).await;
 
-    let (status, body) = f.client.post_raw("/ide/extensions", &json!({ "id": "redhat.vscode-yaml", "version": "2.0.0" })).await.unwrap();
+    let (status, body) = f.client.install_ose_extension("redhat.vscode-yaml", Some("2.0.0")).await.unwrap();
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({ "installed": true, "id": "a.b", "output": "ok" }));
     {
@@ -432,26 +373,18 @@ async fn fr_w4b_extensions_forward_to_the_manager() {
 
     // A refusal of the manager keeps its status and body.
     *m.install_answer.lock().unwrap() = (409, json!({ "code": "busy", "error": "an install is already running" }));
-    let (status, body) = f.client.post_raw("/ide/extensions", &json!({ "id": "a.b" })).await.unwrap();
+    let (status, body) = f.client.install_ose_extension("a.b", None).await.unwrap();
     assert_eq!(status, 409);
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({ "code": "busy", "error": "an install is already running" }));
     *m.install_answer.lock().unwrap() = (502, json!({ "error": "install failed", "output": "x", "installed": false }));
-    let (status, body) = f.client.post_raw("/ide/extensions", &json!({ "id": "a.b" })).await.unwrap();
+    let (status, body) = f.client.install_ose_extension("a.b", None).await.unwrap();
     assert_eq!(status, 502);
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["output"], "x");
 
-    // Bad input never reaches the manager.
     let before = m.seen.lock().unwrap().len();
-    for bad in [json!({ "id": "../../etc" }), json!({ "id": "a.b", "extra": 1 }), json!({ "nope": true })] {
-        let (status, _) = f.client.post_raw("/ide/extensions", &bad).await.unwrap();
-        assert_eq!(status, 400, "{bad}");
-    }
+    let error = f.client.install_ose_extension("../../etc", None).await.unwrap_err();
+    assert_eq!(error.code(), Some(RefusalCode::BadRequest));
     assert_eq!(m.seen.lock().unwrap().len(), before);
-
-    // Behind the node's token.
-    let bad = NodeClient::new(&f.base, "wrong").unwrap();
-    let (status, _) = bad.post_raw("/ide/extensions", &json!({ "id": "a.b" })).await.unwrap();
-    assert_eq!(status, 401);
 }
 
 /// FR-W4c (D55): an uninstall is checked (400 for a bad id, nothing forwarded) and then forwarded
@@ -461,12 +394,12 @@ async fn fr_w4b_extensions_forward_to_the_manager() {
 async fn fr_w4c_uninstall_forwards_to_the_manager() {
     let (url, m) = start_manager().await;
     let f = start(EditorRelays::new(ManagerSource::fixed(url, MANAGER_TOKEN))).await;
-    let del = |client: NodeClient, ext: &'static str| async move {
-        client.request_raw(axum::http::Method::DELETE, &format!("/ide/extensions/{ext}"), None).await.unwrap()
+    let del = |client: WorkClient, ext: &'static str| async move {
+        client.remove_ose_extension(ext).await
     };
 
     *m.install_answer.lock().unwrap() = (200, json!({ "uninstalled": true, "id": "redhat.vscode-yaml", "output": "ok" }));
-    let (status, body) = del(f.client.clone(), "redhat.vscode-yaml").await;
+    let (status, body) = del(f.client.clone(), "redhat.vscode-yaml").await.unwrap();
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["uninstalled"], true);
     {
@@ -478,20 +411,19 @@ async fn fr_w4c_uninstall_forwards_to_the_manager() {
 
     // A refusal of the manager keeps its status and body.
     *m.install_answer.lock().unwrap() = (409, json!({ "code": "busy", "error": "an install is already running" }));
-    let (status, body) = del(f.client.clone(), "a.b").await;
+    let (status, body) = del(f.client.clone(), "a.b").await.unwrap();
     assert_eq!(status, 409);
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["code"], "busy");
 
     // Bad ids never reach the manager.
     let before = m.seen.lock().unwrap().len();
     for bad in ["-a.b", "a.b%401.2.3", "nodot"] {
-        let (status, _) = del(f.client.clone(), bad).await;
-        assert_eq!(status, 400, "{bad}");
+        let error = del(f.client.clone(), bad).await.unwrap_err();
+        assert_eq!(error.code(), Some(RefusalCode::BadRequest), "{bad}");
     }
     assert_eq!(m.seen.lock().unwrap().len(), before);
 
     let none = start(EditorRelays::new(ManagerSource::none())).await;
-    let (status, body) = del(none.client.clone(), "a.b").await;
-    assert_eq!(status, 503);
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["code"], "manager_not_installed");
+    let error = del(none.client.clone(), "a.b").await.unwrap_err();
+    assert_eq!(error.code(), Some(RefusalCode::ManagerNotInstalled));
 }

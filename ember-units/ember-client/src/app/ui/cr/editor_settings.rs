@@ -25,9 +25,9 @@ use super::components::{
 use super::notice;
 use super::theme::*;
 use crate::app::owner_claim::ClaimState;
-use crate::app::server::{
+use crate::core::api::{
     editor_error_text, ApplyReport, ComputerEditorSettings, EditorDefaultIde, EditorExtension, EditorOverrides,
-    EditorServerKind, EditorSettings, ServerError, APPLY_FIELDS, DEFAULT_EDITOR_THEME,
+    ApiError, EditorServerKind, EditorSettings, APPLY_FIELDS, DEFAULT_EDITOR_THEME,
 };
 use crate::app::services::{run_shared, try_services};
 use crate::app::ui::coexist::shared_ui;
@@ -333,21 +333,21 @@ pub fn report_rows(report: Option<&ApplyReport>) -> Vec<ReportRow> {
         .collect()
 }
 
-/// "마지막 적용: <day>" when the report has a time.
+/// "마지막 적용: <day>" when there is a report (every report has its time).
 pub fn report_time(report: Option<&ApplyReport>) -> Option<String> {
-    report?.applied_at.map(|ms| format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(ms)))
+    report.map(|r| format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(r.applied_at)))
 }
 
 /// The demo's computer: nothing overridden, the defaults, every field applied.
 pub fn demo_computer() -> ComputerEditorSettings {
     let mut fields = std::collections::BTreeMap::new();
     for key in APPLY_FIELDS {
-        fields.insert(key.to_string(), crate::app::server::FieldApply { applied: true, reason: None });
+        fields.insert(key.to_string(), crate::core::api::FieldApply { applied: true, reason: None });
     }
     ComputerEditorSettings {
         overrides: EditorOverrides::default(),
         effective: EditorSettings::default(),
-        applied: Some(ApplyReport { applied_at: Some(crate::app::demo::now_ms()), fields }),
+        applied: Some(ApplyReport { applied_at: crate::app::demo::now_ms(), fields }),
         reachable: true,
     }
 }
@@ -362,7 +362,7 @@ enum Load<T> {
 }
 
 /// The text for a failed call; an owner refusal also opens the claim again ([`notice::post`]).
-fn failure(e: &ServerError) -> String {
+fn failure(e: &ApiError) -> String {
     if e.is_owner_required() {
         notice::post(e.to_string());
     }
@@ -386,7 +386,7 @@ fn load_server(rec: MutableState<Load<EditorSettings>>, draft: MutableState<Edit
     if is_demo() {
         return;
     }
-    run_shared(async move { crate::app::services::services().server.editor_settings().await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().client.api().editor_settings().await }, move |r| match r {
         Ok(v) => {
             draft.set(v.clone());
             rec.set(Load::Ready(v));
@@ -414,7 +414,7 @@ fn save_server(
         saved.set(true);
         return;
     }
-    run_shared(async move { crate::app::services::services().server.put_editor_settings(&body).await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().client.api().put_editor_settings(&body).await }, move |r| match r {
         Ok(v) => {
             draft.set(v.clone());
             rec.set(Load::Ready(v));
@@ -616,12 +616,12 @@ fn load_computer(
     if is_demo() {
         return;
     }
-    run_shared(async move { crate::app::services::services().server.editor_settings().await }, move |r| {
+    run_shared(async move { crate::app::services::services().client.api().editor_settings().await }, move |r| {
         if let Ok(v) = r {
             server.set(Some(v));
         }
     });
-    run_shared(async move { crate::app::services::services().server.computer_editor_settings(&id).await }, move |r| match r {
+    run_shared(async move { crate::app::services::services().client.api().computer_editor_settings(&id).await }, move |r| match r {
         Ok(v) => {
             draft.set(v.overrides.clone());
             node.set(Load::Ready(v));
@@ -654,7 +654,7 @@ fn save_computer(
         return;
     }
     run_shared(
-        async move { crate::app::services::services().server.put_computer_editor_settings(&id, &body).await },
+        async move { crate::app::services::services().client.api().put_computer_editor_settings(&id, &body).await },
         move |r| match r {
             Ok(v) => {
                 draft.set(v.overrides.clone());
@@ -789,7 +789,7 @@ fn ReportPanel(c: &ComputerEditorSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::server::FieldApply;
+    use crate::core::api::FieldApply;
     use compose_rust::protocol::{decode_batch, Mutation, PropertyValue};
     use compose_rust::{Host, Recomposer};
 
@@ -1003,7 +1003,7 @@ mod tests {
         fields.insert("theme".to_string(), FieldApply { applied: true, reason: None });
         fields.insert("editor_server".to_string(), FieldApply { applied: false, reason: Some("DarkPyonix 매니저가 설치되어 있지 않습니다".into()) });
         fields.insert("extensions".to_string(), FieldApply { applied: false, reason: None });
-        let r = ApplyReport { applied_at: Some(1_795_559_536_184), fields };
+        let r = ApplyReport { applied_at: 1_795_559_536_184, fields };
         let rows = report_rows(Some(&r));
         assert_eq!(
             rows,

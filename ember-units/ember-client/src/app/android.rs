@@ -2,8 +2,9 @@
 //! (`android/MainActivity.kt`) owns the process and the frame loop, loads this crate's cdylib,
 //! and the toolkit's `JNI_OnLoad` calls the entry point declared here.
 //!
-//! Only the entry, the paths and back are Android's; the toolkit's macro decides where the entry
-//! is exported, so this file has no OS condition of its own (SPEC `FR-D3`). The Activity sets `EMBER_DATA_DIR`
+//! Only the entry, the paths and the battery saver are platform code; back is the toolkit's
+//! `BackRequested` ([`crate::app::ui::back`]). The toolkit's macro decides where the entry is
+//! exported, so this file has no OS condition of its own (SPEC `FR-D3`). The Activity sets `EMBER_DATA_DIR`
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
 //! settings below are read exactly as the desktop reads them ([`crate::app::config::AppConfig`],
@@ -25,54 +26,47 @@ pub fn config_for(files_dir: &str, server_url: Option<String>) -> AppConfig {
     AppConfig::from_values(server_url, Some(PathBuf::from(files_dir)), None)
 }
 
-/// The entry the toolkit's `android_application!` names. It is built on every OS so the desktop
-/// build type checks it; the toolkit macro emits the exported `compose_rust_android_main` only for
-/// Android, so the desktop has no Android entry symbol of the toolkit's.
+/// The entry [`compose_rust_android_main`] calls. It is built on every OS so the desktop build
+/// type checks it.
 pub mod entry {
-    use std::sync::OnceLock;
-
     use crate::app::services::services;
     use crate::app::ui::cr::shell;
 
-    /// The root chosen at start (`EMBER_CR_ROUTE` can pick a preview root in a debug build).
-    static CONTENT: OnceLock<fn()> = OnceLock::new();
-
-    /// Services first, then the shell's own builder: the theme, fonts and root are the ones
-    /// the desktop binary opens with.
-    pub fn builder() -> compose_rust::LaunchBuilder {
-        crate::app::prepare();
+    /// Services first, then the shell's own builder and root: the theme, fonts and root are the
+    /// ones the desktop binary opens with. An open editor fills the one window.
+    pub fn builder() -> (compose_rust::LaunchBuilder, fn()) {
+        crate::app::prepare(crate::app::config::AppPlatform::Android);
         crate::app::bridge::start_shared();
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
-        let (builder, content) = shell::launch_parts(pref);
-        let _ = CONTENT.set(content);
-        builder
+        shell::launch_parts(pref)
     }
 
-    pub fn root() {
-        if let Some(content) = CONTENT.get() {
-            content();
-        }
-    }
-
-    /// `MainActivity.emberBack()`: one back step, on the UI thread where the Host lives.
-    /// Returns JNI `true` when the app handled the press.
-    ///
-    /// The symbol carries the Activity's package, which is the packager's (`dev.dioxus.main`).
-    ///
-    /// TODO(compose-rust#302): replace with the toolkit's BackRequested event.
+    /// `MainActivity.emberPowerSave(on)`: the device started or stopped saving power
+    /// (`PowerManager.isPowerSaveMode`, #229). JNI `jboolean` is one byte.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_dioxus_main_MainActivity_emberBack(
+    pub extern "system" fn Java_dev_dioxus_main_MainActivity_emberPowerSave(
         _env: *mut std::ffi::c_void,
         _this: *mut std::ffi::c_void,
-    ) -> u8 {
-        match crate::app::services::try_services() {
-            Some(s) => u8::from(crate::app::ui::back::back(&s.ui)),
-            None => 0,
+        on: u8,
+    ) {
+        if let Some(s) = crate::app::services::try_services() {
+            s.client.set_device_saves_power(on != 0);
         }
     }
 }
 
-compose_rust::android_application!({ crate::app::android::entry::builder() }, crate::app::android::entry::root);
+/// The entry the toolkit's `JNI_OnLoad` calls (what `compose_rust::android_application!`
+/// declares), launching the shell's root as a composition that holds Dioxus trees, so an editor
+/// can be opened in it. The toolkit's macro launches a plain composable root, so this crate
+/// declares the entry itself. It carries no OS condition (unit code has none): off Android it is
+/// an exported function nothing calls, and the toolkit declares no symbol of that name there.
+#[unsafe(no_mangle)]
+pub extern "C" fn compose_rust_android_main() {
+    let (builder, root) = entry::builder();
+    let _ = builder
+        .with_mode(compose_rust::LoopMode::Platform)
+        .try_launch_runtime(dioxus_compose::composition_runtime(root));
+}
 
 #[cfg(test)]
 mod tests {
@@ -94,6 +88,17 @@ mod tests {
             c,
             AppConfig::from_values(Some("http://mini.local:8740".into()), Some(PathBuf::from("/f")), None)
         );
+    }
+
+    /// #229: the Activity reports Android's battery saver at start and on every change, and
+    /// stops listening when it goes.
+    #[test]
+    fn the_activity_reports_the_battery_saver() {
+        let activity = include_str!("../../android/MainActivity.kt");
+        assert!(activity.contains("private external fun emberPowerSave(on: Boolean)"));
+        assert!(activity.contains("PowerManager.ACTION_POWER_SAVE_MODE_CHANGED"));
+        assert!(activity.contains("emberPowerSave(power.isPowerSaveMode)"));
+        assert!(activity.contains("unregisterReceiver(powerSaveReceiver)"));
     }
 
     #[test]

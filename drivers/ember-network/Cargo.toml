@@ -60,7 +60,7 @@ node-client = [
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
 # The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
 # the types from the descriptors it returns.
-work = ["dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
+work = ["dep:anyhow", "dep:serde_json", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
 
 [dependencies]
 async-trait = "0.1"
@@ -97,10 +97,6 @@ sha2 = { version = "0.10", optional = true }
 prost = { version = "0.14", optional = true }
 zstd = { version = "0.13", default-features = false, optional = true }
 
-[build-dependencies]
-prost-build = { version = "0.14", optional = true }
-protox = { version = "0.9", optional = true }
-
 # The node protocol (`node-proto`). Versions follow ember-units/ember-node/Cargo.toml, so the lock
 # files resolve the same crates.
 anyhow = { version = "1", optional = true }
@@ -127,9 +123,13 @@ http-body-util = { version = "0.1", optional = true }
 serde_urlencoded = { version = "0.7", optional = true }
 tokio-tungstenite = { version = "0.29", optional = true }
 
+[build-dependencies]
+prost-build = { version = "0.14", optional = true }
+protox = { version = "0.9", optional = true }
+
 [dev-dependencies]
 # The tests of every layer run in one `cargo test`: the hub tests need the in-process hub
-# (`fake`), the transfer tests the `transfer` module, the keystore and seal tests `node-proto`.
+# (`fake`), the transfer tests the `transfer` module, the keystore and seal tests `node-proto`, the work wire tests `work`.
 ember-network = { path = ".", features = ["hub", "transfer", "fake", "node-client", "work"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"

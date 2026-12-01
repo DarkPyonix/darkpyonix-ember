@@ -2,7 +2,8 @@
 //!
 //! compose-rust's `Message::show` queues on the calling thread, and only the UI thread's queue
 //! is drained, while the results of main-server calls arrive on the runtime's workers. Workers
-//! post here instead; [`NoticeHost`] (composed once, in the shell) shows each on the UI thread.
+//! post here instead; [`NoticeHost`] (composed in the shell's window and in each editor window)
+//! shows each on the UI thread, in the window it was posted for.
 
 #![allow(non_snake_case)]
 
@@ -18,11 +19,39 @@ use crate::app::ui::window_size::current_window_size;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-/// Posts `text` to be shown as a long message. Safe from any thread.
+/// The window id the shell's notices are kept under. An editor window's are kept under its own
+/// `Window` node id, which is never 0.
+pub const SHELL_WINDOW: u32 = 0;
+
+/// Posts `text` to be shown as a long message in the window of the caller: the editor window
+/// whose page posts it, else the shell's. Safe from any thread; a worker is in no window, so a
+/// task that works for an editor posts with [`post_to`] and the window it took before it started.
 pub fn post(text: impl Into<String>) {
+    post_to(crate::app::open_editors::current(), text);
+}
+
+/// Posts `text` to be shown in `window`: an editor window the shell holds, or the shell's own
+/// for any other id.
+pub fn post_to(window: u32, text: impl Into<String>) {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let text = owner_or_scope_text(&text.into());
-    shared_ui().notice.set(Some((id, text)));
+    let ui = shared_ui();
+    if window != SHELL_WINDOW && crate::app::open_editors::editor_in(window).is_some() {
+        ui.editor_notices.update(|notices| {
+            notices.insert(window, (id, text));
+        });
+    } else {
+        ui.notice.set(Some((id, text)));
+    }
+}
+
+/// The latest notice of `window`, recorded as read.
+fn latest(window: u32) -> Option<(u64, String)> {
+    if window == SHELL_WINDOW {
+        shared_ui().notice.get()
+    } else {
+        shared_ui().editor_notices.get().get(&window).cloned()
+    }
 }
 
 /// Where the toast sits: the bottom centre (`.toast` `left:50%`, compose-rust#577, v0.0.9).
@@ -53,12 +82,13 @@ fn owner_or_scope_text(text: &str) -> String {
     crate::app::ui::device_scope::failure_text(text)
 }
 
-/// Shows what [`post`] queued. Compose it once at the root.
+/// Shows what [`post`] queued for `window` ([`SHELL_WINDOW`] for the shell). Compose it once in
+/// each window.
 ///
 /// Its shadow and pill corner are the app theme's overlay tokens (compose-rust#446,
 /// `fonts::APP_OVERLAY`), because a message takes no Modifier.
-pub fn NoticeHost() {
-    let latest = shared_ui().notice.get();
+pub fn NoticeHost(window: u32) {
+    let latest = latest(window);
     let key = latest.as_ref().map(|(id, _)| *id);
     let offset = toast_offset(current_window_size().width_dp);
     launched_effect(key, move || async move {
@@ -96,7 +126,7 @@ mod tests {
     #[test]
     fn fr_l9_a_notice_posted_from_a_worker_thread_is_shown_on_the_ui_thread() {
         let _guard = crate::app::services::test_guard();
-        let mut host = Host::new(|| Box::new(Recomposer::new(NoticeHost)));
+        let mut host = Host::new(|| Box::new(Recomposer::new(|| NoticeHost(SHELL_WINDOW))));
         decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         std::thread::spawn(|| post("Export failed: disk full")).join().expect("worker");
         let mut shown = String::new();
@@ -105,6 +135,26 @@ mod tests {
             shown.extend(batch.iter().map(|m| format!("{m:?}")));
         }
         assert!(shown.contains("Export failed: disk full"), "{shown}");
+    }
+
+    /// A notice an editor window posts is kept for that window, not the shell's; a window the
+    /// shell does not hold (a worker, an editor already closed) posts to the shell (FR-L31).
+    #[test]
+    fn fr_l31_a_notice_from_an_editor_window_shows_in_that_window() {
+        let _guard = crate::app::services::test_guard();
+        let window = 9_401;
+        crate::app::open_editors::register(window, crate::app::open_editors::OpenEditor::new(Default::default()));
+        post_to(window, "에디터의 알림");
+        assert_eq!(shared_ui().notice.get_untracked(), None);
+        assert_eq!(
+            shared_ui().editor_notices.get_untracked().get(&window).map(|(_, t)| t.as_str()),
+            Some("에디터의 알림")
+        );
+        crate::app::open_editors::unregister(window);
+        post_to(window, "닫힌 창");
+        assert_eq!(shared_ui().notice.get_untracked().map(|(_, t)| t).as_deref(), Some("닫힌 창"));
+        post("셸의 알림");
+        assert_eq!(shared_ui().notice.get_untracked().map(|(_, t)| t).as_deref(), Some("셸의 알림"));
     }
 
     #[test]

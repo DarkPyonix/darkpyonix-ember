@@ -3,6 +3,7 @@
 //! Runs agent CLIs headless, stores every session, and pushes updates to clients.
 
 pub mod a2a;
+pub mod activity;
 pub mod accounts;
 pub mod agents;
 pub mod api;
@@ -31,6 +32,8 @@ pub mod hub;
 pub mod session;
 pub mod session_shim;
 pub mod store;
+pub mod test_hooks;
+pub mod subagents;
 pub mod transfers;
 pub mod transport;
 pub mod usage;

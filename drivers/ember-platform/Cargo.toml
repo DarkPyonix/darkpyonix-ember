@@ -33,6 +33,9 @@ self-update = ["dep:velopack"]
 # The native parts of the standalone IDE window (title bar, the webview's parent). Only
 # ember-client's `ide-webview` feature turns it on (SPEC NFR-L2: no webview by default).
 webview = ["dep:tao", "dep:wry"]
+# A short socket directory inside the repository for tests (SPEC FR-D3a,
+# `test_support::ScratchSocketDir`). Units turn it on in their dev-dependencies only.
+test-support = []
 
 # Versions follow ember-units/ember-node/Cargo.toml and ember-units/ember-client/Cargo.toml, so
 # every lock file resolves the same crates.
@@ -68,6 +71,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"], optional = true }
 
 [dev-dependencies]
+ember-platform = { path = ".", features = ["test-support"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

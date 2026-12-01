@@ -8,10 +8,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use ember_network::node_proto::{FileKind, SetTime};
 use ember_platform::vfs;
 
-use super::remote_fs::{Attr, FsErr, RemoteFs, SetAttr};
+use super::remote_fs::{Attr, FileKind, FsErr, RemoteFs, SetAttr, SetTime};
 
 fn errno(e: FsErr) -> vfs::Errno {
     e.errno()

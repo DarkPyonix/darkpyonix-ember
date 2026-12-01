@@ -57,7 +57,7 @@ pub mod remote_fs;
 pub mod served;
 
 use cmd::{MountPoint, Os};
-use remote_fs::{CacheConfig, FsErr, NodeFs, RemoteFs, ROOT_ID};
+use remote_fs::{CacheConfig, FileKind, FsErr, NodeFs, RemoteFs, WorkFs, ROOT_ID};
 
 /// Whether this build mounts with FUSE: the `mount-fuse` feature on an OS where the platform
 /// driver has FUSE (Linux).
@@ -422,22 +422,21 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
 // ---------------------------------------------------------------------------------------------
 // Orchestration
 
-/// Opens the node file API for a computer; the `Duration` is the per-request deadline.
+/// Opens a computer's files for the mount; the `Duration` is the per-request deadline.
 pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc<dyn NodeFs>> + Send + Sync>;
 
-/// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
-/// over HTTP for a URL, over the transport through `dialer` for a peer-addressed computer,
-/// with every request bounded by the deadline
-/// ([`ember_network::node_proto::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
-/// get one with the server's own dialer.
+/// A computer's files as file work ([`WorkFs`], FR-X9j) on its work client
+/// ([`super::work_client`]): over the transport through `dialer` (FR-X9h), with every call
+/// bounded by the deadline. Use [`super::Computers::node_fs`] to get one with the server's own
+/// dialer.
 pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {
-        Ok(Arc::new(super::node_client(c, dialer.as_ref())?.with_deadline(timeout)))
+        Ok(Arc::new(WorkFs::new(super::work_client(c, dialer.as_ref())?, timeout)))
     })
 }
 
-/// [`node_fs`] without a transport: URL-addressed computers only (a peer-addressed one fails
-/// to connect with a clear error).
+/// [`node_fs`] without a transport: every computer fails to connect with a clear error (FR-X9h:
+/// computers are reached over the transport only).
 pub fn default_node_fs() -> NodeFsConnector {
     node_fs(None)
 }
@@ -600,7 +599,7 @@ impl ProjectMounts {
             .map_err(|e| MountError::Unreachable { computer: computer.name.clone(), error: format!("{e:#}") })?;
         let fs = Arc::new(RemoteFs::new(node, root.to_path_buf(), self.settings.cache.clone()));
         match fs.getattr(ROOT_ID).await {
-            Ok(a) if a.kind == ember_network::node_proto::FileKind::Dir => {}
+            Ok(a) if a.kind == FileKind::Dir => {}
             Ok(_) => return Err(MountError::NotADirectory { path: root.into(), computer: computer.name.clone() }),
             Err(FsErr::NoEnt) => {
                 return Err(MountError::MissingOnNode { path: root.into(), computer: computer.name.clone() })
@@ -794,6 +793,9 @@ fn remove_dirs(created: &[PathBuf]) {
 // ---------------------------------------------------------------------------------------------
 // Control socket for the `ember-exec` shim
 
+/// The subdirectory of the socket directory for the sockets agents reach (SPEC FR-D3a, FR-A11).
+pub const AGENT_SOCKETS: &str = "agent";
+
 /// A private datagram socket the shim notifies after each remote command (`invalidate`).
 pub struct CtlSocket {
     pub path: PathBuf,
@@ -801,13 +803,19 @@ pub struct CtlSocket {
 }
 
 impl CtlSocket {
-    /// Bind `<dir>/ctl.sock` in a fresh 0700 directory under the temp dir.
+    /// Bind `agent/mount-<12 hex>.sock` in the per-user socket directory (SPEC FR-D3a), which
+    /// is private to this user (0700) and short enough for `sun_path` whatever `TMPDIR` is. The
+    /// agent sandbox hides the socket directory but lets agents reach [`AGENT_SOCKETS`], because
+    /// `ember-exec` runs inside it (FR-A11).
+    /// `sockets` replaces the per-user socket directory (tests give their own).
     #[cfg(unix)]
-    pub fn start(mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<Option<CtlSocket>> {
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("ember-mount-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join("ctl.sock");
+    pub fn start(mounts: std::sync::Weak<ProjectMounts>, sockets: Option<&Path>) -> anyhow::Result<Option<CtlSocket>> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("mount-{}.sock", &id[..12]);
+        let path = match sockets {
+            Some(dir) => ember_platform::socket::socket_path_under_in(dir, AGENT_SOCKETS, &name)?,
+            None => ember_platform::socket::socket_path_under(AGENT_SOCKETS, &name)?,
+        };
         let sock = tokio::net::UnixDatagram::bind(&path)?;
         let task = tokio::spawn(async move {
             let mut buf = [0u8; 4096];
@@ -825,7 +833,7 @@ impl CtlSocket {
     /// None: no Unix datagram socket here, and the mount there (a ProjFS projection) keeps no
     /// attribute cache for the `ember-exec` shim to drop.
     #[cfg(not(unix))]
-    pub fn start(_mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<Option<CtlSocket>> {
+    pub fn start(_mounts: std::sync::Weak<ProjectMounts>, _sockets: Option<&Path>) -> anyhow::Result<Option<CtlSocket>> {
         Ok(None)
     }
 }
@@ -834,9 +842,6 @@ impl Drop for CtlSocket {
     fn drop(&mut self) {
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
-        if let Some(d) = self.path.parent() {
-            let _ = std::fs::remove_dir(d);
-        }
     }
 }
 
@@ -923,7 +928,7 @@ pub(crate) mod tests {
     }
 
     fn computer(id: &str) -> Computer {
-        Computer { id: id.into(), name: format!("{id}-name"), url: "http://x:1".into(), token: "t".into(), created_at: 0, peer: None }
+        Computer { id: id.into(), name: format!("{id}-name"), created_at: 0, peer: None }
     }
 
     /// Project mounts over a fake node and a fake mounter; `base` is a temp directory that
@@ -1113,7 +1118,8 @@ pub(crate) mod tests {
         assert_eq!(fs.read(a.id, 0, 10).await.unwrap().0, b"1");
         f.node.put_file(proj.join("a").to_str().unwrap(), b"2");
 
-        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts)).unwrap().unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap().unwrap();
         notify_invalidate(&ctl.path);
         let mut seen = Vec::new();
         for _ in 0..50 {
@@ -1124,6 +1130,24 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(seen, b"2");
+    }
+
+    /// The control socket is in the socket directory's `agent/`, never under `TMPDIR` or the data
+    /// dir, fits `sun_path`, and is removed when the socket is dropped (SPEC FR-D3a). The test's
+    /// socket directory is inside the repository.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_ctl_socket_lives_in_the_socket_dir() {
+        let f = fx(false);
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap().unwrap();
+        let path = ctl.path.clone();
+        assert_eq!(path.parent(), Some(sockets.path().join(AGENT_SOCKETS).as_path()));
+        assert!(path.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", path.display());
+        assert!(path.as_os_str().len() <= ember_platform::socket::max_path_len());
+        assert!(path.exists());
+        drop(ctl);
+        assert!(!path.exists(), "dropping the socket removes its file");
     }
 
     #[test]

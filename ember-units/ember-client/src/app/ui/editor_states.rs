@@ -454,14 +454,12 @@ pub mod view {
         compare: Signal<Option<CompareView>>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-        static TIMER: RefCell<AutoSaveTimer> = RefCell::new(AutoSaveTimer::default());
-        /// The tab that was current on the last render, for onFocusChange.
-        static LAST_CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// The host's reconnect count the window has already acted on.
-        static RECONNECTS_SEEN: Cell<u64> = const { Cell::new(0) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    static TIMER: crate::app::open_editors::PerWindow<RefCell<AutoSaveTimer>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(AutoSaveTimer::default()));
+    /// The tab that was current on the last render, for onFocusChange.
+    static LAST_CURRENT: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The host's reconnect count the window has already acted on.
+    static RECONNECTS_SEEN: crate::app::open_editors::PerWindow<Cell<u64>> = crate::app::open_editors::PerWindow::new(|| Cell::new(0));
 
     fn ui() -> Ui {
         UI.with(|cell| {
@@ -527,11 +525,11 @@ pub mod view {
             return;
         }
         let seq = TIMER.with(|t| t.borrow_mut().edited(path));
-        let (state, mut revision, path) = (s.host.state.clone(), s.revision, path.to_owned());
+        let (state, revision, path) = (s.host.state.clone(), s.revision, path.to_owned());
         crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(AUTO_SAVE_DELAY_MS)).await;
             state.lock().unwrap().autosave_due.push((path, seq));
-            *revision.write() += 1;
+            crate::app::editor_host::redraw(revision);
         });
     }
 

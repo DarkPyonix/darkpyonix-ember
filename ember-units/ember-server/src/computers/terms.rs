@@ -1,8 +1,9 @@
 //! Persistent terminal sessions of a computer, relayed through the server (FR-P3, FR-P6).
 //!
-//! The editor holds a server session and a computer entry, not a node token. These routes
-//! forward the node's `/terms` routes to the registered computer (HTTP or transport) with the
-//! node token the server holds, and relay the attach WebSocket frame by frame. The server owns
+//! The editor holds a server session and a computer entry, not a node credential. These routes
+//! forward the node's `/terms` routes to the registered computer over the server's transport
+//! (the node admits the server by its peer id, FR-X9h), and relay the attach WebSocket frame by
+//! frame. The server owns
 //! no terminal state: the sessions live on the node, so a server restart or a dropped client
 //! connection never ends one. **[provisional]**
 //!

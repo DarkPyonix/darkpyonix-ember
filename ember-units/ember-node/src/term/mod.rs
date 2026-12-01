@@ -1,6 +1,7 @@
 //! Persistent terminal sessions (SPEC §P, FR-P1–FR-P6; design: `docs/design/TERMINALS.md`).
 //!
-//! Unlike `/exec`, whose PTY lives exactly as long as the WebSocket that started it, a
+//! Unlike an exec (`crate::work`), whose PTY is killed once its work is cancelled or left
+//! detached past its grace period, a
 //! persistent session is owned by ember node: it is created by one request, any number of
 //! clients attach and detach over WebSockets, and the process keeps running when every client
 //! is gone. Clients are the VS Code window (through `ember-term`), the Ember editor, agents and
@@ -100,9 +101,15 @@ pub fn default_argv() -> Vec<String> {
 
 impl Terms {
     /// Load the records of a previous run from `state_dir` (if any): running sessions whose
-    /// keeper still holds their PTY are re-adopted, the others are reported `lost`.
-    pub fn new(state_dir: Option<&Path>, keeper_exe: Option<PathBuf>, events: Arc<Jobs>) -> Arc<Self> {
-        let store = state_dir.and_then(|d| match Store::open(d) {
+    /// keeper still holds their PTY are re-adopted, the others are reported `lost`. Keeper
+    /// sockets go in `socket_dir`, else in the per-user socket directory (SPEC FR-D3a).
+    pub fn new(
+        state_dir: Option<&Path>,
+        keeper_exe: Option<PathBuf>,
+        socket_dir: Option<PathBuf>,
+        events: Arc<Jobs>,
+    ) -> Arc<Self> {
+        let store = state_dir.and_then(|d| match Store::open(d, socket_dir) {
             Ok(s) => Some(s),
             Err(e) => {
                 tracing::warn!(dir = %d.display(), "terminal state dir unusable, sessions will not be persisted: {e}");
@@ -236,7 +243,7 @@ impl Terms {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (pty, pid) = pty::spawn(&argv, &cwd, &req.env, req.env_clear, size, &id)?;
         let keeper = match (&self.keeper_exe, &self.shared.store) {
-            (Some(exe), Some(store)) => match pty::spawn_keeper(exe, &store.socket_path(&id), &pty, pid) {
+            (Some(exe), Some(store)) => match store.socket_path(&id).and_then(|sock| pty::spawn_keeper(exe, &sock, &pty, pid)) {
                 Ok(k) => Some(k.socket),
                 Err(e) => {
                     tracing::warn!(term = %id, "no PTY keeper; the session will not survive a node restart: {e}");
@@ -265,6 +272,7 @@ impl Terms {
             last_activity_ms: now,
             keeper_socket: keeper,
             adopted: false,
+            session: req.session.clone(),
         };
         let session = Session::start(self.shared.clone(), rec, pty, Child::Ours, None)?;
         let info = session.info();
@@ -288,6 +296,7 @@ impl Terms {
             .filter(|i| q.project.as_ref().is_none_or(|p| i.project.as_ref() == Some(p)))
             .filter(|i| q.origin.is_none_or(|o| i.origin == o))
             .filter(|i| q.running.is_none_or(|r| (i.state == TermState::Running) == r))
+            .filter(|i| q.session.as_ref().is_none_or(|s| i.session.as_ref() == Some(s)))
             .collect();
         v.sort_by_key(|i| i.created_ms);
         v

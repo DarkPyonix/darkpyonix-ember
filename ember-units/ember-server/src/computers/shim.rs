@@ -210,13 +210,25 @@ pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> i32 {
 }
 
 /// Configuration from the environment.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ShimEnv {
     pub bridge: Option<String>,
     pub secret: Option<String>,
     pub remote_shell: String,
     pub non_tool: Where,
     pub forward: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ShimEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShimEnv")
+            .field("bridge", &self.bridge)
+            .field("secret", &self.secret.is_some())
+            .field("remote_shell", &self.remote_shell)
+            .field("non_tool", &self.non_tool)
+            .field("forward_keys", &self.forward.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl ShimEnv {
@@ -461,6 +473,25 @@ pub async fn run_remote(env: &ShimEnv, start: ExecStart, cwd_file: Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-S13: the bridge secret and forwarded values never reach a log through `{:?}`.
+    #[test]
+    fn fr_s13_debug_never_prints_shim_env_secret() {
+        let secret = "shim-secret-0123456789";
+        let mut forward = BTreeMap::new();
+        forward.insert("GH_TOKEN".to_string(), "ghp_FORWARDED".to_string());
+        let e = ShimEnv {
+            bridge: Some("127.0.0.1:9000".into()),
+            secret: Some(secret.into()),
+            remote_shell: "/bin/sh".into(),
+            non_tool: Where::Local,
+            forward,
+        };
+        let text = format!("{e:?}");
+        assert!(!text.contains(secret), "{text}");
+        assert!(!text.contains("ghp_FORWARDED"), "{text}");
+        assert!(text.contains("GH_TOKEN"), "{text}");
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

@@ -45,7 +45,7 @@ pub enum Quoting {
     Weak,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TaskDef {
     pub label: String,
     pub kind: TaskKind,
@@ -63,6 +63,24 @@ pub struct TaskDef {
     pub problem_matcher: Option<Value>,
     /// Why this task cannot run here yet, in Korean.
     pub unsupported: Option<String>,
+}
+
+impl std::fmt::Debug for TaskDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskDef")
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("group", &self.group)
+            .field("is_default", &self.is_default)
+            .field("is_background", &self.is_background)
+            .field("problem_matcher", &self.problem_matcher)
+            .field("unsupported", &self.unsupported)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,12 +385,23 @@ pub enum TaskProgram {
     Argv(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TaskLaunch {
     pub title: String,
     pub program: TaskProgram,
     pub cwd: String,
     pub env: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for TaskLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskLaunch")
+            .field("title", &self.title)
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// The program, folder and environment for running `task`, or why it cannot run.

@@ -113,7 +113,7 @@ pub enum Program {
     Shell(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CommandSpec {
     pub program: Program,
     /// Working directory; must be inside an allowed root.
@@ -124,6 +124,17 @@ pub struct CommandSpec {
     /// Start from an empty environment instead of the daemon's.
     #[serde(default)]
     pub env_clear: bool,
+}
+
+impl std::fmt::Debug for CommandSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandSpec")
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("env_clear", &self.env_clear)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

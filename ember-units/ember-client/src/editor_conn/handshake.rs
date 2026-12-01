@@ -37,7 +37,7 @@ pub enum ConnectionType {
 }
 
 /// `IRemoteExtensionHostStartParams` (L348-354), sent as `args` of an ExtensionHost connection.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ExtensionHostStartParams {
     pub language: String,
     #[serde(rename = "debugId", skip_serializing_if = "Option::is_none")]
@@ -48,6 +48,18 @@ pub struct ExtensionHostStartParams {
     pub port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+impl std::fmt::Debug for ExtensionHostStartParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtensionHostStartParams")
+            .field("language", &self.language)
+            .field("debug_id", &self.debug_id)
+            .field("break_on_start", &self.break_on_start)
+            .field("port", &self.port)
+            .field("env_keys", &self.env.as_ref().map(|e| e.keys().collect::<Vec<_>>()))
+            .finish()
+    }
 }
 
 /// The cookie the DarkPyonix manager authorises editor requests by (`FR-W4c` (1c), INTENT D55).
@@ -83,7 +95,7 @@ impl std::fmt::Debug for Ticket {
 }
 
 /// Everything needed to (re)open one logical connection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConnectOptions {
     /// `Host` header value, e.g. `"127.0.0.1:8000"`.
     pub host: String,
@@ -104,6 +116,19 @@ pub struct ConnectOptions {
     pub commit: Option<String>,
     /// Timeout for the whole handshake.
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for ConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectOptions")
+            .field("host", &self.host)
+            .field("path", &self.path)
+            .field("ticket", &self.ticket)
+            .field("reconnection_token", &"<redacted>")
+            .field("commit", &self.commit)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl ConnectOptions {

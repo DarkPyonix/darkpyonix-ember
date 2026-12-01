@@ -364,7 +364,7 @@ impl std::str::FromStr for TermOrigin {
 }
 
 /// `POST /terms`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TermCreateRequest {
     /// What to run. `None`: the login shell of the daemon's user (`$SHELL`, else `/bin/sh`;
     /// with `-l` on macOS, as VS Code does).
@@ -398,6 +398,24 @@ pub struct TermCreateRequest {
     /// The Ember session the terminal serves, so a session's pane lists its own terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+}
+
+impl std::fmt::Debug for TermCreateRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermCreateRequest")
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("env_clear", &self.env_clear)
+            .field("size", &self.size)
+            .field("origin", &self.origin)
+            .field("project", &self.project)
+            .field("title", &self.title)
+            .field("key", &self.key)
+            .field("tags", &self.tags)
+            .field("session", &self.session)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

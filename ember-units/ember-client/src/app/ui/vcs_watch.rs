@@ -131,7 +131,7 @@ pub fn watch_and_refresh(project: Option<&str>, load: &MutableState<Load>) {
         launched_effect(session.clone(), move || async move {
             let Some(sid) = session else { return };
             crate::app::services::run_shared(
-                async move { crate::app::services::services().server.session_computer(&sid).await },
+                async move { crate::app::services::services().client.api().session_computer(&sid).await },
                 move |r| match r {
                     Ok(c) => computer.set(Some(c.computer.id)),
                     Err(e) => tracing::info!("file watch of the repository is off, manual refresh only: {e}"),

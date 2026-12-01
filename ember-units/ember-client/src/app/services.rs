@@ -1,6 +1,7 @@
-//! Everything below the UI that the app owns: the tokio runtime, the [`Client`], the extra
-//! server API, and the message outbox. Built once in [`crate::app::launch`] before the window
-//! opens, then reachable from any component through [`services`].
+//! Everything below the UI that the app owns: the tokio runtime, the [`Client`] (whose
+//! [`crate::core::api::Api`] makes every server call), and the message outbox. Built once in
+//! [`crate::app::launch`] before the window opens, then reachable from any component through
+//! [`services`].
 //!
 //! Threads (dioxus-compose PR-3): the VirtualDom runs on the renderer's UI thread, which must
 //! never do I/O. All network and file work runs on this runtime's worker threads. Results come
@@ -23,13 +24,11 @@ use crate::core::Client;
 
 use crate::app::config::AppConfig;
 use crate::app::model::Outbox;
-use crate::app::server::ServerApi;
 
 pub struct Services {
     pub config: AppConfig,
     pub rt: Runtime,
     pub client: Client,
-    pub server: ServerApi,
     /// Demo only (#199): `Some` when the app serves itself (no server). The one place the
     /// app decides between the demo source and the server.
     pub demo: Option<crate::app::demo::DemoSource>,
@@ -200,32 +199,32 @@ impl Services {
     }
 
     /// Create a session: on the server, or in the demo state (#199).
-    pub async fn create_session(&self, body: &crate::app::server::CreateSession) -> Result<crate::core::wire::SessionRecord, String> {
+    pub async fn create_session(&self, body: &crate::core::wire::NewSession) -> Result<crate::core::wire::SessionRecord, String> {
         if let Some(d) = &self.demo {
             return Ok(d.create_session(&self.client, body));
         }
-        let rec = self.server.create_session(body).await.map_err(|e| e.to_string())?;
+        let rec = self.client.api().create_session(body).await.map_err(|e| e.to_string())?;
         self.client.apply(crate::core::Input::SessionLoaded(rec.clone()));
         Ok(rec)
     }
 
     /// 에이전트 만들기 on a 지식 conversation (FR-S19 (3)). The demo has no server to keep the
     /// agents, so it says so.
-    pub async fn make_agent(&self, session: &str, name: &str, instructions: &str) -> Result<crate::app::server::KnowledgeAgent, String> {
+    pub async fn make_agent(&self, session: &str, name: &str, instructions: &str) -> Result<crate::core::api::KnowledgeAgent, String> {
         if self.demo.is_some() {
             return Err("데모에서는 에이전트를 만들 수 없습니다".to_string());
         }
-        self.server.make_agent(session, name, instructions).await.map_err(|e| e.to_string())
+        self.client.api().make_agent(session, name, instructions).await.map_err(|e| e.to_string())
     }
 
     /// The made agents of `project`, or of every project (FR-S19 (3)).
-    pub async fn knowledge_agents(&self, project: Option<&str>) -> Result<Vec<crate::app::server::KnowledgeAgent>, String> {
-        self.server.knowledge_agents(project).await.map_err(|e| e.to_string())
+    pub async fn knowledge_agents(&self, project: Option<&str>) -> Result<Vec<crate::core::api::KnowledgeAgent>, String> {
+        self.client.api().knowledge_agents(project).await.map_err(|e| e.to_string())
     }
 
     /// The agents made from a 지식 conversation (FR-S19 (3)).
-    pub async fn conversation_agents(&self, session: &str) -> Result<Vec<crate::app::server::KnowledgeAgent>, String> {
-        self.server.conversation_agents(session).await.map_err(|e| e.to_string())
+    pub async fn conversation_agents(&self, session: &str) -> Result<Vec<crate::core::api::KnowledgeAgent>, String> {
+        self.client.api().conversation_agents(session).await.map_err(|e| e.to_string())
     }
 
     /// Rename, pin or archive: on the server, or in the demo state (#199).
@@ -350,12 +349,10 @@ pub fn test_services() -> &'static Services {
             client.apply(input);
         }
         let initial_prefs = crate::app::prefs::Prefs::default();
-        let server = crate::app::server::ServerApi::new(&config.server_url).expect("server api");
         install(Services {
             config,
             rt,
             client,
-            server,
             demo: Some(source),
             outbox: Arc::new(Mutex::new(crate::app::model::Outbox::default())),
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
@@ -373,6 +370,8 @@ pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     let ui = &test_services().ui;
     ui.new_session.set(None);
     ui.notice.set(None);
+    ui.editor_notices.set(Default::default());
+    ui.editors.set(Vec::new());
     ui.route.set(crate::app::ui::Route::Projects);
     guard
 }

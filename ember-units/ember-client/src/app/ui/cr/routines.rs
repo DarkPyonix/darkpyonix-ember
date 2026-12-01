@@ -130,7 +130,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     run_shared(
         async move {
             tokio::time::sleep(std::time::Duration::from_millis(DEMO_RUN_MS)).await;
-            let body = crate::app::server::CreateSession {
+            let body = crate::core::wire::NewSession {
                 project: r.sel.project.clone(),
                 agent: r.sel.option.harness.kind().to_string(),
                 cwd: String::new(),
@@ -1456,7 +1456,7 @@ fn CronChip(cron: &str) {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new()
                 .background(paint(p.surface_2))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_XS), {
+                .squircle(CORNER_XS), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
             MonoLabel(cron, Fs::Xs, Weight::Regular, Some(paint(p.text_2)));
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -1779,12 +1779,12 @@ fn ListPane(
                 .fill_max_width()
                 .background(paint(p.surface_2))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_LG)
+                .squircle(CORNER_LG)
                 .padding(13.0), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                // v0.0.7: #328 fixed (labels stay on one line, and a weighted child keeps its
-                // longest word, #427); workaround kept until checked on a display (whether the
-                // sixth filter chip still clips at 1440; it is reachable by scrolling).
+                // `.seg.scrollx`: the project filter is one line that scrolls sideways when it is
+                // wider than the panel (`flex-wrap:nowrap;overflow-x:auto`); each label stays on
+                // one line (compose-rust#328, #427).
                 { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width().height(H_CTL + SP[0]), {
                         let f_all = filter.clone();
                         FilterSegButton("전체", filter.get().is_none(), move || f_all.set(None));
@@ -1877,7 +1877,7 @@ fn RoutineRow(
             .height(103.0)
             .background(paint(p.surface))
             .border(1.0, paint(row_border))
-            .corner_radius(CORNER_MD)
+            .squircle(CORNER_MD)
             .alpha(row_alpha),
         Alignment::TopStart,
         move || on_open(open_id.clone()),
@@ -2053,7 +2053,7 @@ fn DetailPane(
                                 .size(32.0, 32.0)
                                 .background(paint(p.surface))
                                 .border(1.0, paint(p.line))
-                                .corner_radius(CORNER_SM),
+                                .squircle(CORNER_SM),
                             Alignment::Center,
                             move || edit_fn(edit_id_c.clone()),
                             move || NavIcon(ICON_EDIT_SVG, p.text_2.to_argb(), 16.0),
@@ -2065,7 +2065,7 @@ fn DetailPane(
                             .size(32.0, 32.0)
                             .background(paint(run_fill))
                             .border(1.0, paint(run_fill))
-                            .corner_radius(CORNER_SM);
+                            .squircle(CORNER_SM);
                         if busy {
                             // Named and disabled to assistive technology, with no click.
                             NamedDisabled(RUN_NOW_BUSY_LABEL, run_box, Alignment::Center, || Spinner(14.0));
@@ -2222,7 +2222,7 @@ fn TileInset(content: impl FnOnce()) {
                 .fill_max_width()
                 .fill_max_height()
                 .background(paint(p.surface_2))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(PAD_ROW_V), {
             { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -2310,7 +2310,7 @@ fn RunTile(run: &Run, now: Minutes, simulated: bool, agent: &'static str, projec
         .fill_max_width()
         .height(RUN_TILE_H)
         .background(paint(p.surface_2))
-        .corner_radius(CORNER_MD);
+        .squircle(CORNER_MD);
     let content = move || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = RUN_TILE_PAD, modifier = Modifier::new().fill_max_width().padding(RUN_TILE_PAD), {
                 Character(agent, false, RUN_TILE_AVATAR, name, &project, state, None);
@@ -3699,10 +3699,12 @@ mod tests {
     #[test]
     fn fr_l25_detail_inset_panel_fills_its_width() {
         let src = include_str!("components.rs");
-        // `InsetPanel` hands its arguments to `InsetPanelSized`, which builds the row (#886).
+        // `InsetPanel` hands its arguments to `InsetPanelSized`, which builds the panel (#886).
+        // The panel and its column both take the width, so the prompt is not one word per line
+        // (#492); the padding is the panel's own (compose-rust#982, #1201).
         let inset = src.split("pub fn InsetPanelSized(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(inset.contains("Row!(modifier = Modifier::new().fill_max_width_if(fill_max_width), {"));
-        assert!(inset.contains("Column!(modifier = Modifier::new().weight(1.0), content = content)"));
+        assert!(inset.contains("let mut m = Modifier::new().fill_max_width_if(fill_max_width);"));
+        assert!(inset.contains("Column!(modifier = Modifier::new().fill_max_width_if(fill_max_width), content = content)"));
     }
 
     #[test]

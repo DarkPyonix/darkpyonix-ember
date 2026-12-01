@@ -5,28 +5,16 @@
 //! node open the outbound connection. Pages then see this computer's public IP, its LAN and its
 //! `localhost`.
 //!
-//! # `/egress` (WebSocket, bearer token like every other route)
-//!
-//! One WebSocket = one proxied TCP connection. The WebSocket carries a **raw SOCKS5 byte
-//! stream** (RFC 1928) in Binary frames (Text frames are treated as bytes too), chunked
-//! arbitrarily. The node runs the SOCKS5 server side; the client (ember server's loopback
-//! listener, [`bridge`]) just copies bytes, so Chrome's own SOCKS5 client does the handshake
-//! end to end. Over this route no SOCKS authentication is offered (method `0x00`): the WebSocket
-//! upgrade already carried the bearer token.
-//!
-//! - Commands: `CONNECT` only (`BIND` and `UDP ASSOCIATE` get reply `0x07`).
-//! - Address types: IPv4, IPv6, domain name (resolved **on the node**, so DNS is the egress
-//!   computer's too).
-//! - **Half-close:** an *empty* Binary frame means "no more bytes in this direction" (TCP FIN).
-//!   Each side sends one when its TCP read side ends; a side that has both sent and received one
-//!   closes the WebSocket. A Close frame (or a dropped connection) ends both directions at once.
+//! Each `EgressOpen` work stream carries one SOCKS5 connection. The server peer is admitted
+//! before the SOCKS5 handshake. DNS is resolved on the node and the policy checks every address.
 //!
 //! # Plain SOCKS5 listener (optional)
 //!
 //! `EMBER_NODE_SOCKS_LISTEN=<addr>` also serves SOCKS5 on a TCP port, for direct use on a LAN.
 //! Clients connecting from loopback need no authentication; anyone else must use
-//! username/password authentication (RFC 1929) with the node token as the password (the username
-//! is ignored).
+//! username/password authentication (RFC 1929) with the node's local token
+//! ([`crate::config::NodeConfig::token`], in `local.json`) as the password (the username is
+//! ignored).
 //!
 //! # Policy
 //!
@@ -43,23 +31,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::api::Node;
-use ember_network::node_proto::{ErrorBody, ErrorCode};
-use ember_network::node_proto::socks5::{
+use ember_network::work::socks5::{
     reply, Target, ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6, CMD_CONNECT, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT,
     METHOD_NONE_ACCEPTABLE, METHOD_NO_AUTH, METHOD_USER_PASS, SOCKS_VERSION,
 };
 
-/// Buffer between the WebSocket and the SOCKS5 server.
+/// Buffer used by the SOCKS5 tests.
+#[cfg(test)]
 const PIPE_BUF: usize = 64 * 1024;
 
 // ---------------------------------------------------------------------------------------------
@@ -128,7 +109,7 @@ fn keyword(k: &str) -> Option<Vec<Cidr>> {
 /// Which destinations the egress may reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EgressPolicy {
-    /// `false`: `/egress` refuses every connection (403).
+    /// `false`: egress work refuses every connection.
     pub enabled: bool,
     pub deny: Vec<Cidr>,
 }
@@ -176,7 +157,7 @@ impl EgressPolicy {
 /// What a SOCKS5 client must present.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SocksAuth {
-    /// Method `0x00` (loopback clients, and `/egress` whose upgrade carried the token).
+    /// Method `0x00` (loopback clients and admitted egress work).
     None,
     /// Method `0x02` (RFC 1929): any username, this password.
     Password(String),
@@ -349,7 +330,7 @@ where
 }
 
 /// Serve plain SOCKS5 on `listener` (`EMBER_NODE_SOCKS_LISTEN`): loopback peers need no
-/// authentication, everyone else the node token as RFC 1929 password.
+/// authentication, everyone else the node's local token as RFC 1929 password.
 pub async fn serve_listener(listener: TcpListener, token: String, policy: Arc<EgressPolicy>) {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -380,77 +361,10 @@ pub fn auth_for_peer(peer: SocketAddr, token: &str) -> SocksAuth {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `/egress` (node side)
-
-/// Route handler for `GET /egress`.
-pub async fn ws(State(node): State<Node>, ws: WebSocketUpgrade) -> Response {
-    let policy = node.egress_policy().clone();
-    if !policy.enabled {
-        let body = ErrorBody {
-            code: ErrorCode::BadRequest,
-            error: "egress is disabled on this node (EMBER_NODE_EGRESS)".into(),
-            actual_sha256: None,
-            errno: None,
-        };
-        return (StatusCode::FORBIDDEN, Json(body)).into_response();
-    }
-    ws.on_upgrade(move |socket| async move {
-        let (ours, socks) = tokio::io::duplex(PIPE_BUF);
-        let server = tokio::spawn(async move {
-            if let Err(e) = serve_socks5(socks, SocksAuth::None, policy).await {
-                tracing::debug!("egress stream: {e:#}");
-            }
-        });
-        pump_axum(socket, ours).await;
-        // Dropping our end of the pipe ends the SOCKS5 server (and its outbound connection).
-        server.abort();
-    })
-}
-
-/// Copy bytes between an axum WebSocket and `io`, with the empty-frame half-close convention.
-async fn pump_axum<IO: AsyncRead + AsyncWrite>(ws: WebSocket, io: IO) {
-    let (mut sink, mut stream) = ws.split();
-    let (mut rd, mut wr) = tokio::io::split(io);
-    let mut buf = vec![0u8; PIPE_BUF];
-    let (mut in_eof, mut out_eof) = (false, false);
-    loop {
-        if in_eof && out_eof {
-            let _ = sink.send(Message::Close(None)).await;
-            break;
-        }
-        tokio::select! {
-            m = stream.next() => {
-                let bytes: Vec<u8> = match m {
-                    Some(Ok(Message::Binary(b))) => b.to_vec(),
-                    Some(Ok(Message::Text(t))) => t.as_str().as_bytes().to_vec(),
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    _ => break,
-                };
-                if bytes.is_empty() {
-                    in_eof = true;
-                    let _ = wr.shutdown().await;
-                } else if !in_eof && wr.write_all(&bytes).await.is_err() {
-                    break;
-                }
-            }
-            r = rd.read(&mut buf), if !out_eof => match r {
-                Ok(0) | Err(_) => {
-                    out_eof = true;
-                    if sink.send(Message::Binary(Vec::<u8>::new().into())).await.is_err() { break; }
-                }
-                Ok(n) => {
-                    if sink.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() { break; }
-                }
-            },
-        }
-    }
-    let _ = sink.close().await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ember_network::node_proto::socks5::client_connect;
+    use ember_network::work::socks5::client_connect;
 
     /// A TCP echo server; returns its address.
     async fn echo(bind: &str) -> Option<SocketAddr> {

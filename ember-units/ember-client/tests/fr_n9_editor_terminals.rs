@@ -1,12 +1,15 @@
 //! SPEC FR-N9 (#1050): the separate editor window's terminal panel and 실행 tasks over the
 //! transport. The app's own code (`terminal_list::*_on`, `terminal_stream::start_on`,
-//! `start_task_on`, `attach_existing_with` with a [`TermReach::Peer`]) against an in-process
-//! server that serves the terminal relay on the in-memory transport, scoped by device (FR-N8):
+//! `start_task_on`, `attach_existing_with` with a [`TermReach::Peer`]) against the real
+//! ember-server binary that serves the terminal relay on its loopback transport, scoped by device
+//! (FR-N8, FR-D1 test hooks):
 //! an allowed device lists, creates, attaches to and kills the editor's terminals and runs a
 //! task; a `chat_only` device gets the FR-N8 sentence on the list and on the shell, which does
 //! not retry.
 
-use std::sync::Arc;
+#[path = "server_bin/mod.rs"]
+mod server_bin;
+
 use std::time::Duration;
 
 use ember_client::app::device_link::DeviceLink;
@@ -14,30 +17,6 @@ use ember_client::app::terminal_list::{self, panel_error, TermAction};
 use ember_client::app::terminal_stream::{self, TermLaunch, TermProgram, TermReach, TerminalHandle, TerminalStatus};
 use ember_client::app::ui::device_scope::SCOPE_DENIED;
 use ember_client::app::ui::term_pane::{view_from_state, TermView};
-use ember_server::agents::scripted::ScriptedAdapter;
-use ember_server::agents::AgentAdapter;
-use ember_server::computers::{self, Computers, Registry};
-use ember_server::devices::{Devices, Scope};
-use ember_server::session::Sessions;
-use ember_server::store::Store;
-use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerAddr, Transport};
-
-/// The server's API and terminal relay on `server_t`, scoped by device, as `main.rs` serves
-/// the transport door.
-fn serve(server_t: &Transport) -> Arc<Devices> {
-    let devices = Devices::open(Arc::new(Store::open_in_memory().unwrap())).unwrap();
-    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
-    let sessions = Sessions::new(Arc::new(Store::open_in_memory().unwrap()), adapters);
-    let c = Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector());
-    let app = ember_server::api::router(sessions).merge(computers::terms::router(c));
-    tokio::spawn(ember_server::transport::serve_scoped(server_t, app, devices.clone()).unwrap());
-    devices
-}
-
-fn home() -> String {
-    std::env::var("HOME").expect("HOME is set")
-}
 
 fn nonce() -> String {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -68,17 +47,16 @@ fn failed_text(h: &TerminalHandle) -> Option<&'static str> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n9_the_editor_terminals_and_tasks_work_over_the_transport() {
-    let net = MemNetwork::new();
-    let (server_t, device_t, narrow_t) = (net.transport(), net.transport(), net.transport());
-    let devices = serve(&server_t);
-    devices.add(device_t.peer_id(), "laptop").unwrap();
-    devices.add(narrow_t.peer_id(), "tablet").unwrap();
-    devices.set_scope(&narrow_t.peer_id(), Scope::ChatOnly).unwrap();
-    let server = PeerAddr::new(server_t.peer_id());
+    let Some(srv) = server_bin::start(server_bin::transport_options()).await else { return };
+    let server = srv.transport_info().await.addr;
+    let (device_t, narrow_t) = (server_bin::letify_device().await, server_bin::letify_device().await);
+    srv.add_device(&device_t.peer_id(), "laptop").await;
+    srv.add_device(&narrow_t.peer_id(), "tablet").await;
+    srv.set_device_scope(&narrow_t.peer_id(), "chat_only").await;
     let api = DeviceLink::new(device_t.clone(), server.clone()).api();
     let reach = TermReach::select(api.base_url(), &api);
     assert!(reach.is_peer(), "{reach:?}");
-    let (folder, n) = (home(), nonce());
+    let (folder, n) = (srv.home().to_string_lossy().into_owned(), nonce());
     let project = format!("fr-n9-editor-{n}");
 
     // The tab strip: nothing yet, then one terminal made under the folder's key.

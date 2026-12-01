@@ -2,8 +2,9 @@
 //!
 //! Exposes the local device's file transfer state, offer inbox, active transfer controls
 //! (pause, resume, cancel), chunk streaming, received-files folder (`<data_dir>/received/` by
-//! default, mode `0644`, never overwriting existing files) and transfer history over the owner
-//! API (`/api/transfers*`).
+//! default, mode `0644`, never overwriting existing files), the received files' bytes for an app
+//! on another device (`FR-F8`, #1221) and transfer history over the owner API
+//! (`/api/transfers*`).
 //!
 //! All name cleaning (`FR-F9`, `#527`), 4 GiB default size limit (`FR-F10`), receive mode
 //! decisions (`FR-F9`), chunk SHA-256 verification and resume (`FR-F5`), and partial-file
@@ -772,6 +773,56 @@ impl TransferManager {
     }
 }
 
+impl TransferManager {
+    /// The received file `name` (the path below the received-files folder, `/`-separated, as
+    /// the snapshot lists it) as a canonical path inside the current `received_dir` (`FR-F8`,
+    /// #1221). A name with an empty, `.` or `..` part, a part with a leading dot (the
+    /// `.partial/` folder, and nothing received starts with one, `FR-F9`), a backslash, a NUL or
+    /// a drive prefix is [`TransferApiError::BadRequest`]; a path that a symlink carries outside
+    /// the folder is [`TransferApiError::Forbidden`]; a missing file or a folder is
+    /// [`TransferApiError::NotFound`].
+    pub fn received_file(&self, name: &str) -> Result<PathBuf, TransferApiError> {
+        let parts = received_name_parts(name)
+            .ok_or_else(|| TransferApiError::BadRequest(format!("invalid received file path {name:?}")))?;
+        let root = self.inner.lock().unwrap().received_dir.clone();
+        let root = std::fs::canonicalize(&root)
+            .map_err(|_| TransferApiError::NotFound("the received-files folder is missing".into()))?;
+        let mut path = root.clone();
+        path.extend(parts);
+        let not_found = || TransferApiError::NotFound(format!("received file {name:?} not found"));
+        let canonical = std::fs::canonicalize(&path).map_err(|_| not_found())?;
+        if !canonical.starts_with(&root) {
+            return Err(TransferApiError::Forbidden(format!(
+                "received file {name:?} is outside the received-files folder"
+            )));
+        }
+        if !std::fs::metadata(&canonical).map_err(|_| not_found())?.is_file() {
+            return Err(not_found());
+        }
+        Ok(canonical)
+    }
+}
+
+/// The parts of a received file's name, or `None` when one of them could leave the folder or
+/// name something that is not a received file (`FR-F8`, #1221).
+fn received_name_parts(name: &str) -> Option<Vec<&str>> {
+    use std::path::Component;
+    if name.is_empty() || name.contains('\\') || name.contains('\0') {
+        return None;
+    }
+    let parts: Vec<&str> = name.split('/').collect();
+    for part in &parts {
+        if part.is_empty() || part.starts_with('.') {
+            return None;
+        }
+        let mut comps = Path::new(part).components();
+        if !matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None)) {
+            return None;
+        }
+    }
+    Some(parts)
+}
+
 /// Checks a requested received-files folder and returns its canonical path (`FR-F12`, #773).
 /// The rules are shared with the node (`FR-F13`): [`ember_network::transfer::received_dir::check`].
 fn check_received_dir(data_dir: &Path, dir: &Path) -> Result<PathBuf, TransferApiError> {
@@ -823,6 +874,7 @@ pub fn router(mgr: Arc<TransferManager>) -> Router {
         .route("/api/transfers/{id}/cancel", post(post_cancel))
         .route("/api/transfers/history", get(get_history).delete(delete_history))
         .route("/api/transfers/settings", put(put_settings))
+        .route("/api/transfers/received/{*path}", get(get_received_file))
         .with_state(mgr)
 }
 
@@ -830,6 +882,46 @@ async fn get_snapshot(
     AxumState(mgr): AxumState<Arc<TransferManager>>,
 ) -> Result<impl IntoResponse, TransferApiError> {
     Ok(Json(mgr.snapshot()))
+}
+
+/// How much of a received file is read per body chunk.
+const RECEIVED_READ_CHUNK: usize = 64 * 1024;
+
+/// `GET /api/transfers/received/{*path}`: a received file's bytes, streamed (`FR-F8`, #1221).
+async fn get_received_file(
+    AxumState(mgr): AxumState<Arc<TransferManager>>,
+    AxumPath(path): AxumPath<String>,
+) -> Result<Response, TransferApiError> {
+    use axum::http::header;
+    use tokio::io::AsyncReadExt;
+    let file = mgr.received_file(&path)?;
+    let f = tokio::fs::File::open(&file)
+        .await
+        .map_err(|_| TransferApiError::NotFound(format!("received file {path:?} not found")))?;
+    let len = f
+        .metadata()
+        .await
+        .map_err(|e| TransferApiError::Internal(format!("reading a received file failed: {e}")))?
+        .len();
+    // Only the length the file had when it was opened is sent, so the body matches the
+    // `Content-Length` even if the file grows meanwhile.
+    let stream = futures::stream::try_unfold((f.take(len), vec![0u8; RECEIVED_READ_CHUNK]), |(mut f, mut buf)| async move {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
+        Ok(Some((chunk, (f, buf))))
+    });
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
 }
 
 async fn post_offer(

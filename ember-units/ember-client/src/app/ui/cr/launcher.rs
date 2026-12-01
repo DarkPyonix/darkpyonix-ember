@@ -44,7 +44,7 @@ pub fn ConnectionBannerView(text: &str, tone: Tone) {
                 .fill_max_width()
                 .height(48.0)
                 .background(paint(fill))
-                .corner_radius(CORNER_MD), {
+                .squircle(CORNER_MD), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[3])) };
             super::shell::NavIcon(super::shell::ICON_INFO_SVG, ink.to_argb(), 18.0);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };

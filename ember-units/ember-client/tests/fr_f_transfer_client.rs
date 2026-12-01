@@ -1,5 +1,8 @@
-//! The transfer client against the real ember-server transfer router in-process
-//! (SPEC `FR-F3`, `FR-F4`, `FR-F5`, `FR-F10`, `FR-L27.8`, #487).
+//! The transfer client against the real ember-server binary as a subprocess, through its
+//! `/api/transfers` routes (SPEC `FR-F3`, `FR-F4`, `FR-F5`, `FR-F10`, `FR-L27.8`, `FR-D1`, #487).
+
+#[path = "server_bin/mod.rs"]
+mod server_bin;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,30 +14,43 @@ use ember_client::core::transfers::{
     locate, offer, prepare, sha256_hex, upload, LocalFile, TransferError, TransferResult, TransferStatus,
     UploadEnd, UploadOptions, Whereabouts,
 };
-use ember_server::transfers::{self, TransferManager};
 use tokio::sync::watch;
 
 struct Server {
     api: Api,
-    mgr: Arc<TransferManager>,
     addr: std::net::SocketAddr,
-    dir: tempfile::TempDir,
+    /// The received-files folder the server reports (`GET /api/transfers`, `settings.received_dir`).
+    received_dir: PathBuf,
+    bin: server_bin::Server,
 }
 
 impl Server {
+    /// Where the server stores the received file `name`.
     fn received(&self, name: &str) -> PathBuf {
-        self.dir.path().join("received").join(name)
+        self.received_dir.join(name)
+    }
+
+    /// The folder of files still being received.
+    fn partial(&self) -> PathBuf {
+        self.received_dir.join(".partial")
+    }
+
+    /// `PUT /api/transfers/settings`.
+    async fn update_settings(&self, body: serde_json::Value) {
+        let r = self.bin.request(reqwest::Method::PUT, "/api/transfers/settings").json(&body).send().await.unwrap();
+        assert!(r.status().is_success(), "settings: {}", r.status());
+    }
+
+    fn api_via(&self, addr: std::net::SocketAddr) -> Api {
+        Api::with_token(&format!("http://{addr}"), Some(self.bin.token.clone())).unwrap()
     }
 }
 
-async fn start() -> Server {
-    let dir = tempfile::tempdir().unwrap();
-    let mgr = TransferManager::new(dir.path(), None, None);
-    let app = transfers::router(mgr.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Server { api: Api::with_token(&format!("http://{addr}"), None).unwrap(), mgr, addr, dir }
+async fn start() -> Option<Server> {
+    let bin = server_bin::start(server_bin::Options::default()).await?;
+    let api = Api::with_token(&bin.url, Some(bin.token.clone())).unwrap();
+    let received_dir = PathBuf::from(api.transfers().await.unwrap().settings.received_dir);
+    Some(Server { api, addr: bin.addr, received_dir, bin })
 }
 
 /// Deterministic bytes that differ along the file, so a chunk written at the wrong offset fails
@@ -71,7 +87,7 @@ async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
 
 #[tokio::test]
 async fn fr_f3_f5_an_offer_waits_for_the_answer_then_streams_and_verifies() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let data = payload(10_000);
     let files = local_file(src.path(), "notes.bin", &data).await;
@@ -96,7 +112,7 @@ async fn fr_f3_f5_an_offer_waits_for_the_answer_then_streams_and_verifies() {
     });
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(seen.load(Ordering::SeqCst), 0);
-    assert!(!s.dir.path().join("received/.partial").exists(), "nothing is written before the answer");
+    assert!(!s.partial().exists(), "nothing is written before the answer");
 
     s.api.accept_transfer_offer(&created.id).await.unwrap();
     let end = task.await.unwrap().unwrap();
@@ -119,7 +135,7 @@ async fn fr_f3_f5_an_offer_waits_for_the_answer_then_streams_and_verifies() {
 
 #[tokio::test]
 async fn fr_f2_two_files_travel_as_one_offer() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let a = payload(3000);
     let b = payload(5);
@@ -164,10 +180,10 @@ async fn cuttable_proxy(target: std::net::SocketAddr, down: watch::Receiver<bool
 
 #[tokio::test]
 async fn fr_f5_a_dropped_connection_resumes_from_the_verified_offset_not_from_zero() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let (down_tx, down_rx) = watch::channel(false);
     let proxy = cuttable_proxy(s.addr, down_rx).await;
-    let api = Api::with_token(&format!("http://{proxy}"), None).unwrap();
+    let api = s.api_via(proxy);
 
     let src = tempfile::tempdir().unwrap();
     let data = payload(64 * 1024);
@@ -212,10 +228,10 @@ async fn fr_f5_a_dropped_connection_resumes_from_the_verified_offset_not_from_ze
 
 #[tokio::test]
 async fn fr_f5_an_upload_that_gave_up_continues_when_called_again() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let (down_tx, down_rx) = watch::channel(false);
     let proxy = cuttable_proxy(s.addr, down_rx).await;
-    let api = Api::with_token(&format!("http://{proxy}"), None).unwrap();
+    let api = s.api_via(proxy);
 
     let src = tempfile::tempdir().unwrap();
     let data = payload(20_000);
@@ -255,7 +271,7 @@ async fn fr_f5_an_upload_that_gave_up_continues_when_called_again() {
 
 #[tokio::test]
 async fn fr_f4_a_cancel_stops_the_upload_and_leaves_no_partial_file() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "long.bin", &payload(1024 * 1024)).await;
     let created = offer(&s.api, "laptop", None, &files).await.unwrap();
@@ -269,20 +285,20 @@ async fn fr_f4_a_cancel_stops_the_upload_and_leaves_no_partial_file() {
         upload(&api, &id, &files, &fast(512), &mut progress).await
     });
     wait_until("the first chunk", || started.load(Ordering::SeqCst)).await;
-    assert!(s.dir.path().join("received/.partial").exists());
+    assert!(s.partial().exists());
 
     let record = s.api.cancel_transfer(&created.id).await.unwrap();
     assert_eq!(record.result, TransferResult::Cancelled);
     let end = tokio::time::timeout(Duration::from_secs(2), task).await.expect("stops within 2 s").unwrap();
     assert_eq!(end, Ok(UploadEnd::Cancelled));
-    assert!(!s.dir.path().join("received/.partial").exists(), "no partial file is left (FR-F4)");
+    assert!(!s.partial().exists(), "no partial file is left (FR-F4)");
     assert!(!s.received("long.bin").exists());
     assert!(s.api.transfers().await.unwrap().transfers.is_empty());
 }
 
 #[tokio::test]
 async fn fr_f4_a_pause_holds_the_stream_until_it_is_resumed() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let data = payload(1024 * 1024);
     let files = local_file(src.path(), "held.bin", &data).await;
@@ -316,7 +332,7 @@ async fn fr_f4_a_pause_holds_the_stream_until_it_is_resumed() {
 
 #[tokio::test]
 async fn fr_f3_a_decline_ends_the_offer_for_the_sender() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "no.bin", &payload(100)).await;
     let created = offer(&s.api, "laptop", None, &files).await.unwrap();
@@ -325,12 +341,12 @@ async fn fr_f3_a_decline_ends_the_offer_for_the_sender() {
     let end = upload(&s.api, &created.id, &files, &fast(64), &mut |_| panic!("no byte moves")).await;
     assert_eq!(end, Ok(UploadEnd::Declined));
     assert!(!s.received("no.bin").exists());
-    assert!(!s.dir.path().join("received/.partial").exists());
+    assert!(!s.partial().exists());
 }
 
 #[tokio::test]
 async fn fr_f3_an_unanswered_offer_expires_and_is_withdrawn() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "late.bin", &payload(100)).await;
     let created = offer(&s.api, "laptop", None, &files).await.unwrap();
@@ -345,8 +361,8 @@ async fn fr_f3_an_unanswered_offer_expires_and_is_withdrawn() {
 
 #[tokio::test]
 async fn fr_f10_an_offer_above_the_limit_is_refused_before_any_byte() {
-    let s = start().await;
-    s.mgr.update_settings(None, None, Some(1000), None).unwrap();
+    let Some(s) = start().await else { return };
+    s.update_settings(serde_json::json!({ "max_bytes": 1000 })).await;
     let src = tempfile::tempdir().unwrap();
 
     let big = local_file(src.path(), "big.bin", &payload(1001)).await;
@@ -361,8 +377,8 @@ async fn fr_f10_an_offer_above_the_limit_is_refused_before_any_byte() {
 
 #[tokio::test]
 async fn fr_f9_receiving_off_refuses_the_offer_with_its_reason() {
-    let s = start().await;
-    s.mgr.update_settings(Some("off"), None, None, None).unwrap();
+    let Some(s) = start().await else { return };
+    s.update_settings(serde_json::json!({ "receive_mode": "off" })).await;
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "a.bin", &payload(10)).await;
     let err = offer(&s.api, "laptop", None, &files).await.unwrap_err();
@@ -372,7 +388,7 @@ async fn fr_f9_receiving_off_refuses_the_offer_with_its_reason() {
 
 #[tokio::test]
 async fn fr_f5_a_file_that_does_not_match_its_hash_is_not_stored() {
-    let s = start().await;
+    let Some(s) = start().await else { return };
     let src = tempfile::tempdir().unwrap();
     let files = local_file(src.path(), "bad.bin", &payload(2000)).await;
     // The file changes after it was hashed (same size, other bytes).

@@ -30,7 +30,14 @@ use crate::store::{SessionPatch, SessionRecord, Store, StoredEvent};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Push {
     SessionCreated { session: SessionRecord },
-    Event { status: SessionStatus, event: StoredEvent },
+    /// One stored event. `activity` is the session's latest activity after it (FR-S17), sent
+    /// with the events that can change it; absent otherwise.
+    Event {
+        status: SessionStatus,
+        event: StoredEvent,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activity: Option<crate::activity::SessionActivity>,
+    },
     /// A session's metadata changed (title, pinned, archived: FR-L9). Carries the whole record;
     /// a client takes the metadata fields from it and keeps its own activity fields
     /// (`last_seq`, `status`, `updated_at`), which events update.
@@ -55,6 +62,9 @@ pub enum Push {
     /// A message was appended to a channel's log (FR-T10, FR-L12).
     ChannelMessage { channel_id: String, message: crate::channels::Message },
     ComputerStatus { computer_id: String, reachable: Option<bool>, error: Option<String> },
+    /// A session's current computer changed (FR-X7b): a switch, or the fallback and return of
+    /// FR-X3. A session never switched runs on `local`.
+    SessionComputer { session_id: String, computer_id: String },
     TransferUpdated { transfer: crate::transfers::TransferUpdate },
 }
 
@@ -784,7 +794,16 @@ impl Sessions {
         for hook in hooks {
             hook(&stored);
         }
-        let _ = self.push.send(Push::Event { status, event: stored });
+        // FR-S17: the member row's activity line updates with the event that changed it.
+        let activity = if crate::activity::changes_activity(event) {
+            self.store.session_activity(session_id).unwrap_or_else(|e| {
+                tracing::warn!(session = %session_id, "session activity: {e:#}");
+                None
+            })
+        } else {
+            None
+        };
+        let _ = self.push.send(Push::Event { status, event: stored, activity });
         Ok(())
     }
 
@@ -896,6 +915,10 @@ impl Sessions {
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let run = LiveRun { run: Arc::new(Mutex::new(run)), events: tx, generation };
         live.insert(id.to_string(), run.clone());
+        // FR-P8: kept until the agent is stopped on purpose, so a reboot relaunches it.
+        if let Err(e) = self.store.set_agent_live(id) {
+            tracing::warn!(session = %id, "could not note the live agent: {e:#}");
+        }
 
         // Pump: store then push every event, until the agent's channel closes.
         let this = self.clone();
@@ -1311,6 +1334,10 @@ impl Sessions {
     /// never touch a run started after this one (FR-T2a).
     pub async fn release(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
         let mut live = self.live.lock().await;
+        // FR-P8: stopped on purpose, so the next server start does not relaunch it.
+        if let Err(e) = self.store.clear_agent_live(id) {
+            tracing::warn!(session = %id, "could not clear the live agent: {e:#}");
+        }
         if let Some(run) = live.remove(id) {
             let stopped = run.run.lock().await.shutdown().await;
             self.run_ended(id);
@@ -1354,7 +1381,20 @@ impl Sessions {
         }
         let mut keep = rejoined.clone();
         keep.extend(draining.iter().cloned());
-        let reset = self.store.reset_live_statuses_except(&keep)?;
+        // FR-P8: read before the reset below changes the statuses it orders by.
+        let relaunching: Vec<String> =
+            self.store.live_agent_sessions()?.into_iter().filter(|id| !keep.contains(id)).collect();
+        // A turn cut off by the stop is stored as interrupted and is not sent again on its own
+        // (FR-P8); the session is then idle, as FR-S8 leaves it.
+        let cut: Vec<String> =
+            self.store.mid_turn_sessions()?.into_iter().filter(|id| !keep.contains(id)).collect();
+        for id in &cut {
+            if let Err(e) = self.record(id, &AgentEvent::TurnEnded { outcome: crate::events::TurnOutcome::Interrupted }) {
+                tracing::warn!(session = %id, "could not store the interrupted turn: {e:#}");
+            }
+        }
+        self.store.mark_idle(&cut)?;
+        let reset = cut.len() + self.store.reset_live_statuses_except(&keep)?;
         if !rejoined.is_empty() {
             tracing::info!("rejoined {} running session(s) from the previous server", rejoined.len());
         }
@@ -1367,7 +1407,45 @@ impl Sessions {
         if reset > 0 {
             tracing::info!("{reset} session(s) were mid-turn at shutdown; marked idle for resume");
         }
-        Ok(Recovery { rejoined, draining, reset })
+        if !relaunching.is_empty() {
+            tracing::info!(
+                "relaunching {} agent(s) that were live when the previous server stopped, {RELAUNCH_AT_ONCE} at a time",
+                relaunching.len()
+            );
+            let (this, ids) = (self.clone(), relaunching.clone());
+            tokio::spawn(async move { this.relaunch(ids).await });
+        }
+        Ok(Recovery { rejoined, draining, reset, relaunching })
+    }
+
+    /// FR-P8: start the agents of `ids` again with their harness and native resume id, at most
+    /// [`RELAUNCH_AT_ONCE`] at a time and in the given order (mid-turn sessions first, as
+    /// [`Store::live_agent_sessions`] orders them). Each one that starts stores
+    /// [`AgentEvent::Resumed`]. Returns the sessions that started.
+    pub async fn relaunch(self: &Arc<Self>, ids: Vec<String>) -> Vec<String> {
+        use futures::StreamExt;
+        let started: Vec<Option<String>> = futures::stream::iter(ids)
+            .map(|id| {
+                let this = self.clone();
+                async move {
+                    match this.ensure_live(&id).await {
+                        Ok(_) => {
+                            if let Err(e) = this.record(&id, &AgentEvent::Resumed {}) {
+                                tracing::warn!(session = %id, "could not store the resume: {e:#}");
+                            }
+                            Some(id)
+                        }
+                        Err(e) => {
+                            tracing::warn!(session = %id, "could not relaunch its agent: {e:#}");
+                            None
+                        }
+                    }
+                }
+            })
+            .buffered(RELAUNCH_AT_ONCE)
+            .collect()
+            .await;
+        started.into_iter().flatten().collect()
     }
 
     /// Whether the interrupted turn of `id` is still being drained after a server restart
@@ -1516,7 +1594,13 @@ pub struct Recovery {
     pub draining: Vec<String>,
     /// How many mid-turn sessions had no surviving agent and were marked idle.
     pub reset: usize,
+    /// FR-P8: sessions whose agent was live when the previous server stopped and did not
+    /// survive, in relaunch order; [`Sessions::relaunch`] starts them in the background.
+    pub relaunching: Vec<String>,
 }
+
+/// FR-P8: how many agents start at once when a server start relaunches them.
+pub const RELAUNCH_AT_ONCE: usize = 4;
 
 /// The approvals still pending in `events` (oldest first): asked, not resolved, and not withdrawn
 /// by a turn end. `needs_person` is the stored flag, so it survives a server restart (FR-S8, FR-A5).

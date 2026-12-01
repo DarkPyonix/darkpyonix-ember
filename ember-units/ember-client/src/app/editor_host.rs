@@ -293,7 +293,7 @@ pub const INDEX_PUBLISH_EVERY: usize = 200;
 /// up to date: the files so far every few hundred directories and the finished list at the end.
 /// Directories the index does not enter are named by [`crate::app::ui::palette::skipped_directory`]; a
 /// symbolic link to a directory is not followed.
-async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc<Mutex<HostState>>, mut revision: SyncSignal<u64>, generation: u64) {
+async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc<Mutex<HostState>>, revision: SyncSignal<u64>, generation: u64) {
     use crate::editor_conn::remote_fs::file_type::{DIRECTORY, SYMBOLIC_LINK};
     let mut files: Vec<String> = Vec::new();
     let mut queue = std::collections::VecDeque::from([root.clone()]);
@@ -337,7 +337,7 @@ async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc
             }
             state.file_items = Arc::new(crate::app::ui::palette::file_items(&root, &files));
             drop(state);
-            *revision.write() += 1;
+            redraw(revision);
         }
     }
     {
@@ -349,7 +349,7 @@ async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc
         state.index_running = false;
         state.index_capped = capped;
     }
-    *revision.write() += 1;
+    redraw(revision);
 }
 
 fn parent_of(path: &str) -> String {
@@ -399,12 +399,12 @@ async fn ensure_launch_json(session: &crate::editor::EditorSession, folder: &str
 
 /// While the connection is lost: wait for 다시 연결. Other commands have no session to go to and are
 /// dropped. False when the window is gone.
-async fn wait_for_reconnect(rx: &mut mpsc::UnboundedReceiver<HostCommand>, shared: &Arc<Mutex<HostState>>, mut revision: SyncSignal<u64>) -> bool {
+async fn wait_for_reconnect(rx: &mut mpsc::UnboundedReceiver<HostCommand>, shared: &Arc<Mutex<HostState>>, revision: SyncSignal<u64>) -> bool {
     loop {
         match rx.recv().await {
             Some(HostCommand::Reconnect) => {
                 shared.lock().unwrap().reconnecting = true;
-                *revision.write() += 1;
+                redraw(revision);
                 return true;
             }
             Some(_) => {}
@@ -419,8 +419,17 @@ pub struct EditorHost {
     tx: mpsc::UnboundedSender<HostCommand>,
 }
 
+/// Asks the editor window to draw again. A task that outlives its window (the window was closed
+/// while the task waited or ran) finds the signal dropped with the window's tree and does
+/// nothing.
+pub fn redraw(mut revision: SyncSignal<u64>) {
+    if let Ok(mut value) = revision.try_write() {
+        *value += 1;
+    }
+}
+
 impl EditorHost {
-    pub fn start(target: EditorTarget, mut revision: SyncSignal<u64>) -> Self {
+    pub fn start(target: EditorTarget, revision: SyncSignal<u64>) -> Self {
         let saved = crate::app::ui::workspace_trust::decision(
             &crate::app::services::services().ui.prefs.get_untracked().workspace_trust,
             &target.computer,
@@ -430,14 +439,16 @@ impl EditorHost {
         let state = Arc::new(Mutex::new(HostState { trust, ..HostState::default() }));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let shared = state.clone();
-        let self_tx = tx.clone();
+        // Weak, so the loop holds no sender of its own: when the window's last handle goes (the
+        // window was closed), the command channel closes and the session ends.
+        let self_tx = tx.downgrade();
         // Extensions the user disabled on this computer are scanned but not run (FR-L31.14).
         let disabled_extensions = crate::app::services::services().ui.prefs.get_untracked().disabled_extensions_for(&target.computer);
         crate::app::services::services().rt.spawn(async move {
             // A relay route alone is enough: the OSE is reached through the server (FR-N9.1).
             if target.endpoint.trim().is_empty() && target.relay.trim().is_empty() {
                 shared.lock().unwrap().error = HostState::missing_endpoint().error;
-                *revision.write() += 1;
+                redraw(revision);
                 return;
             }
             let root = target.folder.clone();
@@ -477,17 +488,17 @@ impl EditorHost {
                     Ok(ConnectOutcome::Connected { session, updates }) => (session, updates),
                     Ok(ConnectOutcome::Fallback(fallback)) => {
                         shared.lock().unwrap().fall_back(fallback);
-                        *revision.write() += 1;
+                        redraw(revision);
                         return;
                     }
                     Err(error) => {
                         if attempt == 1 {
                             shared.lock().unwrap().connect_failed(error);
-                            *revision.write() += 1;
+                            redraw(revision);
                             return;
                         }
                         shared.lock().unwrap().reconnect_failed(error);
-                        *revision.write() += 1;
+                        redraw(revision);
                         if wait_for_reconnect(&mut rx, &shared, revision).await { continue } else { return }
                     }
                 };
@@ -520,7 +531,7 @@ impl EditorHost {
                 if !kept.is_empty() {
                     let _ = session.debug(crate::editor::debugger::DebugRequest::RestoreBreakpoints(kept));
                 }
-                *revision.write() += 1;
+                redraw(revision);
                 let mut index_task: Option<tokio::task::JoinHandle<()>> = None;
                 // The newest search the window asked for: a debounced one that is no longer it is dropped.
                 let mut latest_search = 0u64;
@@ -561,12 +572,12 @@ impl EditorHost {
                             Some(HostCommand::Delete { path, is_dir }) => {
                                 let session_bg = Arc::clone(&session);
                                 let shared_bg = Arc::clone(&shared);
-                                let mut rev = revision;
+                                let rev = revision;
                                 tokio::spawn(async move {
                                     let name = crate::app::ui::editor::base_name(&path);
                                     if is_dir {
                                         shared_bg.lock().unwrap().edit_errors.push(format!("폴더를 삭제하는 중입니다: {name}"));
-                                        *rev.write() += 1;
+                                        redraw(rev);
                                     }
                                     let parent = parent_of(&path);
                                     let result = session_bg.delete_path(&path, is_dir).await;
@@ -579,18 +590,18 @@ impl EditorHost {
                                         }
                                     }
                                     finish_edit(&session_bg, &shared_bg, "삭제", &parent, result).await;
-                                    *rev.write() += 1;
+                                    redraw(rev);
                                 });
                             }
                             Some(HostCommand::DeleteMany { items }) => {
                                 let session_bg = Arc::clone(&session);
                                 let shared_bg = Arc::clone(&shared);
-                                let mut rev = revision;
+                                let rev = revision;
                                 tokio::spawn(async move {
                                     let has_dir = items.iter().any(|(_, d)| *d);
                                     if has_dir || items.len() > 1 {
                                         shared_bg.lock().unwrap().edit_errors.push(format!("{}개 항목을 삭제하는 중입니다", items.len()));
-                                        *rev.write() += 1;
+                                        redraw(rev);
                                     }
                                     for (path, is_dir) in items {
                                         let parent = parent_of(&path);
@@ -602,7 +613,7 @@ impl EditorHost {
                                         }
                                         finish_edit(&session_bg, &shared_bg, "삭제", &parent, result).await;
                                     }
-                                    *rev.write() += 1;
+                                    redraw(rev);
                                 });
                             }
                             Some(HostCommand::CopyPaths { sources, dest_dir }) => {
@@ -644,7 +655,7 @@ impl EditorHost {
                             }
                             Some(HostCommand::RescanExtensions) => {
                                 shared.lock().unwrap().extensions.begin_rescan();
-                                *revision.write() += 1;
+                                redraw(revision);
                                 let result = session.rescan_extensions().await;
                                 shared.lock().unwrap().extensions.finish_rescan(result);
                             }
@@ -660,7 +671,7 @@ impl EditorHost {
                                     state.index_capped = false;
                                     state.index_generation
                                 };
-                                *revision.write() += 1;
+                                redraw(revision);
                                 index_task = Some(tokio::spawn(index_files(session.lister(), root.clone(), shared.clone(), revision, generation)));
                             }
                             Some(HostCommand::CancelIndexFiles) => {
@@ -670,7 +681,7 @@ impl EditorHost {
                                     state.index_generation += 1;
                                     state.index_running = false;
                                 }
-                                *revision.write() += 1;
+                                redraw(revision);
                             }
                             Some(HostCommand::Search { id, request, debounce }) => {
                                 latest_search = id;
@@ -678,7 +689,9 @@ impl EditorHost {
                                     let tx = self_tx.clone();
                                     tokio::spawn(async move {
                                         tokio::time::sleep(std::time::Duration::from_millis(crate::app::ui::editor_search::SEARCH_DEBOUNCE_MS)).await;
-                                        let _ = tx.send(HostCommand::SearchNow { id, request });
+                                        if let Some(tx) = tx.upgrade() {
+                                            let _ = tx.send(HostCommand::SearchNow { id, request });
+                                        }
                                     });
                                 } else {
                                     let _ = session.search(id, request);
@@ -713,10 +726,10 @@ impl EditorHost {
                             Some(HostCommand::ActiveOutputChannel(id)) => { let _ = session.set_active_output_channel(id); }
                             Some(HostCommand::LoadTasks) => {
                                 shared.lock().unwrap().tasks = Some(crate::app::ui::editor_tasks::TasksLoad::Loading);
-                                *revision.write() += 1;
+                                redraw(revision);
                                 let read = session.read_file_text(&crate::app::ui::editor_tasks::tasks_json_path(&root)).await;
                                 shared.lock().unwrap().tasks = Some(crate::app::ui::editor_tasks::TasksLoad::from_read(read.map_err(|e| e.to_string())));
-                                *revision.write() += 1;
+                                redraw(revision);
                             }
                             // The settings view and webview panels are tabs but not documents: the session never opens files for them.
                             Some(HostCommand::Open(path) | HostCommand::Close(path) | HostCommand::Focus(path))
@@ -800,11 +813,11 @@ impl EditorHost {
                             }
                         }
                     }
-                    *revision.write() += 1;
+                    redraw(revision);
                 }
                 if let Some(task) = index_task.take() { task.abort(); }
                 drop(session);
-                *revision.write() += 1;
+                redraw(revision);
                 if !lost || !wait_for_reconnect(&mut rx, &shared, revision).await {
                     return;
                 }

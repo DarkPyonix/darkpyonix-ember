@@ -37,7 +37,7 @@ use super::components::{
     InsetPanelSized, Label, NameThenPillLines, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
 };
 use super::theme::*;
-use crate::app::server::{Account, ChatGptAccount};
+use crate::core::api::{Account, ChatGptAccount};
 use crate::app::ui::home::UNAVAILABLE;
 use crate::app::ui::usage::{self, Load};
 use crate::core::api::UsageSummary;
@@ -81,9 +81,9 @@ fn mirror_save(store: AgentStore) {
 /// mounted `AgentsScreen` (FR-L20, FR-L20c, FR-L20d, #481, #670). The per-harness settings go
 /// first: the new-member defaults then name the default harness's model.
 pub fn sync_from_server(
-    defaults: Option<&crate::app::server::AgentDefaults>,
-    settings: Option<&crate::app::server::AgentSettingsResponse>,
-    profiles: Option<&[crate::app::server::ServerProfile]>,
+    defaults: Option<&crate::core::api::AgentDefaults>,
+    settings: Option<&crate::core::api::AgentSettingsResponse>,
+    profiles: Option<&[crate::core::api::ServerProfile]>,
 ) {
     let mut cur = mirror_load();
     let before = cur.clone();
@@ -105,7 +105,7 @@ pub fn sync_from_server(
 }
 
 /// Persist the current default harness, model, effort and mode to `PUT /api/agents/defaults`.
-fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
+fn save_server_defaults(defaults: crate::core::api::AgentDefaults) {
     if crate::app::services::try_services().is_none() || SAMPLE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -115,7 +115,7 @@ fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
             if s.demo.is_some() {
                 return None;
             }
-            match s.server.put_agent_defaults(&defaults).await {
+            match s.client.api().put_agent_defaults(&defaults).await {
                 Ok(saved) => {
                     s.ui.live.agent_defaults.set(saved);
                     None
@@ -153,7 +153,7 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
     if put.iter().any(|p| crate::app::ui::agents::profile_to_server(p).is_none()) {
         post_notice("이 하네스의 프로필은 서버에 저장할 수 없습니다");
     }
-    let put: Vec<crate::app::server::ServerProfile> =
+    let put: Vec<crate::core::api::ServerProfile> =
         put.iter().filter_map(crate::app::ui::agents::profile_to_server).collect();
     if patches.is_empty() && put.is_empty() && delete.is_empty() {
         return;
@@ -166,17 +166,17 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
             }
             let mut failed = None;
             for (agent, patch) in patches {
-                if let Err(e) = s.server.put_agent_settings(&agent, patch).await {
+                if let Err(e) = s.client.api().put_agent_settings(&agent, patch).await {
                     failed = Some(crate::app::ui::agents::server_error_status(&e));
                 }
             }
             for p in &put {
-                if let Err(e) = s.server.put_agent_profile(p).await {
+                if let Err(e) = s.client.api().put_agent_profile(p).await {
                     failed = Some(crate::app::ui::agents::server_error_status(&e));
                 }
             }
             for id in &delete {
-                if let Err(e) = s.server.delete_agent_profile(id).await {
+                if let Err(e) = s.client.api().delete_agent_profile(id).await {
                     failed = Some(crate::app::ui::agents::server_error_status(&e));
                 }
             }
@@ -363,7 +363,7 @@ pub fn AgentsScreenWith(
         }
     }
     let window = crate::app::ui::window_size::current_window_size();
-    let compact = window.is_compact() || window.width_dp <= 900.0;
+    let compact = nav_shape(window.width_dp) == NavShape::Pills;
     let pad = if compact { SP[3] } else { SP[6] };
     let cur_sec = section.get();
     let ui = crate::app::services::try_services().map(|s| s.ui.clone());
@@ -484,7 +484,7 @@ fn SectionNav(current: Section, shape: NavShape, on_pick: impl FnMut(Section) + 
                             .width(200.0)
                             .height(H_BTN)
                             .background(paint(bg))
-                            .corner_radius(CORNER_SM),
+                            .squircle(CORNER_SM),
                         Alignment::CenterStart,
                         move || on_pick(x),
                         move || {
@@ -805,7 +805,7 @@ fn CardHeaderIcon(svg: &'static str) {
                 .size(30.0, 30.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_SM), alignment = Alignment::Center, {
+                .squircle(CORNER_SM), alignment = Alignment::Center, {
             super::shell::NavIcon(svg, p.text_2.to_argb(), 18.0);
         }) };
 }
@@ -1465,7 +1465,7 @@ fn set_default_account(id: String) {
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            match s.server.set_default_account(&id).await {
+            match s.client.api().set_default_account(&id).await {
                 Ok(_) => {
                     reload_accounts().await;
                     None
@@ -1483,7 +1483,7 @@ fn set_default_account(id: String) {
 
 async fn reload_accounts() {
     let s = crate::app::services::services();
-    if let Ok(a) = s.server.accounts().await {
+    if let Ok(a) = s.client.api().accounts().await {
         s.ui.live.accounts.set(a);
     }
 }
@@ -1683,7 +1683,7 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
                 .width(420.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[3]), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
                 Label("계정 추가", Fs::Lg, Weight::Semibold, None, Some(1));
@@ -1776,7 +1776,7 @@ fn create_account(add: &MutableState<crate::app::ui::agents::AddAccount>, exampl
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            let r = s.server.create_account(kind, &label).await.map_err(|e| crate::app::ui::agents::server_error_status(&e));
+            let r = s.client.api().create_account(kind, &label).await.map_err(|e| crate::app::ui::agents::server_error_status(&e));
             if r.is_ok() {
                 reload_accounts().await;
             }
@@ -1810,7 +1810,7 @@ fn check_login(add: &MutableState<crate::app::ui::agents::AddAccount>, id: Strin
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            let r = s.server.check_account(&id).await.map(|a| a.account.status).map_err(|e| crate::app::ui::agents::server_error_status(&e));
+            let r = s.client.api().check_account(&id).await.map(|a| a.account.status).map_err(|e| crate::app::ui::agents::server_error_status(&e));
             if r.is_ok() {
                 reload_accounts().await;
             }
@@ -3679,9 +3679,13 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_nav_is_pills_on_compact_and_a_side_column_otherwise() {
-        assert_eq!(nav_shape(true), NavShape::Pills);
-        assert_eq!(nav_shape(false), NavShape::Side);
+    fn fr_l20_nav_is_pills_up_to_900_dp_and_a_side_column_above() {
+        for w in [0.0, 390.0, 600.0, 840.0, 900.0] {
+            assert_eq!(nav_shape(w), NavShape::Pills, "{w}");
+        }
+        for w in [901.0, 1024.0, 1280.0, 1440.0] {
+            assert_eq!(nav_shape(w), NavShape::Side, "{w}");
+        }
     }
 
     // ---- harness defaults ----------------------------------------------------------------

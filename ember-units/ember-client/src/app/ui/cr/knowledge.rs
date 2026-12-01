@@ -16,7 +16,8 @@ use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOpti
 use super::ko;
 use super::notice;
 use super::theme::*;
-use crate::app::server::{CreateSession, KnowledgeAgent};
+use crate::core::api::KnowledgeAgent;
+use crate::core::wire::NewSession;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::shared_ui;
 use crate::core::wire::ChatMode;
@@ -34,8 +35,8 @@ pub fn can_make(busy: bool, name: &str) -> bool {
 
 /// The session a made agent starts: an 에이전트 conversation in its project, on its harness, in
 /// the folder of the 지식 conversation, carrying the agent so the server adds the reference.
-pub fn start_request(agent: &KnowledgeAgent, cwd: &str) -> CreateSession {
-    CreateSession {
+pub fn start_request(agent: &KnowledgeAgent, cwd: &str) -> NewSession {
+    NewSession {
         project: agent.project.clone(),
         agent: agent.harness.clone(),
         cwd: cwd.to_string(),

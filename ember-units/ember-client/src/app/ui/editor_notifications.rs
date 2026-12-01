@@ -73,8 +73,7 @@ pub mod view {
         let revision = s.revision;
         crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(wait + 50)).await;
-            let mut revision = revision;
-            *revision.write() += 1;
+            crate::app::editor_host::redraw(revision);
         });
     }
 

@@ -1,6 +1,7 @@
 //! Persistent terminal sessions (SPEC §P, FR-P1–FR-P6; design: `docs/design/TERMINALS.md`).
 //!
-//! Unlike `/exec`, whose PTY lives exactly as long as the WebSocket that started it, a
+//! Unlike an exec (`crate::work`), whose PTY is killed once its work is cancelled or left
+//! detached past its grace period, a
 //! persistent session is owned by ember node: it is created by one request, any number of
 //! clients attach and detach over WebSockets, and the process keeps running when every client
 //! is gone. Clients are the VS Code window (through `ember-term`), the Ember editor, agents and
@@ -271,6 +272,7 @@ impl Terms {
             last_activity_ms: now,
             keeper_socket: keeper,
             adopted: false,
+            session: req.session.clone(),
         };
         let session = Session::start(self.shared.clone(), rec, pty, Child::Ours, None)?;
         let info = session.info();
@@ -294,6 +296,7 @@ impl Terms {
             .filter(|i| q.project.as_ref().is_none_or(|p| i.project.as_ref() == Some(p)))
             .filter(|i| q.origin.is_none_or(|o| i.origin == o))
             .filter(|i| q.running.is_none_or(|r| (i.state == TermState::Running) == r))
+            .filter(|i| q.session.as_ref().is_none_or(|s| i.session.as_ref() == Some(s)))
             .collect();
         v.sort_by_key(|i| i.created_ms);
         v

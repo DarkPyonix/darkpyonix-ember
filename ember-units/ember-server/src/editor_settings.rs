@@ -21,16 +21,14 @@
 //!
 //! **Apply.** Saving the server record applies it, in the background, to every computer whose
 //! effective record changed (apart from `default_ide`, which is Ember's alone); saving a
-//! computer's overrides applies to that computer. A registered computer gets `PUT /editor/settings`
-//! on its node, which applies through its DarkPyonix manager
-//! ([`ember_node::editor_settings`]); the local computer is applied in this process, against the
-//! manager of this machine, with the same function. The report is kept
+//! computer's overrides applies to that computer. A computer gets `EditorSettingsPut` work on its
+//! node, which applies through its DarkPyonix manager; the local computer's node, which the
+//! composing binary hands this server (SPEC FR-D1), gets the same work. The report is kept
 //! (`computer_editor_settings.applied`). The GET of a node asks the node for a fresher report
 //! (short timeout) and falls back to the kept one, with `reachable: false` when the node does not
 //! answer.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,10 +38,8 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use ember_network::node_proto::client::ClientError;
-use ember_node::editor_manager::EditorRelays;
-use ember_node::editor_settings::Cli;
-use ember_network::node_proto::editor::{validate_parts, ApplyReport, EditorExtension, EditorServer, NodeEditorSettings};
+use ember_network::work::{client::WorkError, RefusalCode};
+use ember_network::editor_config::{validate_parts, ApplyReport, EditorExtension, EditorServer, NodeEditorSettings};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -308,39 +304,14 @@ pub fn effective_default_ide(store: &Store, id: &str) -> DefaultIde {
 pub struct EditorSettingsService {
     store: Arc<Store>,
     computers: Arc<Computers>,
-    /// The manager of this machine (the local computer).
-    local: Arc<EditorRelays>,
-    /// The DarkPyonix CLI of this machine.
-    cli: Cli,
-    /// Where the local computer's script is written.
-    local_state_dir: Option<PathBuf>,
     /// One apply per computer at a time; each reads the effective record when it starts, so the
     /// last one applies the latest record.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl EditorSettingsService {
-    pub fn new(store: Arc<Store>, computers: Arc<Computers>, local: Arc<EditorRelays>) -> Self {
-        EditorSettingsService {
-            store,
-            computers,
-            local,
-            cli: Cli::from_env(),
-            local_state_dir: None,
-            locks: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Writes the local computer's script under `dir` (the local node's state dir).
-    pub fn with_local_state_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.local_state_dir = dir;
-        self
-    }
-
-    /// Runs `cli` for the local computer (tests).
-    pub fn with_cli(mut self, cli: Cli) -> Self {
-        self.cli = cli;
-        self
+    pub fn new(store: Arc<Store>, computers: Arc<Computers>) -> Self {
+        EditorSettingsService { store, computers, locks: Mutex::new(HashMap::new()) }
     }
 
     pub fn store(&self) -> &Arc<Store> {
@@ -366,19 +337,18 @@ impl EditorSettingsService {
             Ok(e) => node_settings(&e),
             Err(e) => return ApplyReport::all_failed(format!("에디터 설정을 읽을 수 없습니다: {e:#}")),
         };
-        let report = if id == LOCAL {
-            ember_node::editor_settings::apply(self.local.source(), &self.cli, self.local_state_dir.as_deref(), &body).await
-        } else {
-            match self.computers.client(id) {
-                Ok(node) => match node.with_deadline(NODE_APPLY_TIMEOUT).put_editor_settings(&body).await {
-                    Ok(r) => r,
-                    Err(ClientError::Api { status: 404 | 405, .. }) => ApplyReport::all_failed(
+        let report = {
+            match self.computers.work(id) {
+                Ok(node) => match tokio::time::timeout(NODE_APPLY_TIMEOUT, node.put_editor_settings(&body)).await {
+                    Ok(Ok(report)) => report,
+                    Ok(Err(WorkError::Refused { code: RefusalCode::UnknownKind, .. })) => ApplyReport::all_failed(
                         "이 컴퓨터의 ember-node가 에디터 설정을 받지 못합니다. ember-node를 업데이트해야 합니다",
                     ),
-                    Err(ClientError::Api { body, .. }) => ApplyReport::all_failed(body.error),
-                    Err(e) => ApplyReport::all_failed(format!("노드에 연결할 수 없습니다: {e}")),
+                    Ok(Err(WorkError::Refused { message, .. })) => ApplyReport::all_failed(message),
+                    Ok(Err(error)) => ApplyReport::all_failed(format!("노드에 연결할 수 없습니다: {error}")),
+                    Err(_) => ApplyReport::all_failed("노드의 에디터 설정 적용 시간이 초과되었습니다"),
                 },
-                Err(e) => ApplyReport::all_failed(format!("노드에 연결할 수 없습니다: {e:#}")),
+                Err(error) => ApplyReport::all_failed(format!("노드에 연결할 수 없습니다: {error:#}")),
             }
         };
         // A computer removed meanwhile keeps no row.
@@ -424,9 +394,9 @@ impl EditorSettingsService {
         let e = effective(&load(&self.store)?, &o);
         let mut report = applied(&self.store, id)?;
         let mut reachable = true;
-        if id != LOCAL && refresh {
-            let fresh = match self.computers.client(id) {
-                Ok(node) => tokio::time::timeout(NODE_REPORT_TIMEOUT, node.with_deadline(NODE_REPORT_TIMEOUT).editor_settings())
+        if refresh {
+            let fresh = match self.computers.work(id) {
+                Ok(node) => tokio::time::timeout(NODE_REPORT_TIMEOUT, node.editor_settings())
                     .await
                     .ok()
                     .and_then(Result::ok),

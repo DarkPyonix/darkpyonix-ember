@@ -32,6 +32,10 @@ pub struct ScratchSocketDir {
 }
 
 impl ScratchSocketDir {
+    /// The variable a child process reads its socket directory from, on every platform so a
+    /// harness sets it without a `cfg`: `socket::DIR_ENV` on unix, unread elsewhere.
+    pub const ENV: &'static str = "EMBER_SOCKET_DIR";
+
     pub fn new() -> ScratchSocketDir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let root = scratch_root();

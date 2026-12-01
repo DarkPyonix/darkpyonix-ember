@@ -4,7 +4,7 @@
 //! storage, logins, history) lives under `<data dir>/browser/<project>/profile` (FR-R2) and can be
 //! wiped per project (FR-R4). Network egress is chosen per project (FR-R1, [`egress::Egress`]):
 //! direct, a configured proxy URL, or a registered computer, whose ember node's SOCKS5 exit
-//! (`/egress`) is reached through a loopback listener in this server
+//! (egress work) is reached through a loopback listener in this server
 //! ([`crate::computers::egress`]). The choice is persisted ([`egress::EgressStore`]) and survives
 //! restarts. Switching egress restarts Chrome on the same profile, so logins survive (FR-R2).
 //!

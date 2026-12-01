@@ -51,6 +51,8 @@ function sess(id){return D.sessions.filter(function(s){return s.id===id})[0]}
 function maxT(){return Math.max.apply(null,D.sessions.map(function(s){return s.t}).concat(D.rooms.map(function(r){return r.t})))+1}
 var ST={run:["실행 중","blue","run"],wait:["승인 대기","orange","wait"],unread:["새 결과","sky","run"],done:["완료","green","ok"],fail:["실패","red","fail"]};
 function pill(st){var s=ST[st];return '<span class="pill '+s[1]+'">'+s[0]+'</span>'}
+/* FR-P8: the server relaunched this session's agent after a reboot; shown until its next turn. */
+function rsm(s,sm){return s.resumed?'<span class="pill sky rsm'+(sm?" sm":"")+'" title="재부팅 뒤 서버가 이 세션의 에이전트를 같은 세션으로 다시 시작했습니다. 다음 턴부터 사라집니다.">'+I("refresh")+'재개됨</span>':""}
 /* chat mode of a project conversation (INTENT D59, FR-S19, FR-L42): 지식 (plain chat kept as the project's knowledge,
    searched like RAG) or 에이전트 (the question goes to list-agent). Chosen when the conversation starts; sessions saved
    without one are 에이전트. */

@@ -40,6 +40,9 @@ pub const SCROLLBACK_LINES: usize = 10_000;
 /// Byte cap on the encoded scrollback, so a session printing very long coloured lines stays
 /// bounded. Typical output (≤ 150 bytes per line with colour) keeps all 10,000 lines within it.
 pub const SCROLLBACK_BYTES: usize = 3 * 1024 * 1024;
+/// The most bytes a snapshot sent to a client takes: a work frame carries at most 1 MiB, and the
+/// screen's text and the frame's fields need the rest. The oldest scrollback lines go first.
+pub const SNAPSHOT_BYTES: usize = 960 * 1024;
 /// History the emulator itself may hold between two harvests (one PTY read); only the newest
 /// lines matter if a single read scrolls more than this.
 const HARVEST_LIMIT: usize = SCROLLBACK_LINES;
@@ -203,35 +206,59 @@ impl Screen {
 
     /// The bytes that redraw this terminal on a reset client of the same size.
     pub fn snapshot(&mut self) -> Vec<u8> {
+        self.snapshot_within(usize::MAX)
+    }
+
+    /// As [`Screen::snapshot`], keeping only the newest scrollback lines that leave the whole
+    /// within `limit` bytes. The screen, the line being written and the state are always kept.
+    pub fn snapshot_within(&mut self, limit: usize) -> Vec<u8> {
         if self.parser.sync_timeout().sync_timeout().is_some() {
             self.parser.stop_sync(&mut self.term);
             self.harvest();
         }
-        let mut out = Vec::with_capacity(self.scrollback_bytes + self.partial.len() + 16 * 1024);
+        let mut rest = Vec::with_capacity(16 * 1024);
+        self.encode_screen_and_state(&mut rest);
+        // RIS (2 bytes), then scrollback, then the partial line, then the screen and state.
+        let mut budget = limit.saturating_sub(2 + self.partial.len() + rest.len());
+        let mut first = self.scrollback.len();
+        for line in self.scrollback.iter().rev() {
+            let cost = line.len() + 2;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            first -= 1;
+        }
+        let mut out = Vec::with_capacity(self.scrollback_bytes + self.partial.len() + rest.len() + 2);
         // RIS: full reset, so the client starts from a known state.
         out.extend_from_slice(b"\x1bc");
-        for line in &self.scrollback {
+        for line in self.scrollback.iter().skip(first) {
             out.extend_from_slice(line);
             out.extend_from_slice(b"\r\n");
         }
         out.extend_from_slice(&self.partial);
+        out.extend_from_slice(&rest);
+        out
+    }
 
+    /// The visible screen (primary and, while a TUI runs, alternate), cursor, pen, modes and
+    /// title.
+    fn encode_screen_and_state(&mut self, out: &mut Vec<u8>) {
         if self.term.mode().contains(TermMode::ALT_SCREEN) {
             // The primary screen is alacritty's private inactive grid while a TUI runs. Swap it
             // in to read it, then swap back and restore the alternate grid (swapping into the
             // alternate screen clears it, hence the clone; it is one screenful).
             let alt: Grid<Cell> = self.term.grid().clone();
             self.term.swap_alt();
-            encode_screen_flow(self.term.grid(), &mut out);
+            encode_screen_flow(self.term.grid(), out);
             self.term.swap_alt();
             *self.term.grid_mut() = alt;
             out.extend_from_slice(b"\x1b[?1049h\x1b[H\x1b[2J");
-            encode_screen_positioned(self.term.grid(), &mut out);
+            encode_screen_positioned(self.term.grid(), out);
         } else {
-            encode_screen_flow(self.term.grid(), &mut out);
+            encode_screen_flow(self.term.grid(), out);
         }
-        self.encode_state(&mut out);
-        out
+        self.encode_state(out);
     }
 
     /// Cursor, pen, modes and title.
@@ -521,6 +548,29 @@ mod tests {
         let mut b = Screen::new(cols, rows);
         b.feed(&snap);
         b
+    }
+
+    #[test]
+    fn a_bounded_snapshot_drops_the_oldest_scrollback_and_keeps_the_screen() {
+        let mut a = Screen::new(40, 6);
+        for i in 0..20_000 {
+            a.feed(format!("line {i:05} xxxxxxxxxxxxxxxxxxxxxxxxxx\r\n").as_bytes());
+        }
+        a.feed(b"$ prompt");
+        let full = a.snapshot();
+        let limit = 64 * 1024;
+        assert!(full.len() > limit, "the test needs more scrollback than the limit");
+        let snap = a.snapshot_within(limit);
+        assert!(snap.len() <= limit, "{} bytes over the {limit} limit", snap.len());
+        assert!(full.ends_with(&snap[2..]), "the bounded snapshot is the newest part of the full one");
+        let text = String::from_utf8(snap.clone()).unwrap();
+        assert!(text.contains("line 19999"), "the newest scrollback line is kept");
+        let kept = String::from_utf8(full.clone()).unwrap();
+        assert!(kept.contains("line 10000"), "the full snapshot keeps an old line");
+        assert!(!text.contains("line 10000"), "the bounded one drops it");
+        let mut b = Screen::new(40, 6);
+        b.feed(&snap);
+        assert_eq!(b.text(), a.text(), "the screen is redrawn whole");
     }
 
     #[test]

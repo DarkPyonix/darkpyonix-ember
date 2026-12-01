@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 pub enum AgentEvent {
     /// The agent's own session identifier became known (used for native resume, FR-S2).
     NativeSession { native_id: String },
+    /// The server relaunched this session's agent at its start, because the agent was live when
+    /// the previous server stopped (a reboot, a crash or a kill; SPEC FR-P8). The client shows the
+    /// session as resumed.
+    Resumed {},
     /// A message the user (or an A2A sender) sent into the session.
     UserMessage { text: String },
     /// A note from Ember itself, delivered **to the agent** in front of the next user message
@@ -68,6 +72,20 @@ pub enum AgentEvent {
     /// The agent withdrew a pending approval or question before anyone answered it (Claude Code's
     /// `control_cancel_request`). Neither denied nor answered; the prompt just stops waiting.
     PromptWithdrawn { prompt_id: String },
+    /// A sub-agent thread of the session started or changed status (FR-S16). `task_id` names the
+    /// thread across its updates; `call_id` is the tool call that started it, and `agent_type`
+    /// and `description` are known from the start only. `status` is the harness's own word
+    /// (`running`, `completed`, `failed`, ...). Leaves the session status alone.
+    SubAgent {
+        task_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        status: String,
+    },
 }
 
 /// One question of a [`AgentEvent::QuestionAsked`].

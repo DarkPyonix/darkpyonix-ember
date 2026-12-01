@@ -51,6 +51,15 @@ On each stream:
    a terminal attach detaches, and an exec is detached and kept for 10 minutes so a new
    stream with the same work id can re-attach (FR-X9c).
 
+### Git work (FR-X9k)
+
+The start frame names one Git operation and its repository. The request arguments and result are
+encoded as protobuf values and sent in Git chunks, each below the byte payload limit. Signed and
+unsigned integers have separate representations, which keeps GitHub IDs exact. The receiver reads
+through the last request chunk before starting Git. It keeps the complete result under the work ID
+and frames it for each reply. Application failures carry a Git failure code and message. The server
+translates those to the public project API's JSON and status.
+
 ## Framing policy and stability (FR-X9c to FR-X9g)
 
 *[user, 2026-11-29, INTENT D58]* The wire is chosen by transfer efficiency and link stability
@@ -192,6 +201,18 @@ or release control, kill, detach) and its events are `TermEvent` (attached, snap
 resized, control, refused, clients, title, exit, error). The fields are the ones in
 `ember/node/src/proto.rs`; `TermOrigin` and `TermState` become enums.
 
+### Files (FR-X9j)
+
+Replaces `/fs/*`. `FsStat`, `FsLstat`, `FsList`, `FsReadlink`, `FsMkdir`,
+`FsRemove`, `FsRename`, `FsSymlink`, `FsSetattr`, `FsGlob` and `FsGrep` are unary. `FsRead`
+answers a `FileReadHead` and then `FileChunk` frames with exactly the bytes it names. `FsWrite`
+and `FsPwrite` name their size and take the bytes as `FileChunk` inputs; the node acts once all
+of them arrived. The three data kinds open bulk streams and compress chunk by chunk. A refused
+file operation carries the portable `errno`, and a failed `FsWrite` precondition is
+`PRECONDITION_FAILED` with `actual_sha256`. The server's own computer takes the same work as values,
+handed over in memory (SPEC `FR-D1`). `FsWatch` streams one watched path: `watching`, then `changes` and
+`overflow` events, until the server cancels or drops the stream.
+
 ## Moving callers
 
 The node serves both the HTTP router and `ember-work` while callers move, one group per pull
@@ -200,7 +221,7 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
    ACP adapter's terminal calls.
 2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
-3. Files and file watching.
+3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
 5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave

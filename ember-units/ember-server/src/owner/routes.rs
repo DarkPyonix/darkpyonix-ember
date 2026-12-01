@@ -116,6 +116,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/computers/enrol-codes/{id}", Owner),
     ("POST", "/api/computers/enrol-codes/{id}/confirm", Owner),
     ("POST", "/api/computers/enrol-codes/{id}/deny", Owner),
+    ("GET", "/api/computers/load", Token),
+    ("GET", "/api/computers/placements", Token),
     ("GET", "/api/computers/{computer}/ide/relay/{launch_id}", Token),
     ("DELETE", "/api/computers/{id}", Owner),
     ("GET", "/api/computers/{id}", Token),
@@ -209,6 +211,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/server-token/rotate", Owner),
     ("GET", "/api/sessions", Token),
     ("POST", "/api/sessions", Token),
+    ("GET", "/api/sessions/activity", Token),
     ("GET", "/api/sessions/{id}", Token),
     ("PATCH", "/api/sessions/{id}", Token),
     ("GET", "/api/sessions/{id}/a2a", Token),
@@ -230,6 +233,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/sessions/{id}/mentions", Token),
     ("POST", "/api/sessions/{id}/messages", Token),
     ("POST", "/api/sessions/{id}/questions/{question_id}/answer", Token),
+    ("GET", "/api/sessions/{id}/subagents", Token),
     ("GET", "/api/sessions/{id}/team", Token),
     ("GET", "/api/sessions/{id}/terminal-grants", Token),
     ("PUT", "/api/sessions/{id}/terminal-grants", Token),
@@ -237,12 +241,16 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/teams/{team_id}", Token),
     ("GET", "/api/teams/{team_id}/mail", Token),
     ("POST", "/api/teams/{team_id}/members/{session_id}/end", Token),
+    ("POST", "/api/test-hooks/reap-idle", Token),
+    ("POST", "/api/test-hooks/sessions/{id}/events", Token),
+    ("GET", "/api/test-hooks/transport", Token),
     ("GET", "/api/transfers", Token),
     ("DELETE", "/api/transfers/history", Token),
     ("GET", "/api/transfers/history", Token),
     ("POST", "/api/transfers/offers", Token),
     ("POST", "/api/transfers/offers/{id}/accept", Token),
     ("POST", "/api/transfers/offers/{id}/decline", Token),
+    ("GET", "/api/transfers/received/{*path}", Token),
     ("PUT", "/api/transfers/settings", Token),
     ("POST", "/api/transfers/{id}/cancel", Token),
     ("POST", "/api/transfers/{id}/chunks", Token),
@@ -388,5 +396,52 @@ mod tests {
         assert_eq!(classify(&Method::GET, "/api/accounts/route"), Some(Token));
         assert_eq!(classify(&Method::GET, "/api/computers/enrol-codes/e1"), Some(Owner));
         assert_eq!(classify(&Method::GET, "/api/computers/c1/terms"), Some(Token));
+    }
+
+    /// FR-S12, FR-D1 (#1183): `vectors/owner/owner_vectors.json` is the server's own: the owner
+    /// header, socket and pipe names, every route with its class, pipe names and data folders.
+    /// The client's tests check the client against the same file, so neither unit links the
+    /// other. A change here that is not made in the file fails this test.
+    #[test]
+    fn fr_s12_owner_vectors_match_the_server() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/owner/owner_vectors.json")).unwrap();
+        assert_eq!(v["owner_header"], crate::owner::OWNER_HEADER);
+        assert_eq!(v["socket_file"], crate::owner::SOCKET_FILE);
+        assert_eq!(v["pipe_prefix"], crate::owner::PIPE_PREFIX);
+        let name = |c: RouteClass| match c {
+            Owner => "owner",
+            Token => "token",
+            Exempt => "exempt",
+            OtherDoor => "other_door",
+        };
+        let listed: Vec<(String, String, String)> = v["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let f = |k: &str| r[k].as_str().unwrap().to_string();
+                (f("method"), f("template"), f("class"))
+            })
+            .collect();
+        let ours: Vec<(String, String, String)> =
+            ROUTES.iter().map(|(m, t, c)| (m.to_string(), t.to_string(), name(*c).to_string())).collect();
+        assert_eq!(listed, ours, "vectors/owner/owner_vectors.json routes are out of date");
+        for (m, t, c) in &ours {
+            let path = t.replace("{*", "").replace(['{', '}'], "");
+            let method = Method::from_bytes(m.as_bytes()).unwrap();
+            assert_eq!(owner_route(&method, &path), c == "owner", "{m} {path}");
+        }
+        for p in v["pipe_names"].as_array().unwrap() {
+            let canonical = p["canonical"].as_str().unwrap();
+            assert_eq!(crate::owner::pipe_name_of(canonical), p["pipe"].as_str().unwrap(), "{canonical}");
+        }
+        for d in v["data_dirs"].as_array().unwrap() {
+            let vars: Vec<(String, String)> = serde_json::from_value(d["vars"].clone()).unwrap();
+            let var = |n: &str| vars.iter().find(|(k, _)| k == n).map(|(_, v)| std::ffi::OsString::from(v));
+            let parts: Vec<String> = serde_json::from_value(d["data_dir_parts"].clone()).unwrap();
+            let want: std::path::PathBuf = parts.iter().collect();
+            assert_eq!(crate::runtime_dir::data_dir_from_vars(var), want, "{vars:?}");
+        }
     }
 }

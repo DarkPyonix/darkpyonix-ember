@@ -467,15 +467,13 @@ pub mod view {
     use crate::app::ui::editor_workbench::page::{icon, icon_tone, key_name, terminal_input};
     use crate::app::ui::editor_workbench::Shared;
 
-    thread_local! {
-        /// The last task run: its label and terminal. A new run starts a new terminal.
-        static RUN: RefCell<Option<(String, TerminalHandle)>> = const { RefCell::new(None) };
-        /// The task chosen in the 실행 window, for the top bar's 실행.
-        static CHOSEN: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// The task output element, to read its laid-out size (FR-L31.20).
-        static TASK_MOUNT: RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { RefCell::new(None) };
-        static TASK_FIT: RefCell<crate::app::ui::term_fit::PanelFit> = RefCell::new(Default::default());
-    }
+    /// The last task run: its label and terminal. A new run starts a new terminal.
+    static RUN: crate::app::open_editors::PerWindow<RefCell<Option<(String, TerminalHandle)>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The task chosen in the 실행 window, for the top bar's 실행.
+    static CHOSEN: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The task output element, to read its laid-out size (FR-L31.20).
+    static TASK_MOUNT: crate::app::open_editors::PerWindow<RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    static TASK_FIT: crate::app::open_editors::PerWindow<RefCell<crate::app::ui::term_fit::PanelFit>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(Default::default()));
 
     /// Fits the task's PTY to its output area on every render, as the terminal panel does
     /// (FR-L31.20): the area's size from the last layout, debounced, to [`TerminalHandle::resize`].
@@ -494,8 +492,7 @@ pub mod view {
             let revision = s.revision;
             crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(after).await;
-                let mut revision = revision;
-                *revision.write() += 1;
+                crate::app::editor_host::redraw(revision);
             });
         }
     }

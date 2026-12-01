@@ -303,4 +303,7 @@
 
 /* while pulling, the hint takes the grip's place, so the two texts never overlap */
 .main.home.pulling .dash-grip{opacity:0;pointer-events:none}
-.bigcomposer .ct-row>textarea{padding-top:2px}
+/* 대화 종류 toggle sits just above the composer at its top-left (owner 2026-11-30, FR-L42: the text field has no first-line indent) */
+.hm-cwrap{width:min(720px,100%);display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp2)}
+.hm-cwrap>.bigcomposer{width:100%}
+.hm-ct{display:flex;padding-left:var(--sp2)}

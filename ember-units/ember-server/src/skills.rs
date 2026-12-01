@@ -321,7 +321,7 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         "allow_always": false,
     });
     let key = format!("skill-{}", body.call);
-    let mut prompt = match c.sessions.hold_approval(&session, &key, "Skill".to_string(), input) {
+    let mut prompt = match c.sessions.hold_approval(&session, &key, "Skill".to_string(), input, crate::session::HoldEnds::WithRun) {
         Ok(p) => p,
         Err(HoldError::Taken(_)) => return error(StatusCode::CONFLICT, "conflict", "This skill call is already waiting"),
         Err(HoldError::NoSession(_)) => return deny("unavailable"),

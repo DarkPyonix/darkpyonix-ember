@@ -523,3 +523,44 @@ async fn fr_x8_a_call_that_hangs_up_while_asking_withdraws_the_approval() {
         .any(|e| matches!(e.event, crate::events::AgentEvent::PromptWithdrawn { .. }));
     assert!(withdrawn, "the dropped wait withdraws its approval");
 }
+
+/// FR-A5, one path: a server CLI approval is a held approval (`ember-held:server-cli:`) that the
+/// end of the session's agent run leaves waiting, while a held approval of the run (the MCP
+/// gateway, a skill) is withdrawn with it.
+#[tokio::test]
+async fn fr_a5_a_server_cli_approval_outlives_the_agent_run_and_a_run_approval_does_not() {
+    use crate::session::{HoldEnds, HELD_APPROVAL_PREFIX};
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let rec = store.create_session("alpha", AgentKind::Scripted, "/work", None, "Ask").unwrap();
+    let sessions = Sessions::new(
+        store.clone(),
+        vec![Arc::new(crate::agents::scripted::ScriptedAdapter) as Arc<dyn crate::agents::AgentAdapter>],
+    );
+    // A live agent run, so `release` ends one.
+    sessions.send(&rec.id, "hi").await.unwrap();
+    let mut run_bound = sessions
+        .hold_approval(&rec.id, "mcp-call-1", "mcp__s__t".into(), serde_json::json!({}), HoldEnds::WithRun)
+        .unwrap();
+    let asking = {
+        let sessions = sessions.clone();
+        let id = rec.id.clone();
+        tokio::spawn(async move { sessions.ask(&id, "gh", serde_json::json!({"command": "gh"})).await })
+    };
+    let cli_id = loop {
+        let found = store.events_after(&rec.id, 0).unwrap().into_iter().find_map(|e| match e.event {
+            crate::events::AgentEvent::ApprovalRequested { approval_id, tool, .. } if tool == "gh" => Some(approval_id),
+            _ => None,
+        });
+        if let Some(id) = found {
+            break id;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(cli_id.starts_with(&format!("{HELD_APPROVAL_PREFIX}server-cli:")), "{cli_id}");
+
+    sessions.release(&rec.id).await.unwrap();
+    assert_eq!(run_bound.decision().await, None, "the run's end withdraws a run-bound approval");
+    sessions.answer(&rec.id, &cli_id, ApprovalDecision::AllowAlways).await.unwrap();
+    let decision = tokio::time::timeout(Duration::from_secs(5), asking).await.unwrap().unwrap().unwrap();
+    assert_eq!(decision, ApprovalDecision::AllowOnce, "the server CLI approval still waited; allow-always is one use");
+}

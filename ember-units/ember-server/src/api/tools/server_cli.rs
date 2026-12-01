@@ -78,9 +78,14 @@ pub trait Approvals: Send + Sync {
 }
 
 #[async_trait::async_trait]
-impl Approvals for crate::session::Sessions {
+impl Approvals for Arc<crate::session::Sessions> {
+    /// Through the one path of approvals Ember waits on itself (FR-A5): ended only when the call
+    /// goes away, never by the end of an agent run. A withdrawn approval is an error.
     async fn ask(&self, session: &str, tool: &str, input: serde_json::Value) -> anyhow::Result<ApprovalDecision> {
-        self.ask_server_approval(session, tool, input).await
+        let key = format!("server-cli:{}", uuid::Uuid::new_v4());
+        let mut prompt =
+            self.hold_approval(session, &key, tool.to_string(), input, crate::session::HoldEnds::WithCaller)?;
+        prompt.decision().await.ok_or_else(|| anyhow::anyhow!("approval {} was withdrawn", prompt.approval_id()))
     }
 }
 

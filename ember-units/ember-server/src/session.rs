@@ -169,8 +169,9 @@ struct LiveRun {
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// The approval id prefix of an approval Ember itself raises and waits for (the MCP gateway's
-/// ask, FR-S14). No adapter knows such an id: [`Sessions::answer`] resolves it here.
+/// The approval id prefix of an approval Ember itself raises and waits for (FR-A5: the MCP
+/// gateway's ask, FR-S14; a skill, FR-S18; a server CLI call, FR-X8). No adapter knows such an
+/// id: [`Sessions::answer`] resolves it here.
 pub const HELD_APPROVAL_PREFIX: &str = "ember-held:";
 
 /// Why [`Sessions::hold_approval`] raised nothing.
@@ -185,10 +186,20 @@ pub enum HoldError {
     Other(#[from] anyhow::Error),
 }
 
-/// One held approval: its session and where the answer goes.
+/// What ends a held approval besides its waiter going away (FR-A5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldEnds {
+    /// The agent run that made the call ends it too (the MCP gateway, a skill).
+    WithRun,
+    /// Only its caller does (a server CLI call from a node terminal, which can outlive the run).
+    WithCaller,
+}
+
+/// One held approval: its session, where the answer goes, and whether the run's end withdraws it.
 struct HeldApproval {
     session: String,
     answer: oneshot::Sender<ApprovalDecision>,
+    ends: HoldEnds,
 }
 
 /// A held approval raised by [`Sessions::hold_approval`]. Dropped unanswered (the caller went
@@ -402,29 +413,6 @@ pub struct Sessions {
     draining: std::sync::Mutex<HashSet<String>>,
     /// Approvals Ember raised itself and waits for, by approval id (FR-S14).
     held: std::sync::Mutex<HashMap<String, HeldApproval>>,
-    /// Approvals the server itself waits on, by approval id: a call of a server CLI whose Tools
-    /// access is ask (FR-X8). Each holds its session and the sender of the person's answer.
-    server_approvals: std::sync::Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<ApprovalDecision>)>>,
-}
-
-/// Withdraws a server approval nobody answered when its waiter goes away (FR-X8: the node
-/// terminal hung up while the person was being asked).
-struct ServerApprovalWait<'a> {
-    sessions: &'a Sessions,
-    session: String,
-    approval_id: String,
-}
-
-impl Drop for ServerApprovalWait<'_> {
-    fn drop(&mut self) {
-        let pending = self.sessions.server_approvals.lock().unwrap().remove(&self.approval_id);
-        if pending.is_some() {
-            let withdrawn = AgentEvent::PromptWithdrawn { prompt_id: self.approval_id.clone() };
-            if let Err(e) = self.sessions.record(&self.session, &withdrawn) {
-                tracing::warn!(session = %self.session, "withdrawing server approval {} failed: {e}", self.approval_id);
-            }
-        }
-    }
 }
 
 impl Sessions {
@@ -456,32 +444,7 @@ impl Sessions {
             mem_limits: std::sync::Mutex::new(HashMap::new()),
             draining: std::sync::Mutex::new(HashSet::new()),
             held: std::sync::Mutex::new(HashMap::new()),
-            server_approvals: std::sync::Mutex::new(HashMap::new()),
         })
-    }
-
-    /// Ask the person in session `id` to approve one use of `tool` that the server carries out
-    /// itself (FR-X8: a server CLI call whose Tools access is ask), and wait for the answer.
-    /// Recorded as [`AgentEvent::ApprovalRequested`] with `needs_person`, so no automatic mode
-    /// answers it, and answered through [`Sessions::answer`] like an agent's approval. Each use
-    /// asks again: the caller treats allow-always as allow-once. Dropping the future withdraws
-    /// the request.
-    pub async fn ask_server_approval(
-        &self,
-        id: &str,
-        tool: &str,
-        input: serde_json::Value,
-    ) -> anyhow::Result<ApprovalDecision> {
-        self.store.session(id)?.ok_or_else(|| SessionError::NotFound(id.into()))?;
-        let approval_id = format!("server-{}", uuid::Uuid::new_v4());
-        let (answer, answered) = tokio::sync::oneshot::channel();
-        self.server_approvals.lock().unwrap().insert(approval_id.clone(), (id.to_string(), answer));
-        let _wait = ServerApprovalWait { sessions: self, session: id.to_string(), approval_id: approval_id.clone() };
-        self.record(
-            id,
-            &AgentEvent::ApprovalRequested { approval_id, tool: tool.to_string(), input, needs_person: true },
-        )?;
-        Ok(answered.await?)
     }
 
     /// Set (`Some(mb)`) or clear (`None`, `Some(0)`) the memory limit for agents of `agent`
@@ -688,7 +651,7 @@ impl Sessions {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, h)| h.session == id)
+            .filter(|(_, h)| h.session == id && h.ends == HoldEnds::WithRun)
             .map(|(approval_id, _)| approval_id.clone())
             .collect();
         for approval_id in held {
@@ -1275,19 +1238,6 @@ impl Sessions {
         if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
             return self.answer_held(id, approval_id, decision);
         }
-        // An approval the server itself waits on (FR-X8) needs no running agent.
-        let server_wait = {
-            let mut waits = self.server_approvals.lock().unwrap();
-            match waits.get(approval_id) {
-                Some((session, _)) if session == id => waits.remove(approval_id).map(|(_, answer)| answer),
-                _ => None,
-            }
-        };
-        if let Some(answer) = server_wait {
-            self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
-            let _ = answer.send(decision);
-            return Ok(());
-        }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
@@ -1304,13 +1254,15 @@ impl Sessions {
     /// (approve-everything never answers it), and answered through [`Sessions::answer`] like the
     /// agents' own requests. It is recorded directly, not through the agent's event channel, so the
     /// automatic modes of the event pump never see it, and its request, answer and withdrawal are
-    /// stored in the order they happen. A key already held is refused.
+    /// stored in the order they happen. A key already held is refused. `ends` says whether the end of
+    /// the session's agent run withdraws it as well.
     pub fn hold_approval(
         self: &Arc<Self>,
         id: &str,
         key: &str,
         tool: String,
         input: serde_json::Value,
+        ends: HoldEnds,
     ) -> Result<HeldPrompt, HoldError> {
         self.store.session(id)?.ok_or_else(|| HoldError::NoSession(id.into()))?;
         let approval_id = format!("{HELD_APPROVAL_PREFIX}{key}");
@@ -1320,7 +1272,7 @@ impl Sessions {
             if held.contains_key(&approval_id) {
                 return Err(HoldError::Taken(approval_id));
             }
-            held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx });
+            held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx, ends });
         }
         let prompt = HeldPrompt { sessions: self.clone(), session: id.to_string(), approval_id: approval_id.clone(), answer: rx };
         let event = AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: true };

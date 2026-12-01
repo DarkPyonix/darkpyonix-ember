@@ -2456,7 +2456,8 @@ mod tests {
         let (put, delete) = profile_changes(&[a.clone(), b], &[b2.clone(), c.clone()]);
         assert_eq!(put, vec![b2, c]);
         assert_eq!(delete, s(&["pf-1"]));
-        assert_eq!(profile_changes(&[a.clone()], &[a]), (vec![], vec![]));
+        let only = [a];
+        assert_eq!(profile_changes(&only, &only), (vec![], vec![]));
     }
 
     #[test]

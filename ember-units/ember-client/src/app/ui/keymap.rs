@@ -228,7 +228,7 @@ impl Chord {
                         _ => return None,
                     }
                 }
-                key = last;
+                key = *last;
             }
         }
         if key.is_empty() {

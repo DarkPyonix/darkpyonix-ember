@@ -3302,24 +3302,18 @@ mod tests {
     }
 
     #[test]
-    fn fr_l11_the_four_chips_share_the_line_by_weight_at_1440() {
-        // #573: at 1440 the demo labels need more than the 604 dp the chips have, so each
-        // picker node carries its chip's weight and the toolkit cuts the labels itself. The
-        // labels reach it whole: no estimate cut them.
+    fn fr_l11_the_four_chips_keep_whole_labels_at_1440() {
+        // #573: the labels reach the toolkit whole: no estimate cuts them. Since FR-L42 the
+        // model chip has no harness name, so at 1440 the four demo chips fit the 602 dp the
+        // chips have and keep their own widths: no picker carries a share (the shared line is
+        // covered at 564 by `home::tests::fr_l11_the_estimate_no_longer_cuts_the_demo_labels_at_1440`).
         let _guard = crate::app::services::test_guard();
         let (_host, tree, c) = picker_host(None, PermMode::Ask);
         let sel = c.selection.get_untracked();
         assert!(tree.has(&sel.option.chip_label()), "the model label is whole: {:?}", tree.sent);
         assert!(tree.has(PermMode::Ask.label()) && tree.has(&sel.project));
-        let model = composer_chip_width(2, &sel.option.chip_label());
-        let mode = composer_chip_width(3, PermMode::Ask.label());
         let shares: Vec<f32> = tree.weight.values().copied().filter(|w| *w > 1.0).collect();
-        assert_eq!(shares.len(), 4, "one share per chip: {shares:?}");
-        // A share is the chip's frame plus the part of its label the line has room for.
-        assert!(shares.iter().all(|w| *w > 48.0 && *w < model), "{shares:?} against {model}");
-        assert!(shares.iter().any(|w| *w > 70.0 && *w < mode), "{shares:?} against {mode}");
-        // A chip with a share is zero wide, so the share and not its label decides its width.
-        assert!(tree.width.values().filter(|w| **w == 0.0).count() >= 4);
+        assert!(shares.is_empty(), "no chip shares the line at 1440: {shares:?}");
     }
 
     #[test]

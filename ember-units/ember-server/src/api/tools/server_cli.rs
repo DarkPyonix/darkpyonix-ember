@@ -254,14 +254,17 @@ impl ServerClis {
             let _ = wire::write_frame(&mut writer, &refusal).await;
             return;
         };
-        let codec = wire::compression(&work, &kind).and_then(|c| match (FrameReader::new(c), FrameWriter::new(c)) {
-            (Ok(r), Ok(w)) => Ok((r, w)),
-            _ => Err(wire::refused(RefusalCode::Internal, "the frame codec could not start")),
+        // The refusal is boxed so the codec result stays small (clippy::result_large_err).
+        let codec = wire::compression(&work, &kind).map_err(Box::new).and_then(|c| {
+            match (FrameReader::new(c), FrameWriter::new(c)) {
+                (Ok(r), Ok(w)) => Ok((r, w)),
+                _ => Err(Box::new(wire::refused(RefusalCode::Internal, "the frame codec could not start"))),
+            }
         });
         let (mut frames_in, mut frames_out) = match codec {
             Ok(codec) => codec,
             Err(refusal) => {
-                let _ = wire::write_frame(&mut writer, &refusal).await;
+                let _ = wire::write_frame(&mut writer, &*refusal).await;
                 return;
             }
         };

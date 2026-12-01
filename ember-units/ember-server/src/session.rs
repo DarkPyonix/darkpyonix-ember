@@ -837,8 +837,10 @@ impl Sessions {
             &new.cwd.to_string_lossy(),
             new.model.as_deref(),
             &new.title,
-            choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
-            new.chat_mode,
+            crate::store::SessionPlacement {
+                account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+                chat_mode: new.chat_mode,
+            },
         )?;
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.

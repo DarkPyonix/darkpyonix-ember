@@ -119,11 +119,26 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
         .with_state(Tools { store, mcp })
 }
 
-fn error(status: StatusCode, code: &'static str, msg: &'static str) -> Response {
-    (status, Json(json!({ "code": code, "error": msg }))).into_response()
+/// A Tools API error: small enough to return in a `Result` (clippy::result_large_err), and turned
+/// into the `{code, error}` JSON response only when the handler answers.
+#[derive(Debug, Clone, Copy)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    msg: &'static str,
 }
 
-fn storage_error(err: impl std::fmt::Display) -> Response {
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "code": self.code, "error": self.msg }))).into_response()
+    }
+}
+
+fn error(status: StatusCode, code: &'static str, msg: &'static str) -> ApiError {
+    ApiError { status, code, msg }
+}
+
+fn storage_error(err: impl std::fmt::Display) -> ApiError {
     tracing::error!(%err, "Tools catalogue storage failed");
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -150,7 +165,7 @@ fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     rows.collect()
 }
 
-async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, Response> {
+async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiError> {
     let clis = list_clis(&tools.store).map_err(storage_error)?;
     let mcp_entries = tools.mcp.list().map_err(storage_error)?;
     let conn = tools.store.conn();
@@ -208,7 +223,7 @@ async fn update_access(
     Path((kind, id)): Path<(ToolKind, String)>,
     ext: axum::http::Extensions,
     Json(change): Json<AccessChange>,
-) -> Result<Json<AccessPolicy>, Response> {
+) -> Result<Json<AccessPolicy>, ApiError> {
     if !change.valid() {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -271,7 +286,7 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
 async fn register_cli(
     State(tools): State<Tools>,
     Json(cli): Json<RegisteredCli>,
-) -> Result<impl IntoResponse, Response> {
+) -> Result<impl IntoResponse, ApiError> {
     if !valid_cli(&cli) {
         return Err(error(
             StatusCode::BAD_REQUEST,

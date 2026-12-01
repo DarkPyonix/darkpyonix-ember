@@ -1642,8 +1642,8 @@ mod tests {
             for i in 0..CHIP_COUNT {
                 assert!(b[i] >= CHIP_TEXT_MINS[i] && b[i] <= CHIP_TEXT_CAPS[i], "{w} {i} {}", b[i]);
             }
-            // Project and computer keep at least four Korean glyphs.
-            assert!(b[0] >= 54.0 && b[3] >= 54.0);
+            // Project and computer (chips 0 and 1, FR-L42 order) keep at least four Korean glyphs.
+            assert!(b[0] >= 54.0 && b[1] >= 54.0);
         }
     }
 
@@ -1651,8 +1651,9 @@ mod tests {
     fn fr_l15_chip_budget_is_the_caps_when_a_line_has_room() {
         let b = composer_chip_budget(718.0);
         assert_eq!(b, CHIP_TEXT_CAPS);
-        assert_eq!(b[1], 240.0);
-        assert_eq!(b[2], 140.0);
+        assert_eq!(b[1], 150.0);
+        assert_eq!(b[2], 160.0);
+        assert_eq!(b[3], 140.0);
     }
 
     #[test]
@@ -1707,26 +1708,26 @@ mod tests {
     #[test]
     fn fr_l11_the_estimate_no_longer_cuts_the_demo_labels_at_1440() {
         // #573: the labels go to the toolkit whole at 718 (they were "기본 프로...", "Claude
-        // Co...", "명령마다..." by the estimate), and the line is shared by measured widths.
+        // Co...", "명령마다..." by the estimate). Since FR-L42 the model chip has no harness name
+        // ("Opus 5.5 \u{b7} 높음"), so the demo labels need about 547 dp with the gaps and fit the
+        // 602 the chips have: every chip keeps its own width.
         let fitted = composer_chip_fit(&demo_chip_labels(), 718.0);
         assert_eq!(fitted, demo_chip_labels());
-        let ChipLine::Shared(weights) = composer_chip_line(&fitted, 718.0) else {
-            panic!("the demo labels need about 639 of 604 dp, so the line is shared");
-        };
-        // Each chip keeps its frame and gives up part of its label only; together they take
-        // the line the chips have (604 less the three gaps).
-        for i in 0..CHIP_COUNT {
-            assert!(weights[i] > CHIP_FRAMES[i] && weights[i] < composer_chip_width(i, &fitted[i]), "{weights:?}");
-        }
-        let sum: f32 = weights.iter().sum();
-        assert!((sum - (composer_chips_avail(718.0) - 3.0 * CHIP_GAP)).abs() < 0.5, "{sum}");
-        // At a 700 dp window the short computer label still has room for a glyph and the ellipsis.
-        let ChipLine::Shared(narrow) = composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 564.0), 564.0) else {
+        assert_eq!(composer_chip_line(&fitted, 718.0), ChipLine::Natural);
+        // At a 700 dp window (card 564) the line is shared: each chip keeps its frame and gives
+        // up part of its label only, and together they take the line the chips have.
+        let narrow_fit = composer_chip_fit(&demo_chip_labels(), 564.0);
+        let ChipLine::Shared(narrow) = composer_chip_line(&narrow_fit, 564.0) else {
             panic!("564 is shared");
         };
+        for i in 0..CHIP_COUNT {
+            assert!(narrow[i] > CHIP_FRAMES[i] && narrow[i] < composer_chip_width(i, &narrow_fit[i]), "{narrow:?}");
+        }
+        let sum: f32 = narrow.iter().sum();
+        assert!((sum - (composer_chips_avail(564.0) - 3.0 * CHIP_GAP)).abs() < 0.5, "{sum}");
+        // The short computer label still has room for a glyph and the ellipsis.
         assert!(narrow[1] - CHIP_FRAMES[1] >= 21.0, "{narrow:?}");
-        // The longest label has the largest share and the computer chip the smallest.
-        assert!(weights.iter().all(|w| *w > 48.0), "{weights:?}");
+        assert!(narrow.iter().all(|w| *w > 48.0), "{narrow:?}");
     }
 
     #[test]
@@ -1740,10 +1741,14 @@ mod tests {
     fn fr_l11_composer_chips_stay_on_one_line_at_1440_and_at_700() {
         // Review 2026-11-14 H1 (#849): the mockup keeps the four chips on one line. 718 is the
         // card at 1440, 564 the card at a 700 dp window (rail 72, page padding 32 either side).
+        // With the shorter FR-L42 model label the wide cards fit whole (Natural) and the
+        // narrower ones share the line; none wraps.
         for w in [718.0_f32, 700.0, 640.0, 600.0, 564.0] {
             let line = composer_chip_line(&composer_chip_fit(&demo_chip_labels(), w), w);
-            assert!(matches!(line, ChipLine::Shared(_)), "{w}: {line:?}");
+            assert!(matches!(line, ChipLine::Natural | ChipLine::Shared(_)), "{w}: {line:?}");
         }
+        assert_eq!(composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 718.0), 718.0), ChipLine::Natural);
+        assert!(matches!(composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 600.0), 600.0), ChipLine::Shared(_)));
     }
 
     #[test]

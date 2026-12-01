@@ -23,7 +23,7 @@ fn exec(kind: exec_event::Kind) -> Output {
     Output { kind: Some(output::Kind::Exec(ExecEvent { kind: Some(kind) })) }
 }
 
-/// A fake server: for each call, checks the origin, reads stdin to its end and answers with
+/// A fake server: for each call, checks the origin, starts, reads stdin to its end and answers with
 /// `server:<command> <args>:<stdin>@<project_cwd>` and exit 3; refuses a command named
 /// `denied`; for a command named `asks`, asks the terminal first and refuses unless it says yes.
 fn fake_server() -> OpenCall {
@@ -51,6 +51,9 @@ fn fake_server() -> OpenCall {
                         return;
                     }
                 }
+                // As the real server does, the process starts (and says so) before its input is read;
+                // the shim relays stdin only after Started.
+                wire::write_frame(&mut to_node, &exec(exec_event::Kind::Started(1))).await.unwrap();
                 let mut stdin = Vec::new();
                 while let Some(frame) = wire::read_frame::<_, Input>(&mut from_node).await.unwrap() {
                     match frame.kind {
@@ -61,7 +64,6 @@ fn fake_server() -> OpenCall {
                 }
                 let text = format!("server:{} {}:{}@{}", call.command, call.args.join(" "), String::from_utf8_lossy(&stdin), call.project_cwd);
                 for event in [
-                    exec(exec_event::Kind::Started(1)),
                     exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: text.into_bytes() })),
                     exec(exec_event::Kind::Exit(ExitStatus { code: Some(3), signal: None })),
                 ] {

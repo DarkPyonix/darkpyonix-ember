@@ -23,6 +23,14 @@ pub enum ChatMode {
     Agent,
 }
 
+/// Where a new session is placed: the account it runs under, as `(account id, reason)` (FR-U2),
+/// and its chat mode (FR-S19).
+#[derive(Debug, Clone, Copy)]
+pub struct SessionPlacement<'a> {
+    pub account: Option<(&'a str, &'a str)>,
+    pub chat_mode: ChatMode,
+}
+
 impl ChatMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -475,10 +483,11 @@ impl Store {
         model: Option<&str>,
         title: &str,
     ) -> anyhow::Result<SessionRecord> {
-        self.create_session_with_account(project, agent, cwd, model, title, None, ChatMode::Agent)
+        self.create_session_with_account(project, agent, cwd, model, title, SessionPlacement { account: None, chat_mode: ChatMode::Agent })
     }
 
-    /// Create a session under `account` = `(account id, reason)` (FR-U2) in `chat_mode` (FR-S19).
+    /// Create a session under `placement.account` = `(account id, reason)` (FR-U2) in
+    /// `placement.chat_mode` (FR-S19).
     pub fn create_session_with_account(
         &self,
         project: &str,
@@ -486,9 +495,9 @@ impl Store {
         cwd: &str,
         model: Option<&str>,
         title: &str,
-        account: Option<(&str, &str)>,
-        chat_mode: ChatMode,
+        placement: SessionPlacement<'_>,
     ) -> anyhow::Result<SessionRecord> {
+        let SessionPlacement { account, chat_mode } = placement;
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
         let (account_id, reason) = account.unzip();
@@ -891,7 +900,7 @@ mod tests {
         assert_eq!(old.native_id.as_deref(), Some("thr-1"));
         assert_eq!(old.account_id, None, "existing sessions keep the server's own login");
         let new = store
-            .create_session_with_account("p", AgentKind::Codex, "/tmp", None, "t", Some(("a1", "chosen")), ChatMode::Agent)
+            .create_session_with_account("p", AgentKind::Codex, "/tmp", None, "t", SessionPlacement { account: Some(("a1", "chosen")), chat_mode: ChatMode::Agent })
             .unwrap();
         assert_eq!(new.account_id.as_deref(), Some("a1"));
         drop(store);
@@ -1350,7 +1359,7 @@ mod tests {
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as i64);
         assert_eq!(store.session("old").unwrap().unwrap().chat_mode, ChatMode::Agent);
         let k = store
-            .create_session_with_account("p", AgentKind::Scripted, "/tmp", None, "k", None, ChatMode::Knowledge)
+            .create_session_with_account("p", AgentKind::Scripted, "/tmp", None, "k", SessionPlacement { account: None, chat_mode: ChatMode::Knowledge })
             .unwrap();
         assert_eq!(store.session(&k.id).unwrap().unwrap().chat_mode, ChatMode::Knowledge);
         assert_eq!(store.sessions(Some("p")).unwrap().len(), 2);

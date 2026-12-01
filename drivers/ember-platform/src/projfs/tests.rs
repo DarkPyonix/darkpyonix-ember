@@ -339,8 +339,8 @@ fn fr_x8_projfs_errors_map_to_win32_and_times_to_filetime() {
     assert_eq!(win32_of(libc::EXDEV), win32::NOT_SAME_DEVICE);
     assert_eq!(win32_of(libc::EIO), win32::UNEXP_NET_ERR, "an unreachable computer is a network error");
     assert_eq!(hresult_from_win32(0), 0);
-    // 2001-09-09T01:46:40Z.
-    assert_eq!(filetime_of_ms(1_000_000_000_000), 126_444_672_000_000_000);
+    // 2001-09-09T01:46:40Z: (1_000_000_000 s + 11_644_473_600 s) * 10_000_000.
+    assert_eq!(filetime_of_ms(1_000_000_000_000), 126_444_736_000_000_000);
     assert_eq!(filetime_of_ms(0), 116_444_736_000_000_000);
 }
 
@@ -630,14 +630,24 @@ mod windows_projection {
         assert!(l.fs.get("README.md").is_some(), "and nothing was deleted on the computer");
     }
 
+    /// Post-operation notifications (created, overwritten, handle closed) are informational and
+    /// can reach the provider after the call that caused them returns, so wait for their effect.
+    fn eventually(what: &str, ok: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ok() {
+            assert!(std::time::Instant::now() < end, "{what} did not reach the computer");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn fr_x8_projfs_windows_writes_creates_renames_and_deletes_reach_the_computer() {
         let mut l = live();
         std::fs::write(l.root.join("README.md"), b"# changed").unwrap();
-        assert_eq!(l.fs.data("README.md").unwrap(), b"# changed");
+        eventually("README.md", || l.fs.data("README.md").as_deref() == Some(b"# changed".as_slice()));
         std::fs::create_dir(l.root.join("new")).unwrap();
         std::fs::write(l.root.join("new").join("a.txt"), b"a").unwrap();
-        assert_eq!(l.fs.data("new/a.txt").unwrap(), b"a");
+        eventually("new/a.txt", || l.fs.data("new/a.txt").as_deref() == Some(b"a".as_slice()));
         std::fs::rename(l.root.join("new").join("a.txt"), l.root.join("new").join("b.txt")).unwrap();
         assert!(l.fs.get("new/a.txt").is_none() && l.fs.data("new/b.txt").unwrap() == b"a");
         std::fs::remove_file(l.root.join("new").join("b.txt")).unwrap();

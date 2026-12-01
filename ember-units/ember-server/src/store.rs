@@ -118,6 +118,16 @@ CREATE TABLE IF NOT EXISTS shim_offsets (
 
 /// Per-harness settings stored on the main server (FR-L20, FR-S8, #311). One row per harness and
 /// key; the only key today is `mem_limit_mb` (decimal MiB). No row means unset.
+/// FR-P8: the sessions whose agent is live. A row is written when an agent starts and removed
+/// only when it is stopped on purpose (`Sessions::release`), so a reboot or a crash leaves it,
+/// and the next start relaunches that agent. Rows of deleted sessions are ignored on read.
+const LIVE_AGENTS_MIGRATION: &str = "
+CREATE TABLE IF NOT EXISTS live_agents (
+    session_id TEXT PRIMARY KEY,
+    started_ms INTEGER NOT NULL
+);
+";
+
 const HARNESS_SETTINGS_MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS harness_settings (
     harness    TEXT NOT NULL,
@@ -211,6 +221,9 @@ const MIGRATIONS: &[&str] = &[
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
     crate::accounts::schema::USAGE_MIGRATION,
+    crate::computers::schema::URL_DROP_MIGRATION,
+    crate::computers::schema::TOKEN_DROP_MIGRATION,
+    LIVE_AGENTS_MIGRATION,
     crate::api::tools::MIGRATION,
     crate::api::tools::access::MIGRATION,
 ];
@@ -641,6 +654,54 @@ impl Store {
     /// message resumes them natively.
     pub fn reset_live_statuses(&self) -> anyhow::Result<usize> {
         self.reset_live_statuses_except(&[])
+    }
+
+    /// FR-P8: note that the agent of `id` is live.
+    pub fn set_agent_live(&self, id: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO live_agents (session_id, started_ms) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET started_ms = excluded.started_ms",
+            params![id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// FR-P8: the agent of `id` was stopped on purpose; the next start does not relaunch it.
+    pub fn clear_agent_live(&self, id: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute("DELETE FROM live_agents WHERE session_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// FR-P8: the sessions whose agent was live when the previous server stopped, in relaunch
+    /// order: the mid-turn and approval-waiting ones first, then the rest, each group oldest
+    /// start first. Read before [`Store::reset_live_statuses_except`], which changes the status.
+    pub fn live_agent_sessions(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT l.session_id FROM live_agents l JOIN sessions s ON s.id = l.session_id
+             ORDER BY CASE WHEN s.status IN ('running', 'waiting_for_approval') THEN 0 ELSE 1 END,
+                      l.started_ms, l.session_id",
+        )?;
+        let ids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Mark each of `ids` idle, whatever its status (FR-P8: after its cut-off turn is stored).
+    pub fn mark_idle(&self, ids: &[String]) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        for id in ids {
+            conn.execute("UPDATE sessions SET status = 'idle' WHERE id = ?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    /// The sessions that are mid-turn (running or waiting for an approval).
+    pub fn mid_turn_sessions(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT id FROM sessions WHERE status IN ('running', 'waiting_for_approval') ORDER BY id")?;
+        let ids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
     }
 
     /// [`Store::reset_live_statuses`] for every mid-turn session but `keep` (FR-S8): the sessions

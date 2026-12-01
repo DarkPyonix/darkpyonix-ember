@@ -94,10 +94,10 @@ fn info() -> NodeInfo {
         os: "macos".into(),
         arch: "aarch64".into(),
         node_version: "0.1.0".into(),
-        url: Some("http://192.168.0.9:8741".into()),
         peer_id: None,
+        addrs: vec!["192.168.0.9:7000".parse().unwrap()],
         // FR-C2d: a redeem needs an enrol key. These tests never open the credential.
-        enrol_key: Some(ember_node::enrol_seal::NodeKey::generate().public_hex()),
+        enrol_key: Some(ember_network::node_proto::enrol_seal::NodeKey::generate().public_hex()),
     }
 }
 

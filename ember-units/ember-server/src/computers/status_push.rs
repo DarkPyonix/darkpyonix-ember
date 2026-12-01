@@ -75,6 +75,7 @@ mod tests {
             error: (!reachable).then(|| "probe timed out".to_owned()),
             version: None,
             env: None,
+            about: Default::default(),
         }
     }
 

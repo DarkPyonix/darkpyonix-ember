@@ -1,8 +1,9 @@
 //! FR-X5 / NFR-X1: the daemon's memory stays bounded however many sessions use it.
 //!
-//! The node runs in this test process on an ephemeral port, so the process RSS is the daemon's
-//! RSS plus the test client's. Each "session" is one round of file write, read, stat, list and a
-//! process run, the requests an agent session sends. No new dependencies: RSS comes from
+//! The node runs in this test process on the in-memory transport, so the process RSS is the
+//! daemon's RSS plus the test client's. Each "session" is one round of file write, read, stat and
+//! list, the file work an agent session sends (FR-X9j; commands, FR-X9b, are not part of this
+//! round). No new dependencies: RSS comes from
 //! `/proc/self/status` on Linux and `ps -o rss=` elsewhere (macOS); CPU time from `getrusage`.
 //!
 //! `bounded_rss_over_many_sessions` is the CI gate with a generous budget (the budget is
@@ -13,9 +14,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
-use ember_node::client::{shell, NodeClient};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerGate};
+use ember_network::work::client::WorkClient;
+use ember_network::work::{FsRead, FsWrite};
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
+use ember_node::work as node_work;
 
 const TOKEN: &str = "test-token";
 /// Growth allowed between the warmed-up baseline and the end of the run. Allocator noise on
@@ -47,8 +52,9 @@ fn cpu_ms() -> u64 {
 }
 
 struct Fixture {
-    client: NodeClient,
+    client: WorkClient,
     root: PathBuf,
+    _net: MemNetwork,
     _dir: tempfile::TempDir,
 }
 
@@ -57,23 +63,24 @@ async fn start() -> Fixture {
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    Fixture { client: NodeClient::new(&base, TOKEN).unwrap(), root, _dir: dir }
+    let net = MemNetwork::new();
+    let (node_t, server_t) = (net.transport(), net.transport());
+    let gate = PeerGate::allow_list([server_t.peer_id()]);
+    gate.attach(&node_t);
+    tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
+    let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
+    Fixture { client, root, _net: net, _dir: dir }
 }
 
 /// One session's worth of requests.
 async fn session(f: &Fixture, n: usize) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let path = f.root.join(format!("s{}.txt", n % 8));
-        f.client.write_file(&path, vec![b'x'; 64 * 1024], None).await.unwrap();
-        let r = f.client.read_file(&path).await.unwrap();
+        let path = f.root.join(format!("s{}.txt", n % 8)).display().to_string();
+        f.client.fs_write(FsWrite { path: path.clone(), ..Default::default() }, &vec![b'x'; 64 * 1024]).await.unwrap();
+        let r = f.client.fs_read(FsRead { path: path.clone(), offset: 0, len: None, hash: true }).await.unwrap();
         assert!(!r.data.is_empty());
-        f.client.stat(&path).await.unwrap();
-        f.client.list(&f.root).await.unwrap();
-        let out = f.client.run(shell("echo hi", &f.root)).await.unwrap();
-        assert_eq!(out.code, Some(0));
+        f.client.fs_stat(path).await.unwrap();
+        f.client.fs_list(f.root.display().to_string()).await.unwrap();
     })
     .await
     .expect("session timed out");

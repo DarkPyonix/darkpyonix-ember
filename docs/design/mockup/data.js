@@ -27,7 +27,7 @@ window.EMBER_DEMO = {
  ],
  week: {labels:["일","월","화","수","목","금","토"], c:[2.1,2.8,1.6,3.3,2.6,2.4,2.5], x:[0.9,1.4,1.5,0.8,1.3,1.6,1.1], g:[0.3,0.4,0.3,0.4,0.5,0.4,0.3]},
  sessions: [
-  {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
+  {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", resumed:true, agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
    {k:"user", text:"Wire the shim into ember-units/ember-server and make the integration test pass."},
    {k:"working", text:"1분 12초 동안 작업함"},
    {k:"agent", text:"프록시 진입점을 먼저 읽고, 기존 router 뒤에 shim 경로를 붙입니다."},
@@ -36,7 +36,7 @@ window.EMBER_DEMO = {
    {k:"agent", text:"라우트를 붙였습니다. 이제 통합 테스트를 돌려 /shim/health 응답을 확인합니다."},
    {k:"approval", cmd:"cargo test -p ember-server --test session_flow", state:"pending"}
   ]},
-  {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
+  {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", resumed:true, agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
    {k:"user", text:"Code-OSS 워크벤치 CSS를 스크립트로 가져오고 :has()를 상태 클래스로 바꿔줘."},
    {k:"agent", text:"vendor.sh를 만들고 있습니다. :has() 사용처는 14곳입니다."},
    {k:"cmds", items:[{cmd:"rg -c \":has(\" vendor/", out:"14"}]},
@@ -54,8 +54,12 @@ window.EMBER_DEMO = {
    {k:"user", text:"Windows에서 OSE 빌드 돌려줘."}, {k:"cmds", items:[{cmd:".github/scripts/ose/build.sh", out:"LINK : fatal error LNK1104: cannot open file 'vscode.lib'"}]}, {k:"agent", text:"링크 단계에서 실패했습니다. win-desktop이 오프라인이 되어 재시도하지 못했습니다."}]},
   {id:"s7", role:"보안", title:"Hub auth tokens", project:"core", agent:"Claude Code", model:"claude-opus", computer:"ws-linux-01", account:"work · Max", status:"done", t:3, msgs:[{k:"user", text:"hub 인증 토큰 만료 처리."}, {k:"agent", text:"만료 30초 전에 갱신합니다. 테스트 4개 추가."}]},
   {id:"s8", lead:true, role:"벤치", title:"Compose text layout bench", project:"pyx", agent:"Gemini CLI", model:"gemini-pro", computer:"win-desktop", account:"ncmnd · Pro", status:"done", t:2, msgs:[{k:"user", text:"텍스트 레이아웃 벤치마크 정리."}, {k:"agent", text:"결과 표를 docs/bench.md에 정리했습니다."}]},
-  {id:"s9", role:"비서", title:"릴리스 전 실패 체크 요약", project:"unsorted", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:1, msgs:[{k:"user", text:"릴리스 전에 develop에서 실패한 체크 요약해줘"}, {k:"agent", text:"실패한 체크는 test-ose.yml 하나입니다. Windows 링크 단계에서 멈춥니다."}]}
+  {id:"s9", chat:"knowledge", role:"비서", title:"릴리스 전 실패 체크 요약", project:"unsorted", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:1, msgs:[{k:"user", text:"릴리스 전에 develop에서 실패한 체크 요약해줘"}, {k:"agent", text:"실패한 체크는 test-ose.yml 하나입니다. Windows 링크 단계에서 멈춥니다."}]}
 ,
+  {id:"k1", chat:"knowledge", made:["사용량 분석가","비용 알림 봇"], role:"지식", title:"주간 사용량 대시보드", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:0.95, msgs:[{k:"user", text:"이번 주 하네스별 토큰과 비용을 한눈에 보는 웹 대시보드 만들어줘."}, {k:"agent", text:"하네스별 토큰, 비용, 승인 대기 시간을 한 화면에 모은 대시보드를 만들었습니다. PWA 창으로 열어 보세요."}, {k:"web", title:"주간 사용량 대시보드", url:"ember://k1/usage-dashboard", files:"index.html · app.js · style.css"}]},
+  {id:"k2", chat:"knowledge", role:"지식", title:"OSE 빌드가 Windows에서 멈추는 이유", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:0.85, msgs:[{k:"user", text:"OSE 빌드가 Windows 링크 단계에서 멈추는 이유를 정리해줘."}, {k:"agent", text:"링커가 긴 경로에서 실패합니다. 빌드 경로를 짧게 두거나 장경로를 켜면 지나갑니다."}]},
+  {id:"k3", chat:"knowledge", role:"지식", title:"세션 shim 구조 메모", project:"ember", agent:"Claude Code", model:"claude-sonnet", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:0.75, msgs:[{k:"user", text:"세션 shim이 프록시 어디에 붙는지 정리해줘."}, {k:"agent", text:"router 뒤 /shim 경로에 붙고, 세션 상태는 서버가 갖습니다."}]},
+  {id:"k4", chat:"knowledge", role:"지식", title:"허브 API 용어 정리", project:"core", agent:"Claude Code", model:"claude-opus", computer:"ws-linux-01", account:"work · Max", status:"done", t:0.65, msgs:[{k:"user", text:"커널, 매니저, 허브 API 용어 정리해줘."}, {k:"agent", text:"커널은 실행 단위, 매니저는 커널 묶음, 허브는 매니저를 잇는 API입니다."}]},
   {id:"s10", role:"구현2", title:"Channel unread push", project:"ember", agent:"Codex", model:"gpt-5", computer:"ws-linux-01", account:"ncmnd · Pro", status:"run", t:0.9, msgs:[{k:"user", text:"채널 안 읽은 수를 PR-1 푸시로 바꿔줘."},{k:"agent", text:"서버 이벤트 스트림에 unread 갱신을 추가하는 중입니다."}]},
   {id:"s11", role:"스케줄러", title:"Routine scheduler", project:"ember", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:0.8, msgs:[{k:"user", text:"루틴 스케줄러 초안 만들어줘."},{k:"agent", text:"cron 파서를 추가하려 합니다."},{k:"approval", cmd:"cargo add cron@0.15", state:"pending"}]},
   {id:"s12", role:"조사", title:"Squircle shape modifier", project:"ember", agent:"Gemini CLI", model:"gemini-pro", computer:"ws-linux-01", account:"ncmnd · Pro", status:"done", t:0.7, msgs:[{k:"user", text:"스퀘어클 모서리 지원 범위 조사."},{k:"agent", text:"ContinuousCornerShape가 이미 있습니다. 스키마 modifier만 추가하면 됩니다."}]},
@@ -533,7 +537,8 @@ window.EMBER_DEMO.modes = {
 
 /* ===== tools block (tools.js and toolacc.js, INTENT D58, owner 2026-11-27 and 2026-11-29). Integrations stay in
    EMBER_DEMO.integrations above.
-   clis: CLIs registered on ember-server. They run on the server with the server's install and login (auth); a node never
+   clis: the CLI & Skill kind (INTENT D59, FR-S18): CLIs and agent skills (kind:"skill"; no kind means a CLI). A skill is
+   registered once on the server and reaches only allowed sessions' agents; it is not relayed to node terminals. CLIs registered on ember-server. They run on the server with the server's install and login (auth); a node never
    installs or logs in to them. A node's terminal that meets the name runs it on the server and gets its I/O relayed.
    access[toolKey] = {def, projects:{projectId:mode}, agents:{agentKind:mode}, sessions:{sessionId:mode}}; mode is allow,
    ask or deny. toolKey is "int:<id>", "mcp:<id>" or "cli:<id>". A session gets the most restrictive of its project's, its
@@ -550,7 +555,10 @@ window.EMBER_DEMO.tools = {
   {id:"gcloud", name:"gcloud", ver:"497.0.0", path:"~/google-cloud-sdk/bin/gcloud", auth:"서버 로그인 · ncmnd13 · darkpyonix-prod", state:"on"},
   {id:"docker", name:"docker", ver:"27.3.1", path:"/usr/local/bin/docker", auth:"서버의 Docker 엔진", state:"on"},
   {id:"kubectl", name:"kubectl", ver:"1.31.2", path:"/opt/homebrew/bin/kubectl", auth:"서버 컨텍스트 dev-cluster", state:"warn"},
-  {id:"uv", name:"uv", ver:"0.5.4", path:"~/.local/bin/uv", auth:"인증 필요 없음", state:"on"}
+  {id:"uv", name:"uv", ver:"0.5.4", path:"~/.local/bin/uv", auth:"인증 필요 없음", state:"on"},
+  {id:"pr-review", kind:"skill", name:"pr-review", ver:"1.2.0", path:"~/.ember/skills/pr-review/SKILL.md", auth:"gh와 함께 씁니다 · 허용된 세션의 에이전트에 전달", state:"on"},
+  {id:"docs-style", kind:"skill", name:"docs-style", ver:"0.3.1", path:"~/.ember/skills/docs-style/SKILL.md", auth:"문서 말투 규칙 · 허용된 세션의 에이전트에 전달", state:"on"},
+  {id:"k8s-debug", kind:"skill", name:"k8s-debug", ver:"0.9.0", path:"~/.ember/skills/k8s-debug/SKILL.md", auth:"kubectl과 함께 씁니다 · 컨텍스트 확인 필요", state:"warn"}
  ],
  access: {
   "int:github": {def:"ask", projects:{ember:"allow", core:"allow", pyx:"allow", site:"ask", unsorted:"deny"}, agents:{"Gemini CLI":"ask"}, sessions:{s17:"deny", s4:"ask"}},
@@ -567,6 +575,9 @@ window.EMBER_DEMO.tools = {
   "cli:gcloud": {def:"deny", projects:{site:"allow", core:"ask", ember:"deny"}, agents:{}, sessions:{s17:"allow", s1:"allow"}},
   "cli:docker": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Codex":"ask"}, sessions:{s6:"allow"}},
   "cli:kubectl": {def:"deny", projects:{core:"ask"}, agents:{}, sessions:{}},
-  "cli:uv": {def:"allow", projects:{}, agents:{}, sessions:{}}
+  "cli:uv": {def:"allow", projects:{}, agents:{}, sessions:{}},
+  "cli:pr-review": {def:"allow", projects:{site:"deny"}, agents:{"Gemini CLI":"ask"}, sessions:{}},
+  "cli:docs-style": {def:"ask", projects:{ember:"allow", pyx:"allow"}, agents:{}, sessions:{s14:"allow"}},
+  "cli:k8s-debug": {def:"deny", projects:{core:"ask"}, agents:{}, sessions:{}}
  }
 };

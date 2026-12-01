@@ -1,5 +1,5 @@
-//! The protocol-neutral half of the project mount: a filesystem over the ember node file API with
-//! an inode table and short-lived caches. The NFS ([`super::nfs`]) and FUSE ([`super::fuse`])
+//! The protocol-neutral half of the project mount: a filesystem over the ember node's file work
+//! (SPEC `FR-X9j`) with an inode table and short-lived caches. The NFS ([`super::nfs`]) and FUSE ([`super::fuse`])
 //! front ends are thin translations of this.
 //!
 //! - **Inodes** are this mount's own numbers, one per node path seen, stable for the mount's
@@ -26,11 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
-use ember_node::client::{ClientError, NodeClient};
-use ember_node::proto::{
-    ErrorCode, Expect, FileKind, MkdirRequest, ReadRequest, RenameRequest, SetAttrRequest, SetTime, Stat,
-    WriteRequest,
-};
+use ember_network::work as wire;
+use ember_network::work::client::{WorkClient, WorkError};
+use ember_network::work::RefusalCode;
 
 /// The root's inode number.
 pub const ROOT_ID: u64 = 1;
@@ -83,7 +81,7 @@ pub enum FsErr {
 }
 
 impl FsErr {
-    /// From the node's portable errno name ([`ember_node::proto::ErrorBody::errno`]).
+    /// From the node's portable errno name (`Refused.errno` of file work, SPEC `FR-X9j`).
     pub fn from_errno_name(name: &str) -> Option<FsErr> {
         Some(match name {
             "ENOENT" => FsErr::NoEnt,
@@ -139,13 +137,9 @@ impl FsErr {
     }
 }
 
-impl From<ClientError> for FsErr {
-    fn from(e: ClientError) -> FsErr {
-        // The client's deadline ([`NodeClient::with_deadline`], over HTTP or the transport).
-        if e.is_timeout() {
-            return FsErr::TimedOut;
-        }
-        // Includes dial / stream failures over the peer-to-peer transport.
+impl From<WorkError> for FsErr {
+    fn from(e: WorkError) -> FsErr {
+        // Dial and stream failures over the transport, or a node that ended the stream.
         if e.is_transport() {
             return FsErr::Unreachable(e.to_string());
         }
@@ -153,10 +147,10 @@ impl From<ClientError> for FsErr {
             return f;
         }
         match e.code() {
-            Some(ErrorCode::NotFound) => FsErr::NoEnt,
-            Some(ErrorCode::ForbiddenPath) => FsErr::Access,
-            Some(ErrorCode::PreconditionFailed) => FsErr::Exist,
-            Some(ErrorCode::Unauthorized) => FsErr::Perm,
+            Some(RefusalCode::NotFound) => FsErr::NoEnt,
+            Some(RefusalCode::ForbiddenPath) => FsErr::Access,
+            Some(RefusalCode::PreconditionFailed) => FsErr::Exist,
+            Some(RefusalCode::Timeout) => FsErr::TimedOut,
             _ => FsErr::Io(e.to_string()),
         }
     }
@@ -164,12 +158,104 @@ impl From<ClientError> for FsErr {
 
 pub type FsResult<T> = Result<T, FsErr>;
 
-/// The node file operations the mount uses. Implemented by [`NodeClient`]; tests use a fake.
+/// What the node reports about a file, as the mount uses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+impl FileKind {
+    fn of(kind: i32) -> FileKind {
+        match wire::FileKind::try_from(kind) {
+            Ok(wire::FileKind::File) => FileKind::File,
+            Ok(wire::FileKind::Dir) => FileKind::Dir,
+            Ok(wire::FileKind::Symlink) => FileKind::Symlink,
+            _ => FileKind::Other,
+        }
+    }
+}
+
+/// A file's status on the node (`FileStat`).
+#[derive(Debug, Clone)]
+pub struct Stat {
+    pub path: PathBuf,
+    pub kind: FileKind,
+    pub size: u64,
+    pub mtime_ms: Option<u64>,
+    /// Unix permission bits.
+    pub mode: u32,
+    pub readonly: bool,
+    pub ino: Option<u64>,
+    pub nlink: Option<u64>,
+    pub atime_ms: Option<u64>,
+    pub ctime_ms: Option<u64>,
+}
+
+impl From<wire::FileStat> for Stat {
+    fn from(s: wire::FileStat) -> Stat {
+        Stat {
+            path: s.path.into(),
+            kind: FileKind::of(s.kind),
+            size: s.size,
+            mtime_ms: s.mtime_ms,
+            mode: s.mode,
+            readonly: s.readonly,
+            ino: s.ino,
+            nlink: s.nlink,
+            atime_ms: s.atime_ms,
+            ctime_ms: s.ctime_ms,
+        }
+    }
+}
+
+/// One entry of a directory listing on the node (`DirEntry`).
+#[derive(Debug, Clone)]
+pub struct DirEntry {
+    pub name: String,
+    pub kind: FileKind,
+    pub size: u64,
+    pub mtime_ms: Option<u64>,
+    /// Mode bits of the entry itself (not following a symbolic link).
+    pub mode: Option<u32>,
+    pub ino: Option<u64>,
+}
+
+/// A time to set: the node's current time, or an explicit one (milliseconds since the epoch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetTime {
+    Now,
+    UnixMs(u64),
+}
+
+impl SetTime {
+    fn wire(time: Option<SetTime>) -> Option<wire::SetTime> {
+        let kind = match time? {
+            SetTime::Now => wire::set_time::Kind::Now(wire::Empty {}),
+            SetTime::UnixMs(ms) => wire::set_time::Kind::UnixMs(ms),
+        };
+        Some(wire::SetTime { kind: Some(kind) })
+    }
+}
+
+/// Attribute changes for one path, applied in the order size, mode, times (`FsSetattr`).
+#[derive(Debug, Clone, Default)]
+pub struct SetAttrRequest {
+    pub path: PathBuf,
+    pub mode: Option<u32>,
+    pub size: Option<u64>,
+    pub atime: Option<SetTime>,
+    pub mtime: Option<SetTime>,
+}
+
+/// The node file operations the mount uses. Implemented by [`WorkFs`]; tests use a fake.
 #[async_trait]
 pub trait NodeFs: Send + Sync {
     /// Describe `path` without following a final symbolic link.
     async fn lstat(&self, path: &Path) -> FsResult<Stat>;
-    async fn list(&self, path: &Path) -> FsResult<Vec<ember_node::proto::DirEntry>>;
+    async fn list(&self, path: &Path) -> FsResult<Vec<DirEntry>>;
     /// Up to `len` bytes from `offset` (`None` = as much as one call returns), and the file's
     /// size and mtime at the time of the read.
     async fn read(&self, path: &Path, offset: u64, len: Option<u64>) -> FsResult<ReadChunk>;
@@ -192,53 +278,103 @@ pub struct ReadChunk {
     pub eof: bool,
 }
 
-#[async_trait]
-impl NodeFs for NodeClient {
-    async fn lstat(&self, path: &Path) -> FsResult<Stat> {
-        Ok(NodeClient::lstat(self, path).await?)
+/// [`NodeFs`] as file work on a node (SPEC `FR-X9j`), every call bounded by `deadline`.
+#[derive(Clone, Debug)]
+pub struct WorkFs {
+    work: WorkClient,
+    deadline: Duration,
+}
+
+impl WorkFs {
+    pub fn new(work: WorkClient, deadline: Duration) -> WorkFs {
+        WorkFs { work, deadline }
     }
 
-    async fn list(&self, path: &Path) -> FsResult<Vec<ember_node::proto::DirEntry>> {
-        Ok(NodeClient::list(self, path).await?.entries)
+    async fn run<T, U>(&self, call: impl std::future::Future<Output = Result<T, WorkError>>, map: impl FnOnce(T) -> U) -> FsResult<U> {
+        match tokio::time::timeout(self.deadline, call).await {
+            Ok(Ok(value)) => Ok(map(value)),
+            Ok(Err(error)) => Err(error.into()),
+            Err(_) => Err(FsErr::TimedOut),
+        }
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[async_trait]
+impl NodeFs for WorkFs {
+    async fn lstat(&self, path: &Path) -> FsResult<Stat> {
+        self.run(self.work.fs_lstat(text(path)), Stat::from).await
+    }
+
+    async fn list(&self, path: &Path) -> FsResult<Vec<DirEntry>> {
+        self.run(self.work.fs_list(text(path)), |listing| {
+            listing
+                .entries
+                .into_iter()
+                .map(|e| DirEntry {
+                    kind: FileKind::of(e.kind),
+                    name: e.name,
+                    size: e.size,
+                    mtime_ms: e.mtime_ms,
+                    mode: e.mode,
+                    ino: e.ino,
+                })
+                .collect()
+        })
+        .await
     }
 
     async fn read(&self, path: &Path, offset: u64, len: Option<u64>) -> FsResult<ReadChunk> {
-        let r = NodeClient::read(self, &ReadRequest { path: path.into(), offset, len, hash: false }).await?;
-        Ok(ReadChunk { data: r.data, size: r.size, mtime_ms: r.mtime_ms, eof: r.eof })
+        let read = wire::FsRead { path: text(path), offset, len, hash: false };
+        self.run(self.work.fs_read(read), |r| ReadChunk {
+            data: r.data,
+            size: r.head.size,
+            mtime_ms: r.head.mtime_ms,
+            eof: r.head.eof,
+        })
+        .await
     }
 
     async fn pwrite(&self, path: &Path, offset: u64, data: &[u8]) -> FsResult<Stat> {
-        Ok(NodeClient::pwrite(self, path, offset, data.to_vec()).await?)
+        self.run(self.work.fs_pwrite(text(path), offset, data), Stat::from).await
     }
 
     async fn create_new(&self, path: &Path) -> FsResult<()> {
-        let req = WriteRequest { path: path.into(), data: Vec::new(), expect: Some(Expect::Absent), create_parents: false };
-        NodeClient::write(self, &req).await?;
-        Ok(())
+        self.run(self.work.fs_create_new(text(path)), drop).await
     }
 
     async fn mkdir(&self, path: &Path, mode: Option<u32>) -> FsResult<Stat> {
-        Ok(NodeClient::mkdir(self, &MkdirRequest { path: path.into(), parents: false, mode }).await?)
+        self.run(self.work.fs_mkdir(wire::FsMkdir { path: text(path), parents: false, mode }), Stat::from).await
     }
 
     async fn remove(&self, path: &Path) -> FsResult<()> {
-        Ok(NodeClient::remove(self, path, false).await?)
+        self.run(self.work.fs_remove(text(path), false), drop).await
     }
 
     async fn rename(&self, from: &Path, to: &Path, overwrite: bool) -> FsResult<()> {
-        Ok(NodeClient::rename(self, &RenameRequest { from: from.into(), to: to.into(), overwrite }).await?)
+        self.run(self.work.fs_rename(wire::FsRename { from: text(from), to: text(to), overwrite }), drop).await
     }
 
     async fn symlink(&self, path: &Path, target: &Path) -> FsResult<Stat> {
-        Ok(NodeClient::symlink(self, path, target).await?)
+        self.run(self.work.fs_symlink(text(path), text(target)), Stat::from).await
     }
 
     async fn readlink(&self, path: &Path) -> FsResult<PathBuf> {
-        Ok(NodeClient::readlink(self, path).await?.target)
+        self.run(self.work.fs_readlink(text(path)), |link| PathBuf::from(link.target)).await
     }
 
     async fn setattr(&self, req: &SetAttrRequest) -> FsResult<Stat> {
-        Ok(NodeClient::setattr(self, req).await?)
+        let set = wire::FsSetattr {
+            path: text(&req.path),
+            mode: req.mode,
+            size: req.size,
+            atime: SetTime::wire(req.atime),
+            mtime: SetTime::wire(req.mtime),
+        };
+        self.run(self.work.fs_setattr(set), Stat::from).await
     }
 }
 
@@ -271,7 +407,7 @@ impl Attr {
         }
     }
 
-    fn of_entry(id: u64, e: &ember_node::proto::DirEntry) -> Attr {
+    fn of_entry(id: u64, e: &DirEntry) -> Attr {
         let mtime = e.mtime_ms.unwrap_or(0);
         let default_perm = if e.kind == FileKind::Dir { 0o755 } else { 0o644 };
         Attr {
@@ -928,7 +1064,7 @@ pub(crate) mod tests {
             t.get(path).map(|n| FakeNode::stat(path, n)).ok_or(FsErr::NoEnt)
         }
 
-        async fn list(&self, path: &Path) -> FsResult<Vec<ember_node::proto::DirEntry>> {
+        async fn list(&self, path: &Path) -> FsResult<Vec<DirEntry>> {
             self.enter().await?;
             let t = self.tree.lock().unwrap();
             match t.get(path) {
@@ -940,7 +1076,7 @@ pub(crate) mod tests {
                 .filter(|(p, _)| p.parent() == Some(path))
                 .map(|(p, n)| {
                     let s = FakeNode::stat(p, n);
-                    ember_node::proto::DirEntry {
+                    DirEntry {
                         name: p.file_name().unwrap().to_string_lossy().into_owned(),
                         kind: s.kind,
                         size: s.size,
@@ -1297,19 +1433,20 @@ pub(crate) mod tests {
 
     #[test]
     fn node_errors_map_to_errnos() {
-        use ember_node::proto::ErrorBody;
-        let api = |status, code, errno: Option<&str>| ClientError::Api {
-            status,
-            body: ErrorBody { code, error: "x".into(), actual_sha256: None, errno: errno.map(str::to_string) },
+        let refused = |code, errno: &str| WorkError::Refused {
+            code,
+            message: "x".into(),
+            errno: errno.to_string(),
+            actual_sha256: None,
         };
-        assert_eq!(FsErr::from(api(409, ErrorCode::BadRequest, Some("ENOTEMPTY"))), FsErr::NotEmpty);
-        assert_eq!(FsErr::from(api(404, ErrorCode::NotFound, None)), FsErr::NoEnt);
-        assert_eq!(FsErr::from(api(403, ErrorCode::ForbiddenPath, None)), FsErr::Access);
-        assert_eq!(FsErr::from(api(412, ErrorCode::PreconditionFailed, None)), FsErr::Exist);
-        assert!(matches!(FsErr::from(api(500, ErrorCode::Internal, Some("EWEIRD"))), FsErr::Io(_)));
-        assert!(matches!(FsErr::from(ClientError::Protocol("p".into())), FsErr::Io(_)));
-        // A transport-backed client: dial failures are an outage, a missed deadline a timeout.
-        assert!(matches!(FsErr::from(ClientError::Transport("no route".into())), FsErr::Unreachable(_)));
-        assert_eq!(FsErr::from(ClientError::Timeout(Duration::from_secs(4))), FsErr::TimedOut);
+        assert_eq!(FsErr::from(refused(RefusalCode::Conflict, "ENOTEMPTY")), FsErr::NotEmpty);
+        assert_eq!(FsErr::from(refused(RefusalCode::NotFound, "")), FsErr::NoEnt);
+        assert_eq!(FsErr::from(refused(RefusalCode::ForbiddenPath, "")), FsErr::Access);
+        assert_eq!(FsErr::from(refused(RefusalCode::PreconditionFailed, "")), FsErr::Exist);
+        assert!(matches!(FsErr::from(refused(RefusalCode::Internal, "EWEIRD")), FsErr::Io(_)));
+        assert!(matches!(FsErr::from(WorkError::Protocol("p".into())), FsErr::Io(_)));
+        // Dial and stream failures are an outage.
+        assert!(matches!(FsErr::from(WorkError::Transport("no route".into())), FsErr::Unreachable(_)));
+        assert!(matches!(FsErr::from(WorkError::Closed), FsErr::Unreachable(_)));
     }
 }

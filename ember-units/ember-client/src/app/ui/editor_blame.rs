@@ -261,8 +261,7 @@ impl Blame {
                         let Some(answer) = answer else { return };
                         let redraw = state.lock().unwrap_or_else(|e| e.into_inner()).finish(epoch, key, answer);
                         if redraw {
-                            let mut revision = revision;
-                            *revision.write() += 1;
+                            crate::app::editor_host::redraw(revision);
                         }
                     },
                 );

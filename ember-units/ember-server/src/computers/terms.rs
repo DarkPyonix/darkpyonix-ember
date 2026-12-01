@@ -1,8 +1,9 @@
 //! Persistent terminal sessions of a computer, relayed through the server (FR-P3, FR-P6).
 //!
-//! The editor holds a server session and a computer entry, not a node token. These routes
-//! forward the node's `/terms` routes to the registered computer (HTTP or transport) with the
-//! node token the server holds, and relay the attach WebSocket frame by frame. The server owns
+//! The editor holds a server session and a computer entry, not a node credential. These routes
+//! forward the node's `/terms` routes to the registered computer over the server's transport
+//! (the node admits the server by its peer id, FR-X9h), and relay the attach WebSocket frame by
+//! frame. The server owns
 //! no terminal state: the sessions live on the node, so a server restart or a dropped client
 //! connection never ends one. **[provisional]**
 //!
@@ -17,7 +18,7 @@
 //! | DELETE | `/api/computers/{id}/terms/{tid}` | `DELETE /terms/{tid}` |
 //! | GET (WS) | `/api/computers/{id}/terms/{tid}/attach` | `GET /terms/{tid}/attach` |
 //!
-//! Bodies and events are the node's (`ember_node::proto`), unchanged. A node error keeps its
+//! Bodies and events are the node's (`ember_network::node_proto`), unchanged. A node error keeps its
 //! status and body; an unreachable node is 502; an unknown computer is 404. The local
 //! computer (this server) is served by an in-process node on a loopback listener with a random
 //! in-memory token, started on first use ([`Computers::local_node_client`], FR-W4, #455), so
@@ -37,8 +38,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_node::client::{ClientError, NodeClient};
-use ember_node::proto::*;
+use ember_network::node_proto::client::{ClientError, NodeClient};
+use ember_network::node_proto::wire::*;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 

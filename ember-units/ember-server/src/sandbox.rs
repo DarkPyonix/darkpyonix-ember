@@ -17,8 +17,8 @@
 //!    methods (Gemini, omp), the agy hook, and Claude Code's `--settings` deny rules
 //!    ([`claude_settings`]).
 //!
-//! The denied directories are the server data dir and the OSE data root, set once at start by
-//! [`install`]. Nothing is installed in tests unless a test does it, so the layers 2 and 3 are off
+//! The denied directories are the server data dir, the OSE data root and the unix socket
+//! directory (SPEC FR-D3a), set once at start by [`install`]. Nothing is installed in tests unless a test does it, so the layers 2 and 3 are off
 //! there and existing argument tests are unchanged.
 //!
 //! Not covered (recorded in FR-A11): a same-user process can still read the shim's or the
@@ -36,6 +36,8 @@ pub const SECRET_VARS: &[&str] = &[
     "EMBER_SERVER_TOKEN",
     "EMBER_NODE_TOKEN",
     "EMBER_EXEC_NODE_TOKEN",
+    // No longer set by this server (FR-X9i), still never inherited.
+    "EMBER_EXEC_NODE_URL",
     "EMBER_RUNTIME_TOKEN",
     "EMBER_HUB_TOKEN",
 ];
@@ -178,13 +180,32 @@ pub fn denied_message(path: &Path) -> String {
 }
 
 /// Directories inside a denied one that this agent needs: the values of [`CONFIG_DIR_VARS`] in
-/// its env that lie under a denied directory.
+/// its env, and the directory of its mount control socket (`EMBER_MOUNT_CTL`, the socket
+/// directory's `agent/`, SPEC FR-D3a), that lie under a denied directory. The socket's directory
+/// is given as set and, when it differs, in canonical form, because the denied socket directory
+/// is listed in both forms ([`Policy::new`]; `/tmp` is `/private/tmp` on macOS).
 pub fn allowed_for(env: &[(String, String)], denied: &[PathBuf]) -> Vec<PathBuf> {
-    env.iter()
+    let under_denied = |p: &PathBuf| p.is_absolute() && denied.iter().any(|d| clean(p).starts_with(d));
+    let mut out: Vec<PathBuf> = env
+        .iter()
         .filter(|(k, _)| CONFIG_DIR_VARS.contains(&k.as_str()))
         .map(|(_, v)| PathBuf::from(v))
-        .filter(|p| p.is_absolute() && denied.iter().any(|d| clean(p).starts_with(d)))
-        .collect()
+        .filter(under_denied)
+        .collect();
+    let ctl_dirs = env
+        .iter()
+        .filter(|(k, _)| k == crate::computers::mount::ENV_CTL)
+        .filter_map(|(_, v)| Path::new(v).parent().map(Path::to_path_buf))
+        .filter(under_denied);
+    for dir in ctl_dirs {
+        let canon = std::fs::canonicalize(&dir).ok();
+        for p in std::iter::once(dir).chain(canon) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// A Seatbelt string literal.
@@ -272,13 +293,14 @@ pub fn detect() -> Option<Tool> {
             .status()
             .is_ok_and(|s| s.success())
     };
-    if cfg!(target_os = "macos") {
+    let os = ember_platform::os::current();
+    if os.is_macos() {
         let bin = first_file([PathBuf::from("/usr/bin/sandbox-exec")])?;
         let truth = first_file([PathBuf::from("/usr/bin/true"), PathBuf::from("/bin/true")])?;
         let t = truth.to_string_lossy().into_owned();
         return probe(&bin, &["-p", "(version 1)(allow default)", &t]).then_some(Tool::SandboxExec(bin));
     }
-    if cfg!(target_os = "linux") {
+    if os.is_linux() {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let bin = first_file(std::env::split_paths(&path).map(|d| d.join("bwrap")))?;
         let truth = first_file([PathBuf::from("/usr/bin/true"), PathBuf::from("/bin/true")])?;
@@ -400,6 +422,16 @@ mod tests {
             ("OTHER".to_string(), "/h/.ember/x".to_string()),
         ];
         assert_eq!(allowed_for(&env, &[p("/h/.ember")]), vec![p("/h/.ember/accounts/a1")]);
+    }
+
+    #[test]
+    fn fr_d3a_mount_socket_dir_is_carved_out_of_the_socket_dir() {
+        let env = vec![
+            (crate::computers::mount::ENV_CTL.to_string(), "/s/ember-1/agent/mount-0123456789ab.sock".to_string()),
+            ("OTHER".to_string(), "/s/ember-1/shim-0123456789ab.sock".to_string()),
+        ];
+        assert_eq!(allowed_for(&env, &[p("/s/ember-1")]), vec![p("/s/ember-1/agent")]);
+        assert!(allowed_for(&env, &[p("/h/.ember")]).is_empty(), "nothing to carve out of another dir");
     }
 
     #[test]

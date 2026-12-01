@@ -18,7 +18,7 @@ use ember_platform::exec::{self, kill_group};
 use ember_platform::types::ExecEvent;
 use tokio::sync::broadcast;
 
-use crate::proto::*;
+use ember_network::node_proto::*;
 
 /// Bytes of output kept per job.
 pub const TAIL_BYTES: usize = 256 * 1024;

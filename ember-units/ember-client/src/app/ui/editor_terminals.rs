@@ -38,9 +38,7 @@ struct Panel {
     renaming: Option<(String, String)>,
 }
 
-thread_local! {
-    static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
-}
+static PANEL: crate::app::open_editors::PerWindow<RefCell<Option<Panel>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
 
 fn lock(remote: &Mutex<Remote>) -> std::sync::MutexGuard<'_, Remote> {
     remote.lock().unwrap_or_else(|e| e.into_inner())

@@ -138,3 +138,11 @@
 
 /* the filter row keeps its height inside the screen's flex column */
 .tl-filter{flex:none}
+/* CLI & Skill (INTENT D59, FR-S18) */
+.tl-kind.k-cli{background:var(--c-grey-soft);color:var(--text-2)}
+.tl-kind.k-skill{background:var(--c-sky-soft);color:var(--c-blue)}
+.tl-recsk{border:1.5px dashed var(--muted);border-radius:var(--r);padding:var(--sp3) var(--sp4);margin:var(--sp2) 0 var(--sp4);background:var(--surface-2)}
+.tl-recsk .flex{gap:6px}
+.tl-recsk p{margin:6px 0 0}
+.tl-add{display:flex;flex-direction:column;gap:var(--sp3)}
+.tl-add .snew-f{display:flex;flex-direction:column;gap:6px;font-size:var(--fs-sm);color:var(--text-2)}

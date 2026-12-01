@@ -270,19 +270,6 @@ pub fn needs_you_label((approvals, questions): (usize, usize)) -> Option<String>
     }
 }
 
-/// Estimated height (dp) of a question card, for the tail anchoring of the transcript.
-pub fn estimate_height(questions: &[Question], pending: bool) -> f32 {
-    if pending {
-        let rows: usize = questions
-            .iter()
-            .map(|q| q.options.len() + usize::from(q.allow_other && !q.secret) + 1)
-            .sum();
-        120.0 + 44.0 * rows as f32
-    } else {
-        28.0 * questions.len() as f32 + 40.0
-    }
-}
-
 /// The id of the capture sample; answering it calls nothing.
 pub const DEBUG_SAMPLE_ID: &str = "demo-question-debug";
 
@@ -544,19 +531,5 @@ mod tests {
             );
             assert!(!t.contains('\u{2014}'), "{t}");
         }
-    }
-
-    #[test]
-    fn fr_l5_question_card_height_makes_room_for_every_option() {
-        let qs = vec![q("q0", false, false, true)];
-        // 3 options + the text field + the question line, 44 each, plus the frame.
-        assert_eq!(estimate_height(&qs, true), 120.0 + 44.0 * 5.0);
-    }
-
-    #[test]
-    fn fr_t11_question_estimate_grows_with_options_only_while_pending() {
-        let qs = vec![q("q0", false, false, true)];
-        assert!(estimate_height(&qs, true) > estimate_height(&qs, false));
-        assert_eq!(estimate_height(&qs, false), 68.0);
     }
 }

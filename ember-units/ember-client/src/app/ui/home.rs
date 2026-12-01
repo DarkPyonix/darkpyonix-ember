@@ -441,7 +441,7 @@ pub fn mode_after_harness_change(h: Harness, current: PermMode) -> PermMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelOption {
     pub harness: Harness,
-    /// The id handed to the agent (`CreateSession.model`).
+    /// The id handed to the agent (`NewSession.model`).
     pub model: &'static str,
     pub name: &'static str,
     pub effort: Option<&'static str>,
@@ -519,7 +519,7 @@ fn intern_efforts(list: &[String]) -> &'static [&'static str] {
 
 /// The catalog of `GET /api/agents/models` (FR-L20e): each picker harness with the models its
 /// server agent reported, in the server's order. A harness the server does not offer has none.
-pub fn catalog_from_server(agents: &[crate::app::server::AgentModels]) -> Catalog {
+pub fn catalog_from_server(agents: &[crate::core::api::AgentModels]) -> Catalog {
     let models = Harness::ALL
         .into_iter()
         .map(|h| {
@@ -853,7 +853,7 @@ impl Selection {
     }
 
     /// Like [`Selection::initial`], applying any global new-member defaults (`새 팀원 기본값`, FR-L20, #481, #670).
-    pub fn initial_with_defaults(defaults: &crate::app::server::AgentDefaults) -> Selection {
+    pub fn initial_with_defaults(defaults: &crate::core::api::AgentDefaults) -> Selection {
         let mut sel = Selection::initial();
         let harness = defaults
             .agent
@@ -964,24 +964,12 @@ pub fn suggestion_lines<'a>(all: &[&'a str], width_dp: f32) -> Vec<Vec<&'a str>>
     }
 }
 
-/// The text to send: what was typed, else the chosen suggestion. The toolkit's `TextField` has
-/// no initial value (GAPS: uncontrolled field), so a suggestion cannot be written into the
-/// field; it is shown as a pending line and used when the field is empty.
-pub fn effective_message(typed: &str, suggestion: Option<&str>) -> String {
-    let t = typed.trim();
-    if t.is_empty() {
-        suggestion.unwrap_or("").trim().to_string()
-    } else {
-        t.to_string()
-    }
-}
-
 /// Whether send does anything: some text, and no create already running.
 pub fn can_send(message: &str, busy: bool) -> bool {
     !busy && !message.trim().is_empty()
 }
 
-/// The folder a new session starts in. The server needs one (`CreateSession.cwd`) and Home has
+/// The folder a new session starts in. The server needs one (`NewSession.cwd`) and Home has
 /// no folder field, so the order is: what was last used in the project, the project's latest
 /// session, then the latest session anywhere. `None` means Home cannot decide and the new-session
 /// dialog takes over.
@@ -1915,7 +1903,7 @@ mod tests {
 
     #[test]
     fn fr_l20e_catalog_follows_the_server_list() {
-        use crate::app::server::{AgentModelInfo, AgentModels};
+        use crate::core::api::{AgentModelInfo, AgentModels};
         let list = vec![AgentModels {
             agent: "codex".into(),
             models: vec![
@@ -2196,13 +2184,6 @@ mod tests {
     fn fr_l11_a_suggestion_replaces_the_draft() {
         assert_eq!(apply_suggestion("abc", SUGGESTIONS[1]), SUGGESTIONS[1]);
         assert_eq!(SUGGESTIONS.len(), 3);
-    }
-
-    #[test]
-    fn fr_l11_typed_text_wins_over_a_pending_suggestion() {
-        assert_eq!(effective_message(" hi ", Some("s")), "hi");
-        assert_eq!(effective_message("", Some(" s ")), "s");
-        assert_eq!(effective_message("  ", None), "");
     }
 
     #[test]

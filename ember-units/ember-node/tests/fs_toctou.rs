@@ -14,7 +14,10 @@ use std::sync::Arc;
 
 use ember_node::fs;
 use ember_node::policy::PathPolicy;
-use ember_node::proto::*;
+use ember_node::fs::{
+    FileKind, GlobRequest, GrepRequest, MkdirRequest, PwriteRequest, ReadRequest, RemoveRequest, RenameRequest, SymlinkRequest,
+    WriteRequest,
+};
 
 const ROUNDS: usize = 3000;
 

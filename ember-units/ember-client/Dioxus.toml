@@ -1,7 +1,8 @@
 # Bundle metadata for the Ember client app. compose-rust's packagers read it: [application] and
 # [bundle] for the name, identifier and descriptions, [macos] for the .app name. The version
-# comes from Cargo.toml. There is no icon in the repository yet (TODO: add one and set
-# `icon` under [bundle], then pass it to the packagers).
+# comes from Cargo.toml. The icon is the brand's (assets/brand/app-icon.svg) rendered at
+# 1024 px as a PNG, which the macOS packager turns into the .icns and the Linux packagers take,
+# and as an .ico (16 to 256 px), the only format vpk takes for Windows.
 
 [application]
 name = "Ember"
@@ -18,6 +19,7 @@ proguard_rules = ["android/proguard-keep.pro"]
 [bundle]
 identifier = "dev.darkpyonix.ember"
 publisher = "DarkPyonix"
+icon = ["assets/brand/app-icon.png", "assets/brand/app-icon.ico"]
 short_description = "Ember, a multi-provider LLM development environment."
 long_description = "Ember is a multi-provider, LLM-based development environment and remote IDE client."
 

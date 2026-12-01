@@ -1,4 +1,4 @@
-//! Schema for computers and each session's current computer (store migrations 3 and 5).
+//! Schema for computers and each session's current computer (store migrations 3, 5 and later).
 
 /// Migration from `user_version` 2 to 3. See [`crate::store`] for the mechanism.
 ///
@@ -53,4 +53,30 @@ CREATE TABLE IF NOT EXISTS session_designated (
     session_id  TEXT PRIMARY KEY,
     computer_id TEXT NOT NULL
 );
+";
+
+/// Migration for FR-X9h (#1171): a computer is registered by its peer id only and reached over the
+/// transport, never by an HTTP URL. A row registered by URL alone (no `peer_json`) cannot be
+/// reached, so it is deleted with every record that names it (current and designated computer of
+/// a session, project assignment, editor settings, browser egress), and the `url` column goes.
+/// Such a computer is enrolled again.
+pub const URL_DROP_MIGRATION: &str = "
+DELETE FROM session_computer
+ WHERE computer_id IN (SELECT id FROM computers WHERE peer_json IS NULL);
+DELETE FROM session_designated
+ WHERE computer_id IN (SELECT id FROM computers WHERE peer_json IS NULL);
+DELETE FROM project_computers
+ WHERE computer_id IN (SELECT id FROM computers WHERE peer_json IS NULL);
+DELETE FROM computer_editor_settings
+ WHERE computer_id IN (SELECT id FROM computers WHERE peer_json IS NULL);
+DELETE FROM browser_egress
+ WHERE kind = 'computer' AND value IN (SELECT id FROM computers WHERE peer_json IS NULL);
+DELETE FROM computers WHERE peer_json IS NULL;
+ALTER TABLE computers DROP COLUMN url;
+";
+
+/// Migration for FR-X9h (#1171): the server sends a node no bearer token (the node admits it by
+/// its peer id alone), so the registry keeps none.
+pub const TOKEN_DROP_MIGRATION: &str = "
+ALTER TABLE computers DROP COLUMN token;
 ";

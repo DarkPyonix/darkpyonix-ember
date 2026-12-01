@@ -5,10 +5,9 @@
 //! pressed chord both read this table, so no hint names a key the keymap does not handle. The
 //! defaults are each product's real ones (the mockup's `editor.js` table).
 //!
-//! The pinned dioxus-compose reports only `Key::Enter` in a key event, so chords cannot be
-//! matched against real key presses yet. [`Keymap::action_for`] is the dispatch the editor will
-//! call once the toolkit reports letters and function keys; until then only the hints show.
-//! TODO(#166: 단축키 이벤트): wire `on_key_down` to [`Keymap::action_for`].
+//! The editor window's page `onkeydown` (`editor_workbench`, `page_key_resolution`) turns every
+//! pressed key into a chord (`editor::chord_from_key`) and runs what [`Keymap::action_for`]
+//! answers, after the user's own keybindings (FR-L31.15).
 
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +28,9 @@ pub enum Os {
 }
 
 impl Os {
+    /// The modifier set of the OS the platform driver reports.
     pub fn current() -> Os {
-        if cfg!(target_os = "macos") {
+        if ember_platform::os::current().is_macos() {
             Os::Mac
         } else {
             Os::Other

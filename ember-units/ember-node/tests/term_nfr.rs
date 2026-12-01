@@ -11,9 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ember_node::client::NodeClient;
+use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
-use ember_node::proto::*;
+use ember_network::node_proto::*;
+use ember_platform::test_support::ScratchSocketDir;
 use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
@@ -32,6 +33,8 @@ struct Fixture {
     root: PathBuf,
     _node: TermServer,
     _dir: tempfile::TempDir,
+    /// The keepers' sockets, inside the repository (FR-D3a); dropped after the node.
+    _sockets: ScratchSocketDir,
 }
 
 async fn start() -> Fixture {
@@ -40,13 +43,15 @@ async fn start() -> Fixture {
     let root = base.join("root");
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
+    let sockets = ScratchSocketDir::new();
     let cfg = NodeConfig {
         state_dir: Some(state),
         pty_keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-node"))),
+        socket_dir: Some(sockets.path().to_path_buf()),
         ..NodeConfig::new(TOKEN, vec![root.clone()])
     };
     let (client, node) = TermServer::start(cfg, TOKEN).await;
-    Fixture { client, root, _node: node, _dir: dir }
+    Fixture { client, root, _node: node, _dir: dir, _sockets: sockets }
 }
 
 fn req(root: &Path) -> TermCreateRequest {
@@ -63,6 +68,7 @@ fn req(root: &Path) -> TermCreateRequest {
         title: None,
         key: None,
         tags: Default::default(),
+        session: None,
     }
 }
 

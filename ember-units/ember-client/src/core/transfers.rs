@@ -351,7 +351,7 @@ impl ReceivedFileError {
             ApiError::Status { status: 405, .. } => ReceivedFileError::Unsupported,
             ApiError::Status { status: 404, .. } => ReceivedFileError::Missing,
             ApiError::Status { status: 400 | 403, .. } | ApiError::NotAMember { .. } => ReceivedFileError::Refused,
-            ApiError::Status { status: 502 | 503 | 504, .. } => ReceivedFileError::Unreachable,
+            ApiError::Status { status: 502..=504, .. } => ReceivedFileError::Unreachable,
             ApiError::Status { .. } | ApiError::Decode(_) | ApiError::BadUrl(_) => ReceivedFileError::Failed,
         }
     }
@@ -369,7 +369,7 @@ fn is_connection(e: &ApiError) -> bool {
     match e {
         ApiError::Transport(_) | ApiError::Peer(_) => true,
         // A relay or proxy in front of the server answering for it.
-        ApiError::Status { status, .. } => matches!(status, 502 | 503 | 504),
+        ApiError::Status { status, .. } => matches!(status, 502..=504),
         _ => false,
     }
 }
@@ -606,11 +606,10 @@ impl Uploader<'_> {
                 }
                 TransferStatus::Failed => {
                     self.pause_for_retry(TransferError::Server(409)).await?;
-                    if let Err(e) = self.api.transfer_control_at(self.target, self.id, "resume").await {
-                        if !is_connection(&e) && e.status() != Some(409) {
+                    if let Err(e) = self.api.transfer_control_at(self.target, self.id, "resume").await
+                        && !is_connection(&e) && e.status() != Some(409) {
                             return Err(TransferError::from_api(&e));
                         }
-                    }
                     Ok(Next::Reoffset)
                 }
                 TransferStatus::Queued | TransferStatus::Sending => {

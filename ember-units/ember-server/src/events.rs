@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 pub enum AgentEvent {
     /// The agent's own session identifier became known (used for native resume, FR-S2).
     NativeSession { native_id: String },
+    /// The server relaunched this session's agent at its start, because the agent was live when
+    /// the previous server stopped (a reboot, a crash or a kill; SPEC FR-P8). The client shows the
+    /// session as resumed.
+    Resumed {},
     /// A message the user (or an A2A sender) sent into the session.
     UserMessage { text: String },
     /// A note from Ember itself, delivered **to the agent** in front of the next user message

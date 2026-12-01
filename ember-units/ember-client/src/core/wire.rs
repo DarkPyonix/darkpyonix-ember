@@ -158,6 +158,8 @@ mod ide_launch_tests {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
     NativeSession { native_id: String },
+    /// The server relaunched the agent at its start (SPEC FR-P8): shown as resumed.
+    Resumed {},
     UserMessage { text: String },
     AssistantDelta { text: String },
     AssistantMessage { text: String },

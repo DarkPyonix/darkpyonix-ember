@@ -143,9 +143,7 @@ impl TreeMenuAt {
     }
 }
 
-thread_local! {
-    static OPEN: Cell<Option<TreeMenuAt>> = const { Cell::new(None) };
-}
+static OPEN: crate::app::open_editors::PerWindow<Cell<Option<TreeMenuAt>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
 
 /// The tree menu now open.
 pub fn open_menu() -> Option<TreeMenuAt> {

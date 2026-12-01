@@ -204,17 +204,14 @@ struct Slow {
     label: String,
 }
 
-thread_local! {
-    static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
-    static SLOW: RefCell<Option<Slow>> = const { RefCell::new(None) };
-}
+static WAITING: crate::app::open_editors::PerWindow<RefCell<Vec<Waiting>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(Vec::new()));
+static SLOW: crate::app::open_editors::PerWindow<RefCell<Option<Slow>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
 
 fn wake_after(s: &Shared, after: Duration) {
     let revision = s.revision;
     crate::app::services::services().rt.spawn(async move {
         tokio::time::sleep(after).await;
-        let mut revision = revision;
-        *revision.write() += 1;
+        crate::app::editor_host::redraw(revision);
     });
 }
 
@@ -333,8 +330,7 @@ pub(crate) fn poll(s: &Shared) {
         let revision = s.revision;
         crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let mut revision = revision;
-            *revision.write() += 1;
+            crate::app::editor_host::redraw(revision);
         });
     }
     WAITING.with_borrow_mut(|w| {

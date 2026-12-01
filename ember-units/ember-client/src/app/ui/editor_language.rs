@@ -682,28 +682,26 @@ pub mod view {
         seq: Signal<u64>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-        /// The file whose symbols were last asked for.
-        static SYMBOLS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// The capture hook ran (it opens its sample once).
-        static SAMPLE_SHOWN: Cell<bool> = const { Cell::new(false) };
-        /// Where the code editor last drew its caret, in the window's dp (compose-rust#553).
-        static CARET_RECT: Cell<Option<compose_rust::code::CodeRect>> = const { Cell::new(None) };
-        /// The element the editor pane is drawn in, whose box a list is kept inside.
-        static PANE_MOUNT: RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { RefCell::new(None) };
-        /// The editor is to scroll the caret into view on its next draw (#895).
-        static REVEAL_CARET: Cell<bool> = const { Cell::new(false) };
-        /// The sheet (its `sheet_seq`) that asked for the reveal and waits for the caret's new
-        /// rectangle before it opens.
-        static AWAIT_CARET: Cell<Option<u64>> = const { Cell::new(None) };
-        /// The last sheet that asked for a reveal: each sheet asks once, so a caret that stays
-        /// out of view after it falls back to the sheet over the window.
-        static REVEALED_FOR: Cell<Option<u64>> = const { Cell::new(None) };
-        /// The reader moved the caret since its rectangle was last reported (#301, FR-L31.40). A
-        /// rectangle that changes with no move (the reader scrolled) never brings the caret back.
-        static CARET_MOVED: Cell<bool> = const { Cell::new(false) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The file whose symbols were last asked for.
+    static SYMBOLS_FOR: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The capture hook ran (it opens its sample once).
+    static SAMPLE_SHOWN: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
+    /// Where the code editor last drew its caret, in the window's dp (compose-rust#553).
+    static CARET_RECT: crate::app::open_editors::PerWindow<Cell<Option<compose_rust::code::CodeRect>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The element the editor pane is drawn in, whose box a list is kept inside.
+    static PANE_MOUNT: crate::app::open_editors::PerWindow<RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The editor is to scroll the caret into view on its next draw (#895).
+    static REVEAL_CARET: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
+    /// The sheet (its `sheet_seq`) that asked for the reveal and waits for the caret's new
+    /// rectangle before it opens.
+    static AWAIT_CARET: crate::app::open_editors::PerWindow<Cell<Option<u64>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The last sheet that asked for a reveal: each sheet asks once, so a caret that stays
+    /// out of view after it falls back to the sheet over the window.
+    static REVEALED_FOR: crate::app::open_editors::PerWindow<Cell<Option<u64>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The reader moved the caret since its rectangle was last reported (#301, FR-L31.40). A
+    /// rectangle that changes with no move (the reader scrolled) never brings the caret back.
+    static CARET_MOVED: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
 
     /// The code editor's selection changed: the next caret rectangle it reports is checked against
     /// the pane, and a caret left out of view is revealed (#301, FR-L31.40).

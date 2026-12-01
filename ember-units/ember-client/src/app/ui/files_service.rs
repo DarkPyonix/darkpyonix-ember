@@ -15,8 +15,8 @@
 //! - A receiver is the server computer (`/api/transfers`) or an online registered computer
 //!   reached over the transport, through the server's relay to its node
 //!   (`TransferTarget::Computer`, `FR-F14`). Phones and other devices cannot receive yet
-//!   ([`SEND_OTHER_DEVICE`]), nor a computer registered by plain HTTP ([`SEND_PLAIN_HTTP`]),
-//!   because the relay would carry its bytes unencrypted (`FR-F6`).
+//!   ([`SEND_OTHER_DEVICE`]). Every computer is reached over the transport (`FR-X9h`), so there
+//!   is no plain HTTP computer to refuse.
 //! - The app accepts its own offer to the server computer: the person sending through the owner
 //!   API is the person who would answer the prompt on the same screen. A node accepts an owner's
 //!   offer by itself (`FR-F15`), so the app never accepts for a computer. Offers from other
@@ -45,8 +45,6 @@ pub const SERVER_DEVICE: &str = crate::app::ui::files::SERVER_COMPUTER_ID;
 
 /// Why a phone or another device that is not a registered computer cannot receive yet.
 pub const SEND_OTHER_DEVICE: &str = "휴대폰이나 다른 기기로는 아직 파일을 보낼 수 없습니다. 컴퓨터를 골라 주세요.";
-/// Why a computer registered by plain HTTP cannot receive (`FR-F14` `InsecureTarget`).
-pub const SEND_PLAIN_HTTP: &str = "이 컴퓨터는 암호화되지 않은 연결로 등록되어 있어서 파일을 보낼 수 없습니다.";
 /// Why a computer that is not online cannot receive.
 pub const SEND_OFFLINE: &str = "이 컴퓨터가 온라인이 아니어서 파일을 보낼 수 없습니다.";
 /// Why nothing can be sent while the server does not answer (the screen says the same, FR-L27.9).
@@ -66,8 +64,6 @@ pub struct Receiver {
     pub id: String,
     /// It is one of the registered computers (the server's `GET /computers`).
     pub computer: bool,
-    /// The computer is reached over the transport (it has a peer id), not by a plain HTTP URL.
-    pub peer: bool,
     pub online: bool,
 }
 
@@ -78,9 +74,6 @@ pub fn target_of(r: &Receiver) -> Result<TransferTarget, &'static str> {
     }
     if !r.computer {
         return Err(SEND_OTHER_DEVICE);
-    }
-    if !r.peer {
-        return Err(SEND_PLAIN_HTTP);
     }
     if !r.online {
         return Err(SEND_OFFLINE);
@@ -93,7 +86,7 @@ static PEERS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
 
 /// Records which registered computers are reached over the transport. Called with every
 /// computers list the app reads.
-pub fn note_computers(list: &[crate::app::server::ComputerStatus]) {
+pub fn note_computers(list: &[crate::core::api::ComputerStatus]) {
     let map = list.iter().map(|c| (c.id.clone(), c.local || c.peer.as_deref().is_some_and(|p| !p.is_empty()))).collect();
     *PEERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) = map;
 }
@@ -407,7 +400,7 @@ impl Book {
     /// Queues a send to the server computer and answers its local id, or says why it cannot be
     /// sent. Any other id is taken as a device that is not a registered computer.
     pub fn queue_send(&mut self, device_id: &str, device_name: &str, files: &[String]) -> Result<String, String> {
-        let receiver = Receiver { id: device_id.to_string(), computer: device_id == SERVER_DEVICE, peer: true, online: true };
+        let receiver = Receiver { id: device_id.to_string(), computer: device_id == SERVER_DEVICE, online: true };
         self.queue_send_to(&receiver, device_name, files)
     }
 
@@ -585,7 +578,7 @@ fn lock(book: &Mutex<Book>) -> std::sync::MutexGuard<'_, Book> {
 }
 
 /// Redraws the 파일 screen (it reads the launcher revision; the service has no signal of its own).
-fn redraw() {
+pub(crate) fn redraw() {
     if let Some(s) = crate::app::services::try_services() {
         crate::app::ui::coexist::SharedLive::bump(&s.ui.live.launcher);
     }
@@ -878,9 +871,6 @@ impl TransferService for ServerTransferService {
         let receiver = Receiver {
             id: device_id.to_string(),
             computer: device_id == SERVER_DEVICE || computer.is_some(),
-            // Before the first computers list is read, a computer counts as plain HTTP: the
-            // server would refuse it anyway (`InsecureTarget`).
-            peer: has_peer(device_id).unwrap_or(false),
             online: computer.as_ref().is_some_and(|(_, r)| *r == crate::core::state::Reachability::Online),
         };
         let local_id = lock(&self.book).queue_send_to(&receiver, &device_name, &files)?;
@@ -1158,7 +1148,7 @@ mod tests {
         assert_eq!(all.len(), 4);
         assert_eq!(end_notice("a.txt", &Ok(UploadEnd::Cancelled)), None);
         all.extend(
-            [SEND_OTHER_DEVICE, SEND_PLAIN_HTTP, SEND_OFFLINE, NOT_CONNECTED, ACTION_FAILED, SERVER_NAME_FALLBACK]
+            [SEND_OTHER_DEVICE, SEND_OFFLINE, NOT_CONNECTED, ACTION_FAILED, SERVER_NAME_FALLBACK]
                 .map(String::from),
         );
         for text in &all {
@@ -1187,45 +1177,38 @@ mod tests {
         assert!(!DAY_RECENT.contains(' ') && !DAY_EARLIER.contains(' '));
     }
 
-    fn computer(id: &str, peer: bool, online: bool) -> Receiver {
-        Receiver { id: id.into(), computer: true, peer, online }
+    fn computer(id: &str, online: bool) -> Receiver {
+        Receiver { id: id.into(), computer: true, online }
     }
 
     #[test]
-    fn fr_l27_8_a_send_goes_to_the_server_or_to_an_online_computer_with_a_peer() {
-        let server = Receiver { id: SERVER_DEVICE.into(), computer: true, peer: false, online: false };
+    fn fr_l27_8_a_send_goes_to_the_server_or_to_an_online_computer() {
+        let server = Receiver { id: SERVER_DEVICE.into(), computer: true, online: false };
         assert_eq!(target_of(&server), Ok(TransferTarget::Server), "the server computer keeps /api/transfers");
-        assert_eq!(target_of(&computer("c2", true, true)), Ok(TransferTarget::Computer("c2".into())));
+        assert_eq!(target_of(&computer("c2", true)), Ok(TransferTarget::Computer("c2".into())));
 
         let mut b = online_book();
-        let id = b.queue_send_to(&computer("c2", true, true), "lab-pc", &["/tmp/a.txt".into()]).unwrap();
+        let id = b.queue_send_to(&computer("c2", true), "lab-pc", &["/tmp/a.txt".into()]).unwrap();
         assert_eq!(b.outgoing_mut(&id).unwrap().target, TransferTarget::Computer("c2".into()));
         let t = b.transfers();
         assert_eq!((t[0].device.as_str(), t[0].direction), ("lab-pc", Direction::Send));
     }
 
     #[test]
-    fn fr_l27_8_phones_other_devices_and_plain_http_computers_are_refused() {
-        let phone = Receiver { id: "p1".into(), computer: false, peer: true, online: true };
+    fn fr_l27_8_phones_other_devices_and_offline_computers_are_refused() {
+        let phone = Receiver { id: "p1".into(), computer: false, online: true };
         assert_eq!(target_of(&phone), Err(SEND_OTHER_DEVICE));
-        assert_eq!(target_of(&computer("c3", false, true)), Err(SEND_PLAIN_HTTP));
-        assert_eq!(target_of(&computer("c4", true, false)), Err(SEND_OFFLINE));
+        assert_eq!(target_of(&computer("c4", false)), Err(SEND_OFFLINE));
 
         let mut b = online_book();
-        for (r, why) in [(phone, SEND_OTHER_DEVICE), (computer("c3", false, true), SEND_PLAIN_HTTP)] {
+        for (r, why) in [(phone, SEND_OTHER_DEVICE), (computer("c4", false), SEND_OFFLINE)] {
             assert_eq!(b.queue_send_to(&r, "x", &["/tmp/a.txt".into()]), Err(why.to_string()));
         }
         assert!(b.transfers().is_empty(), "a refused send leaves no row");
-        // The plain HTTP refusal says the same as the server's own InsecureTarget answer.
-        assert_eq!(SEND_PLAIN_HTTP, TransferError::InsecureTarget.text_ko());
     }
 
     #[test]
-    fn fr_l27_8_insecure_target_and_no_space_are_fixed_korean_sentences() {
-        assert_eq!(
-            end_notice("a.txt", &Err(TransferError::InsecureTarget)).as_deref(),
-            Some("이 컴퓨터는 암호화되지 않은 연결로 등록되어 있어서 파일을 보낼 수 없습니다.")
-        );
+    fn fr_l27_8_no_space_is_a_fixed_korean_sentence() {
         assert_eq!(
             end_notice("a.txt", &Err(TransferError::NoSpace)).as_deref(),
             Some("받는 컴퓨터의 저장 공간이 부족해서 보낼 수 없습니다.")
@@ -1235,7 +1218,7 @@ mod tests {
     /// A send that reached computer `c2`'s node as `tr-3` (the server has its own `tr-3`).
     fn relayed_book() -> (Book, String) {
         let mut b = online_book();
-        let id = b.queue_send_to(&computer("c2", true, true), "lab-pc", &["/tmp/a.bin".into()]).unwrap();
+        let id = b.queue_send_to(&computer("c2", true), "lab-pc", &["/tmp/a.bin".into()]).unwrap();
         let o = b.outgoing_mut(&id).unwrap();
         o.server_id = Some("tr-3".into());
         o.total = 1000;

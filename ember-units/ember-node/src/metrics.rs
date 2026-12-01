@@ -17,6 +17,11 @@
 //! pid's first sample, a counter that went down, and a process the call is refused for
 //! (another user's) stay `None`. Without an energy reader every process keeps `None` and the
 //! sample says why ([`POWER_UNAVAILABLE`]).
+//!
+//! Fans (FR-X7c) come from the platform driver too ([`ember_platform::machine::fans`]: the hwmon
+//! sysfs interface on Linux); elsewhere there are none and the sample says why
+//! ([`FANS_UNAVAILABLE`]). [`health`] is the node's health answer with its OS and kinds of work
+//! (FR-X10a).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -71,6 +76,47 @@ pub fn chip_name(brand: &str) -> Option<String> {
 }
 
 static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
+
+/// The OS name and version, read once per process (the health answer is probed every 30 s).
+static OS_ABOUT: std::sync::OnceLock<(Option<String>, Option<String>)> = std::sync::OnceLock::new();
+
+/// The kinds of agent work ember-node takes (SPEC FR-X10a): Common Agent only. Computer Use,
+/// Mobile Use and Browser Use are not built in the node.
+pub const NODE_KINDS: &[NodeKind] = &[NodeKind::CommonAgent];
+
+/// This node's health answer (SPEC FR-X10a): healthy, its version, what the computer is and the
+/// kinds of work it takes.
+pub fn health() -> Health {
+    let (os_name, os_version) = OS_ABOUT.get_or_init(ember_platform::machine::os_name_version).clone();
+    Health {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION").into(),
+        os: Some(std::env::consts::OS.to_string()),
+        os_name,
+        os_version,
+        arch: Some(std::env::consts::ARCH.to_string()),
+        kinds: NODE_KINDS.to_vec(),
+    }
+}
+
+/// Why `fans` is empty on an OS where the node has no fan reading (FR-X7c).
+pub const FANS_UNAVAILABLE: &str =
+    "fan speed is not collected: this OS offers no fan reading to an unprivileged process through a public interface";
+
+/// Why `fans` is empty on Linux with no readable `fan<N>_input`.
+pub const FANS_NONE_ON_LINUX: &str = "no readable fan<N>_input under /sys/class/hwmon on this Linux node";
+
+/// The fans of this computer and, when there are none, why (FR-X7c).
+pub fn fan_report() -> (Vec<FanMetrics>, Option<String>) {
+    match ember_platform::machine::fans() {
+        None => (Vec::new(), Some(FANS_UNAVAILABLE.into())),
+        Some(found) => {
+            let fans: Vec<FanMetrics> = found.into_iter().map(|f| FanMetrics { label: f.label, rpm: f.rpm }).collect();
+            let reason = fans.is_empty().then(|| FANS_NONE_ON_LINUX.to_string());
+            (fans, reason)
+        }
+    }
+}
 
 /// Clamp a percent into 0 to 100, mapping NaN to 0.
 pub fn clamp_percent(v: f32) -> f32 {
@@ -209,6 +255,7 @@ pub fn sample(top: usize) -> MetricsSample {
     sampler.energy = energy;
     let any_power = all.iter().any(|p| p.power_watts.is_some());
     let process_count = all.len() as u32;
+    let (fans, fan_reason) = fan_report();
     MetricsSample {
         at_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
         cpu: CpuMetrics { total_percent, cores },
@@ -224,12 +271,45 @@ pub fn sample(top: usize) -> MetricsSample {
         os_version: sampler.os_version.clone(),
         power_reason: power_reason(any_power),
         sessions: Vec::new(),
+        fans,
+        fan_reason,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_x7c_a_sample_has_fans_or_says_why() {
+        let (fans, reason) = fan_report();
+        assert_eq!(fans.is_empty(), reason.is_some());
+        if ember_platform::machine::fans().is_none() {
+            assert_eq!(reason.as_deref(), Some(FANS_UNAVAILABLE));
+        }
+    }
+
+    #[test]
+    fn fr_x10a_health_names_the_os_and_common_agent() {
+        let h = health();
+        assert!(h.ok);
+        assert_eq!(h.os.as_deref(), Some(std::env::consts::OS));
+        assert_eq!(h.arch.as_deref(), Some(std::env::consts::ARCH));
+        assert_eq!(h.kinds, vec![NodeKind::CommonAgent]);
+        let v = serde_json::to_value(&h).unwrap();
+        assert_eq!(v["kinds"], serde_json::json!(["common_agent"]));
+        if ember_platform::os::current() == ember_platform::os::Os::MacOs {
+            assert_eq!(h.os_name.as_deref(), Some("macOS"));
+        }
+    }
+
+    #[test]
+    fn fr_x10a_a_health_without_the_announcement_decodes_empty() {
+        let h: Health = serde_json::from_str(r#"{"ok":true,"version":"0.1.0"}"#).unwrap();
+        assert_eq!(h, Health { ok: true, version: "0.1.0".into(), ..Default::default() });
+        let h: Health = serde_json::from_str(r#"{"ok":true,"version":"x","kinds":["common_agent","browser_use"]}"#).unwrap();
+        assert_eq!(h.kinds, vec![NodeKind::CommonAgent, NodeKind::BrowserUse]);
+    }
 
     #[test]
     fn fr_x7_the_gpu_report_names_each_amd_card_and_says_why_it_is_empty() {

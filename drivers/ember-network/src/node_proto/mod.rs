@@ -9,23 +9,19 @@
 //! - This module's root ([`wire`]): every request and response type of the node API.
 //! - [`client`] (feature `node-client`): the one typed client of the node API.
 //! - [`editor`]: the bodies of the node's editor routes and their checks.
-//! - [`socks5`]: the SOCKS5 values of the `/egress` stream and a small SOCKS5 client.
 //! - [`keystore`]: secret keys in the OS keystore, with a file fallback (SPEC `FR-S13`).
 //! - [`enrol_seal`]: the sealed credential and the server proof of the enrol flow (SPEC
 //!   `FR-C2d`, `FR-C2j`).
 //! - [`NODE_SERVICE`]: the transport service name of the node API.
 //!
-//! The value types of the platform driver (`CommandSpec`, `ExecEvent`, `PtySize`, `EnvInfo`,
-//! `ListeningPort` and the rest of `ember_platform::types`) live in ember-platform, because its
-//! exec, PTY, environment and ports code takes and returns them. [`wire`]'s messages embed them,
+//! The value types of the platform driver (`CommandSpec`, `ExecEvent`, `PtySize` and `EnvInfo`)
+//! live in ember-platform, where the exec, PTY and environment code uses them. [`wire`]'s messages embed them,
 //! and callers name them by their `ember_platform::types` path.
 
 #[cfg(feature = "node-client")]
 pub mod client;
-pub mod editor;
 pub mod enrol_seal;
 pub mod keystore;
-pub mod socks5;
 pub mod wire;
 
 pub use wire::*;

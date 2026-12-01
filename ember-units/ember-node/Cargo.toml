@@ -16,11 +16,14 @@ base64 = "0.22"
 # receive store for files sent to this computer (SPEC FR-F13). `hub`: the darkpyonix.dev hub,
 # registering this computer to the user's account (SPEC FR-N2). `node-client`: the node API's
 # messages, the key store, the enrolment seal and the typed client `ember-term` and the API tests
-# use (SPEC FR-D1, #1182).
-ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client"] }
+# use (SPEC FR-D1, #1182). `work`: the work the server sends this node, and its framing
+# (SPEC FR-X9a).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
 # The platform driver (SPEC FR-D3, #1178): PTY and keeper, exec, fs helpers, fs kind, env, ports.
 ember-platform = { path = "../../drivers/ember-platform" }
 futures = "0.3"
+# The loopback listener's token when none is configured (SPEC FR-X9h).
+getrandom = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
@@ -68,3 +71,5 @@ ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
 tempfile = "3"
 # The node API tests open its WebSockets through the node client.
 tokio-tungstenite = "0.29"
+# A paused clock for the merging tests (SPEC FR-X9f).
+tokio = { version = "1", features = ["full", "test-util"] }

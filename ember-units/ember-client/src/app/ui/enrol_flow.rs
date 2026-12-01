@@ -39,8 +39,7 @@ pub const CONFIRM_QUESTION: &str = "이 기기를 컴퓨터로 추가합니다. 
 pub const CONFIRM_CHECK: &str = "아래 내용이 방금 명령을 실행한 컴퓨터가 맞는지 확인합니다";
 pub const REPORTED_NAME: &str = "기기가 보고한 이름";
 pub const OBSERVED_ADDR: &str = "관측 주소";
-pub const REPORTED_ADDR: &str = "기기가 알린 주소";
-pub const PROPOSED_ADDR: &str = "제안 주소";
+pub const REPORTED_ADDR: &str = "기기가 알린 전송 주소";
 pub const NODE_FINGERPRINT: &str = "기기 지문 (노드 화면과 대조)";
 pub const CONFIRMED_WAIT: &str = "확인했습니다. 기기가 응답하기를 기다리고 있습니다";
 pub const JOINED_LINE: &str = "컴퓨터가 추가되었습니다";
@@ -52,12 +51,10 @@ pub const DENIED_LINE: &str = "요청을 거부했습니다. 컴퓨터는 추가
 pub const EXPIRED_LINE: &str = "코드가 만료되었습니다. 새 코드를 만드세요";
 pub const GONE_LINE: &str = "이 요청을 서버에서 찾을 수 없습니다. 새 코드를 만드세요";
 pub const DEMO_LINE: &str = "예시입니다. 데모에서는 서버를 쓰지 않습니다";
-pub const WARN_ADDR_DIFFERS: &str = "기기가 알린 주소와 서버가 관측한 주소가 서로 다릅니다 (확인 필요합니다)";
+pub const WARN_ADDR_DIFFERS: &str = "기기가 알린 전송 주소와 서버가 관측한 주소가 서로 다릅니다 (확인 필요합니다)";
 pub const WARN_NAME_DIFFERS: &str = "기기가 보고한 이름이 입력한 컴퓨터 이름과 서로 다릅니다 (확인 필요합니다)";
 pub const WARN_PUBLIC_ADDR: &str = "관측 주소가 사설 네트워크 밖입니다";
-pub const NOTE_PROPOSED: &str = "기기가 주소를 알리지 않아 서버가 관측 주소로 제안합니다. 자동으로 믿지 않습니다";
-pub const PEER_ID_UNUSED: &str = "노드가 주소와 peer id를 함께 알렸습니다. 이 컴퓨터는 주소로 등록되며 peer id는 쓰이지 않습니다";
-pub const PEER_ONLY_NOTE: &str = "노드가 주소 없이 peer id만 알렸습니다. 아래 지문을 노드 화면의 지문과 대조해 직접 입력해야 추가됩니다";
+pub const PEER_ONLY_NOTE: &str = "이 컴퓨터는 peer id로 등록됩니다. 아래 지문을 노드 화면의 지문과 대조해 직접 입력해야 추가됩니다";
 pub const TYPED_FINGERPRINT_LABEL: &str = "노드 화면에 표시된 지문";
 pub const TYPED_FINGERPRINT_HELP: &str = "노드 화면의 지문을 직접 읽어 입력합니다. 이 카드의 값은 복사하지 않습니다";
 pub const NODE_FINGERPRINT_PEER: &str = "노드가 보고한 지문";
@@ -84,7 +81,7 @@ pub const WARN_INFORMS: &str = "경고는 알려 줄 뿐 추가를 막지 않습
 pub const FLOW_STRINGS: &[&str] = &[
     NAME_HELP, STDIN_NOTE, STDIN_FORM_NOTE, ARG_LABEL, ARG_WARNING, ADDED_NOTICE, CONFIRM_FAILED_LATE, CONFIRM_UNKNOWN, CANCEL_FAILED, WAITING_LINE, CODE_ONCE, DOOR_OFF, DOOR_URL_UNKNOWN, NO_COMMAND, HTTP_WARNING, CONFIRM_QUESTION, CONFIRM_CHECK,
     CONFIRMED_WAIT, JOINED_LINE, JOINED_NEXT, NODE_CMD_NOTE, ZSH_QUOTE_NOTE, DENIED_LINE, EXPIRED_LINE, GONE_LINE, DEMO_LINE, WARN_ADDR_DIFFERS, WARN_NAME_DIFFERS,
-    WARN_PUBLIC_ADDR, NOTE_PROPOSED, WARN_INFORMS, PEER_ID_UNUSED, PEER_ONLY_NOTE, TYPED_FINGERPRINT_HELP, FINGERPRINT_MISMATCH,
+    WARN_PUBLIC_ADDR, WARN_INFORMS, PEER_ONLY_NOTE, TYPED_FINGERPRINT_HELP, FINGERPRINT_MISMATCH,
     FINGERPRINT_REQUIRED, FINGERPRINT_PENDING_HINT,
 ];
 
@@ -96,10 +93,8 @@ pub struct ConfirmRows {
     /// `os arch node-version`, only what was reported.
     pub system: String,
     pub observed_addr: String,
-    /// The address the node reported.
+    /// The first transport address (`host:port` of its letify listener) the node reported.
     pub reported_addr: Option<String>,
-    /// The server's proposal when the node reported none.
-    pub proposed_addr: Option<String>,
     /// The short form of the node's peer id, for comparison on the node's screen.
     pub fingerprint: Option<String>,
     /// The name the owner chose at mint.
@@ -107,23 +102,18 @@ pub struct ConfirmRows {
     pub deadline_ms: Option<i64>,
     /// The node reported a peer id.
     pub peer_reported: bool,
-    /// How the server registers the computer: `url`, `peer` or `observed`.
+    /// How the server registers the computer: `peer` (FR-X9h), absent when it would refuse.
     pub registered_by: Option<String>,
 }
 
-/// The card asks for a typed fingerprint. The server's `registered_by` decides: only `peer`
-/// does. An older server sends none, and then a node with a peer id and no address is read as
-/// peer-only (the safe side: the owner types the fingerprint).
+/// The card asks for a typed fingerprint. The server's `registered_by` decides: `peer` does.
+/// Without it, a node that reported a peer id is read as peer-only (the safe side: the owner
+/// types the fingerprint).
 pub fn peer_only(rows: &ConfirmRows) -> bool {
     match rows.registered_by.as_deref() {
         Some(by) => by == "peer",
-        None => rows.peer_reported && rows.reported_addr.is_none(),
+        None => rows.peer_reported,
     }
-}
-
-/// The proposed address row is hidden only when the server registers by peer id.
-pub fn hide_proposed(rows: &ConfirmRows) -> bool {
-    rows.registered_by.as_deref() == Some("peer")
 }
 
 /// The hint under the disabled confirm button: shown while the card wants a fingerprint and the
@@ -132,11 +122,6 @@ pub fn fingerprint_hint(rows: &ConfirmRows, typed: &str) -> Option<&'static str>
     (!fingerprint_ok(rows, typed)).then_some(FINGERPRINT_PENDING_HINT)
 }
 
-/// Whether the line "the peer id is not used" shows: the node reported both and the server
-/// registers by address.
-pub fn peer_id_unused(rows: &ConfirmRows) -> bool {
-    rows.peer_reported && rows.reported_addr.is_some() && rows.registered_by.as_deref() == Some("url")
-}
 
 fn fingerprint_norm(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect()
@@ -220,7 +205,7 @@ pub fn confirm_rows(st: &EnrolStatus) -> Option<ConfirmRows> {
         .join(" ");
     let opt = |s: &Option<String>| s.as_deref().map(|s| clean(s, MAX_ADDRESS_CHARS)).filter(|s| !s.is_empty());
     let peer_reported = info.peer_id.as_deref().is_some_and(|p| !p.trim().is_empty());
-    let reported_addr = opt(&info.url);
+    let reported_addr = opt(&info.addrs.first().cloned());
     Some(ConfirmRows {
         peer_reported,
         registered_by: st.registered_by.clone(),
@@ -228,7 +213,6 @@ pub fn confirm_rows(st: &EnrolStatus) -> Option<ConfirmRows> {
         system,
         observed_addr: opt(&st.observed_addr).unwrap_or_default(),
         reported_addr,
-        proposed_addr: opt(&st.proposed_url),
         fingerprint: opt(&st.fingerprint),
         chosen_name: clean(&st.name, MAX_NAME_CHARS),
         deadline_ms: st.confirm_deadline_ms,
@@ -442,13 +426,12 @@ pub fn demo_view(stage: Stage, now_ms: i64) -> EnrolView {
                 reported_name: "lab-pc".to_string(),
                 system: "linux x86_64 0.1.0".to_string(),
                 observed_addr: "192.168.0.23:51742".to_string(),
-                reported_addr: Some("http://192.168.0.23:8741".to_string()),
-                proposed_addr: None,
+                reported_addr: Some("192.168.0.23:7000".to_string()),
                 fingerprint: Some("ab12 cd34 ef56 7890".to_string()),
                 chosen_name: "연구실 컴퓨터".to_string(),
                 deadline_ms: Some(now_ms + 9 * 60_000),
                 peer_reported: true,
-                registered_by: Some("url".to_string()),
+                registered_by: Some("peer".to_string()),
             },
         },
         Stage::ConfirmPeer => EnrolView::AwaitingConfirm {
@@ -457,7 +440,6 @@ pub fn demo_view(stage: Stage, now_ms: i64) -> EnrolView {
                 system: "linux x86_64 0.1.0".to_string(),
                 observed_addr: "192.168.0.23:51742".to_string(),
                 reported_addr: None,
-                proposed_addr: None,
                 fingerprint: Some("ab12 cd34 ef56 7890".to_string()),
                 chosen_name: "연구실 컴퓨터".to_string(),
                 deadline_ms: Some(now_ms + 9 * 60_000),
@@ -793,7 +775,7 @@ mod tests {
     fn awaiting() -> EnrolStatus {
         st(serde_json::json!({
             "status": "awaiting_confirmation", "name": "lab",
-            "node_info": {"hostname": "lab-pc", "os": "linux", "arch": "x86_64", "node_version": "0.1", "url": "http://10.0.0.5:8741"},
+            "node_info": {"hostname": "lab-pc", "os": "linux", "arch": "x86_64", "node_version": "0.1", "addrs": ["10.0.0.5:7000"]},
             "observed_addr": "10.0.0.5:4000", "fingerprint": "ab12 cd34", "confirm_deadline_ms": 99
         }))
     }
@@ -883,10 +865,10 @@ mod tests {
         let rows = confirm_rows(&awaiting()).unwrap();
         assert_eq!(warning_rows(&rows, "lab"), vec![]);
         let mut r = rows.clone();
-        r.reported_addr = Some("http://10.0.0.99:8741".into());
+        r.reported_addr = Some("10.0.0.99:7000".into());
         assert_eq!(warning_rows(&r, "lab"), vec![Warning::AddressDiffers]);
         // A host name cannot be compared with an address, so it is no warning.
-        r.reported_addr = Some("http://lab.local:8741".into());
+        r.reported_addr = Some("lab.local:7000".into());
         assert_eq!(warning_rows(&r, "lab"), vec![]);
         assert_eq!(warning_rows(&rows, "완전히 다른 이름"), vec![Warning::NameDiffers]);
         assert_eq!(warning_rows(&rows, "LAB-pc"), vec![]);
@@ -957,39 +939,38 @@ mod tests {
         assert!(JOINED_NEXT.contains("컴퓨터 목록"));
     }
 
-    fn peer_status(url: Option<&str>, registered_by: &str) -> EnrolStatus {
+    fn peer_status(addr: Option<&str>, registered_by: &str) -> EnrolStatus {
         let mut info = serde_json::json!({"hostname": "lab-pc", "peer_id": "12D3KooWabc"});
-        if let Some(u) = url {
-            info["url"] = u.into();
+        if let Some(a) = addr {
+            info["addrs"] = serde_json::json!([a]);
         }
         st(serde_json::json!({
             "status": "awaiting_confirmation", "name": "lab", "node_info": info,
-            "observed_addr": "10.0.0.5:4000", "proposed_url": "http://10.0.0.5:8741", "fingerprint": "ab12 cd34 ef56 7890",
+            "observed_addr": "10.0.0.5:4000", "fingerprint": "ab12 cd34 ef56 7890",
             "registered_by": registered_by
         }))
     }
 
     #[test]
-    fn fr_c2_enrol_peer_only_needs_a_peer_id_and_no_url() {
+    fn fr_x9h_enrol_peer_only_needs_a_peer_id_with_or_without_a_transport_address() {
         let only = confirm_rows(&peer_status(None, "peer")).unwrap();
         assert!(peer_only(&only));
-        // The row stays in the data; the card hides it only for registered_by peer.
-        assert!(hide_proposed(&only));
-        let both = confirm_rows(&peer_status(Some("http://10.0.0.5:8741"), "url")).unwrap();
-        assert!(!peer_only(&both));
-        // No peer id at all: not peer-only, and the proposal stays.
+        let with_addr = confirm_rows(&peer_status(Some("10.0.0.5:7000"), "peer")).unwrap();
+        assert!(peer_only(&with_addr));
+        assert_eq!(with_addr.reported_addr.as_deref(), Some("10.0.0.5:7000"));
+        // No peer id at all: not peer-only (the server refuses it, FR-X9h).
         let none = confirm_rows(&awaiting()).unwrap();
         assert!(!peer_only(&none));
     }
 
-    fn status_by(url: Option<&str>, registered_by: Option<&str>) -> EnrolStatus {
+    fn status_by(addr: Option<&str>, registered_by: Option<&str>) -> EnrolStatus {
         let mut v = serde_json::json!({
             "status": "awaiting_confirmation", "name": "lab",
             "node_info": {"hostname": "lab-pc", "peer_id": "12D3KooWabc"},
-            "observed_addr": "10.0.0.5:4000", "proposed_url": "http://10.0.0.5:8741", "fingerprint": "ab12 cd34 ef56 7890"
+            "observed_addr": "10.0.0.5:4000", "fingerprint": "ab12 cd34 ef56 7890"
         });
-        if let Some(u) = url {
-            v["node_info"]["url"] = u.into();
+        if let Some(a) = addr {
+            v["node_info"]["addrs"] = serde_json::json!([a]);
         }
         if let Some(b) = registered_by {
             v["registered_by"] = b.into();
@@ -998,40 +979,26 @@ mod tests {
     }
 
     #[test]
-    fn fr_c2_enrol_registered_by_observed_keeps_the_proposed_address_and_needs_no_typing() {
-        let r = confirm_rows(&status_by(None, Some("observed"))).unwrap();
-        assert!(!peer_only(&r) && !hide_proposed(&r));
-        assert_eq!(r.proposed_addr.as_deref(), Some("http://10.0.0.5:8741"));
-        assert!(fingerprint_ok(&r, ""));
-        assert_eq!(expect_fingerprint(&r, "ab12cd34ef567890"), None);
-        assert_eq!(fingerprint_hint(&r, ""), None);
-    }
-
-    #[test]
-    fn fr_c2_enrol_registered_by_peer_needs_the_typed_value_and_hides_the_proposal() {
+    fn fr_c2_enrol_registered_by_peer_needs_the_typed_value() {
         let r = confirm_rows(&status_by(None, Some("peer"))).unwrap();
-        assert!(peer_only(&r) && hide_proposed(&r));
+        assert!(peer_only(&r));
         assert!(!fingerprint_ok(&r, "ab12"));
         assert_eq!(fingerprint_hint(&r, "ab12"), Some(FINGERPRINT_PENDING_HINT));
         assert_eq!(fingerprint_hint(&r, "ab12cd34ef567890"), None);
-        // Server says peer even though a url was reported: the server wins.
-        assert!(peer_only(&confirm_rows(&status_by(Some("http://h:1"), Some("peer"))).unwrap()));
-        // Server says url: no typing, even without a reported url.
-        assert!(!peer_only(&confirm_rows(&status_by(None, Some("url"))).unwrap()));
+        assert!(peer_only(&confirm_rows(&status_by(Some("10.0.0.5:7000"), Some("peer"))).unwrap()));
     }
 
     #[test]
-    fn fr_c2_enrol_absent_registered_by_reads_peer_id_without_url_as_peer_only_but_keeps_the_proposal() {
+    fn fr_c2_enrol_absent_registered_by_reads_a_reported_peer_id_as_peer_only() {
         let r = confirm_rows(&status_by(None, None)).unwrap();
-        assert!(peer_only(&r) && !hide_proposed(&r));
-        assert_eq!(r.proposed_addr.as_deref(), Some("http://10.0.0.5:8741"));
+        assert!(peer_only(&r));
         assert!(!fingerprint_ok(&r, ""));
-        let with_url = confirm_rows(&status_by(Some("http://h:1"), None)).unwrap();
-        assert!(!peer_only(&with_url));
+        let with_addr = confirm_rows(&status_by(Some("10.0.0.5:7000"), None)).unwrap();
+        assert!(peer_only(&with_addr));
     }
 
     #[test]
-    fn fr_c2_enrol_a_whitespace_only_url_counts_as_no_url() {
+    fn fr_c2_enrol_a_whitespace_only_address_counts_as_no_address() {
         let r = confirm_rows(&status_by(Some("  \t "), None)).unwrap();
         assert_eq!(r.reported_addr, None);
         assert!(peer_only(&r));
@@ -1044,9 +1011,10 @@ mod tests {
         assert!(fingerprint_ok(&only, "ab12cd34ef567890"));
         assert!(!fingerprint_ok(&only, ""));
         assert!(!fingerprint_ok(&only, "ab12cd34ef567891"));
-        let both = confirm_rows(&peer_status(Some("http://10.0.0.5:8741"), "url")).unwrap();
-        assert_eq!(expect_fingerprint(&both, "ab12cd34ef567890"), None);
-        assert!(fingerprint_ok(&both, ""));
+        // A node without a peer id sends nothing.
+        let none = confirm_rows(&awaiting()).unwrap();
+        assert_eq!(expect_fingerprint(&none, "ab12cd34ef567890"), None);
+        assert!(fingerprint_ok(&none, ""));
     }
 
     #[test]
@@ -1059,18 +1027,6 @@ mod tests {
         assert!(!fingerprint_matches("", ""));
         // Not hex: never equal, even to itself.
         assert!(!fingerprint_matches("zzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzz"));
-    }
-
-    #[test]
-    fn fr_c2_enrol_registered_by_url_with_a_peer_id_shows_the_unused_line() {
-        let both = confirm_rows(&peer_status(Some("http://10.0.0.5:8741"), "url")).unwrap();
-        assert_eq!(both.registered_by.as_deref(), Some("url"));
-        assert!(peer_id_unused(&both));
-        assert!(PEER_ID_UNUSED.contains("peer id는 쓰이지 않습니다"));
-        let only = confirm_rows(&peer_status(None, "peer")).unwrap();
-        assert!(!peer_id_unused(&only));
-        // No peer id, or an older server without the field: no line.
-        assert!(!peer_id_unused(&confirm_rows(&awaiting()).unwrap()));
     }
 
     #[test]
@@ -1361,22 +1317,14 @@ mod tests {
 
     #[test]
     fn fr_c2_enrol_registered_by_variants_and_expect_fingerprint() {
-        let peer = confirm_rows(&status_by(Some("http://10.0.0.5:8741"), Some("peer"))).unwrap();
+        let peer = confirm_rows(&status_by(Some("10.0.0.5:7000"), Some("peer"))).unwrap();
         assert!(peer_only(&peer));
-        assert!(hide_proposed(&peer));
         assert_eq!(expect_fingerprint(&peer, " ab12 cd34 ef56 7890 "), Some("ab12 cd34 ef56 7890".to_string()));
-
-        let url = confirm_rows(&status_by(Some("http://10.0.0.5:8741"), Some("url"))).unwrap();
-        assert!(!peer_only(&url));
-        assert!(!hide_proposed(&url));
-        assert_eq!(expect_fingerprint(&url, "ab12cd34ef567890"), None);
-        assert!(peer_id_unused(&url));
-
-        let obs = confirm_rows(&status_by(None, Some("observed"))).unwrap();
-        assert!(!peer_only(&obs));
-        assert!(!hide_proposed(&obs));
-        assert_eq!(expect_fingerprint(&obs, "ab12cd34ef567890"), None);
-        assert!(!peer_id_unused(&obs));
+        // FR-X9h: a server that would refuse the node sends no `registered_by`; a node without a
+        // peer id asks for no fingerprint.
+        let none = confirm_rows(&awaiting()).unwrap();
+        assert!(!peer_only(&none));
+        assert_eq!(expect_fingerprint(&none, "ab12cd34ef567890"), None);
     }
 
     #[test]

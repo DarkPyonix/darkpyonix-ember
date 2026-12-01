@@ -10,11 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_network::node_proto::{FileKind, SetTime};
 use ember_platform::fuse as pf;
 use tokio::runtime::Handle;
 
-use super::remote_fs::{Attr, FsErr, RemoteFs, SetAttr};
+use super::remote_fs::{Attr, FileKind, FsErr, RemoteFs, SetAttr, SetTime};
 
 fn errno(e: FsErr) -> pf::Errno {
     e.errno()

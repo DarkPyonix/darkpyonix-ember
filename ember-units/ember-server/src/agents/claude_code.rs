@@ -952,6 +952,8 @@ pub enum Parsed {
 #[derive(Debug, Default)]
 pub struct LineParser {
     native_id: Option<String>,
+    /// Task ids started as sub-agents (FR-S16): only their updates are sub-agent events.
+    sub_agents: std::collections::HashSet<String>,
 }
 
 impl LineParser {
@@ -964,6 +966,35 @@ impl LineParser {
         };
         let mut out = Vec::new();
         match v["type"].as_str().unwrap_or_default() {
+            // FR-S16: sub-agent threads, recorded from 2.1.332. `task_started` names the thread
+            // (only one with `subagent_type` is a sub-agent; a background command has none),
+            // `task_updated` and `task_notification` change its status. The `Agent` tool's own
+            // result comes back at once and says nothing about the thread's end.
+            "system" if v["subtype"] == "task_started" => {
+                if let (Some(task_id), Some(agent_type)) = (v["task_id"].as_str(), v["subagent_type"].as_str()) {
+                    self.sub_agents.insert(task_id.to_string());
+                    out.push(Parsed::Event(AgentEvent::SubAgent {
+                        task_id: task_id.to_string(),
+                        call_id: v["tool_use_id"].as_str().map(str::to_string),
+                        agent_type: Some(agent_type.to_string()),
+                        description: v["description"].as_str().map(str::to_string),
+                        status: "running".into(),
+                    }));
+                }
+            }
+            "system" if v["subtype"] == "task_updated" || v["subtype"] == "task_notification" => {
+                let status = if v["subtype"] == "task_updated" { &v["patch"]["status"] } else { &v["status"] };
+                let task_id = v["task_id"].as_str().filter(|t| self.sub_agents.contains(*t));
+                if let (Some(task_id), Some(status)) = (task_id, status.as_str()) {
+                    out.push(Parsed::Event(AgentEvent::SubAgent {
+                        task_id: task_id.to_string(),
+                        call_id: v["tool_use_id"].as_str().map(str::to_string),
+                        agent_type: None,
+                        description: None,
+                        status: status.to_string(),
+                    }));
+                }
+            }
             "system" if v["subtype"] == "init" => {
                 if let Some(id) = v["session_id"].as_str() {
                     if self.native_id.as_deref() != Some(id) {
@@ -1221,6 +1252,59 @@ mod tests {
             input_tokens: 18 + 12378 + 38098,
             output_tokens: 297,
         })));
+    }
+
+    /// Claude Code 2.1.332 running one `Agent` sub-agent in the background (FR-S16).
+    const AGENT_TASK: &str = include_str!("../../tests/fixtures/claude/agent_task_2.1.332.jsonl");
+
+    #[test]
+    fn fr_s16_recorded_sub_agent_becomes_running_then_completed() {
+        let subs: Vec<AgentEvent> = parse_all(AGENT_TASK)
+            .into_iter()
+            .filter_map(|p| match p {
+                Parsed::Event(e @ AgentEvent::SubAgent { .. }) => Some(e),
+                _ => None,
+            })
+            .collect();
+        let task = "ad6ae729860590bfc";
+        assert_eq!(
+            subs,
+            [
+                AgentEvent::SubAgent {
+                    task_id: task.into(),
+                    call_id: Some("toolu_01QAfTXToA3emvsbXa3ioPeV".into()),
+                    agent_type: Some("general-purpose".into()),
+                    description: Some("Say hello".into()),
+                    status: "running".into(),
+                },
+                AgentEvent::SubAgent {
+                    task_id: task.into(),
+                    call_id: None,
+                    agent_type: None,
+                    description: None,
+                    status: "completed".into(),
+                },
+                AgentEvent::SubAgent {
+                    task_id: task.into(),
+                    call_id: Some("toolu_01QAfTXToA3emvsbXa3ioPeV".into()),
+                    agent_type: None,
+                    description: None,
+                    status: "completed".into(),
+                },
+            ]
+        );
+        // The tool call itself is the `Agent` tool, and its result comes back at once.
+        let out = parse_all(AGENT_TASK);
+        assert!(out.iter().any(|p| matches!(p, Parsed::Event(AgentEvent::ToolCall { name, .. }) if name == "Agent")));
+    }
+
+    #[test]
+    fn fr_s16_a_task_without_a_sub_agent_type_is_not_a_sub_agent() {
+        let mut p = LineParser::default();
+        let started = r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"t1","description":"npm test","task_type":"local_bash"}"#;
+        let updated = r#"{"type":"system","subtype":"task_updated","task_id":"b1","patch":{"status":"completed"}}"#;
+        assert!(p.parse(started).is_empty());
+        assert!(p.parse(updated).is_empty());
     }
 
     const QUESTION_ANSWERED: &str = include_str!("../../tests/fixtures/claude/question_answered_2.1.319.jsonl");

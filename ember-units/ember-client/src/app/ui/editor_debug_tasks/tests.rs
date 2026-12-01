@@ -155,6 +155,33 @@ fn waiting() -> Element {
     rsx! { WaitingCard { label: "build".to_string(), choose: move |c| WAITED.with_borrow_mut(|v| v.push(c)) } }
 }
 
+// The card's bar is Code-OSS's indeterminate progress: a segment that slides across the track
+// without end, an `@keyframes` animation the renderer plays by itself (dioxus-compose#46), and
+// still under reduced motion.
+#[test]
+fn fr_l31_42_the_waiting_bar_slides_without_end() {
+    use dioxus_compose::protocol::{decode_batch, Mutation};
+    let mut host = dioxus_compose::Host::html(waiting, crate::app::ui::editor_workbench::page::config);
+    let batch = decode_batch(host.rebuild().unwrap()).unwrap();
+    let slides: Vec<_> = batch
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::StartAnimation(animation) => Some(animation.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        slides.iter().any(|a| a.iterations.is_infinite() && a.duration_ms == 1500.0),
+        "the bar slides: {slides:#?}"
+    );
+    let css = include_str!("../../../../assets/editor/page.css");
+    assert!(css.contains("@keyframes ed-progress{"));
+    assert!(css.contains("@media (prefers-reduced-motion:reduce){.ed-progress-bit{animation:none}}"));
+    let card = include_str!("../editor_debug_tasks.rs");
+    assert!(card.contains("class: \"ed-progress-bit\""));
+    assert!(!card.contains(concat!("TODO(dioxus-compose#", "46")));
+}
+
 #[test]
 fn fr_l31_42_the_waiting_card_offers_code_oss_buttons() {
     let mut dom = HtmlDom::new(waiting);

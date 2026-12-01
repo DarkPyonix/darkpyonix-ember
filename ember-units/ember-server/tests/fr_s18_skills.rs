@@ -262,7 +262,7 @@ async fn fr_s18_a_harness_with_no_native_format_gets_the_list_as_the_fallback() 
     // The denied skill is not listed (the word itself also names an A2A task status).
     assert!(!text.contains(blocked.to_str().unwrap()), "{text}");
     // A use that cannot be gated is listed with the ask-first note, not turned into deny.
-    let asked_line = text.lines().find(|l| l.contains("asked")).expect("the ask skill is listed");
+    let asked_line = text.lines().find(|l| l.starts_with("- asked")).expect("the ask skill is listed");
     assert!(asked_line.contains("ask the person"), "{asked_line}");
     let pdf_line = text.lines().find(|l| l.starts_with("- pdf")).unwrap();
     assert!(!pdf_line.contains("ask the person"), "{pdf_line}");

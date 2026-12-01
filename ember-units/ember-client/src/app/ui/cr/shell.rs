@@ -978,7 +978,7 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
 }
 
 /// Whether the app runs several platform windows: every desktop. Android has the one window.
-pub const MULTI_WINDOW: bool = !cfg!(target_os = "android");
+pub const MULTI_WINDOW: bool = !matches!(ember_platform::os::CURRENT, ember_platform::os::Os::Android);
 
 /// The main window's screen chosen at launch, the shell when nothing was chosen (tests).
 fn screen() {

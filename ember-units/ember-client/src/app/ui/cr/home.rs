@@ -897,6 +897,7 @@ impl Composer {
             return;
         }
         let sel = self.selection.get_untracked();
+        let chat_mode = sel.chat_mode;
         let prefs = ui.prefs.get_untracked();
         let remembered = prefs.last_used.get(&sel.project).map(|l| l.cwd.clone());
         let (latest_in_project, latest_any) = services().client.read(|s| {
@@ -918,6 +919,8 @@ impl Composer {
             cwd: cwd.clone(),
             model: sel.option.model_id(),
             title: Some(title_from_message(&message)),
+            chat_mode,
+            agent_profile: None,
             // The account comes from the harness profile (FR-L17); the server picks it.
             account: None,
             // FR-L16a: the server starts the session in this mode (bypass included).
@@ -935,6 +938,7 @@ impl Composer {
         };
         let project_name = sel.project.clone();
         let (ui, busy, attachments) = (ui.clone(), self.busy.clone(), self.attachments.clone());
+        let selection = self.selection.clone();
         run_shared(
             async move {
                 let s = services();
@@ -952,6 +956,10 @@ impl Composer {
                 busy.set(false);
                 match r {
                     Ok((rec, note)) => {
+                        // The next conversation starts at 지식 again (FR-L42).
+                        let mut next = selection.get_untracked();
+                        next.chat_mode = crate::core::wire::ChatMode::Knowledge;
+                        selection.set(next);
                         let mut remaining = attachments.get_untracked();
                         remaining.retain(|item| !staged.contains(item));
                         attachments.set(remaining);
@@ -1755,7 +1763,40 @@ fn chip_has_chevron(pick: Pick) -> bool {
     matches!(pick, Pick::Model | Pick::Mode)
 }
 
+/// The gap between the 대화 종류 toggle and the composer, and the toggle's inset from the
+/// composer's left edge (mockup `.hm-cwrap`, FR-L42, 8 dp each).
+pub const TOGGLE_GAP: f32 = SP[1];
+pub const TOGGLE_INSET: f32 = SP[1];
+
+/// What a composer chip is at the compact width (390 dp, FR-L42 mockup): the project and device
+/// chips are icons only, the model chip takes the rest of the line, and the mode chip is an icon.
+fn compact_chip_width(i: usize) -> ChipWidth {
+    match i {
+        2 => ChipWidth::Rest,
+        _ => ChipWidth::Circle,
+    }
+}
+
+/// The toggle above the composer at its top-left, then the composer: one column as wide as the
+/// composer (`min(720, 100%)`). The toolkit's TextField has no first-line indent, so the toggle
+/// is not inline (owner 2026-11-30).
 fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
+    let sel = c.selection.get();
+    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(w), {
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TOGGLE_INSET)) };
+            let selection = c.selection.clone();
+            super::components::ChatToggle(sel.chat_mode, move || {
+                let now = selection.get_untracked();
+                selection.set(now.with_chat_mode(now.chat_mode.toggled()));
+            });
+        }) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(TOGGLE_GAP)) };
+        ComposerBox(c, ui, w, l);
+    }) };
+}
+
+fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let theme = ember_theme();
     let p = theme.palette;
     let sel = c.selection.get();
@@ -1866,8 +1907,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                             let width = match share {
                                 Some(weight) => ChipWidth::Share(weight),
                                 None if !l.compact => ChipWidth::Content,
-                                None if i == 0 => ChipWidth::Rest,
-                                None => ChipWidth::Circle,
+                                None => compact_chip_width(i),
                             };
                             match i {
                                 0 => {
@@ -1877,7 +1917,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                         c.project_menu(ui, share, || chip(text, ICON_FOLDER, Pick::Project, width));
                                     }
                                 }
-                                1 => {
+                                2 => {
                                     let close = {
                                         let o = c.open.clone();
                                         move || o.set(None)
@@ -1889,7 +1929,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                         c.model_popover(ui, &sel, share, one, close);
                                     }
                                 }
-                                2 => {
+                                3 => {
                                     let one = || chip(text, ICON_SHIELD, Pick::Mode, width);
                                     if l.compact {
                                         one();
@@ -1897,16 +1937,17 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                         c.mode_menu(&sel, share, one);
                                     }
                                 }
-                                _ => {
+                                1 => {
                                     if l.compact {
                                         chip(text, ICON_PC, Pick::Computer, width);
                                     } else {
                                         c.computer_menu(ui, share, || chip(text, ICON_PC, Pick::Computer, width));
                                     }
                                 }
+                                _ => {}
                             }
                         };
-                        let texts = [sel.project.clone(), model_text.clone(), mode_text.clone(), computer_text.clone()];
+                        let texts = [sel.project.clone(), computer_text.clone(), model_text.clone(), mode_text.clone()];
                         if l.compact {
                             { use ::compose_rust::ui::Row; Row!(spacing = gap, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                                 for (i, t) in texts.iter().enumerate() {
@@ -2708,6 +2749,25 @@ fn ProjectsTile(tiles: &[ProjectTile], ui: &SharedUi, l: Layout) {
 
 #[cfg(test)]
 mod tests {
+    /// FR-L42: the toggle is 8 dp above the composer, inset 8 dp from its left edge, in a
+    /// column as wide as the composer; the input keeps the composer's full width; at 390 the
+    /// project and device chips are icons only.
+    #[test]
+    fn fr_l42_the_toggle_sits_above_the_composer_as_the_mockup() {
+        assert_eq!((TOGGLE_GAP, TOGGLE_INSET), (8.0, 8.0));
+        let prod = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        let wrapper = prod.split("fn ComposerCard(").nth(1).unwrap().split("fn ComposerBox(").next().unwrap();
+        assert!(wrapper.contains("Modifier::new().width(w)") && wrapper.contains("ChatToggle(sel.chat_mode"));
+        assert!(wrapper.find("ChatToggle").unwrap() < wrapper.find("ComposerBox(c").unwrap());
+        let boxed = prod.split("fn ComposerBox(").nth(1).unwrap();
+        assert!(!boxed.contains("ChatToggle"), "the toggle is outside the composer box");
+        assert!(boxed.contains("fill_max_width: true") && !boxed.contains("weight: Some(1.0)"));
+        assert_eq!(compact_chip_width(0), ChipWidth::Circle, "project: icon only");
+        assert_eq!(compact_chip_width(1), ChipWidth::Circle, "device: icon only");
+        assert_eq!(compact_chip_width(2), ChipWidth::Rest, "model: the rest of the line");
+        assert_eq!(compact_chip_width(3), ChipWidth::Circle, "security: icon only");
+    }
+
     #[test]
     fn fr_l16_capture_hooks_map_env_values() {
         assert_eq!(pick_from(Some("mode")), (Some(Pick::Mode), false));
@@ -3251,8 +3311,8 @@ mod tests {
         let sel = c.selection.get_untracked();
         assert!(tree.has(&sel.option.chip_label()), "the model label is whole: {:?}", tree.sent);
         assert!(tree.has(PermMode::Ask.label()) && tree.has(&sel.project));
-        let model = composer_chip_width(1, &sel.option.chip_label());
-        let mode = composer_chip_width(2, PermMode::Ask.label());
+        let model = composer_chip_width(2, &sel.option.chip_label());
+        let mode = composer_chip_width(3, PermMode::Ask.label());
         let shares: Vec<f32> = tree.weight.values().copied().filter(|w| *w > 1.0).collect();
         assert_eq!(shares.len(), 4, "one share per chip: {shares:?}");
         // A share is the chip's frame plus the part of its label the line has room for.

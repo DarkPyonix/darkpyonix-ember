@@ -29,7 +29,7 @@ async fn until(what: &str, mut predicate: impl FnMut() -> bool) {
 async fn new_session(server: &server_bin::Server, title: &str, cwd: &std::path::Path) -> String {
     let r = server
         .request(reqwest::Method::POST, "/api/sessions")
-        .json(&serde_json::json!({ "project": "acme", "agent": "scripted", "cwd": cwd, "title": title }))
+        .json(&serde_json::json!({ "project": "acme", "agent": "scripted", "cwd": cwd, "title": title, "chat_mode": "agent" }))
         .send()
         .await
         .unwrap();

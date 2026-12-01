@@ -3150,7 +3150,7 @@ mod tests {
     fn fr_s5_session_detail_decodes_fork_fields() {
         let d: SessionDetail = serde_json::from_value(json!({
             "session": {"id":"s","project":"p","agent":"codex","cwd":"/","status":"idle","title":"t",
-                        "created_at":1,"updated_at":1,"last_seq":3},
+                        "created_at":1,"updated_at":1,"chat_mode":"agent","last_seq":3},
             "live": false, "can_fork": true, "fork_turns": [2, 5],
             "fork_of": {"parent_id": "q", "turn_seq": 2, "forked_at": 9}
         }))
@@ -3162,7 +3162,7 @@ mod tests {
         // Older servers omit the fields.
         let d: SessionDetail = serde_json::from_value(json!({
             "session": {"id":"s","project":"p","agent":"codex","cwd":"/","status":"idle","title":"t",
-                        "created_at":1,"updated_at":1,"last_seq":3},
+                        "created_at":1,"updated_at":1,"chat_mode":"agent","last_seq":3},
             "live": false
         }))
         .unwrap();

@@ -407,6 +407,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 option: default_option(Harness::ClaudeCode),
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
+                chat_mode: crate::core::wire::ChatMode::Agent,
             },
             continue_session: None,
         },
@@ -754,6 +755,7 @@ fn record(
         account_reason: None,
         pinned: false,
         archived: false,
+        chat_mode: crate::core::wire::ChatMode::Agent,
     }
 }
 
@@ -1265,6 +1267,7 @@ impl DemoSource {
             rec.cwd = body.cwd.clone();
         }
         rec.model = body.model.clone();
+        rec.chat_mode = body.chat_mode;
         client.apply(Input::SessionLoaded(rec.clone()));
         // As the server does for a bypass session (FR-L16a).
         if body.mode.as_deref() == Some("bypass") {

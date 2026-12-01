@@ -29,6 +29,7 @@ fn new_session(project: &str) -> NewSession {
         cwd: std::env::temp_dir(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 

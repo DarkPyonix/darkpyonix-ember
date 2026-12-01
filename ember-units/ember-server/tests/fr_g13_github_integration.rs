@@ -80,7 +80,7 @@ impl Fixture {
     /// A project whose newest session lives at `cwd` on the stub node.
     fn project(&self, name: &str, cwd: &str) {
         self.sessions
-            .create(NewSession { project: name.into(), agent: AgentKind::Scripted, cwd: cwd.into(), model: None, title: "t".into() })
+            .create(NewSession { project: name.into(), agent: AgentKind::Scripted, cwd: cwd.into(), model: None, title: "t".into(), chat_mode: ember_server::store::ChatMode::Agent })
             .unwrap();
         self.sessions.store().assign_computer(name, &self.computer).unwrap();
     }

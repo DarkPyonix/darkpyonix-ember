@@ -914,6 +914,7 @@ mod tests {
                 None,
                 "t",
                 Some((account, "test")),
+                crate::store::ChatMode::Agent,
             )
             .unwrap()
             .id

@@ -1395,6 +1395,43 @@ pub fn Pill(text: &str, tone: PillTone, small: bool) {
         }) };
 }
 
+/// The 대화 종류 toggle (FR-L42, mockup `chattoggle`): one button, 지식 (database glyph, light
+/// blue) or 에이전트 (chip glyph, dark fill); a press switches to the other. It sits at the
+/// composer's top-left, on the text input's line.
+pub fn ChatToggle(mode: crate::core::wire::ChatMode, on_click: impl FnMut() + 'static) {
+    let p = ember_theme().palette;
+    let (fill, ink, icon) = match mode {
+        crate::core::wire::ChatMode::Knowledge => (p.sky.soft, p.blue.strong, super::shell::ICON_DATABASE_SVG),
+        crate::core::wire::ChatMode::Agent => (p.text, p.bg, super::shell::ICON_CPU_SVG),
+    };
+    let name = format!("대화 종류: {}, 눌러서 바꾸기", mode.label());
+    let modifier = Modifier::new()
+        .height(28.0)
+        .background(paint(fill))
+        .shape_role(ShapeRole::Full)
+        .label(&name)
+        .role(Role::Button);
+    Clickable(modifier, Alignment::Center, on_click, || {
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+            super::shell::NavIcon(icon, ink.to_argb(), 14.0);
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
+            Label(mode.label(), Fs::Sm, Weight::Medium, Some(paint(ink)), Some(1));
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+        }) };
+    });
+}
+
+/// The conversation-mode badge, 지식 or 에이전트 (FR-L42, mockup `chatbadge`): in list rows and
+/// the top bar, never in multi-view pane headers.
+pub fn ChatBadge(mode: crate::core::wire::ChatMode) {
+    let tone = match mode {
+        crate::core::wire::ChatMode::Knowledge => PillTone::Sky,
+        crate::core::wire::ChatMode::Agent => PillTone::Blue,
+    };
+    Pill(mode.label(), tone, true);
+}
+
 /// A single-line bar: `pct` (0 to 100) of the track in `fill`. Drawn here rather than with the
 /// toolkit indicator, whose colours are the design system's (compose-rust#377 made only the
 /// ring's stroke scale; the indicator still takes no colour). Hoisted from the
@@ -4830,10 +4867,10 @@ mod tests {
     #[Composable]
     fn host_clickables() {
         use crate::app::ui::shell::{NavBadge, NavMenu};
-        use crate::app::ui::cr::shell::{NavRow, RailItem, ToolRow};
+        use crate::app::ui::cr::shell::{NavRow, ToolRow};
         { use ::compose_rust::ui::Column; Column!({
-            NavRow(NavMenu::Projects, false, NavBadge::None, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
-            RailItem(NavMenu::Projects, false, NavBadge::None, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
+            NavRow(NavMenu::Projects, false, NavBadge::None, false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
+            NavRow(NavMenu::Projects, false, NavBadge::None, true, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             ToolRow(crate::app::ui::shell::ICON_GEAR_SVG, "설정", false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             MenuRow("항목", 200.0, false, || { CLICKS.fetch_add(1, Ordering::SeqCst); });
             Clickable(Modifier::new().size(40.0, 40.0), Alignment::Center, || { CLICKS.fetch_add(1, Ordering::SeqCst); }, || {});

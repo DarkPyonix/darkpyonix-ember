@@ -150,6 +150,9 @@ pub struct NewSession {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub title: String,
+    /// 지식 or 에이전트 (FR-S19). Team members, schedules and forks of agent conversations are
+    /// `Agent`; a project conversation takes the mode its starter chose.
+    pub chat_mode: crate::store::ChatMode,
 }
 
 /// A running agent plus the sender into its event pump. Session-originated events (user
@@ -366,6 +369,8 @@ pub struct Sessions {
     event_hooks: std::sync::Mutex<Vec<EventHook>>,
     account_router: std::sync::Mutex<Option<AccountRouter>>,
     instructions_hooks: std::sync::Mutex<Vec<InstructionsHook>>,
+    /// Where the reference files of sessions started with a made agent are written (FR-S19 (3)).
+    reference_dir: std::sync::Mutex<PathBuf>,
     start_config_hooks: std::sync::Mutex<Vec<StartConfigHook>>,
     prepare_hooks: std::sync::Mutex<Vec<PrepareHook>>,
     message_hooks: std::sync::Mutex<Vec<MessageHook>>,
@@ -410,6 +415,7 @@ impl Sessions {
             event_hooks: std::sync::Mutex::new(Vec::new()),
             account_router: std::sync::Mutex::new(None),
             instructions_hooks: std::sync::Mutex::new(Vec::new()),
+            reference_dir: std::sync::Mutex::new(std::env::temp_dir().join("ember-reference")),
             start_config_hooks: std::sync::Mutex::new(Vec::new()),
             prepare_hooks: std::sync::Mutex::new(Vec::new()),
             message_hooks: std::sync::Mutex::new(Vec::new()),
@@ -656,6 +662,12 @@ impl Sessions {
         *self.account_router.lock().unwrap() = Some(router);
     }
 
+    /// Where the reference files of agents made from a 지식 conversation are written (FR-S19 (3)):
+    /// the server's runtime dir in `main`. Until set, a folder in the system temp dir.
+    pub fn set_reference_dir(&self, dir: PathBuf) {
+        *self.reference_dir.lock().unwrap() = dir;
+    }
+
     /// Register a hook that adds instructions to every agent process this server starts.
     pub fn add_instructions_hook(&self, hook: InstructionsHook) {
         self.instructions_hooks.lock().unwrap().push(hook);
@@ -815,6 +827,7 @@ impl Sessions {
             new.model.as_deref(),
             &new.title,
             choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+            new.chat_mode,
         )?;
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.
@@ -883,8 +896,14 @@ impl Sessions {
             .clone();
         let env: Vec<(String, String)> =
             self.start_hooks.lock().unwrap().iter().flat_map(|h| h(&rec)).collect();
-        let instructions: Vec<String> =
+        let mut instructions: Vec<String> =
             self.instructions_hooks.lock().unwrap().iter().filter_map(|h| h(&rec)).collect();
+        // A session started with an agent made from a 지식 conversation gets that conversation as
+        // reference (FR-S19 (3)).
+        let reference_dir = self.reference_dir.lock().unwrap().clone();
+        if let Some(reference) = crate::knowledge_agents::prepare_reference(&self.store, id, &reference_dir)? {
+            instructions.push(reference);
+        }
         let mut env = env;
         let settings = self.harness_settings(rec.agent)?;
         // Lets the shared spawn helper run the agent under its per-session shim (FR-S8). Left out

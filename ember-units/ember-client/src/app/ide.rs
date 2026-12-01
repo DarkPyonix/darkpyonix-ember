@@ -358,10 +358,10 @@ pub fn resolve_ide_webview_bin(
     None
 }
 
-/// Environment variables that carry a server credential or an editor ticket, which the IDE
+/// Environment variables that carry a server credential or a manager's ticket, which the IDE
 /// window never inherits (INTENT D55: the window holds no server credential; it gets the ticket
 /// only in its first page's URL).
-pub const CREDENTIAL_ENVS: [&str; 3] = ["EMBER_SERVER_TOKEN", EDITOR_TICKET_ENV, VSCODE_WINDOW_TICKET_ENV];
+pub const CREDENTIAL_ENVS: [&str; 2] = ["EMBER_SERVER_TOKEN", VSCODE_WINDOW_TICKET_ENV];
 
 /// Environment variable carrying the manager's ticket to the `--vscode-window` helper (never argv).
 pub const VSCODE_WINDOW_TICKET_ENV: &str = "EMBER_VSCODE_WINDOW_TICKET";
@@ -375,7 +375,7 @@ pub const TICKET_QUERY: &str = "dpx-ticket";
 pub const VSCODE_WINDOW_ARG: &str = "--vscode-window";
 
 /// The `--vscode-window` helper's arguments. No credential in argv: the helper reads the server
-/// token and the device key from the app's own sources, as the `--editor` process does, and the
+/// token and the device key from the app's own sources, as the shell does, and the
 /// manager's ticket from [`VSCODE_WINDOW_TICKET_ENV`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct VsCodeWindowArgs {
@@ -621,7 +621,7 @@ pub fn open_ide_relay(relay: &IdeRelay) -> Result<(), String> {
 }
 
 /// The `--vscode-window` helper (INTENT D55, `FR-W5b`): runs in this process after the app's
-/// services are prepared (the same server token and device key as the `--editor` process).
+/// services are prepared (the same server token and device key as the shell).
 /// Starts the gateway on the app's runtime with the app's reach for `args.server_url`, spawns
 /// `ember-ide-webview` with the gateway page in `EMBER_IDE_WEBVIEW_URL` and waits for it; when the window exits, the
 /// gateway stops with this process. Creates no webview itself (NFR-L2).
@@ -685,55 +685,6 @@ pub fn missing_ide_webview_error(
     )
 }
 
-/// CLI flag that launches this binary directly into the editor, which runs as its own HTML-mode window (FR-L31).
-/// TODO(dioxus-compose#161): open the editor window on the shell's host instead of spawning a
-/// second process. The `Window` element (dioxus-compose#152) is in the pin; an HTML page under a
-/// Compose root is what is missing.
-pub const EDITOR_ARG: &str = "--editor";
-
-/// Parse `--editor <project> [folder]` from an argument list (`std::env::args()`).
-pub fn parse_editor_args<I, S>(args: I) -> Option<EditorTarget>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let var = |name: &str| std::env::var(name).unwrap_or_default();
-    parse_editor_args_with_env(
-        args,
-        var(EDITOR_TICKET_ENV),
-        var(EDITOR_SERVER_ENV),
-        var(EDITOR_COMPUTER_ENV),
-        var(EDITOR_RELAY_ENV),
-        var(EDITOR_OSE_PATH_ENV),
-        VsCodeEnv { session: var(EDITOR_VSCODE_SESSION_ENV) },
-    )
-}
-
-/// Environment variable carrying the DarkPyonix manager's editor ticket of the Ember target's
-/// launch (`ose.ticket`, `FR-W4c` (1), INTENT D55), never argv. The editor sends it as
-/// `Cookie: dpx-editor=<ticket>`; there is no connection token any more.
-pub const EDITOR_TICKET_ENV: &str = "EMBER_EDITOR_TICKET";
-/// Environment variable carrying the editor server's base path at the manager (`ose.path`,
-/// `/ide/ose/`). Empty means the root (the demo's direct OSE).
-pub const EDITOR_OSE_PATH_ENV: &str = "EMBER_EDITOR_OSE_PATH";
-/// Environment variable carrying the ember server's base URL.
-pub const EDITOR_SERVER_ENV: &str = "EMBER_EDITOR_SERVER";
-/// Environment variable carrying the computer id for the terminal relay.
-pub const EDITOR_COMPUTER_ENV: &str = "EMBER_EDITOR_COMPUTER";
-/// Environment variable carrying the server's relay route to the OSE (FR-N9.1), which the
-/// editor dials instead of the endpoint when it is set.
-pub const EDITOR_RELAY_ENV: &str = "EMBER_EDITOR_RELAY";
-/// Environment variable carrying the session whose VS Code launch the editor window's fallback
-/// asks for (`POST /api/sessions/{id}/ide/vscode`, FR-W4c (1c)) when the listing offered VS Code
-/// with no launch, as the current server always does.
-pub const EDITOR_VSCODE_SESSION_ENV: &str = "EMBER_EDITOR_VSCODE_SESSION";
-
-/// The VS Code target the editor window's fallback opens, as it travels in the environment.
-#[derive(Clone, Default, PartialEq, Eq)]
-struct VsCodeEnv {
-    session: String,
-}
-
 /// What the Ember editor window's `VS Code에서 열기` opens when the server is a Code-OSS commit
 /// the editor does not support (SPEC FR-E10, #32).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -767,114 +718,16 @@ impl VsCodeFallback {
             VsCodeFallback::Start { session } => {
                 let session = session.clone();
                 let s = crate::app::services::try_services().ok_or_else(|| "the app is not ready".to_owned())?;
+                // The editor window that asked, for the notice the worker posts.
+                let window = crate::app::open_editors::current();
                 s.rt.spawn(async move {
                     if let Err(e) = start_vscode(session, None).await {
                         tracing::warn!("could not open the VS Code target: {e}");
-                        crate::app::ui::cr::notice::post(format!("VS Code: 열지 못했습니다: {e}"));
+                        crate::app::ui::cr::notice::post_to(window, format!("VS Code: 열지 못했습니다: {e}"));
                     }
                 });
                 Ok(())
             }
-        }
-    }
-}
-
-fn parse_editor_args_with_env<I, S>(
-    args: I,
-    ticket: String,
-    server_url: String,
-    computer: String,
-    relay: String,
-    ose_path: String,
-    vscode: VsCodeEnv,
-) -> Option<EditorTarget>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut it = args.into_iter();
-    while let Some(arg) = it.next() {
-        if arg.as_ref() == EDITOR_ARG {
-            let project = it.next()?.as_ref().to_string();
-            let folder = it
-                .next()
-                .map(|s| s.as_ref().to_string())
-                .unwrap_or_default();
-            let endpoint = it.next().map(|s| s.as_ref().to_string()).unwrap_or_default();
-            return Some(EditorTarget {
-                project,
-                folder,
-                endpoint,
-                ose_path,
-                ticket,
-                server_url,
-                computer,
-                relay,
-                vscode_session: vscode.session,
-            });
-        }
-    }
-    None
-}
-
-/// The `(executable, args)` pair that spawns a separate Ember editor window (FR-L31).
-/// TODO(dioxus-compose#161): replace with an in-process `Window` node (dioxus-compose#152, in
-/// the pin) once an HTML page can sit under the shell's Compose root.
-pub fn editor_command(exe: &Path, project: &str, folder: &str, endpoint: &str) -> (PathBuf, Vec<String>) {
-    (
-        exe.to_path_buf(),
-        vec![
-            EDITOR_ARG.to_string(),
-            project.to_string(),
-            folder.to_string(),
-            endpoint.to_string(),
-        ],
-    )
-}
-
-/// Spawn `exe --editor <project> <folder>` and return without waiting for the window to close.
-pub fn spawn_editor_with(exe: &Path, project: &str, folder: &str) -> std::io::Result<std::process::Child> {
-    spawn_editor_target(exe, &EditorTarget { project: project.into(), folder: folder.into(), ..Default::default() })
-}
-
-/// Spawn an editor with the manager's ticket (and every other launch detail but the project,
-/// folder and demo endpoint) in the child environment, never in argv.
-pub fn spawn_editor_target(exe: &Path, target: &EditorTarget) -> std::io::Result<std::process::Child> {
-    let (bin, args) = editor_command(exe, &target.project, &target.folder, &target.endpoint);
-    // The owner handoff (FR-S12, #1042): a one-time token, recorded with the child's PID.
-    let handoff = crate::app::owner_handoff::new_token();
-    let child = Command::new(bin)
-        .args(args)
-        .env(crate::app::owner_handoff::HANDOFF_ENV, &handoff)
-        .env(EDITOR_TICKET_ENV, &target.ticket)
-        .env(EDITOR_SERVER_ENV, &target.server_url)
-        .env(EDITOR_COMPUTER_ENV, &target.computer)
-        .env(EDITOR_RELAY_ENV, &target.relay)
-        .env(EDITOR_OSE_PATH_ENV, &target.ose_path)
-        .env(EDITOR_VSCODE_SESSION_ENV, &target.vscode_session)
-        .spawn()?;
-    let mut reg = crate::app::owner_handoff::registry().lock().unwrap_or_else(|e| e.into_inner());
-    reg.record(handoff, u64::from(child.id()), std::time::Instant::now());
-    Ok(child)
-}
-
-/// Spawn a new Ember process in `--editor <project> <folder>` mode (FR-L31).
-pub fn spawn_editor_process(project: &str, folder: &str) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    spawn_editor_with(&exe, project, folder).map(|_| ())
-}
-
-/// Run `spawner(project, folder)` and format the user-facing notice string for the result.
-pub fn spawn_editor_notice(
-    project: &str,
-    folder: &str,
-    spawner: impl FnOnce(&str, &str) -> std::io::Result<()>,
-) -> String {
-    match spawner(project, folder) {
-        Ok(()) => "Ember 에디터: 새 창에서 여는 중입니다".to_string(),
-        Err(e) => {
-            tracing::warn!(project = %project, "could not spawn editor window: {e}");
-            format!("Ember 에디터: 열지 못했습니다: {e}")
         }
     }
 }
@@ -1098,7 +951,7 @@ mod tests {
     #[test]
     fn fr_l7_helper_args_parse() {
         assert_eq!(parse_vscode_window_args(["ember-app"]), None);
-        assert_eq!(parse_vscode_window_args(["ember-app", "--editor", "p", "/w"]), None);
+        assert_eq!(parse_vscode_window_args(["ember-app", "--unknown", "p", "/w"]), None);
         let relay = relay_of_launch(&vscode_launch()).unwrap();
         let (_, args) = vscode_window_command(Path::new("ember-app"), "peer:abcd", &relay);
         let env = vscode_window_env(&relay);
@@ -1200,7 +1053,7 @@ mod tests {
         assert_eq!(args, vec![WEBVIEW_EXIT_WITH_PARENT_FLAG]);
         assert_eq!(envs, vec![(IDE_WEBVIEW_URL_ENV, page.clone())]);
         assert!(!args.iter().any(|a| a.contains("/ide/relay/") || a.contains("--relay-path")));
-        for name in ["EMBER_SERVER_TOKEN", EDITOR_TICKET_ENV, VSCODE_WINDOW_TICKET_ENV] {
+        for name in ["EMBER_SERVER_TOKEN", VSCODE_WINDOW_TICKET_ENV] {
             assert!(CREDENTIAL_ENVS.contains(&name), "{name}");
         }
         // The helper itself never builds a webview: the browser engine is an optional dependency
@@ -1392,142 +1245,13 @@ mod tests {
         assert!(err.contains("ember-dir"), "error should include searched sibling directory, got: {err}");
     }
 
-    #[test]
-    fn fr_l31_editor_args_parse_and_spawn_separate_window_process() {
-        assert_eq!(parse_editor_args(["ember"]), None);
-        assert_eq!(parse_editor_args(["ember", "--editor"]), None);
-        assert_eq!(
-            parse_editor_args(["ember", "--editor", "demo-project", "/work/demo"]),
-            Some(EditorTarget {
-                project: "demo-project".into(),
-                folder: "/work/demo".into(),
-                ..Default::default()
-            })
-        );
-        assert_eq!(
-            parse_editor_args(["ember", "--editor", "demo-project"]),
-            Some(EditorTarget {
-                project: "demo-project".into(),
-                folder: String::new(),
-                ..Default::default()
-            })
-        );
-
-        let (exe, args) = editor_command(Path::new("/usr/local/bin/ember"), "ember-core", "/repo", "");
-        assert_eq!(exe, PathBuf::from("/usr/local/bin/ember"));
-        assert_eq!(args, vec!["--editor", "ember-core", "/repo", ""]);
-        assert_eq!(
-            parse_editor_args(std::iter::once("ember".to_string()).chain(args)),
-            Some(EditorTarget {
-                project: "ember-core".into(),
-                folder: "/repo".into(),
-                ..Default::default()
-            })
-        );
-
-        // Verify the spawn path executes a child process cleanly with the `--editor` arguments.
-        #[cfg(unix)]
-        {
-            let mut child = spawn_editor_with(Path::new("/usr/bin/true"), "ember-core", "/repo")
-                .expect("spawn editor process");
-            let status = child.wait().expect("wait for child");
-            assert!(status.success());
-        }
-    }
-
-    #[test]
-    fn fr_l31_editor_connection_arguments_round_trip() {
-        let (_, args) = editor_command(Path::new("ember"), "project", "/work", "localhost:8000");
-        assert!(!args.iter().any(|arg| arg == "secret"));
-        assert!(!args.iter().any(|arg| arg == "http://srv:1" || arg == "node-a"));
-        let target = parse_editor_args_with_env(
-            std::iter::once("ember".to_owned()).chain(args),
-            "secret".into(),
-            "http://srv:1".into(),
-            "node-a".into(),
-            String::new(),
-            String::new(),
-            VsCodeEnv::default(),
-        )
-        .unwrap();
-        assert_eq!(target.endpoint, "localhost:8000");
-        assert_eq!(target.ticket, "secret");
-        assert_eq!(target.server_url, "http://srv:1");
-        assert_eq!(target.computer, "node-a");
-        assert_eq!(target.relay, "");
-    }
-
-    #[test]
-    fn fr_n9_editor_args_carry_the_relay_path_in_the_environment() {
-        let relay = "/api/computers/local/ide/relay/abc";
-        let (_, args) = editor_command(Path::new("ember"), "project", "/work", "");
-        assert!(!args.iter().any(|arg| arg.contains("/ide/relay/")), "the relay path is not in argv");
-        let target = parse_editor_args_with_env(
-            std::iter::once("ember".to_owned()).chain(args),
-            "tk".into(),
-            "peer:abc".into(),
-            "local".into(),
-            relay.into(),
-            "/ide/ose/".into(),
-            VsCodeEnv::default(),
-        )
-        .unwrap();
-        assert_eq!(target.relay, relay);
-        assert_eq!(target.endpoint, "");
-        assert_eq!(EDITOR_RELAY_ENV, "EMBER_EDITOR_RELAY");
-    }
-
-    /// SPEC FR-W4c (1), FR-N9.1, INTENT D55: the editor process gets the manager's path and ticket
-    /// of the Ember target's launch in its environment, never in argv, and no connection token.
-    #[test]
-    fn fr_w4c_editor_process_gets_the_manager_path_and_ticket_in_the_environment() {
-        let (_, args) = editor_command(Path::new("ember"), "project", "/work", "");
-        let target = parse_editor_args_with_env(
-            std::iter::once("ember".to_owned()).chain(args.clone()),
-            "tk-ember".into(),
-            "http://srv:1".into(),
-            "node-a".into(),
-            "/api/computers/node-a/ide/relay/e1".into(),
-            "/ide/ose/".into(),
-            VsCodeEnv::default(),
-        )
-        .unwrap();
-        assert_eq!((target.ose_path.as_str(), target.ticket.as_str()), ("/ide/ose/", "tk-ember"));
-        assert!(!args.iter().any(|a| a.contains("tk-ember") || a.contains("/ide/ose/")));
-        assert!(!format!("{target:?}").contains("tk-ember"), "the ticket never reaches a log");
-        assert_eq!((EDITOR_TICKET_ENV, EDITOR_OSE_PATH_ENV), ("EMBER_EDITOR_TICKET", "EMBER_EDITOR_OSE_PATH"));
-        // The spawn puts both in the child's environment (the source is the contract here: the
-        // child is a real process).
-        let source = include_str!("ide.rs");
-        let spawn = &source[source.find("pub fn spawn_editor_target").unwrap()..];
-        let spawn = &spawn[..spawn.find("\n}\n").unwrap()];
-        for line in [".env(EDITOR_TICKET_ENV, &target.ticket)", ".env(EDITOR_OSE_PATH_ENV, &target.ose_path)",
-            ".env(EDITOR_VSCODE_SESSION_ENV, &target.vscode_session)"] {
-            assert!(spawn.contains(line), "{line}");
-        }
-        assert!(!spawn.contains("EMBER_EDITOR_TOKEN"));
-    }
-
     /// SPEC FR-E10 (#32), FR-W4c (1c), #1184: the editor window's fallback asks the server for
-    /// the session's VS Code launch. The session travels in the environment, never argv; a
-    /// listing's relay launch or `url` is never carried to the editor.
+    /// the session's VS Code launch; a listing's relay launch or `url` is never carried to the
+    /// editor.
     #[test]
     fn fr_e10_fallback_asks_for_the_sessions_launch() {
-        let (_, editor_args) = editor_command(Path::new("ember"), "p", "/w", "");
-        assert!(!editor_args.iter().any(|a| a == "s1"), "the session is not in argv");
-        let parsed = parse_editor_args_with_env(
-            std::iter::once("ember".to_owned()).chain(editor_args),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            VsCodeEnv { session: "s1".into() },
-        )
-        .unwrap();
-        assert_eq!(parsed.vscode_session, "s1");
-        assert_eq!(EDITOR_VSCODE_SESSION_ENV, "EMBER_EDITOR_VSCODE_SESSION");
-        assert_eq!(VsCodeFallback::for_editor(&parsed), Some(VsCodeFallback::Start { session: "s1".into() }));
+        let start = EditorTarget { vscode_session: "s1".into(), ..Default::default() };
+        assert_eq!(VsCodeFallback::for_editor(&start), Some(VsCodeFallback::Start { session: "s1".into() }));
         assert_eq!(VsCodeFallback::for_editor(&EditorTarget::default()), None);
         let blank = EditorTarget { vscode_session: "  ".into(), ..Default::default() };
         assert_eq!(VsCodeFallback::for_editor(&blank), None);

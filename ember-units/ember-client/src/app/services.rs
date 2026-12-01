@@ -351,6 +351,8 @@ pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     let ui = &test_services().ui;
     ui.new_session.set(None);
     ui.notice.set(None);
+    ui.editor_notices.set(Default::default());
+    ui.editors.set(Vec::new());
     ui.route.set(crate::app::ui::Route::Projects);
     guard
 }

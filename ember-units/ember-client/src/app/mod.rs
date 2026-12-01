@@ -11,6 +11,8 @@
 //! - [`bridge`]: client changes → UI signals.
 //! - [`model`]: pure view models (tested).
 //! - [`owner_claim`]: the owner-presence claim at start (FR-S12, #842).
+//! - [`open_editors`]: the editor windows of the shell process and their per-window state
+//!   (FR-L31).
 //! - [`self_update`]: the Velopack startup hook and the update check (NFR-R2, #880).
 //! - [`ui`]: the screens.
 
@@ -27,8 +29,8 @@ pub mod editor_host;
 pub mod editor_reach;
 pub mod ide;
 pub mod model;
+pub mod open_editors;
 pub mod owner_claim;
-pub mod owner_handoff;
 pub mod prefs;
 pub mod self_update;
 pub mod services;
@@ -38,9 +40,7 @@ pub mod terminal_list;
 pub mod terminal_stream;
 pub mod ui;
 
-use std::sync::{Arc, Mutex, OnceLock};
-
-use dioxus_compose::prelude::*;
+use std::sync::{Arc, Mutex};
 
 use crate::core::Client;
 
@@ -215,39 +215,13 @@ fn server_choice_from_env(prefs: &prefs::Prefs) -> Result<Option<device_link::Pe
     )
 }
 
-/// The desktop windows: the standalone editor, the component gallery or the shell.
+/// The desktop windows: the component gallery or the shell, whose process also holds every
+/// editor window (FR-L31).
 fn open_window() {
-    if let Some(target) = ide::parse_editor_args(std::env::args()) {
-        // Separate IDE window (FR-L31): `--editor <project> <folder>` opens the editor as its own
-        // window in its own process: a Compose root with the HTML page in an `HtmlView`.
-        // `EMBER_CR_SIZE=1100x400` opens a check window of that size beside the owner's.
-        let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
-            .ok()
-            .and_then(|v| {
-                let (w, h) = v.split_once('x')?;
-                Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
-            })
-            .unwrap_or((1280, 820));
-        // The opened size stands in for a size the renderer has not reported yet (FR-L10.3, FR-L31.41).
-        ui::window_size::record_opened(f32::from(w), f32::from(h));
-        let title: &'static str = Box::leak(format!("{} - Ember", target.project).into_boxed_str());
-        services().ui.standalone_editor.set(true);
-        services().ui.editor.set(Some(target));
-        // The editor window sends owner routes too (FR-S12, #1042): it claims like the shell,
-        // naming the token its shell handed it, so the shell approves it without a sheet.
-        if claims_owner(Launch::Editor) {
-            start_owner_claim(owner_handoff::claim_name(owner_handoff::own_token()));
-        }
-        // A Compose root holding the editor page in an `HtmlView` (#301): the window's chrome and
-        // size come from the Compose side, and the code editor and diff editor (WidgetViews inside
-        // the page) get their events through the root since dioxus-compose a64f3b92 (#161).
-        launch_builder()
-            .with_window(ui::cr::shell::window_chrome(Window::new().with_title(title).with_size(w, h)))
-            .launch(ui::editor_workbench::view::EditorRoot);
-    } else if let Some(pref) = ui::cr::gallery::requested() {
+    if let Some(pref) = ui::cr::gallery::requested() {
         // Phase 1 review window (#220): the compose-rust components, no app.
         if claims_owner(Launch::Gallery) {
-            start_owner_claim(owner_claim::CLAIMANT_NAME.to_string());
+            start_owner_claim();
         }
         ui::cr::gallery::launch(pref);
     } else {
@@ -255,7 +229,7 @@ fn open_window() {
         // shell. `EMBER_CR_SHELL` still overrides the initial theme preference when set.
         bridge::start_shared();
         if claims_owner(Launch::Shell) {
-            start_owner_claim(owner_claim::CLAIMANT_NAME.to_string());
+            start_owner_claim();
         }
         start_self_update();
         let pref = ui::cr::shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
@@ -266,26 +240,22 @@ fn open_window() {
 /// Which desktop window a process opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Launch {
-    /// The compose-rust shell.
+    /// The compose-rust shell, with the editor windows it opens.
     Shell,
-    /// The separate editor window (`--editor`).
-    Editor,
     /// The component gallery (review captures, no app).
     Gallery,
 }
 
-/// Whether a process that opens `launch` claims the owner key (FR-S12, #1042): the shell and the
-/// separate editor window do, because both send owner routes; the gallery reaches no server.
+/// Whether a process that opens `launch` claims the owner key (FR-S12, #842): the shell does,
+/// because it and its editor windows send owner routes; the gallery reaches no server.
 fn claims_owner(launch: Launch) -> bool {
-    matches!(launch, Launch::Shell | Launch::Editor)
+    matches!(launch, Launch::Shell)
 }
 
 /// Claims the owner key for a real server on this computer (FR-S12, #842) and keeps the claim
 /// for the life of the app. Nothing in demo mode, over the transport, or for a server
-/// elsewhere. The separate editor window (`--editor`) claims too (#1042) under `name`, which
-/// carries the token its shell handed it ([`owner_handoff`]); the shell approves that claim
-/// without a sheet. Without a token, or a shell that holds no key, it waits.
-fn start_owner_claim(name: String) {
+/// elsewhere. The editor windows are this process's, so they send the key the shell holds.
+fn start_owner_claim() {
     let s = services();
     let api = s.client.api();
     let endpoint = crate::core::owner::OwnerEndpoint::from_env();
@@ -295,13 +265,18 @@ fn start_owner_claim(name: String) {
     #[cfg(any(unix, windows))]
     if let Some(endpoint) = endpoint {
         let hooks = Arc::new(AppClaimHooks { api: api.clone() });
-        owner_claim::install(owner_claim::spawn(s.rt.handle(), endpoint, name, hooks, owner_claim::Backoff::default()));
+        owner_claim::install(owner_claim::spawn(
+            s.rt.handle(),
+            endpoint,
+            owner_claim::CLAIMANT_NAME.to_string(),
+            hooks,
+            owner_claim::Backoff::default(),
+        ));
     }
 }
 
-/// The update check (NFR-R2, #880): once at start of the main shell process, on the
-/// runtime's blocking pool. The separate editor window (`--editor`) never checks. A build
-/// Velopack did not install shows that in 설정 and checks nothing.
+/// The update check (NFR-R2, #880): once at start of the shell process, on the runtime's
+/// blocking pool. A build Velopack did not install shows that in 설정 and checks nothing.
 fn start_self_update() {
     let feed = self_update::feed_from_env();
     let backend = self_update::open_backend(&feed);
@@ -328,16 +303,12 @@ impl owner_claim::ClaimHooks for AppClaimHooks {
     fn notice(&self, text: String) {
         ui::cr::notice::post(text);
     }
-
-    fn handoff(&self, pid: u64, name: &str) -> bool {
-        let mut reg = owner_handoff::registry().lock().unwrap_or_else(|e| e.into_inner());
-        reg.take(pid, name, std::time::Instant::now())
-    }
 }
 
 /// Flush the current state before the process exits or the window loop returns.
 pub(crate) fn shutdown() -> i32 {
-    // The unsaved buffers of an editor window first (hot exit, FR-L31.6a): nothing else here needs them.
+    // The unsaved buffers of every editor window still open first (hot exit, FR-L31.6a): nothing
+    // else here needs them.
     editor_backup::flush_on_exit();
     let s = services();
     // A save still on the wire finishes (bounded) before the process ends and cuts it off.
@@ -373,29 +344,20 @@ fn flush_before_exit(
     0
 }
 
-fn launch_builder() -> LaunchBuilder {
-    // Used by the separate editor window only (FR-L31).
-    LaunchBuilder::new()
-        // The toolkit's own widgets follow the saved System / Light / Dark choice (FR-L28).
-        .with_theme(
-            // Inter, then Pretendard, for prose, JetBrains Mono for Mono, and the code panel
-            // in `surface` (design review 2026-11-13 A1).
-            ui::fonts::editor_theme(services().initial_prefs.theme.color_scheme()),
-        )
-        .with_window(Window::new().with_title("Ember"))
-}
-
 #[cfg(test)]
 mod shutdown_tests {
-    /// Set in the child process of [`fr_l31_1_closing_the_editor_runs_shutdown_and_exits`]: the
-    /// data folder its services use.
+    /// Set in the child process of [`fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown`]:
+    /// the data folder its services use.
     const CHILD_DIR: &str = "EMBER_TEST_CLOSE_EDITOR_DIR";
+    /// What the child prints once closing the editor has returned.
+    const STILL_RUNNING: &str = "still running after the editor closed";
 
-    /// The child half: services on their own data folder, a standalone editor window, a pref
-    /// changed in memory only, then 에디터 닫기. `close_editor` exits the process.
+    /// The child half: services on their own data folder, an editor window open in the shell,
+    /// a pref changed in memory only, then 에디터 닫기, which closes that window and returns.
+    /// The process then ends the way the launch ends it when its last window closes.
     #[test]
-    #[ignore = "run by fr_l31_1_closing_the_editor_runs_shutdown_and_exits in a child process"]
-    fn fr_l31_1_child_closes_the_editor() {
+    #[ignore = "run by fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown in a child process"]
+    fn fr_l31_1_child_closes_an_editor_then_its_last_window() {
         let Ok(dir) = std::env::var(CHILD_DIR) else { return };
         let data = std::path::PathBuf::from(dir);
         let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data), None);
@@ -411,24 +373,27 @@ mod shutdown_tests {
             ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
             initial_prefs,
         });
-        s.ui.standalone_editor.set(true);
+        s.ui.open_editor("ember".into(), "/work/ember".into());
         // In memory only (`update_prefs` would save at once): only the exit path writes it.
         let mut prefs = s.ui.prefs.get_untracked();
         prefs.keymap = crate::app::ui::keymap::Keymap::JetBrains;
         s.ui.prefs.set(prefs);
-        s.ui.close_editor();
-        unreachable!("closing a standalone editor exits the process");
+        let key = s.ui.editors.get_untracked()[0].key;
+        s.ui.close_editor_key(key);
+        assert!(s.ui.editors.get_untracked().is_empty());
+        eprintln!("{STILL_RUNNING}");
+        std::process::exit(crate::app::shutdown());
     }
 
     #[test]
-    fn fr_l31_1_closing_the_editor_runs_shutdown_and_exits() {
+    fn fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown() {
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         // The libtest name is the module path without the crate name (`app::shutdown_tests::...`
         // since the client crates merged), so derive it rather than hard-code it.
         let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
-        let child = format!("{module}::fr_l31_1_child_closes_the_editor");
+        let child = format!("{module}::fr_l31_1_child_closes_an_editor_then_its_last_window");
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
             .env(CHILD_DIR, dir.path())
@@ -436,9 +401,9 @@ mod shutdown_tests {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
-        assert!(!stderr.contains("unreachable"), "{stderr}");
+        assert!(stderr.contains(STILL_RUNNING), "closing the editor ended the process: {stderr}");
         let saved = crate::app::prefs::load(&dir.path().join("prefs.json"));
-        assert_eq!(saved.keymap, crate::app::ui::keymap::Keymap::JetBrains, "prefs were not flushed on close");
+        assert_eq!(saved.keymap, crate::app::ui::keymap::Keymap::JetBrains, "prefs were not flushed at exit");
     }
 
     #[test]
@@ -465,11 +430,42 @@ mod shutdown_tests {
 mod launch_tests {
     use super::*;
 
-    /// The separate editor window claims the owner key like the shell (FR-S12, #1042).
+    /// The shell claims the owner key; its editor windows are the same process and send the key
+    /// it holds (FR-S12, FR-L31). The gallery reaches no server.
     #[test]
-    fn fr_s12_the_editor_window_claims_too() {
+    fn fr_s12_the_shell_claims_and_the_gallery_does_not() {
         assert!(claims_owner(Launch::Shell));
-        assert!(claims_owner(Launch::Editor));
         assert!(!claims_owner(Launch::Gallery));
+    }
+
+    /// No code path starts this app again to open an editor: the editor is a window of the shell
+    /// process (FR-L31). Every source file of the crate is read, tests included, for the old
+    /// process flag and the owner handoff that went with it.
+    #[test]
+    fn fr_l31_no_code_path_spawns_an_editor_process() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 50, "the crate's sources were not found: {}", files.len());
+        let flag = concat!("\"--", "editor\"");
+        let banned = [flag, concat!("spawn_", "editor"), concat!("owner_", "handoff"), concat!("EDITOR", "_ARG"), concat!("standalone", "_editor"), concat!("HANDOFF", "_ENV")];
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            for word in banned {
+                assert!(!source.contains(word), "{} still has {word}", file.display());
+            }
+            if source.contains("current_exe") {
+                assert!(!source.contains(concat!("--", "editor ")), "{} starts the app as an editor", file.display());
+            }
+        }
     }
 }

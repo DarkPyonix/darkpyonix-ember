@@ -445,7 +445,7 @@ mod grid {
     #[test]
     fn fr_l31_closed_bottom_row_is_zero_high() {
         let g = editor_grid_style(true, false);
-        assert!(g.contains("grid-template-rows:52px minmax(0,1fr) 0 var(--sbh)"), "{g}");
+        assert!(g.contains("grid-template-rows:var(--toph) minmax(0,1fr) 0 var(--sbh)"), "{g}");
     }
 
     #[test]
@@ -466,7 +466,7 @@ mod grid {
 #[test]
 fn fr_l31_maximized_bottom_window_collapses_the_editor_row() {
     let g = ember_client::app::ui::editor::editor_grid_style_maximized();
-    assert!(g.contains("grid-template-rows:52px 0 minmax(0,1fr) var(--sbh)"), "{g}");
+    assert!(g.contains("grid-template-rows:var(--toph) 0 minmax(0,1fr) var(--sbh)"), "{g}");
     assert!(!g.contains("grid-template-columns"), "{g}");
 }
 
@@ -508,7 +508,7 @@ mod title_strip {
         assert!(!compact.contains("100vh-76px"), "a stylesheet still takes 76px out of the viewport height");
         assert!(!compact.contains("var(--sbh)+76px"), "a stylesheet still adds 76px above the status bar");
         // The mockup's own rule places the overlaid left tool window down to the status bar.
-        assert!(compact.contains("top:52px;bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
+        assert!(compact.contains("top:var(--toph);bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
     }
 
     // #301: the error message clears the title strip the window reports, not a fixed height.

@@ -63,7 +63,7 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 ide-webview = ["dep:wry", "dep:tao", "ember-platform/webview", "tracing-subscriber/smallvec", "tracing-subscriber/tracing-log", "tracing-subscriber/std"]
 
 [dependencies]
-# The one-time token the shell hands its editor windows (SPEC FR-S12, #1042).
+# Random bytes for the gateway's tokens.
 getrandom = "0.3"
 # The UI toolkit. Base screens are written on compose-rust directly; IDE screens use
 # dioxus-compose (SPEC §L, INTENT D9). A git dependency rather than a path one so the manifest
@@ -78,8 +78,8 @@ getrandom = "0.3"
 # the one that dioxus-compose rev pins (9171cd5c: schema turn 3 with the app shell, sheet detents,
 # backdrop, floating navigation, menu entries and BackRequested; renderer schema 0x7ad61ec8fb100cee),
 # so the lock has one compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "9171cd5c2abc04e448a135acc1183236d0860097", default-features = false }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "a40d3a703eb75eac733ac371c694078724cf701f" }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "1fa8bee9989080fe93731ac448c330d5ae764896" }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

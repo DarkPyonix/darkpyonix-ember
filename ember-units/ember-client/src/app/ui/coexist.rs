@@ -12,6 +12,7 @@ use crate::app::model::{self, RowContext};
 use crate::app::prefs::Prefs;
 use crate::core::api::{Account, ChatGptAccount};
 use crate::app::services::{save_prefs, services, try_services};
+use crate::app::open_editors::{self, OpenEditor};
 use crate::app::ui::editor::EditorTarget;
 use crate::app::ui::shell::NavMenu;
 use crate::app::ui::theme::ThemePref;
@@ -129,12 +130,17 @@ pub struct SharedUi {
     pub show_archived: MutableState<bool>,
     /// The menu chosen in the shell (FR-L10). A cold start lands on Home (D26).
     pub menu: MutableState<NavMenu>,
-    /// `Some` while the Ember 에디터 screen is open (FR-L31); it replaces the shell.
-    pub editor: MutableState<Option<EditorTarget>>,
+    /// The open Ember 에디터 windows, oldest first (FR-L31): the shell composes one window per
+    /// editor, in this process.
+    pub editors: MutableState<Vec<OpenEditor>>,
     /// System / Light / Dark choice (FR-L28).
     pub theme_pref: MutableState<ThemePref>,
-    /// The latest message for the user, posted from any thread (see `cr::notice`).
+    /// The latest message for the user in the shell's window, posted from any thread (see
+    /// `cr::notice`).
     pub notice: MutableState<Option<(u64, String)>>,
+    /// The latest message of each editor window, by window id: a notice an editor posts shows in
+    /// that editor's window (see `cr::notice`).
+    pub editor_notices: MutableState<std::collections::HashMap<u32, (u64, String)>>,
     /// A phone screen shows a detail view (an open room): the shell hides its top-right menu
     /// there (`body.view-detail .phonemenu { display: none }`).
     pub detail_open: MutableState<bool>,
@@ -142,9 +148,6 @@ pub struct SharedUi {
     /// screen picks the project. Not a menu: it opens from the project settings sheet and
     /// replaces the content with a back button (INTENT D26, #503).
     pub characters: MutableState<Option<String>>,
-    /// `true` when this process was launched directly with `--editor <project> <folder>`, so
-    /// closing the editor exits the process instead of leaving a blank window.
-    pub standalone_editor: MutableState<bool>,
     /// The owner claim (FR-S12, #842), written by the claim driver from a worker. Holds no key.
     pub owner_claim: MutableState<crate::app::owner_claim::ClaimView>,
     /// The claim prompt the user dismissed (`owner_claim::prompt_key`); a new attempt, a new
@@ -175,12 +178,12 @@ impl SharedUi {
             new_session: mutable_state_of(None),
             show_archived: mutable_state_of(false),
             menu: mutable_state_of(initial_menu()),
-            editor: mutable_state_of(None),
+            editors: mutable_state_of(Vec::new()),
             theme_pref: mutable_state_of(theme),
             notice: mutable_state_of(None),
+            editor_notices: mutable_state_of(Default::default()),
             detail_open: mutable_state_of(false),
             characters: mutable_state_of(None),
-            standalone_editor: mutable_state_of(false),
             owner_claim: mutable_state_of(Default::default()),
             owner_claim_dismissed: mutable_state_of(None),
             self_update: mutable_state_of(crate::app::self_update::UpdateState::NotInstalled),
@@ -255,23 +258,22 @@ impl SharedUi {
         }
     }
 
-    /// Open the Ember 에디터 for a project in its own window (FR-L7, FR-L31).
-    /// TODO(dioxus-compose#161): open the editor window in the same process instead of spawning
-    /// `--editor <project> <folder>`. The `Window` element (dioxus-compose#152) is in the pin; the
-    /// shell is a Compose root and the editor an HTML page, and a Compose root does not yet deliver
-    /// events to the editor's `WidgetView`s inside an `HtmlView` (#161; see `open_window` in lib.rs).
+    /// Open the Ember 에디터 for a project in a window of its own, in this process (FR-L7,
+    /// FR-L31).
     pub fn open_editor(&self, project: String, folder: String) {
         self.open_editor_connection(crate::app::ide::EditorConnection { project, folder, ..Default::default() });
     }
 
     /// Open an editor with the remote connection when one is available: the relay route, the
     /// DarkPyonix manager's path and ticket (FR-W4c (1), INTENT D55), or the demo's endpoint.
+    /// The shell composes a window for it. An editor already open on the same project, folder
+    /// and computer is brought forward instead of opening a second window.
     pub fn open_editor_connection(&self, c: crate::app::ide::EditorConnection) {
         // The VS Code target travels as the session whose launch the button asks for (SPEC
         // FR-E10, FR-W4c (1c)).
         let mut target = EditorTarget {
-            project: c.project.clone(),
-            folder: c.folder.clone(),
+            project: c.project,
+            folder: c.folder,
             endpoint: c.endpoint.unwrap_or_default(),
             ose_path: c.ose_path.unwrap_or_default(),
             ticket: c.ticket.unwrap_or_default(),
@@ -283,59 +285,52 @@ impl SharedUi {
         if let Some(crate::app::ide::VsCodeFallback::Start { session }) = c.vscode {
             target.vscode_session = session;
         }
-        let (project, folder) = (c.project, c.folder);
-        #[cfg(not(test))]
-        let spawn_target = target.clone();
-        self.editor.set(Some(target));
-        if crate::app::services::try_services().is_some() {
-            #[cfg(not(test))]
-            let notice = crate::app::ide::spawn_editor_notice(&project, &folder, move |_, _| {
-                let exe = std::env::current_exe()?;
-                crate::app::ide::spawn_editor_target(&exe, &spawn_target).map(|_| ())
-            });
-            #[cfg(test)]
-            let notice = crate::app::ide::spawn_editor_notice(&project, &folder, |_, _| Ok(()));
-            crate::app::ui::cr::notice::post(notice);
+        self.open_editor_target(target);
+    }
+
+    /// Adds an editor for `target`, or raises the one already showing it. Returns its key.
+    pub fn open_editor_target(&self, target: EditorTarget) -> u64 {
+        let mut editors = self.editors.get_untracked();
+        if let Some(open) = editors.iter_mut().find(|e| e.shows(&target)) {
+            open.focus += 1;
+            let key = open.key;
+            self.editors.set(editors);
+            return key;
+        }
+        let editor = OpenEditor::new(target);
+        let key = editor.key;
+        editors.push(editor);
+        self.editors.set(editors);
+        key
+    }
+
+    /// Close the editor in `window` (the window an editor page runs in,
+    /// [`open_editors::current`]). Only that editor goes; the shell and the other editors stay.
+    pub fn close_editor(&self, window: u32) {
+        match open_editors::editor_in(window) {
+            Some(editor) => self.close_editor_key(editor.key),
+            // A window the shell never composed (Android's one window, a test without a
+            // renderer): the newest editor is the one on screen.
+            None => {
+                if let Some(key) = self.editors.get_untracked().last().map(|e| e.key) {
+                    self.close_editor_key(key);
+                }
+            }
         }
     }
 
-    /// Testable core of [`SharedUi::open_editor`]: records the [`EditorTarget`] and, when
-    /// `Services` is installed, runs `spawner(&project, &folder)` and posts the corresponding
-    /// user notice.
-    pub fn open_editor_with(
-        &self,
-        project: String,
-        folder: String,
-        spawner: impl FnOnce(&str, &str) -> std::io::Result<()>,
-    ) -> Option<String> {
-        let target = Some(EditorTarget {
-            project: project.clone(),
-            folder: folder.clone(),
-            ..Default::default()
-        });
-        self.editor.set(target);
-        if crate::app::services::try_services().is_some() {
-            let notice = crate::app::ide::spawn_editor_notice(&project, &folder, spawner);
-            crate::app::ui::cr::notice::post(notice.clone());
-            // The text that was posted: the shared notice signal is written by worker threads too, so a
-            // reader of the signal can see someone else's message instead.
-            return Some(notice);
+    /// Close the editor `key`: its unsaved buffers are written to its backup first (hot exit,
+    /// FR-L31.6a), then the shell stops composing its window, which drops its tree. Never ends
+    /// the process.
+    pub fn close_editor_key(&self, key: u64) {
+        if let Some(window) = open_editors::window_of(key) {
+            crate::app::editor_backup::flush_window(window);
         }
-        None
-    }
-
-    pub fn close_editor(&self) {
-        self.close_editor_with(|| std::process::exit(crate::app::shutdown()));
-    }
-
-    /// Close the Ember 에디터 screen; when this process was launched directly with
-    /// `--editor <project> <folder>` (`standalone_editor` is true), closing the editor exits the
-    /// window process instead of leaving a blank window behind.
-    pub fn close_editor_with(&self, on_exit_standalone: impl FnOnce()) {
-        let standalone = self.standalone_editor.get_untracked();
-        self.editor.set(None);
-        if standalone {
-            on_exit_standalone();
+        let mut editors = self.editors.get_untracked();
+        let before = editors.len();
+        editors.retain(|e| e.key != key);
+        if editors.len() != before {
+            self.editors.set(editors);
         }
     }
 
@@ -404,7 +399,7 @@ mod tests {
             relay: Some("/api/computers/node-a/ide/relay/l1".into()),
             vscode: Some(crate::app::ide::VsCodeFallback::Start { session: "s1".into() }),
         });
-        let target = ui.editor.get_untracked().unwrap();
+        let target = ui.editors.get_untracked().last().expect("an editor").target.clone();
         assert_eq!(target.vscode_session, "s1");
         assert_eq!(target.relay, "/api/computers/node-a/ide/relay/l1");
         assert_eq!((target.server_url.as_str(), target.computer.as_str()), ("http://srv:1", "node-a"));
@@ -417,7 +412,7 @@ mod tests {
         let ui = SharedUi::new(Prefs::default());
         assert_eq!(ui.menu.get_untracked(), NavMenu::Home);
         assert_eq!(ui.route.get_untracked(), Route::Projects);
-        assert_eq!(ui.editor.get_untracked(), None);
+        assert!(ui.editors.get_untracked().is_empty());
         assert_eq!(ui.theme_pref.get_untracked(), ThemePref::System);
 
         ui.open_conversation("sess-42");
@@ -432,56 +427,97 @@ mod tests {
         assert_eq!(ui.menu.get_untracked(), NavMenu::Projects);
 
         ui.open_editor("ember".to_string(), "/workspace/ember".to_string());
-        assert_eq!(
-            ui.editor.get_untracked(),
-            Some(EditorTarget {
-                project: "ember".to_string(),
-                folder: "/workspace/ember".to_string(),
-                ..Default::default()
-            })
+        let editors = ui.editors.get_untracked();
+        assert_eq!(editors.len(), 1);
+        assert!(
+            editors[0].target
+                == EditorTarget {
+                    project: "ember".to_string(),
+                    folder: "/workspace/ember".to_string(),
+                    ..Default::default()
+                }
         );
-        ui.close_editor();
-        assert_eq!(ui.editor.get_untracked(), None);
+        ui.close_editor_key(editors[0].key);
+        assert!(ui.editors.get_untracked().is_empty());
 
         ui.set_theme_pref(ThemePref::Dark);
         assert_eq!(ui.theme_pref.get_untracked(), ThemePref::Dark);
         assert_eq!(ui.prefs.get_untracked().theme, ThemePref::Dark);
-
-        // Standalone `--editor` mode exits when `close_editor_with` is called; normal mode does not.
-        let mut exited = false;
-        ui.close_editor_with(|| exited = true);
-        assert!(!exited);
-        ui.standalone_editor.set(true);
-        ui.close_editor_with(|| exited = true);
-        assert!(exited);
-        ui.standalone_editor.set(false);
     }
 
+    fn connection(project: &str, folder: &str, computer: &str) -> crate::app::ide::EditorConnection {
+        crate::app::ide::EditorConnection {
+            project: project.into(),
+            folder: folder.into(),
+            computer: Some(computer.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Opening an editor adds a window to this process's shell and starts no process: nothing
+    /// spawns and no "새 창에서 여는 중" notice is posted (FR-L31).
     #[test]
-    fn fr_l31_open_editor_with_spawns_and_posts_success_or_error_notice() {
+    fn fr_l31_editor_opens_a_window_in_the_shell_process() {
         let _guard = crate::app::services::test_guard();
         let ui = shared_ui();
-        let mut spawned: Option<(String, String)> = None;
-        let posted = ui.open_editor_with("demo-project".into(), "/work/demo".into(), |p, f| {
-            spawned = Some((p.to_string(), f.to_string()));
-            Ok(())
-        });
-        assert_eq!(
-            spawned,
-            Some(("demo-project".to_string(), "/work/demo".to_string()))
-        );
-        assert_eq!(posted, Some("Ember 에디터: 새 창에서 여는 중입니다".to_string()));
+        ui.open_editor_connection(connection("demo-project", "/work/demo", "node-a"));
+        let editors = ui.editors.get_untracked();
+        assert_eq!(editors.len(), 1);
+        assert_eq!(editors[0].target.project, "demo-project");
+        assert_eq!(editors[0].focus, 0);
+        assert_eq!(ui.notice.get_untracked(), None, "opening an editor says nothing: its window is the answer");
+        // No code path is left that starts the app again for an editor.
+        let source = include_str!("coexist.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!source.contains("current_exe"));
+        assert!(!source.contains(concat!("spawn_", "editor")));
+    }
 
-        let posted = ui
-            .open_editor_with("demo-project".into(), "/work/demo".into(), |_, _| {
-                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no binary"))
-            })
-            .unwrap_or_default();
-        assert!(
-            posted.starts_with("Ember 에디터: 열지 못했습니다:"),
-            "unexpected error notice: {posted}"
-        );
-        ui.close_editor();
+    /// Two projects are two editors, each its own window; the same project, folder and computer
+    /// again raises the one already open (FR-L31).
+    #[test]
+    fn fr_l31_two_editors_are_two_windows() {
+        let ui = SharedUi::new(Prefs::default());
+        ui.open_editor_connection(connection("a", "/w/a", "node-a"));
+        ui.open_editor_connection(connection("b", "/w/b", "node-a"));
+        let editors = ui.editors.get_untracked();
+        assert_eq!(editors.len(), 2);
+        assert_ne!(editors[0].key, editors[1].key);
+        // The same folder on another computer is another editor.
+        ui.open_editor_connection(connection("a", "/w/a", "node-b"));
+        assert_eq!(ui.editors.get_untracked().len(), 3);
+        // The same one again: no second window, the first is brought forward.
+        ui.open_editor_connection(connection("a", "/w/a", "node-a"));
+        let again = ui.editors.get_untracked();
+        assert_eq!(again.len(), 3);
+        assert_eq!(again[0].key, editors[0].key);
+        assert_eq!(again[0].focus, 1);
+        assert_eq!(again[1].focus, 0);
+    }
+
+    /// Closing one editor removes only its window; the shell and the other editors stay, and the
+    /// process goes on (FR-L31, FR-L31.1).
+    #[test]
+    fn fr_l31_closing_an_editor_closes_only_its_window() {
+        let ui = SharedUi::new(Prefs::default());
+        let a = ui.open_editor_target(EditorTarget { project: "a".into(), folder: "/a".into(), ..Default::default() });
+        let b = ui.open_editor_target(EditorTarget { project: "b".into(), folder: "/b".into(), ..Default::default() });
+        let c = ui.open_editor_target(EditorTarget { project: "c".into(), folder: "/c".into(), ..Default::default() });
+        // The window an editor page runs in names the editor its close path closes.
+        crate::app::open_editors::register(9_301, ui.editors.get_untracked()[1].clone());
+        ui.close_editor(9_301);
+        let left: Vec<u64> = ui.editors.get_untracked().iter().map(|e| e.key).collect();
+        assert_eq!(left, vec![a, c]);
+        // The window's own close request closes by key.
+        ui.close_editor_key(a);
+        let left: Vec<u64> = ui.editors.get_untracked().iter().map(|e| e.key).collect();
+        assert_eq!(left, vec![c]);
+        // Closing an editor that is already gone changes nothing.
+        ui.close_editor_key(b);
+        assert_eq!(ui.editors.get_untracked().len(), 1);
+        crate::app::open_editors::unregister(9_301);
+        // Still running: this test would not get here if a close ended the process.
+        ui.close_editor_key(c);
+        assert!(ui.editors.get_untracked().is_empty());
     }
 
     fn has_text(mutations: &[Mutation<'_>], expected: &str) -> bool {

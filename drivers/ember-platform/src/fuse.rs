@@ -1,6 +1,6 @@
 //! A filesystem served from this process through FUSE (feature `fuse`, SPEC `FR-D3`, `FR-X2`).
 //!
-//! A unit implements [`Filesystem`] (`crate::vfs`: inode numbers, attributes, errno values) and [`mount`]s it
+//! A unit implements [`Filesystem`] (inode numbers, attributes, errno values) and [`mount`]s it
 //! at a directory. On Linux this goes through the `fuser` crate and the setuid `fusermount3`
 //! helper (Debian / Raspberry Pi OS package `fuse3`); no root is needed when the mount point is
 //! owned by this user. Elsewhere [`AVAILABLE`] is false and [`mount`] answers `Unsupported`.
@@ -14,17 +14,92 @@
 //! Written against `fuser` 0.18.0 (`Filesystem` with `&self` methods and `INodeNo` /
 //! `FileHandle` newtypes), read from the published crate source; **not compiled**.
 
+use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::runtime::Handle;
 
-use crate::vfs::Filesystem;
-
 /// Whether [`mount`] can mount on this OS (Linux).
 pub const AVAILABLE: bool = crate::os::CURRENT.is_linux();
+
+/// The inode number of the root directory.
+pub const ROOT: u64 = 1;
+
+/// What an inode is. Anything that is not a directory or a symlink is shown as a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Dir,
+    Symlink,
+}
+
+/// An inode's attributes. Ownership is always this process's user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attr {
+    pub id: u64,
+    pub kind: Kind,
+    pub size: u64,
+    /// Permission bits only (no file type bits).
+    pub perm: u32,
+    pub nlink: u32,
+    pub atime_ms: u64,
+    pub mtime_ms: u64,
+    pub ctime_ms: u64,
+}
+
+/// A time to set: now, or milliseconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetTime {
+    Now,
+    UnixMs(u64),
+}
+
+/// The attributes a `setattr` or `create` asks to change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetAttr {
+    pub perm: Option<u32>,
+    pub size: Option<u64>,
+    pub atime: Option<SetTime>,
+    pub mtime: Option<SetTime>,
+}
+
+/// An errno value (`libc::EIO` and so on) a failed operation answers.
+pub type Errno = i32;
+
+/// The operations a mounted filesystem answers. Inodes are numbers the filesystem hands out;
+/// [`ROOT`] is the root directory. Reads and writes go by inode (no open file state).
+pub trait Filesystem: Send + Sync + 'static {
+    /// The name shown as the mount's source (`<label>` in `mount` output).
+    fn label(&self) -> String;
+    fn lookup(&self, parent: u64, name: &OsStr) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn getattr(&self, id: u64) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn setattr(&self, id: u64, set: SetAttr) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn readlink(&self, id: u64) -> impl Future<Output = Result<PathBuf, Errno>> + Send;
+    fn mkdir(&self, parent: u64, name: &OsStr, perm: Option<u32>) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    /// Remove a file, symlink or empty directory.
+    fn remove(&self, parent: u64, name: &OsStr) -> impl Future<Output = Result<(), Errno>> + Send;
+    fn symlink(&self, parent: u64, name: &OsStr, target: &Path) -> impl Future<Output = Result<Attr, Errno>> + Send;
+    fn rename(&self, parent: u64, name: &OsStr, new_parent: u64, new_name: &OsStr) -> impl Future<Output = Result<(), Errno>> + Send;
+    fn read(&self, id: u64, offset: u64, size: u32) -> impl Future<Output = Result<Vec<u8>, Errno>> + Send;
+    fn write(&self, id: u64, offset: u64, data: &[u8]) -> impl Future<Output = Result<(), Errno>> + Send;
+    /// The entries of a directory, without `.` and `..`.
+    fn readdir(&self, id: u64) -> impl Future<Output = Result<Vec<(OsString, Attr)>, Errno>> + Send;
+    fn create(&self, parent: u64, name: &OsStr, set: SetAttr, exclusive: bool) -> impl Future<Output = Result<Attr, Errno>> + Send;
+}
+
+/// A time in milliseconds since the Unix epoch as a `SystemTime`.
+pub fn time_of(ms: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_millis(ms)
+}
+
+/// A `SystemTime` as milliseconds since the Unix epoch (0 before it).
+pub fn ms_of(t: SystemTime) -> u64 {
+    t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
 
 /// A mounted FUSE session; unmounts when [`Mount::unmount`] is called or it is dropped.
 pub struct Mount {
@@ -59,7 +134,7 @@ mod backend {
     };
     use tokio::runtime::Handle;
 
-    use crate::vfs::{ms_of, time_of, Attr, Filesystem, Kind, SetAttr, SetTime};
+    use super::{time_of, Attr, Filesystem, Kind, SetAttr, SetTime};
 
     pub struct Session(Option<fuser::BackgroundSession>);
 
@@ -145,7 +220,7 @@ mod backend {
     fn set_time(t: Option<TimeOrNow>) -> Option<SetTime> {
         match t? {
             TimeOrNow::Now => Some(SetTime::Now),
-            TimeOrNow::SpecificTime(st) => Some(SetTime::UnixMs(ms_of(st))),
+            TimeOrNow::SpecificTime(st) => Some(SetTime::UnixMs(super::ms_of(st))),
         }
     }
 
@@ -401,12 +476,61 @@ mod backend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
-    use crate::vfs::{time_of, Attr, Kind};
+
+    #[test]
+    fn fr_x2_times_round_trip_through_milliseconds() {
+        assert_eq!(ms_of(time_of(1_700_000_000_123)), 1_700_000_000_123);
+        assert_eq!(ms_of(SystemTime::UNIX_EPOCH - Duration::from_secs(1)), 0);
+    }
 
     #[test]
     fn fr_x2_fuse_is_available_on_linux_only() {
         assert_eq!(AVAILABLE, crate::os::CURRENT.is_linux());
+    }
+
+    /// A filesystem every call of which fails, for the mount answer off Linux.
+    struct Nothing;
+
+    impl Filesystem for Nothing {
+        fn label(&self) -> String {
+            "nothing".into()
+        }
+        async fn lookup(&self, _: u64, _: &OsStr) -> Result<Attr, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn getattr(&self, _: u64) -> Result<Attr, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn setattr(&self, _: u64, _: SetAttr) -> Result<Attr, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn readlink(&self, _: u64) -> Result<PathBuf, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn mkdir(&self, _: u64, _: &OsStr, _: Option<u32>) -> Result<Attr, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn remove(&self, _: u64, _: &OsStr) -> Result<(), Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn symlink(&self, _: u64, _: &OsStr, _: &Path) -> Result<Attr, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn rename(&self, _: u64, _: &OsStr, _: u64, _: &OsStr) -> Result<(), Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn read(&self, _: u64, _: u64, _: u32) -> Result<Vec<u8>, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn write(&self, _: u64, _: u64, _: &[u8]) -> Result<(), Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn readdir(&self, _: u64) -> Result<Vec<(OsString, Attr)>, Errno> {
+            Err(libc::ENOENT)
+        }
+        async fn create(&self, _: u64, _: &OsStr, _: SetAttr, _: bool) -> Result<Attr, Errno> {
+            Err(libc::ENOENT)
+        }
     }
 
     #[tokio::test]
@@ -415,7 +539,7 @@ mod tests {
             return; // a real mount needs fusermount3 and is the server's integration test
         }
         let dir = tempfile::tempdir().unwrap();
-        let err = mount(Arc::new(crate::vfs::Empty), dir.path(), Duration::from_secs(1), Handle::current()).err().expect("no FUSE here");
+        let err = mount(Arc::new(Nothing), dir.path(), Duration::from_secs(1), Handle::current()).err().expect("no FUSE here");
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 

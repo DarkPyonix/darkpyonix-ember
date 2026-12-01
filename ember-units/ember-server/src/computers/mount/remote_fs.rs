@@ -472,18 +472,6 @@ pub struct Outage {
     pub error: String,
 }
 
-/// `dir/rest` with `/`, the separator every node takes (a Windows node takes `/` too), so a
-/// server on Windows names a Unix node's paths as that node does (`Path::join` there would put
-/// `\` between them).
-pub fn node_join(dir: &Path, rest: impl AsRef<OsStr>) -> PathBuf {
-    let mut s = dir.as_os_str().to_owned();
-    if !s.as_encoded_bytes().ends_with(b"/") {
-        s.push("/");
-    }
-    s.push(rest.as_ref());
-    PathBuf::from(s)
-}
-
 #[derive(Default)]
 struct Inodes {
     by_id: HashMap<u64, PathBuf>,
@@ -540,7 +528,7 @@ impl Inodes {
         }
         for (p, id) in moved {
             let rest = p.strip_prefix(from).expect("filtered by prefix");
-            let np = if rest.as_os_str().is_empty() { to.to_path_buf() } else { node_join(to, rest) };
+            let np = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
             self.by_id.insert(id, np.clone());
             self.by_path.insert(np, id);
         }
@@ -650,7 +638,7 @@ impl RemoteFs {
         if bytes.len() > 255 {
             return Err(FsErr::NameTooLong);
         }
-        Ok(node_join(&self.path_of(dir)?, name))
+        Ok(self.path_of(dir)?.join(name))
     }
 
     fn remember(&self, path: &Path, stat: &Stat) -> Attr {
@@ -771,7 +759,7 @@ impl RemoteFs {
             let mut i = self.inodes.lock().unwrap();
             for e in &listed {
                 let name = OsString::from(&e.name);
-                let id = i.id_for(&node_join(&path, &name));
+                let id = i.id_for(&path.join(&name));
                 ids.push((name, id));
             }
         }
@@ -786,7 +774,7 @@ impl RemoteFs {
             let old = self.caches.lock().unwrap().listings.remove(&dir);
             if let Some(old) = old {
                 for (n, _) in old.entries.iter().filter(|(n, _)| !now.contains(n)) {
-                    let gone = self.inodes.lock().unwrap().forget_tree(&node_join(&path, n));
+                    let gone = self.inodes.lock().unwrap().forget_tree(&path.join(n));
                     let mut c = self.caches.lock().unwrap();
                     for id in gone {
                         c.drop_id(id);
@@ -1460,24 +1448,5 @@ pub(crate) mod tests {
         // Dial and stream failures are an outage.
         assert!(matches!(FsErr::from(WorkError::Transport("no route".into())), FsErr::Unreachable(_)));
         assert!(matches!(FsErr::from(WorkError::Closed), FsErr::Unreachable(_)));
-    }
-
-    /// FR-X8: a server on Windows names a Unix node's paths with `/`, as the node does.
-    #[tokio::test]
-    async fn fr_x8_node_paths_are_joined_with_slashes_on_every_server() {
-        assert_eq!(node_join(Path::new("/home/pi/proj"), "src").as_os_str(), "/home/pi/proj/src");
-        assert_eq!(node_join(Path::new("/"), "etc").as_os_str(), "/etc");
-        assert_eq!(node_join(Path::new("C:\\work"), "a").as_os_str(), "C:\\work/a");
-        let node = FakeNode::new(ROOT);
-        node.put_dir("/home/pi/proj/src");
-        node.put_file("/home/pi/proj/src/a.rs", b"a");
-        let fs = fs_with(&node, Duration::from_secs(60));
-        let src = fs.lookup(ROOT_ID, os("src")).await.unwrap();
-        let a = fs.lookup(src.id, os("a.rs")).await.unwrap();
-        assert_eq!(fs.path_of(a.id).unwrap().as_os_str(), "/home/pi/proj/src/a.rs");
-        let listed = fs.readdir(src.id).await.unwrap();
-        assert_eq!(fs.path_of(listed[0].1.id).unwrap().as_os_str(), "/home/pi/proj/src/a.rs");
-        fs.rename(ROOT_ID, os("src"), ROOT_ID, os("lib")).await.unwrap();
-        assert_eq!(fs.path_of(a.id).unwrap().as_os_str(), "/home/pi/proj/lib/a.rs");
     }
 }

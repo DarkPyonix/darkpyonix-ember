@@ -766,6 +766,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/knowledge-agents",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/mcp",
       "class": "token"
     },
@@ -932,6 +937,16 @@
     {
       "method": "GET",
       "template": "/api/sessions/{id}/a2a",
+      "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/sessions/{id}/agents",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/agents",
       "class": "token"
     },
     {

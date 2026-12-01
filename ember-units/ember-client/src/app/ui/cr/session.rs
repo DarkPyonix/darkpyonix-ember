@@ -31,13 +31,13 @@ use compose_rust::{Alignment, AssetKind, Color, IconRole, PointerKinds, ShapeRol
 use crate::core::LauncherStatus;
 
 pub use crate::app::ui::session::{
-    INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrRow, StatusTone, SubNode, TokenRow,
-    COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, PR_EMPTY, SUBAGENT_CARD_TITLE,
-    SUBAGENT_EMPTY, TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
-    cpu_fill_tone, pr_count_text, pr_rows, session_count_rows, subagent_tree, token_rows,
+    INFO_PANEL_W, IdeChoice, status_card_width, status_grid_columns, status_page_pad, token_tile, ComputerRow, NodeStatus, PrList, PrRow, StatusTone, SubNode, TokenRow,
+    COMPUTERS_CAPTION, COMPUTERS_EMPTY, LOAD_CARD_TITLE, PR_CARD_TITLE, SUBAGENT_CARD_TITLE,
+    TOKENS_CAPTION, TOKENS_EMPTY, computer_fill_pct, computer_rows, computer_value_text,
+    cpu_fill_tone, pr_count_text, running_by_computer, session_count_rows, subagent_empty_text, subagent_tree, token_rows,
     token_value_text, token_width_pct, vendor_accent, InfoCard, KanbanColumn, PANE_H, PaneMove, PaneTab,
     PaneToggle, ProjectPanes, SIDE_LIST_W, SOON, Section, SessionView, SideListMode, UI_STRINGS,
-    add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban,
+    add_pane, can_move, close_pane, current_mode, environment_rows, ide_choices, kanban, SessionBranch,
     kanban_column, lease_plan, mode_chip_label, mode_chip_warns, mode_rows, model_chip_label,
     move_pane, multi_view_paged, swipe_pane_width, SWIPE_GAP, reorder_pane, resolve_project, side_list_mode,
     side_sections, single_target, toolbar_fold_level, toolbar_width, view_chips_below,
@@ -47,8 +47,8 @@ use crate::app::ui::pane_drag::{
     DropZone, PaneDrag, Rect as DragRect, RowHeight, apply_drop, grid_rects,
 };
 
-use crate::app::ide::{IdeAction, IdeKind, open_external, plan};
-use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::app::ide::{IdeAction, IdeKind, plan};
+use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
 use crate::app::ui::project::{Member, display_name, project_boxes, project_boxes_with_archived, status_pill};
@@ -63,7 +63,6 @@ use super::components::{
 };
 use super::conversation::{
     ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG, TranscriptDisplayRow,
-    tail_display_start_index,
 };
 use super::notice;
 use super::shell::{
@@ -83,6 +82,8 @@ pub const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg"
 pub const ICON_CHEVRON_RIGHT_SVG: &str = include_str!("../../../../assets/nav/chevron-right.svg");
 pub const ICON_GRIP_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>"#;
 pub const ICON_SIDEBAR_CLOSE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5"/></svg>"#;
+/// The name of the 싱글 header's panel button (`.rp-btn`, `aria-label` in `session.js`).
+pub const PANEL_TOGGLE_NAME: &str = "환경과 변경 사항 패널";
 pub const ICON_SIDEBAR_OPEN_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5.25 4.5 7.5 7.5-7.5 7.5m6-15 7.5 7.5-7.5 7.5"/></svg>"#;
 pub const ICON_CODE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"/></svg>"#;
 pub const ICON_CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>"#;
@@ -212,7 +213,7 @@ pub fn launch_ide_shared(
         }
         IdeAction::OpenUrl(url) => run_shared(
             async move {
-                tokio::task::spawn_blocking(move || open_external(&url))
+                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| e.to_string()))
@@ -223,7 +224,7 @@ pub fn launch_ide_shared(
             },
         ),
         IdeAction::EmberPlaceholder => {
-            let c = IdeLaunch::editor_connection(launch.as_ref());
+            let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).
             if c.endpoint.as_deref().map_or(true, str::is_empty) && c.relay.as_deref().map_or(true, str::is_empty) {
                 notice::post("Ember 에디터: 서버가 OSE 런타임을 시작하지 못했습니다");
@@ -661,7 +662,7 @@ pub(crate) fn load_session_computer(session: String, into: MutableState<Option<S
         return;
     }
     run_shared(
-        async move { services().server.session_computer(&session).await.map_err(|e| e.to_string()) },
+        async move { services().client.api().session_computer(&session).await.map_err(|e| e.to_string()) },
         move |r: Result<CurrentComputer, String>| {
             if let Ok(c) = r {
                 into.set(Some(c.computer.name));
@@ -713,7 +714,8 @@ pub fn IdeMenu(session: &str) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .ide_targets(&s_id, None)
                         .await
                         .map_err(|e| e.to_string())
@@ -888,7 +890,7 @@ pub fn SideList(
                         Clickable(
                             Modifier::new()
                                 .size(32.0, 32.0)
-                                .corner_radius(CORNER_SM),
+                                .squircle(CORNER_SM),
                             Alignment::Center,
                             move || collapse_cb(),
                             || NavIcon(ICON_SIDEBAR_CLOSE_SVG, p.muted.to_argb(), 16.0),
@@ -1005,7 +1007,7 @@ pub fn SideList(
                                                             Modifier::new()
                                                                 .fill_max_width()
                                                                 .background(bg)
-                                                                .corner_radius(CORNER_SM)
+                                                                .squircle(CORNER_SM)
                                                                 .padding(SP[1]),
                                                             Alignment::CenterStart,
                                                             move || cb(proj_click.clone(), id_click.clone()),
@@ -1072,7 +1074,7 @@ pub fn SideListRail(
                 .background(paint(p.surface_2)), content = move || {
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().height(SHEET_HEADER_H), content = move || {
                     Clickable(
-                        Modifier::new().size(36.0, 36.0).corner_radius(CORNER_SM),
+                        Modifier::new().size(36.0, 36.0).squircle(CORNER_SM),
                         Alignment::Center,
                         on_expand,
                         || NavIcon(ICON_SIDEBAR_OPEN_SVG, p.muted.to_argb(), 16.0),
@@ -1109,7 +1111,7 @@ pub fn SideListRail(
                                         Modifier::new()
                                             .size(44.0, 44.0)
                                             .background(bg)
-                                            .corner_radius(CORNER_MD),
+                                            .squircle(CORNER_MD),
                                         Alignment::Center,
                                         move || cb(proj_click.clone(), id_click.clone()),
                                         move || {
@@ -1160,7 +1162,7 @@ pub fn follow_newest(max_offset: f32, prev_max: f32, prev_offset: f32) -> Option
 /// Applies [`follow_newest`] to `scroll`. It draws nothing; it is a composable of its own so
 /// that reading the offset runs only this function again while the user scrolls.
 #[compose_rust::runtime::Composable]
-fn FollowNewest(scroll: cu::ScrollState, key: String) {
+pub(super) fn FollowNewest(scroll: cu::ScrollState, key: String) {
     let offset = scroll.offset();
     let max_offset = scroll.max_offset();
     // (distance, offset) as of the last pass.
@@ -1178,7 +1180,6 @@ fn FollowNewest(scroll: cu::ScrollState, key: String) {
 /// The transcript of one pane, with approvals (reuses `ConversationView`'s `TranscriptRow`).
 pub fn PaneTranscript(session: &str, agent: &str) {
     let ui = shared_ui().clone();
-    let window = current_window_size();
     let p = ember_theme().palette;
     let sid = session.to_string();
     let agent_name = agent.to_string();
@@ -1219,17 +1220,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                         );
                     }) };
             } else {
-                let avail_h = window.height_dp
-                    - 28.0
-                    - 60.0
-                    - 44.0
-                    - 48.0
-                    - 56.0
-                    - (if window.width_dp <= 560.0 { 164.0 } else { 0.0 });
-                let exp_set = expanded.get();
-                let display_items = crate::app::ui::conversation::group_shell_calls(&items);
-                let start_idx = tail_display_start_index(&display_items, &exp_set, avail_h);
-                let items_c = display_items[start_idx..].to_vec();
+                let items_c = crate::app::ui::conversation::group_shell_calls(&items);
                 let sid_c = sid.clone();
                 let agent_c = agent_name.clone();
                 let exp_c = expanded.clone();
@@ -1250,8 +1241,8 @@ pub fn PaneTranscript(session: &str, agent: &str) {
 /// The Terminal side of a pane: the member's terminal, read-only, in the mockup's `.term` colours
 /// (FR-L18). Outside the demo the client has no stream to attach to for a member, so it says so.
 ///
-/// v0.0.7: #5 fixed (`SelectionContainer`); workaround kept until checked on a display (the
-/// terminal rows are a styled grid, and a selection over them must be tried before wrapping it).
+/// The rows are one selection (`SelectionContainer`, compose-rust#5): the reader can select
+/// across lines and copy them, as in a terminal.
 /// New output is followed with the toolkit's scroll state, as the transcript is
 /// (compose-rust#385, `FollowNewest`): the pane opens at its newest line and stays there unless
 /// the reader scrolled up.
@@ -1272,7 +1263,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
             launched_effect(sid.clone(), move || async move {
                 let (s_id, c_st) = (sid.clone(), computer.clone());
                 run_shared(
-                    async move { services().server.session_computer(&s_id).await.map_err(|e| e.to_string()) },
+                    async move { services().client.api().session_computer(&s_id).await.map_err(|e| e.to_string()) },
                     move |r: Result<CurrentComputer, String>| {
                         if let Ok(c) = r {
                             c_st.set(Some(c.computer.id));
@@ -1338,8 +1329,9 @@ pub fn PaneTerminal(member: &Member, project: &str) {
                         .weight(1.0)
                         .background(paint(p.surface_2))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_SM), content = move || {
+                        .squircle(CORNER_SM), content = move || {
                     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+                        { use ::compose_rust::ui::SelectionContainer; SelectionContainer!(modifier = Modifier::new().fill_max_width(), content = move || {
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(SP[2]), content = move || {
                                     for (role, line) in rows.iter() {
                                         let (color, weight) = match role {
@@ -1361,6 +1353,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
                                     }
                                 }) };
                         }) };
+                        }) };
                 }) };
         }
     }
@@ -1373,14 +1366,15 @@ pub fn PaneComposer(session: &str, busy: bool) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let draft = remember_with_key(sid.clone(), || mutable_state_of(String::new()));
-    let generation = remember_with_key(sid.clone(), || mutable_state_of(0_u64));
+    // The field is uncontrolled; a send clears it through this handle (compose-rust#1075).
+    let field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
     let hide_chips = window.width_dp < 1150.0;
     let short_model = window.width_dp < 1560.0;
 
     let send = {
         let sid = sid.clone();
         let draft = draft.clone();
-        let generation = generation.clone();
+        let field = field.clone();
         move |text: String| {
             let text = text.trim().to_string();
             if text.is_empty() {
@@ -1391,7 +1385,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
             s.bump_outbox();
             s.drive_outbox(&sid);
             draft.set(String::new());
-            generation.update(|g| *g += 1);
+            field.set_text("");
         }
     };
 
@@ -1400,7 +1394,6 @@ pub fn PaneComposer(session: &str, busy: bool) {
         services().outbox.lock().unwrap().queued(&sid)
     };
 
-    let _gen = generation.get();
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), content = move || {
             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
             if queued > 0 {
@@ -1424,6 +1417,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
                         border_width: Some(1.0),
                         border_color: Some(paint(p.line)),
                         corner_radius: Some(17.0),
+                        text_handle: Some(field.clone()),
                         placeholder: if busy {
                             "대기열에 넣기".to_string()
                         } else {
@@ -1584,7 +1578,7 @@ pub fn Pane(
                         .fill_max_height()
                         .background(paint(p.surface))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_LG)
+                        .squircle(CORNER_LG)
                         .padding(SP[1]), {
                     // Header row (.pane-h). A press on it arms a drag of this pane (FR-L18.2):
                     // the press is not consumed, so it goes on to the grid, which runs the drag.
@@ -1648,7 +1642,7 @@ pub fn Pane(
                                     Modifier::new()
                                         .size(28.0, 28.0)
                                         .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                        .corner_radius(CORNER_SM),
+                                        .squircle(CORNER_SM),
                                     Alignment::Center,
                                     move || tg_seg.set(to),
                                     move || {
@@ -1669,7 +1663,7 @@ pub fn Pane(
                                 Modifier::new()
                                     .size(28.0, 28.0)
                                     .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .corner_radius(CORNER_SM),
+                                    .squircle(CORNER_SM),
                                 Alignment::Center,
                                 move || enl(id_enl.clone()),
                                 || NavIcon(ICON_EXPAND_SVG, p.muted.to_argb(), 14.0),
@@ -1683,7 +1677,7 @@ pub fn Pane(
                                 Modifier::new()
                                     .size(28.0, 28.0)
                                     .min_touch_target(super::vcs::ICON_TOUCH_TARGET)
-                                    .corner_radius(CORNER_SM),
+                                    .squircle(CORNER_SM),
                                 Alignment::Center,
                                 move || {
                                     let (all_c, id_c) = (all_close.clone(), id_close.clone());
@@ -1771,7 +1765,7 @@ fn PaneTabChip(
     } else {
         (paint(Color::argb(0)), p.text_2, Weight::Medium)
     };
-    let mut tab_mod = Modifier::new().height(34.0).background(bg).corner_radius(CORNER_MD);
+    let mut tab_mod = Modifier::new().height(34.0).background(bg).squircle(CORNER_MD);
     if selected {
         tab_mod = tab_mod.border(1.0, paint(p.line));
     }
@@ -1976,7 +1970,7 @@ fn DropIndicator(at: Option<(DragRect, DropZone)>) {
                 .size(r.w, r.h)
                 .background(paint(fill))
                 .border_dashed(2.0, paint(p.blue.strong), 6.0, 4.0)
-                .corner_radius(CORNER_LG), content = move || {
+                .squircle(CORNER_LG), content = move || {
             { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
                         .background(paint(p.blue.strong))
                         .shape_role(ShapeRole::Full)
@@ -1996,7 +1990,7 @@ pub fn MultiView(
     let ui = shared_ui().clone();
     let window = current_window_size();
     let p = ember_theme().palette;
-    let paged = multi_view_paged(window.width_dp, window.class);
+    let paged = multi_view_paged(window.width_dp);
     let proj_owned = project.to_string();
     let members_vec = members.to_vec();
 
@@ -2177,7 +2171,8 @@ fn env_row_icon(key: &str) -> &'static str {
     match key {
         "컴퓨터" => ICON_PC_SVG,
         "작업 경로" => ICON_FOLDER_SVG,
-        "에이전트" | "모델" | "계정" => ICON_GIT_SVG,
+        "저장소" => ICON_FOLDER_SVG,
+        "브랜치" | "에이전트" | "모델" | "계정" => ICON_GIT_SVG,
         _ => ICON_SHIELD_SVG,
     }
 }
@@ -2189,6 +2184,7 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
+    let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
     let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
 
@@ -2205,7 +2201,8 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .session_computer(&s_id)
                         .await
                         .map_err(|e| e.to_string())
@@ -2228,10 +2225,34 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
             )
         })
     };
+    // The branch of the session's own folder (FR-L18.3), through the FR-G4 relay's `?session=`.
+    // Keyed on the project too, so a record that arrives after the panel still starts the read.
+    {
+        let project = rec.as_ref().map(|r| r.project.clone());
+        let (sid_load, br_load) = (sid.clone(), branch.clone());
+        launched_effect((sid.clone(), project.clone()), move || async move {
+            let Some(project) = project else {
+                return;
+            };
+            let st = br_load.clone();
+            run_shared(
+                async move {
+                    crate::app::ui::vcs::git_call_in::<crate::core::api::GitStatus>(&project, &sid_load, "status", serde_json::json!({}))
+                        .await
+                        .map(|g| g.branch)
+                },
+                move |r| st.set(SessionBranch::from_result(r)),
+            );
+        });
+    }
     let comp_now = computer.get();
+    let repository = rec
+        .as_ref()
+        .and_then(|r| services().client.read(|s| s.project(&r.project).and_then(|p| p.repository.clone())));
+    let branch_now = branch.get();
     let rows = rec
         .as_ref()
-        .map(|r| environment_rows(r, comp_now.as_deref(), approve_all))
+        .map(|r| environment_rows(r, comp_now.as_deref(), approve_all, repository.as_deref(), &branch_now))
         .unwrap_or_default();
     let agent_str = rec
         .as_ref()
@@ -2573,7 +2594,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                     );
                                     let io = info_btn.clone();
                                     let pv = pv_btn.clone();
-                                    IconButton(IconRole::Sidebar, true, move || {
+                                    // `.rp-btn`: the `sidebar-open` icon button (`session.js`).
+                                    IconButton(ICON_SIDEBAR_OPEN_SVG, PANEL_TOGGLE_NAME, true, move || {
                                         if wide {
                                             pv.update(|v| *v = !*v);
                                         } else {
@@ -2630,7 +2652,7 @@ fn KpiCard(title: &str, value: &str, sub: &str, tone: Option<Color>) {
                 .height(100.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_LG)
+                .squircle(CORNER_LG)
                 .padding(SP[2]), content = move || {
             { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().fill_max_width(), content = move || {
                     Label(&t, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
@@ -2652,7 +2674,7 @@ fn KanbanColView(
     let mut m = Modifier::new()
         .background(paint(p.surface_2))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_LG)
+        .squircle(CORNER_LG)
         .padding(SP[2]);
     if let Some(w) = width_opt {
         m = m.width(w);
@@ -3034,7 +3056,7 @@ fn TimelineCard(project: &str) {
                 .fill_max_width()
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_LG), content = move || {
+                .squircle(CORNER_LG), content = move || {
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
                     // 1. Header (.tl-head: ~73dp high)
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().height(72.0).padding(SP[3]), {
@@ -3356,6 +3378,7 @@ fn tone_pill(t: StatusTone) -> PillTone {
         StatusTone::Blue => PillTone::Blue,
         StatusTone::Orange => PillTone::Orange,
         StatusTone::Sky => PillTone::Sky,
+        StatusTone::Grey => PillTone::Grey,
     }
 }
 
@@ -3366,6 +3389,7 @@ fn tone_color(t: StatusTone, p: &Palette) -> Color {
         StatusTone::Blue => p.blue.strong,
         StatusTone::Orange => p.orange.strong,
         StatusTone::Sky => p.sky.strong,
+        StatusTone::Grey => p.muted,
     }
 }
 
@@ -3373,8 +3397,10 @@ fn tone_color(t: StatusTone, p: &Palette) -> Color {
 #[derive(Clone)]
 struct StatusCardsData {
     project: String,
-    prs: Vec<PrRow>,
+    prs: PrList,
     tree: Vec<SubNode>,
+    /// What the sub-agent card says with no tree (FR-S16).
+    tree_empty: &'static str,
     tokens: Vec<TokenRow>,
     computers: Vec<ComputerRow>,
     counts: Vec<String>,
@@ -3442,7 +3468,7 @@ fn PrRowView(row: PrRow, first: bool) {
                         .size(36.0, 36.0)
                         .background(paint(p.surface_2))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.text_2.to_argb(), 18.0)) };
+                        .squircle(CORNER_SM), content = || NavIcon(ICON_GIT_SVG, p.text_2.to_argb(), 18.0)) };
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                 Label(&row.headline(), Fs::Md, Weight::Medium, None, Some(1));
                 Label(&row.sub_line(), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
@@ -3523,17 +3549,18 @@ fn UsageRow(lead: impl FnOnce(), name: &str, name_w: f32, pct: f32, fill: Color,
 }
 
 fn PrCard(weighted: bool, d: StatusCardsData) {
-    let count = pr_count_text(&d.prs);
+    let count = pr_count_text(d.prs.rows());
     StatusCardShell(
         weighted,
         ICON_GIT_SVG,
         PR_CARD_TITLE,
         move || Pill(&count, PillTone::Grey, false),
         move || {
-            if d.prs.is_empty() {
-                EmptyText(PR_EMPTY);
+            if let Some(t) = d.prs.empty_text() {
+                // A failure line (a missing `gh`, say) can take two lines with its hint.
+                Label(&t, Fs::Sm, Weight::Regular, Some(paint(ember_theme().palette.muted)), Some(3));
             }
-            for (i, r) in d.prs.iter().enumerate() {
+            for (i, r) in d.prs.rows().iter().enumerate() {
                 PrRowView(r.clone(), i == 0);
             }
         },
@@ -3543,7 +3570,7 @@ fn PrCard(weighted: bool, d: StatusCardsData) {
 fn SubagentCard(weighted: bool, d: StatusCardsData) {
     StatusCardShell(weighted, ICON_USERS_SVG, SUBAGENT_CARD_TITLE, || {}, move || {
         if d.tree.is_empty() {
-            EmptyText(SUBAGENT_EMPTY);
+            EmptyText(d.tree_empty);
         }
         for n in d.tree.iter() {
             TreeNodeView(n.clone(), d.project.clone());
@@ -3656,13 +3683,27 @@ fn StatusCardsGrid(width_dp: f32, d: StatusCardsData) {
     }
 }
 
-/// Whether the stat tiles, the timeline card and the kanban card are drawn above the status cards.
-/// `EMBER_CR_SCROLL=cards` hides them for review captures: the toolkit cannot scroll a column from
-/// code before v0.0.5 (v0.0.7: #385 fixed with `ScrollState::scroll_to`; workaround kept until
-/// checked on a display, because the capture script relies on it), so the blocks that would have scrolled out are left out and the
-/// cards (PR과 CI, 서브 에이전트 스레드, 부하) start at the top at 390 dp.
-fn status_blocks_above_cards(scroll: Option<&str>) -> bool {
-    scroll != Some("cards")
+/// Whether `EMBER_CR_SCROLL=cards` asks the status page to start at the status cards (PR과 CI,
+/// 서브 에이전트 스레드, 부하) for review captures, as they start at the top at 390 dp.
+fn status_capture_at_cards(scroll: Option<&str>) -> bool {
+    scroll.map(str::trim) == Some("cards")
+}
+
+/// How far down the status cards start, less the page padding kept above them: the content's
+/// height (the scrollable distance and the viewport) less the padding below and the cards' block.
+/// `None` until the page and the cards have been measured.
+fn status_cards_offset(max_offset: f32, viewport: f32, cards_h: f32, pad: f32) -> Option<f32> {
+    (viewport > 0.0 && cards_h > 0.0).then(|| (max_offset + viewport - cards_h - 2.0 * pad).max(0.0))
+}
+
+/// Scrolls the status page to [`status_cards_offset`] with the toolkit's scroll state
+/// (compose-rust#385); every block above stays composed. It draws nothing, and it is a
+/// composable of its own so the measurements it reads run only this function again.
+#[compose_rust::runtime::Composable]
+fn ScrollToStatusCards(scroll: cu::ScrollState, cards: compose_rust::NodeSize, pad: f32) {
+    if let Some(dp) = status_cards_offset(scroll.max_offset(), scroll.viewport_size(), cards.measured().height_dp, pad) {
+        super::project::ScrollToOnce(scroll, dp);
+    }
 }
 
 /// The kanban of member status, with the cards fed by the view-model (#324).
@@ -3746,98 +3787,117 @@ pub fn StatusView(
     };
     let wide_kanban = window.width_dp >= 1280.0;
 
-    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+    let page_scroll = cu::remember_scroll_state();
+    let cards_size = compose_rust::runtime::remember_node_size();
+    if status_capture_at_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
+        ScrollToStatusCards(page_scroll.clone(), cards_size, status_page_pad(window.width_dp));
+    }
+    { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new()
                         .fill_max_width()
                         .padding(status_page_pad(window.width_dp)), content = move || {
-                    // Review captures: `EMBER_CR_SCROLL=cards` leaves out the blocks above the cards.
-                    if status_blocks_above_cards(std::env::var("EMBER_CR_SCROLL").ok().as_deref()) {
-                        // 1. 6 KPI cards grid (.skpis)
-                        let kpi_rows: Vec<Vec<(String, String, String, Option<Color>)>> = kpis
-                            .chunks(kpi_per_row)
-                            .map(|c| c.to_vec())
-                            .collect();
-                        for row in kpi_rows {
-                            { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                    for (t, v, s, tone) in row {
-                                        KpiCard(&t, &v, &s, tone);
-                                    }
-                                }) };
-                        }
-
-                        // 2. Agent-to-agent communication timeline card (.tlcard)
-                        TimelineCard(&proj_owned);
-
-                        // 3. Outer Kanban card (.skan) with 5 columns
-                        let cols_c = columns.clone();
-                        let proj_k = proj_owned.clone();
-                        let open_k = on_open.clone();
-                        EmberCard(false, true, None, None, None, move || {
-                            { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
-                                            NavIcon(ICON_GRID_SVG, p.text_2.to_argb(), 16.0);
-                                            Label("칸반", Fs::Md, Weight::Semibold, None, Some(1));
-                                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                                            Label(
-                                                &format!("팀원 {total_cnt}"),
-                                                Fs::Xs,
-                                                Weight::Regular,
-                                                Some(paint(p.muted)),
-                                                Some(1),
-                                            );
-                                        }) };
-
-                                    if wide_kanban {
-                                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
-                                                for (col, ms) in cols_c.iter() {
-                                                    KanbanColView(
-                                                        col.label(),
-                                                        ms.clone(),
-                                                        proj_k.clone(),
-                                                        None,
-                                                        Some(1.0),
-                                                        open_k.clone(),
-                                                    );
-                                                }
-                                            }) };
-                                    } else {
-                                        { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), content = move || {
-                                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, content = move || {
-                                                        for (col, ms) in cols_c.iter() {
-                                                            KanbanColView(
-                                                                col.label(),
-                                                                ms.clone(),
-                                                                proj_k.clone(),
-                                                                Some(220.0),
-                                                                None,
-                                                                open_k.clone(),
-                                                            );
-                                                        }
-                                                    }) };
-                                            }) };
-                                    }
-                                }) };
-                        });
+                    // 1. 6 KPI cards grid (.skpis)
+                    let kpi_rows: Vec<Vec<(String, String, String, Option<Color>)>> = kpis
+                        .chunks(kpi_per_row)
+                        .map(|c| c.to_vec())
+                        .collect();
+                    for row in kpi_rows {
+                        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
+                                for (t, v, s, tone) in row {
+                                    KpiCard(&t, &v, &s, tone);
+                                }
+                            }) };
                     }
+
+                    // 2. Agent-to-agent communication timeline card (.tlcard)
+                    TimelineCard(&proj_owned);
+
+                    // 3. Outer Kanban card (.skan) with 5 columns
+                    let cols_c = columns.clone();
+                    let proj_k = proj_owned.clone();
+                    let open_k = on_open.clone();
+                    EmberCard(false, true, None, None, None, move || {
+                        { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
+                                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), {
+                                        NavIcon(ICON_GRID_SVG, p.text_2.to_argb(), 16.0);
+                                        Label("칸반", Fs::Md, Weight::Semibold, None, Some(1));
+                                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                                        Label(
+                                            &format!("팀원 {total_cnt}"),
+                                            Fs::Xs,
+                                            Weight::Regular,
+                                            Some(paint(p.muted)),
+                                            Some(1),
+                                        );
+                                    }) };
+
+                                if wide_kanban {
+                                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
+                                            for (col, ms) in cols_c.iter() {
+                                                KanbanColView(
+                                                    col.label(),
+                                                    ms.clone(),
+                                                    proj_k.clone(),
+                                                    None,
+                                                    Some(1.0),
+                                                    open_k.clone(),
+                                                );
+                                            }
+                                        }) };
+                                } else {
+                                    { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), content = move || {
+                                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, content = move || {
+                                                    for (col, ms) in cols_c.iter() {
+                                                        KanbanColView(
+                                                            col.label(),
+                                                            ms.clone(),
+                                                            proj_k.clone(),
+                                                            Some(220.0),
+                                                            None,
+                                                            open_k.clone(),
+                                                        );
+                                                    }
+                                                }) };
+                                        }) };
+                                }
+                            }) };
+                    });
 
                     // 4. Bottom 3-column grid (.sgrid): PR과 CI, 서브 에이전트 스레드, 부하
                     // Rows come from the pure view-model; no data shows an honest empty state (#324).
-                    let demo_cards = services().demo.is_some();
-                    let computers = services().client.read(|st| st.computers().to_vec());
-                    StatusCardsGrid(
-                        window.width_dp,
-                        StatusCardsData {
-                            project: proj_owned.clone(),
-                            prs: pr_rows(demo_cards),
-                            tree: subagent_tree(demo_cards, &members_for_cards),
-                            tokens: token_rows(demo_cards, &members_for_cards),
-                            computers: computer_rows(&computers, &proj_owned, demo_cards),
-                            counts: session_count_rows(&members_for_cards),
-                            compact: window.width_dp <= 560.0,
-                        },
-                    );
+                    // The cards and the room under them, measured for `EMBER_CR_SCROLL=cards`.
+                    { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().observe_size_every_dp(cards_size.token()), content = move || {
+                        let demo_cards = services().demo.is_some();
+                        let (computers, running) = services()
+                            .client
+                            .read(|st| (st.computers().to_vec(), running_by_computer(st, &members_for_cards)));
+                        // FR-S16 and FR-X7a: the server's sub-agent threads and computer load,
+                        // read while this page is shown.
+                        for m in members_for_cards.iter() {
+                            crate::app::bridge::request_subagents(&m.session_id);
+                        }
+                        crate::app::bridge::request_computer_load();
+                        let subagents = services().ui.live.subagents.get();
+                        let load = services().ui.live.computer_load.get();
+                        StatusCardsGrid(
+                            window.width_dp,
+                            StatusCardsData {
+                                project: proj_owned.clone(),
+                                prs: {
+                                    crate::app::bridge::request_project_prs(&proj_owned);
+                                    services().ui.live.project_prs.get().get(&proj_owned).cloned().unwrap_or_default()
+                                },
+                                tree: subagent_tree(&members_for_cards, &subagents),
+                                tree_empty: subagent_empty_text(&members_for_cards, &subagents),
+                                tokens: token_rows(demo_cards, &members_for_cards),
+                                computers: computer_rows(&computers, &proj_owned, &load, &running),
+                                counts: session_count_rows(&members_for_cards),
+                                compact: window.width_dp <= 560.0,
+                            },
+                        );
 
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(24.0)) };
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(24.0)) };
+                    }) };
                 }) };
         }) };
 }
@@ -4037,7 +4097,7 @@ fn WebMenu(
         });
         match url {
             Ok(url) => {
-                if crate::app::ide::open_external(&url).is_err() {
+                if ember_platform::open::url(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     port_submit.set(String::new());
@@ -4110,13 +4170,13 @@ fn WebMenu(
         on_dismiss,
         move |idx| match web_tap(&load_now, idx) {
             WebTap::Open(url) => {
-                if crate::app::ide::open_external(&url).is_err() {
+                if ember_platform::open::url(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 }
             }
             // An address that is a guess: open it, and say it may not open (FR-L18, #519).
             WebTap::OpenSaying(url, text) => {
-                if crate::app::ide::open_external(&url).is_err() {
+                if ember_platform::open::url(&url).is_err() {
                     notice::post("브라우저를 열지 못했습니다");
                 } else {
                     notice::post(text);
@@ -4274,7 +4334,7 @@ pub(super) fn NewMemberSheet(
                 .client
                 .read(|s| crate::app::model::latest_cwd(s, &proj_c))
                 .unwrap_or_else(|| "/work".to_string());
-            let body = crate::app::server::CreateSession {
+            let body = crate::core::wire::NewSession {
                 project: proj_c.clone(),
                 agent: chosen_opt.harness.kind().to_string(),
                 cwd,
@@ -4315,7 +4375,7 @@ pub(super) fn NewMemberSheet(
     let modifier = with_shadows(Modifier::new(), ember_theme().shadow_sm())
         .background(paint(p.surface))
         .border(1.0, paint(p.line))
-        .corner_radius(CORNER_XL);
+        .squircle(CORNER_XL);
     let is_compact = current_window_size().is_compact();
     let body = move || {
         let mut cl_h = close_hdr.clone();
@@ -4354,7 +4414,7 @@ pub(super) fn NewMemberSheet(
                                             .height(H_BTN)
                                             .background(paint(p.surface))
                                             .border(1.0, paint(p.line))
-                                            .corner_radius(CORNER_SM)
+                                            .squircle(CORNER_SM)
                                             .padding(SP[2]), content = move || {
                                         if val_r.is_empty() {
                                             Label(
@@ -4391,7 +4451,7 @@ pub(super) fn NewMemberSheet(
                                             .height(118.0)
                                             .background(paint(p.surface))
                                             .border(1.0, paint(p.line))
-                                            .corner_radius(CORNER_SM)
+                                            .squircle(CORNER_SM)
                                             .padding(SP[2]), content = move || {
                                         if val_p.is_empty() {
                                             Label(
@@ -4514,7 +4574,7 @@ pub(super) fn NewMemberSheet(
                                                         .height(H_BTN)
                                                         .background(paint(p.surface_2))
                                                         .border(1.0, paint(p.line))
-                                                        .corner_radius(CORNER_SM)
+                                                        .squircle(CORNER_SM)
                                                         .expanded(mo_expanded),
                                                     Alignment::CenterStart,
                                                     move || {
@@ -4570,7 +4630,7 @@ pub(super) fn NewMemberSheet(
                                                         .height(H_BTN)
                                                         .background(paint(mode_bg))
                                                         .border(1.0, paint(p.line))
-                                                        .corner_radius(CORNER_SM)
+                                                        .squircle(CORNER_SM)
                                                         .expanded(md_expanded),
                                                     Alignment::CenterStart,
                                                     move || {
@@ -4785,10 +4845,11 @@ pub fn SessionScreen(focus: Option<String>) {
         .unwrap_or_default();
     let target = single_target(&members, focus.as_deref());
     let sections = side_sections(&boxes, &current, &query.get());
-    let is_phone = window.width_dp <= 560.0;
-    let is_tablet_rail = window.width_dp > 560.0 && window.width_dp <= 900.0;
-    let show_rail = is_tablet_rail || (!is_phone && rail_collapsed.get());
-    let show_column = !is_phone && !show_rail;
+    let mode = side_list_mode(window.width_dp, rail_collapsed.get());
+    let is_phone = mode == SideListMode::Drawer;
+    let is_tablet_rail = side_list_mode(window.width_dp, false) == SideListMode::Rail;
+    let show_rail = mode == SideListMode::Rail;
+    let show_column = mode == SideListMode::Column;
     // The drawer state resets once the list is a column again, so shrinking later does not
     // reopen it (FR-L18). Written only while it is true, so there is no write loop.
     if show_column && drawer.get() {
@@ -4836,7 +4897,7 @@ pub fn SessionScreen(focus: Option<String>) {
             };
             run_shared(
                 async move {
-                    let c = services().server.session_computer(&sid).await.map_err(|e| e.to_string())?;
+                    let c = services().client.api().session_computer(&sid).await.map_err(|e| e.to_string())?;
                     let host = computer_host(&c.computer, &services().config.server_url);
                     let ports = services().client.api().computer_ports(&c.computer.id).await.map_err(|e| e.to_string())?;
                     Ok::<_, String>((ports, host, c.computer.name))
@@ -5221,13 +5282,14 @@ pub fn SessionScreen(focus: Option<String>) {
             // own edge and Dialog centres, so this is an in-tree overlay stacked in the screen's
             // Box. It covers the session content area, not the phone tab bar or title strip
             // (the shell is outside this screen). The drawer takes focus when it opens and closes
-            // on Escape via `on_key_down` (FR-L32, FR-L18, #1070); the scrim and the close button
-            // also close it.
+            // on Escape via `on_key_down` (FR-L32, FR-L18, #1070) and on system back via
+            // `on_back_requested` (FR-L36); the scrim and the close button also close it.
             // The toggle, the scrim and the drawer are named (compose-rust v0.0.7, #429).
             if crate::app::ui::session::drawer_open_effective(show_column, drawer.get()) {
                 let dr_s = drawer.clone();
                 let dr_x = drawer.clone();
                 let dr_k = drawer.clone();
+                let dr_b = drawer.clone();
                 let sec_d = sections.clone();
                 let cur_d = current.clone();
                 let tgt_d = target.clone();
@@ -5261,6 +5323,13 @@ pub fn SessionScreen(focus: Option<String>) {
                                 key.consume();
                                 dr_k.set(false);
                             }
+                        }),
+                        // System back (Android back, mouse button 4, the iOS edge swipe) closes
+                        // the drawer before the shell's back step (FR-L36): the drawer is the
+                        // innermost node that hears it while it is open.
+                        on_back_requested = Some(move |event: compose_rust::BackRequested| {
+                            event.consume();
+                            dr_b.set(false);
                         }),
                         focus_handle = &df,
                         content = move || {
@@ -5662,7 +5731,7 @@ mod tests {
         assert!(paged.contains("snap = Snap::ItemStart"));
         assert!(!paged.contains("TODO(compose-rust#547)"));
         assert!(!paged.contains("spacing = SWIPE_GAP"));
-        assert!(mv.contains("multi_view_paged(window.width_dp, window.class)"));
+        assert!(mv.contains("multi_view_paged(window.width_dp)"));
         // FR-L18.2: above 560 dp the saved rows are the layout; no width sets a per-row count.
         assert!(mv.contains("tab_rows(panes.active_tab(), &all)"));
         assert!(!mv.contains("per_row"));
@@ -5715,10 +5784,20 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_status_capture_scroll_cards_hides_the_blocks_above() {
-        assert!(super::status_blocks_above_cards(None));
-        assert!(!super::status_blocks_above_cards(Some("cards")));
-        assert!(super::status_blocks_above_cards(Some("other")));
+    fn fr_l18_status_capture_scroll_cards_scrolls_to_the_cards() {
+        // compose-rust#385: `cards` scrolls the page; the blocks above stay composed.
+        assert!(!super::status_capture_at_cards(None));
+        assert!(super::status_capture_at_cards(Some("cards")));
+        assert!(!super::status_capture_at_cards(Some("other")));
+        assert_eq!(super::status_cards_offset(0.0, 0.0, 900.0, 12.0), None, "not measured yet");
+        assert_eq!(super::status_cards_offset(1000.0, 0.0, 0.0, 12.0), None);
+        // Content 1000 + 800 high, cards block 600, padding 12: the cards start at 1188, and
+        // 12 of padding stays above them.
+        assert_eq!(super::status_cards_offset(1000.0, 800.0, 600.0, 12.0), Some(1176.0));
+        assert_eq!(super::status_cards_offset(0.0, 800.0, 900.0, 12.0), Some(0.0));
+        let src = include_str!("session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!src.contains(concat!("status_blocks_", "above_cards")));
+        assert!(src.contains("observe_size_every_dp(cards_size.token())"));
     }
 
     use super::*;
@@ -5736,6 +5815,9 @@ mod tests {
         assert!(term.contains("let scroll = cu::remember_scroll_state();"));
         assert!(term.contains("FollowNewest(scroll.clone(), format!(\"{sid}:terminal\"));"));
         assert!(term.contains("ScrollColumn!(scroll_state = &scroll,"));
+        // compose-rust#5: the rows are one selection the reader can copy.
+        assert!(term.contains("SelectionContainer!(modifier = Modifier::new().fill_max_width(),"));
+        assert!(!doc.contains(concat!("workaround kept", " until")));
 
     }
 
@@ -5846,22 +5928,22 @@ mod tests {
     }
 
     /// The IDE listing of a session on a computer whose effective `default_ide` is `default`.
-    fn listing_with_default(default: Option<&str>) -> Option<Result<crate::app::server::IdeLaunch, String>> {
+    fn listing_with_default(default: crate::core::api::EditorDefaultIde) -> Option<Result<crate::core::api::IdeLaunch, String>> {
         let mut l = crate::app::demo::ide_launch_with("s", "p", "/w", None);
-        l.default_ide = default.map(str::to_string);
+        l.default_ide = default;
         Some(Ok(l))
     }
 
     /// SPEC FR-W7b acceptance: with `default_ide = vscode` in the listing and no pick, the
     /// header's button launches VS Code at once (the VS Code plan asks the server for its launch);
     /// a listing from a node that overrides it to `ember` opens the Ember 에디터. No listing yet,
-    /// a failed one, or an older server's opens the chooser.
+    /// or a failed one opens the chooser.
     #[test]
     fn fr_w7b_the_listings_default_ide_launches_with_no_pick() {
         use crate::app::ide::{effective_default_ide, plan, IdeAction};
         let _guard = crate::app::services::test_guard();
         let p = crate::app::prefs::Prefs::default();
-        let vscode = listing_with_default(Some("vscode"));
+        let vscode = listing_with_default(crate::core::api::EditorDefaultIde::Vscode);
         let remembered = p.ide_for("A", effective_default_ide(vscode.as_ref()));
         assert_eq!(remembered, Some(IdeKind::VsCode));
         let open = mutable_state_of(false);
@@ -5872,10 +5954,10 @@ mod tests {
         let target = vscode.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| l.target("vscode"));
         assert_eq!(plan(IdeKind::VsCode, target), IdeAction::StartVsCode);
 
-        let node = listing_with_default(Some("ember"));
+        let node = listing_with_default(crate::core::api::EditorDefaultIde::Ember);
         assert_eq!(ide_click(p.ide_for("A", effective_default_ide(node.as_ref()))), IdeClick::Launch(IdeKind::Ember));
 
-        for none in [None, listing_with_default(None), Some(Err("down".to_string()))] {
+        for none in [None, Some(Err("down".to_string()))] {
             assert_eq!(ide_click(p.ide_for("A", effective_default_ide(none.as_ref()))), IdeClick::Choose);
         }
     }
@@ -5889,14 +5971,14 @@ mod tests {
         let ui = crate::app::ui::coexist::shared_ui().clone();
         let before = ui.prefs.get_untracked();
         ui.update_prefs(|p| p.ide_targets.clear());
-        let listing = listing_with_default(Some("vscode"));
+        let listing = listing_with_default(crate::core::api::EditorDefaultIde::Vscode);
         let default = effective_default_ide(listing.as_ref());
         record_ide_pick(&ui, "proj-a", IdeKind::Gateway);
         let p = ui.prefs.get_untracked();
         assert_eq!(ide_click(p.ide_for("proj-a", default)), IdeClick::Launch(IdeKind::Gateway));
         assert_eq!(ide_click(p.ide_for("proj-b", default)), IdeClick::Launch(IdeKind::VsCode));
         // The listing changes (the owner set another default): B follows it, A keeps its pick.
-        let later = effective_default_ide(listing_with_default(Some("ember")).as_ref());
+        let later = effective_default_ide(listing_with_default(crate::core::api::EditorDefaultIde::Ember).as_ref());
         assert_eq!(p.ide_for("proj-a", later), Some(IdeKind::Gateway));
         assert_eq!(p.ide_for("proj-b", later), Some(IdeKind::Ember));
         ui.update_prefs(move |p| *p = before);
@@ -6462,6 +6544,59 @@ mod tests {
         assert!(
             close_batch.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == drawer_node)),
             "Escape must close and remove the session side drawer"
+        );
+
+        shared_ui().update_prefs(|p| p.session_view = None);
+        crate::app::ui::window_size::set_opened_for_test(None);
+        compose_rust::window::reset_window_size();
+    }
+
+    /// FR-L36, FR-L18: system back closes the in-tree session side drawer and is consumed, so the
+    /// shell's back step (leave the conversation, go to 홈) does not run with the drawer open.
+    #[test]
+    fn fr_l36_back_closes_the_in_tree_session_side_drawer_first() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        crate::app::ui::window_size::set_opened_for_test(Some((390.0, 844.0)));
+        shared_ui().update_prefs(|p| p.session_view = Some("multi".to_string()));
+
+        let mut host = Host::new(|| Box::new(Recomposer::new(host_session_multi)));
+        let init_batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let handler_of = |batch: &[Mutation<'_>], node: u32, kind: compose_rust::PropertyKind| {
+            batch.iter().find_map(|m| match m {
+                Mutation::SetProp { node_id, property, value: PropertyValue::Integer(h) }
+                    if *node_id == node && *property == kind => Some(*h as u64),
+                _ => None,
+            })
+        };
+        let labelled = |batch: &[Mutation<'_>], label: &str| {
+            batch.iter().find_map(|m| match m {
+                Mutation::SetProp { node_id, value: PropertyValue::String(s), .. } if *s == label => Some(*node_id),
+                _ => None,
+            })
+        };
+        let menu_node = labelled(&init_batch, super::super::a11y::MENU).expect("phone MENU button");
+        let menu_click = handler_of(&init_batch, menu_node, compose_rust::PropertyKind::OnClick).expect("MENU OnClick");
+        let (bytes, _) = host
+            .dispatch(HostEvent::new(menu_node, menu_click, EventPayload::Clicked))
+            .expect("open drawer");
+        let open_batch = decode_batch(bytes).expect("decode open");
+        let drawer_node = labelled(&open_batch, super::super::a11y::SESSION_MENU).expect("session side drawer node");
+        let back = handler_of(&open_batch, drawer_node, compose_rust::PropertyKind::OnBackRequested)
+            .expect("the drawer hears back");
+
+        let (bytes, consumed) = host
+            .dispatch(HostEvent::new(
+                drawer_node,
+                back,
+                EventPayload::BackRequested { source: compose_rust::BackSource::SystemBack },
+            ))
+            .expect("dispatch back");
+        assert_eq!(consumed, 1, "the drawer consumes the back it acted on");
+        let close_batch = decode_batch(bytes).expect("decode close");
+        assert!(
+            close_batch.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == drawer_node)),
+            "back must close and remove the session side drawer"
         );
 
         shared_ui().update_prefs(|p| p.session_view = None);

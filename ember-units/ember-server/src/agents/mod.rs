@@ -155,6 +155,13 @@ impl<'de> Deserialize<'de> for AgentKind {
     }
 }
 
+/// A computer other than this server, as an adapter that performs tool I/O itself reaches it:
+/// its work wire, for files (FR-X9j) and commands (FR-X9b).
+#[derive(Debug, Clone)]
+pub struct RemoteComputer {
+    pub work: ember_network::work::client::WorkClient,
+}
+
 /// Everything an adapter needs to start or resume an agent process.
 #[derive(Debug, Clone, Default)]
 pub struct StartRequest {
@@ -179,10 +186,10 @@ pub struct StartRequest {
     /// mcp_servers.<name>.…` overrides, Antigravity via `mcp_config.json` in its session root.
     /// The user's own MCP servers stay.
     pub mcp_servers: Vec<McpServer>,
-    /// The node API of the session's current computer, when it is not this server. Set for
-    /// adapters that perform the agent's tool I/O themselves: the ACP adapter serves the agent's
-    /// `fs/*` and `terminal/*` requests through it ([`acp`]). `None` = this server.
-    pub computer: Option<ember_node::client::NodeClient>,
+    /// The session's current computer, when it is not this server. Set for adapters that
+    /// perform the agent's tool I/O themselves: the ACP adapter serves the agent's `fs/*` and
+    /// `terminal/*` requests through it ([`acp`]). `None` = this server.
+    pub computer: Option<RemoteComputer>,
     /// Start as a native fork of another session instead of a new or resumed one (FR-S5). Set only
     /// for a fork whose parent the agent can fork. `resume_native_id` is `None` then. An adapter
     /// that fails to fork returns an error; the session layer falls back to the conversation copy.

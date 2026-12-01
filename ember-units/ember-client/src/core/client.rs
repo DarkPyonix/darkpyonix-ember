@@ -89,6 +89,30 @@ struct Inner {
     leases: SyncMutex<HashMap<String, JoinHandle<()>>>,
     tasks: SyncMutex<Vec<JoinHandle<()>>>,
     resync_rx: SyncMutex<Option<mpsc::UnboundedReceiver<Resync>>>,
+    /// What the transport is told (#229): whether the push is paused (the app is in the
+    /// background) and whether the device saves power (Android's battery saver).
+    power: SyncMutex<Power>,
+}
+
+/// The inputs of the transport's [`PowerState`] (#229).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Power {
+    pub background: bool,
+    pub device_saves_power: bool,
+}
+
+impl Power {
+    /// A device that saves power gets no keepalives at all, in use or not, and its connections
+    /// rely on resuming; otherwise a backgrounded app gets slower keepalives.
+    pub fn state(self) -> PowerState {
+        if self.device_saves_power {
+            PowerState::PowerSave
+        } else if self.background {
+            PowerState::Background
+        } else {
+            PowerState::Foreground
+        }
+    }
 }
 
 /// Handle to the sync engine. Cheap to clone; all clones share one state.
@@ -130,6 +154,7 @@ impl Client {
                 leases: SyncMutex::new(HashMap::new()),
                 tasks: SyncMutex::new(Vec::new()),
                 resync_rx: SyncMutex::new(Some(resync_rx)),
+                power: SyncMutex::new(Power::default()),
             }),
         }
     }
@@ -158,19 +183,37 @@ impl Client {
 
     /// Drop the push connection and stay disconnected (e.g. app backgrounded on mobile).
     pub fn pause_push(&self) {
-        // The app is in the background: the transport may slow its keepalives. There is no
-        // "device saves power" signal in this crate yet; the app would pass
-        // `PowerState::PowerSave` to `Api::set_power_state` from the platform's low power mode.
-        // TODO(#229): wire the OS low power mode on Android and iOS.
-        self.inner.api.set_power_state(PowerState::Background);
+        // The app is in the background: the transport may slow its keepalives.
+        self.set_power(|p| p.background = true);
         self.inner.push_mode.send_replace(PushMode::Paused);
+    }
+
+    /// The device started or stopped saving power (Android's battery saver, reported by the
+    /// Activity, #229). While it does, the transport sends no keepalives.
+    pub fn set_device_saves_power(&self, on: bool) {
+        self.set_power(|p| p.device_saves_power = on);
+    }
+
+    /// The inputs of the transport's power state as they are now.
+    pub fn power(&self) -> Power {
+        *self.inner.power.lock().unwrap()
+    }
+
+    fn set_power(&self, change: impl FnOnce(&mut Power)) {
+        let state = {
+            let mut p = self.inner.power.lock().unwrap();
+            change(&mut p);
+            p.state()
+        };
+        self.inner.api.set_power_state(state);
     }
 
     /// Reconnect after [`Client::pause_push`]; catches up on everything missed meanwhile.
     pub fn resume_push(&self) {
-        // Back in the foreground: normal keepalives, and re-establish the paths at once, since a
-        // suspended app cannot tell which of its paths still reach the server.
-        self.inner.api.set_power_state(PowerState::Foreground);
+        // Back in the foreground: normal keepalives unless the device saves power, and
+        // re-establish the paths at once, since a suspended app cannot tell which of its paths
+        // still reach the server.
+        self.set_power(|p| p.background = false);
         self.inner.api.resume_transport();
         self.inner.push_mode.send_replace(PushMode::Run);
     }
@@ -645,3 +688,33 @@ async fn connect_and_run(
     ended
 }
 
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    /// #229: saving power wins over being in use; otherwise the background slows keepalives.
+    #[test]
+    fn device_power_saving_sets_the_transport_power_state() {
+        let p = |background, device_saves_power| Power { background, device_saves_power }.state();
+        assert_eq!(p(false, false), PowerState::Foreground);
+        assert_eq!(p(true, false), PowerState::Background);
+        assert_eq!(p(false, true), PowerState::PowerSave);
+        assert_eq!(p(true, true), PowerState::PowerSave);
+        assert_eq!(Power::default().state(), PowerState::Foreground);
+    }
+
+    /// #229: the client keeps both inputs, so leaving the background while the device still
+    /// saves power stays in power save.
+    #[tokio::test]
+    async fn the_client_combines_background_and_power_saving() {
+        let api = Api::new("http://127.0.0.1:9").unwrap();
+        let client = Client::with_api(ClientConfig::new("http://127.0.0.1:9"), api).await;
+        client.set_device_saves_power(true);
+        client.pause_push();
+        client.resume_push();
+        assert_eq!(client.power(), Power { background: false, device_saves_power: true });
+        assert_eq!(client.power().state(), PowerState::PowerSave);
+        client.set_device_saves_power(false);
+        assert_eq!(client.power().state(), PowerState::Foreground);
+    }
+}

@@ -1,7 +1,8 @@
 //! FR-G17 missing git identity on a merge commit. Own test file (own process): it changes HOME and git env process-wide.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use ember_node::{api::{self, Node}, config::NodeConfig};
+use ember_node::{api::Node, config::NodeConfig};
+mod git_support;
 use serde_json::{json, Value};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -19,7 +20,7 @@ fn git_try(dir: &Path, args: &[&str]) -> bool {
         .env("LC_ALL", "C").output().unwrap().status.success()
 }
 
-async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
+async fn setup() -> (tempfile::TempDir, PathBuf, ember_network::work::client::WorkClient) {
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/git-merge-tests");
     std::fs::create_dir_all(&scratch).unwrap();
     std::env::set_var("GIT_CEILING_DIRECTORIES", scratch.canonicalize().unwrap());
@@ -31,10 +32,7 @@ async fn setup() -> (tempfile::TempDir, PathBuf, String, reqwest::Client) {
     git(&repo, &["config", "user.email", "tester@example.com"]);
     git(&repo, &["config", "commit.gpgsign", "false"]);
     let node = Node::new(NodeConfig::new("token", vec![dir.path().canonicalize().unwrap()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node));
-    (dir, repo, base, reqwest::Client::new())
+    (dir, repo, ember_network::work::client::WorkClient::in_process(ember_node::work::handler(node)))
 }
 
 fn commit(repo: &Path, file: &str, content: &str, subject: &str) -> String {
@@ -64,18 +62,15 @@ fn no_english_git_text(v: &Value) {
     }
 }
 
-async fn call(client: &reqwest::Client, base: &str, op: &str, body: Value) -> (u16, Value) {
-    let response = client.post(format!("{base}/git/{op}")).bearer_auth("token").json(&body).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+async fn call(client: &ember_network::work::client::WorkClient, op: &str, body: Value) -> (u16, Value) {
+    git_support::call(client, op, body).await
 }
 
 #[tokio::test]
 async fn fr_g17_missing_identity_is_a_korean_409_and_the_merge_stays() {
-    let (dir, repo, base, client) = setup().await;
+    let (dir, repo, client) = setup().await;
     let head = conflicting_merge(&repo);
-    call(&client, &base, "resolve", json!({"repo": repo, "path": "a", "content": "1\nboth\n3\n"})).await;
+    call(&client, "resolve", json!({"repo": repo, "path": "a", "content": "1\nboth\n3\n"})).await;
     git(&repo, &["config", "--unset", "user.name"]);
     git(&repo, &["config", "--unset", "user.email"]);
     git(&repo, &["config", "user.useConfigOnly", "true"]);
@@ -87,7 +82,7 @@ async fn fr_g17_missing_identity_is_a_korean_409_and_the_merge_stays() {
     for name in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"] {
         std::env::remove_var(name);
     }
-    let (status, v) = call(&client, &base, "merge/commit", json!({"repo": repo, "confirm": true})).await;
+    let (status, v) = call(&client, "merge/commit", json!({"repo": repo, "confirm": true})).await;
     assert_eq!(status, 409, "{v}");
     assert_eq!(v["error"], "git 사용자 이름과 이메일이 설정되어 있지 않습니다.");
     no_english_git_text(&v);

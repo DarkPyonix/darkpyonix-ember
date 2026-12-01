@@ -1,18 +1,20 @@
-//! The client against a real ember-server router in-process, with the scripted agent.
-//! PR-1 (push, gap recovery, version check), FR-L1 (cache), FR-L2 (status), FR-S6 (lease).
+//! The client against the real ember-server binary as a subprocess (SPEC FR-D1), with the
+//! scripted agent. PR-1 (push, gap recovery, version check), FR-L1 (cache), FR-L2 (status),
+//! FR-S6 (lease).
 
-use std::sync::Arc;
+#[path = "server_bin/mod.rs"]
+mod server_bin;
+
 use std::time::Duration;
 
+use ember_client::core::api::Api;
 use ember_client::core::state::LauncherStatus;
 use ember_client::core::transcript::{ApprovalState, Transcript, TranscriptItem};
 use ember_client::core::wire::{self, ApprovalDecision, NewSession};
 use ember_client::core::{Client, ClientConfig, ConnectionState};
-use ember_server::agents::scripted::ScriptedAdapter;
-use ember_server::agents::{AgentAdapter, AgentKind};
-use ember_server::events::SessionStatus;
-use ember_server::session::Sessions;
-use ember_server::store::Store;
+use reqwest::Method;
+use serde_json::json;
+use server_bin::Server;
 
 async fn serve(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -21,11 +23,46 @@ async fn serve(app: axum::Router) -> String {
     format!("http://{addr}")
 }
 
-async fn start_server() -> (Arc<Sessions>, String) {
-    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
-    let s = Sessions::new(Arc::new(Store::open_in_memory().unwrap()), adapters);
-    let url = serve(ember_server::api::router(s.clone())).await;
-    (s, url)
+/// A client of `server` with its token.
+async fn client(server: &Server, cache: &std::path::Path) -> Client {
+    let api = Api::with_token(&server.url, Some(server.token.clone())).unwrap();
+    Client::with_api(config(&server.url, cache), api).await
+}
+
+/// The server's record of session `id` (`GET /api/sessions/{id}`).
+async fn record(server: &Server, id: &str) -> wire::SessionRecord {
+    let r = server.request(Method::GET, &format!("/api/sessions/{id}")).send().await.unwrap();
+    assert!(r.status().is_success(), "session {id}: {}", r.status());
+    let v: serde_json::Value = r.json().await.unwrap();
+    serde_json::from_value(v["session"].clone()).unwrap()
+}
+
+/// Creates a session over HTTP, as another client would (`POST /api/sessions`).
+async fn create_elsewhere(server: &Server, project: &str, title: &str) -> String {
+    let r = server
+        .request(Method::POST, "/api/sessions")
+        .json(&json!({ "project": project, "agent": "scripted", "cwd": std::env::temp_dir(), "title": title }))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "create: {}", r.status());
+    let v: serde_json::Value = r.json().await.unwrap();
+    v["id"].as_str().unwrap().to_string()
+}
+
+async fn send_elsewhere(server: &Server, id: &str, text: &str) {
+    let r = server.request(Method::POST, &format!("/api/sessions/{id}/messages")).json(&json!({ "text": text })).send().await.unwrap();
+    assert!(r.status().is_success(), "send: {}", r.status());
+}
+
+async fn answer_elsewhere(server: &Server, id: &str, approval: &str, decision: ApprovalDecision) {
+    let r = server
+        .request(Method::POST, &format!("/api/sessions/{id}/approvals/{approval}"))
+        .json(&json!({ "decision": decision }))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "answer: {}", r.status());
 }
 
 fn config(url: &str, cache: &std::path::Path) -> ClientConfig {
@@ -49,16 +86,25 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-async fn wait_server(s: &Sessions, id: &str, want: SessionStatus) {
-    until(&format!("server {want:?}"), || s.store().session(id).unwrap().unwrap().status == want).await;
+async fn wait_server(server: &Server, id: &str, want: wire::SessionStatus) {
+    for _ in 0..500 {
+        if record(server, id).await.status == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for server {want:?}");
 }
 
-/// The server's stored events, reduced by the client's own reducer from scratch.
-fn reference(s: &Sessions, id: &str) -> Transcript {
+/// The server's stored events (`GET /api/sessions/{id}/events?after=0`), reduced by the client's
+/// own reducer from scratch.
+async fn reference(server: &Server, id: &str) -> Transcript {
+    let r = server.request(Method::GET, &format!("/api/sessions/{id}/events?after=0")).send().await.unwrap();
+    assert!(r.status().is_success(), "events {id}: {}", r.status());
+    let events: Vec<wire::StoredEvent> = r.json().await.unwrap();
     let mut t = Transcript::new();
-    for e in s.store().events_after(id, 0).unwrap() {
-        let e: wire::StoredEvent = serde_json::from_value(serde_json::to_value(e).unwrap()).unwrap();
-        t.apply(&e);
+    for e in &events {
+        t.apply(e);
     }
     t
 }
@@ -67,23 +113,24 @@ fn client_status(c: &Client, id: &str) -> Option<wire::SessionStatus> {
     c.read(|st| st.session(id).map(|v| v.record.status))
 }
 
-fn wire_status(s: SessionStatus) -> wire::SessionStatus {
-    serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap()
-}
-
 /// Client state for `id` equals the server's: same status, same last seq, and a transcript equal
 /// to one reduced from the server's stored events (so nothing lost, nothing applied twice).
-async fn wait_in_sync(c: &Client, s: &Sessions, id: &str, with_transcript: bool) {
-    until("client in sync with server", || {
-        let rec = s.store().session(id).unwrap().unwrap();
-        c.read(|st| {
+async fn wait_in_sync(c: &Client, server: &Server, id: &str, with_transcript: bool) {
+    for _ in 0..500 {
+        let rec = record(server, id).await;
+        let reduced = if with_transcript { Some(reference(server, id).await) } else { None };
+        let ok = c.read(|st| {
             let Some(v) = st.session(id) else { return false };
-            let same_rec = v.record.status == wire_status(rec.status) && v.record.last_seq == rec.last_seq;
-            let same_t = !with_transcript || st.transcript(id) == Some(&reference(s, id));
+            let same_rec = v.record.status == rec.status && v.record.last_seq == rec.last_seq;
+            let same_t = reduced.as_ref().is_none_or(|r| st.transcript(id) == Some(r));
             same_rec && same_t
-        })
-    })
-    .await;
+        });
+        if ok {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for client in sync with server");
 }
 
 fn pending_approval(c: &Client, id: &str) -> Option<String> {
@@ -97,10 +144,10 @@ fn pending_approval(c: &Client, id: &str) -> Option<String> {
 
 #[tokio::test]
 async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() {
-    let (s, url) = start_server().await;
+    let Some(server) = server_bin::start(server_bin::Options::default()).await else { return };
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("client-cache.json");
-    let c = Client::new(config(&url, &cache)).await.unwrap();
+    let c = client(&server, &cache).await;
     c.start();
     until("connected", || c.read(|st| *st.connection() == ConnectionState::Connected)).await;
 
@@ -111,21 +158,15 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            account: None,
+            mode: None,
+            effort: None,
         })
         .await
         .unwrap()
         .id;
     // A second session created elsewhere: learned from push only, never opened.
-    let b = s
-        .create(ember_server::session::NewSession {
-            project: "acme".into(),
-            agent: AgentKind::Scripted,
-            cwd: std::env::temp_dir(),
-            model: None,
-            title: "B".into(),
-        })
-        .unwrap()
-        .id;
+    let b = create_elsewhere(&server, "acme", "B").await;
     until("B pushed", || client_status(&c, &b).is_some()).await;
 
     c.open_session(&a);
@@ -138,25 +179,25 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
     until("offline", || c.read(|st| *st.connection() == ConnectionState::Offline)).await;
     let approval = pending_approval(&c, &a).unwrap();
     c.answer(&a, &approval, ApprovalDecision::AllowOnce).await.unwrap();
-    wait_server(&s, &a, SessionStatus::Finished).await;
-    s.send(&b, "elsewhere").await.unwrap();
-    wait_server(&s, &b, SessionStatus::WaitingForApproval).await;
-    s.answer(&b, "approval-1", ember_server::events::ApprovalDecision::AllowAlways).await.unwrap();
-    wait_server(&s, &b, SessionStatus::Finished).await;
+    wait_server(&server, &a, wire::SessionStatus::Finished).await;
+    send_elsewhere(&server, &b, "elsewhere").await;
+    wait_server(&server, &b, wire::SessionStatus::WaitingForApproval).await;
+    answer_elsewhere(&server, &b, "approval-1", ApprovalDecision::AllowAlways).await;
+    wait_server(&server, &b, wire::SessionStatus::Finished).await;
     // Nothing arrived while disconnected.
     assert_eq!(client_status(&c, &a), Some(wire::SessionStatus::WaitingForApproval));
 
     c.resume_push();
-    wait_in_sync(&c, &s, &a, true).await;
-    wait_in_sync(&c, &s, &b, false).await;
+    wait_in_sync(&c, &server, &a, true).await;
+    wait_in_sync(&c, &server, &b, false).await;
 
     // Second turn, with the push socket dropped between the approval request and its answer.
     c.send_message(&a, "again").await.unwrap();
     until("second approval", || pending_approval(&c, &a).as_deref() == Some("approval-2")).await;
     c.reconnect_push();
     c.answer(&a, "approval-2", ApprovalDecision::Deny).await.unwrap();
-    wait_server(&s, &a, SessionStatus::Finished).await;
-    wait_in_sync(&c, &s, &a, true).await;
+    wait_server(&server, &a, wire::SessionStatus::Finished).await;
+    wait_in_sync(&c, &server, &a, true).await;
 
     // Shape of the reduced transcript.
     let t = c.read(|st| st.transcript(&a).unwrap().clone());
@@ -177,14 +218,14 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
         vec![ApprovalState::Resolved(ApprovalDecision::AllowOnce), ApprovalState::Resolved(ApprovalDecision::Deny)]
     );
     assert_eq!(t.usage.output_tokens, 10);
-    assert_eq!(t.last_seq, s.store().session(&a).unwrap().unwrap().last_seq);
+    assert_eq!(t.last_seq, record(&server, &a).await.last_seq);
 
     // FR-L2: the open session is read; the one finished elsewhere is unread.
     assert_eq!(c.read(|st| st.session(&a).unwrap().status), LauncherStatus::Finished);
     assert_eq!(c.read(|st| st.session(&b).unwrap().status), LauncherStatus::FinishedUnread);
 
     // FR-S6: the open session is leased, so only B is released.
-    assert_eq!(s.reap_idle(Duration::ZERO).await, vec![b.clone()]);
+    assert_eq!(server.reap_idle(Duration::ZERO).await, vec![b.clone()]);
     c.close_session(&a);
 
     // FR-L1: a fresh client renders from the cache before any network request.
@@ -202,11 +243,17 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
 #[tokio::test]
 async fn push_retries_with_backoff_until_server_comes_up() {
     // No server at first: the client keeps retrying with backoff.
+    if server_bin::binary().is_none() {
+        return;
+    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
+    let token = "fr-pr1-retry-token".to_string();
     let dir = tempfile::tempdir().unwrap();
-    let c = Client::new(config(&format!("http://{addr}"), &dir.path().join("c.json"))).await.unwrap();
+    let url = format!("http://{addr}");
+    let api = Api::with_token(&url, Some(token.clone())).unwrap();
+    let c = Client::with_api(config(&url, &dir.path().join("c.json")), api).await;
     c.start();
     until("reconnecting", || {
         c.read(|st| matches!(st.connection(), ConnectionState::Reconnecting { attempt, .. } if *attempt >= 2))
@@ -214,21 +261,9 @@ async fn push_retries_with_backoff_until_server_comes_up() {
     .await;
 
     // The server comes up on that address: the client connects and loads the sessions.
-    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(ScriptedAdapter)];
-    let s = Sessions::new(Arc::new(Store::open_in_memory().unwrap()), adapters);
-    let id = s
-        .create(ember_server::session::NewSession {
-            project: "p".into(),
-            agent: AgentKind::Scripted,
-            cwd: std::env::temp_dir(),
-            model: None,
-            title: "t".into(),
-        })
-        .unwrap()
-        .id;
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    let app = ember_server::api::router(s.clone());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let opts = server_bin::Options { listen: Some(addr), token: Some(token), ..Default::default() };
+    let Some(server) = server_bin::start(opts).await else { return };
+    let id = create_elsewhere(&server, "p", "t").await;
     until("connected", || c.read(|st| *st.connection() == ConnectionState::Connected)).await;
     until("session listed", || client_status(&c, &id).is_some()).await;
     c.stop();
@@ -266,10 +301,10 @@ async fn unknown_push_types_and_fields_are_ignored() {
 /// made by the first without reloading, and server search finds messages it never loaded.
 #[tokio::test]
 async fn metadata_and_assignment_reach_a_second_client_by_push() {
-    let (s, url) = start_server().await;
+    let Some(server) = server_bin::start(server_bin::Options::default()).await else { return };
     let dir = tempfile::tempdir().unwrap();
-    let one = Client::new(config(&url, &dir.path().join("one.json"))).await.unwrap();
-    let two = Client::new(config(&url, &dir.path().join("two.json"))).await.unwrap();
+    let one = client(&server, &dir.path().join("one.json")).await;
+    let two = client(&server, &dir.path().join("two.json")).await;
     one.start();
     two.start();
     for c in [&one, &two] {
@@ -283,6 +318,9 @@ async fn metadata_and_assignment_reach_a_second_client_by_push() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            account: None,
+            mode: None,
+            effort: None,
         })
         .await
         .unwrap()
@@ -303,8 +341,7 @@ async fn metadata_and_assignment_reach_a_second_client_by_push() {
     one.unassign_computer("acme", "local").await.unwrap();
     until("unassignment on two", || two.read(|st| st.project_computers("acme").is_empty())).await;
 
-    s.record_event(&id, &ember_server::events::AgentEvent::UserMessage { text: "배포 스크립트가 실패했어요".into() })
-        .unwrap();
+    server.record_event(&id, json!({ "kind": "user_message", "text": "배포 스크립트가 실패했어요" })).await;
     let hits = two.search("스크립트", None).await.unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!((hits[0].session_id.as_str(), hits[0].seq), (id.as_str(), 1));
@@ -325,9 +362,9 @@ async fn metadata_and_assignment_reach_a_second_client_by_push() {
 /// sessions and drops both the project and its sessions from client state.
 #[tokio::test]
 async fn fr_l26_archive_and_delete_through_the_client() {
-    let (_s, url) = start_server().await;
+    let Some(server) = server_bin::start(server_bin::Options::default()).await else { return };
     let dir = tempfile::tempdir().unwrap();
-    let c = Client::new(config(&url, &dir.path().join("c.json"))).await.unwrap();
+    let c = client(&server, &dir.path().join("c.json")).await;
 
     c.api().create_project("empty").await.unwrap();
     c.load_projects().await.unwrap();
@@ -360,6 +397,9 @@ async fn fr_l26_archive_and_delete_through_the_client() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: None,
+            account: None,
+            mode: None,
+            effort: None,
         })
         .await
         .unwrap()

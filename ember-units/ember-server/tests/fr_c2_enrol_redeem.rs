@@ -33,7 +33,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use ember_node::enrol_seal::{verify_proof, NodeKey, Sealed};
+use ember_network::node_proto::enrol_seal::{verify_proof, NodeKey, Sealed};
 use ember_server::computers::enrol::{
     Enrol, NodeInfo, RegisterError, Registrar, BAD_NODE_INFO_MESSAGE, CONFIRM_WINDOW_MS, GLOBAL_MAX_FAILURES,
     MAX_FAILURES, RATE_LIMITED_MESSAGE, REFUSED_MESSAGE,
@@ -191,7 +191,7 @@ fn node_key() -> NodeKey {
 fn node_info() -> Value {
     json!({
         "hostname": "ibrew-laptop", "os": "macos", "arch": "aarch64", "node_version": "0.1.0",
-        "url": "http://192.168.0.9:8741", "enrol_key": node_key().public_hex()
+        "addrs": ["192.168.0.9:7000"], "enrol_key": node_key().public_hex()
     })
 }
 
@@ -678,7 +678,8 @@ async fn fr_c2_redeem_bad_node_info_is_400_and_does_not_burn_the_code() {
         json!({ "hostname": "", "enrol_key": key }),
         json!({ "hostname": "bad\nhost", "enrol_key": key }),
         json!({ "hostname": "h".repeat(65), "enrol_key": key }),
-        json!({ "hostname": "h", "url": "javascript:alert(1)", "enrol_key": key }),
+        // FR-X9h: more transport addresses than a node may report.
+        json!({ "hostname": "h", "addrs": (0..9).map(|p| format!("10.0.0.1:{}", 7000 + p)).collect::<Vec<_>>(), "enrol_key": key }),
         // FR-C2d: no enrol key, a malformed one, or a weak point is refused the same way.
         json!({ "hostname": "h" }),
         json!({ "hostname": "h", "enrol_key": "AB".repeat(32) }),

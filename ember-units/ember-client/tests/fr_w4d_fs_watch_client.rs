@@ -1,42 +1,30 @@
-//! FR-W4d (#460): `Api::watch_fs` against an in-process server relaying a real node, over plain
-//! HTTP and over the in-memory transport. Event timing varies, so waits poll with a bound.
+//! FR-W4d (#460): `Api::watch_fs` against the real `ember-server` binary, which relays to its
+//! composed local node (computer `local`), with the app reaching the server over plain HTTP and
+//! over the transport (loopback letify). The watched folder lives under the server's `HOME`, the
+//! local node's root. Event timing varies, so waits poll with a bound.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ember_client::core::api::Api;
 use ember_client::core::fs_watch::{FsChangeKind, FsWatch, FsWatchMessage};
-use ember_node::api::{self, Node};
-use ember_node::config::NodeConfig;
-use ember_server::computers::{self, Computers, Registry};
-use ember_server::devices::Devices;
-use ember_server::store::Store;
-use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::Dialer;
+use ember_network::transport::{BackendKind, Dialer, LetifyConfig, SecretKey, Transport, TransportConfig};
 
-const TOKEN: &str = "node-token";
+#[path = "server_bin/mod.rs"]
+mod server_bin;
+
 const BOUND: Duration = Duration::from_secs(20);
 
 struct Fx {
-    app: axum::Router,
-    store: Arc<Store>,
+    server: server_bin::Server,
     cid: String,
     root: std::path::PathBuf,
-    _dir: tempfile::TempDir,
 }
 
-async fn fx() -> Fx {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("root");
+async fn fx(opts: server_bin::Options) -> Option<Fx> {
+    let server = server_bin::start(opts).await?;
+    let root = server.home().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let node_url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(api::serve(l, node));
-    let store = Arc::new(Store::open_in_memory().unwrap());
-    let c = Computers::new(Registry::new(store.clone()), computers::default_connector());
-    let cid = c.registry().insert("box", &node_url, TOKEN).unwrap().id;
-    Fx { app: computers::fs::router(c), store, cid, root, _dir: dir }
+    Some(Fx { server, cid: "local".into(), root })
 }
 
 async fn next_until(w: &mut FsWatch, what: &str, want: impl Fn(&FsWatchMessage) -> bool) -> FsWatchMessage {
@@ -73,12 +61,8 @@ async fn exercise(api: &Api, f: &Fx) {
 
 #[tokio::test]
 async fn fr_w4d_client_watches_over_http() {
-    let f = fx().await;
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", l.local_addr().unwrap());
-    let app = f.app.clone();
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let api = Api::with_token(&base, None).unwrap();
+    let Some(f) = fx(server_bin::Options::default()).await else { return };
+    let api = Api::with_token(&f.server.url, Some(f.server.token.clone())).unwrap();
     exercise(&api, &f).await;
     // An unknown computer keeps the server's 404.
     let err = api.watch_fs("nope").await.err().expect("refused");
@@ -87,12 +71,21 @@ async fn fr_w4d_client_watches_over_http() {
 
 #[tokio::test]
 async fn fr_w4d_client_watches_over_the_transport() {
-    let f = fx().await;
-    let net = MemNetwork::new();
-    let (server_t, device_t) = (net.transport(), net.transport());
-    let devices = Devices::open(f.store.clone()).unwrap();
-    devices.add(device_t.peer_id(), "phone").unwrap();
-    tokio::spawn(ember_server::transport::serve(&server_t, f.app.clone(), devices.gate().clone()).unwrap());
-    let api = Api::over_transport(Dialer::new(device_t), server_t.peer_id());
+    let Some(f) = fx(server_bin::Options { transport: true, ..Default::default() }).await else { return };
+    let letify = LetifyConfig { connect_timeout: Duration::from_secs(5), ..LetifyConfig::default() };
+    let device = Transport::bind(
+        TransportConfig::new(SecretKey::generate()).backend(BackendKind::Letify).letify(letify).bind_addr("127.0.0.1:0".parse().unwrap()),
+    )
+    .await
+    .unwrap();
+    let r = f
+        .server
+        .request(reqwest::Method::POST, "/api/devices")
+        .json(&serde_json::json!({ "peer_id": device.peer_id().to_string(), "name": "phone" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201, "{}", r.text().await.unwrap_or_default());
+    let api = Api::over_transport(Dialer::new(device), f.server.transport_peer().await);
     exercise(&api, &f).await;
 }

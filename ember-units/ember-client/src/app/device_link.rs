@@ -287,7 +287,7 @@ impl DeviceLink {
         self.dialer.transport().peer_id()
     }
 
-    /// The server's API over the transport, for `Client::with_api` and `ServerApi`.
+    /// The server's API over the transport, for `Client::with_api`.
     pub fn api(&self) -> Api {
         Api::over_transport(self.dialer.clone(), self.server.clone())
     }

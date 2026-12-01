@@ -9,7 +9,11 @@ use axum::http::{Request, StatusCode};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind};
 use ember_server::api::ide::{self, IdeConfig};
-use ember_server::computers::{default_connector, Computers, Registry};
+use ember_server::computers::{Computers, Registry};
+
+#[path = "composed/mem_node/mod.rs"]
+mod mem_node;
+use mem_node::{nobody, MemNet};
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
@@ -21,6 +25,8 @@ struct Fx {
     computers: Arc<Computers>,
     session: String,
     node_id: String,
+    /// The server's transport network, kept alive for the test.
+    _mem: MemNet,
 }
 
 /// A session, a registry with one node named "studio", and the registry's local computer.
@@ -39,11 +45,12 @@ fn fx() -> Fx {
         .unwrap()
         .id;
     let registry = Registry::new(store);
-    // No node listens there: since FR-W4c (#896) the Ember target of a registered computer asks
-    // its node, and a loopback port that refuses at once keeps these tests fast.
-    let node = registry.insert("studio", "http://127.0.0.1:1", "tok").unwrap();
-    let computers = Computers::new(registry, default_connector());
-    Fx { sessions, computers, session, node_id: node.id }
+    // No node answers for this peer id: since FR-W4c (#896) the Ember target of a registered
+    // computer asks its node, and a dial that fails at once keeps these tests fast (FR-X9h).
+    let node = registry.insert_peer("studio", &nobody()).unwrap();
+    let mem = MemNet::new();
+    let computers = mem.computers(registry);
+    Fx { sessions, computers, session, node_id: node.id, _mem: mem }
 }
 
 fn cfg(json: &str) -> IdeConfig {

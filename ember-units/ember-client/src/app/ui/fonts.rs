@@ -162,7 +162,7 @@ const APP_PALETTE: Palette = Palette::new()
 
 /// The editor window's palette: the app palette with the code panel as `surface`
 /// (`editor.css:52` `.ed-main` and `:71` `.ed-no`). Cupertino's code editor fills its panel
-/// and gutter with `Background`, so the separate editor process (FR-L31), whose page paints
+/// and gutter with `Background`, so the editor window (FR-L31), whose page paints
 /// its own `--bg` in CSS, gives that role `surface`. The current line is set on the editor
 /// itself ([`CODE_EDITOR_COLORS`], FR-L31.28), not here: Cupertino draws it as `Primary` at 8%.
 const EDITOR_PALETTE: Palette = APP_PALETTE.with(ColorRole::Background, LIGHT.surface, DARK.surface);
@@ -504,7 +504,8 @@ mod tests {
         }
         let components = include_str!("cr/components.rs").split("#[cfg(test)]").next().unwrap();
         assert!(components.contains("type_role = o.type_role.map(crate::app::ui::fonts::text_role)"), "fields resolve their role");
-        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 2, "Txt and the name measure");
+        // Txt; a mono name in a row is a `MonoLine` since the measuring copy went (#1201).
+        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 1, "Txt");
         assert_eq!(components.matches("type_role = crate::app::ui::fonts::text_role(TypeRole::Mono)").count(), 2, "MonoLabel and MonoLine");
     }
 

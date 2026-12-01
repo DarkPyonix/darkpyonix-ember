@@ -6,24 +6,20 @@
 //! views: **멀티** (panes side by side, pane tabs per project), **싱글** (one member's
 //! conversation plus a right panel) and **상태** (kanban).
 //!
-//! The decisions (view persistence, panes per row per size class, section order, kanban
+//! The decisions (view persistence, the multi view's strip and side list by width, section order, kanban
 //! bucketing, pane rows and tabs, the IDE list, which leases a view opens) are plain
 //! functions and types at the top of this file, tested without a renderer. The components
 //! below draw them. Dragging a pane to swap or split (FR-L18.2) is `pane_drag`.
 //!
 //! What the pinned toolkit or the server cannot do yet, with the workaround used
 //! (`GAPS-WORKLIST.md`):
-//! - no back stack (GAPS: 뒤로 가기 스택): the side list sheet and the right panel sheet close
-//!   with their own buttons;
-//! - only three size classes (GAPS: 창 폭 레이아웃): expanded shows the side list as a column,
-//!   medium and compact use a sheet;
-//! - the Terminal toggle is read-only (`term_pane`) and says "no terminal" for a member until
-//!   there is a way to attach to an agent session's terminal (TODO(#325));
+//! - the Terminal toggle attaches read-only to the project's agent terminal (`term_pane`,
+//!   `terminal_stream::pick_agent_terminal`); the node's list does not link a terminal to a
+//!   session, so with two or more running it names none rather than guess;
 //! - the server has no context, outputs, changes, PR, timeline or port APIs for a session.
 
 use std::collections::HashSet;
 
-use dioxus_compose::prelude::WindowSizeClass;
 use serde::{Deserialize, Serialize};
 
 use crate::core::LauncherStatus;
@@ -65,7 +61,11 @@ const PR_TITLE: &str = "PR과 CI";
 const SUBAGENT_TITLE: &str = "서브 에이전트 스레드";
 const LOAD_TITLE: &str = "부하";
 const NONE_YET: &str = "아직 없습니다";
-const WAIT_SERVER: &str = "서버 데이터를 기다리고 있습니다";
+const REPO_UNSET: &str = "프로젝트 설정에 저장소가 없습니다";
+const BRANCH_NOT_REPO: &str = "git 저장소가 아닙니다";
+const BRANCH_FAILED: &str = "확인하지 못했습니다";
+const PR_LOADING: &str = "불러오는 중입니다";
+const PR_NONE_OPEN: &str = "열린 풀 리퀘스트가 없습니다";
 const TIMELINE_TITLE: &str = "에이전트 소통 타임라인";
 
 /// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
@@ -197,9 +197,7 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::enrol_flow::WARN_ADDR_DIFFERS,
     crate::app::ui::enrol_flow::WARN_NAME_DIFFERS,
     crate::app::ui::enrol_flow::WARN_PUBLIC_ADDR,
-    crate::app::ui::enrol_flow::NOTE_PROPOSED,
     crate::app::ui::enrol_flow::WARN_INFORMS,
-    crate::app::ui::enrol_flow::PEER_ID_UNUSED,
     crate::app::ui::enrol_flow::PEER_ONLY_NOTE,
     crate::app::ui::enrol_flow::TYPED_FINGERPRINT_HELP,
     crate::app::ui::enrol_flow::FINGERPRINT_MISMATCH,
@@ -253,7 +251,11 @@ pub const UI_STRINGS: &[&str] = &[
     COMPUTER_LOADING,
     NO_SESSION,
     NONE_YET,
-    WAIT_SERVER,
+    REPO_UNSET,
+    BRANCH_NOT_REPO,
+    BRANCH_FAILED,
+    PR_LOADING,
+    PR_NONE_OPEN,
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -372,26 +374,19 @@ fn server_machine_host(server_url: &str) -> ComputerHost {
 
 /// How to reach the session's computer. The server's own computer is the server machine
 /// ([`server_machine_host`]): on another machine its loopback ports stay closed and its other
-/// ports use the server's host. A registered computer uses the host the server reports (from
-/// `url` for an older server); a loopback host there is the server machine again, never this
-/// device. A computer registered by peer only has no host.
-pub fn computer_host(computer: &crate::app::server::ComputerView, server_url: &str) -> ComputerHost {
-    use crate::app::server::ComputerAddress;
+/// ports use the server's host. A registered computer uses the host the server reports in
+/// `address`; a loopback host there is the server machine again, never this device. A computer
+/// registered by peer only has no host, and neither has one the server cannot place.
+pub fn computer_host(computer: &crate::core::api::ComputerView, server_url: &str) -> ComputerHost {
+    use crate::core::api::ComputerAddress;
     if computer.local || computer.address == ComputerAddress::Server {
         return server_machine_host(server_url);
     }
-    let host = match &computer.address {
-        ComputerAddress::Host { host } if !host.is_empty() => Some(host.clone()),
-        ComputerAddress::Peer => None,
-        _ => url_host(&computer.url),
-    };
-    match host {
-        Some(h) if is_loopback_host(&h) => server_machine_host(server_url),
-        Some(h) => ComputerHost { host: Some(h), ..Default::default() },
-        None if computer.address == ComputerAddress::Peer || computer.peer.is_some() => {
-            ComputerHost { no_host: NoHost::PeerComputer, ..Default::default() }
-        }
-        None => ComputerHost::default(),
+    match &computer.address {
+        ComputerAddress::Host { host } if is_loopback_host(host) => server_machine_host(server_url),
+        ComputerAddress::Host { host } if !host.is_empty() => ComputerHost { host: Some(host.clone()), ..Default::default() },
+        ComputerAddress::Peer => ComputerHost { no_host: NoHost::PeerComputer, ..Default::default() },
+        _ => ComputerHost::default(),
     }
 }
 
@@ -671,14 +666,11 @@ pub fn page_step(current: usize, count: usize, forward: bool) -> usize {
 /// Whether the multi view is the sideways strip, one pane per screen width (mockup
 /// `session.css` at 560 px: `.mv` scrolls sideways, `.mvrow` is `display:contents`). Above
 /// 560 dp the tab's saved rows are the layout at every width (FR-L18.2); no width changes how
-/// many panes a row holds. An unreported width falls back to the size class: only an expanded
-/// window shows the rows.
-pub fn multi_view_paged(window_dp: f32, class: WindowSizeClass) -> bool {
-    if window_dp > 0.0 {
-        window_dp <= 560.0
-    } else {
-        class != WindowSizeClass::Expanded
-    }
+/// many panes a row holds. The window reports its width in dp on every change (`window_chrome`),
+/// so the width decides, not the toolkit's three size classes; before any report it is 0, the
+/// strip.
+pub fn multi_view_paged(window_dp: f32) -> bool {
+    window_dp <= 560.0
 }
 
 /// Padding on each side of the multi view's column (`SpaceRole::Sm`).
@@ -703,14 +695,23 @@ pub fn swipe_pane_width(window_dp: f32) -> f32 {
 pub enum SideListMode {
     /// A column beside the content.
     Column,
-    /// A sheet opened from the top bar.
+    /// The 64 dp rail; the list opens as a drawer beside it.
+    Rail,
+    /// No rail: the list is a drawer opened from the top bar (phone width).
     Drawer,
 }
 
-pub fn side_list_mode(class: WindowSizeClass) -> SideListMode {
-    match class {
-        WindowSizeClass::Expanded => SideListMode::Column,
-        WindowSizeClass::Medium | WindowSizeClass::Compact => SideListMode::Drawer,
+/// The session side list for a window width (mockup `session.css`): a drawer at 560 dp and
+/// below, the rail from 561 to 900 dp, a column above 900 dp unless the user collapsed it to the
+/// rail. The window reports its width in dp on every change, so the width decides, not the
+/// toolkit's three size classes.
+pub fn side_list_mode(window_dp: f32, collapsed: bool) -> SideListMode {
+    if window_dp <= 560.0 {
+        SideListMode::Drawer
+    } else if window_dp <= 900.0 || collapsed {
+        SideListMode::Rail
+    } else {
+        SideListMode::Column
     }
 }
 
@@ -968,7 +969,7 @@ pub fn ide_menu_folder(cwd: &str) -> String {
 /// to (the IDE answer's `computer_name`, e.g. a node), once that answer has arrived; before that,
 /// the session's own computer. A session with no computer of its own runs on the server, but its
 /// IDE may go to the default computer, so the session's name ("this server") would be wrong.
-pub fn ide_menu_computer(launch: Option<&Result<crate::app::server::IdeLaunch, String>>, session_computer: Option<&str>) -> Option<String> {
+pub fn ide_menu_computer(launch: Option<&Result<crate::core::api::IdeLaunch, String>>, session_computer: Option<&str>) -> Option<String> {
     let routed = launch.and_then(|r| r.as_ref().ok()).and_then(|l| {
         let c = &l.computer;
         c.computer_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
@@ -1004,7 +1005,7 @@ pub fn ide_description(kind: IdeKind) -> &'static str {
 /// its fallback and offer VS Code. `None` when the launch is not loaded, failed, has no Ember
 /// target, or reports no commit (an older server leaves it out; unknown is not unsupported, and the
 /// window handles that case itself).
-pub fn ember_ide_notice(launch: Option<&Result<crate::app::server::IdeLaunch, String>>) -> Option<String> {
+pub fn ember_ide_notice(launch: Option<&Result<crate::core::api::IdeLaunch, String>>) -> Option<String> {
     let commit = launch?
         .as_ref()
         .ok()?
@@ -1428,10 +1429,54 @@ impl InfoCard {
 }
 
 /// Label and value rows of the environment card, from what the client knows.
+/// The branch checked out in a session's own folder, as the 환경 card shows it (FR-L18.3). It is
+/// read with `git/status?session=<id>`, so a member in its own worktree shows its own branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionBranch {
+    Loading,
+    Ready(String),
+    /// The session's folder is not a git repository (the relay answered 404).
+    NotRepo,
+    /// Any other failure; the screen shows a fixed sentence, never the error.
+    Failed,
+}
+
+impl SessionBranch {
+    pub fn from_result(r: Result<String, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(b) => SessionBranch::Ready(b),
+            Err(e) if e.status() == Some(404) => SessionBranch::NotRepo,
+            Err(e) => {
+                tracing::debug!("session branch: {e}");
+                SessionBranch::Failed
+            }
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            SessionBranch::Loading => COMPUTER_LOADING.to_string(),
+            SessionBranch::Ready(b) => b.clone(),
+            SessionBranch::NotRepo => BRANCH_NOT_REPO.to_string(),
+            SessionBranch::Failed => BRANCH_FAILED.to_string(),
+        }
+    }
+}
+
+/// The 저장소 row: the project record's `repository` (FR-L26), or a line saying it is not set.
+pub fn repository_text(repository: Option<&str>) -> String {
+    match repository.map(str::trim) {
+        Some(r) if !r.is_empty() => r.to_string(),
+        _ => REPO_UNSET.to_string(),
+    }
+}
+
 pub fn environment_rows(
     rec: &SessionRecord,
     computer: Option<&str>,
     approve_all: bool,
+    repository: Option<&str>,
+    branch: &SessionBranch,
 ) -> Vec<(&'static str, String)> {
     vec![
         (
@@ -1451,8 +1496,8 @@ pub fn environment_rows(
         ("권한 모드", mode_chip_label(approve_all).to_string()),
         ("프로젝트", display_name(&rec.project)),
         ("작업 폴더", rec.cwd.clone()),
-        // TODO(server): the repository and branch of a session's project (FR-L26).
-        ("저장소", SOON.to_string()),
+        ("저장소", repository_text(repository)),
+        ("브랜치", branch.text()),
     ]
 }
 
@@ -1472,7 +1517,6 @@ pub fn token_tile(load: &crate::app::ui::usage::Load<crate::core::api::UsageSumm
 pub const PR_CARD_TITLE: &str = PR_TITLE;
 pub const SUBAGENT_CARD_TITLE: &str = SUBAGENT_TITLE;
 pub const LOAD_CARD_TITLE: &str = LOAD_TITLE;
-pub const PR_EMPTY: &str = WAIT_SERVER;
 pub const SUBAGENT_EMPTY: &str = "서브 에이전트가 없습니다";
 pub const TOKENS_CAPTION: &str = "팀원별 오늘 토큰";
 pub const COMPUTERS_CAPTION: &str = "컴퓨터";
@@ -1485,6 +1529,8 @@ pub enum CiState {
     Pass,
     Fail,
     Run,
+    /// The pull request has no checks.
+    None,
 }
 
 /// The colour family of a pill, without the toolkit type so the model stays pure.
@@ -1495,14 +1541,29 @@ pub enum StatusTone {
     Blue,
     Orange,
     Sky,
+    Grey,
 }
 
 impl CiState {
+    /// From the FR-G8 checks summary: any failed, else any pending, else any passed.
+    pub fn from_checks(passed: u32, failed: u32, pending: u32) -> Self {
+        if failed > 0 {
+            CiState::Fail
+        } else if pending > 0 {
+            CiState::Run
+        } else if passed > 0 {
+            CiState::Pass
+        } else {
+            CiState::None
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             CiState::Pass => "CI 통과",
             CiState::Fail => "CI 실패",
             CiState::Run => "CI 실행 중",
+            CiState::None => "CI 없음",
         }
     }
 
@@ -1511,6 +1572,7 @@ impl CiState {
             CiState::Pass => StatusTone::Green,
             CiState::Fail => StatusTone::Red,
             CiState::Run => StatusTone::Blue,
+            CiState::None => StatusTone::Grey,
         }
     }
 }
@@ -1518,9 +1580,10 @@ impl CiState {
 /// One pull request row of the PR과 CI card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrRow {
-    pub num: u32,
+    pub num: u64,
     pub title: String,
-    pub member: Option<String>,
+    /// The author's GitHub login; `None` when `gh` gave none.
+    pub author: Option<String>,
     pub branch: String,
     pub ci: CiState,
     pub review: String,
@@ -1532,39 +1595,72 @@ impl PrRow {
         format!("#{} {}", self.num, self.title)
     }
 
-    /// `<member> · <branch>`, or the branch alone.
+    /// `<author> · <branch>`, or the branch alone.
     pub fn sub_line(&self) -> String {
-        match &self.member {
+        match &self.author {
             Some(m) => format!("{m} \u{00b7} {}", self.branch),
             None => self.branch.clone(),
         }
     }
 }
 
-/// PR rows. No PR API exists yet (TODO(server): PR list with CI state, #324), so only the demo
-/// shows sample rows.
-pub fn pr_rows(demo: bool) -> Vec<PrRow> {
-    if !demo {
-        return Vec::new();
+/// A row of the PR과 CI card from one pull request of `git/prs` (FR-L18.4, FR-G8).
+pub fn pr_row(pr: &crate::core::api::GitPr) -> PrRow {
+    PrRow {
+        num: pr.number,
+        title: pr.title.clone(),
+        author: Some(pr.author.trim().to_string()).filter(|a| !a.is_empty()),
+        branch: pr.head.clone(),
+        ci: CiState::from_checks(pr.checks.passed, pr.checks.failed, pr.checks.pending),
+        review: crate::app::ui::vcs::pr_review_text(pr.review).to_string(),
     }
-    vec![
-        PrRow {
-            num: 212,
-            title: "센터 시트와 스크림".into(),
-            member: Some("구현".into()),
-            branch: "feat/sheets".into(),
-            ci: CiState::Pass,
-            review: "승인".into(),
-        },
-        PrRow {
-            num: 273,
-            title: "모니터 폭 1360 dp".into(),
-            member: Some("리뷰".into()),
-            branch: "feat/monitor-width".into(),
-            ci: CiState::Run,
-            review: "리뷰 대기".into(),
-        },
-    ]
+}
+
+/// What the PR과 CI card shows (FR-L18.4): the project's open pull requests as the server read
+/// them with the computer's own `gh`, while loading, or the failure line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PrList {
+    #[default]
+    Loading,
+    Ready(Vec<PrRow>),
+    Failed(String),
+}
+
+impl PrList {
+    pub fn from_result(r: Result<crate::core::api::GitPrs, crate::core::api::ApiError>) -> Self {
+        match r {
+            Ok(list) => PrList::Ready(list.prs.iter().map(pr_row).collect()),
+            Err(e) => PrList::Failed(crate::app::ui::vcs::failure_text("풀 리퀘스트 목록을 확인", &e)),
+        }
+    }
+
+    /// After a refresh: the new answer, except that a failed refresh keeps rows already read.
+    pub fn settle(&self, new: PrList) -> PrList {
+        match (self, new) {
+            (PrList::Ready(_), PrList::Failed(e)) => {
+                tracing::debug!("pull request refresh failed: {e}");
+                self.clone()
+            }
+            (_, n) => n,
+        }
+    }
+
+    pub fn rows(&self) -> &[PrRow] {
+        match self {
+            PrList::Ready(rows) => rows,
+            _ => &[],
+        }
+    }
+
+    /// The line the card shows instead of rows; `None` when there are rows.
+    pub fn empty_text(&self) -> Option<String> {
+        match self {
+            PrList::Loading => Some(PR_LOADING.to_string()),
+            PrList::Ready(rows) if rows.is_empty() => Some(PR_NONE_OPEN.to_string()),
+            PrList::Ready(_) => None,
+            PrList::Failed(t) => Some(t.clone()),
+        }
+    }
 }
 
 /// The count pill text of the PR card header.
@@ -1646,46 +1742,69 @@ impl SubNode {
     }
 }
 
-fn thread(name: &str, task: &str, status: NodeStatus, children: Vec<SubNode>) -> SubNode {
-    SubNode { name: name.into(), task: task.into(), status, member: None, children }
+/// A thread's status from the harness's word (FR-S16): running or pending runs, completed is
+/// done, failed fails; anything else (stopped, killed) is shown without a colour.
+pub fn thread_status(status: &str) -> NodeStatus {
+    match status {
+        "running" | "pending" => NodeStatus::Run,
+        "completed" => NodeStatus::Done,
+        "failed" => NodeStatus::Fail,
+        _ => NodeStatus::Unknown,
+    }
 }
 
-/// The sub-agent tree. The server reports no sub-agent threads yet (TODO(server): FR-U7, #324);
-/// members are not threads, so outside the demo the tree is empty and nothing is derived.
-pub fn subagent_tree(demo: bool, members: &[Member]) -> Vec<SubNode> {
-    if !demo || members.is_empty() {
-        return Vec::new();
+/// The sub-agent tree (FR-S16): each member whose session reported threads, with its threads
+/// under it (the server gives no nesting below a member). A member without threads is not listed.
+pub fn subagent_tree(
+    members: &[Member],
+    loads: &std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>,
+) -> Vec<SubNode> {
+    use crate::app::ui::usage::Load;
+    members
+        .iter()
+        .filter_map(|m| {
+            let Some(Load::Ready(s)) = loads.get(&m.session_id) else { return None };
+            if s.threads.is_empty() {
+                return None;
+            }
+            let children = s
+                .threads
+                .iter()
+                .map(|t| SubNode {
+                    name: t.agent_type.clone().unwrap_or_else(|| "sub-agent".into()),
+                    task: t.description.clone().unwrap_or_default(),
+                    status: thread_status(&t.status),
+                    member: None,
+                    children: Vec::new(),
+                })
+                .collect();
+            Some(SubNode { name: m.name.clone(), task: m.task.clone(), status: NodeStatus::Run, member: Some(m.clone()), children })
+        })
+        .collect()
+}
+
+/// Shown when the tree is empty and no member's harness reports sub-agents (FR-S16).
+pub const SUBAGENT_UNSUPPORTED: &str = "이 팀원들의 하네스는 서브 에이전트를 알려주지 않습니다";
+
+/// What the sub-agent card says when [`subagent_tree`] is empty: still loading, failed, no
+/// harness that reports them, or none.
+pub fn subagent_empty_text(
+    members: &[Member],
+    loads: &std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>>,
+) -> &'static str {
+    use crate::app::ui::usage::Load;
+    let got: Vec<Option<&Load<crate::core::api::SubAgents>>> = members.iter().map(|m| loads.get(&m.session_id)).collect();
+    if got.iter().any(|l| matches!(l, Some(Load::Ready(s)) if s.supported)) {
+        SUBAGENT_EMPTY
+    } else if got.iter().any(|l| matches!(l, None | Some(Load::Loading))) {
+        "불러오는 중입니다"
+    } else if got.iter().any(|l| matches!(l, Some(Load::Failed(_)))) {
+        "불러오지 못했습니다"
+    } else if members.is_empty() {
+        SUBAGENT_EMPTY
+    } else {
+        SUBAGENT_UNSUPPORTED
     }
-    let root = |m: &Member, children: Vec<SubNode>| SubNode {
-        name: m.name.clone(),
-        task: m.task.clone(),
-        status: NodeStatus::Run,
-        member: Some(m.clone()),
-        children,
-    };
-    let lead = members.iter().find(|m| m.leader).unwrap_or(&members[0]);
-    let mut out = vec![root(
-        lead,
-        vec![
-            thread("Explore", "proxy router", NodeStatus::Done, Vec::new()),
-            thread("Test runner", "단위 테스트", NodeStatus::Wait, Vec::new()),
-        ],
-    )];
-    if let Some(m) = members.iter().find(|m| m.session_id != lead.session_id) {
-        out.push(root(
-            m,
-            vec![thread(
-                "CSS scanner",
-                "스타일 검색",
-                NodeStatus::Run,
-                vec![
-                    thread(":has() rewrite", "셀렉터 변환", NodeStatus::Run, Vec::new()),
-                    thread("Snapshot diff", "캡처 비교", NodeStatus::Done, Vec::new()),
-                ],
-            )],
-        ));
-    }
-    out
 }
 
 /// The vendor of a harness, as the mockup's `vendorOf`.
@@ -1756,33 +1875,55 @@ pub struct ComputerRow {
     pub name: String,
     pub ip: Option<String>,
     pub online: bool,
-    /// CPU load in percent; `None` without a metric (TODO(server): FR-X7 monitor metrics).
+    /// CPU load in percent from the server's load read (FR-X7a); `None` before it answers or
+    /// when the node does not report it.
     pub cpu: Option<u8>,
-    /// Running sessions on it; `None` when the session record does not say.
+    /// Running members of the project whose session runs on it (FR-X7b).
     pub running: Option<u32>,
 }
 
-/// The computers assigned to `project`. CPU and run counts exist only in the demo.
+/// The computers assigned to `project`, with each one's CPU load (FR-X7a) and the project's
+/// running members placed on it (`running`, by computer id, FR-X7b).
 pub fn computer_rows(
     computers: &[crate::core::state::Computer],
     project: &str,
-    demo: bool,
+    load: &crate::app::ui::usage::Load<Vec<crate::core::api::ComputerLoad>>,
+    running: &std::collections::HashMap<String, u32>,
 ) -> Vec<ComputerRow> {
+    use crate::app::ui::usage::Load;
     use crate::core::state::Reachability;
     computers
         .iter()
         .filter(|c| c.projects.iter().any(|p| p == project))
         .map(|c| {
             let online = c.reachability == Reachability::Online;
+            let cpu = match load {
+                Load::Ready(rows) => rows
+                    .iter()
+                    .find(|l| l.computer_id == c.id && l.reachable)
+                    .and_then(|l| l.cpu_percent)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round().clamp(0.0, 100.0) as u8),
+                _ => None,
+            };
             ComputerRow {
                 name: c.name.clone(),
                 ip: None,
                 online,
-                cpu: if demo && online { Some(62) } else { None },
-                running: if demo && online { Some(2) } else { None },
+                cpu: if online { cpu } else { None },
+                running: online.then(|| running.get(&c.id).copied().unwrap_or(0)),
             }
         })
         .collect()
+}
+
+/// The project's running members per computer id (FR-X7b), for [`computer_rows`].
+pub fn running_by_computer(state: &crate::core::State, members: &[Member]) -> std::collections::HashMap<String, u32> {
+    let mut out = std::collections::HashMap::new();
+    for m in members.iter().filter(|m| m.status == LauncherStatus::Running) {
+        *out.entry(state.session_computer(&m.session_id).to_string()).or_insert(0) += 1;
+    }
+    out
 }
 
 /// The fill colour of a computer's bar: orange above 75 percent, else green.
@@ -1804,8 +1945,9 @@ pub fn computer_value_text(c: &ComputerRow) -> String {
         return "오프라인".to_string();
     }
     match (c.cpu, c.running) {
-        (Some(p), Some(n)) => format!("{p}% \u{00b7} {n}실행"),
-        (Some(p), None) => format!("{p}%"),
+        (Some(p), Some(n)) if n > 0 => format!("{p}% \u{00b7} {n}실행"),
+        (Some(p), _) => format!("{p}%"),
+        (None, Some(n)) if n > 0 => format!("온라인 \u{00b7} {n}실행"),
         _ => "온라인".to_string(),
     }
 }
@@ -1884,16 +2026,13 @@ mod tests {
 
     #[test]
     fn fr_l18_2_saved_rows_show_above_560_and_the_strip_at_phone_width() {
-        let c = WindowSizeClass::Compact;
-        assert!(!super::multi_view_paged(600.0, c));
-        assert!(!super::multi_view_paged(561.0, c));
-        assert!(super::multi_view_paged(560.0, c));
-        assert!(super::multi_view_paged(390.0, c));
-        assert!(!super::multi_view_paged(1024.0, c));
-        // An unreported width: the size class decides.
-        assert!(!super::multi_view_paged(0.0, WindowSizeClass::Expanded));
-        assert!(super::multi_view_paged(0.0, WindowSizeClass::Medium));
-        assert!(super::multi_view_paged(0.0, WindowSizeClass::Compact));
+        assert!(!super::multi_view_paged(600.0));
+        assert!(!super::multi_view_paged(561.0));
+        assert!(super::multi_view_paged(560.0));
+        assert!(super::multi_view_paged(390.0));
+        assert!(!super::multi_view_paged(1024.0));
+        // Before any report the width is 0: the strip.
+        assert!(super::multi_view_paged(0.0));
     }
 
     #[test]
@@ -1913,7 +2052,6 @@ mod tests {
     use super::*;
     use crate::app::ide::IdeKind;
     use crate::app::ui::project::{Member, ProjectBox};
-    use dioxus_compose::prelude::WindowSizeClass;
     use crate::core::LauncherStatus;
 
     fn member(id: &str, status: LauncherStatus, leader: bool, at: i64) -> Member {
@@ -2060,19 +2198,18 @@ mod tests {
     }
 
     #[test]
-    fn fr_l18_side_list_is_a_column_on_expanded_and_a_drawer_elsewhere() {
-        assert_eq!(
-            side_list_mode(WindowSizeClass::Expanded),
-            SideListMode::Column
-        );
-        assert_eq!(
-            side_list_mode(WindowSizeClass::Medium),
-            SideListMode::Drawer
-        );
-        assert_eq!(
-            side_list_mode(WindowSizeClass::Compact),
-            SideListMode::Drawer
-        );
+    fn fr_l18_side_list_is_a_drawer_to_560_a_rail_to_900_and_a_column_above() {
+        for w in [0.0, 390.0, 560.0] {
+            assert_eq!(side_list_mode(w, false), SideListMode::Drawer, "{w}");
+            assert_eq!(side_list_mode(w, true), SideListMode::Drawer, "{w}");
+        }
+        for w in [561.0, 600.0, 840.0, 900.0] {
+            assert_eq!(side_list_mode(w, false), SideListMode::Rail, "{w}");
+        }
+        for w in [901.0, 1024.0, 1440.0] {
+            assert_eq!(side_list_mode(w, false), SideListMode::Column, "{w}");
+            assert_eq!(side_list_mode(w, true), SideListMode::Rail, "collapsed at {w}");
+        }
     }
 
     // ---- FR-L18, FR-L24: member grouping and order -------------------------------------------
@@ -2217,7 +2354,7 @@ mod tests {
         }
     }
 
-    fn launch_with_commit(commit: Option<&str>) -> crate::app::server::IdeLaunch {
+    fn launch_with_commit(commit: Option<&str>) -> crate::core::api::IdeLaunch {
         crate::app::demo::ide_launch_with(
             "s",
             "p",
@@ -2242,7 +2379,7 @@ mod tests {
         assert_eq!(ember_ide_notice(Some(&pinned)), None);
         let unknown = Ok(launch_with_commit(None));
         assert_eq!(ember_ide_notice(Some(&unknown)), None);
-        let failed: Result<crate::app::server::IdeLaunch, String> = Err("down".into());
+        let failed: Result<crate::core::api::IdeLaunch, String> = Err("down".into());
         assert_eq!(ember_ide_notice(Some(&failed)), None);
         assert_eq!(ember_ide_notice(None), None);
         let mut no_ember = launch_with_commit(Some(other));
@@ -2281,13 +2418,13 @@ mod tests {
         // #1064: the head names the computer the IDE is routed to (a node), not the session's
         // "this server", once the IDE answer is in; before it, the session's computer.
         let launch = |computer_name: Option<&str>| {
-            Ok(crate::app::server::IdeLaunch {
+            Ok(crate::core::api::IdeLaunch {
                 session: "s".into(),
                 project: "p".into(),
                 folder: "/w/demo".into(),
-                computer: crate::app::server::IdeComputer { name: "3759f352".into(), local: false, computer_name: computer_name.map(str::to_string) },
+                computer: crate::core::api::IdeComputer { name: "3759f352".into(), local: false, computer_name: computer_name.map(str::to_string) },
                 targets: vec![],
-                default_ide: None,
+                default_ide: crate::core::api::EditorDefaultIde::Ember,
             })
         };
         assert_eq!(ide_menu_computer(Some(&launch(Some("mac-node"))), Some("this server")).as_deref(), Some("mac-node"));
@@ -2580,19 +2717,40 @@ mod tests {
             "created_at": 1, "updated_at": 2, "last_seq": 3
         }))
         .unwrap();
-        let rows = environment_rows(&rec, Some("mac-mini"), true);
+        let rows = environment_rows(&rec, Some("mac-mini"), true, Some("github.com/o/ember"), &SessionBranch::Ready("feat/x".into()));
         let get = |k: &str| rows.iter().find(|(a, _)| *a == k).map(|(_, v)| v.clone());
         assert_eq!(get("컴퓨터").as_deref(), Some("mac-mini"));
         assert_eq!(get("하네스").as_deref(), Some("codex"));
         assert_eq!(get("모델").as_deref(), Some("o3"));
         assert_eq!(get("권한 모드").as_deref(), Some(PermMode::Bypass.label()));
         assert_eq!(get("작업 폴더").as_deref(), Some("/w/ember"));
-        assert_eq!(get("저장소").as_deref(), Some("준비 중입니다"));
-        let none = environment_rows(&rec, None, false);
+        assert_eq!(get("저장소").as_deref(), Some("github.com/o/ember"));
+        assert_eq!(get("브랜치").as_deref(), Some("feat/x"));
+        let none = environment_rows(&rec, None, false, None, &SessionBranch::Loading);
         assert_eq!(
             none.iter().find(|(a, _)| *a == "컴퓨터").unwrap().1,
             "확인하는 중입니다"
         );
+    }
+
+    #[test]
+    fn fr_l18_3_repository_row_comes_from_the_project() {
+        assert_eq!(repository_text(Some("github.com/o/r")), "github.com/o/r");
+        assert_eq!(repository_text(Some("  ")), "프로젝트 설정에 저장소가 없습니다");
+        assert_eq!(repository_text(None), "프로젝트 설정에 저장소가 없습니다");
+    }
+
+    #[test]
+    fn fr_l18_3_branch_row_states() {
+        use crate::core::api::ApiError;
+        assert_eq!(SessionBranch::Loading.text(), "확인하는 중입니다");
+        assert_eq!(SessionBranch::from_result(Ok("main".into())).text(), "main");
+        let not_repo = ApiError::Status { status: 404, message: "not_a_repo".into(), code: None };
+        assert_eq!(SessionBranch::from_result(Err(not_repo)), SessionBranch::NotRepo);
+        assert_eq!(SessionBranch::NotRepo.text(), "git 저장소가 아닙니다");
+        let down = SessionBranch::from_result(Err(ApiError::Peer("refused at 10.0.0.2".into())));
+        assert_eq!(down, SessionBranch::Failed);
+        assert_eq!(down.text(), "확인하지 못했습니다", "never the raw error");
     }
 
     // ---- FR-L18 web pages (#326) -------------------------------------------------------------
@@ -2633,10 +2791,10 @@ mod tests {
         }
     }
 
-    use crate::app::server::{ComputerAddress, ComputerView};
+    use crate::core::api::{ComputerAddress, ComputerView};
 
     fn view(local: bool, address: ComputerAddress) -> ComputerView {
-        ComputerView { id: "c1".into(), name: "box".into(), local, url: String::new(), peer: None, address }
+        ComputerView { id: "c1".into(), name: "box".into(), local, peer: None, address }
     }
 
     fn server_view() -> ComputerView {
@@ -2835,16 +2993,14 @@ mod tests {
         assert_eq!(computer_host(&view(false, ComputerAddress::Unknown), "http://127.0.0.1:8740"), no_host(NoHost::Unknown));
     }
 
-    /// An older server sends no `address`: the host comes from `url`, and a computer with only a
-    /// peer id is peer-only.
+    /// The host is the one the server reports in `address`, never one read from `peer`:
+    /// a computer the server cannot place has no host, and a peer-only one is peer-only.
     #[test]
-    fn fr_l18_web_computer_host_from_an_older_server() {
-        let mut by_url = view(false, ComputerAddress::Unknown);
-        by_url.url = "http://user:pw@192.168.0.20:8740/x".into();
-        assert_eq!(computer_host(&by_url, ""), remote("192.168.0.20"));
-        let mut by_peer = view(false, ComputerAddress::Unknown);
-        by_peer.peer = Some("abcd".into());
-        assert_eq!(computer_host(&by_peer, ""), no_host(NoHost::PeerComputer));
+    fn fr_l18_web_computer_host_is_the_reported_address() {
+        let mut lost = view(false, ComputerAddress::Unknown);
+        lost.peer = Some("abcd".into());
+        assert_eq!(computer_host(&lost, ""), no_host(NoHost::Unknown));
+        assert_eq!(computer_host(&view(false, ComputerAddress::Peer), ""), no_host(NoHost::PeerComputer));
     }
 
     /// A node registered on the server machine's own loopback is the server machine: its host is
@@ -3039,7 +3195,9 @@ mod tests {
                     || t.ends_with("입니다")
                     || t.ends_with("합니다")
                     || t.ends_with("습니다")
-                    || t.ends_with("됩니다"),
+                    || t.ends_with("됩니다")
+                    // 아니다 in 합니다체 (FR-L18.2's "git 저장소가 아닙니다").
+                    || t.ends_with("아닙니다"),
                 "{t}"
             );
             assert!(!t.contains('\u{2014}'), "no em-dash: {t}");
@@ -3055,6 +3213,7 @@ mod tests {
             name: name.into(),
             reachability: r,
             projects: projects.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         }
     }
 
@@ -3086,10 +3245,8 @@ mod tests {
     #[test]
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
-        assert!(pr_rows(false).is_empty());
-        assert!(subagent_tree(false, &ms).is_empty());
+        assert!(subagent_tree(&ms, &Default::default()).is_empty());
         assert!(token_rows(false, &ms).is_empty());
-        assert_eq!(PR_EMPTY, "서버 데이터를 기다리고 있습니다");
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
@@ -3101,8 +3258,6 @@ mod tests {
     #[test]
     fn fr_l18_status_demo_mode_shows_samples() {
         let ms = two_members();
-        assert!(pr_rows(true).len() >= 2);
-        assert!(!subagent_tree(true, &ms).is_empty());
         assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
         let mut sample = crate::app::demo::usage_summary(now);
@@ -3121,55 +3276,119 @@ mod tests {
         assert_eq!(CiState::Pass.tone(), StatusTone::Green);
         assert_eq!(CiState::Fail.tone(), StatusTone::Red);
         assert_eq!(CiState::Run.tone(), StatusTone::Blue);
+        assert_eq!(CiState::None.label(), "CI 없음");
+        assert_eq!(CiState::None.tone(), StatusTone::Grey);
+    }
+
+    fn git_pr(v: serde_json::Value) -> crate::core::api::GitPr {
+        let mut base = serde_json::json!({
+            "number": 7, "title": "Add the pull request list", "state": "open", "draft": false, "author": "octo",
+            "head": "feat/prs", "base": "develop", "updated_at": "2026-11-05T10:00:00Z", "review": "approved",
+            "checks": {"passed": 3, "failed": 0, "pending": 0},
+            "merge": {"can_merge": true, "reason": ""}, "url": "https://github.com/o/r/pull/7"
+        });
+        for (k, val) in v.as_object().unwrap() {
+            base[k] = val.clone();
+        }
+        serde_json::from_value(base).unwrap()
     }
 
     #[test]
-    fn fr_l18_status_pr_rows_empty_without_demo() {
-        assert!(pr_rows(false).is_empty());
-        let rows = pr_rows(true);
-        assert_eq!(pr_count_text(&rows), "2");
-        assert_eq!(rows[0].headline(), "#212 센터 시트와 스크림");
-        assert!(rows[0].sub_line().contains("feat/sheets"));
+    fn fr_l18_4_pr_row_from_the_list() {
+        let row = pr_row(&git_pr(serde_json::json!({})));
+        assert_eq!(row.headline(), "#7 Add the pull request list");
+        assert_eq!(row.sub_line(), "octo \u{00b7} feat/prs");
+        assert_eq!(row.ci, CiState::Pass);
+        assert_eq!(row.review, crate::app::ui::vcs::pr_review_text(crate::core::api::GitPrReview::Approved));
+        let anon = pr_row(&git_pr(serde_json::json!({ "author": " " })));
+        assert_eq!(anon.sub_line(), "feat/prs");
     }
 
     #[test]
-    fn fr_l18_status_subagent_tree_empty_without_demo() {
-        assert!(subagent_tree(false, &two_members()).is_empty());
-        assert!(subagent_tree(true, &[]).is_empty());
+    fn fr_l18_4_ci_state_from_checks() {
+        assert_eq!(CiState::from_checks(3, 1, 1), CiState::Fail);
+        assert_eq!(CiState::from_checks(3, 0, 1), CiState::Run);
+        assert_eq!(CiState::from_checks(3, 0, 0), CiState::Pass);
+        assert_eq!(CiState::from_checks(0, 0, 0), CiState::None);
+        let failing = pr_row(&git_pr(serde_json::json!({ "checks": {"passed": 1, "failed": 2, "pending": 0} })));
+        assert_eq!(failing.ci, CiState::Fail);
     }
 
     #[test]
-    fn fr_l18_status_subagent_tree_nests_children() {
-        let tree = subagent_tree(true, &two_members());
-        assert_eq!(tree.len(), 2);
-        assert_eq!(tree[0].children.len(), 2);
-        assert_eq!(tree[1].depth(), 3);
+    fn fr_l18_4_card_states() {
+        use crate::core::api::{ApiError, GitPrs};
+        assert_eq!(PrList::default().empty_text().as_deref(), Some("불러오는 중입니다"));
+        assert!(PrList::default().rows().is_empty());
+        let none = PrList::from_result(Ok(GitPrs { prs: vec![] }));
+        assert_eq!(none.empty_text().as_deref(), Some("열린 풀 리퀘스트가 없습니다"));
+        let two = PrList::from_result(Ok(GitPrs { prs: vec![git_pr(serde_json::json!({})), git_pr(serde_json::json!({ "number": 8 }))] }));
+        assert_eq!(two.empty_text(), None);
+        assert_eq!(pr_count_text(two.rows()), "2");
+        let gh = ApiError::Status { status: 409, message: "GitHub에 로그인되어 있지 않습니다.".into(), code: None };
+        let failed = PrList::from_result(Err(gh));
+        assert!(failed.rows().is_empty());
+        assert!(failed.empty_text().unwrap().contains("GitHub에 로그인되어 있지 않습니다"), "{failed:?}");
+        // A failed refresh keeps rows already read; a first failure shows the line.
+        assert_eq!(two.settle(failed.clone()), two);
+        assert_eq!(PrList::Loading.settle(failed.clone()), failed);
+        assert_eq!(failed.settle(none.clone()), none);
+        // No row is written in the client: the demo answers through its git source (FR-L18.4).
+        let src = include_str!("session.rs");
+        let production = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(!production.contains("센터 시트와 스크림"));
+    }
+
+    fn loads(entries: &[(&str, crate::app::ui::usage::Load<crate::core::api::SubAgents>)]) -> std::collections::HashMap<String, crate::app::ui::usage::Load<crate::core::api::SubAgents>> {
+        entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    fn reported(id: &str, supported: bool, threads: &[(&str, &str, &str)]) -> crate::app::ui::usage::Load<crate::core::api::SubAgents> {
+        crate::app::ui::usage::Load::Ready(crate::core::api::SubAgents {
+            session_id: id.into(),
+            supported,
+            threads: threads
+                .iter()
+                .map(|(kind, what, status)| crate::core::api::SubAgentThread {
+                    task_id: format!("{kind}-{what}"),
+                    agent_type: Some(kind.to_string()),
+                    description: Some(what.to_string()),
+                    status: status.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn fr_s16_tree_lists_members_with_threads_and_never_members_as_threads() {
+        let ms = two_members();
+        let (a, b) = (ms[0].session_id.clone(), ms[1].session_id.clone());
+        let l = loads(&[
+            (&a, reported(&a, true, &[("Explore", "proxy router", "completed"), ("general-purpose", "tests", "running"), ("x", "y", "killed")])),
+            (&b, reported(&b, true, &[])),
+        ]);
+        let tree = subagent_tree(&ms, &l);
+        assert_eq!(tree.len(), 1, "a member without threads is not listed");
+        assert_eq!(tree[0].member.as_ref().unwrap().session_id, a);
+        let kids: Vec<(&str, &str, NodeStatus)> = tree[0].children.iter().map(|c| (c.name.as_str(), c.task.as_str(), c.status)).collect();
+        assert_eq!(kids, [("Explore", "proxy router", NodeStatus::Done), ("general-purpose", "tests", NodeStatus::Run), ("x", "y", NodeStatus::Unknown)]);
+        assert!(tree[0].children.iter().all(|c| c.member.is_none() && c.children.is_empty()));
+        assert_eq!(tree[0].depth(), 2);
         assert_eq!(NodeStatus::Run.dot_tone(), Some(StatusTone::Blue));
-        assert_eq!(NodeStatus::Wait.dot_tone(), Some(StatusTone::Orange));
         assert_eq!(NodeStatus::Done.dot_tone(), Some(StatusTone::Green));
         assert_eq!(NodeStatus::Fail.dot_tone(), Some(StatusTone::Red));
-        assert_eq!(NodeStatus::Unknown.dot_tone(), None);
+        assert_eq!(thread_status("failed"), NodeStatus::Fail);
     }
 
     #[test]
-    fn fr_l18_status_never_lists_members_as_threads() {
+    fn fr_s16_empty_tree_says_why() {
+        use crate::app::ui::usage::Load;
         let ms = two_members();
-        let tree = subagent_tree(true, &ms);
-        fn walk(n: &SubNode, out: &mut Vec<(String, bool)>) {
-            out.push((n.name.clone(), n.member.is_some()));
-            for c in &n.children {
-                walk(c, out);
-            }
-        }
-        let mut all = Vec::new();
-        for n in &tree {
-            walk(n, &mut all);
-            assert!(n.member.is_some(), "roots are members that have threads");
-            assert!(!n.children.is_empty(), "a member without threads is not listed");
-            for c in &n.children {
-                assert!(c.member.is_none(), "threads are not members");
-            }
-        }
+        let (a, b) = (ms[0].session_id.clone(), ms[1].session_id.clone());
+        assert_eq!(subagent_empty_text(&ms, &loads(&[])), "불러오는 중입니다");
+        assert_eq!(subagent_empty_text(&ms, &loads(&[(&a, Load::Failed("x".into())), (&b, reported(&b, false, &[]))])), "불러오지 못했습니다");
+        assert_eq!(subagent_empty_text(&ms, &loads(&[(&a, reported(&a, false, &[])), (&b, reported(&b, false, &[]))])), SUBAGENT_UNSUPPORTED);
+        assert_eq!(subagent_empty_text(&ms, &loads(&[(&a, reported(&a, true, &[])), (&b, reported(&b, false, &[]))])), SUBAGENT_EMPTY);
     }
 
     #[test]
@@ -3215,7 +3434,7 @@ mod tests {
             comp("a", &["p1"], Reachability::Online),
             comp("b", &["p2"], Reachability::Online),
         ];
-        let rows = computer_rows(&cs, "p1", false);
+        let rows = computer_rows(&cs, "p1", &Default::default(), &Default::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "a");
     }
@@ -3229,25 +3448,39 @@ mod tests {
     #[test]
     fn fr_l18_status_computer_without_metrics_shows_no_percent() {
         let cs = vec![comp("a", &["p1"], Reachability::Online)];
-        let r = &computer_rows(&cs, "p1", false)[0];
+        let r = &computer_rows(&cs, "p1", &Default::default(), &Default::default())[0];
         assert_eq!(r.cpu, None);
         assert_eq!(computer_value_text(r), "온라인");
         assert_eq!(computer_fill_pct(r), 0.0);
-        let d = &computer_rows(&cs, "p1", true)[0];
-        assert_eq!(computer_value_text(d), "62% \u{00b7} 2실행");
+    }
+
+    #[test]
+    fn fr_x7a_computer_rows_take_the_load_and_the_placed_members() {
+        use crate::app::ui::usage::Load;
+        use crate::core::api::ComputerLoad;
+        let cs = vec![comp("a", &["p1"], Reachability::Online)];
+        let load = Load::Ready(vec![ComputerLoad { computer_id: "a".into(), reachable: true, cpu_percent: Some(61.6), memory_percent: Some(40.0), error: None }]);
+        let running = std::collections::HashMap::from([("a".to_string(), 2u32)]);
+        let r = &computer_rows(&cs, "p1", &load, &running)[0];
+        assert_eq!((r.cpu, r.running), (Some(62), Some(2)));
+        assert_eq!(computer_value_text(r), "62% \u{00b7} 2실행");
+        assert_eq!(computer_fill_pct(r), 62.0);
+        let unreachable = Load::Ready(vec![ComputerLoad { computer_id: "a".into(), reachable: false, ..Default::default() }]);
+        let r = &computer_rows(&cs, "p1", &unreachable, &running)[0];
+        assert_eq!(computer_value_text(r), "온라인 \u{00b7} 2실행");
     }
 
     #[test]
     fn fr_l18_status_offline_computer_has_empty_bar() {
         let cs = vec![comp("a", &["p1"], Reachability::Offline)];
-        let r = &computer_rows(&cs, "p1", true)[0];
+        let r = &computer_rows(&cs, "p1", &Default::default(), &Default::default())[0];
         assert_eq!(computer_value_text(r), "오프라인");
         assert_eq!(computer_fill_pct(r), 0.0);
     }
 
     #[test]
     fn fr_l18_status_texts_have_no_plain_da_endings() {
-        for t in [PR_EMPTY, SUBAGENT_EMPTY, TOKENS_EMPTY, COMPUTERS_EMPTY, TOKENS_CAPTION] {
+        for t in [PR_LOADING, PR_NONE_OPEN, SUBAGENT_EMPTY, TOKENS_EMPTY, COMPUTERS_EMPTY, TOKENS_CAPTION] {
             assert!(
                 !t.ends_with('다')
                     || t.ends_with("입니다")

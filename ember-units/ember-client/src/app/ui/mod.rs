@@ -55,6 +55,7 @@ pub mod keymap;
 pub mod monitor;
 pub mod pane_drag;
 pub mod project;
+pub mod computer_load;
 pub mod question;
 pub mod routines;
 pub mod safe_area;

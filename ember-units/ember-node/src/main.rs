@@ -4,14 +4,17 @@ use std::time::Duration;
 
 use ember_node::api::{self, Node};
 use ember_node::config::{self, LocalEndpoint, NodeConfig};
-use ember_node::term::pty;
 use ember_node::hub;
 use ember_node::transport;
+use ember_platform::pty;
 use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
-/// - `EMBER_NODE_TOKEN` (required): bearer token ember server presents
-/// - `EMBER_NODE_LISTEN`: listen address (default `127.0.0.1:8741`)
+/// - `EMBER_NODE_LISTEN`: the loopback TCP listener for programs on this computer (`ember-term`,
+///   the VS Code companion; default `127.0.0.1:8741`)
+/// - `EMBER_NODE_TOKEN`: that listener's bearer token (default: the `node_token` of
+///   `enrol.json`, else random for this run; written to `local.json`). Nothing served over the
+///   transport checks a token: the allow-listed peer id is the identity (FR-X9h)
 /// - `EMBER_NODE_ROOTS`: colon-separated allowed roots (default `$HOME`)
 /// - `EMBER_NODE_DENY`: colon-separated paths inside the roots that the file API refuses (default
 ///   none; a node refuses nothing beyond its roots unless asked)
@@ -19,9 +22,9 @@ use ember_network::transport::PeerGate;
 ///   `$HOME/.ember/node`)
 /// - `EMBER_NODE_KEEP_PTY=0`: do not start PTY keepers (terminal sessions end with the daemon)
 /// - `EMBER_NODE_CODEX_BIN`: codex binary for `/exec-server` (default `codex` on `PATH`)
-/// - `EMBER_NODE_TRANSPORT`: `1` also serves the API over the peer-to-peer transport (service
-///   `ember-node`, key in `<state dir>/transport.key`), `only` serves it there instead of TCP;
-///   the peer id and address are printed at start
+/// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work` and the API on
+///   `ember-node`, key in `<state dir>/transport.key`; the peer id and address are printed at
+///   start. `EMBER_NODE_TRANSPORT=only` drops the TCP listener; no value turns the transport off
 /// - `EMBER_NODE_ALLOWED_PEERS` and `<state dir>/allowed-peers`: peer ids (ember servers) allowed
 ///   to connect over the transport (FR-N3); SIGHUP reloads the file and disconnects removed peers
 /// - `EMBER_RELAY_URL`: relay server(s) for the transport (overrides the hub's relay)
@@ -30,13 +33,13 @@ use ember_network::transport::PeerGate;
 ///   registration is kept in `<state dir>/hub.json`); a registered node publishes its address
 ///   through the hub and uses its relay (FR-N2). `EMBER_NODE_HUB_ALLOW_SERVERS=1` also admits
 ///   the account's main servers over the transport
-/// - `EMBER_NODE_EGRESS=off`: refuse `/egress` (the remote browser's SOCKS5 exit, FR-R1)
+/// - `EMBER_NODE_EGRESS=off`: refuse egress work (the remote browser's SOCKS5 exit, FR-R1)
 /// - `EMBER_NODE_EGRESS_DENY`: denied egress destinations (`private`, `link-local`, `loopback`,
 ///   CIDRs; default none)
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no
-///   authentication; others use the token as RFC 1929 password)
+///   authentication; others use the local token as RFC 1929 password)
 ///
-/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_node::term::pty`).
+/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 /// `ember-node exec-server` instead becomes `codex exec-server --listen stdio` on this process's
@@ -51,7 +54,7 @@ fn main() -> anyhow::Result<()> {
         return Err(ember_node::exec_server::run_stdio());
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
-    ember_node::keystore::install_from_env()?;
+    ember_network::node_proto::keystore::install_from_env()?;
     if args.get(1).map(String::as_str) == Some("hub") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -82,7 +85,7 @@ async fn serve() -> anyhow::Result<()> {
     let cfg = NodeConfig::from_env()?;
     let state_dir = cfg.state_dir.clone();
     let token = cfg.token.clone();
-    let mode = transport::TransportMode::from_env_or_state(state_dir.as_deref())?;
+    let mode = transport::TransportMode::from_env();
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
@@ -112,8 +115,9 @@ async fn serve() -> anyhow::Result<()> {
         servers.push(Box::pin(api::serve(listener, node.clone())));
     }
 
-    let mut bound = None;
-    if mode.transport() {
+    let bound;
+    // Every node is on the transport (FR-X9h): it takes work only from its enrolled server.
+    {
         let dir = state_dir.clone().ok_or_else(|| {
             anyhow::anyhow!("{} needs a state dir for its key (EMBER_NODE_STATE_DIR or HOME)", transport::ENABLE_ENV)
         })?;
@@ -141,7 +145,7 @@ async fn serve() -> anyhow::Result<()> {
         println!("ember node peer addr: {}", serde_json::to_string(&addr)?);
         tracing::info!(
             peer = %t.peer_id(),
-            service = transport::NODE_SERVICE,
+            service = ember_network::node_proto::NODE_SERVICE,
             allowed = allowed.len(),
             "ember node serving over the transport"
         );
@@ -179,6 +183,12 @@ async fn serve() -> anyhow::Result<()> {
                 }
             });
         }
+        // The work receiver (FR-X9a), beside the HTTP routes of the groups that have not moved.
+        let taking_work = ember_node::work::serve(&t, node.clone(), gate.clone())?;
+        servers.push(Box::pin(async move {
+            taking_work.await;
+            Ok(())
+        }));
         servers.push(Box::pin(transport::serve(&t, node.clone(), gate)?));
         bound = Some(t);
     }

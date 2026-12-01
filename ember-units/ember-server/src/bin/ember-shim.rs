@@ -10,7 +10,12 @@ fn main() {
     };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
     if let Err(e) = rt.block_on(ember_server::session_shim::run_shim(std::path::Path::new(&dir), &id)) {
-        eprintln!("ember-shim: {e}");
+        // On stdout too: before the ready line the server reads it there and reports it at the
+        // session start (`SHIM_ERROR_PREFIX`); after it, stdout is `/dev/null`.
+        let msg = format!("{e:#}").replace('\n', " ");
+        let line = format!("{}{msg}", ember_server::session_shim::SHIM_ERROR_PREFIX);
+        eprintln!("{line}");
+        println!("{line}");
         std::process::exit(1);
     }
 }

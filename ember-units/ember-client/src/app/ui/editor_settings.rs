@@ -564,9 +564,7 @@ pub mod view {
         focus_seq: Signal<u64>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
 
     fn ui() -> Ui {
         UI.with(|cell| {

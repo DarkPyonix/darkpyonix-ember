@@ -26,7 +26,8 @@ use crate::core::wire::{
     SessionRecord, SessionStatus, StoredEvent, TurnOutcome,
 };
 
-use crate::app::server::{Account, ChatGptAccount, CreateSession};
+use crate::core::api::{Account, ChatGptAccount};
+use crate::core::wire::NewSession;
 
 /// The switch the demo launch sets (the server and the editor read the same one).
 pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
@@ -51,7 +52,7 @@ pub fn unavailable(demo_active: bool) -> Option<&'static str> {
 
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
-pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::app::server::IdeLaunch {
+pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::core::api::IdeLaunch {
     ide_launch_with(session, project, cwd, demo_ose_from_env())
 }
 
@@ -78,8 +79,8 @@ pub fn ide_launch_with(
     project: &str,
     cwd: &str,
     ose: Option<crate::core::wire::EmberOseConnection>,
-) -> crate::app::server::IdeLaunch {
-    use crate::app::server::{IdeComputer, IdeLaunch, IdeTarget};
+) -> crate::core::api::IdeLaunch {
+    use crate::core::api::{EditorDefaultIde, IdeComputer, IdeLaunch, IdeTarget};
     let target = |kind: &str, available: bool| IdeTarget {
         kind: kind.to_string(),
         available,
@@ -110,8 +111,9 @@ pub fn ide_launch_with(
             target("vscode", false),
             target("gateway", false),
         ],
-        // The demo has no editor settings record: the chooser opens until a pick (FR-W7b).
-        default_ide: None,
+        // The demo has no editor settings record, so its computer has a fresh server's
+        // `default_ide`, as the server sends it then (FR-W7b).
+        default_ide: EditorDefaultIde::Ember,
     }
 }
 
@@ -490,6 +492,9 @@ pub fn metrics_sample(now_ms: u64) -> crate::core::api::MetricsSample {
         power_reason: None,
         // The `claude` process is the first demo member's agent.
         sessions: vec![SessionProcess { pid: pid(1), session: "demo-s1".into() }],
+        // A Mac: the node reads no fans there (FR-X7c).
+        fans: Vec::new(),
+        fan_reason: Some("fan speed is not collected: this OS offers no fan reading to an unprivileged process through a public interface".into()),
     }
 }
 
@@ -506,14 +511,97 @@ pub fn computers() -> Vec<Computer> {
             name: "이 컴퓨터".into(),
             reachability: Reachability::Online,
             projects: vec!["demo-project".into(), "second-project".into()],
+            os: Some("macOS 15.2".into()),
+            kinds: vec!["common_agent".into()],
         },
         Computer {
             id: "studio".into(),
             name: "스튜디오 PC".into(),
             reachability: Reachability::Offline,
             projects: Vec::new(),
+            ..Default::default()
         },
     ]
+}
+
+/// The demo's computer load (FR-X7a): the local computer's CPU and memory from the demo
+/// sample; the studio PC is offline.
+pub fn computer_load(now_ms: u64) -> Vec<crate::core::api::ComputerLoad> {
+    let s = metrics_sample(now_ms);
+    let memory_percent = s.memory.as_ref().map(|m| (m.used_bytes as f64 / m.total_bytes as f64 * 100.0) as f32);
+    vec![
+        crate::core::api::ComputerLoad {
+            computer_id: "local".into(),
+            reachable: true,
+            cpu_percent: s.cpu.total_percent,
+            memory_percent,
+            error: None,
+        },
+        crate::core::api::ComputerLoad {
+            computer_id: "studio".into(),
+            reachable: false,
+            error: Some("연결이 끊겼습니다".into()),
+            ..Default::default()
+        },
+    ]
+}
+
+/// The demo's latest activity per session (FR-S17), as `GET /api/sessions/activity` would give
+/// it for the demo transcripts: the two members waiting on an approval show its request line,
+/// the others their last message, and `demo-s9` (just added, no message) has none.
+pub fn activities(now: i64) -> Vec<crate::core::wire::SessionActivity> {
+    let act = |id: &str, kind: &str, text: &str, ago: i64| crate::core::wire::SessionActivity {
+        session_id: id.into(),
+        kind: kind.into(),
+        text: text.into(),
+        at: now - ago,
+    };
+    vec![
+        act("demo-s1", "approval", "cargo test --locked", 0),
+        act("demo-s2", "agent_message", "README.md 에 실행 방법을 추가했습니다.", 600_000),
+        act("demo-s3", "agent_message", "스크립트를 확인하고 있습니다.", 60_000),
+        act("demo-s4", "agent_message", "초안을 작성했습니다.", 900_000),
+        act("demo-s5", "agent_message", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
+        act("demo-s6", "approval", "git status", 120_000),
+        act("demo-s7", "agent_message", "의존성을 갱신했습니다.", 1_800_000),
+        act("demo-s8", "agent_message", "캐시 키를 살펴보고 있습니다.", 240_000),
+    ]
+}
+
+/// The activity a demo event sets, as the server's push carries it (FR-S17): a message or an
+/// approval request; other events leave the line as it is.
+fn demo_activity(ev: &StoredEvent) -> Option<crate::core::wire::SessionActivity> {
+    let (kind, text) = match &ev.event {
+        AgentEvent::UserMessage { text } => ("user_message", text.clone()),
+        AgentEvent::AssistantMessage { text } => ("agent_message", text.clone()),
+        AgentEvent::ApprovalRequested { tool, input, .. } => {
+            ("approval", input.get("command").and_then(|c| c.as_str()).map(str::to_string).unwrap_or_else(|| tool.clone()))
+        }
+        _ => return None,
+    };
+    Some(crate::core::wire::SessionActivity { session_id: ev.session_id.clone(), kind: kind.into(), text, at: ev.at })
+}
+
+/// The demo's sub-agent threads (FR-S16): two threads under `demo-s1` (Claude Code), none
+/// elsewhere. A Codex member is not `supported`.
+pub fn subagents(session_id: &str) -> crate::core::api::SubAgents {
+    use crate::core::api::{SubAgentThread, SubAgents};
+    let claude = !matches!(session_id, "demo-s3" | "demo-s5" | "demo-s7" | "demo-s9");
+    let thread = |id: &str, kind: &str, what: &str, status: &str| SubAgentThread {
+        task_id: id.into(),
+        call_id: None,
+        agent_type: Some(kind.into()),
+        description: Some(what.into()),
+        status: status.into(),
+        started_at: 0,
+        updated_at: 0,
+    };
+    let threads = if session_id == "demo-s1" {
+        vec![thread("t1", "Explore", "proxy router", "completed"), thread("t2", "general-purpose", "단위 테스트", "running")]
+    } else {
+        Vec::new()
+    };
+    SubAgents { session_id: session_id.into(), supported: claude, threads }
 }
 
 /// The listening ports of the demo computer (FR-P7): two LAN ports and one loopback port, so the
@@ -532,8 +620,8 @@ pub fn ports() -> crate::core::api::Ports {
 pub const DEMO_HOST: &str = "192.168.0.10";
 
 /// The demo's model list, in the shape of `GET /api/agents/models` (FR-L20e). Demo data only.
-pub fn agent_models() -> Vec<crate::app::server::AgentModels> {
-    use crate::app::server::{AgentModelInfo, AgentModels};
+pub fn agent_models() -> Vec<crate::core::api::AgentModels> {
+    use crate::core::api::{AgentModelInfo, AgentModels};
     let m = |id: &str, name: &str, efforts: &[&str], d: Option<&str>| AgentModelInfo {
         id: id.into(),
         name: name.into(),
@@ -853,14 +941,14 @@ fn seed_events(now: i64) -> HashMap<String, Vec<StoredEvent>> {
     let mut events = HashMap::new();
     events.insert("demo-s1".to_string(), script_waiting(now));
     events.insert("demo-s2".to_string(), script_done(now - 600_000));
-    let brief: [(&str, SessionStatus, &str, &str, i64); 7] = [
+    // demo-s9 was just added and has no transcript yet.
+    let brief: [(&str, SessionStatus, &str, &str, i64); 6] = [
         ("demo-s3", SessionStatus::Running, "빌드 스크립트가 맞는지 점검해 줘", "스크립트를 확인하고 있습니다.", 60_000),
         ("demo-s4", SessionStatus::Finished, "릴리스 노트 초안을 써 줘", "초안을 작성했습니다.", 900_000),
         ("demo-s5", SessionStatus::Failed, "플레이크가 나는 테스트를 조사해 줘", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
         ("demo-s6", SessionStatus::WaitingForApproval, "문서 링크를 정리해 줘", "링크 상태를 확인하겠습니다.", 120_000),
         ("demo-s7", SessionStatus::Finished, "의존성을 업데이트해 줘", "의존성을 갱신했습니다.", 1_800_000),
         ("demo-s8", SessionStatus::Running, "CI 캐시를 정리해 줘", "캐시 키를 살펴보고 있습니다.", 240_000),
-        ("demo-s9", SessionStatus::Finished, "로그 형식을 통일해 줘", "로그 형식을 맞췄습니다.", 2_400_000),
     ];
     for (id, status, prompt, reply, ago) in brief {
         events.insert(id.to_string(), script_brief(id, status, prompt, reply, now - ago));
@@ -1009,7 +1097,8 @@ impl DemoSource {
                 "second-project",
                 "codex",
                 "로그 형식 통일",
-                SessionStatus::Finished,
+                // Just added: no message yet, so its row shows no activity (FR-S17).
+                SessionStatus::Idle,
                 now - 2_400_000,
                 n("demo-s9"),
             ),
@@ -1023,6 +1112,7 @@ impl DemoSource {
             Input::SessionsLoaded(self.sessions(now)),
             Input::ProjectsLoaded(projects()),
             Input::ComputersLoaded(computers()),
+            Input::ActivitiesLoaded(activities(now)),
             Input::TeamLoaded { session_id: "demo-s3".into(), team: Some(second_team()) },
             Input::Connection(ConnectionState::Connected),
         ]
@@ -1062,7 +1152,8 @@ impl DemoSource {
             .entry(id.to_string())
             .or_default()
             .push(ev.clone());
-        client.apply(Input::Push(Push::Event { status, event: ev }));
+        let activity = demo_activity(&ev);
+        client.apply(Input::Push(Push::Event { status, event: ev, activity }));
     }
 
     /// A message the user sent: the demo answers with a fixed line.
@@ -1144,7 +1235,7 @@ impl DemoSource {
     }
 
     /// A new session, kept in this run only.
-    pub fn create_session(&self, client: &Client, body: &CreateSession) -> SessionRecord {
+    pub fn create_session(&self, client: &Client, body: &NewSession) -> SessionRecord {
         let n = {
             let mut c = self.created.lock().unwrap();
             *c += 1;
@@ -2396,7 +2487,7 @@ mod tests {
             ose_commit: None,
         };
         let l = ide_launch_with("s", "p", "/w", Some(ose));
-        let c = crate::app::server::IdeLaunch::editor_connection(Some(&Ok(l)));
+        let c = crate::app::ide::editor_connection(Some(&Ok(l)));
         assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:18765"));
         assert_eq!(c.computer, None, "the demo has no computer id, so the editor must not try a terminal relay");
         let none = ide_launch_with("s", "p", "/w", None);
@@ -2505,7 +2596,7 @@ mod tests {
             l.target("gateway").unwrap().reason.as_deref(),
             Some(UNAVAILABLE)
         );
-        let (p, f) = crate::app::server::IdeLaunch::editor_target(Some(&Ok(l)));
+        let (p, f) = crate::app::ide::editor_target(Some(&Ok(l)));
         assert_eq!(
             (p.as_str(), f.as_str()),
             ("demo-project", "C:/demo/demo-project")
@@ -3223,6 +3314,36 @@ mod tests {
     }
 
     #[test]
+    fn fr_s17_demo_activity_matches_the_demo_sessions() {
+        let now = 1_788_000_000_000;
+        let data = tempfile::tempdir().unwrap();
+        let demo = DemoSource::new(now, data.path().to_path_buf());
+        let mut st = State::new();
+        for i in demo.inputs(now) {
+            st.apply(i);
+        }
+        // The members waiting on an approval show its request; demo-s9 was just added.
+        for id in ["demo-s1", "demo-s6"] {
+            assert_eq!(st.activity(id).unwrap().kind, "approval", "{id}");
+            assert_eq!(st.session(id).unwrap().record.status, SessionStatus::WaitingForApproval);
+        }
+        assert!(st.activity("demo-s9").is_none());
+        assert!(demo.events_for("demo-s9").is_empty(), "no message, so no activity");
+        assert_eq!(st.activity("demo-s3").unwrap().kind, "agent_message");
+        // Each line is what the demo transcript ends with.
+        for a in activities(now) {
+            let ev = demo.events_for(&a.session_id);
+            let last = ev.iter().rev().find_map(|e| match &e.event {
+                AgentEvent::UserMessage { text } | AgentEvent::AssistantMessage { text } => Some(text.clone()),
+                _ => None,
+            });
+            if a.kind != "approval" {
+                assert_eq!(last.as_deref(), Some(a.text.as_str()), "{}", a.session_id);
+            }
+        }
+    }
+
+    #[test]
     fn the_seed_gives_sessions_with_a_pending_approval() {
         let data = tempfile::tempdir().unwrap();
         let demo = DemoSource::new(1_788_000_000_000, data.path().to_path_buf());
@@ -3309,7 +3430,8 @@ mod tests {
         let demo = DemoSource::new(now, std::env::temp_dir());
         for s in demo.sessions(now) {
             let ev = demo.events_for(&s.id);
-            assert!(!ev.is_empty(), "{} has a transcript", s.id);
+            // demo-s9 is the just-added member with no message yet (FR-S17).
+            assert_eq!(ev.is_empty(), s.id == "demo-s9", "{} transcript presence", s.id);
             assert_eq!(ev.len() as i64, s.last_seq, "{}", s.id);
         }
     }

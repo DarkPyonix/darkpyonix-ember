@@ -5,8 +5,8 @@
 //! ember-exec [--local|--remote] [--] <command string>
 //! ```
 //!
-//! Environment: `EMBER_EXEC_NODE_URL`, `EMBER_EXEC_NODE_TOKEN` (without them everything runs
-//! locally), `EMBER_EXEC_REMOTE_SHELL` (default `bash`), `EMBER_EXEC_NON_TOOL`
+//! Environment: `EMBER_EXEC_BRIDGE`, `EMBER_EXEC_SECRET` (the server's bridge and this launch's
+//! secret, FR-X9i; without them everything runs locally), `EMBER_EXEC_REMOTE_SHELL` (default `bash`), `EMBER_EXEC_NON_TOOL`
 //! (`local`|`remote`), `EMBER_EXEC_FORWARD_ENV` (comma-separated names), `EMBER_MOUNT_CTL`
 //! (project mount control socket, notified after each remote command).
 
@@ -48,7 +48,7 @@ fn main() {
                 }
             }
         }
-        Plan::Remote { request, cwd_file } => {
+        Plan::Remote { start, cwd_file } => {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
@@ -56,7 +56,7 @@ fn main() {
                     std::process::exit(255);
                 }
             };
-            let code = rt.block_on(shim::run_remote(&env, request, cwd_file));
+            let code = rt.block_on(shim::run_remote(&env, start, cwd_file));
             // The command may have changed files on the node: drop the project mount's caches
             // so Claude's next Read sees them.
             if let Some(ctl) = std::env::var_os(ember_server::computers::mount::ENV_CTL) {

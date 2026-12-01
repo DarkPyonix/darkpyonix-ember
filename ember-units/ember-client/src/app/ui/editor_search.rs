@@ -352,11 +352,9 @@ pub mod view {
         reveal: Signal<Option<(String, Match)>>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-        /// The file of the pending reveal was already active on the last render (its editor is mounted).
-        static REVEAL_SEEN: Cell<bool> = const { Cell::new(false) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The file of the pending reveal was already active on the last render (its editor is mounted).
+    static REVEAL_SEEN: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
 
     fn ui() -> Ui {
         UI.with(|cell| {

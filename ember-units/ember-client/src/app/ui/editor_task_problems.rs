@@ -155,12 +155,10 @@ fn refresh_search_files(collector: &mut ProblemCollector, items: FileIndex, seen
     Some(items)
 }
 
-thread_local! {
-    static TRACKED: RefCell<Vec<Tracked>> = const { RefCell::new(Vec::new()) };
-    /// Where each owner has problems from tasks, across runs: what Code-OSS's collectors read
-    /// back from the marker service to clean.
-    static KNOWN: RefCell<BTreeMap<String, BTreeSet<String>>> = const { RefCell::new(BTreeMap::new()) };
-}
+static TRACKED: crate::app::open_editors::PerWindow<RefCell<Vec<Tracked>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(Vec::new()));
+/// Where each owner has problems from tasks, across runs: what Code-OSS's collectors read
+/// back from the marker service to clean.
+static KNOWN: crate::app::open_editors::PerWindow<RefCell<BTreeMap<String, BTreeSet<String>>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(BTreeMap::new()));
 
 fn send(s: &Shared, changes: Vec<MarkerChange>) {
     for (owner, entries) in changes {

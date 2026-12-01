@@ -9,7 +9,7 @@
 //! new tests in `ember-units/ember-server/tests/fr_c2_enrol_node.rs`) is written and not yet compiled.
 //!
 //! Sealed delivery (#540) and the server proof (#541) are written, not compiled: each run makes a
-//! one-time key ([`crate::enrol_seal::NodeKey`]), the credential arrives sealed to it and is
+//! one-time key ([`ember_network::node_proto::enrol_seal::NodeKey`]), the credential arrives sealed to it and is
 //! never accepted in clear, and with `--server-fingerprint` the server must prove that identity
 //! in its redeem answer before this node polls for any credential.
 //!
@@ -35,7 +35,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::enrol::{is_peer_hex, lock_state_dir, preflight, validate, write_enrolment, Enrolment, WriteError, ENROL_FILE};
-use crate::enrol_seal::{verify_proof, NodeKey, Sealed};
+use ember_network::node_proto::enrol_seal::{verify_proof, NodeKey, Sealed};
 
 /// The most of a response body that is read (64 KiB).
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -63,7 +63,7 @@ const MAX_DISPLAY_NAME_CHARS: usize = 64;
 const MAX_DISPLAY_ID_CHARS: usize = 128;
 
 pub const USAGE: &str = "usage: ember-node enrol <code|-> --server <url> [--server-fingerprint <id>] \
-[--trust-unverified-server] [--url <http://host:port>] [--transport] [--state-dir <dir>] [--yes] \
+[--trust-unverified-server] [--addr <host:port>] [--transport] [--state-dir <dir>] [--yes] \
 [--allow-http] [--replace]
 
 A code given as an argument is visible in `ps` and in your shell history for as long as it lives
@@ -72,7 +72,7 @@ stdin:
   printf '%s\\n' \"$CODE\" | ember-node enrol - --server <url> --server-fingerprint <id> --yes
 With `-` stdin is a pipe, not a terminal: there is no \"Continue?\" prompt (pass --yes) and no
 fingerprint question. Without --server-fingerprint (or --trust-unverified-server) the server's
-transport id is then not added to allowed-peers; only the token over HTTP is set up.
+transport id is then not added to allowed-peers, and this node takes no work until it is.
 With --server-fingerprint the server must prove that identity (a signature over this run's
 one-time key) before this node asks for any credential; a wrong or missing proof stops the run.
 The credential always arrives sealed to that one-time key, never in clear.
@@ -127,8 +127,10 @@ pub struct Options {
     pub pin: Option<String>,
     /// `--trust-unverified-server`: trust the delivered id with no pin and no prompt.
     pub trust_unverified: bool,
-    /// `--url`: how the server reaches this node.
-    pub url: Option<String>,
+    /// `--addr`: `host:port` of this node's letify listener, reported as a transport dial hint
+    /// beside the peer id (FR-X9h). Never an HTTP address: the server reaches nodes over the
+    /// transport only.
+    pub addr: Option<String>,
     /// `--transport`: also report this node's peer id.
     pub transport: bool,
     pub state_dir: PathBuf,
@@ -152,7 +154,7 @@ impl std::fmt::Debug for Options {
             .field("server", &self.server)
             .field("pin", &self.pin)
             .field("trust_unverified", &self.trust_unverified)
-            .field("url", &self.url)
+            .field("addr", &self.addr)
             .field("transport", &self.transport)
             .field("state_dir", &self.state_dir)
             .field("yes", &self.yes)
@@ -173,7 +175,7 @@ impl Options {
             server,
             pin: None,
             trust_unverified: false,
-            url: None,
+            addr: None,
             transport: false,
             state_dir,
             yes: false,
@@ -204,7 +206,7 @@ pub(crate) fn parse_args_with(
     let mut code: Option<String> = None;
     let mut server: Option<String> = None;
     let mut pin: Option<String> = None;
-    let mut url: Option<String> = None;
+    let mut addr: Option<String> = None;
     let mut state_dir: Option<PathBuf> = None;
     let (mut trust, mut transport, mut yes, mut allow_http, mut replace) = (false, false, false, false, false);
     let mut seen: Vec<&str> = Vec::new();
@@ -214,7 +216,7 @@ pub(crate) fn parse_args_with(
         if a.starts_with('-') && a != "-" {
             ensure!(!seen.contains(&a), "{a} was given twice");
             match a {
-                "--server" | "--server-fingerprint" | "--url" | "--state-dir" => {
+                "--server" | "--server-fingerprint" | "--addr" | "--state-dir" => {
                     let v = it
                         .next()
                         .filter(|v| !v.starts_with("--"))
@@ -223,7 +225,7 @@ pub(crate) fn parse_args_with(
                     match a {
                         "--server" => server = Some(v),
                         "--server-fingerprint" => pin = Some(v),
-                        "--url" => url = Some(v),
+                        "--addr" => addr = Some(v),
                         _ => state_dir = Some(PathBuf::from(v)),
                     }
                 }
@@ -259,7 +261,7 @@ pub(crate) fn parse_args_with(
     let mut o = Options::new(code, server, state_dir);
     o.pin = pin;
     o.trust_unverified = trust;
-    o.url = url;
+    o.addr = addr;
     o.transport = transport;
     o.yes = yes;
     o.allow_http = allow_http;
@@ -790,9 +792,8 @@ impl std::error::Error for Said {}
 /// `ember-node enrol …`: parse, run on the real terminal.
 pub async fn cli(args: &[String]) -> anyhow::Result<()> {
     let mut opts = parse_args(args, crate::config::default_state_dir())?;
-    if !opts.transport && crate::transport::TransportMode::from_env()?.transport() {
-        opts.transport = true;
-    }
+    // Every node is on the transport (FR-X9h), so an enrolment always reports its peer id.
+    opts.transport = true;
     let mut io = StdIo;
     match run(opts, &mut io).await {
         Ok(_) => Ok(()),
@@ -853,8 +854,12 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     // 1. Validate, before any file or network access.
     let server = classify_server_url(&opts.server).context("--server")?;
     let pin = opts.pin.as_deref().map(parse_pin).transpose().context("--server-fingerprint")?;
-    let node_url = match opts.url.as_deref() {
-        Some(u) => Some(classify_server_url(u).context("--url")?.base),
+    let node_addr = match opts.addr.as_deref() {
+        Some(a) => Some(
+            a.trim()
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| anyhow!("--addr must be host:port of this node's transport listener, such as 192.168.0.9:7000"))?,
+        ),
         None => None,
     };
     check_transport_policy(&server, opts.allow_http)?;
@@ -895,7 +900,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     preflight(&lock, replace)?;
 
     // 4. What this node tells the server about itself.
-    let mut hostname = strip_display(crate::envinfo::hostname().trim(), MAX_HOSTNAME_CHARS).trim().to_string();
+    let mut hostname = strip_display(ember_platform::envinfo::hostname().trim(), MAX_HOSTNAME_CHARS).trim().to_string();
     if hostname.is_empty() {
         hostname = "node".into();
     }
@@ -912,11 +917,11 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
     let mut own_fingerprint: Option<String> = None;
     if let Some(obj) = info.as_object_mut() {
         obj.insert("enrol_key".into(), json!(node_key_hex));
-        if let Some(u) = &node_url {
-            obj.insert("url".into(), json!(u));
+        if let Some(a) = &node_addr {
+            obj.insert("addrs".into(), json!([a.to_string()]));
         }
         if opts.transport {
-            let key = crate::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
+            let key = ember_network::node_proto::keystore::load_transport_key(&opts.state_dir.join(crate::transport::KEY_FILE))
                 .map_err(|e| anyhow!("cannot load the transport key: {e}"))?;
             let id = key.peer_id().to_string();
             own_fingerprint = ember_network::transport::fingerprint_hex(&id);
@@ -1207,15 +1212,14 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             io.say(UNVERIFIED_WARNING);
         }
         io.say(&format!(
-            "This node accepts commands from server {} over the transport, and from anyone holding the token over HTTP at {}.",
-            delivered_fp.clone().unwrap_or_default(),
-            server.base
+            "This node accepts work only from server {} over the transport.",
+            delivered_fp.clone().unwrap_or_default()
         ));
         if report.peer_added {
             io.say("Restart ember-node, or send it SIGHUP, to load the allowed peer.");
         }
     } else {
-        io.say(&format!("This node accepts commands from anyone holding the token over HTTP at {}.", server.base));
+        io.say("This node accepts no work until the server's transport id is added.");
         if let Some(id) = &delivered {
             io.say(&format!(
                 "The server's transport id was not added. To add it, append this id to {} and restart ember-node, or send it SIGHUP: {id}",
@@ -1223,7 +1227,7 @@ pub async fn run(opts: Options, io: &mut dyn EnrolIo) -> anyhow::Result<Outcome>
             ));
         }
     }
-    io.say("Start the node with: ember-node (add EMBER_NODE_TRANSPORT=1 to serve over the transport).");
+    io.say("Start the node with: ember-node.");
     if let Some(text) = sync_warning {
         return Err(anyhow::Error::new(Said(text)));
     }
@@ -1447,8 +1451,8 @@ mod tests {
             "--server-fingerprint",
             &full,
             "--trust-unverified-server",
-            "--url",
-            "http://10.0.0.9:8741",
+            "--addr",
+            "10.0.0.9:7000",
             "--transport",
             "--state-dir",
             "/tmp/node",
@@ -1461,7 +1465,7 @@ mod tests {
         assert_eq!(o.server, "https://ember.example");
         assert_eq!(o.pin.as_deref(), Some(full.as_str()));
         assert!(o.trust_unverified && o.transport && o.yes && o.allow_http && o.replace);
-        assert_eq!(o.url.as_deref(), Some("http://10.0.0.9:8741"));
+        assert_eq!(o.addr.as_deref(), Some("10.0.0.9:7000"));
         assert_eq!(o.state_dir, PathBuf::from("/tmp/node"));
         assert_eq!(o.poll_every, Duration::from_secs(2));
         assert_eq!(o.http_timeout, Duration::from_secs(15));
@@ -1472,7 +1476,7 @@ mod tests {
     fn fr_c2_node_cli_parse_args_defaults() {
         let o = parse(&["--server", "http://10.0.0.1:8741", "dpe_code"]).unwrap();
         assert_eq!(o.state_dir, PathBuf::from("/state"));
-        assert!(o.pin.is_none() && o.url.is_none());
+        assert!(o.pin.is_none() && o.addr.is_none());
         assert!(!o.trust_unverified && !o.transport && !o.yes && !o.allow_http && !o.replace);
         assert!(parse_args_with(&args(&["c", "--server", "http://10.0.0.1"]), None, &mut no_stdin()).is_err());
     }
@@ -1514,8 +1518,8 @@ mod tests {
         assert_eq!(o.code, "dpe_fromstdin");
         assert_eq!(calls, 1);
         // As a flag value it is a plain value, and stdin is not read.
-        let o = parse(&["c", "--server", "http://10.0.0.1", "--url", "-"]).unwrap();
-        assert_eq!(o.url.as_deref(), Some("-"));
+        let o = parse(&["c", "--server", "http://10.0.0.1", "--addr", "-"]).unwrap();
+        assert_eq!(o.addr.as_deref(), Some("-"));
         // An empty line is no code.
         let r = parse_args_with(&args(&["-", "--server", "http://10.0.0.1"]), Some(PathBuf::from("/s")), &mut || {
             Ok("\n".to_string())
@@ -1763,7 +1767,7 @@ mod tests {
 
     #[test]
     fn fr_c2j_node_cli_check_identity_table() {
-        use crate::enrol_seal::sign_proof;
+        use ember_network::node_proto::enrol_seal::sign_proof;
         let server = ember_network::transport::SecretKey::generate();
         let sid = server.peer_id().to_string();
         let key = NodeKey::generate().public_hex();
@@ -1800,7 +1804,7 @@ mod tests {
         let clear = r#"{"status":"joined","credential":{"node_token":"dpn_clear","name":"n","computer_id":"c"}}"#;
         assert!(serde_json::from_str::<PollAnswer>(clear).is_err(), "a token in clear is never accepted");
         let key = NodeKey::generate();
-        let sealed = crate::enrol_seal::seal("enrol-1", &key.public_hex(), "dpn_sealed").unwrap();
+        let sealed = ember_network::node_proto::enrol_seal::seal("enrol-1", &key.public_hex(), "dpn_sealed").unwrap();
         let body = json!({ "status": "joined", "credential": { "sealed_token": sealed, "name": "n", "computer_id": "c" } });
         let a: PollAnswer = serde_json::from_value(body).unwrap();
         let c = a.credential.expect("credential");

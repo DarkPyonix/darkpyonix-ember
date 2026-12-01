@@ -1,28 +1,17 @@
-//! File watching over a WebSocket, `GET /fs/watch` (SPEC `FR-W4d`, #460).
+//! File watching (SPEC `FR-W4d`, #460), carried out as the `FsWatch` work kind (`crate::work`,
+//! SPEC `FR-X9j`): one [`Watching`] per work stream, one watched path each.
 //!
-//! The server relays this socket to its clients (the 파일 tree, VCS status, external-change
+//! The server relays the changes to its clients (the 파일 tree, VCS status, external-change
 //! prompts). The editor does not use it: the OSE on each node watches its own files
 //! (`INTENT.md` D42).
-//!
-//! Protocol, JSON text frames:
-//!
-//! | Direction | Frame |
-//! | --------- | ----- |
-//! | client | `{"op":"watch","id":n,"path":"/abs","recursive":true}` |
-//! | client | `{"op":"unwatch","id":n}` |
-//! | node | `{"op":"watching","id":n,"path":"/canonical"}` |
-//! | node | `{"op":"unwatched","id":n}` |
-//! | node | `{"op":"error","id":n,"code":"...","message":"..."}` |
-//! | node | `{"op":"change","id":n,"events":[{"kind":"created","path":"..."}]}` |
-//! | node | `{"op":"overflow","id":n}`: events were lost, read the tree again |
 //!
 //! Every watched path passes [`PathPolicy::resolve_existing`]; events for a path outside the
 //! roots or in a denied entry are dropped, and so are `.git` internals other than what SCM needs
 //! ([`git_ignored`]). Events are collected for [`WatchLimits::debounce`] from the first one and
 //! merged per path ([`merge`]).
 //!
-//! One native watcher per socket (and one polling watcher when a watched folder is on a network
-//! share, [`crate::fs_kind`]); a path watched twice is registered once.
+//! One native watcher per watch (a polling watcher when the watched folder is on a network
+//! share, `ember_platform::fs_kind`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -30,31 +19,26 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::response::Response;
+use ember_platform::fs_kind::{fs_kind, FsKind};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::api::Node;
-use crate::fs_kind::{fs_kind, FsKind};
 use crate::policy::{PathPolicy, PolicyError};
 
-/// Bounds of the watch sockets. The defaults are the SPEC's.
+/// Bounds of the watches. The defaults are the SPEC's. (The per-socket bound of the server's
+/// relay is the relay's.)
 #[derive(Debug, Clone, Copy)]
 pub struct WatchLimits {
-    /// Watches one socket may hold.
-    pub per_socket: usize,
-    /// Watches all sockets of this node may hold together.
+    /// Watches this node may hold at once.
     pub total: usize,
-    /// Events one `change` frame of one watch may carry; more is `overflow`.
+    /// Events one batch of one watch may carry; more is `overflow`.
     pub batch_events: usize,
     /// How long events are collected from the first one before they are sent.
     pub debounce: Duration,
-    /// Raw OS events queued between the watcher thread and the socket; a full queue is
-    /// `overflow` for every watch of the socket.
+    /// Raw OS events queued between the watcher thread and the watch; a full queue is
+    /// `overflow`.
     pub queue: usize,
     /// Interval of the polling watcher used on network shares.
     pub poll_interval: Duration,
@@ -63,7 +47,6 @@ pub struct WatchLimits {
 impl Default for WatchLimits {
     fn default() -> Self {
         Self {
-            per_socket: 64,
             total: 1024,
             batch_events: 1000,
             debounce: Duration::from_millis(100),
@@ -73,39 +56,7 @@ impl Default for WatchLimits {
     }
 }
 
-/// What a client sends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum WatchRequest {
-    Watch {
-        id: u64,
-        path: PathBuf,
-        #[serde(default)]
-        recursive: bool,
-    },
-    Unwatch {
-        id: u64,
-    },
-}
-
-/// What the node sends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum WatchReply {
-    Watching { id: u64, path: PathBuf },
-    Unwatched { id: u64 },
-    Error {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<u64>,
-        code: String,
-        message: String,
-    },
-    Change { id: u64, events: Vec<WatchEvent> },
-    Overflow { id: u64 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     Created,
     Changed,
@@ -113,11 +64,11 @@ pub enum ChangeKind {
     Renamed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchEvent {
     pub kind: ChangeKind,
     pub path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The new path of a rename.
     pub to: Option<PathBuf>,
 }
 
@@ -262,7 +213,7 @@ impl WatchEntry {
     }
 }
 
-/// OS registrations of one socket: a path is registered once, recursive when any watch of it is.
+/// OS registrations of one watch.
 #[derive(Default)]
 struct Registrations {
     native: Option<RecommendedWatcher>,
@@ -330,7 +281,7 @@ impl Registrations {
     }
 }
 
-/// Gives the node-wide watch count back when a socket ends.
+/// Gives the node-wide watch count back when a watch ends.
 struct TotalGuard {
     total: Arc<AtomicUsize>,
     held: usize,
@@ -347,13 +298,6 @@ impl TotalGuard {
         }
         ok
     }
-
-    fn give(&mut self) {
-        if self.held > 0 {
-            self.held -= 1;
-            self.total.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
 }
 
 impl Drop for TotalGuard {
@@ -362,119 +306,138 @@ impl Drop for TotalGuard {
     }
 }
 
-/// `GET /fs/watch` (behind the node's bearer token).
-pub(crate) async fn ws(State(node): State<Node>, ws: WebSocketUpgrade) -> Response {
-    ws.max_message_size(64 * 1024).on_upgrade(move |socket| session(node, socket))
+/// Why a watch was not started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchRefusal {
+    BadRequest,
+    ForbiddenPath,
+    NotFound,
+    /// The node holds [`WatchLimits::total`] watches.
+    TooManyWatches,
+    /// The OS watcher could not watch the path.
+    WatchFailed,
 }
 
-fn error(id: Option<u64>, code: &str, message: impl Into<String>) -> WatchReply {
-    WatchReply::Error { id, code: code.into(), message: message.into() }
+/// What a running watch reports next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// The changes collected over one debounce window.
+    Changes(Vec<WatchEvent>),
+    /// Events were lost: read the tree again.
+    Overflow,
 }
 
-fn policy_error(id: u64, e: PolicyError) -> WatchReply {
-    match &e {
-        PolicyError::NotAbsolute(_) => error(Some(id), "bad_request", e.to_string()),
-        PolicyError::Outside(_) => error(Some(id), "forbidden_path", e.to_string()),
-        PolicyError::Io(_, io) if io.kind() == std::io::ErrorKind::NotFound => error(Some(id), "not_found", e.to_string()),
-        PolicyError::Io(..) => error(Some(id), "bad_request", e.to_string()),
+/// The id of the one watch a [`Watching`] holds in the tables [`absorb`] shares.
+const ID: u64 = 0;
+
+/// One watched path. Dropping it stops the OS watcher and gives its place under the node's cap
+/// back.
+pub struct Watching {
+    root: PathBuf,
+    limits: WatchLimits,
+    policy: PathPolicy,
+    // Dropped before `total`, so the OS watcher stops first.
+    regs: Registrations,
+    // Kept so the queue never closes while the watch lives.
+    _tx: RawTx,
+    rx: mpsc::Receiver<notify::Result<Event>>,
+    queue_full: Arc<AtomicBool>,
+    watches: HashMap<u64, WatchEntry>,
+    pending: HashMap<u64, Batch>,
+    overflowed: HashSet<u64>,
+    deadline: Option<tokio::time::Instant>,
+    _total: TotalGuard,
+}
+
+impl Watching {
+    /// Starts watching `path` (recursively or its direct children only) under `node`'s policy
+    /// and caps.
+    pub fn open(node: &Node, path: &Path, recursive: bool) -> Result<Watching, (WatchRefusal, String)> {
+        let limits = *node.watch_limits();
+        let policy = node.policy().clone();
+        let root = policy.resolve_existing(path).map_err(|e| {
+            let refusal = match &e {
+                PolicyError::NotAbsolute(_) => WatchRefusal::BadRequest,
+                PolicyError::Outside(_) => WatchRefusal::ForbiddenPath,
+                PolicyError::Io(_, io) if io.kind() == std::io::ErrorKind::NotFound => WatchRefusal::NotFound,
+                PolicyError::Io(..) => WatchRefusal::BadRequest,
+            };
+            (refusal, e.to_string())
+        })?;
+        let mut total = TotalGuard { total: node.watch_total().clone(), held: 0 };
+        if !total.take(limits.total) {
+            return Err((WatchRefusal::TooManyWatches, format!("at most {} watches on this computer", limits.total)));
+        }
+        let (tx, rx) = mpsc::channel::<notify::Result<Event>>(limits.queue.max(1));
+        let queue_full = Arc::new(AtomicBool::new(false));
+        let poll = fs_kind(&root) == FsKind::Network;
+        let entry = WatchEntry { root: root.clone(), recursive, poll };
+        let mut regs = Registrations::default();
+        regs.add(&entry, &tx, &queue_full, &limits).map_err(|e| (WatchRefusal::WatchFailed, e.to_string()))?;
+        Ok(Watching {
+            root,
+            limits,
+            policy,
+            regs,
+            _tx: tx,
+            rx,
+            queue_full,
+            watches: HashMap::from([(ID, entry)]),
+            pending: HashMap::new(),
+            overflowed: HashSet::new(),
+            deadline: None,
+            _total: total,
+        })
+    }
+
+    /// The canonical path watched; event paths are below it.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Waits for the next batch of changes, or an overflow. Cancel safe: the events collected so
+    /// far stay with the watch.
+    pub async fn next(&mut self) -> Next {
+        loop {
+            let flush_at = self.deadline;
+            tokio::select! {
+                Some(res) = self.rx.recv() => {
+                    absorb(res, &self.policy, &self.watches, &mut self.pending, &mut self.overflowed, self.limits.batch_events);
+                    if self.deadline.is_none() && (!self.pending.is_empty() || !self.overflowed.is_empty()) {
+                        self.deadline = Some(tokio::time::Instant::now() + self.limits.debounce);
+                    }
+                }
+                _ = async { tokio::time::sleep_until(flush_at.expect("guarded")).await }, if flush_at.is_some() => {
+                    self.deadline = None;
+                    if self.queue_full.swap(false, Ordering::SeqCst) {
+                        self.overflowed.insert(ID);
+                    }
+                    if self.overflowed.remove(&ID) {
+                        self.pending.clear();
+                        return Next::Overflow;
+                    }
+                    if let Some(mut batch) = self.pending.remove(&ID) {
+                        if !batch.is_empty() {
+                            return Next::Changes(batch.take());
+                        }
+                    }
+                }
+            }
+            // A full queue with no event behind it still needs a flush.
+            if self.deadline.is_none() && self.queue_full.load(Ordering::SeqCst) {
+                self.deadline = Some(tokio::time::Instant::now() + self.limits.debounce);
+            }
+        }
     }
 }
 
-async fn reply(ws: &mut WebSocket, r: &WatchReply) -> bool {
-    let text = serde_json::to_string(r).expect("serialisable");
-    ws.send(Message::Text(text.into())).await.is_ok()
-}
-
-async fn session(node: Node, mut ws: WebSocket) {
-    let limits = *node.watch_limits();
-    let policy = node.policy().clone();
-    let mut total = TotalGuard { total: node.watch_total().clone(), held: 0 };
-    let (tx, mut rx) = mpsc::channel::<notify::Result<Event>>(limits.queue.max(1));
-    let queue_full = Arc::new(AtomicBool::new(false));
-    let mut regs = Registrations::default();
-    let mut watches: HashMap<u64, WatchEntry> = HashMap::new();
-    let mut pending: HashMap<u64, Batch> = HashMap::new();
-    let mut overflowed: HashSet<u64> = HashSet::new();
-    let mut deadline: Option<tokio::time::Instant> = None;
-
-    loop {
-        let flush_at = deadline;
-        tokio::select! {
-            msg = ws.recv() => {
-                let text = match msg {
-                    Some(Ok(Message::Text(t))) => t,
-                    Some(Ok(Message::Binary(_))) => {
-                        if !reply(&mut ws, &error(None, "bad_request", "text frames only")).await { break; }
-                        continue;
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => continue,
-                };
-                let answer = match serde_json::from_str::<WatchRequest>(text.as_str()) {
-                    Err(e) => error(None, "bad_request", format!("bad frame: {e}")),
-                    Ok(WatchRequest::Watch { id, path, recursive }) => {
-                        if watches.contains_key(&id) {
-                            error(Some(id), "duplicate_id", format!("watch {id} exists"))
-                        } else if watches.len() >= limits.per_socket {
-                            error(Some(id), "too_many_watches", format!("at most {} watches per socket", limits.per_socket))
-                        } else {
-                            match policy.resolve_existing(&path) {
-                                Err(e) => policy_error(id, e),
-                                Ok(root) => {
-                                    if !total.take(limits.total) {
-                                        error(Some(id), "too_many_watches", format!("at most {} watches on this computer", limits.total))
-                                    } else {
-                                        let poll = fs_kind(&root) == FsKind::Network;
-                                        let entry = WatchEntry { root: root.clone(), recursive, poll };
-                                        match regs.add(&entry, &tx, &queue_full, &limits) {
-                                            Ok(()) => {
-                                                watches.insert(id, entry);
-                                                WatchReply::Watching { id, path: root }
-                                            }
-                                            Err(e) => {
-                                                total.give();
-                                                error(Some(id), "watch_failed", e.to_string())
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(WatchRequest::Unwatch { id }) => match watches.remove(&id) {
-                        None => error(Some(id), "unknown_watch", format!("no watch {id}")),
-                        Some(entry) => {
-                            regs.remove(&entry);
-                            total.give();
-                            pending.remove(&id);
-                            overflowed.remove(&id);
-                            WatchReply::Unwatched { id }
-                        }
-                    },
-                };
-                if !reply(&mut ws, &answer).await { break; }
-            }
-            Some(res) = rx.recv() => {
-                absorb(res, &policy, &watches, &mut pending, &mut overflowed, limits.batch_events);
-                if deadline.is_none() && (!pending.is_empty() || !overflowed.is_empty()) {
-                    deadline = Some(tokio::time::Instant::now() + limits.debounce);
-                }
-            }
-            _ = async { tokio::time::sleep_until(flush_at.expect("guarded")).await }, if flush_at.is_some() => {
-                deadline = None;
-                if queue_full.swap(false, Ordering::SeqCst) {
-                    overflowed.extend(watches.keys().copied());
-                }
-                if !flush(&mut ws, &watches, &mut pending, &mut overflowed).await { break; }
-            }
-        }
-        // A full queue with no event behind it still needs a flush.
-        if deadline.is_none() && queue_full.load(Ordering::SeqCst) {
-            deadline = Some(tokio::time::Instant::now() + limits.debounce);
+impl Drop for Watching {
+    fn drop(&mut self) {
+        // Unregister before the queue and the cap go.
+        if let Some(entry) = self.watches.get(&ID) {
+            self.regs.remove(entry);
         }
     }
-    // Dropping `regs` stops the OS watchers; `total` gives the watches back.
-    drop(regs);
 }
 
 fn absorb(
@@ -533,34 +496,6 @@ fn absorb(
         }
     }
     pending.retain(|_, b| !b.is_empty());
-}
-
-async fn flush(
-    ws: &mut WebSocket,
-    watches: &HashMap<u64, WatchEntry>,
-    pending: &mut HashMap<u64, Batch>,
-    overflowed: &mut HashSet<u64>,
-) -> bool {
-    let mut ids: Vec<u64> = overflowed.drain().filter(|id| watches.contains_key(id)).collect();
-    ids.sort_unstable();
-    for id in ids {
-        pending.remove(&id);
-        if !reply(ws, &WatchReply::Overflow { id }).await {
-            return false;
-        }
-    }
-    let mut ids: Vec<u64> = pending.keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
-        let Some(mut batch) = pending.remove(&id) else { continue };
-        if batch.is_empty() || !watches.contains_key(&id) {
-            continue;
-        }
-        if !reply(ws, &WatchReply::Change { id, events: batch.take() }).await {
-            return false;
-        }
-    }
-    true
 }
 
 #[cfg(test)]
@@ -631,23 +566,6 @@ mod tests {
             ]
         );
         assert!(b.is_empty());
-    }
-
-    #[test]
-    fn fr_w4d_wire_frames() {
-        let r: WatchRequest = serde_json::from_str(r#"{"op":"watch","id":3,"path":"/r","recursive":true}"#).unwrap();
-        assert_eq!(r, WatchRequest::Watch { id: 3, path: "/r".into(), recursive: true });
-        let r: WatchRequest = serde_json::from_str(r#"{"op":"unwatch","id":3}"#).unwrap();
-        assert_eq!(r, WatchRequest::Unwatch { id: 3 });
-        let c = WatchReply::Change {
-            id: 3,
-            events: vec![WatchEvent { kind: ChangeKind::Renamed, path: "/r/a".into(), to: Some("/r/b".into()) }],
-        };
-        assert_eq!(
-            serde_json::to_value(&c).unwrap(),
-            serde_json::json!({"op":"change","id":3,"events":[{"kind":"renamed","path":"/r/a","to":"/r/b"}]})
-        );
-        assert_eq!(serde_json::to_value(WatchReply::Overflow { id: 3 }).unwrap(), serde_json::json!({"op":"overflow","id":3}));
     }
 
     #[test]

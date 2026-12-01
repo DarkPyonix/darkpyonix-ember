@@ -45,10 +45,13 @@ An agent session on this machine cannot complete #82 alone because three parts n
 hardware and interactive vendor sign-ins:
 
 1. **`[OWNER ACTION REQUIRED]` Second physical computer (`computer-b`) running `ember-node`**:
-   - Start `ember-node` on a second machine (LAN or behind NAT with `EMBER_NODE_TRANSPORT=1`) and
-     pair it with the main server using the one-time enrol code (`POST /api/computers/enrol-codes`
-     or the app's `+ 컴퓨터 추가` sheet, `ember-node enrol <door-url> <code>`, then confirm in the
-     app or via `POST /api/computers/enrol-requests/{id}/confirm`).
+   - Start `ember-node` on a second machine (LAN or behind NAT; the node always runs the letify
+     transport and the main server reaches it only by its peer id, never by an HTTP address,
+     FR-X9h) and pair it with the main server using the one-time enrol code
+     (`POST /api/computers/enrol-codes` or the app's `+ 컴퓨터 추가` sheet,
+     `ember-node enrol <code> --server <door-url> --transport`, plus `--addr <host:port>` of the
+     node's letify listener on a LAN without the hub, then confirm in the app or via
+     `POST /api/computers/enrol-requests/{id}/confirm`).
    - Verify the project folder exists at the same absolute path on both machines. A spawn onto
      computer B is refused, with the reason, when the leader's directory is missing there
      (FR-T7 (b), #82). Alternatively, enable `EMBER_MOUNT` when using remote file mounts.
@@ -78,6 +81,13 @@ Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
        ├── API egress (`HTTPS_PROXY`) tunnels through `comp-b`'s `/egress` (`FR-X6`)
        └── Tool calls / commands execute on Computer B (`ember-node`) and return results
 ```
+
+Every arrow to Computer B goes over the server's transport to B's peer id (FR-X9h): the Codex
+exec-server relay, `/egress`, file calls and the work wire. A Claude Code teammate's Bash tool
+runs `ember-exec`, which has no transport identity of its own: it speaks work frames to the
+server's exec bridge on a 0600 socket (an owner-only pipe on Windows) with its launch's secret
+(`EMBER_EXEC_BRIDGE`, `EMBER_EXEC_SECRET`), and the bridge forwards them to B's `ember-work`
+service (FR-X9i). No node URL or node token is in any agent's environment.
 
 - All agent processes and shims (`ember-shim`) live on the main server (`INTENT.md` D3, `FR-S8`),
   and `ember-a2a` talks to the main server over loopback (`EMBER_URL`, `EMBER_RUNTIME_TOKEN`).
@@ -137,16 +147,18 @@ curl -sS -X POST -H @"$HDR" "$BASE/api/accounts/$CX_ACCT/check" | jq '.status'
 
 ### Step 3: Enrol the second computer (`[OWNER ACTION REQUIRED]`)
 
- ensure `ember-server` is started with `EMBER_ENROL_LISTEN` set (and `EMBER_TRANSPORT=1` if joining
-by peer). The door stays closed until a code is minted and closes when no enrolment needs it; set
+Ensure `ember-server` is started with `EMBER_ENROL_LISTEN` set and with its transport on
+(`EMBER_TRANSPORT=1`): every computer joins by its peer id and the server reaches it only over the
+transport (FR-X9h), so a server without the transport registers no computer. The door stays closed until a code is minted and closes when no enrolment needs it; set
 `EMBER_ENROL_AUTO_CLOSE=0` to keep it open from startup (`FR-C2l`). Mint a one-time code on the main server:
 
 ```sh
 curl -sS -X POST -H @"$HDR" "$BASE/api/computers/enrol-codes" | jq .
 ```
 
-On the second computer (`computer-b`), run the printed `ember-node enrol ...` command, then confirm
-the join request on the main server (or in the app's `+ 컴퓨터 추가` sheet):
+On the second computer (`computer-b`), run the printed `ember-node enrol ...` command with
+`--transport` (and `--addr <host:port>` of its letify listener on a LAN without the hub), then
+confirm the join request on the main server (or in the app's `+ 컴퓨터 추가` sheet):
 
 ```sh
 # List pending enrol requests to get ENROL_ID and fingerprint

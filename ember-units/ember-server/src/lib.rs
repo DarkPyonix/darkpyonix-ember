@@ -3,6 +3,7 @@
 //! Runs agent CLIs headless, stores every session, and pushes updates to clients.
 
 pub mod a2a;
+pub mod activity;
 pub mod accounts;
 pub mod agents;
 pub mod api;
@@ -18,14 +19,10 @@ pub mod egress_proxy;
 pub mod enrol_door;
 pub mod events;
 pub mod fork;
-/// Local disk or network share (SPEC FR-L31.24): the code is `ember_node::fs_kind`, which the OSE
-/// manager uses on both sides (#896).
-pub use ember_node::fs_kind;
 pub mod guest_door;
 pub mod history;
 pub mod mcp;
 pub mod members;
-pub mod ose;
 pub mod owner;
 pub mod projects;
 pub mod runtime_dir;
@@ -35,6 +32,8 @@ pub mod hub;
 pub mod session;
 pub mod session_shim;
 pub mod store;
+pub mod test_hooks;
+pub mod subagents;
 pub mod transfers;
 pub mod transport;
 pub mod usage;

@@ -23,12 +23,12 @@ function tlAccBtn(key,label){return '<button class="btn sm tl-accbtn" data-tlacc
 /* ---------- screen ---------- */
 function tlRender(){
  var L=D.integrations.list, T=D.tools, onInt=L.filter(function(g){return g.state==="on"}).length, onMcp=T.mcp.filter(function(m){return m.state==="on"}).length;
- var f=[["all","전체"],["int","연동 "+L.length],["mcp","MCP 서버 "+T.mcp.length],["cli","서버 CLI "+T.clis.length]];
+ var f=[["all","전체"],["int","연동 "+L.length],["mcp","MCP 서버 "+T.mcp.length],["cli","CLI & Skill "+T.clis.length]];
  var main='<main class="main tools">'+
- head("도구","ember-server에 등록한 연동, MCP 서버, CLI · 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다",null,"",{primary:'<button class="btn primary" data-tladd title="도구 추가" aria-label="도구 추가">'+I("plus")+'<span class="lbl">도구 추가</span></button>'})+
+ head("도구","ember-server에 등록한 연동, MCP 서버, CLI & Skill · 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다",null,"",{primary:'<button class="btn primary" data-tladd title="도구 추가" aria-label="도구 추가">'+I("plus")+'<span class="lbl">도구 추가</span></button>'})+
  '<div class="card tl-server"><div class="card-b"><div class="tl-srv-l"><span class="tile">'+I("server")+'</span><div class="col" style="min-width:0;gap:2px"><b>ember-server</b><span class="small muted">mac-mini · 모든 에이전트 CLI가 여기서 실행됩니다</span></div></div>'+
   '<p class="small muted tl-srv-note">서버에 등록한 CLI는 서버에서 실행됩니다. 노드 터미널에서 그 이름을 부르면 서버의 설치와 로그인으로 실행하고, 입력과 출력을 노드 터미널로 중계합니다.</p>'+
-  '<div class="tl-srv-k"><div><b>'+onInt+'<small>/'+L.length+'</small></b><span class="small muted">연동 연결</span></div><div><b>'+onMcp+'<small>/'+T.mcp.length+'</small></b><span class="small muted">MCP 사용 가능</span></div><div><b>'+T.clis.length+'</b><span class="small muted">서버 CLI</span></div></div></div></div>'+
+  '<div class="tl-srv-k"><div><b>'+onInt+'<small>/'+L.length+'</small></b><span class="small muted">연동 연결</span></div><div><b>'+onMcp+'<small>/'+T.mcp.length+'</small></b><span class="small muted">MCP 사용 가능</span></div><div><b>'+T.clis.length+'</b><span class="small muted">CLI & Skill</span></div></div></div></div>'+
  '<div class="seg scrollx tl-filter" role="tablist" aria-label="도구 종류">'+f.map(function(x){return '<button role="tab" aria-selected="'+(tlFilter===x[0])+'" data-tlf="'+x[0]+'" class="'+(tlFilter===x[0]?"on":"")+'">'+x[1]+'</button>'}).join("")+'</div>'+
  (tlFilter==="all"||tlFilter==="int"?tlIntSection():"")+
  (tlFilter==="all"||tlFilter==="mcp"?tlMcpSection():"")+
@@ -69,14 +69,26 @@ function tlMcpSection(){var M=D.tools.mcp;
    '<div class="col tl-main"><div class="flex"><b class="ellipsis">'+esc(m.name)+'</b><span class="pill '+st[1]+'">'+st[0]+'</span></div><span class="mono muted ellipsis">'+esc(m.transport)+' · '+esc(m.cmd)+'</span><span class="small muted">도구 '+m.tools+'개 · '+esc(m.note)+'</span></div>'+
    '<div class="tl-side">'+tlSum(key)+tlAccBtn(key,m.name)+'</div></div>'}).join("")+'</div></section>'}
 
-function tlCliSection(){var C=D.tools.clis;
- return '<section class="tl-sec">'+tlSecHead("cli","서버 CLI","ember-server에 설치하고 로그인한 명령 · 노드 터미널에서 부르면 서버에서 실행합니다",'<button class="btn sm" data-tladd="cli">'+I("plus")+'CLI 등록</button>')+
- '<div class="card tl-list">'+C.map(function(c){var st=TL_STATE[c.state], key="cli:"+c.id;
-  return '<div class="tl-row"><span class="tile">'+I("cmd")+'</span>'+
-   '<div class="col tl-main"><div class="flex"><b class="mono tl-cliname">'+esc(c.name)+'</b><span class="small muted">'+esc(c.ver)+'</span><span class="pill '+st[1]+'">'+st[0]+'</span></div><span class="mono muted ellipsis">'+esc(c.path)+'</span><span class="small muted">'+esc(c.auth)+'</span>'+
-   '<span class="tl-relay" title="노드 터미널에서 '+esc(c.name)+'을(를) 부르면 서버에서 실행하고 입력과 출력을 중계합니다">'+I("server")+'서버에서 실행 · 노드 터미널로 중계</span></div>'+
+/* CLI & Skill (INTENT D59, FR-S18): registered CLIs and agent skills in one kind, because a CLI and its skill are often
+   installed together. Only a CLI runs on the server and is relayed to node terminals; a skill is handed to the allowed
+   sessions' agents. */
+function tlCliSection(){var C=D.tools.clis, nc=C.filter(function(c){return c.kind!=="skill"}).length;
+ return '<section class="tl-sec">'+tlSecHead("cli","CLI & Skill","CLI "+nc+"개 · Skill "+(C.length-nc)+"개 · ember-server에 한 번 등록하고, 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다",'<button class="btn sm" data-tladd="cli">'+I("plus")+'CLI 또는 Skill 등록</button>')+
+ '<div class="card tl-list">'+C.map(function(c){var st=TL_STATE[c.state], key="cli:"+c.id, sk=c.kind==="skill";
+  return '<div class="tl-row"><span class="tile">'+I(sk?"spark":"cmd")+'</span>'+
+   '<div class="col tl-main"><div class="flex"><b class="mono tl-cliname">'+esc(c.name)+'</b><span class="pill sm tl-kind k-'+(sk?"skill":"cli")+'">'+(sk?"Skill":"CLI")+'</span><span class="small muted">'+esc(c.ver)+'</span><span class="pill '+st[1]+'">'+st[0]+'</span></div><span class="mono muted ellipsis">'+esc(c.path)+'</span><span class="small muted">'+esc(c.auth)+'</span>'+
+   (sk?"":'<span class="tl-relay" title="노드 터미널에서 '+esc(c.name)+'을(를) 부르면 서버에서 실행하고 입력과 출력을 중계합니다">'+I("server")+'서버에서 실행 · 노드 터미널로 중계</span>')+'</div>'+
    '<div class="tl-side">'+tlSum(key)+tlAccBtn(key,c.name)+'</div></div>'}).join("")+'</div></section>'}
-
+/* recommended skills for a CLI: how the list is kept is not decided (owner 2026-11-30: "나중에"), so the spot is a marked placeholder, no list */
+function tlRecSkills(){return '<div class="tl-recsk"><div class="flex">'+I("spark")+'<b>추천 스킬</b><span class="pill sm orange">미정</span></div><p class="small muted">추천 스킬 목록: 관리 방식 미정 (#1242). CLI를 설치하면 함께 쓸 스킬을 여기에 보여 줍니다.</p></div>'}
+/* register sheet (tools.html#cli/add): kind CLI or Skill, and for a CLI the recommended-skill spot */
+var tlAddKind="cli";
+function tlAddOpen(){var sk=tlAddKind==="skill";
+ sheet('<div class="sheet-h"><span class="tile">'+I(sk?"spark":"cmd")+'</span><div class="col tl-sh-t"><b class="sheet-t">CLI 또는 Skill 등록</b><span class="small muted ellipsis">ember-server · mac-mini</span></div><button class="icon-btn sm" data-tlclose aria-label="닫기">'+I("close")+'</button></div>'+
+  '<div class="tl-sbody tl-add"><div class="seg tl-tabs" role="tablist" aria-label="종류"><button role="tab" data-tladdk="cli" aria-selected="'+!sk+'" class="'+(sk?"":"on")+'">'+I("cmd")+'CLI</button><button role="tab" data-tladdk="skill" aria-selected="'+sk+'" class="'+(sk?"on":"")+'">'+I("spark")+'Skill</button></div>'+
+  (sk?'<label class="snew-f"><span>스킬 폴더 (SKILL.md)</span><input class="field mono" value="~/.ember/skills/pr-review"></label><p class="small muted tl-intro">스킬은 서버에 한 번 등록하고, 허용된 세션의 에이전트에 전달합니다. 노드 터미널로 중계하지 않습니다.</p>':
+  '<label class="snew-f"><span>명령 이름</span><input class="field mono" value="gh"></label><label class="snew-f"><span>서버의 경로</span><input class="field mono" value="/opt/homebrew/bin/gh"></label><p class="small muted tl-intro">서버의 설치와 로그인으로 실행합니다. 노드 터미널에서 이 이름을 부르면 서버에서 실행하고 입력과 출력을 중계합니다.</p>'+tlRecSkills())+
+  '<div class="flex" style="margin-top:8px"><div class="spacer"></div><button class="btn sm" data-tlclose>취소</button><button class="btn sm primary" data-tlclose>등록</button></div></div>',"tlmodal")}
 /* ---------- access sheet ---------- */
 function tlOpen(key,tab){var t=tlTool(key); if(!t) return; tlSel={key:key,tab:tab||(tlSel&&tlSel.key===key?tlSel.tab:"access"),proj:(tlSel&&tlSel.key===key)?tlSel.proj:"all"}; if(t.kind!=="int") tlSel.tab="access"; tlDraw();
  var h="#"+key+(tlSel.tab==="rules"?"/rules":""); if(location.hash!==h&&history.replaceState) history.replaceState(null,"",h)}
@@ -88,7 +100,7 @@ function tlDraw(){var t=tlTool(tlSel.key); if(!t) return; var key=t.key, a=tlAcc
   '<div class="tl-sbody">'+tabs+body+'</div>',"tlmodal");
  m=$(".modal.tlmodal"); if(m) m.querySelector(".sheet").scrollTop=keep}
 function tlAccessBody(t,a){
- var intro=t.kind==="cli"?"ember-server에 설치하고 로그인한 명령입니다. 노드 터미널에서 이 이름을 부르면 서버에서 실행하고, 입력과 출력을 노드 터미널로 중계합니다. 노드마다 설치하거나 로그인하지 않습니다.":
+ var intro=t.skill?"ember-server에 등록한 스킬입니다. 허용된 세션의 에이전트에만 전달하고, 노드 터미널로 중계하지 않습니다.":t.kind==="cli"?"ember-server에 설치하고 로그인한 명령입니다. 노드 터미널에서 이 이름을 부르면 서버에서 실행하고, 입력과 출력을 노드 터미널로 중계합니다. 노드마다 설치하거나 로그인하지 않습니다.":
   t.kind==="mcp"?"ember-server가 이 MCP 서버를 띄우고, 허용된 세션의 에이전트 CLI에만 붙입니다.":"ember-server가 이 연동의 토큰을 갖고 있고, 허용된 세션만 씁니다.";
  var key=t.key, cnt=function(vals){var c={allow:0,ask:0,deny:0}; vals.forEach(function(v){c[v]++}); return '허용 '+c.allow+' · 확인 '+c.ask+' · 차단 '+c.deny};
  var agents=tlAgents();
@@ -100,7 +112,7 @@ function tlAccessBody(t,a){
  var sessRows=list.map(function(s){var own=a.sessions[s.id]||"", cap=tlCap(key,s), e=tlEff(key,s), blocked=cap&&cap.mode==="deny";
   return '<div class="tl-arow ta-row'+(blocked?" blocked":"")+'">'+bot(s,30)+'<div class="col tl-an"><b class="ellipsis">'+esc(mname(s))+'</b><span class="small muted ellipsis">'+esc(s.title)+' · '+esc(s.agent)+'</span></div>'+
    '<div class="ta-ctl">'+tlTri("data-tls",s.id,blocked?"":own,blocked?"deny":(cap?cap.mode:a.def),mname(s)+" 접근",blocked,cap&&cap.mode,cap?tlWhy(cap.lvl,cap.mode):"")+tlEffChip(e)+'</div></div>'}).join("")||'<div class="empty">이 프로젝트에는 세션이 없습니다</div>';
- return '<p class="small muted tl-intro">'+intro+'</p>'+
+ return '<p class="small muted tl-intro">'+intro+'</p>'+(t.kind==="cli"&&!t.skill?tlRecSkills():"")+
  '<div class="tl-meta"><div><span class="muted small">프로젝트 '+D.projects.length+'</span><b>'+cnt(D.projects.map(function(p){return a.projects[p.id]}).filter(Boolean))+(D.projects.filter(function(p){return !a.projects[p.id]}).length?" · 설정 안 함 "+D.projects.filter(function(p){return !a.projects[p.id]}).length:"")+'</b></div><div><span class="muted small">에이전트 '+agents.length+'</span><b>'+cnt(agents.map(function(g){return a.agents[g]}).filter(Boolean))+(agents.filter(function(g){return !a.agents[g]}).length?" · 설정 안 함 "+agents.filter(function(g){return !a.agents[g]}).length:"")+'</b></div><div><span class="muted small">세션 '+D.sessions.length+' (실제 적용)</span><b>'+cnt(D.sessions.map(function(s){return tlEff(key,s).mode}))+'</b></div></div>'+
  '<div class="tl-arow tl-def"><span class="tile sm-tile">'+I("gear")+'</span><div class="col tl-an"><b>기본값</b><span class="small muted">프로젝트, 에이전트, 세션 어디에도 설정이 없을 때 적용</span></div>'+tlTri("data-tldef","def",a.def,a.def,"기본값")+'</div>'+
  '<p class="small muted tl-intro tl-rule2">세션에는 세 단계 가운데 가장 엄격한 값이 적용됩니다. 하나라도 차단이면 차단, 확인은 허용보다 앞섭니다. 설정하지 않은 단계는 빠집니다.</p>'+
@@ -117,7 +129,7 @@ function intRules(g){
 function tlCloseSheet(){closeSheet("tlmodal"); tlSel=null; if(/^#(int|mcp|cli):/.test(location.hash)&&history.replaceState) history.replaceState(null,"",location.pathname+location.search)}
 
 /* ---------- hash, clicks ---------- */
-function tlHash(){var h=decodeURIComponent(location.hash.slice(1)), m=/^(int|mcp|cli):([\w-]+)(\/rules)?$/.exec(h);
+function tlHash(){var h=decodeURIComponent(location.hash.slice(1)); if(/^cli\/add(:skill)?$/.test(h)){tlAddKind=/skill/.test(h)?"skill":"cli"; tlAddOpen(); return} var m=/^(int|mcp|cli):([\w-]+)(\/rules)?$/.exec(h);
  if(m){tlOpen(m[1]+":"+m[2],m[3]?"rules":"access"); return}
  if(/^(int|mcp|cli|all)$/.test(h)&&tlFilter!==h){tlFilter=h; tlRender()}
  if(!m&&$(".modal.tlmodal")){closeSheet("tlmodal"); tlSel=null}}
@@ -144,5 +156,7 @@ Ember.screens.tools={
   if((a=t.closest("[data-intsync]"))){intGet(a.dataset.intsync).sync="방금"; save(); toast("동기화했습니다 (데모)"); tlRefresh(); return true}
   if((a=t.closest("[data-intoff]"))){var g2=intGet(a.dataset.intoff); g2.state="off"; g2.sync=""; save(); tlCloseSheet(); tlRender(); toast(g2.name+" 연결을 끊었습니다"); return true}
   if(t.closest("[data-intadd]")){toast("연동 목록에서 골라 연결합니다 (데모)"); return true}
-  if((a=t.closest("[data-tladd]"))){var k=a.dataset.tladd; toast((k==="mcp"?"MCP 서버":k==="cli"?"ember-server에 설치된 CLI":"연동, MCP 서버 또는 CLI")+"를 등록합니다 (데모)"); return true}
+  if((a=t.closest("[data-tladdk]"))){tlAddKind=a.dataset.tladdk; tlAddOpen(); return true}
+  if((a=t.closest("[data-tladd]"))&&a.dataset.tladd==="cli"){tlAddKind="cli"; tlAddOpen(); return true}
+  if((a=t.closest("[data-tladd]"))){var k=a.dataset.tladd; toast((k==="mcp"?"MCP 서버":k==="cli"?"CLI 또는 Skill":"연동, MCP 서버, CLI 또는 Skill")+"를 등록합니다 (데모)"); return true}
  }};

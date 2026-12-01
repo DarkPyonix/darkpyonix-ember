@@ -707,7 +707,7 @@ async fn poll(State(st): State<Arc<Routes>>, id: Result<Path<String>, PathReject
             // never in clear. The key passed `key_ok` at redeem, so a failure here is not
             // expected; if it happens the token is not sent at all (the enrolment already reads
             // `joined`, the owner removes the computer and mints a new code).
-            let sealed = match ember_node::enrol_seal::seal(&id, &enrol_key, token.expose()) {
+            let sealed = match ember_network::node_proto::enrol_seal::seal(&id, &enrol_key, token.expose()) {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!(enrol = %log_id(&id), "enrol credential could not be sealed: {e}");

@@ -3,11 +3,11 @@
 //!
 //! ```text
 //! Chrome --proxy-server=socks5://127.0.0.1:<port>
-//!    └─TCP─▶ EgressListener ──/egress (WebSocket, + token)──▶ node: SOCKS5 server ──TCP─▶ target
+//!    └─TCP─▶ EgressListener ──EgressOpen work──▶ node: SOCKS5 server ──TCP─▶ target
 //! ```
 //!
-//! The listener does not parse SOCKS5: each accepted connection gets its own `/egress` stream
-//! and bytes are copied unchanged ([`ember_node::egress::bridge`]), so Chrome's SOCKS5 client
+//! The listener does not parse SOCKS5: each accepted connection gets its own egress work stream
+//! and bytes are copied unchanged ([`ember_network::work::client::Pipe::bridge`]), so Chrome's SOCKS5 client
 //! talks to the node's SOCKS5 server end to end and DNS is resolved on the node. Chrome cannot
 //! authenticate to a SOCKS5 proxy, so the listener is bound to loopback without authentication:
 //! any local process on the ember server can use it while it runs (the same trust boundary as the
@@ -16,7 +16,7 @@
 use std::net::SocketAddr;
 
 use anyhow::Context;
-use ember_node::client::NodeClient;
+use ember_network::work::client::WorkClient;
 
 /// A running listener for one computer. Dropping it stops accepting connections; connections
 /// already open finish on their own.
@@ -34,7 +34,7 @@ impl Drop for EgressListener {
 impl EgressListener {
     /// Bind `127.0.0.1:0` and start forwarding to `node`. Callable from synchronous code inside a
     /// Tokio runtime.
-    pub fn start(node: NodeClient) -> anyhow::Result<EgressListener> {
+    pub fn start(node: WorkClient) -> anyhow::Result<EgressListener> {
         let handle = tokio::runtime::Handle::try_current()
             .context("the egress listener needs a Tokio runtime")?;
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -57,16 +57,16 @@ impl EgressListener {
                 let _ = stream.set_nodelay(true);
                 let node = node.clone();
                 tokio::spawn(async move {
-                    let ws = match node.egress().await {
+                    let pipe = match node.open_egress().await {
                         Ok(ws) => ws,
                         Err(e) => {
                             // Chrome sees the connection close during the handshake and reports
                             // ERR_PROXY_CONNECTION_FAILED / ERR_SOCKS_CONNECTION_FAILED.
-                            tracing::warn!("egress: opening the node's /egress failed: {e}");
+                            tracing::warn!("egress: opening the node's egress work failed: {e}");
                             return;
                         }
                     };
-                    if let Err(e) = ember_node::egress::bridge(stream, ws).await {
+                    if let Err(e) = pipe.bridge(stream).await {
                         tracing::debug!("egress connection ended: {e:#}");
                     }
                 });

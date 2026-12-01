@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ember_node::proto::{FileKind, SetTime};
 use nfsserve::nfs::{
     fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfsstring, nfstime3, sattr3, set_atime, set_mode3,
     set_mtime, set_size3, specdata3,
@@ -19,7 +18,7 @@ use nfsserve::nfs::{
 use nfsserve::tcp::{NFSTcp, NFSTcpListener};
 use nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
 
-use super::remote_fs::{Attr, FsErr, RemoteFs, SetAttr, ROOT_ID};
+use super::remote_fs::{Attr, FileKind, FsErr, RemoteFs, SetAttr, SetTime, ROOT_ID};
 
 /// [`RemoteFs`] as an `nfsserve` filesystem.
 pub struct NfsAdapter {

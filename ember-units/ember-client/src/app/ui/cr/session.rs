@@ -318,7 +318,7 @@ pub fn ModelChip(session: &str, compact_label: bool) {
 
     let base_text = model_chip_label(&agent, model.as_deref());
     // FR-L42: the model and its effort, without the harness name.
-    let shown_text = if compact_label { base_text } else { format!("{base_text} \u{00b7} 높음") };
+    let shown_text = if compact_label { base_text.clone() } else { format!("{base_text} \u{00b7} 높음") };
     let dot_col = harness_dot_color(&agent, p);
 
     let rows = model_chip_rows();
@@ -532,7 +532,7 @@ pub fn FixedChips(session: &str, icon_only: bool) {
             }
             let (device, sid) = (device.clone(), sid.clone());
             run_shared(
-                async move { services().server.session_computer(&sid).await.map_err(|e| e.to_string()) },
+                async move { services().client.api().session_computer(&sid).await.map_err(|e| e.to_string()) },
                 move |r: Result<CurrentComputer, String>| {
                     if let Ok(c) = r {
                         device.set(c.computer.name);

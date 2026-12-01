@@ -123,6 +123,7 @@ impl ProjectFiles for MountedProjects {
         };
         let computer = self
             .computers
+            .registry()
             .get(node)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("computer {node} is not registered"))?;

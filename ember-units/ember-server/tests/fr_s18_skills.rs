@@ -115,7 +115,7 @@ async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 async fn started(w: &World, agent: AgentKind, project: &str) -> (String, StartRequest) {
     let id = w
         .sessions
-        .create(NewSession { project: project.into(), agent, cwd: std::env::temp_dir(), model: None, title: "skills".into() })
+        .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent, project: project.into(), agent, cwd: std::env::temp_dir(), model: None, title: "skills".into() })
         .unwrap()
         .id;
     w.sessions.send(&id, "start").await.unwrap();
@@ -252,14 +252,15 @@ async fn fr_s18_a_harness_with_no_native_format_gets_the_list_as_the_fallback() 
     let w = world();
     let folder = register(&w, "pdf").await;
     register(&w, "asked").await;
-    register(&w, "blocked").await;
+    let blocked = register(&w, "blocked").await;
     set(&w, "pdf", json!({"scope": "default", "mode": "allow"})).await;
     set(&w, "blocked", json!({"scope": "agent", "id": "codex", "mode": "deny"})).await;
     let (_, req) = started(&w, AgentKind::Codex, "acme").await;
     assert!(req.plugin_dirs.is_empty() && req.skill_gate.is_none(), "no native format, no gate");
     let text = req.instructions.expect("the list");
     assert!(text.contains(folder.to_str().unwrap()), "{text}");
-    assert!(!text.contains("blocked"), "{text}");
+    // The denied skill is not listed (the word itself also names an A2A task status).
+    assert!(!text.contains(blocked.to_str().unwrap()), "{text}");
     // A use that cannot be gated is listed with the ask-first note, not turned into deny.
     let asked_line = text.lines().find(|l| l.contains("asked")).expect("the ask skill is listed");
     assert!(asked_line.contains("ask the person"), "{asked_line}");

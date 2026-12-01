@@ -13,7 +13,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
-use ember_server::events::{AgentEvent, SessionStatus};
+use ember_server::events::AgentEvent;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use http_body_util::BodyExt;
@@ -111,7 +111,7 @@ async fn fr_s19_two_presses_make_two_agents_both_listed_on_the_conversation() {
 }
 
 /// Start a session of `agent` and wait until its start was recorded as the `n`th.
-async fn start_session(s: &Sessions, app: &Router, seen: &Arc<Mutex<Vec<Option<String>>>>, agent: &str, n: usize) -> (String, String) {
+async fn start_session(s: &Arc<Sessions>, app: &Router, seen: &Arc<Mutex<Vec<Option<String>>>>, agent: &str, n: usize) -> (String, String) {
     let (st, rec) = create(app, "p", "agent", json!({ "agent_profile": agent })).await;
     assert_eq!(st, StatusCode::CREATED, "{rec}");
     let id = rec["id"].as_str().unwrap().to_string();

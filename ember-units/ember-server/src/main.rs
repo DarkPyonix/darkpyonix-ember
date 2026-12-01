@@ -314,7 +314,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
     let sessions = Sessions::new(store, adapters);
     // The reference files of agents made from a 지식 conversation (FR-S19 (3)).
-    sessions.set_reference_dir(ember_node::ose::runtime_dir(&data_dir).join("knowledge-reference"));
+    sessions.set_reference_dir(ember_server::runtime_dir::runtime_dir(&data_dir).join("knowledge-reference"));
     // Per-harness memory limits stored by the settings API (FR-L20, FR-S8).
     sessions.load_settings();
     accounts.install(&sessions);
@@ -511,7 +511,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let mcp = McpRegistry::open(store_for_mcp.clone(), &data_dir)?;
     mcp.install(&sessions);
     // Registered skills the session's access allows (FR-S18).
-    ember_server::skills::install(store_for_mcp.clone(), &sessions, ember_node::ose::runtime_dir(&data_dir));
+    ember_server::skills::install(store_for_mcp.clone(), &sessions, ember_server::runtime_dir::runtime_dir(&data_dir));
 
     // Sign in with ChatGPT (FR-U4): self-hosted only; the loopback callback is served below.
     let chatgpt = ember_server::chatgpt::ChatGpt::new(

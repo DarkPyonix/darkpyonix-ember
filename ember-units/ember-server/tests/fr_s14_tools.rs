@@ -269,7 +269,7 @@ async fn fr_s14_every_scoped_mcp_server_starts_behind_the_gateway_whatever_its_m
     let uri = format!("/api/tools/mcp_servers/{}/access", entry.id);
     let start = |project: &str, agent| {
         sessions
-            .create(NewSession {
+            .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent,
                 project: project.into(),
                 agent,
                 cwd: dir.path().to_path_buf(),
@@ -423,7 +423,7 @@ async fn fr_s18_skills_share_the_cli_kind_with_access_and_a_denied_skill_is_abse
     ember_server::skills::install(store, &sessions, dir.path().join("runtime"));
     let instructions_of = |project: &str| {
         let id = sessions
-            .create(NewSession {
+            .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent,
                 project: project.into(),
                 agent: AgentKind::Scripted,
                 cwd: dir.path().to_path_buf(),

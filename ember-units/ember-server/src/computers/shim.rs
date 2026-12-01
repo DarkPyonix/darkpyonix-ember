@@ -279,6 +279,7 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
             env: env.forward.clone().into_iter().collect(),
             env_clear: false,
             pty: None,
+            server_clis: None,
         },
         cwd_file,
     }

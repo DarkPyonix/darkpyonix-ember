@@ -1830,6 +1830,7 @@ mod tests {
         use crate::core::state::{Computer, Input};
         use crate::core::wire::{SessionRecord, SessionStatus};
         let rec = |id: &str| SessionRecord {
+            chat_mode: crate::core::wire::ChatMode::Agent,
             id: id.into(),
             project: "ember".into(),
             title: format!("task {id}"),

@@ -55,8 +55,6 @@ fn valid_name(name: &str) -> bool {
 struct Prepared {
     token: String,
     dir: PathBuf,
-    /// The project folder the calls work in (`ServerClis.project_root`).
-    project_root: PathBuf,
 }
 
 /// The shims of the work running on this node, and the socket their calls come in on.
@@ -116,7 +114,7 @@ impl ServerCliShims {
             (ENV_SOCKET.to_string(), self.socket.to_string_lossy().into_owned()),
             (ENV_TOKEN.to_string(), token.clone()),
         ]);
-        let prepared = Prepared { token: token.clone(), dir, project_root: project_root.clone() };
+        let prepared = Prepared { token: token.clone(), dir };
         let old = self.work.lock().unwrap().insert(work_id.to_vec(), prepared);
         let mut tokens = self.tokens.lock().unwrap();
         if let Some(old) = old {

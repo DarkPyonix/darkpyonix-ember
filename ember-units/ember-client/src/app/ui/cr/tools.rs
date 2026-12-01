@@ -162,7 +162,7 @@ pub fn remember_catalog(key: &str) -> MutableState<Load> {
     let catalog = remember_with_key(key.to_string(), || {
         mutable_state_of(if sample { Load::Ready(crate::app::demo::tools_catalog()) } else { Load::Loading })
     });
-    let c = catalog.clone();
+    let c = catalog;
     launched_effect(("tools-catalog", key.to_string()), move || async move {
         if !sample {
             load(c, false)
@@ -175,7 +175,7 @@ pub fn remember_catalog(key: &str) -> MutableState<Load> {
 pub fn may_edit() -> bool {
     let sample = is_demo();
     let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
-    let w = who.clone();
+    let w = who;
     launched_effect(("tools-who",), move || async move { load_who(w) });
     let ui = shared_ui().clone();
     super::editor_settings::can_edit(sample, &ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
@@ -228,9 +228,9 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                 Load::Failed(t) => Label(t, Fs::Md, Weight::Regular, Some(paint(p.red.strong)), Some(3)),
                 Load::Ready(c) => {
                     ServerCard(c);
-                    FilterBar(c, filter.clone());
+                    FilterBar(c, filter);
                     for section in sections(c, &dir, filter.get()) {
-                        Section(ui, &section, &dir, window.width_dp, sheet.clone(), editable.then(|| add.clone()));
+                        Section(ui, &section, &dir, window.width_dp, sheet, editable.then_some(add));
                     }
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         NavIcon(super::shell::ICON_INFO_SVG, p.muted.to_argb(), 16.0);
@@ -241,13 +241,12 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
         }) };
     }) };
     if add.get() && editable {
-        RegisterSheet(catalog.clone(), error.clone(), add.clone(), sample);
+        RegisterSheet(catalog, error, add, sample);
     }
-    if let (Load::Ready(c), Some(target)) = (&held, sheet.get()) {
-        if let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id) {
-            AccessSheet(entry, &target, &dir, editable, sample, catalog.clone(), error.clone(), sheet.clone());
+    if let (Load::Ready(c), Some(target)) = (&held, sheet.get())
+        && let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id) {
+            AccessSheet(entry, &target, &dir, editable, sample, catalog, error, sheet);
         }
-    }
 }
 
 /// `.tl-server`: ember-server, where every agent CLI and every server CLI runs (FR-X8), with the
@@ -282,7 +281,7 @@ fn ServerCard(c: &ToolsCatalog) {
 fn FilterBar(c: &ToolsCatalog, filter: MutableState<Filter>) {
     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
         for (f, label) in filter_chips(c) {
-            let fs = filter.clone();
+            let fs = filter;
             FilterChip(&label, filter.get() == f, move || fs.set(f));
         }
     }) };
@@ -297,7 +296,7 @@ fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, width_dp: f32, sheet
             Label(s.title, Fs::Lg, Weight::Semibold, None, Some(1));
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             // The register button (mockup `data-tladd="cli"`), owner only.
-            if let (ToolKind::Cli, Some(open)) = (s.kind, add.clone()) {
+            if let (ToolKind::Cli, Some(open)) = (s.kind, add) {
                 AppButton(ADD_LABEL, None, ButtonKind::Default, true, true, false, move || open.set(true));
             }
         }) };
@@ -306,7 +305,7 @@ fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, width_dp: f32, sheet
             Label(EMPTY_SECTION, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
         } else if s.kind == ToolKind::Integration {
             for r in s.rows.iter().filter(|r| r.github_card) {
-                let sh = sheet.clone();
+                let sh = sheet;
                 GithubRow(ui, r, dir, sh);
             }
             // `.int-grid`: the other integrations, three across above 1279, two above 560.
@@ -316,7 +315,7 @@ fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, width_dp: f32, sheet
                 .iter()
                 .filter(|r| !r.github_card)
                 .map(|r| -> Part {
-                    let sh = sheet.clone();
+                    let sh = sheet;
                     Box::new(move || Tile(|| ToolBody(r, dir, sh)))
                 })
                 .collect();
@@ -328,7 +327,7 @@ fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, width_dp: f32, sheet
                         if i > 0 {
                             { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
                         }
-                        ToolBody(r, dir, sheet.clone());
+                        ToolBody(r, dir, sheet);
                     }
                 }) };
             });
@@ -404,7 +403,7 @@ fn AccessLine(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarg
         Label(&format!("세션 {}개 실제 적용 {}{extra}", d.sessions.len(), sum.line()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         let target = SheetTarget { kind: r.kind, id: r.id.clone() };
-        let sh = sheet.clone();
+        let sh = sheet;
         AppButton(ACCESS, None, ButtonKind::Default, true, true, false, move || sh.set(Some(target.clone())));
     }) };
 }
@@ -464,7 +463,7 @@ pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool) {
     }
     if let Some(action) = &card.action {
         // Pressing only shows how to log in; Ember runs nothing and stores no token.
-        let g = guidance.clone();
+        let g = guidance;
         AppButton(action.label, None, ButtonKind::Default, true, true, false, move || g.set(true));
         if guidance.get() {
             Label(&action.guidance, Fs::Md, Weight::Regular, None, None);
@@ -556,13 +555,13 @@ fn AccessSheet(
     let d = dir.with_access(&a);
     let name = tool_name(entry);
     let close = {
-        let sh = sheet.clone();
+        let sh = sheet;
         move || sh.set(None)
     };
     let w = crate::app::ui::window_size::current_window_size();
     let chrome = super::components::SHEET_HEADER_CHROME_H;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, chrome);
-    let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
+    let on_press = press_handler(catalog, error, target.clone(), editable, sample);
     let subtitle = sheet_subtitle(target.kind, entry);
     let title = SheetTitle { text: &name, subtitle: Some(&subtitle) };
     EmberSheetSized(title, true, SHEET_WIDTH_DEFAULT, false, close, None, || {
@@ -607,14 +606,14 @@ fn AccessSheet(
                 Label(SESSIONS_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 // `.tl-pf`: every session, or one project's.
                 { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
-                    let pf = project_filter.clone();
+                    let pf = project_filter;
                     FilterChip(&format!("전체 {}", d.sessions.len()), project_filter.get().is_none(), move || pf.set(None));
                     for pid in &d.projects {
                         let n = d.sessions.iter().filter(|m| &m.project == pid).count();
                         if n == 0 {
                             continue;
                         }
-                        let pf = project_filter.clone();
+                        let pf = project_filter;
                         let id = pid.clone();
                         FilterChip(&format!("{pid} {n}"), project_filter.get().as_deref() == Some(pid.as_str()), move || pf.set(Some(id.clone())));
                     }
@@ -642,7 +641,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
     let path = remember(|| mutable_state_of(String::new()));
     let is_skill = skill.get();
     let close = {
-        let o = open.clone();
+        let o = open;
         move || o.set(false)
     };
     let w = crate::app::ui::window_size::current_window_size();
@@ -652,14 +651,14 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
-                    let s = skill.clone();
+                    let s = skill;
                     FilterChip(PILL_CLI, !is_skill, move || s.set(false));
-                    let s = skill.clone();
+                    let s = skill;
                     FilterChip(PILL_SKILL, is_skill, move || s.set(true));
                 }) };
                 if is_skill {
                     Label(FIELD_SKILL_DIR, Fs::Sm, Weight::Medium, None, Some(1));
-                    let v = path.clone();
+                    let v = path;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "~/.ember/skills/pr-review".to_string(),
@@ -669,7 +668,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
                     Label(ADD_SKILL_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 } else {
                     Label(FIELD_COMMAND, Fs::Sm, Weight::Medium, None, Some(1));
-                    let v = command.clone();
+                    let v = command;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "gh".to_string(),
@@ -677,7 +676,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
                         ..Default::default()
                     });
                     Label(FIELD_PATH, Fs::Sm, Weight::Medium, None, Some(1));
-                    let v = path.clone();
+                    let v = path;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "/opt/homebrew/bin/gh".to_string(),
@@ -690,13 +689,13 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
                     Label(REC_SKILLS_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 }
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterEnd, modifier = Modifier::new().fill_max_width(), {
-                    let o = open.clone();
+                    let o = open;
                     AppButton(CANCEL, None, ButtonKind::Default, true, true, false, move || o.set(false));
-                    let (o, c, e) = (open.clone(), catalog.clone(), error.clone());
-                    let (cmd, pth) = (command.clone(), path.clone());
+                    let (o, c, e) = (open, catalog, error);
+                    let (cmd, pth) = (command, path);
                     AppButton(REGISTER, None, ButtonKind::Primary, true, true, false, move || {
                         if let Some(body) = registration(is_skill, &cmd.get_untracked(), &pth.get_untracked()) {
-                            register(c.clone(), e.clone(), body, sample);
+                            register(c, e, body, sample);
                             o.set(false);
                         }
                     });
@@ -751,7 +750,7 @@ fn press_handler(
 ) -> impl Fn(&Tri, ToolMode) + Clone + 'static {
     move |t: &Tri, m: ToolMode| {
         if let Some(edit) = press(editable, t, m) {
-            send_edit(catalog.clone(), error.clone(), target.clone(), edit, sample);
+            send_edit(catalog, error, target.clone(), edit, sample);
         }
     }
 }
@@ -835,7 +834,7 @@ pub fn ScopeAccessList(scope: &Scope, editable: bool) {
                     }
                     for r in rows {
                         let target = SheetTarget { kind, id: r.id.clone() };
-                        let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
+                        let on_press = press_handler(catalog, error, target.clone(), editable, sample);
                         let shown = Tri { caption: r.caption.clone(), ..r.tri.clone() };
                         TriRow(&r.name, &shown, r.effective, editable, on_press);
                         let ui = shared_ui().clone();

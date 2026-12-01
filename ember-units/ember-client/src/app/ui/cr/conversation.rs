@@ -44,7 +44,6 @@ pub fn item_key(item: &TranscriptItem) -> String {
     crate::app::ui::conversation::item_key(item)
 }
 
-use crate::app::ide::IdeKind;
 use crate::app::model::{self, Tone};
 use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
@@ -55,7 +54,7 @@ use crate::app::ui::Route;
 
 use super::compat::{Badge, Banner, CodeText, MessageText, Spinner, StatusIndicator};
 use super::components::{
-    AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions, IconButton,
+    AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions,
     Label, NameThenPill, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
     Txt,
 };
@@ -601,13 +600,12 @@ pub fn ConversationView(id: &str, embedded: bool) {
 
     let load_candidates = {
         let sid = sid.clone();
-        let candidates = candidates.clone();
         move || {
             if services().demo.is_some() {
                 return;
             }
             let s_id = sid.clone();
-            let c_state = candidates.clone();
+            let c_state = candidates;
             run_shared(
                 async move {
                     services()
@@ -629,8 +627,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
 
     let load = {
         let sid = sid.clone();
-        let computer = computer.clone();
-        let ide = ide.clone();
         let load_candidates = load_candidates.clone();
         move || {
             load_candidates();
@@ -693,7 +689,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                 return;
             }
             let a = sid.clone();
-            let comp = computer.clone();
+            let comp = computer;
             run_shared(
                 async move {
                     services()
@@ -709,7 +705,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                 },
             );
             let b = sid.clone();
-            let ide_state = ide.clone();
+            let ide_state = ide;
             run_shared(
                 async move {
                     services()
@@ -749,8 +745,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
 
     let send = {
         let sid = sid.clone();
-        let draft = draft.clone();
-        let picks = picks.clone();
         let composer_field = composer_field.clone();
         move |text: String| {
             let text = text.trim().to_string();
@@ -935,7 +929,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
     let typed_raw = typed.map(|t| t.raw).unwrap_or_default();
     let picked: Vec<String> = cur_picks.iter().map(|(_, token)| token.clone()).collect();
     let on_draft = {
-        let draft = draft.clone();
         let load_candidates = load_candidates.clone();
         move |v: String| {
             if model::typed_mention(&v).is_some_and(|t| t.query.is_empty())
@@ -1114,8 +1107,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                 let items_row = group_shell_calls(&items);
                                 let sid_row = sid.clone();
                                 let agent_row = agent.clone();
-                                let exp_row = expanded.clone();
-                                let ans_row = answering.clone();
+                                let exp_row = expanded;
+                                let ans_row = answering;
                                 let computer_row: Option<String> =
                                     computer.get().map(|c| c.computer.name.clone());
                                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &transcript_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
@@ -1204,7 +1197,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     );
                                     for (c, token) in suggestions.iter().cloned() {
                                         let raw = typed_raw.clone();
-                                        let picks_c = picks.clone();
+                                        let picks_c = picks;
                                         AppButton(
                                             &format!(
                                                 "{} \u{00b7} {} \u{00b7} {}",
@@ -1236,7 +1229,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         Some(1),
                                     );
                                 }) };
-                                let picks_clear = picks.clone();
+                                let picks_clear = picks;
                                 AppButton(
                                     "지우기",
                                     None,
@@ -1301,7 +1294,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                     .to_string()
                                             },
                                             on_value_change: Some(Box::new(on_draft.clone())),
-                                            on_submit: Some(Box::new(move |v| send_sub(v))),
+                                            on_submit: Some(Box::new(send_sub)),
                                             ..Default::default()
                                         });
                                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width(), {
@@ -1355,7 +1348,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                     });
                                                 }
                                                 let send_btn = send.clone();
-                                                let draft_btn = draft.clone();
+                                                let draft_btn = draft;
                                                 super::session::SendCircleButton(
                                                     32.0,
                                                     move || {
@@ -1385,7 +1378,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         "메시지를 입력하세요 (@@로 세션 멘션)".to_string()
                                     },
                                     on_value_change: Some(Box::new(on_draft.clone())),
-                                    on_submit: Some(Box::new(move |v| send_sub(v))),
+                                    on_submit: Some(Box::new(send_sub)),
                                     ..Default::default()
                                 });
                                 if busy {
@@ -1422,7 +1415,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     );
                                 }
                                 let send_btn = send.clone();
-                                let draft_btn = draft.clone();
+                                let draft_btn = draft;
                                 // `.sendround`, as the other composer's.
                                 super::session::SendCircleButton(32.0, move || {
                                     send_btn(draft_btn.get_untracked());
@@ -1521,7 +1514,7 @@ pub fn QuestionCard(
     let confirming = skip_step.get() == qv::SkipStep::Confirm;
     {
         // The first tap on 건너뛰기 is forgotten after a few seconds.
-        let step = skip_step.clone();
+        let step = skip_step;
         launched_effect(confirming, move || async move {
             if confirming {
                 delay(Duration::from_secs(qv::SKIP_CONFIRM_SECS)).await;
@@ -1541,8 +1534,8 @@ pub fn QuestionCard(
         let sid = session.to_string();
         let qid = question_id.clone();
         let questions = questions.clone();
-        let answering = answering.clone();
-        let (draft, sent, failed) = (draft.clone(), sent.clone(), failed.clone());
+        let answering = *answering;
+        let (draft, sent, failed) = (draft, sent, failed);
         move |skip: bool| {
             if answering.get_untracked().contains(&flight_key) || sent.get_untracked() {
                 return;
@@ -1565,8 +1558,8 @@ pub fn QuestionCard(
             });
             failed.set(None);
             let (s_id, q_id) = (sid.clone(), qid.clone());
-            let (done_key, answering_done) = (flight_key.clone(), answering.clone());
-            let (draft, sent, failed) = (draft.clone(), sent.clone(), failed.clone());
+            let (done_key, answering_done) = (flight_key.clone(), answering);
+            let (draft, sent, failed) = (draft, sent, failed);
             run_shared(
                 async move { services().answer_question(&s_id, &q_id, &reply).await },
                 move |r: Result<(), QuestionCallError>| {
@@ -1586,7 +1579,7 @@ pub fn QuestionCard(
     };
     let (send_ok, send_skip) = (send.clone(), send);
     let tap_skip = {
-        let step = skip_step.clone();
+        let step = skip_step;
         move || {
             let (next, go) = step.get_untracked().tap();
             step.set(next);
@@ -1613,8 +1606,8 @@ pub fn QuestionCard(
                 match state {
                     QuestionState::Pending => {
                         for q in questions.iter().cloned() {
-                            let d = draft.clone();
-                            let ss = skip_step.clone();
+                            let d = draft;
+                            let ss = skip_step;
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
                                     if let Some(h) = q.header.as_deref().map(qv::shown_header).filter(|h| !h.is_empty()) {
                                         Label(&h, Fs::Xs, Weight::Semibold, Some(paint(p.muted)), Some(1));
@@ -1626,8 +1619,8 @@ pub fn QuestionCard(
                                         return;
                                     }
                                     for o in q.options.iter() {
-                                        let (d2, q2, label) = (d.clone(), q.clone(), o.label.clone());
-                                        let step2 = ss.clone();
+                                        let (d2, q2, label) = (d, q.clone(), o.label.clone());
+                                        let step2 = ss;
                                         let desc = o.description.as_deref().map(qv::shown).filter(|s| !s.is_empty());
                                         OptionRow(
                                             &qv::shown(&o.label),
@@ -1642,8 +1635,8 @@ pub fn QuestionCard(
                                         );
                                     }
                                     if q.allow_other {
-                                        let (d2, q2) = (d.clone(), q.clone());
-                                        let step2 = ss.clone();
+                                        let (d2, q2) = (d, q.clone());
+                                        let step2 = ss;
                                         EmberField(FieldOptions {
                                             fill_max_width: true,
                                             placeholder: qv::OTHER_PLACEHOLDER.to_string(),
@@ -1719,13 +1712,13 @@ pub fn ShellGroupRow(
     let any_error = calls.iter().any(|c| {
         matches!(c, TranscriptItem::ToolCall { result: Some(r), .. } if r.is_error)
     });
-    let exp_toggle = expanded.clone();
+    let exp_toggle = *expanded;
     let key_toggle = group_key.clone();
     let calls_owned = calls.to_vec();
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let exp_children = expanded.clone();
-    let ans_children = answering.clone();
+    let exp_children = *expanded;
+    let ans_children = *answering;
     let computer_owned = computer.map(str::to_string);
 
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), content = move || {
@@ -1868,7 +1861,7 @@ pub fn TranscriptRow(
         } => {
             let open = expanded.get().contains(&call_id);
             let summary = model::json_summary(&input, 100);
-            let exp_toggle = expanded.clone();
+            let exp_toggle = *expanded;
             let cid_toggle = call_id.clone();
             let (state_text, tone) = match &result {
                 None => ("실행 중", Tone::Accent),
@@ -1984,7 +1977,7 @@ pub fn TranscriptRow(
             let answer = {
                 let sid = sid.clone();
                 let aid = approval_id.clone();
-                let ans = answering.clone();
+                let ans = *answering;
                 move |decision: ApprovalDecision| {
                     ans.update(|set| {
                         set.insert(aid.clone());
@@ -1992,7 +1985,7 @@ pub fn TranscriptRow(
                     let s_id = sid.clone();
                     let a_id = aid.clone();
                     let done = aid.clone();
-                    let ans_done = ans.clone();
+                    let ans_done = ans;
                     run_shared(
                         async move { services().answer(&s_id, &a_id, decision).await },
                         move |r: Result<(), String>| {
@@ -2229,7 +2222,7 @@ pub fn TeamPanel(session: &str) {
                                 Some(1),
                             );
                         }) };
-                        let exp = expanded.clone();
+                        let exp = expanded;
                         AppButton(
                             if is_open { "접기" } else { "펼치기" },
                             Some(if is_open {

@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compose_rust::runtime::{mutable_state_of, remember};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ColorRole, IconRole, Paint, SpaceRole, TextOverflow, TypeRole};
 
@@ -74,7 +73,7 @@ pub fn SearchScreen() {
 
     let on_change = {
         let (query, hits, hits_for, error, told, generation) =
-            (query.clone(), hits.clone(), hits_for.clone(), error.clone(), told.clone(), generation.clone());
+            (query, hits, hits_for, error, told, generation.clone());
         move |v: String| {
             query.set(v.clone());
             let my_gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -93,7 +92,7 @@ pub fn SearchScreen() {
                 error.set(None);
                 return;
             }
-            let (query, hits, hits_for, error) = (query.clone(), hits.clone(), hits_for.clone(), error.clone());
+            let (query, hits, hits_for, error) = (query, hits, hits_for, error);
             run_shared(
                 async move {
                     tokio::time::sleep(DEBOUNCE).await;

@@ -1221,14 +1221,14 @@ impl DebugState {
         if self.cached.contains(&s.id) {
             SessionRef::Id(s.id.clone())
         } else {
-            SessionRef::Full(SessionDto {
+            SessionRef::Full(Box::new(SessionDto {
                 id: s.id.clone(),
                 debug_type: s.debug_type.clone(),
                 name: s.name.clone(),
                 parent: s.parent.clone(),
                 folder_uri: s.folder.clone(),
                 configuration: s.configuration.clone(),
-            })
+            }))
         }
     }
 
@@ -1885,14 +1885,12 @@ impl DebugState {
             _ => String::new(),
         };
         let origin = st.origin;
-        if let Some(ConfigSelector::Name(n)) = &st.selector {
-            if file.find(n).is_none() {
-                if let Some(compound) = file.compound(n) {
+        if let Some(ConfigSelector::Name(n)) = &st.selector
+            && file.find(n).is_none()
+                && let Some(compound) = file.compound(n) {
                     self.begin_compound(&file, compound, origin, &mut out);
                     return out;
                 }
-            }
-        }
         let config = match &st.selector {
             Some(ConfigSelector::Name(n)) => file.find(n).cloned(),
             Some(ConfigSelector::Index(i)) => file.configurations.get(*i).cloned(),
@@ -1945,11 +1943,10 @@ impl DebugState {
     }
 
     fn begin_config(&mut self, mut config: Value, origin: Origin, out: &mut Vec<Out>) {
-        if origin.no_debug {
-            if let Some(object) = config.as_object_mut() {
+        if origin.no_debug
+            && let Some(object) = config.as_object_mut() {
                 object.insert("noDebug".to_owned(), Value::Bool(true));
             }
-        }
         let id = self.next_start_id();
         let mut st = Start {
             id,
@@ -2133,14 +2130,14 @@ impl DebugState {
         if let Some(object) = configuration.as_object_mut() {
             object.insert("__sessionId".to_owned(), Value::String(id.clone()));
         }
-        let dto = SessionRef::Full(SessionDto {
+        let dto = SessionRef::Full(Box::new(SessionDto {
             id: id.clone(),
             debug_type: debug_type.clone(),
             name: name.clone(),
             parent: st.origin.parent.clone(),
             folder_uri: st.origin.folder.clone(),
             configuration: configuration.clone(),
-        });
+        }));
         self.sessions.push(Session {
             id: id.clone(),
             handle,
@@ -2976,11 +2973,10 @@ impl DebugState {
             }
             "breakpoint" => {
                 let reason = str_of(&body, "reason").unwrap_or_default();
-                if let Some(raw) = body.get("breakpoint") {
-                    if self.breakpoints.apply_event(&reason, raw) {
+                if let Some(raw) = body.get("breakpoint")
+                    && self.breakpoints.apply_event(&reason, raw) {
                         self.emit_breakpoints(out);
                     }
-                }
             }
             "capabilities" => {
                 if let Some(caps) = body.get("capabilities") {

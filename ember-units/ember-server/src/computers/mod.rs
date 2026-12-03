@@ -945,7 +945,8 @@ pub struct Computers {
     /// Codex exec-server relays, by computer id.
     relays: Mutex<HashMap<String, relay::ExecServerRelay>>,
     /// Project mounts for Claude Code's file tools, when enabled ([`Computers::enable_mounts`]).
-    mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, mount::CtlSocket)>,
+    /// The project mounts and the `ember-exec` shim's control socket (none on Windows).
+    mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, Option<mount::CtlSocket>)>,
     /// The server's transport dialer, through which every computer is reached (`None`: no
     /// transport, so no computer is reachable).
     dialer: Option<Dialer>,
@@ -1089,7 +1090,7 @@ impl Computers {
             None => None,
         };
         match computer {
-            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await?),
+            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await.map(drop)?),
             None => {
                 mounts.release(&rec.id).await;
                 Ok(())
@@ -1714,7 +1715,7 @@ impl Computers {
         match rec.agent {
             AgentKind::ClaudeCode => {
                 req.env.extend(self.claude_env(&rec.id, &c, sc.env.as_ref())?);
-                if let Some((_, ctl)) = self.mounts.get() {
+                if let Some((_, Some(ctl))) = self.mounts.get() {
                     req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
                 }
             }

@@ -78,7 +78,7 @@ tracing = "0.1"
 # dial-back, the public punch driver (letify_link::driver) that runs every punch, and with the
 # `signal` feature the client of letify's signalling Worker (letify_link::signal), an auxiliary
 # punch rendezvous (owner, 2026-11-23).
-letify-link = { version = "=3.0.7", optional = true, features = ["relay", "signal"] }
+letify-link = { version = "=3.1.0", optional = true, features = ["relay", "signal"] }
 # The hub's pkarr directory over HTTP (`letify`) and the hub client (`hub`), one client
 # setting for both. `json` is what the hub client adds.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }

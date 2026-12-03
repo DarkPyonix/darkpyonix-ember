@@ -96,7 +96,7 @@ async fn launch() -> Option<Launch> {
     std::fs::create_dir_all(&folder).unwrap();
     let r = server
         .request(reqwest::Method::POST, "/api/sessions")
-        .json(&serde_json::json!({ "project": "acme", "agent": "scripted", "cwd": folder, "title": "ide" }))
+        .json(&serde_json::json!({ "project": "acme", "agent": "scripted", "cwd": folder, "title": "ide", "chat_mode": "agent" }))
         .send()
         .await
         .unwrap();

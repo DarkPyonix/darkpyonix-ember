@@ -321,6 +321,28 @@ pub struct AgentDefaults {
     pub mode: Option<String>,
 }
 
+/// An agent made from a 지식 conversation (server `knowledge_agents::KnowledgeAgent`, FR-S19 (3)).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct KnowledgeAgent {
+    pub id: String,
+    pub project: String,
+    /// The 지식 conversation it was made from.
+    pub source_session: String,
+    pub name: String,
+    pub instructions: String,
+    /// The harness its sessions run on.
+    pub harness: String,
+    /// The title of the 지식 conversation it was made from.
+    #[serde(default)]
+    pub source_title: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct KnowledgeAgentsResponse {
+    #[serde(default)]
+    agents: Vec<KnowledgeAgent>,
+}
+
 /// `GET /api/agents/settings` response (FR-L20, FR-S8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct AgentSettingsResponse {
@@ -673,6 +695,30 @@ impl Api {
         self.call_json(Method::POST, &ide_vscode_path(id, computer), None).await
     }
 
+    /// `POST /api/sessions/{id}/agents`: 에이전트 만들기 on a 지식 conversation (FR-S19 (3)).
+    /// Every call makes another agent.
+    pub async fn make_agent(&self, session: &str, name: &str, instructions: &str) -> ApiResult<KnowledgeAgent> {
+        let body = json!({ "name": name, "instructions": instructions });
+        self.call_json(Method::POST, &conversation_agents_path(session), Some(body)).await
+    }
+
+    /// `GET /api/sessions/{id}/agents`: the agents made from a 지식 conversation, oldest first.
+    pub async fn conversation_agents(&self, session: &str) -> ApiResult<Vec<KnowledgeAgent>> {
+        let r: KnowledgeAgentsResponse = self.call_json(Method::GET, &conversation_agents_path(session), None).await?;
+        Ok(r.agents)
+    }
+
+    /// `GET /api/knowledge-agents[?project=]`: the agents made from 지식 conversations, of one
+    /// project or of all (FR-S19 (3)): what the project screen and the Agents screen list.
+    pub async fn knowledge_agents(&self, project: Option<&str>) -> ApiResult<Vec<KnowledgeAgent>> {
+        let path = match project {
+            Some(p) => format!("/knowledge-agents?project={}", seg(p)),
+            None => "/knowledge-agents".to_string(),
+        };
+        let r: KnowledgeAgentsResponse = self.call_json(Method::GET, &path, None).await?;
+        Ok(r.agents)
+    }
+
     /// `GET /api/agents/defaults`: global new-member defaults (`새 팀원 기본값`, FR-L20, #481, #670).
     pub async fn agent_defaults(&self) -> ApiResult<AgentDefaults> {
         self.call_json(Method::GET, "/agents/defaults", None).await
@@ -841,6 +887,10 @@ fn check_path(id: &str) -> String {
     format!("/accounts/{}/check", seg(id))
 }
 
+fn conversation_agents_path(session: &str) -> String {
+    format!("/sessions/{}/agents", seg(session))
+}
+
 fn agent_settings_path(agent: &str) -> String {
     format!("/agents/{}/settings", seg(agent))
 }
@@ -854,6 +904,32 @@ mod tests {
     use super::*;
     use http::StatusCode;
     use hyper::body::Bytes;
+
+    #[test]
+    fn fr_s19_agent_paths_and_wire_shapes() {
+        assert_eq!(conversation_agents_path("a b"), "/sessions/a%20b/agents");
+        let a: KnowledgeAgent = serde_json::from_value(json!({
+            "id": "k1", "project": "p", "source_session": "s", "name": "N", "instructions": "I",
+            "harness": "codex", "created_ms": 5
+        }))
+        .unwrap();
+        assert_eq!((a.id.as_str(), a.harness.as_str()), ("k1", "codex"));
+        let r: KnowledgeAgentsResponse = serde_json::from_value(json!({ "agents": [] })).unwrap();
+        assert!(r.agents.is_empty());
+        let with = crate::core::wire::NewSession {
+            project: "p".into(),
+            agent: "codex".into(),
+            cwd: "/w".into(),
+            model: None,
+            title: None,
+            chat_mode: crate::core::wire::ChatMode::Agent,
+            agent_profile: Some("k1".into()),
+            account: None,
+            mode: None,
+            effort: None,
+        };
+        assert_eq!(serde_json::to_value(&with).unwrap()["agent_profile"], "k1");
+    }
 
     fn raw(status: u16, body: &str) -> Raw {
         Raw { status: StatusCode::from_u16(status).unwrap(), body: Bytes::from(body.to_string()) }

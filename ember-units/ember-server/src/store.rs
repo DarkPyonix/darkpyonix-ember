@@ -14,6 +14,40 @@ use serde::Serialize;
 use crate::agents::AgentKind;
 use crate::events::{AgentEvent, SessionStatus};
 
+/// What a project conversation is (FR-S19, INTENT D59): `knowledge` (지식) or `agent` (에이전트).
+/// Chosen when the conversation is created and stored with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMode {
+    Knowledge,
+    Agent,
+}
+
+/// Where a new session is placed: the account it runs under, as `(account id, reason)` (FR-U2),
+/// and its chat mode (FR-S19).
+#[derive(Debug, Clone, Copy)]
+pub struct SessionPlacement<'a> {
+    pub account: Option<(&'a str, &'a str)>,
+    pub chat_mode: ChatMode,
+}
+
+impl ChatMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChatMode::Knowledge => "knowledge",
+            ChatMode::Agent => "agent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ChatMode> {
+        match s {
+            "knowledge" => Some(ChatMode::Knowledge),
+            "agent" => Some(ChatMode::Agent),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionRecord {
     pub id: String,
@@ -37,6 +71,8 @@ pub struct SessionRecord {
     pub pinned: bool,
     /// Out of the way in its project's list, still searchable (FR-L9).
     pub archived: bool,
+    /// 지식 or 에이전트, fixed at creation (FR-S19).
+    pub chat_mode: ChatMode,
 }
 
 /// A change to a session's user-editable metadata (FR-L9); `None` leaves a field alone.
@@ -141,6 +177,15 @@ CREATE TABLE IF NOT EXISTS harness_settings (
 /// The permission mode each session was created in (FR-L16a): `ask`, `edits`, `plan` or
 /// `bypass`, and its effort (`Low`, `Medium`, `High`, `NULL` for the agent's own). A session
 /// from before the table has no row and reads as `ask` with the agent's own effort.
+/// FR-S19 (#1244): the chat mode of a conversation. Sessions that exist before this migration
+/// are list-agent conversations, so the one on-read migration sets them to `agent`. Removal date
+/// 2026-12-31 (recorded in the SPEC row FR-S19): after it this backfill goes and the column is
+/// written by creation only.
+pub(crate) const CHAT_MODE_MIGRATION: &str = "
+ALTER TABLE sessions ADD COLUMN chat_mode TEXT CHECK (chat_mode IN ('knowledge', 'agent'));
+UPDATE sessions SET chat_mode = 'agent';
+";
+
 pub(crate) const SESSION_MODES_MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS session_modes (
     session_id TEXT PRIMARY KEY,
@@ -226,7 +271,9 @@ const MIGRATIONS: &[&str] = &[
     LIVE_AGENTS_MIGRATION,
     crate::api::tools::MIGRATION,
     crate::api::tools::access::MIGRATION,
-    crate::api::tools::CLI_SKILLS_MIGRATION,
+    CHAT_MODE_MIGRATION,
+    crate::knowledge_agents::MIGRATION,
+    crate::api::tools::CLI_SKILL_RECOMMENDATIONS_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -270,7 +317,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived";
+const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode";
 
 /// Current Unix time in milliseconds.
 pub fn now_ms() -> i64 {
@@ -437,10 +484,11 @@ impl Store {
         model: Option<&str>,
         title: &str,
     ) -> anyhow::Result<SessionRecord> {
-        self.create_session_with_account(project, agent, cwd, model, title, None)
+        self.create_session_with_account(project, agent, cwd, model, title, SessionPlacement { account: None, chat_mode: ChatMode::Agent })
     }
 
-    /// Create a session under `account` = `(account id, reason)` (FR-U2).
+    /// Create a session under `placement.account` = `(account id, reason)` (FR-U2) in
+    /// `placement.chat_mode` (FR-S19).
     pub fn create_session_with_account(
         &self,
         project: &str,
@@ -448,8 +496,9 @@ impl Store {
         cwd: &str,
         model: Option<&str>,
         title: &str,
-        account: Option<(&str, &str)>,
+        placement: SessionPlacement<'_>,
     ) -> anyhow::Result<SessionRecord> {
+        let SessionPlacement { account, chat_mode } = placement;
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
         let (account_id, reason) = account.unzip();
@@ -462,9 +511,9 @@ impl Store {
                 params![project, now],
             )?;
             tx.execute(
-                "INSERT INTO sessions (id, project, agent, cwd, model, status, title, created_at, updated_at, account_id, account_reason)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
-                params![id, project, agent.as_str(), cwd, model, status_str(SessionStatus::Idle), title, now, account_id, reason],
+                "INSERT INTO sessions (id, project, agent, cwd, model, status, title, created_at, updated_at, account_id, account_reason, chat_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11)",
+                params![id, project, agent.as_str(), cwd, model, status_str(SessionStatus::Idle), title, now, account_id, reason, chat_mode.as_str()],
             )?;
             tx.commit()?;
         }
@@ -774,6 +823,16 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         account_reason: r.get(12)?,
         pinned: r.get(13)?,
         archived: r.get(14)?,
+        chat_mode: {
+            let stored: String = r.get(15)?;
+            ChatMode::parse(&stored).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    15,
+                    rusqlite::types::Type::Text,
+                    format!("unknown chat mode {stored:?}").into(),
+                )
+            })?
+        },
     })
 }
 
@@ -825,13 +884,15 @@ mod tests {
     fn fr_s18a_catalogue_migration_preserves_existing_registrations_and_access() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ember.db");
-        let before = migration_position(crate::api::tools::CLI_SKILLS_MIGRATION).unwrap();
+        let before = migration_position(crate::api::tools::CLI_SKILL_RECOMMENDATIONS_MIGRATION).unwrap();
         {
             let mut conn = Connection::open(&path).unwrap();
             migrate_up_to(&mut conn, before).unwrap();
             conn.execute_batch(
                 r#"INSERT INTO tool_clis (id, name, command, server_path, version)
                     VALUES ('gh', 'GitHub CLI', 'gh', '/opt/gh', '1');
+                   INSERT INTO tool_clis (id, name, command, kind_detail)
+                    VALUES ('review', 'Review', 'gh', 'skill');
                    INSERT INTO tool_access (kind, tool_id, policy_json)
                     VALUES ('cli', 'gh', '{"default":"deny","projects":{},"agents":{},"sessions":{}}');"#,
             ).unwrap();
@@ -848,6 +909,12 @@ mod tests {
             [name.as_str(), command.as_str(), executable.as_str(), version.as_str(), kind.as_str(), recommended.as_str()],
             ["GitHub CLI", "gh", "/opt/gh", "1", "cli", "[]"],
         );
+        let skill: (String, String) = conn.query_row(
+            "SELECT kind_detail, recommended_skills_json FROM tool_clis WHERE id = 'review'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((skill.0.as_str(), skill.1.as_str()), ("skill", "[]"));
         let policy: String = conn.query_row(
             "SELECT policy_json FROM tool_access WHERE kind = 'cli' AND tool_id = 'gh'",
             [],
@@ -877,7 +944,7 @@ mod tests {
         assert_eq!(old.native_id.as_deref(), Some("thr-1"));
         assert_eq!(old.account_id, None, "existing sessions keep the server's own login");
         let new = store
-            .create_session_with_account("p", AgentKind::Codex, "/tmp", None, "t", Some(("a1", "chosen")))
+            .create_session_with_account("p", AgentKind::Codex, "/tmp", None, "t", SessionPlacement { account: Some(("a1", "chosen")), chat_mode: ChatMode::Agent })
             .unwrap();
         assert_eq!(new.account_id.as_deref(), Some("a1"));
         drop(store);
@@ -1313,6 +1380,33 @@ mod tests {
             "AFTER_FIX: prompt_events_rows_read={} lookup_us={} append_question_answered_us={}",
             rows_read, lookup_us, append_q_us
         );
+    }
+
+    /// FR-S19 (#1244): a database from before `CHAT_MODE_MIGRATION` has its sessions read as
+    /// `agent` conversations; new ones keep the mode they were created with.
+    #[test]
+    fn fr_s19_existing_sessions_migrate_to_agent_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let before = migration_position(CHAT_MODE_MIGRATION).unwrap();
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_up_to(&mut conn, before).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects (name, created_at) VALUES ('p', 1);
+                 INSERT INTO sessions (id, project, agent, cwd, status, title, created_at, updated_at, last_seq)
+                 VALUES ('old', 'p', 'claude-code', '/tmp', 'idle', 'T', 1, 1, 0);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        assert_eq!(store.session("old").unwrap().unwrap().chat_mode, ChatMode::Agent);
+        let k = store
+            .create_session_with_account("p", AgentKind::Scripted, "/tmp", None, "k", SessionPlacement { account: None, chat_mode: ChatMode::Knowledge })
+            .unwrap();
+        assert_eq!(store.session(&k.id).unwrap().unwrap().chat_mode, ChatMode::Knowledge);
+        assert_eq!(store.sessions(Some("p")).unwrap().len(), 2);
     }
 
     /// FR-A5 (#909): an existing database from before `PROMPT_EVENTS_INDEX_MIGRATION` gains

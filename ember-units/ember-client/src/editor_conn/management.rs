@@ -38,7 +38,7 @@ impl RemoteAgentConnectionContext {
 
 /// The subset of `IRemoteAgentEnvironmentDTO` used to build the ext-host init data. Unknown
 /// fields are kept in `raw`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteAgentEnvironment {
     pub pid: i64,
@@ -57,6 +57,24 @@ pub struct RemoteAgentEnvironment {
     pub reconnection_grace_time: Option<u64>,
     #[serde(skip)]
     pub raw: Value,
+}
+
+impl std::fmt::Debug for RemoteAgentEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteAgentEnvironment")
+            .field("pid", &self.pid)
+            .field("connection_token", &"<redacted>")
+            .field("app_root", &self.app_root)
+            .field("extension_host_logs_path", &self.extension_host_logs_path)
+            .field("global_storage_home", &self.global_storage_home)
+            .field("workspace_storage_home", &self.workspace_storage_home)
+            .field("user_home", &self.user_home)
+            .field("os", &self.os)
+            .field("arch", &self.arch)
+            .field("reconnection_grace_time", &self.reconnection_grace_time)
+            .field("raw", &self.raw)
+            .finish()
+    }
 }
 
 pub async fn get_environment_data(

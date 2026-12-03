@@ -26,6 +26,21 @@ command = './scripts/build-android.sh --release --cargo-args=--locked'
   step = job.fetch('steps').find { |s| s['name'] == 'Build the APK' }
   check(step && step.fetch('run').include?(command), 'both jobs must use the release APK command')
 end
+steps = dev.fetch('steps')
+restore = steps.find { |s| s['id'] == 'gradle-cache' }
+check(restore && restore['uses'] == 'actions/cache/restore@v4' &&
+      restore.dig('with', 'key').include?("hashFiles('ember-units/ember-client/Dioxus.toml'") &&
+      restore.dig('with', 'key').include?('env.DX_VERSION') &&
+      restore.dig('with', 'path').include?('~/.gradle/caches'),
+      'the Android APK job restores the Gradle caches keyed on the dx version and the build files')
+save = steps.find { |s| s['uses'] == 'actions/cache/save@v4' }
+check(save && save['if'].include?('always()') &&
+      save.dig('with', 'key') == '${{ steps.gradle-cache.outputs.cache-primary-key }}',
+      'the Android APK job saves the Gradle caches even when the build fails')
+build = steps.find { |s| s['name'] == 'Build the APK' }
+check(build.dig('env', 'GRADLE_OPTS').to_s.include?('org.gradle.internal.repository.max.retries=') &&
+      build.fetch('run').include?('Received status code (429|5[0-9][0-9])|Too Many Requests'),
+      'the Android APK build retries downloads in Gradle and the build on a rate limit')
 check(dev.fetch('steps').any? { |s| s.fetch('run', '').include?('lib/arm64-v8a/libmain.so') },
       'the Android APK job must verify the packaged arm64 library')
 check(dispatch.fetch('test').fetch('uses') == './.github/workflows/test.yml' && !dispatch.key?('test_android'),

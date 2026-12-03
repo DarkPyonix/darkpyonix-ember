@@ -414,7 +414,19 @@ mod tests {
             status: LauncherStatus::Running,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         }
+    }
+
+    /// FR-L42: the session list holds 에이전트 conversations only, so its rows carry no badge
+    /// (the badge is in the conversation's top bar).
+    #[test]
+    fn fr_l42_the_list_row_has_no_chat_mode_badge() {
+        let prod = include_str!("launcher.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!prod.contains("ChatBadge"));
+        assert!(meta_line(&row()).starts_with("claude-code"));
+        assert_eq!(crate::core::wire::ChatMode::Knowledge.label(), "지식");
+        assert_eq!(crate::core::wire::ChatMode::Agent.label(), "에이전트");
     }
 
     #[test]

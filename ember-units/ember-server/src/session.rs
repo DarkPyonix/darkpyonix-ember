@@ -150,6 +150,9 @@ pub struct NewSession {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub title: String,
+    /// 지식 or 에이전트 (FR-S19). Team members, schedules and forks of agent conversations are
+    /// `Agent`; a project conversation takes the mode its starter chose.
+    pub chat_mode: crate::store::ChatMode,
 }
 
 /// A running agent plus the sender into its event pump. Session-originated events (user
@@ -166,8 +169,9 @@ struct LiveRun {
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// The approval id prefix of an approval Ember itself raises and waits for (the MCP gateway's
-/// ask, FR-S14). No adapter knows such an id: [`Sessions::answer`] resolves it here.
+/// The approval id prefix of an approval Ember itself raises and waits for (FR-A5: the MCP
+/// gateway's ask, FR-S14; a skill, FR-S18; a server CLI call, FR-X8). No adapter knows such an
+/// id: [`Sessions::answer`] resolves it here.
 pub const HELD_APPROVAL_PREFIX: &str = "ember-held:";
 
 /// Why [`Sessions::hold_approval`] raised nothing.
@@ -182,10 +186,20 @@ pub enum HoldError {
     Other(#[from] anyhow::Error),
 }
 
-/// One held approval: its session and where the answer goes.
+/// What ends a held approval besides its waiter going away (FR-A5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldEnds {
+    /// The agent run that made the call ends it too (the MCP gateway, a skill).
+    WithRun,
+    /// Only its caller does (a server CLI call from a node terminal, which can outlive the run).
+    WithCaller,
+}
+
+/// One held approval: its session, where the answer goes, and whether the run's end withdraws it.
 struct HeldApproval {
     session: String,
     answer: oneshot::Sender<ApprovalDecision>,
+    ends: HoldEnds,
 }
 
 /// A held approval raised by [`Sessions::hold_approval`]. Dropped unanswered (the caller went
@@ -366,6 +380,8 @@ pub struct Sessions {
     event_hooks: std::sync::Mutex<Vec<EventHook>>,
     account_router: std::sync::Mutex<Option<AccountRouter>>,
     instructions_hooks: std::sync::Mutex<Vec<InstructionsHook>>,
+    /// Where the reference files of sessions started with a made agent are written (FR-S19 (3)).
+    reference_dir: std::sync::Mutex<PathBuf>,
     start_config_hooks: std::sync::Mutex<Vec<StartConfigHook>>,
     prepare_hooks: std::sync::Mutex<Vec<PrepareHook>>,
     message_hooks: std::sync::Mutex<Vec<MessageHook>>,
@@ -410,6 +426,7 @@ impl Sessions {
             event_hooks: std::sync::Mutex::new(Vec::new()),
             account_router: std::sync::Mutex::new(None),
             instructions_hooks: std::sync::Mutex::new(Vec::new()),
+            reference_dir: std::sync::Mutex::new(std::env::temp_dir().join("ember-reference")),
             start_config_hooks: std::sync::Mutex::new(Vec::new()),
             prepare_hooks: std::sync::Mutex::new(Vec::new()),
             message_hooks: std::sync::Mutex::new(Vec::new()),
@@ -634,7 +651,7 @@ impl Sessions {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, h)| h.session == id)
+            .filter(|(_, h)| h.session == id && h.ends == HoldEnds::WithRun)
             .map(|(approval_id, _)| approval_id.clone())
             .collect();
         for approval_id in held {
@@ -654,6 +671,12 @@ impl Sessions {
     /// Install the account router used by [`Sessions::create_with_account`].
     pub fn set_account_router(&self, router: AccountRouter) {
         *self.account_router.lock().unwrap() = Some(router);
+    }
+
+    /// Where the reference files of agents made from a 지식 conversation are written (FR-S19 (3)):
+    /// the server's runtime dir in `main`. Until set, a folder in the system temp dir.
+    pub fn set_reference_dir(&self, dir: PathBuf) {
+        *self.reference_dir.lock().unwrap() = dir;
     }
 
     /// Register a hook that adds instructions to every agent process this server starts.
@@ -814,7 +837,10 @@ impl Sessions {
             &new.cwd.to_string_lossy(),
             new.model.as_deref(),
             &new.title,
-            choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+            crate::store::SessionPlacement {
+                account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+                chat_mode: new.chat_mode,
+            },
         )?;
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.
@@ -883,8 +909,14 @@ impl Sessions {
             .clone();
         let env: Vec<(String, String)> =
             self.start_hooks.lock().unwrap().iter().flat_map(|h| h(&rec)).collect();
-        let instructions: Vec<String> =
+        let mut instructions: Vec<String> =
             self.instructions_hooks.lock().unwrap().iter().filter_map(|h| h(&rec)).collect();
+        // A session started with an agent made from a 지식 conversation gets that conversation as
+        // reference (FR-S19 (3)).
+        let reference_dir = self.reference_dir.lock().unwrap().clone();
+        if let Some(reference) = crate::knowledge_agents::prepare_reference(&self.store, id, &reference_dir)? {
+            instructions.push(reference);
+        }
         let mut env = env;
         let settings = self.harness_settings(rec.agent)?;
         // Lets the shared spawn helper run the agent under its per-session shim (FR-S8). Left out
@@ -909,6 +941,8 @@ impl Sessions {
             sandbox: settings.sandbox,
             plan,
             effort,
+            plugin_dirs: Vec::new(),
+            skill_gate: None,
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {
@@ -1222,13 +1256,15 @@ impl Sessions {
     /// (approve-everything never answers it), and answered through [`Sessions::answer`] like the
     /// agents' own requests. It is recorded directly, not through the agent's event channel, so the
     /// automatic modes of the event pump never see it, and its request, answer and withdrawal are
-    /// stored in the order they happen. A key already held is refused.
+    /// stored in the order they happen. A key already held is refused. `ends` says whether the end of
+    /// the session's agent run withdraws it as well.
     pub fn hold_approval(
         self: &Arc<Self>,
         id: &str,
         key: &str,
         tool: String,
         input: serde_json::Value,
+        ends: HoldEnds,
     ) -> Result<HeldPrompt, HoldError> {
         self.store.session(id)?.ok_or_else(|| HoldError::NoSession(id.into()))?;
         let approval_id = format!("{HELD_APPROVAL_PREFIX}{key}");
@@ -1238,7 +1274,7 @@ impl Sessions {
             if held.contains_key(&approval_id) {
                 return Err(HoldError::Taken(approval_id));
             }
-            held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx });
+            held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx, ends });
         }
         let prompt = HeldPrompt { sessions: self.clone(), session: id.to_string(), approval_id: approval_id.clone(), answer: rx };
         let event = AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: true };

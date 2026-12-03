@@ -51,6 +51,8 @@ async fn fake_cli_turn_with_allow_always_and_deny() {
                 sandbox: None,
                 plan: false,
                 effort: None,
+                plugin_dirs: Vec::new(),
+                skill_gate: None,
             },
             tx,
         )
@@ -197,6 +199,8 @@ async fn real_claude_read_edit_run_then_resume() {
         sandbox: None,
         plan: false,
         effort: None,
+        plugin_dirs: Vec::new(),
+        skill_gate: None,
     };
 
     // Turn 1: read, edit (needs approval in the default permission mode), run a command.
@@ -281,6 +285,8 @@ fn start_req(cwd: &Path) -> StartRequest {
         sandbox: None,
         plan: false,
         effort: None,
+        plugin_dirs: Vec::new(),
+        skill_gate: None,
     }
 }
 

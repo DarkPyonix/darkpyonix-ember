@@ -57,7 +57,7 @@ async fn call(app: &Router, method: Method, path: &str, body: Option<Value>) -> 
 }
 
 async fn create(app: &Router, agent: &str, mode: Option<&str>) -> (StatusCode, Value) {
-    let mut b = json!({ "project": "p", "agent": agent, "cwd": std::env::temp_dir() });
+    let mut b = json!({ "project": "p", "agent": agent, "chat_mode": "agent", "cwd": std::env::temp_dir() });
     if let Some(m) = mode {
         b["mode"] = json!(m);
     }
@@ -182,7 +182,7 @@ async fn fr_l16a_effort_is_stored_and_reaches_the_start_request() {
         Ok(())
     }));
     let app = ember_server::api::router(s.clone());
-    let mut body = json!({ "project": "p", "agent": "codex", "cwd": std::env::temp_dir(), "effort": "Low" });
+    let mut body = json!({ "project": "p", "agent": "codex", "chat_mode": "agent", "cwd": std::env::temp_dir(), "effort": "Low" });
     let (st, got) = call(&app, Method::POST, "/api/sessions", Some(body.clone())).await;
     assert_eq!(st, StatusCode::CREATED, "{got}");
     assert_eq!(got["effort"], "Low");
@@ -204,12 +204,12 @@ async fn fr_l16a_effort_for_an_agent_without_one_is_400() {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let s = Sessions::new(store, vec![Arc::new(FakeAgy) as Arc<dyn AgentAdapter>]);
     let app = ember_server::api::router(s.clone());
-    let body = json!({ "project": "p", "agent": "antigravity", "cwd": std::env::temp_dir(), "effort": "High" });
+    let body = json!({ "project": "p", "agent": "antigravity", "chat_mode": "agent", "cwd": std::env::temp_dir(), "effort": "High" });
     let (st, got) = call(&app, Method::POST, "/api/sessions", Some(body)).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{got}");
     let (st, got) = call(&app, Method::PUT, "/api/agents/antigravity/settings", Some(json!({ "effort": "High" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{got}");
-    let bad = json!({ "project": "p", "agent": "antigravity", "cwd": std::env::temp_dir(), "effort": "Max" });
+    let bad = json!({ "project": "p", "agent": "antigravity", "chat_mode": "agent", "cwd": std::env::temp_dir(), "effort": "Max" });
     assert_eq!(call(&app, Method::POST, "/api/sessions", Some(bad)).await.0, StatusCode::BAD_REQUEST);
     assert!(s.store().sessions(None).unwrap().is_empty());
 }

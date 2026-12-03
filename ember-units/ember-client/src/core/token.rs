@@ -52,12 +52,23 @@ pub fn set_app_data_dir(dir: &Path) {
 /// 4. then `<app data dir>/server-token` (see [`set_app_data_dir`]).
 ///
 /// A file that is missing, refused by the file checks (`read_token_file`) or blank is skipped.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct TokenLookup {
     pub env_token: Option<String>,
     pub data_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub app_data_dir: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for TokenLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenLookup")
+            .field("env_token", &self.env_token.is_some())
+            .field("data_dir", &self.data_dir)
+            .field("home", &self.home)
+            .field("app_data_dir", &self.app_data_dir)
+            .finish()
+    }
 }
 
 impl TokenLookup {
@@ -287,6 +298,25 @@ pub fn bearer_header(token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-S13: the token from the environment never reaches a log through `{:?}`.
+    #[test]
+    fn fr_s13_debug_never_prints_token_lookup_env_token() {
+        let secret = "tok-env-0123456789";
+        let l = TokenLookup { env_token: Some(secret.into()), ..TokenLookup::default() };
+        let text = format!("{l:?}");
+        assert!(!text.contains(secret), "{text}");
+        let i = crate::core::channels::CreatedInvite {
+            id: "inv1".into(),
+            token: secret.into(),
+            link: format!("https://example.test/join#{secret}"),
+            expires_at: 0,
+            link_warning: false,
+            guest_door: None,
+        };
+        let text = format!("{i:?}");
+        assert!(!text.contains(secret), "{text}");
+    }
 
     /// Writes a token file the way the server does, mode 0600.
     fn write_token(path: &Path, text: &str) {

@@ -57,6 +57,9 @@ impl Recording {
     }
 }
 
+/// Where the A2A hooks say `ember-a2a` is, for the MCP gateway (FR-S14).
+const GATEWAY_BIN: &str = "/opt/ember/ember-a2a";
+
 fn sessions_on(store: Arc<Store>, agents: &Recording) -> Arc<Sessions> {
     Sessions::new(store, vec![Arc::new(agents.clone()) as Arc<dyn AgentAdapter>])
 }
@@ -68,6 +71,7 @@ fn new_session(s: &Sessions, project: &str, cwd: &str) -> String {
         cwd: cwd.into(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     })
     .unwrap()
     .id
@@ -152,6 +156,12 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let agents = Recording::default();
     let sessions = sessions_on(store.clone(), &agents);
+    // Registry servers reach an agent through the Ember MCP gateway (FR-S14), which needs the
+    // session's runtime environment: the A2A hooks give it, with `ember-a2a` at a fixed path.
+    let mut a2a_config = A2aConfig::new("http://127.0.0.1:1");
+    a2a_config.cli_path = Some(std::path::PathBuf::from(GATEWAY_BIN));
+    let a2a = A2a::new(sessions.clone(), A2aStore::open_in_memory().unwrap(), a2a_config);
+    a2a.install();
     let registry = McpRegistry::with_secrets(store.clone(), SecretBox::ephemeral());
     registry.install(&sessions);
     let app = ember_server::mcp::api::router(registry.clone());
@@ -204,7 +214,8 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
     let names: Vec<&str> = req.mcp_servers.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["everywhere", "github"]);
     let gh = req.mcp_servers.iter().find(|s| s.name == "github").unwrap();
-    assert_eq!(gh.env, [("GITHUB_TOKEN".to_string(), "ghp_TOPSECRET_2".to_string())]);
+    assert_eq!(gh.command, GATEWAY_BIN, "the agent starts the gateway, not the server");
+    assert!(gh.env.contains(&("GITHUB_TOKEN".to_string(), "ghp_TOPSECRET_2".to_string())), "the current secret");
     assert!(!format!("{req:?}").contains("TOPSECRET"), "Debug of a start request redacts MCP env");
     let names: Vec<String> = agents.request("/w/beta").mcp_servers.iter().map(|s| s.name.clone()).collect();
     assert_eq!(names, ["everywhere"]);
@@ -212,8 +223,15 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
     // Claude Code gets it in --mcp-config (written to a private file by the adapter).
     let config = ember_server::agents::claude_code::mcp_config(&req.mcp_servers).unwrap();
     let config: Value = serde_json::from_str(&config).unwrap();
-    assert_eq!(config["mcpServers"]["github"]["command"], "/usr/local/bin/github-mcp");
-    assert_eq!(config["mcpServers"]["everywhere"]["command"], "x");
+    // Through the gateway: `ember-a2a mcp gateway <id> -- <the server's command> ...`.
+    for (name, command) in [("github", "/usr/local/bin/github-mcp"), ("everywhere", "x")] {
+        assert_eq!(config["mcpServers"][name]["command"], GATEWAY_BIN);
+        let args: Vec<&str> =
+            config["mcpServers"][name]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        assert_eq!(&args[..2], ["mcp", "gateway"]);
+        let dashes = args.iter().position(|a| *a == "--").expect("the server's command follows --");
+        assert_eq!(args[dashes + 1], command);
+    }
 
     // Nothing of it reaches the transcript.
     let transcript = serde_json::to_string(&sessions.store().events_after(&acme, 0).unwrap()).unwrap();
@@ -223,7 +241,8 @@ async fn mcp_registry_reaches_agents_in_scope_and_never_leaks_secrets() {
     let (st, _, _) = call(&app, "PATCH", &format!("/api/mcp/{id}"), None, Some(json!({ "enabled": false }))).await;
     assert_eq!(st, StatusCode::OK);
     let rec = sessions.store().session(&acme).unwrap().unwrap();
-    let mut next = StartRequest::default();
+    // A start with the same runtime environment the agent had (the gateway needs it).
+    let mut next = StartRequest { env: req.env.clone(), ..Default::default() };
     registry.configure_start(&rec, &mut next).unwrap();
     assert_eq!(next.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["everywhere"]);
     let (st, _, _) = call(&app, "DELETE", &format!("/api/mcp/{id}"), None, None).await;

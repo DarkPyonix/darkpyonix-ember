@@ -998,7 +998,7 @@ pub fn member_default_model_choices() -> Vec<MemberDefaultModelChoice> {
         out.push(MemberDefaultModelChoice {
             agent: kind,
             model: opt.model,
-            label: opt.chip_label(),
+            label: opt.full_label(),
             description: None,
         });
     }
@@ -1830,6 +1830,7 @@ mod tests {
         use crate::core::state::{Computer, Input};
         use crate::core::wire::{SessionRecord, SessionStatus};
         let rec = |id: &str| SessionRecord {
+            chat_mode: crate::core::wire::ChatMode::Agent,
             id: id.into(),
             project: "ember".into(),
             title: format!("task {id}"),
@@ -2485,6 +2486,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         };
         let mut state = State::default();
         state.apply(Input::SessionsLoaded(vec![

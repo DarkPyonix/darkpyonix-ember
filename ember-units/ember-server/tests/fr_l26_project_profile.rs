@@ -185,6 +185,7 @@ fn new_session(project: &str) -> impl FnOnce(AgentKind) -> NewSession + '_ {
         cwd: std::env::temp_dir(),
         model: None,
         title: "m".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 

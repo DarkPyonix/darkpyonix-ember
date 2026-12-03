@@ -247,7 +247,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                     ServerCard(c, w);
                     FilterBar(c, filter);
                     for section in sections(c, &dir, filter.get()) {
-                        Section(ui, &section, &dir, w, sheet, editable.then(|| add));
+                        Section(ui, &section, &dir, w, sheet, editable.then_some(add));
                     }
                     // `.tl-rule`: the shield and the rule.
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {

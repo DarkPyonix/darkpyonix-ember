@@ -1,0 +1,290 @@
+openapi: 3.1.0
+info:
+  title: Ember server agent settings and session modes
+  version: 1.0.0
+security: [{bearer: []}]
+paths:
+  /api/agents/settings:
+    get:
+      summary: List stored settings by harness
+      responses:
+        '200':
+          description: Only harnesses with stored settings and only keys that have values
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [settings]
+                properties:
+                  settings:
+                    type: object
+                    additionalProperties: {$ref: '#/components/schemas/HarnessSettings'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+  /api/agents/{agent}/settings:
+    put:
+      summary: Change one harness's settings
+      description: Owner only. Changes apply on the harness's next fresh start.
+      security: [{bearer: [], owner: []}]
+      parameters:
+        - {name: agent, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/HarnessSettings'}
+                - {minProperties: 1}
+      responses:
+        '200':
+          description: Normalized settings, with nulls for unset values
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent, mem_limit_mb, shim, sandbox, default_profile, model, effort, mode, applies]
+                allOf:
+                  - {$ref: '#/components/schemas/HarnessSettingValues'}
+                  - properties:
+                      agent: {type: string}
+                      applies: {const: next_session}
+        '400': {description: Invalid setting value or a setting unsupported by the harness}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/OwnerRequired'}
+        '404': {description: Unknown harness}
+        '422': {description: Empty object, unknown key, or wrong body shape}
+  /api/agents/profiles:
+    get:
+      summary: List server profiles in creation order
+      responses:
+        '200':
+          description: Stored profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profiles]
+                properties:
+                  profiles:
+                    type: array
+                    items: {$ref: '#/components/schemas/Profile'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+  /api/agents/profiles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+    put:
+      summary: Create or replace a profile
+      description: Owner only. A default profile keeps its harness.
+      security: [{bearer: [], owner: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProfileBody'}
+      responses:
+        '200':
+          description: Stored profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Profile'}
+        '400': {description: Invalid profile ID or values}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/OwnerRequired'}
+        '409': {description: Profile is a harness default and cannot change harness}
+        '422': {description: Incorrect request body shape}
+    delete:
+      summary: Delete a profile
+      description: Owner only. Clear or replace a harness default before deleting it.
+      security: [{bearer: [], owner: []}]
+      responses:
+        '204': {description: Profile deleted}
+        '400': {description: Invalid profile ID}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/OwnerRequired'}
+        '404': {description: Profile not found}
+        '409': {description: Profile is a harness default}
+  /api/agents/models:
+    get:
+      summary: List models and permission modes by registered harness
+      responses:
+        '200':
+          description: >
+            The Codex default model comes first across all pages. A failed model lookup
+            returns an empty model list and an error for that harness.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items: {$ref: '#/components/schemas/HarnessModels'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+  /api/sessions:
+    post:
+      summary: Create a session with a permission mode and effort
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, agent, cwd, chat_mode]
+              properties:
+                project: {type: string}
+                agent: {type: string}
+                cwd: {type: string}
+                chat_mode: {type: string, enum: [knowledge, agent]}
+                agent_profile: {type: [string, 'null'], description: ID of an agent made from knowledge in this project}
+                account: {type: [string, 'null'], description: Account ID. If omitted, the server chooses.}
+                title: {type: [string, 'null']}
+                model: {type: [string, 'null']}
+                mode:
+                  $ref: '#/components/schemas/PermissionMode'
+                  description: If omitted or null, the harness setting applies, then ask.
+                effort:
+                  $ref: '#/components/schemas/Effort'
+                  description: If omitted or null, the harness setting applies, then the harness picks.
+      responses:
+        '201':
+          description: The created session record, with top-level mode and effort
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionWithMode'}
+        '400': {description: Invalid agent, unsupported mode or effort, or invalid knowledge agent reference}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '409': {description: Session cannot start with the selected account}
+        '422': {description: Missing required fields or incorrect JSON field types}
+  /api/sessions/{id}:
+    get:
+      summary: Read the session and its permission mode and effort
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Session detail, including mode and effort outside the session record
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session, mode, effort]
+                properties:
+                  session: {$ref: '#/components/schemas/Session'}
+                  mode: {$ref: '#/components/schemas/ResolvedPermissionMode'}
+                  effort: {$ref: '#/components/schemas/Effort'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '404': {description: Session not found}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+    owner: {type: apiKey, in: header, name: X-Ember-Owner}
+  responses:
+    AuthenticationRequired: {description: Authentication required}
+    OwnerRequired: {description: Owner presence or a full-scope device required}
+  schemas:
+    PermissionMode:
+      type: [string, 'null']
+      enum: [ask, edits, plan, bypass, null]
+    ResolvedPermissionMode:
+      type: string
+      enum: [ask, edits, plan, bypass]
+    Effort:
+      type: [string, 'null']
+      enum: [Low, Medium, High, null]
+    HarnessSettingValues:
+      type: object
+      properties:
+        mem_limit_mb:
+          description: Zero or null clears the limit.
+          oneOf:
+            - {type: integer, minimum: 256, maximum: 262144}
+            - {const: 0}
+            - {type: 'null'}
+        shim: {type: [boolean, 'null']}
+        sandbox: {type: [boolean, 'null'], description: Antigravity only}
+        default_profile: {type: [string, 'null'], description: A profile belonging to this harness}
+        model: {type: [string, 'null'], maxLength: 128}
+        mode:
+          description: Null or an empty string clears the setting.
+          anyOf:
+            - {$ref: '#/components/schemas/PermissionMode'}
+            - {const: ''}
+        effort:
+          description: Claude Code and Codex only. Null or an empty string clears the setting.
+          anyOf:
+            - {$ref: '#/components/schemas/Effort'}
+            - {const: ''}
+    HarnessSettings:
+      $ref: '#/components/schemas/HarnessSettingValues'
+      unevaluatedProperties: false
+    ProfileFields:
+      type: object
+      required: [name, harness, mode, accounts, threshold, policy, on_fail]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 80}
+        harness: {type: string}
+        mode: {type: string, enum: [fixed, auto]}
+        accounts: {type: array, minItems: 1, uniqueItems: true, items: {type: string}}
+        threshold: {type: integer, minimum: 10, maximum: 100}
+        policy: {type: string, enum: [order, most_left]}
+        on_fail: {type: string, enum: [next_account, wait, stop]}
+        proxy: {type: [string, 'null'], maxLength: 256}
+    ProfileBody:
+      $ref: '#/components/schemas/ProfileFields'
+      unevaluatedProperties: false
+    Profile:
+      allOf:
+        - {$ref: '#/components/schemas/ProfileFields'}
+        - type: object
+          required: [id, proxy]
+          properties:
+            id: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+    HarnessModels:
+      type: object
+      required: [agent, models, modes]
+      properties:
+        agent: {type: string}
+        models:
+          type: array
+          items:
+            type: object
+            required: [id, name, efforts, default_effort]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              efforts: {type: array, items: {type: string, enum: [Low, Medium, High]}}
+              default_effort: {$ref: '#/components/schemas/Effort'}
+        modes: {type: array, items: {type: string, enum: [ask, edits, plan, bypass]}}
+        error: {type: string}
+    Session:
+      type: object
+      required: [id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode]
+      properties:
+        id: {type: string}
+        project: {type: string}
+        agent: {type: string}
+        cwd: {type: string}
+        model: {type: [string, 'null']}
+        native_id: {type: [string, 'null']}
+        status: {type: string, enum: [idle, running, waiting_for_approval, finished, failed]}
+        title: {type: string}
+        created_at: {type: integer, description: Unix milliseconds}
+        updated_at: {type: integer, description: Unix milliseconds}
+        last_seq: {type: integer, minimum: 0}
+        account_id: {type: [string, 'null']}
+        account_reason: {type: [string, 'null']}
+        pinned: {type: boolean}
+        archived: {type: boolean}
+        chat_mode: {type: string, enum: [knowledge, agent]}
+    SessionWithMode:
+      allOf:
+        - {$ref: '#/components/schemas/Session'}
+        - type: object
+          required: [mode, effort]
+          properties:
+            mode: {$ref: '#/components/schemas/ResolvedPermissionMode'}
+            effort: {$ref: '#/components/schemas/Effort'}

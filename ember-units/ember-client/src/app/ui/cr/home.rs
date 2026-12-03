@@ -2174,30 +2174,26 @@ fn ApprovalWaitTile(load: &usage::Load<crate::core::api::ApprovalWait>, fill: bo
     let p = ember_theme().palette;
     TileFill(fill, || {
         CardHead(ICON_CLOCK, "승인 대기 시간", || {});
-        match load {
-            usage::Load::Loading => Label(usage::LOADING, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None),
-            usage::Load::Failed(message) => Label(message, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None),
-            usage::Load::Ready(summary) => {
-                if let Some(ms) = summary.median_ms {
-                    let minutes = crate::app::ui::home::approval_wait_minutes(ms);
-                    Label(&format!("중앙값 {minutes}분"), Fs::Lg, Weight::Semibold, None, None);
-                    let max = summary.buckets.into_iter().max().unwrap_or(1).max(1) as f32;
-                    let buckets = ["1분 미만", "1~3분", "3~10분", "10~30분", "30분 이상"];
-                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                        for (i, (label, count)) in buckets.into_iter().zip(summary.buckets).enumerate() {
-                            { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().weight(1.0), {
-                                Label(&format!("{count}건"), Fs::Xs, Weight::Regular, None, Some(1));
-                                let bar_h = 38.0 * count as f32 / max;
-                                let color = if i >= 3 { p.orange.strong } else { p.blue.strong };
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(bar_h).background(paint(color)).corner_radius(2.0)) };
-                                Label(label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-                            }) };
-                        }
+        if let Some(message) = crate::app::ui::home::approval_wait_message(load) {
+            Label(message, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
+        } else if let usage::Load::Ready(summary) = load
+            && let Some(ms) = summary.median_ms
+        {
+            let minutes = crate::app::ui::home::approval_wait_minutes(ms);
+            Label(&format!("중앙값 {minutes}분"), Fs::Lg, Weight::Semibold, None, None);
+            let max = summary.buckets.into_iter().max().unwrap_or(1).max(1) as f32;
+            let labels = crate::app::ui::home::APPROVAL_WAIT_BUCKETS;
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
+                for (i, (label, count)) in labels.into_iter().zip(summary.buckets).enumerate() {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().weight(1.0), {
+                        Label(&format!("{count}건"), Fs::Xs, Weight::Regular, None, Some(1));
+                        let bar_h = 38.0 * count as f32 / max;
+                        let color = if i >= 3 { p.orange.strong } else { p.blue.strong };
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(bar_h).background(paint(color)).corner_radius(2.0)) };
+                        Label(label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                     }) };
-                } else {
-                    Label("기록된 승인 응답이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                 }
-            }
+            }) };
         }
     });
 }

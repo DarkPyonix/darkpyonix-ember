@@ -1150,6 +1150,28 @@ pub fn approval_wait_minutes(ms: u64) -> String {
     format!("{:.1}", ms as f64 / 60_000.0)
 }
 
+/// The 승인 대기 시간 histogram's columns, in the order of `buckets` in
+/// `GET /api/usage/approval-wait`. The last two are the slow ones, drawn orange as the mockup's
+/// `.hm-hcol i.slow`.
+pub const APPROVAL_WAIT_BUCKETS: [&str; 5] = ["1분 미만", "1~3분", "3~10분", "10~30분", "30분 이상"];
+
+/// Said when the window holds no answered approval, so an empty week does not read as a failed
+/// request.
+pub const APPROVAL_WAIT_EMPTY: &str = "기록된 승인 응답이 없습니다";
+
+/// What the 승인 대기 시간 tile shows in place of the median and histogram: the loading line,
+/// the failed request's message, or [`APPROVAL_WAIT_EMPTY`]. `None` when there is a median to
+/// draw.
+pub fn approval_wait_message(load: &crate::app::ui::usage::Load<crate::core::api::ApprovalWait>) -> Option<&str> {
+    use crate::app::ui::usage::{Load, LOADING};
+    match load {
+        Load::Loading => Some(LOADING),
+        Load::Failed(message) => Some(message.as_str()),
+        Load::Ready(summary) if summary.median_ms.is_none() => Some(APPROVAL_WAIT_EMPTY),
+        Load::Ready(_) => None,
+    }
+}
+
 /// One bar of session counts per harness. The token chart reads the server usage report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessBar {
@@ -2323,6 +2345,21 @@ mod tests {
         assert_eq!((k[3].value.as_str(), k[3].unit), ("4.2", "분"));
         assert_eq!(k[3].note.as_deref(), Some("지금 2건 대기"));
         assert!(k[3].available);
+    }
+
+    #[test]
+    fn fr_l23_approval_wait_tile_tells_an_empty_window_from_a_failed_request() {
+        use crate::app::ui::usage::{Load, LOADING};
+        use crate::core::api::ApprovalWait;
+        let empty = Load::Ready(ApprovalWait { median_ms: None, buckets: [0; 5] });
+        let failed: Load<ApprovalWait> = Load::Failed("승인 대기 시간을 불러오지 못했습니다".into());
+        assert_eq!(approval_wait_message(&empty), Some(APPROVAL_WAIT_EMPTY));
+        assert_eq!(approval_wait_message(&failed), Some("승인 대기 시간을 불러오지 못했습니다"));
+        assert_ne!(approval_wait_message(&empty), approval_wait_message(&failed));
+        assert_eq!(approval_wait_message(&Load::Loading), Some(LOADING));
+        let ready = Load::Ready(ApprovalWait { median_ms: Some(42_000), buckets: [2, 1, 0, 0, 0] });
+        assert_eq!(approval_wait_message(&ready), None);
+        assert_eq!(APPROVAL_WAIT_BUCKETS, ["1분 미만", "1~3분", "3~10분", "10~30분", "30분 이상"]);
     }
 
     #[test]

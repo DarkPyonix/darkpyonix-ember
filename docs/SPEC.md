@@ -883,7 +883,7 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    gets results, and the server CLI installs an extension (`redhat.vscode-yaml` by default) from
    Open VSX.
 4. **The Ember editor session works against it.** *[provisional, #83]* The Live checks job of
-   `test-ose.yml` runs on the same runner type that built the target. It downloads the archive
+   `test-ose.yml` runs on the target's run runner. It downloads the archive
    that run built, verifies its checksum, unpacks it and runs the live tests with
    `EMBER_OSE_SERVER` set: `ember-units/ember-client/tests/live_ose.rs` (handshake, management channel,
    remote filesystem, extension host), `ember-units/ember-client/tests/live_session.rs` (JSON diagnostics,
@@ -891,6 +891,9 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    (the extension scan). A failure fails the run, so no release is published from it. Passed on
    all four Unix targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) in CI run
    45000437147 (2026-11-22, `ci/em-train-6`; first green in 43670763653).
+   *[leader, 2026-12-04, #1300]* Compile-only jobs run on `macos-15-intel`, so `darwin-arm64` is
+   cross-built there, and arm64 execution (its smoke test, then the live tests) runs on `macos-15`,
+   because GitHub cancelled hosted macOS arm64 build jobs unacquired; no check leaves development CI.
 5. **Manually, once per release, on a Raspberry Pi (64-bit OS) and a Mac:** the published archive
    is downloaded and checked with `OSE_RELEASE=<tag> ember-units/ember-client/scripts/fetch-ose-artifact.sh`
    and passes `.github/scripts/ose/smoke.sh`; the server started alone on loopback opens in a browser; the Extensions view searches Open VSX and installs an extension; Help → About shows

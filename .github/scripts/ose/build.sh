@@ -5,6 +5,8 @@
 #   .github/scripts/ose/build.sh [--target linux-x64|linux-arm64|darwin-arm64|darwin-x64|windows-x64] [--tag <code-oss tag>]
 #                [--work <dir>] [--out <dir>] [--skip-install] [--smoke]
 #   .github/scripts/ose/build.sh --product-only      # cheap: fetch only product.json, apply overrides, check
+#   .github/scripts/ose/build.sh --plan [--host <target>] --target <t> [--smoke]
+#                                                    # print target, host, cross and smoke, then exit
 #
 # Meant for CI (.github/workflows/test-ose.yml). A full build takes tens of minutes and ~8 GB of RAM,
 # so it refuses to run outside CI unless OSE_ALLOW_LOCAL_BUILD=1 is set.
@@ -20,6 +22,11 @@
 #   5. package  dpx-ose-<tag>-<target>.tar.gz + .sha256, product check on the packaged output
 #   6. smoke    (--smoke) .github/scripts/ose/smoke.sh on the packaged server
 #
+# Cross build (#1300): darwin-arm64 is also built on an Intel Mac (darwin-x64 host), as upstream's
+# darwin pipeline does with npm_config_arch. Such a build cannot run its product, so --smoke is
+# refused for it; test-ose.yml runs smoke.sh on the archive at the start of the darwin-arm64 Live
+# checks on an Apple silicon runner instead.
+#
 # Windows (windows-x64, #83, docs/INTENT.md D49): the same script under Git Bash on a Windows
 # runner; the gulp platform is win32 and the launcher is bin/dpx-ose-server.cmd.
 set -euo pipefail
@@ -33,6 +40,8 @@ OUT="${OSE_OUT_DIR:-$here/dist}"
 SKIP_INSTALL=0
 SMOKE=0
 PRODUCT_ONLY=0
+PLAN=0
+HOST=""
 MAX_OLD_SPACE="${OSE_MAX_OLD_SPACE:-8192}"
 
 while [ $# -gt 0 ]; do
@@ -44,7 +53,9 @@ while [ $# -gt 0 ]; do
     --skip-install) SKIP_INSTALL=1; shift ;;
     --smoke) SMOKE=1; shift ;;
     --product-only) PRODUCT_ONLY=1; shift ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    --plan) PLAN=1; shift ;;
+    --host) HOST="$2"; shift 2 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -76,10 +87,6 @@ if [ "$PRODUCT_ONLY" = 1 ]; then
   exit 0
 fi
 
-if [ "${CI:-}" != "true" ] && [ "${OSE_ALLOW_LOCAL_BUILD:-}" != "1" ]; then
-  die "OSE builds run in GitHub Actions (.github/workflows/test-ose.yml). Set OSE_ALLOW_LOCAL_BUILD=1 to build here anyway."
-fi
-
 # --- target -------------------------------------------------------------------------------
 host_target() {
   local os arch
@@ -91,11 +98,38 @@ host_target() {
   case "$(uname -m)" in x86_64|amd64) arch=x64 ;; arm64|aarch64) arch=arm64 ;; *) die "unsupported arch $(uname -m)" ;; esac
   echo "$os-$arch"
 }
-[ -n "$TARGET" ] || TARGET="$(host_target)"
+# --host is for --plan only: a real build always runs on the machine it describes.
+if [ -n "$HOST" ] && [ "$PLAN" = 0 ]; then die "--host is only valid with --plan"; fi
+[ -n "$HOST" ] || HOST="$(host_target)"
+[ -n "$TARGET" ] || TARGET="$HOST"
 case "$TARGET" in
   linux-x64|linux-arm64|darwin-arm64|darwin-x64|windows-x64) ;;
   *) die "unsupported target $TARGET (linux-x64, linux-arm64, darwin-arm64, darwin-x64, windows-x64)" ;;
 esac
+# Native node modules (node-pty, spdlog, ...) are compiled for the target. A target that differs
+# from the host is allowed only for darwin-arm64 on darwin-x64: Apple clang compiles for arm64
+# without a sysroot and node-gyp follows npm_config_arch, as in upstream's darwin pipeline
+# (build/azure-pipelines/darwin/steps/product-build-darwin-compile.yml). Linux cross builds need
+# upstream's sysroot setup, which this script does not do.
+CROSS=0
+if [ "$TARGET" != "$HOST" ]; then
+  [ "$TARGET:$HOST" = "darwin-arm64:darwin-x64" ] \
+    || die "target $TARGET does not match this host ($HOST); build on a matching runner"
+  CROSS=1
+fi
+# The smoke test runs the built server, so it must never be skipped quietly on a cross build.
+if [ "$SMOKE" = 1 ] && [ "$CROSS" = 1 ]; then
+  die "--smoke runs the built server, and a $TARGET build on a $HOST host cannot run it; build without --smoke and run .github/scripts/ose/smoke.sh <dir> on a $TARGET machine (test-ose.yml does that at the start of the Live checks)"
+fi
+if [ "$PLAN" = 1 ]; then
+  printf 'target=%s\nhost=%s\ncross=%s\nsmoke=%s\n' "$TARGET" "$HOST" "$CROSS" "$SMOKE"
+  exit 0
+fi
+
+if [ "${CI:-}" != "true" ] && [ "${OSE_ALLOW_LOCAL_BUILD:-}" != "1" ]; then
+  die "OSE builds run in GitHub Actions (.github/workflows/test-ose.yml). Set OSE_ALLOW_LOCAL_BUILD=1 to build here anyway."
+fi
+
 # Code-OSS names the Windows platform win32 (gulp vscode-reh-web-win32-x64-min-ci, upstream
 # build/azure-pipelines/win32/steps/product-build-win32-compile.yml).
 WINDOWS=0
@@ -116,10 +150,6 @@ if [ "${TARGET%%-*}" = windows ]; then
     export PATH
   fi
 fi
-# Native node modules (node-pty, spdlog, ...) are compiled for the build machine, so the target
-# must match the host. Cross builds need upstream's sysroot setup, which this script does not do.
-[ "$TARGET" = "$(host_target)" ] || die "target $TARGET does not match this host ($(host_target)); build on a matching runner"
-
 for tool in git jq node npm tar; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
@@ -165,6 +195,12 @@ export ONNXRUNTIME_NODE_INSTALL=skip         # upstream sets this too; no ONNX r
 export NODE_OPTIONS="--max-old-space-size=$MAX_OLD_SPACE"
 # Kerberos on macOS: link directly instead of dlopen (upstream product-build-darwin-compile.yml).
 [ "${TARGET%%-*}" = darwin ] && export GYP_DEFINES="${GYP_DEFINES:+$GYP_DEFINES }kerberos_use_rtld=false"
+if [ "$CROSS" = 1 ]; then
+  # Cross build: native modules (node-gyp, prebuild downloads such as @vscode/ripgrep) for the
+  # target arch, as upstream's darwin compile step sets npm_config_arch to VSCODE_ARCH.
+  export npm_config_arch="${TARGET#*-}"
+  export VSCODE_ARCH="${TARGET#*-}"
+fi
 if [ "$SKIP_INSTALL" = 0 ]; then
   if [ "${TARGET%%-*}" = linux ]; then
     # npm (v7+) runs the root package's preinstall only after the dependencies' install scripts,
@@ -235,6 +271,19 @@ if [ "$WINDOWS" = 1 ]; then
     || die "server launcher $SERVER_BIN, node.exe or out/server-main.js missing from the build"
 else
   [ -x "$BUILT/$SERVER_BIN" ] || die "server launcher $SERVER_BIN missing from the build"
+fi
+
+# A cross build must not package host-arch binaries: the bundled node and every module node-gyp
+# compiled (build/Release/*.node) must contain the target arch.
+if [ "$CROSS" = 1 ]; then
+  log "check $TARGET binaries"
+  want_arch="${TARGET#*-}"
+  bad=0
+  while IFS= read -r bin; do
+    archs="$(lipo -archs "$bin" 2>/dev/null || true)"
+    case " $archs " in *" $want_arch "*) ;; *) echo "not $want_arch ($archs): ${bin#"$BUILT"/}"; bad=1 ;; esac
+  done < <({ echo "$BUILT/node"; find "$BUILT" -path '*/build/Release/*.node' -type f; })
+  [ "$bad" = 0 ] || die "the $TARGET build contains binaries for another arch"
 fi
 
 # --- 5. package ----------------------------------------------------------------------------------

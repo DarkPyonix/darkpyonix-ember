@@ -569,6 +569,7 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
     struct Provider {
         forwarded: AtomicUsize,
         initializes: AtomicUsize,
+        redirected: AtomicUsize,
     }
 
     async fn upstream(
@@ -632,12 +633,25 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
         ).into_response()
     }
 
+    async fn redirect() -> impl IntoResponse {
+        (StatusCode::TEMPORARY_REDIRECT, [("location", "/trap")])
+    }
+
+    async fn trap(State(provider): State<Arc<Provider>>) -> StatusCode {
+        provider.redirected.fetch_add(1, Ordering::SeqCst);
+        StatusCode::NO_CONTENT
+    }
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/mcp", upstream_listener.local_addr().unwrap());
     let provider = Arc::new(Provider::default());
-    let upstream_app = Router::new().route("/mcp", post(upstream).get(stream)).with_state(provider.clone());
+    let upstream_app = Router::new()
+        .route("/mcp", post(upstream).get(stream))
+        .route("/redirect", post(redirect))
+        .route("/trap", post(trap))
+        .with_state(provider.clone());
     tokio::spawn(async move { axum::serve(upstream_listener, upstream_app).await.unwrap() });
     let w = world_with_mcp_credentials(&url, Some(r#"{"fixture":"provisioned-test-secret"}"#));
     let app = w.app.clone();
@@ -713,4 +727,29 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
     drop(stdin);
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await.expect("gateway closes").unwrap();
     assert!(status.success(), "{status:?}");
+
+    // A bridge with old upstream session headers cannot send them to an edited endpoint.
+    // A fresh bridge can initialize the new endpoint, but Ember does not follow its redirects.
+    let client = reqwest::Client::new();
+    let relay = format!("{url}/api/a2a/mcp/http/{server}");
+    let token = w.agents.token(&id);
+    let initialize = || client.post(&relay).bearer_auth(&token).json(&json!({
+        "jsonrpc": "2.0", "id": 7, "method": "initialize",
+    }));
+    let initial = initialize().send().await.unwrap();
+    assert_eq!(initial.status(), StatusCode::OK);
+    let target = initial.headers()["x-ember-mcp-target"].clone();
+    let (_, updated) = call(&w.app, "PATCH", &format!("/api/mcp/{server}"), None, Some(json!({
+        "url": upstream_url.replace("/mcp", "/redirect"),
+    }))).await;
+    assert!(updated["url"].as_str().unwrap().ends_with("/redirect"));
+    let stale = client.post(&relay).bearer_auth(&token)
+        .header("x-ember-mcp-target", target)
+        .header("mcp-session-id", "provider-session")
+        .json(&json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"}))
+        .send().await.unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(initialize().send().await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(provider.redirected.load(Ordering::SeqCst), 0);
+
 }

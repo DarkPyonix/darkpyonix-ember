@@ -148,11 +148,11 @@ impl Api {
         Ok(WebResource { status: status.as_u16(), content_type, body })
     }
 
-    /// A `files` screen's folder as a tar (`GET /api/web/{id}/snapshot`), for the offline-page
+    /// A `files` screen's folder as a tar (`GET /api/web-snapshots/{id}`), for the offline-page
     /// install (FR-L41). A screen that needs its server is [`WebSnapshotError::NeedsServer`].
     pub async fn web_snapshot(&self, id: &str) -> Result<Bytes, WebSnapshotError> {
         let raw = self
-            .send(Method::GET, &format!("/web/{}/snapshot", seg(id)), None)
+            .send(Method::GET, &format!("/web-snapshots/{}", seg(id)), None)
             .await
             .map_err(WebSnapshotError::Api)?;
         Ok(Self::check(raw).map_err(WebSnapshotError::from_api)?.body)

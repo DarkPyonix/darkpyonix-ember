@@ -158,10 +158,10 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
             (StatusCode::NOT_FOUND, Json(json!({"error": "no such screen", "code": "not_found"}))).into_response()
         }
         (Method::DELETE, "/api/web/w1") => StatusCode::NO_CONTENT.into_response(),
-        (Method::GET, "/api/web/w1/snapshot") => {
+        (Method::GET, "/api/web-snapshots/w1") => {
             ([(header::CONTENT_TYPE, "application/x-tar")], Bytes::from_static(b"tar bytes")).into_response()
         }
-        (Method::GET, "/api/web/w2/snapshot") => {
+        (Method::GET, "/api/web-snapshots/w2") => {
             (StatusCode::CONFLICT, Json(json!({"error": "needs_server", "code": "needs_server"}))).into_response()
         }
         (Method::GET, "/api/web/w1/assets/app%20main.js") => {
@@ -263,7 +263,7 @@ async fn fr_s20_web_snapshot_bytes_and_needs_server() {
     let (api, log) = mock().await;
     let tar = api.web_snapshot("w1").await.unwrap();
     assert_eq!(&tar[..], b"tar bytes");
-    assert_eq!(last(&log).uri, "/api/web/w1/snapshot");
+    assert_eq!(last(&log).uri, "/api/web-snapshots/w1");
 
     let err = api.web_snapshot("w2").await.unwrap_err();
     assert!(matches!(err, WebSnapshotError::NeedsServer), "{err:?}");

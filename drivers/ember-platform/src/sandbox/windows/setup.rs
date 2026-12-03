@@ -3,7 +3,8 @@
 //! <https://github.com/openai/codex>): `setup_provisioning.rs` and
 //! `setup_provisioning/sandbox_users.rs` (the sandbox group and accounts, `ensure_local_user`,
 //! `random_password`, the DPAPI-protected users file and the setup marker written last),
-//! `setup.rs` (`is_elevated`, `SetupMarker::version_matches`) and `wfp.rs` (through [`super::wfp`]).
+//! `setup.rs` (`is_elevated`, `SetupMarker::version_matches`), `hide_users.rs`
+//! (`hide_users_in_winlogon`) and `wfp.rs` (through [`super::wfp`]).
 
 use std::ffi::c_void;
 use std::io;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALIAS_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MEMBER_IN_ALIAS, HLOCAL};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALIAS_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MEMBER_IN_ALIAS, ERROR_SUCCESS, HLOCAL};
 use windows_sys::Win32::NetworkManagement::NetManagement::{
     NetLocalGroupAdd, NetLocalGroupAddMembers, NetUserAdd, NetUserSetInfo, LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_GroupExists,
     NERR_Success, UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1, USER_INFO_1003, USER_PRIV_USER,
@@ -22,11 +23,13 @@ use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, CryptProtectData, CryptUnprotectData, BCRYPT_USE_SYSTEM_PREFERRED_RNG, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 use windows_sys::Win32::Security::{CheckTokenMembership, CreateWellKnownSid, LookupAccountNameW, LookupAccountSidW, WinBuiltinAdministratorsSid, SECURITY_MAX_SID_SIZE, SID_NAME_USE};
+use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE};
 
-use super::{wfp, wide};
+use super::sid::LocalSid;
+use super::{acl, wfp, wide};
 
 /// The setup version this node needs; a node whose files carry another asks for the setup again.
-pub const SETUP_VERSION: u32 = 1;
+pub const SETUP_VERSION: u32 = 2;
 
 /// Every sandbox account is in this group; deny-read ACEs name it.
 pub const USERS_GROUP: &str = "EmberSandboxUsers";
@@ -104,6 +107,15 @@ pub fn sandbox_dir(state_dir: &Path) -> PathBuf {
 pub fn setup_file(state_dir: &Path) -> PathBuf {
     sandbox_dir(state_dir).join("setup.json")
 }
+
+/// `<state dir>/sandbox-temp/<account>`: the account's temporary folder, which only it of the
+/// sandbox accounts may write; each elevated run makes its `TEMP` in it.
+pub fn temp_dir(state_dir: &Path, account: Account) -> PathBuf {
+    state_dir.join("sandbox-temp").join(account.arg())
+}
+
+/// The registry key whose `DWORD` 0 values hide accounts from the sign-in screen.
+pub const HIDDEN_USERS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList";
 
 /// `<state dir>/sandbox/users.json`: the accounts and their DPAPI-protected passwords.
 pub fn users_file(state_dir: &Path) -> PathBuf {
@@ -269,6 +281,16 @@ pub fn run(state_dir: &Path) -> Result<Vec<String>, String> {
         records.push(UserRecord { username: name.to_string(), password: base64::engine::general_purpose::STANDARD.encode(protected) });
         report.push(format!("local account {name}"));
     }
+    let names = Account::ALL.map(Account::username);
+    hide_users(&names).map_err(|e| format!("cannot hide the sandbox accounts from the sign-in screen: {e}"))?;
+    report.push(format!("{} hidden from the sign-in screen", names.join(", ")));
+    for account in Account::ALL {
+        let dir = temp_dir(state_dir, account);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        let sid = account_sid(account.username()).and_then(|sid| LocalSid::from_string(&sid)).map_err(|e| format!("cannot find {}: {e}", account.username()))?;
+        acl::allow_write(&dir, sid.as_ptr()).map_err(|e| format!("cannot let {} write {}: {e}", account.username(), dir.display()))?;
+        report.push(format!("temporary folder {}", dir.display()));
+    }
     let mut records = records.into_iter();
     let mut next = || records.next().expect("one record per account");
     let users = UsersFile { version: SETUP_VERSION, offline: next(), online: next(), limited_offline: next(), limited_online: next() };
@@ -298,6 +320,34 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let partial = path.with_extension("partial");
     std::fs::write(&partial, text).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
     std::fs::rename(&partial, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Hides `names` from the sign-in screen: a `DWORD` 0 value per name under [`HIDDEN_USERS_KEY`]
+/// in `HKEY_LOCAL_MACHINE` (codex-rs `hide_users_in_winlogon`).
+fn hide_users(names: &[&str]) -> io::Result<()> {
+    let path = wide(HIDDEN_USERS_KEY);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated key path and an out key, closed below.
+    let status = unsafe {
+        RegCreateKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, std::ptr::null(), &mut key, std::ptr::null_mut())
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let mut result = Ok(());
+    for name in names {
+        let value: u32 = 0;
+        let name_w = wide(name);
+        // SAFETY: an open key, a NUL-terminated value name and four bytes of data.
+        let status = unsafe { RegSetValueExW(key, name_w.as_ptr(), 0, REG_DWORD, (&value as *const u32).cast(), std::mem::size_of::<u32>() as u32) };
+        if status != ERROR_SUCCESS {
+            result = Err(io::Error::other(format!("{name}: {}", io::Error::from_raw_os_error(status as i32))));
+            break;
+        }
+    }
+    // SAFETY: the key opened above.
+    unsafe { RegCloseKey(key) };
+    result
 }
 
 /// This process runs with the Administrators group enabled (codex-rs `is_elevated`).
@@ -516,6 +566,7 @@ mod tests {
         write_setup(state, SETUP_VERSION, Account::Offline.username());
         assert_eq!(check(state, EVERY_ACCOUNT), Ok(()));
         assert!(setup_file(state).starts_with(state) && users_file(state).starts_with(state));
+        assert_eq!(temp_dir(state, Account::LimitedOnline), state.join("sandbox-temp").join("limited-online"));
     }
 
     #[test]

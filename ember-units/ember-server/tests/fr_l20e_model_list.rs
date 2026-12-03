@@ -7,14 +7,14 @@ mod common;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::Router;
 use ember_server::agents::codex::CodexAdapter;
 use ember_server::session::Sessions;
 use ember_server::store::Store;
 use http_body_util::BodyExt;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const PAGED: &str = include_str!("fixtures/codex/paged-model-list.sh");

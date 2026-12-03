@@ -27,6 +27,7 @@
 pub mod api;
 pub mod calls;
 pub mod gateway;
+mod http;
 pub mod schema;
 
 use std::collections::BTreeMap;
@@ -84,12 +85,34 @@ impl McpScope {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransport {
+    #[default]
+    Stdio,
+    Http,
+}
+
+impl McpTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::Http => "http",
+        }
+    }
+}
+
 /// A registry entry as clients see it: no environment values, only their names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct McpEntry {
     pub id: String,
     pub name: String,
     pub command: String,
+    pub transport: McpTransport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip)]
+    http_revision: Option<String>,
     pub args: Vec<String>,
     /// Names of the environment variables set for the server (values are never returned).
     pub env_keys: Vec<String>,
@@ -102,9 +125,15 @@ pub struct McpEntry {
 
 /// `POST /api/mcp`. No `Debug`: `env` holds secrets.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewMcp {
     pub name: String,
+    #[serde(default)]
     pub command: String,
+    #[serde(default)]
+    pub transport: McpTransport,
+    pub url: Option<String>,
+    pub credential: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -131,6 +160,9 @@ pub struct McpPatch {
     pub name: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
+    pub url: Option<String>,
+    #[serde(default, deserialize_with = "credential_change")]
+    pub credential: Option<Option<String>>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
     #[serde(default)]
@@ -139,6 +171,12 @@ pub struct McpPatch {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub scope: Option<String>,
+}
+
+fn credential_change<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -223,21 +261,26 @@ fn aad(id: &str) -> Vec<u8> {
 pub struct McpRegistry {
     store: Arc<Store>,
     secrets: SecretBox,
+    http_credentials: BTreeMap<String, Zeroizing<String>>,
     /// Bumped on every change that can change a server's mode for a session (its Tools access,
     /// its switch, its scope, its removal): a call held for approval reads the mode again
     /// ([`calls`], FR-S14).
     changes: tokio::sync::watch::Sender<u64>,
 }
 
-const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at";
+const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at, http_url, http_revision";
 
 fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<McpEntry> {
     let args: String = r.get(3)?;
     let keys: String = r.get(4)?;
+    let url: Option<String> = r.get(9)?;
     Ok(McpEntry {
         id: r.get(0)?,
         name: r.get(1)?,
         command: r.get(2)?,
+        transport: if url.is_some() { McpTransport::Http } else { McpTransport::Stdio },
+        url,
+        http_revision: r.get(10)?,
         args: serde_json::from_str(&args).unwrap_or_default(),
         env_keys: serde_json::from_str(&keys).unwrap_or_default(),
         enabled: r.get(5)?,
@@ -254,11 +297,44 @@ impl McpRegistry {
     /// key as API-provider keys, FR-U5).
     pub fn open(store: Arc<Store>, data_dir: &Path) -> anyhow::Result<Arc<McpRegistry>> {
         let secrets = SecretBox::open_or_create(&data_dir.join("secret.key"))?;
-        Ok(Self::with_secrets(store, secrets))
+        let http_credentials = http::load_credentials(&data_dir.join("mcp-http-credentials.json"))?;
+        Ok(Self::with_http_credentials(store, secrets, http_credentials))
     }
 
     pub fn with_secrets(store: Arc<Store>, secrets: SecretBox) -> Arc<McpRegistry> {
-        Arc::new(McpRegistry { store, secrets, changes: tokio::sync::watch::channel(0).0 })
+        Self::with_http_credentials(store, secrets, BTreeMap::new())
+    }
+
+    fn with_http_credentials(
+        store: Arc<Store>,
+        secrets: SecretBox,
+        http_credentials: BTreeMap<String, Zeroizing<String>>,
+    ) -> Arc<McpRegistry> {
+        Arc::new(McpRegistry {
+            store,
+            secrets,
+            http_credentials,
+            changes: tokio::sync::watch::channel(0).0,
+        })
+    }
+
+    fn validate_http_credential(&self, alias: Option<&str>) -> Result<(), McpError> {
+        if alias.is_some_and(|alias| !self.http_credentials.contains_key(alias)) {
+            return Err(McpError::BadRequest("Unknown provisioned MCP credential".into()));
+        }
+        Ok(())
+    }
+
+    fn http_credential(&self, id: &str, revision: &str) -> anyhow::Result<Option<&str>> {
+        let alias: Option<String> = self.store.conn().query_row(
+            "SELECT http_credential FROM mcp_servers WHERE id = ?1 AND http_revision = ?2 AND enabled = 1",
+            params![id, revision],
+            |r| r.get(0),
+        )?;
+        alias
+            .map(|alias| self.http_credentials.get(&alias).map(|value| value.as_str())
+                .context("Provisioned MCP credential is unavailable"))
+            .transpose()
     }
 
     /// Something that can change a server's mode for a session changed: the Tools access of an
@@ -348,9 +424,23 @@ impl McpRegistry {
     pub fn add(&self, new: NewMcp) -> Result<McpEntry, McpError> {
         let name = new.name.trim().to_string();
         validate_name(&name)?;
-        validate_command(&new.command)?;
-        for key in new.env.keys() {
-            validate_env_key(key)?;
+        match new.transport {
+            McpTransport::Stdio => {
+                validate_command(&new.command)?;
+                if new.url.is_some() || new.credential.is_some() {
+                    return Err(McpError::BadRequest("Stdio MCP accepts a command and environment".into()));
+                }
+                for key in new.env.keys() {
+                    validate_env_key(key)?;
+                }
+            }
+            McpTransport::Http => {
+                if !new.command.is_empty() || !new.args.is_empty() || !new.env.is_empty() {
+                    return Err(McpError::BadRequest("HTTP MCP accepts a URL and provisioned credential".into()));
+                }
+                http::validate_url(new.url.as_deref().unwrap_or_default())?;
+                self.validate_http_credential(new.credential.as_deref())?;
+            }
         }
         let scope = McpScope::parse(&new.scope)?;
         if self.name_taken(&name, None)? {
@@ -358,10 +448,11 @@ impl McpRegistry {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let (keys, nonce, ct) = self.seal_env(&id, &new.env)?;
+        let http_revision = (new.transport == McpTransport::Http).then(|| uuid::Uuid::new_v4().to_string());
         let now = now_ms();
         self.store.conn().execute(
-            "INSERT INTO mcp_servers (id, name, command, args, env_keys, env_nonce, env_ciphertext, enabled, scope, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            "INSERT INTO mcp_servers (id, name, command, args, env_keys, env_nonce, env_ciphertext, enabled, scope, created_at, updated_at, http_url, http_credential, http_revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 name,
@@ -372,7 +463,10 @@ impl McpRegistry {
                 ct,
                 new.enabled,
                 scope.as_string(),
-                now
+                now,
+                new.url,
+                new.credential,
+                http_revision,
             ],
         )?;
         self.get(&id)
@@ -391,8 +485,26 @@ impl McpRegistry {
             }
             None => current.name.clone(),
         };
-        if let Some(c) = &patch.command {
-            validate_command(c)?;
+        match current.transport {
+            McpTransport::Stdio => {
+                if patch.url.is_some() || patch.credential.is_some() {
+                    return Err(McpError::BadRequest("Stdio MCP accepts a command and environment".into()));
+                }
+                if let Some(command) = &patch.command {
+                    validate_command(command)?;
+                }
+            }
+            McpTransport::Http => {
+                if patch.command.is_some() || patch.args.is_some() || patch.env.is_some() {
+                    return Err(McpError::BadRequest("HTTP MCP accepts a URL and provisioned credential".into()));
+                }
+                if let Some(url) = &patch.url {
+                    http::validate_url(url)?;
+                }
+                if let Some(alias) = &patch.credential {
+                    self.validate_http_credential(alias.as_deref())?;
+                }
+            }
         }
         let scope = match &patch.scope {
             Some(s) => McpScope::parse(s)?.as_string(),
@@ -421,11 +533,16 @@ impl McpRegistry {
                 params![id, keys, nonce, ct],
             )?;
         }
+        let http_revision = (patch.url.is_some() || patch.credential.is_some()).then(|| uuid::Uuid::new_v4().to_string());
         self.store.conn().execute(
             "UPDATE mcp_servers SET name = ?2, command = COALESCE(?3, command), args = COALESCE(?4, args),
-                 enabled = COALESCE(?5, enabled), scope = ?6, updated_at = ?7
+                 enabled = COALESCE(?5, enabled), scope = ?6, updated_at = ?7,
+                 http_url = COALESCE(?8, http_url),
+                 http_credential = CASE WHEN ?9 THEN ?10 ELSE http_credential END,
+                 http_revision = COALESCE(?11, http_revision)
              WHERE id = ?1",
-            params![id, name, patch.command, conn_args, patch.enabled, scope, now],
+            params![id, name, patch.command, conn_args, patch.enabled, scope, now,
+                patch.url, patch.credential.is_some(), patch.credential.flatten(), http_revision],
         )?;
         self.access_changed();
         self.get(id)
@@ -477,18 +594,26 @@ impl McpRegistry {
             if self.mode_for(&e.id, rec)?.is_none() {
                 continue;
             }
-            let env = match self.env_of(&e.id) {
-                Ok(env) => env,
-                Err(err) => {
-                    tracing::warn!(mcp = %e.name, "MCP server left out: {err:#}");
-                    continue;
+            let mut args = vec!["mcp".to_string(), gateway::SUBCOMMAND.to_string(), e.id.clone()];
+            let mut env = Vec::new();
+            match e.transport {
+                McpTransport::Stdio => {
+                    let stored_env = match self.env_of(&e.id) {
+                        Ok(env) => env,
+                        Err(err) => {
+                            tracing::warn!(mcp = %e.name, "MCP server left out: {err:#}");
+                            continue;
+                        }
+                    };
+                    env.extend(stored_env);
+                    args.push("--".to_string());
+                    args.push(e.command);
+                    args.extend(e.args);
                 }
-            };
-            let mut env: Vec<(String, String)> = env.into_iter().collect();
+                McpTransport::Http => args.push("--http".to_string()),
+            }
             env.push(("EMBER_URL".to_string(), gateway.url.clone()));
             env.push(("EMBER_RUNTIME_TOKEN".to_string(), gateway.token.clone()));
-            let mut args = vec!["mcp".to_string(), gateway::SUBCOMMAND.to_string(), e.id.clone(), "--".to_string(), e.command];
-            args.extend(e.args);
             out.push(McpServer {
                 name: e.name,
                 command: gateway.cli.clone(),
@@ -559,6 +684,9 @@ mod tests {
         NewMcp {
             name: name.into(),
             command: "/usr/local/bin/mcp".into(),
+            transport: McpTransport::Stdio,
+            url: None,
+            credential: None,
             args: vec!["--stdio".into()],
             env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             enabled: true,

@@ -15,6 +15,21 @@
       "class": "exempt"
     },
     {
+      "method": "DELETE",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
       "method": "POST",
       "template": "/api/a2a/messages",
       "class": "exempt"

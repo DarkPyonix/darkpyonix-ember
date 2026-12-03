@@ -3,13 +3,13 @@
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
 //! | GET    | `/api/mcp` | → `[McpEntry]` |
-//! | POST   | `/api/mcp` | `{name, command, args?, env?: {NAME: value}, enabled?, scope?}` → 201 `McpEntry` |
+//! | POST   | `/api/mcp` | stdio command or HTTP URL plus optional provisioned credential alias → 201 `McpEntry` |
 //! | GET    | `/api/mcp/{id}` | → `McpEntry` |
 //! | PATCH  | `/api/mcp/{id}` | `{name?, command?, args?, env?: {NAME: value or null}, enabled?, scope?}` → `McpEntry` |
 //! | DELETE | `/api/mcp/{id}` | → 204 |
 //!
-//! `McpEntry` is `{id, name, command, args, env_keys, enabled, scope, created_at, updated_at}`:
-//! environment values are write-only. `scope` is `all` (default) or `project:<name>`. Changes
+//! Entries expose the transport and its endpoint. Stdio environment values and HTTP credential
+//! aliases are write-only. `scope` is `all` (default) or `project:<name>`. Changes
 //! apply from each agent process's next start; a server switched off or out of a session's scope
 //! also has its next tool call refused by the MCP gateway (FR-S14, [`super::calls`]). Errors are
 //! `{error, code}` with `code` one of `not_found`, `bad_request`, `conflict`, `internal`.

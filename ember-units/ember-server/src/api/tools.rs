@@ -208,14 +208,16 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     let mut mcp_servers = Vec::with_capacity(mcp_entries.len());
     for entry in mcp_entries {
         let policy = with_access(ToolKind::Mcp, &entry.id)?;
+        let transport = entry.transport.as_str();
+        let endpoint = entry.url.unwrap_or(entry.command);
         mcp_servers.push(WithAccess {
             state: (!entry.enabled).then_some("off"),
-            detail: Some(format!("stdio · {}", entry.command)),
+            detail: Some(format!("{transport} · {endpoint}")),
             entry: McpTool {
                 id: entry.id,
                 name: entry.name,
-                command: entry.command,
-                transport: "stdio",
+                command: endpoint,
+                transport,
                 enabled: entry.enabled,
                 scope: entry.scope,
             },

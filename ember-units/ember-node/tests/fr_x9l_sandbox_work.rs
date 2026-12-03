@@ -56,7 +56,7 @@ fn entry(path: &str, access: SandboxAccess) -> SandboxPath {
     SandboxPath { target: Some(sandbox_path::Target::Path(path.into())), access: access as i32 }
 }
 
-/// Writes `proj`, reads `docs`, never `proj/secret` nor a `.env` anywhere.
+/// Writes `proj`, reads `docs` and the platform defaults, never `proj/secret` nor a `.env` anywhere.
 fn project_sandbox(f: &Fixture) -> Sandbox {
     Sandbox {
         read_all: false,
@@ -64,6 +64,8 @@ fn project_sandbox(f: &Fixture) -> Sandbox {
             entry(&f.path("proj"), SandboxAccess::Write),
             entry(&f.path("docs"), SandboxAccess::Read),
             entry(&f.path("proj/secret"), SandboxAccess::Deny),
+            // The platform defaults, so a confined command finds /bin/sh.
+            SandboxPath { target: Some(sandbox_path::Target::Special(SpecialPath::Minimal as i32)), access: SandboxAccess::Read as i32 },
         ],
         network: false,
         deny_read_globs: vec!["**/.env".into()],
@@ -173,6 +175,10 @@ async fn fr_x9l_a_sandboxed_exec_runs_under_this_os_enforcer_or_is_refused_with_
             ember_platform::sandbox::SandboxPath {
                 target: ember_platform::sandbox::Target::Path(f.root.join("proj/secret")),
                 access: ember_platform::sandbox::Access::Deny,
+            },
+            ember_platform::sandbox::SandboxPath {
+                target: ember_platform::sandbox::Target::Minimal,
+                access: ember_platform::sandbox::Access::Read,
             },
         ],
         network: false,

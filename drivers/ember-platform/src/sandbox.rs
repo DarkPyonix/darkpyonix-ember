@@ -90,7 +90,11 @@ pub trait SandboxEnforcer: Send + Sync {
 
 /// The enforcer of this computer's OS.
 pub fn enforcer() -> &'static dyn SandboxEnforcer {
-    &NotBuilt(crate::os::CURRENT)
+    #[cfg(target_os = "linux")]
+    let enforcer: &'static dyn SandboxEnforcer = &crate::sandbox_linux::BUBBLEWRAP;
+    #[cfg(not(target_os = "linux"))]
+    let enforcer: &'static dyn SandboxEnforcer = &NotBuilt(crate::os::CURRENT);
+    enforcer
 }
 
 /// The enforcer of an OS whose enforcer is not built: every sandbox is [`Unavailable`].

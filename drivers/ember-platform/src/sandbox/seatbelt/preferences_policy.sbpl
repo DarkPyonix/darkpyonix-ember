@@ -1,0 +1,13 @@
+; Copied unmodified (apart from this header) from openai/codex at tag rust-v0.167.0,
+; codex-rs/sandboxing/src/seatbelt_preferences_policy.sbpl.
+; OpenAI Codex, Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0:
+; https://www.apache.org/licenses/LICENSE-2.0
+
+; Preferences IPC can expose data outside the filesystem read roots.
+; Include this policy only when filesystem reads are unrestricted.
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent")
+  (local-name "com.apple.cfprefsd.agent"))
+(allow user-preference-read)

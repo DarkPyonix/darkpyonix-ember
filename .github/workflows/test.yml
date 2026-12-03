@@ -28,6 +28,7 @@
 #                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
+#   seatbelt             the platform driver's sandbox tests on macOS, against the real sandbox-exec
 #   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
 #                        owner presence tests run against the named-pipe door (FR-S12, #815)
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
@@ -261,6 +262,25 @@ jobs:
       - name: cargo test (Oniguruma link test)
         working-directory: ember-units/ember-client
         run: cargo test --locked --test onig_link
+
+  seatbelt:
+    name: Seatbelt sandbox (macos-latest)
+    # The platform crate's tests run on Linux in "Cargo test (platform)"; the macOS sandbox
+    # enforcer runs the real /usr/bin/sandbox-exec, which only macOS has.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: drivers/ember-platform
+      - name: cargo test (sandbox enforcer)
+        run: cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::
 
   windows-node-server:
     name: Windows node and server (windows-latest)

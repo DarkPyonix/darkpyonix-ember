@@ -1,14 +1,16 @@
 //! The Linux sandbox enforcer run for real: commands under bubblewrap can write only where the
-//! sandbox allows, cannot read denied files and have no network. Linux nodes require `bwrap`, so
-//! on Linux a missing or unusable `bwrap` fails these tests.
+//! sandbox allows, cannot read denied files, have no network, cannot create protected paths that
+//! do not exist yet, and keep their terminal under a PTY. Linux nodes require `bwrap`, so on
+//! Linux a missing or unusable `bwrap` fails these tests.
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use ember_platform::sandbox::{Access, Mechanism, Sandbox, SandboxEnforcer, SandboxPath, Target};
-use ember_platform::sandbox_linux::Bubblewrap;
-use ember_platform::types::{CommandSpec, Program};
+use ember_platform::sandbox::SUPERVISOR_SUBCOMMAND;
+use ember_platform::sandbox_linux::{bwrap_args, run_supervised, supervisor_argv, wrap_argv, Bubblewrap, Exit, Host};
+use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 
 /// A fresh directory in the repository's `.scratch/`, by its real path.
 fn scratch() -> (tempfile::TempDir, PathBuf) {
@@ -108,4 +110,68 @@ fn fr_x9l_linux_bwrap_restricted_read_shows_only_the_named_paths() {
     let out = run(&Bubblewrap::new(), &sandbox, &proj, &format!("echo in > in.txt; cat {}/o.txt", other.display()));
     assert!(!String::from_utf8_lossy(&out.stdout).contains("outside"), "an unlisted path was readable");
     assert_eq!(std::fs::read_to_string(proj.join("in.txt")).unwrap(), "in\n");
+}
+
+#[test]
+fn fr_x9l_linux_bwrap_keeps_missing_protected_paths_from_being_created_and_cleans_up() {
+    let (_dir, root) = scratch();
+    let proj = root.join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    let registry = root.join("registry");
+    std::fs::create_dir(&registry).unwrap();
+    let sandbox = Sandbox {
+        read_all: true,
+        paths: vec![entry(&proj, Access::Write), entry(&proj.join(".codex"), Access::Read), entry(&proj.join("later/secret"), Access::Deny)],
+        network: false,
+        deny_read_globs: vec![],
+    };
+    let host = Host { registry: Some(registry.clone()), ..Host::probe() };
+    let plan = bwrap_args(&sandbox, &proj, &host, false).unwrap().expect("wrapped");
+    assert_eq!(plan.placeholders.len(), 2, "{:?}", plan.placeholders);
+    let bwrap = Bubblewrap::new();
+    let bwrap = bwrap.program().unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
+    let script = format!(
+        "cd '{}' || exit 12; if touch .codex/x 2>/dev/null; then exit 10; fi; \
+         if mkdir -p later/secret 2>/dev/null; then exit 11; fi; echo ok > ok.txt",
+        proj.display()
+    );
+    let inner = wrap_argv(bwrap.to_str().unwrap(), plan.args, vec!["/bin/sh".into(), "-c".into(), script]);
+    let argv = supervisor_argv("ember-node", &registry, &plan.placeholders, inner).unwrap();
+    assert_eq!(argv[1], SUPERVISOR_SUBCOMMAND);
+    // The supervisor's work, run in this process instead of `ember-node __sandbox-run`.
+    let exit = run_supervised(&argv[2..]);
+    assert_eq!(exit, Exit::Code(0), "10: a protected folder was written, 11: a denied path was created, 12: no project");
+    assert_eq!(std::fs::read_to_string(proj.join("ok.txt")).unwrap(), "ok\n");
+    assert!(!proj.join(".codex").exists(), "the .codex placeholder was left behind");
+    assert!(!proj.join("later").exists(), "the later placeholder was left behind");
+    assert_eq!(std::fs::read_dir(&registry).unwrap().filter(|e| e.as_ref().unwrap().file_name() != ".lock").count(), 0);
+}
+
+#[tokio::test]
+async fn fr_x9l_linux_pty_keeps_its_terminal() {
+    let (_dir, root) = scratch();
+    let sandbox = Sandbox { read_all: true, paths: vec![entry(&root, Access::Write)], network: false, deny_read_globs: vec![] };
+    let mut command = CommandSpec {
+        program: Program::Shell("test -t 0 && test -t 1 && exec 3</dev/tty && echo TTY-OK".into()),
+        cwd: root.clone(),
+        env: Default::default(),
+        env_clear: false,
+    };
+    Bubblewrap::new().wrap_terminal(&sandbox, &mut command, true).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
+    let Program::Argv(argv) = &command.program else { panic!("not wrapped") };
+    assert!(!argv.iter().any(|a| a == "--new-session"), "{argv:?}");
+    let mut running = ember_platform::exec::spawn_pty(&command, &root, PtySize { rows: 24, cols: 80 }).unwrap();
+    let mut output = Vec::new();
+    let mut exit = None;
+    while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(30), running.events.recv()).await.expect("timed out") {
+        match event {
+            ExecEvent::Stdout { data } | ExecEvent::Stderr { data } => output.extend(data),
+            ExecEvent::Exit { code, .. } => exit = Some(code),
+            ExecEvent::Error { message } => panic!("{message}"),
+            ExecEvent::Started { .. } => {}
+        }
+    }
+    let output = String::from_utf8_lossy(&output);
+    assert_eq!(exit, Some(Some(0)), "{output}");
+    assert!(output.contains("TTY-OK"), "{output}");
 }

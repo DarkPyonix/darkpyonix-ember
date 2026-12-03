@@ -39,6 +39,7 @@ use ember_network::transport::PeerGate;
 ///   authentication; others use the local token as RFC 1929 password)
 ///
 /// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
+/// `ember-node __sandbox-run …` supervises a sandboxed command (see `ember_platform::sandbox`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 fn main() -> anyhow::Result<()> {
@@ -46,6 +47,10 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some(pty::KEEPER_SUBCOMMAND) {
         // No runtime, no logging: the keeper is a few hundred kilobytes that hold one fd.
         std::process::exit(pty::keeper_main(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+        // The supervisor of a sandboxed command with placeholders: no runtime, no logging.
+        std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
     ember_network::node_proto::keystore::install_from_env()?;

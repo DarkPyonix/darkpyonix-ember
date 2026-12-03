@@ -87,6 +87,31 @@ pub trait SandboxEnforcer: Send + Sync {
     /// enforcer cannot express exactly is [`Unavailable`] with the reason, and `command` is left
     /// as it was.
     fn wrap(&self, sandbox: &Sandbox, command: &mut CommandSpec) -> Result<Mechanism, Unavailable>;
+
+    /// [`SandboxEnforcer::wrap`] for a command that runs under a PTY (`terminal`) or with pipes.
+    /// An enforcer whose confinement would take a PTY command's controlling terminal away
+    /// overrides this; the default ignores `terminal`.
+    fn wrap_terminal(&self, sandbox: &Sandbox, command: &mut CommandSpec, terminal: bool) -> Result<Mechanism, Unavailable> {
+        let _ = terminal;
+        self.wrap(sandbox, command)
+    }
+}
+
+/// The hidden subcommand of ember-node and ember-server that supervises a sandboxed command
+/// whose sandbox needed placeholders, and removes them after it exits ([`supervisor_main`]).
+pub const SUPERVISOR_SUBCOMMAND: &str = "__sandbox-run";
+
+/// `<program> __sandbox-run ...`: runs the sandboxed command and returns its exit code.
+pub fn supervisor_main(args: &[String]) -> i32 {
+    #[cfg(unix)]
+    let code = crate::sandbox_linux::supervise_main(args);
+    #[cfg(not(unix))]
+    let code = {
+        let _ = args;
+        eprintln!("{SUPERVISOR_SUBCOMMAND}: no sandbox supervisor on this OS");
+        2
+    };
+    code
 }
 
 /// The enforcer of this computer's OS.

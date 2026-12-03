@@ -13,10 +13,17 @@
 //! 3. `--new-session --die-with-parent`, new user, PID and IPC namespaces, `--unshare-net`
 //!    unless the network is allowed, a fresh `/proc`, and `--cap-drop ALL`.
 //!
-//! Where codex-rs would create a mount target on the node's disk (a protected path inside a
-//! writable entry that does not exist yet) or would have to trust a symlink the command can
-//! change, this enforcer refuses instead, because it never runs a command with weaker
-//! restrictions than asked.
+//! A readable or denied path inside a writable entry that does not exist yet is protected from
+//! creation as codex-rs does: its first missing component gets a read-only placeholder (an empty
+//! directory for a protected metadata name, else `/dev/null`), which bubblewrap creates on the
+//! node's disk as the mount point. Such a run starts `bwrap` through the node's supervisor
+//! ([`supervise_main`], `__sandbox-run`), which records the placeholders in a registry and
+//! removes them after bwrap exits unless another running sandbox recorded them too, as
+//! codex-rs's launcher (`linux_run_main.rs`, synthetic mount targets) does. A path the command
+//! could redirect through a symlink inside a writable entry is refused.
+//!
+//! A run without a PTY gets `--new-session` (codex-rs's guard against terminal injection); a PTY
+//! run keeps its controlling terminal.
 //!
 //! [`bwrap_args`] builds the argument list and [`Bubblewrap`] is the [`SandboxEnforcer`] that
 //! finds `bwrap` (`EMBER_NODE_BWRAP`, else `PATH`), checks once that it can create the
@@ -27,6 +34,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+
+use crate::sandbox::SUPERVISOR_SUBCOMMAND;
 
 use crate::sandbox::{Access, Mechanism, Sandbox, SandboxEnforcer, Target, Unavailable};
 use crate::types::{CommandSpec, Program};
@@ -62,6 +71,49 @@ pub struct Host {
     pub wsl_interop: bool,
     /// `/mnt/wslg/distro` is a second view of `/`.
     pub wslg_duplicate_root: bool,
+    /// Where running sandboxes record their placeholders ([`default_registry`]).
+    pub registry: Option<PathBuf>,
+}
+
+/// Codex's protected metadata names (codex-rs protocol `PROTECTED_METADATA_PATH_NAMES`): a
+/// missing one gets an empty directory as its placeholder.
+pub const PROTECTED_METADATA_NAMES: &[&str] = &[".git", ".agents", ".codex", ".aws"];
+
+/// What bubblewrap creates on the node's disk as the mount point of a placeholder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceholderKind {
+    File,
+    Dir,
+}
+
+/// A path a sandbox keeps from being created by mounting over it; the supervisor removes it
+/// after the command exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placeholder {
+    pub path: PathBuf,
+    pub kind: PlaceholderKind,
+}
+
+/// The bubblewrap arguments of one run and the placeholders they mount.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// Everything between `bwrap` and `--`.
+    pub args: Vec<String>,
+    /// Empty when nothing needs removing afterwards, so `bwrap` can start directly.
+    pub placeholders: Vec<Placeholder>,
+}
+
+/// `~/.ember/sandbox-placeholders` (by the home folder's real path), or `None` without a home.
+/// It is made by the first run that needs it ([`create_registry`]).
+pub fn default_registry() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)?;
+    Some(home.canonicalize().ok()?.join(".ember").join("sandbox-placeholders"))
+}
+
+/// Makes the registry folder, private to this user.
+pub fn create_registry(registry: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(registry)
 }
 
 impl Host {
@@ -71,6 +123,7 @@ impl Host {
             tmpdir: std::env::var_os("TMPDIR").map(PathBuf::from).filter(|p| p.is_absolute()),
             wsl_interop: Path::new(WSL_INTEROP_DIR).is_dir(),
             wslg_duplicate_root: is_duplicate_root(Path::new(WSLG_DISTRO_ROOT)),
+            registry: default_registry(),
         }
     }
 }
@@ -91,10 +144,12 @@ fn is_duplicate_root(path: &Path) -> bool {
 }
 
 /// The bubblewrap arguments (everything between `bwrap` and `--`) that confine a command
-/// started in `cwd` to `sandbox`, or `None` when the sandbox restricts nothing (the whole
-/// filesystem writable and the network allowed, which codex-rs also runs unwrapped).
-pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<Vec<String>>, Unavailable> {
-    let entries = resolve_entries(sandbox, host)?;
+/// started in `cwd` to `sandbox`, with the placeholders they mount, or `None` when the sandbox
+/// restricts nothing (the whole filesystem writable and the network allowed, which codex-rs also
+/// runs unwrapped). `terminal` is a PTY run, which keeps its controlling terminal.
+pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) -> Result<Option<Plan>, Unavailable> {
+    let mut entries = resolve_entries(sandbox, host)?;
+    add_gitdirs(&mut entries);
     let globs = expand_deny_globs(&sandbox.deny_read_globs, cwd)?;
     let root = Path::new("/");
 
@@ -103,7 +158,7 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
         if sandbox.network {
             return Ok(None);
         }
-        return Ok(Some(full_filesystem_args(sandbox.network)));
+        return Ok(Some(Plan { args: full_filesystem_args(sandbox.network, terminal), placeholders: Vec::new() }));
     }
 
     for path in entries.keys().map(PathBuf::as_path).chain([cwd]) {
@@ -128,6 +183,12 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
     let mut write_paths: Vec<PathBuf> = writable.clone();
     write_paths.extend(entries.iter().filter(|(p, a)| **a == Access::Write && p.exists()).map(|(p, _)| p.clone()));
     let under_write = |p: &Path| write_paths.iter().any(|w| p.starts_with(w));
+    // A placeholder another running sandbox recorded: this run records it too, so it stays.
+    let recorded = |p: &Path| host.registry.as_deref().is_some_and(|r| marker_dir(r, p).is_dir());
+
+    // Placeholders to record, and the missing ones this run mounts.
+    let mut placeholders: Vec<Placeholder> = Vec::new();
+    let mut missing: Vec<Placeholder> = Vec::new();
 
     // Denied paths: the entries and the glob matches, at their real location when they exist.
     let mut denied: BTreeSet<PathBuf> = BTreeSet::new();
@@ -140,16 +201,17 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
             )));
         }
         if std::fs::symlink_metadata(path).is_err() {
-            match first_missing_component(path) {
-                Some(missing) if under_write(&missing) => {
-                    return Err(refuse(format!(
-                        "cannot deny {} inside a writable path before it exists without creating {} on this computer",
-                        path.display(),
-                        missing.display()
-                    )))
+            // codex-rs `append_unreadable_root_args`: an empty file on the first missing
+            // component, so the command cannot create the path.
+            if let Some(point) = protect_point(path, &recorded) {
+                if under_write(&point) {
+                    missing.push(Placeholder { path: point, kind: PlaceholderKind::File });
                 }
-                _ => continue,
             }
+            continue;
+        }
+        if recorded(path) {
+            placeholders.push(Placeholder { path: path.clone(), kind: kind_of(path) });
         }
         if let Some(real) = canonical_if_symlinked(path) {
             denied.insert(real);
@@ -171,13 +233,30 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
                 link.display()
             )));
         }
-        if !path.exists() {
-            return Err(refuse(format!(
-                "cannot keep {} read-only inside a writable path before it exists without creating it on this computer",
-                path.display()
-            )));
+        if std::fs::symlink_metadata(path).is_err() {
+            // codex-rs `append_missing_read_only_subpath_args`: an empty directory for a
+            // protected metadata name, else an empty file, on the first missing component.
+            if let Some(point) = protect_point(path, &recorded) {
+                let metadata = point.file_name().is_some_and(|n| PROTECTED_METADATA_NAMES.iter().any(|m| n == *m));
+                let kind = if metadata && !point.exists() { PlaceholderKind::Dir } else { kind_of(&point) };
+                missing.push(Placeholder { path: point, kind });
+            }
+            continue;
+        }
+        if recorded(path) {
+            placeholders.push(Placeholder { path: path.clone(), kind: kind_of(path) });
         }
         carveouts.push(path.clone());
+    }
+    // A placeholder below a denied path stays hidden by that mask instead.
+    missing.retain(|p| !denied.iter().any(|d| p.path.starts_with(d) && p.path != *d));
+    missing.sort_by(|a, b| a.path.cmp(&b.path));
+    missing.dedup_by(|a, b| a.path == b.path);
+    placeholders.extend(missing.iter().cloned());
+    placeholders.sort_by(|a, b| a.path.cmp(&b.path));
+    placeholders.dedup_by(|a, b| a.path == b.path);
+    if !placeholders.is_empty() && host.registry.is_none() {
+        return Err(refuse("protecting a missing path needs the placeholder registry, and this node has no home directory"));
     }
 
     let readable: BTreeSet<PathBuf> =
@@ -185,7 +264,11 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
     let read_all = sandbox.read_all || readable.contains(root);
     let visible = |p: &Path| read_all || readable.iter().chain(&writable).any(|r| p.starts_with(r));
 
-    let mut args: Vec<String> = vec!["--new-session".into(), "--die-with-parent".into()];
+    let mut args: Vec<String> = Vec::new();
+    if !terminal {
+        args.push("--new-session".into());
+    }
+    args.push("--die-with-parent".into());
     if read_all {
         push(&mut args, ["--ro-bind", "/", "/", "--dev", "/dev"]);
     } else {
@@ -197,11 +280,12 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
         }
     }
 
-    // Writable binds, read-only carveouts and masks, shallowest first; on one depth a bind
-    // comes before a carveout and a carveout before a mask.
+    // Writable binds, read-only carveouts, placeholders and masks, shallowest first; on one
+    // depth a bind comes before a carveout or placeholder, and those before a mask.
     enum Op {
         Write,
         Carveout,
+        Placeholder(PlaceholderKind),
         Deny,
     }
     let mut ops: Vec<(usize, u8, PathBuf, Op)> = Vec::new();
@@ -210,6 +294,16 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
     }
     for c in &carveouts {
         ops.push((depth(c), 1, c.clone(), Op::Carveout));
+    }
+    // The registry stays read-only where a writable bind exposes it (codex-rs protects its
+    // synthetic mount registry the same way).
+    if let Some(registry) = host.registry.as_deref() {
+        if registry.exists() && under_write(registry) && !is_denied(registry) {
+            ops.push((depth(registry), 1, registry.to_path_buf(), Op::Carveout));
+        }
+    }
+    for p in &missing {
+        ops.push((depth(&p.path), 1, p.path.clone(), Op::Placeholder(p.kind)));
     }
     for d in &denied {
         if visible(d) || writable.iter().any(|w| w.starts_with(d)) {
@@ -228,6 +322,8 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
                 }
             }
             Op::Carveout => push(&mut args, ["--ro-bind", p, p]),
+            Op::Placeholder(PlaceholderKind::Dir) => push(&mut args, ["--perms", "555", "--tmpfs", p, "--remount-ro", p]),
+            Op::Placeholder(PlaceholderKind::File) => push(&mut args, ["--ro-bind", "/dev/null", p]),
             Op::Deny => mask(&mut args, &path, &writable)?,
         }
     }
@@ -251,23 +347,77 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host) -> Result<Option<V
         }
     }
     push(&mut args, ["--cap-drop", "ALL"]);
-    Ok(Some(args))
+    Ok(Some(Plan { args, placeholders }))
 }
 
 /// The whole filesystem writable, only the network removed (codex-rs
 /// `create_bwrap_flags_full_filesystem`).
-fn full_filesystem_args(network: bool) -> Vec<String> {
+fn full_filesystem_args(network: bool, terminal: bool) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
-    push(
-        &mut args,
-        ["--new-session", "--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"],
-    );
+    if !terminal {
+        args.push("--new-session".into());
+    }
+    push(&mut args, ["--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"]);
     push(&mut args, ["--unshare-user", "--unshare-ipc", "--unshare-pid"]);
     if !network {
         args.push("--unshare-net".into());
     }
     push(&mut args, ["--proc", "/proc", "--cap-drop", "ALL"]);
     args
+}
+
+/// What an existing path would be recorded as.
+fn kind_of(path: &Path) -> PlaceholderKind {
+    if path.is_dir() {
+        PlaceholderKind::Dir
+    } else {
+        PlaceholderKind::File
+    }
+}
+
+/// Where to mount the placeholder that keeps `path` from being created: its first missing
+/// component, or an existing non-directory component on the way that another sandbox recorded
+/// as its placeholder.
+fn protect_point(path: &Path, recorded: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut current = PathBuf::new();
+    for c in path.components() {
+        current.push(c.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Err(_) => return Some(current),
+            Ok(meta) if !meta.is_dir() && current != path && recorded(&current) => return Some(current),
+            Ok(_) => {}
+        }
+    }
+    None
+}
+
+/// Adds a read entry for the git folder a `.git` file in a writable entry points to (a
+/// worktree or submodule), as codex-rs protocol `permissions.rs` (`resolve_gitdir_from_file`)
+/// does, unless the sandbox names that folder itself.
+fn add_gitdirs(entries: &mut BTreeMap<PathBuf, Access>) {
+    let roots: Vec<PathBuf> = entries.iter().filter(|(_, a)| **a == Access::Write).map(|(p, _)| p.clone()).collect();
+    for root in roots {
+        let dot_git = root.join(".git");
+        if !dot_git.is_file() {
+            continue;
+        }
+        if let Some(gitdir) = gitdir_from_file(&dot_git) {
+            entries.entry(gitdir).or_insert(Access::Read);
+        }
+    }
+}
+
+/// The existing folder named by a `.git` file's `gitdir: <path>` line, relative to the file's
+/// folder.
+pub fn gitdir_from_file(dot_git: &Path) -> Option<PathBuf> {
+    let contents = std::fs::read_to_string(dot_git).ok()?;
+    let (prefix, raw) = contents.trim().split_once(':')?;
+    let raw = raw.trim();
+    if prefix.trim() != "gitdir" || raw.is_empty() {
+        return None;
+    }
+    let path = normalize(&dot_git.parent()?.join(raw));
+    path.exists().then_some(path)
 }
 
 /// Hide `path`: a directory behind an empty tmpfs, made read-only (traversable only when a
@@ -708,16 +858,34 @@ impl Default for Bubblewrap {
 
 impl SandboxEnforcer for Bubblewrap {
     fn wrap(&self, sandbox: &Sandbox, command: &mut CommandSpec) -> Result<Mechanism, Unavailable> {
+        self.wrap_terminal(sandbox, command, false)
+    }
+
+    fn wrap_terminal(&self, sandbox: &Sandbox, command: &mut CommandSpec, terminal: bool) -> Result<Mechanism, Unavailable> {
         let argv = match &command.program {
             Program::Argv(v) if v.is_empty() => return Err(refuse("the sandboxed command is empty")),
             Program::Argv(v) => v.clone(),
             Program::Shell(s) => vec!["/bin/sh".into(), "-c".into(), s.clone()],
         };
-        let Some(args) = bwrap_args(sandbox, &command.cwd, &Host::probe())? else {
+        let host = Host::probe();
+        // Made before the arguments, so a registry inside a writable path is bound read-only.
+        let made = host.registry.as_deref().map(create_registry);
+        let Some(plan) = bwrap_args(sandbox, &command.cwd, &host, terminal)? else {
             return Ok(Mechanism::LinuxBubblewrap);
         };
         let bwrap = self.program()?;
-        command.program = Program::Argv(wrap_argv(text(bwrap)?, args, argv));
+        let wrapped = wrap_argv(text(bwrap)?, plan.args, argv);
+        let argv = match host.registry.as_deref() {
+            Some(registry) if !plan.placeholders.is_empty() => {
+                if let Some(Err(e)) = made {
+                    return Err(refuse(format!("cannot make the placeholder registry {}: {e}", registry.display())));
+                }
+                let me = std::env::current_exe().map_err(|e| refuse(format!("cannot find this program to supervise the sandbox: {e}")))?;
+                supervisor_argv(text(&me)?, registry, &plan.placeholders, wrapped)?
+            }
+            _ => wrapped,
+        };
+        command.program = Program::Argv(argv);
         Ok(Mechanism::LinuxBubblewrap)
     }
 }
@@ -730,6 +898,21 @@ pub fn wrap_argv(bwrap: &str, args: Vec<String>, argv: Vec<String>) -> Vec<Strin
     out.push("--".into());
     out.extend(argv);
     out
+}
+
+/// `<program> __sandbox-run --registry <dir> (--file|--dir <path>)... -- <bwrap argv>`.
+pub fn supervisor_argv(program: &str, registry: &Path, placeholders: &[Placeholder], bwrap_argv: Vec<String>) -> Result<Vec<String>, Unavailable> {
+    let mut out = vec![program.to_string(), SUPERVISOR_SUBCOMMAND.to_string(), "--registry".into(), text(registry)?.to_string()];
+    for p in placeholders {
+        out.push(match p.kind {
+            PlaceholderKind::File => "--file".into(),
+            PlaceholderKind::Dir => "--dir".into(),
+        });
+        out.push(text(&p.path)?.to_string());
+    }
+    out.push("--".into());
+    out.extend(bwrap_argv);
+    Ok(out)
 }
 
 /// The `bwrap` program: `EMBER_NODE_BWRAP` when set, else the first `bwrap` on `PATH`.
@@ -771,6 +954,187 @@ pub fn check(bwrap: &Path) -> Result<(), Unavailable> {
     )))
 }
 
+// ---------------------------------------------------------------------------------------------
+// The supervisor
+
+/// How a supervised command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Code(i32),
+    Signal(i32),
+}
+
+extern "C" fn survive(_: libc::c_int) {}
+
+/// `__sandbox-run`: the process between the node and `bwrap` when a run mounts placeholders.
+/// Interrupts and terminations sent to the command's process group reach `bwrap` directly;
+/// the supervisor outlives them (a handler, which `exec` resets, not an ignored signal, which
+/// the command would inherit), removes the placeholders, and ends as `bwrap` ended.
+pub fn supervise_main(args: &[String]) -> i32 {
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+        // SAFETY: installs an empty handler, which is async-signal-safe.
+        unsafe { libc::signal(sig, survive as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+    match run_supervised(args) {
+        Exit::Code(code) => code,
+        Exit::Signal(sig) => {
+            // SAFETY: restores the default action and re-raises the signal bwrap died of.
+            unsafe {
+                libc::signal(sig, libc::SIG_DFL);
+                libc::raise(sig);
+            }
+            128 + sig
+        }
+    }
+}
+
+/// Records the placeholders, runs the `bwrap` command, then removes each placeholder that is
+/// still empty and that no other running sandbox recorded (codex-rs `linux_run_main.rs`,
+/// `run_bwrap_in_child_with_synthetic_mount_cleanup`).
+pub fn run_supervised(args: &[String]) -> Exit {
+    let (registry, placeholders, argv) = match parse_supervisor_args(args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("{SUPERVISOR_SUBCOMMAND}: {e}");
+            return Exit::Code(125);
+        }
+    };
+    let marks = match register(&registry, &placeholders) {
+        Ok(marks) => marks,
+        Err(e) => {
+            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot record the sandbox placeholders in {}: {e}", registry.display());
+            return Exit::Code(125);
+        }
+    };
+    let status = std::process::Command::new(&argv[0]).args(&argv[1..]).status();
+    release(&registry, &marks);
+    match status {
+        Ok(status) => {
+            use std::os::unix::process::ExitStatusExt;
+            match (status.code(), status.signal()) {
+                (Some(code), _) => Exit::Code(code),
+                (None, Some(sig)) => Exit::Signal(sig),
+                (None, None) => Exit::Code(1),
+            }
+        }
+        Err(e) => {
+            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot start {}: {e}", argv[0]);
+            Exit::Code(127)
+        }
+    }
+}
+
+type SupervisorArgs = (PathBuf, Vec<Placeholder>, Vec<String>);
+
+fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
+    let mut it = args.iter();
+    let mut registry = None;
+    let mut placeholders = Vec::new();
+    loop {
+        match it.next().map(String::as_str) {
+            Some("--registry") => registry = Some(PathBuf::from(it.next().ok_or("--registry needs a directory")?)),
+            Some("--file") => {
+                placeholders.push(Placeholder { path: it.next().ok_or("--file needs a path")?.into(), kind: PlaceholderKind::File })
+            }
+            Some("--dir") => {
+                placeholders.push(Placeholder { path: it.next().ok_or("--dir needs a path")?.into(), kind: PlaceholderKind::Dir })
+            }
+            Some("--") => break,
+            Some(other) => return Err(format!("unknown argument {other}")),
+            None => return Err("no command after --".into()),
+        }
+    }
+    let argv: Vec<String> = it.cloned().collect();
+    if argv.is_empty() {
+        return Err("no command after --".into());
+    }
+    Ok((registry.ok_or("--registry is required")?, placeholders, argv))
+}
+
+/// The registry folder of one placeholder path: running sandboxes leave a file named by their
+/// supervisor's process id in it.
+fn marker_dir(registry: &Path, path: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    registry.join(hex::encode(Sha256::digest(path.as_os_str().as_bytes())))
+}
+
+/// The registry's lock, held while recording and releasing.
+struct RegistryLock(#[allow(dead_code)] std::fs::File);
+
+fn lock(registry: &Path) -> io::Result<RegistryLock> {
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(registry.join(".lock"))?;
+    // SAFETY: flock on a descriptor this function owns; it is released when the file closes.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(RegistryLock(file))
+}
+
+struct Mark {
+    dir: PathBuf,
+    file: PathBuf,
+    placeholder: Placeholder,
+}
+
+fn register(registry: &Path, placeholders: &[Placeholder]) -> io::Result<Vec<Mark>> {
+    let _lock = lock(registry)?;
+    let pid = std::process::id().to_string();
+    let mut marks = Vec::new();
+    for p in placeholders {
+        let dir = marker_dir(registry, &p.path);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(&pid);
+        std::fs::write(&file, format!("{:?}\n{}\n", p.kind, p.path.display()))?;
+        marks.push(Mark { dir, file, placeholder: p.clone() });
+    }
+    Ok(marks)
+}
+
+fn release(registry: &Path, marks: &[Mark]) {
+    let Ok(_lock) = lock(registry) else { return };
+    for mark in marks {
+        let _ = std::fs::remove_file(&mark.file);
+        let mut active = false;
+        if let Ok(entries) = std::fs::read_dir(&mark.dir) {
+            for entry in entries.flatten() {
+                let pid = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok());
+                if pid.is_some_and(process_alive) {
+                    active = true;
+                } else {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        if active {
+            continue;
+        }
+        remove_placeholder(&mark.placeholder);
+        let _ = std::fs::remove_dir(&mark.dir);
+    }
+}
+
+fn process_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// Removes a placeholder that is still what bubblewrap made: an empty file or an empty folder
+/// (codex-rs `remove_synthetic_mount_target`).
+fn remove_placeholder(p: &Placeholder) {
+    let Ok(meta) = std::fs::symlink_metadata(&p.path) else { return };
+    match p.kind {
+        PlaceholderKind::File if meta.is_file() && meta.len() == 0 => {
+            let _ = std::fs::remove_file(&p.path);
+        }
+        PlaceholderKind::Dir if meta.is_dir() => {
+            let _ = std::fs::remove_dir(&p.path);
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,7 +1163,7 @@ mod tests {
     }
 
     fn build(sandbox: &Sandbox, cwd: &Path) -> Vec<String> {
-        bwrap_args(sandbox, cwd, &Host::default()).unwrap().expect("wrapped")
+        bwrap_args(sandbox, cwd, &Host::default(), false).unwrap().expect("wrapped").args
     }
 
     #[test]
@@ -833,7 +1197,7 @@ mod tests {
     fn fr_x9l_linux_full_access_runs_unwrapped_and_full_write_without_network_is_wrapped() {
         let (_d, root) = scratch();
         let open = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: true, deny_read_globs: vec![] };
-        assert_eq!(bwrap_args(&open, &root, &Host::default()).unwrap(), None);
+        assert_eq!(bwrap_args(&open, &root, &Host::default(), false).unwrap(), None);
         let offline = Sandbox { network: false, ..open };
         let args = build(&offline, &root);
         assert!(find_seq(&args, &["--bind", "/", "/"]).is_some(), "{args:?}");
@@ -980,7 +1344,7 @@ mod tests {
         let proj = root.join("proj");
         std::fs::create_dir(&proj).unwrap();
         let base = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: true, deny_read_globs: vec![] };
-        let err = |sandbox: Sandbox| bwrap_args(&sandbox, &proj, &Host::default()).unwrap_err().reason;
+        let err = |sandbox: Sandbox| bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap_err().reason;
 
         let relative = Sandbox { paths: vec![entry(Path::new("rel"), Access::Write)], ..base.clone() };
         assert!(err(relative).contains("not absolute"));
@@ -991,13 +1355,9 @@ mod tests {
         let root_glob = Sandbox { deny_read_globs: vec!["/*.env".into()], ..base.clone() };
         assert!(err(root_glob).contains("directory prefix"));
 
-        let mut missing = base.clone();
-        missing.paths.push(entry(&proj.join(".codex"), Access::Read));
-        assert!(err(missing).contains("before it exists"));
-
-        let mut missing_deny = base.clone();
-        missing_deny.paths.push(entry(&proj.join("later/secret"), Access::Deny));
-        assert!(err(missing_deny).contains("before it exists"));
+        let mut no_registry = base.clone();
+        no_registry.paths.push(entry(&proj.join(".codex"), Access::Read));
+        assert!(err(no_registry).contains("registry"));
 
         let link = proj.join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
@@ -1023,11 +1383,11 @@ mod tests {
     fn fr_x9l_linux_wsl_views_are_hidden() {
         let (_d, root) = scratch();
         let sandbox = Sandbox { read_all: true, paths: vec![], network: true, deny_read_globs: vec![] };
-        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true };
-        let args = bwrap_args(&sandbox, &root, &host).unwrap().unwrap();
+        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true, registry: None };
+        let args = bwrap_args(&sandbox, &root, &host, false).unwrap().unwrap().args;
         assert!(find_seq(&args, &["--tmpfs", WSL_INTEROP_DIR]).is_some(), "{args:?}");
         assert!(find_seq(&args, &["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT]).is_some(), "{args:?}");
-        let inside = bwrap_args(&sandbox, Path::new("/mnt/wslg/distro/home"), &host).unwrap_err();
+        let inside = bwrap_args(&sandbox, Path::new("/mnt/wslg/distro/home"), &host, false).unwrap_err();
         assert!(inside.reason.contains(WSLG_DISTRO_ROOT));
     }
 
@@ -1043,7 +1403,7 @@ mod tests {
             deny_read_globs: vec![],
         };
         let host = Host { tmpdir: Some(tmp.clone()), ..Host::default() };
-        let args = bwrap_args(&sandbox, &root, &host).unwrap().unwrap();
+        let args = bwrap_args(&sandbox, &root, &host, false).unwrap().unwrap().args;
         let t = s(&tmp);
         assert!(find_seq(&args, &["--bind", &t, &t]).is_some(), "{args:?}");
     }
@@ -1060,5 +1420,179 @@ mod tests {
     fn fr_x9l_linux_wrap_puts_the_command_after_the_separator() {
         let argv = wrap_argv("/usr/bin/bwrap", vec!["--unshare-net".into()], vec!["ls".into(), "-l".into()]);
         assert_eq!(argv, ["/usr/bin/bwrap", "--unshare-net", "--", "ls", "-l"]);
+    }
+
+    /// A host whose placeholder registry is `registry`.
+    fn host_with(registry: &Path) -> Host {
+        std::fs::create_dir_all(registry).unwrap();
+        Host { registry: Some(registry.to_path_buf()), ..Host::default() }
+    }
+
+    #[test]
+    fn fr_x9l_linux_missing_protected_paths_get_placeholders_instead_of_a_refusal() {
+        let (_d, root) = scratch();
+        let proj = root.join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![
+                entry(&proj, Access::Write),
+                entry(&proj.join(".codex"), Access::Read),
+                entry(&proj.join("notes.md"), Access::Read),
+                entry(&proj.join("later/secret"), Access::Deny),
+            ],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        let plan = bwrap_args(&sandbox, &proj, &host_with(&root.join("registry")), false).unwrap().unwrap();
+        let (p, codex, notes, later) = (s(&proj), s(&proj.join(".codex")), s(&proj.join("notes.md")), s(&proj.join("later")));
+        let bind = find_seq(&plan.args, &["--bind", &p, &p]).unwrap();
+        let dir = find_seq(&plan.args, &["--perms", "555", "--tmpfs", &codex, "--remount-ro", &codex]).expect("empty read-only dir");
+        let file = find_seq(&plan.args, &["--ro-bind", "/dev/null", &notes]).expect("empty read-only file");
+        let deny = find_seq(&plan.args, &["--ro-bind", "/dev/null", &later]).expect("first missing component");
+        assert!(bind < dir && bind < file && bind < deny, "{:?}", plan.args);
+        assert_eq!(
+            plan.placeholders,
+            [
+                Placeholder { path: proj.join(".codex"), kind: PlaceholderKind::Dir },
+                Placeholder { path: proj.join("later"), kind: PlaceholderKind::File },
+                Placeholder { path: proj.join("notes.md"), kind: PlaceholderKind::File },
+            ]
+        );
+        // Nothing is created while the arguments are built.
+        assert!(!proj.join(".codex").exists() && !proj.join("later").exists());
+    }
+
+    #[test]
+    fn fr_x9l_linux_existing_protected_paths_need_no_placeholder() {
+        let (_d, root) = scratch();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(proj.join(".git")).unwrap();
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&proj, Access::Write), entry(&proj.join(".git"), Access::Read)],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        let plan = bwrap_args(&sandbox, &proj, &host_with(&root.join("registry")), false).unwrap().unwrap();
+        assert!(plan.placeholders.is_empty(), "{:?}", plan.placeholders);
+    }
+
+    #[test]
+    fn fr_x9l_linux_the_placeholder_registry_is_read_only_inside_a_writable_path() {
+        let (_d, root) = scratch();
+        let registry = root.join("home/.ember/sandbox-placeholders");
+        let sandbox = Sandbox { read_all: true, paths: vec![entry(&root, Access::Write)], network: true, deny_read_globs: vec![] };
+        let args = bwrap_args(&sandbox, &root, &host_with(&registry), false).unwrap().unwrap().args;
+        let (r, reg) = (s(&root), s(&registry));
+        assert!(find_seq(&args, &["--bind", &r, &r]).unwrap() < find_seq(&args, &["--ro-bind", &reg, &reg]).unwrap(), "{args:?}");
+    }
+
+    #[test]
+    fn fr_x9l_linux_pipes_get_a_new_session_and_a_pty_run_keeps_its_terminal() {
+        let (_d, root) = scratch();
+        let proj = root.join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: false, deny_read_globs: vec![] };
+        let pipes = bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap().unwrap().args;
+        assert_eq!(&pipes[..2], ["--new-session", "--die-with-parent"]);
+        let pty = bwrap_args(&sandbox, &proj, &Host::default(), true).unwrap().unwrap().args;
+        assert!(!pty.iter().any(|a| a == "--new-session"), "{pty:?}");
+        assert_eq!(pty[0], "--die-with-parent");
+        assert!(find_seq(&pty, &["--dev", "/dev"]).is_some(), "a fresh /dev with /dev/pts and /dev/tty: {pty:?}");
+        assert_eq!(pty.len() + 1, pipes.len(), "only --new-session differs");
+
+        let offline = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: false, deny_read_globs: vec![] };
+        assert_eq!(full_filesystem_args(false, false)[0], "--new-session");
+        assert!(!bwrap_args(&offline, &proj, &Host::default(), true).unwrap().unwrap().args.iter().any(|a| a == "--new-session"));
+    }
+
+    #[test]
+    fn fr_x9l_linux_git_file_points_to_a_read_only_gitdir() {
+        let (_d, root) = scratch();
+        let main = root.join("main");
+        let gitdir = main.join(".git/worktrees/wt");
+        let wt = root.join("wt");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        assert_eq!(gitdir_from_file(&wt.join(".git")), Some(gitdir.clone()));
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![entry(&wt, Access::Write), entry(&main, Access::Write), entry(&wt.join(".git"), Access::Read)],
+            network: true,
+            deny_read_globs: vec![],
+        };
+        let args = bwrap_args(&sandbox, &wt, &host_with(&root.join("registry")), false).unwrap().unwrap().args;
+        let (m, g, f) = (s(&main), s(&gitdir), s(&wt.join(".git")));
+        let bind = find_seq(&args, &["--bind", &m, &m]).unwrap();
+        let ro = find_seq(&args, &["--ro-bind", &g, &g]).expect("the gitdir is read-only");
+        assert!(bind < ro, "{args:?}");
+        assert!(find_seq(&args, &["--ro-bind", &f, &f]).is_some(), "the .git file itself is read-only: {args:?}");
+
+        // A pointer to a folder that does not exist adds nothing.
+        std::fs::write(wt.join(".git"), "gitdir: /nonexistent-ember/gitdir\n").unwrap();
+        assert_eq!(gitdir_from_file(&wt.join(".git")), None);
+    }
+
+    #[test]
+    fn fr_x9l_linux_supervisor_removes_its_placeholders_unless_another_run_holds_them() {
+        let (_d, root) = scratch();
+        let registry = root.join("registry");
+        std::fs::create_dir(&registry).unwrap();
+        // What bubblewrap leaves as mount points.
+        let file = root.join("later");
+        let dir = root.join(".codex");
+        std::fs::write(&file, "").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let args = |code: i32| -> Vec<String> {
+            let mut a = vec!["--registry".to_string(), s(&registry), "--file".into(), s(&file), "--dir".into(), s(&dir), "--".into()];
+            a.extend(["/bin/sh".to_string(), "-c".into(), format!("exit {code}")]);
+            a
+        };
+        // Another running sandbox (a live process: this test's parent) recorded the file.
+        let held = marker_dir(&registry, &file);
+        std::fs::create_dir_all(&held).unwrap();
+        // SAFETY: getppid has no preconditions.
+        let other = unsafe { libc::getppid() };
+        std::fs::write(held.join(other.to_string()), "").unwrap();
+        assert_eq!(run_supervised(&args(3)), Exit::Code(3));
+        assert!(file.exists(), "a placeholder another run holds stays");
+        assert!(!dir.exists(), "an unheld placeholder is removed");
+
+        // That run ended; its record is stale.
+        std::fs::remove_file(held.join(other.to_string())).unwrap();
+        std::fs::write(held.join("999999999"), "").unwrap();
+        assert_eq!(run_supervised(&args(0)), Exit::Code(0));
+        assert!(!file.exists(), "removed once nobody holds it");
+        assert!(!marker_dir(&registry, &file).exists());
+
+        // A placeholder something wrote to is not a placeholder any more.
+        std::fs::write(&file, "real data").unwrap();
+        assert_eq!(run_supervised(&args(0)), Exit::Code(0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "real data");
+        assert_eq!(run_supervised(&["--registry".into()]), Exit::Code(125));
+    }
+
+    #[test]
+    fn fr_x9l_linux_supervisor_argv_names_the_placeholders_then_bwrap() {
+        let argv = supervisor_argv(
+            "/opt/ember-node",
+            Path::new("/home/u/.ember/sandbox-placeholders"),
+            &[Placeholder { path: "/p/.codex".into(), kind: PlaceholderKind::Dir }, Placeholder { path: "/p/x".into(), kind: PlaceholderKind::File }],
+            vec!["/usr/bin/bwrap".into(), "--".into(), "ls".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            argv,
+            [
+                "/opt/ember-node", SUPERVISOR_SUBCOMMAND, "--registry", "/home/u/.ember/sandbox-placeholders", "--dir", "/p/.codex",
+                "--file", "/p/x", "--", "/usr/bin/bwrap", "--", "ls",
+            ]
+        );
+        let (registry, placeholders, rest) = parse_supervisor_args(&argv[2..]).unwrap();
+        assert_eq!(registry, Path::new("/home/u/.ember/sandbox-placeholders"));
+        assert_eq!(placeholders.len(), 2);
+        assert_eq!(rest, ["/usr/bin/bwrap", "--", "ls"]);
     }
 }

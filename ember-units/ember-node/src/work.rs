@@ -671,7 +671,7 @@ impl ExecJob {
     fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
         let (confine, env_policy) = (start.sandbox.take(), start.env_policy.take());
         let mut request = exec_request(start);
-        sandbox::prepare(&mut request.command, confine.as_ref(), env_policy.as_ref())?;
+        sandbox::prepare(&mut request.command, request.pty.is_some(), confine.as_ref(), env_policy.as_ref())?;
         let started = node
             .policy()
             .resolve_existing(&request.command.cwd)

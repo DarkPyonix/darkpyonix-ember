@@ -1,5 +1,5 @@
-//! FR-W4 (#474): follow-ups of the local node review. The token is 32 random bytes, a WebSocket
-//! upgrade on the loopback listener needs the Bearer token whatever the Origin, a terminal attach
+//! FR-W4 (#474): follow-ups of the local node review. The token is 32 random bytes, a request
+//! on the loopback listener needs the Bearer token whatever the Origin, a terminal attach
 //! (work in memory, FR-X9b) in flight outlives the dropped `Computers` (the listener closes), and
 //! an attach aborted half way leaves the session usable. Terminals are real core keepers (FR-P9).
 #![cfg(unix)]
@@ -16,7 +16,6 @@ use ember_network::work::{term_create, term_event, term_input, Argv, PtySize, Te
 use ember_platform::test_support::CoreKeepers;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 fn computers(keepers: &CoreKeepers) -> Arc<Computers> {
     compose::composed_with_keepers(
@@ -80,33 +79,31 @@ fn fr_w4_local_node_token_is_32_random_bytes() {
 }
 
 #[tokio::test]
-async fn fr_w4_local_node_websocket_upgrade_needs_the_token_whatever_the_origin() {
+async fn fr_w4_local_node_request_needs_the_token_whatever_the_origin() {
     let keepers = CoreKeepers::new();
     within(async {
         let c = computers(&keepers);
         c.local_node_client().unwrap();
         let addr = compose::local_addr(&c).unwrap();
-        // The listener's one WebSocket route; terminals, jobs and node events have none
-        // (FR-X9b, FR-X9m).
-        let url = format!("ws://{addr}/exec-server");
+        // The listener serves HTTP only: terminals, jobs, node events and Codex's executor are
+        // work, so it has no WebSocket route (FR-X9b, FR-X9l, FR-X9m).
+        let url = format!("http://{addr}/metrics");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        let status = |r: Result<_, tokio_tungstenite::tungstenite::Error>| match r {
-            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => resp.status().as_u16(),
-            Err(e) => panic!("unexpected error {e:?}"),
-            Ok(_) => panic!("the upgrade must be refused"),
-        };
         // No token.
-        assert_eq!(status(tokio_tungstenite::connect_async(url.as_str()).await.map(drop)), 401);
-        // A foreign Origin (a web page) without the token: a browser cannot add Authorization to
-        // a WebSocket upgrade, so the token alone is the gate.
-        let mut req = url.as_str().into_client_request().unwrap();
-        req.headers_mut().insert("Origin", "https://evil.example".parse().unwrap());
-        assert_eq!(status(tokio_tungstenite::connect_async(req).await.map(drop)), 401);
+        assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 401);
+        // A foreign Origin (a web page) without the token: the token alone is the gate.
+        let r = http.get(&url).header("Origin", "https://evil.example").send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 401);
         // A foreign Origin with a wrong token.
-        let mut req = url.as_str().into_client_request().unwrap();
-        req.headers_mut().insert("Origin", "https://evil.example".parse().unwrap());
-        req.headers_mut().insert("Authorization", "Bearer local".parse().unwrap());
-        assert_eq!(status(tokio_tungstenite::connect_async(req).await.map(drop)), 401);
+        let r = http
+            .get(&url)
+            .header("Origin", "https://evil.example")
+            .header("Authorization", "Bearer local")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 401);
     })
     .await;
 }

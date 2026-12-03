@@ -367,6 +367,16 @@ cargo build --release --locked
       확인하는데, 노드가 시작할 때 만들어 <code>local.json</code> 에 씁니다. 노드를 피어 id로 메인 서버에
       등록하는 방법은 <a href="computers.html">컴퓨터와 허브</a>에서 설명합니다.
     </p>
+    <p>
+      <strong>Linux 노드에는 bubblewrap이 필요합니다.</strong> 노드는 Codex의 샌드박스 명령을
+      <code>bwrap</code> 아래에서 실행합니다. Linux 노드 아카이브의 <code>./install-bwrap.sh</code>
+      (체크아웃에서는 <code>ember-units/ember-node/scripts/install-bwrap.sh</code>)를 실행하면 배포판의
+      <code>bubblewrap</code> 패키지를 sudo로 설치하고 샌드박스를 만들 수 있는지 확인합니다. Ubuntu 24.04
+      이후에서는 비특권 사용자 네임스페이스도 허용해야 합니다
+      (<code>sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0</code> 또는 <code>bwrap</code>용
+      AppArmor 프로필). 다른 <code>bwrap</code>은 <code>EMBER_NODE_BWRAP</code>로 지정합니다. 동작하는
+      <code>bwrap</code>이 없으면 노드는 샌드박스 명령을 <code>SANDBOX_UNAVAILABLE</code>과 그 이유로 거부합니다.
+    </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">변수</th><th scope="col">기본값</th><th scope="col">뜻</th></tr></thead>

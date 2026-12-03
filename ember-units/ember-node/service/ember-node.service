@@ -1,4 +1,5 @@
 # systemd user unit for ember-node (SPEC FR-P6). Install:
+#   ./install-bwrap.sh   (from the node archive: bubblewrap, required for sandboxed commands)
 #   mkdir -p ~/.config/systemd/user && cp ember-node.service ~/.config/systemd/user/
 #   (optional: put EMBER_NODE_* settings in ~/.config/ember-node.env; the node needs no token,
 #   it takes work only from the server peer ids in its allowed-peers, SPEC FR-X9h)

@@ -420,6 +420,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune -af > /dev/null 2>&1 || true
           df -h /
+      # Linux nodes require bubblewrap for sandboxed exec work, and the platform and node tests run
+      # commands under it. Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and
+      # bubblewrap needs them.
+      - name: Bubblewrap
+        if: steps.present.outputs.yes == 'true' && (matrix.crate == 'platform' || matrix.crate == 'node')
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- true
       - name: Renderer system libraries
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
@@ -467,6 +476,16 @@ jobs:
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
         working-directory: drivers/ember-platform
         run: cargo test --locked --features projfs --lib projfs
+      # A root node's sandbox: the bubblewrap test binary run again as root, so the command must
+      # drop root and still cannot read a denied file. The test keeps its files in .scratch/.
+      - name: cargo test (sandbox as root)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
+        run: |
+          bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
+            | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
+          test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
+          sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints

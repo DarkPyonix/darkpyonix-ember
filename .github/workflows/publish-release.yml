@@ -100,6 +100,10 @@ jobs:
             mkdir -p "stage/$name"
             for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
             cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
+            # A Linux node requires bubblewrap for sandboxed exec work; install-bwrap.sh installs it.
+            if [ "$crate" = node ] && [ "${TARGET#linux-}" != "$TARGET" ]; then
+              cp ember-units/ember-node/scripts/install-bwrap.sh "stage/$name/"
+            fi
             echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")

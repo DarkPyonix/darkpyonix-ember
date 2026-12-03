@@ -374,6 +374,17 @@ cargo build --release --locked
       <code>local.json</code>. <a href="computers.html">Computers and the hub</a> shows how to
       register the node with the main server by its peer id.
     </p>
+    <p>
+      <strong>Linux nodes need bubblewrap.</strong> A node runs Codex's sandboxed commands under
+      <code>bwrap</code>. Run <code>./install-bwrap.sh</code> from the Linux node archive (or
+      <code>ember-units/ember-node/scripts/install-bwrap.sh</code> in a checkout): it installs the
+      distribution's <code>bubblewrap</code> package with sudo and checks that it can create a
+      sandbox. On Ubuntu 24.04 and later this also needs unprivileged user namespaces
+      (<code>sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0</code>, or an AppArmor
+      profile for <code>bwrap</code>). <code>EMBER_NODE_BWRAP</code> names another
+      <code>bwrap</code>. Without a working <code>bwrap</code> the node refuses sandboxed commands
+      with <code>SANDBOX_UNAVAILABLE</code> and the reason.
+    </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>

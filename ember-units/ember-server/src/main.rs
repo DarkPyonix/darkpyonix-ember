@@ -100,8 +100,21 @@ use ember_server::store::Store;
 ///   only the guest routes and `/join`, never the owner API. `EMBER_GUEST_LISTEN_ALLOW_REMOTE=1`
 ///   is required for a non-loopback address; `EMBER_GUEST_ALLOWED_HOSTS` and
 ///   `EMBER_GUEST_PUBLIC_URL` name the hosts guests use. See `guest_door`.
+///
+/// `ember-server __sandbox-run …` supervises a sandboxed command of the local node (see
+/// `ember_platform::sandbox`): dispatched before any runtime or logging starts, as in
+/// `ember-node`.
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+        // The local node's supervisor of a sandboxed command with placeholders.
+        std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
+    }
+    serve_main()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve_main() -> anyhow::Result<()> {
     let started = std::time::SystemTime::now();
     tracing_subscriber::fmt()
         .with_env_filter(

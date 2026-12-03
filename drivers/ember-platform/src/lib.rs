@@ -18,6 +18,8 @@
 //! - [`fs_kind`]: local disk or network share (SPEC FR-L31.24).
 //! - [`sandbox`]: running a command confined by a sandbox, per OS, and the file scope and
 //!   environment policy of sandboxed work (SPEC FR-X9l).
+//! - [`sandbox_linux`] (unix, feature `host`): the Linux enforcer, bubblewrap with codex-rs's
+//!   bind and mask layout.
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
 //! - [`socket`] (unix, feature `host`): the per-user unix socket directory and the length check before a bind
 //!   (SPEC FR-D3a).
@@ -51,6 +53,8 @@ pub mod machine;
 pub mod ports;
 #[cfg(feature = "host")]
 pub mod sandbox;
+#[cfg(all(unix, feature = "host"))]
+pub mod sandbox_linux;
 #[cfg(all(unix, feature = "host"))]
 pub mod socket;
 #[cfg(feature = "test-support")]

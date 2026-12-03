@@ -36,10 +36,15 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no
 ///   authentication; others use the local token as RFC 1929 password)
 ///
+/// `ember-node __sandbox-run …` supervises a sandboxed command (see `ember_platform::sandbox`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+        // The supervisor of a sandboxed command with placeholders: no runtime, no logging.
+        std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
+    }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
     ember_network::node_proto::keystore::install_from_env()?;
     if args.get(1).map(String::as_str) == Some("hub") {

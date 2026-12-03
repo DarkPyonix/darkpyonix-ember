@@ -415,6 +415,9 @@ pub fn AgentsScreenWith(
                                     Section::Network => NetworkSection(&computers, live.sample, compact),
                                     Section::Usage => UsageSection(&live, &bars, &usage_load, compact),
                                 }
+                                if let (Section::Harness, Some(ui)) = (cur_sec, ui.as_ref()) {
+                                    super::knowledge::MadeAgentsCard("agents", None, ui);
+                                }
                             }) };
                     } else {
                         // Desktop: navigation on the left and the remaining width for the body
@@ -429,6 +432,9 @@ pub fn AgentsScreenWith(
                                             Section::Profiles => ProfilesSection(&store, &live, compact),
                                             Section::Network => NetworkSection(&computers, live.sample, compact),
                                             Section::Usage => UsageSection(&live, &bars, &usage_load, compact),
+                                        }
+                                        if let (Section::Harness, Some(ui)) = (cur_sec, ui.as_ref()) {
+                                            super::knowledge::MadeAgentsCard("agents", None, ui);
                                         }
                                     }) };
                             }) };

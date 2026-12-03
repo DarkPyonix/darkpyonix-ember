@@ -212,7 +212,8 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermKill(_)
         | work::Kind::OseLaunch(_)
         | work::Kind::OseExtensionInstall(_)
-        | work::Kind::OseExtensionRemove(_)        | work::Kind::EditorSettingsGet(_)
+        | work::Kind::OseExtensionRemove(_)
+        | work::Kind::EditorSettingsGet(_)
         | work::Kind::EditorSettingsPut(_)
         | work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
@@ -225,7 +226,8 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::FsSetattr(_)
         | work::Kind::FsGlob(_)
         | work::Kind::FsGrep(_)
-        | work::Kind::FsWatch(_) => false,
+        | work::Kind::FsWatch(_)
+        | work::Kind::ServerCli(_) => false,
     }
 }
 
@@ -393,10 +395,12 @@ pub fn work_kind(work: &Work) -> Result<&work::Kind, Output> {
 pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::Kind, Output> {
     let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
-        (work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWatch(_), kind @ input::Kind::Cancel(_)) => {
-            Ok(kind)
-        }
-        (work::Kind::Exec(_), kind @ input::Kind::Exec(_)) => Ok(kind),
+        (
+            work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWatch(_) | work::Kind::ServerCli(_),
+            kind @ input::Kind::Cancel(_),
+        ) => Ok(kind),
+        (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
+        (work::Kind::ServerCli(_), kind @ input::Kind::ServerCliAnswer(_)) => Ok(kind),
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
@@ -444,6 +448,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::OseRelay(_) => "ose_relay",
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",
         work::Kind::OseExtensionRemove(_) => "ose_extension_remove",
+        work::Kind::ServerCli(_) => "server_cli",
     }
 }
 

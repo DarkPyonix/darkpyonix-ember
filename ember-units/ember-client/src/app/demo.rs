@@ -240,6 +240,13 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         status_path: None,
         state: Some(state.into()),
         detail: Some(detail.into()),
+        kind_detail: None,
+        version: None,
+    };
+    let skill = |id: &str, name: &str, detail: &str, def: ToolMode, projects: Lv, sessions: Lv| ToolEntry {
+        kind_detail: Some("skill".into()),
+        version: Some("1.0.0".into()),
+        ..tool(id, name, "on", detail, def, projects, &[], sessions)
     };
     const P1: &str = "demo-project";
     const P2: &str = "second-project";
@@ -269,6 +276,8 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
             tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
             tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
             tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
+            skill("pdf", "pdf", "스킬 · ~/.claude/skills/pdf", Allow, &[(P1, Allow)], &[]),
+            skill("gh-pr", "gh-pr", "스킬 · ~/.claude/skills/gh-pr", Ask, &[(P2, Deny)], &[("demo-s4", Allow)]),
         ],
     }
 }
@@ -398,6 +407,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 option: default_option(Harness::ClaudeCode),
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
+                chat_mode: crate::core::wire::ChatMode::Agent,
             },
             continue_session: None,
         },
@@ -745,6 +755,7 @@ fn record(
         account_reason: None,
         pinned: false,
         archived: false,
+        chat_mode: crate::core::wire::ChatMode::Agent,
     }
 }
 
@@ -1256,6 +1267,7 @@ impl DemoSource {
             rec.cwd = body.cwd.clone();
         }
         rec.model = body.model.clone();
+        rec.chat_mode = body.chat_mode;
         client.apply(Input::SessionLoaded(rec.clone()));
         // As the server does for a bypass session (FR-L16a).
         if body.mode.as_deref() == Some("bypass") {

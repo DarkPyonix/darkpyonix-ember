@@ -83,6 +83,8 @@ pub const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/server-token/rotate"),
     ("POST", "/api/sessions/{id}/approvals/{approval_id}"),
     ("PUT", "/api/sessions/{id}/approve-all"),
+    ("POST", "/api/tools/clis"),
+    ("PUT", "/api/tools/{kind}/{id}/access"),
 ];
 
 /// True when `template` matches `segs`. `{name}` matches one non-empty segment.

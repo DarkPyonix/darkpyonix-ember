@@ -77,6 +77,7 @@ fn new_session() -> NewSession {
         cwd: std::env::temp_dir(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 
@@ -206,7 +207,7 @@ async fn router_skips_a_limited_account_and_the_session_shows_why() {
             "Claude five_hour limit reached",
         )
         .unwrap();
-    let new = json!({"project": "acme", "agent": "scripted", "cwd": "/tmp"});
+    let new = json!({"project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": "/tmp"});
     let (st, body) = call(&app, "POST", "/api/sessions", Some(new.clone())).await;
     assert_eq!(st, StatusCode::CREATED, "{body}");
     let s: Value = serde_json::from_str(&body).unwrap();

@@ -41,7 +41,7 @@ async fn record(server: &Server, id: &str) -> wire::SessionRecord {
 async fn create_elsewhere(server: &Server, project: &str, title: &str) -> String {
     let r = server
         .request(Method::POST, "/api/sessions")
-        .json(&json!({ "project": project, "agent": "scripted", "cwd": std::env::temp_dir(), "title": title }))
+        .json(&json!({ "project": project, "agent": "scripted", "cwd": std::env::temp_dir(), "title": title, "chat_mode": "agent" }))
         .send()
         .await
         .unwrap();
@@ -158,6 +158,8 @@ async fn turn_with_approval_survives_push_restarts_without_loss_or_duplicates() 
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            chat_mode: wire::ChatMode::Agent,
+            agent_profile: None,
             account: None,
             mode: None,
             effort: None,
@@ -318,6 +320,8 @@ async fn metadata_and_assignment_reach_a_second_client_by_push() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            chat_mode: wire::ChatMode::Agent,
+            agent_profile: None,
             account: None,
             mode: None,
             effort: None,
@@ -397,6 +401,8 @@ async fn fr_l26_archive_and_delete_through_the_client() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: None,
+            chat_mode: wire::ChatMode::Agent,
+            agent_profile: None,
             account: None,
             mode: None,
             effort: None,

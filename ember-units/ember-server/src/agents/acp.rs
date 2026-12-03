@@ -211,7 +211,7 @@ pub enum EnvPolicy {
 }
 
 /// One configured ACP agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AcpConfig {
     /// The agent kind name sessions use (`"omp"`). See [`AcpName::valid`].
     pub name: String,
@@ -229,6 +229,21 @@ pub struct AcpConfig {
     pub env: Vec<(String, String)>,
     /// How much of the server's environment the process inherits (`Allowlist` for `gemini`).
     pub env_policy: EnvPolicy,
+}
+
+impl std::fmt::Debug for AcpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpConfig")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("model_args", &self.model_args)
+            .field("instructions_args", &self.instructions_args)
+            .field("version_args", &self.version_args)
+            .field("env_keys", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .field("env_policy", &self.env_policy)
+            .finish()
+    }
 }
 
 impl AcpConfig {
@@ -2130,6 +2145,7 @@ impl Host {
                     env: env.into_iter().collect(),
                     env_clear: false,
                     pty: None,
+                    server_clis: None,
                 };
                 let exec = work.exec(start).await.map_err(|e| RpcError::internal(format!("terminal/create: {e}")))?;
                 tokio::spawn(drive_node_terminal(term.clone(), exec));

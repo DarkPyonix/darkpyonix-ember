@@ -18,7 +18,7 @@ pub use crate::core::api::{
 };
 
 pub const TITLE: &str = "도구";
-pub const SUBTITLE: &str = "ember-server에 등록한 연동, MCP 서버, CLI · 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다";
+pub const SUBTITLE: &str = "ember-server에 등록한 연동, MCP 서버, CLI와 스킬 · 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다";
 pub const RULE_NOTE: &str = "세션에는 프로젝트, 에이전트, 세션 설정 가운데 가장 엄격한 값이 적용됩니다. 하나라도 차단이면 쓸 수 없고, 확인은 허용보다 앞섭니다. 요청 시 확인은 쓸 때마다 승인 대기로 묻습니다.";
 pub const SHEET_RULE: &str = "세션에는 세 단계 가운데 가장 엄격한 값이 적용됩니다. 하나라도 차단이면 차단, 확인은 허용보다 앞섭니다. 설정하지 않은 단계는 빠집니다.";
 /// The server card's note (mockup `.tl-srv-note`, FR-X8).
@@ -43,7 +43,7 @@ pub const SAMPLE_MARK: &str = "(예시)";
 /// The project settings section and the session card and sheet (mockup `psSection("도구 접근")`,
 /// `rpSec("tools")`, `taOpen`).
 pub const SCOPE_TITLE: &str = "도구 접근";
-pub const PROJECT_SCOPE_HINT: &str = "이 프로젝트의 세션이 쓰는 연동, MCP 서버, 서버 CLI. 에이전트와 세션 설정 가운데 가장 엄격한 값이 함께 적용됩니다";
+pub const PROJECT_SCOPE_HINT: &str = "이 프로젝트의 세션이 쓰는 연동, MCP 서버, CLI와 스킬. 에이전트와 세션 설정 가운데 가장 엄격한 값이 함께 적용됩니다";
 pub const PROJECT_SCOPE_INTRO: &str = "누르면 바로 적용됩니다. 같은 값을 다시 누르면 설정을 지우고 기본값을 따릅니다. 에이전트와 세션별 설정은 도구 화면에서 봅니다.";
 pub const SESSION_SCOPE_INTRO: &str = "이 대화에만 적용합니다. 실제 적용 값은 프로젝트, 에이전트, 이 세션 설정 가운데 가장 엄격한 값입니다. 프로젝트나 에이전트가 차단하거나 확인으로 정한 도구는 여기서 더 느슨하게 풀 수 없습니다. 같은 값을 다시 누르면 설정을 지웁니다.";
 pub const SESSION_FOLLOWS: &str = "이 세션은 프로젝트와 에이전트 설정을 따릅니다";
@@ -52,13 +52,105 @@ pub const SESSION_OPEN: &str = "설정";
 pub const SESSION_TOOLS_BUTTON: &str = "이 세션의 도구 접근";
 pub const OPEN_IN_TOOLS: &str = "도구 화면에서 보기";
 
+/// The CLI & Skill section's title (FR-S18, INTENT D59), the same in both languages.
+pub const KIND_CLI_SKILL: &str = "CLI & Skill";
+/// The kind pills on a CLI & Skill row (mockup `.tl-kind`).
+pub const PILL_CLI: &str = "CLI";
+pub const PILL_SKILL: &str = "Skill";
+/// The register button and its sheet's title, the CLI / Skill switch and its fields (mockup
+/// `tlAddOpen`).
+pub const ADD_LABEL: &str = "CLI 또는 Skill 등록";
+pub const ADD_SUBTITLE: &str = "ember-server";
+pub const FIELD_COMMAND: &str = "명령 이름";
+pub const FIELD_PATH: &str = "서버의 경로";
+pub const FIELD_SKILL_DIR: &str = "스킬 폴더 (SKILL.md)";
+pub const ADD_CLI_INTRO: &str = "서버의 설치와 로그인으로 실행합니다. 노드 터미널에서 이 이름을 부르면 서버에서 실행하고 입력과 출력을 중계합니다.";
+pub const ADD_SKILL_INTRO: &str = "스킬은 서버에 한 번 등록하고, 허용된 세션의 에이전트에 전달합니다. 노드 터미널로 중계하지 않습니다.";
+pub const REGISTER: &str = "등록";
+pub const CANCEL: &str = "취소";
+pub const REGISTER_FAILED: &str = "등록하지 못했습니다";
+/// The skill row's access sheet intro (mockup `tlAccessBody`).
+pub const SKILL_INTRO: &str = "ember-server에 등록한 스킬입니다. 허용된 세션의 에이전트에만 전달하고, 노드 터미널로 중계하지 않습니다.";
+/// The recommended-skill spot of a CLI's access sheet. How the list is kept is not decided (owner
+/// 2026-11-30, #1242), so this is a static notice and never a list.
+pub const REC_SKILLS_HEAD: &str = "추천 스킬";
+pub const REC_SKILLS_PILL: &str = "미정";
+pub const REC_SKILLS_NOTE: &str = "추천 스킬 목록: 관리 방식 미정 (#1242). CLI를 설치하면 함께 쓸 스킬을 여기에 보여 줍니다.";
 /// The section title of a kind (mockup `TL_KIND`).
 pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
         ToolKind::Integration => "연동",
         ToolKind::McpServer => "MCP 서버",
-        ToolKind::Cli => "서버 CLI",
+        ToolKind::Cli => KIND_CLI_SKILL,
     }
+}
+
+/// The pill of a CLI & Skill row: `CLI` or `Skill`; none for another kind.
+pub fn kind_pill(kind: ToolKind, e: &ToolEntry) -> Option<&'static str> {
+    (kind == ToolKind::Cli).then(|| if is_skill(kind, e) { PILL_SKILL } else { PILL_CLI })
+}
+
+/// The access sheet's subtitle (mockup `TL_KIND[kind][0] + " · " + t.sub`): the kind, and for a
+/// CLI & Skill row its pill and version, e.g. `CLI & Skill · Skill · 1.0.0`.
+pub fn sheet_subtitle(kind: ToolKind, e: &ToolEntry) -> String {
+    match kind_pill(kind, e) {
+        Some(pill) => match e.version.as_deref().filter(|v| !v.is_empty()) {
+            Some(v) => format!("{KIND_CLI_SKILL} · {pill} · {v}"),
+            None => format!("{KIND_CLI_SKILL} · {pill}"),
+        },
+        None => kind_label(kind).to_string(),
+    }
+}
+
+/// The access sheet's first line for a row: a skill has its own, otherwise the kind's.
+pub fn entry_intro(kind: ToolKind, e: &ToolEntry) -> &'static str {
+    if is_skill(kind, e) { SKILL_INTRO } else { kind_intro(kind) }
+}
+
+/// Whether the access sheet carries the recommended-skill notice: a CLI row, not a skill.
+pub fn shows_rec_skills(kind: ToolKind, e: &ToolEntry) -> bool {
+    kind == ToolKind::Cli && !is_skill(kind, e)
+}
+
+/// The CLI & Skill section's line (mockup `tlCliSection`): the counts, then what registering does.
+pub fn cli_section_hint(rows: &[ToolEntry]) -> String {
+    let skills = rows.iter().filter(|e| is_skill(ToolKind::Cli, e)).count();
+    format!(
+        "CLI {}개 · Skill {}개 · ember-server에 한 번 등록하고, 프로젝트, 에이전트, 세션마다 쓸 수 있는지 정합니다",
+        rows.len() - skills,
+        skills
+    )
+}
+
+/// What the register sheet sends (mockup `tlAddOpen`), or `None` while a field is empty. A CLI
+/// is its command name and optional server path; a skill is its folder, named by the folder's
+/// last part. The id is that name in lowercase with other characters as `-`; a skill's has
+/// `-skill` after it so a CLI and a skill of one name stay apart.
+pub fn registration(skill: bool, command: &str, path: &str) -> Option<crate::core::api::RegisterCli> {
+    let (command, path) = (command.trim(), path.trim());
+    let name = if skill {
+        path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
+    } else {
+        command.to_string()
+    };
+    let mut id: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    id = id.trim_matches('-').to_string();
+    if id.is_empty() || (skill && path.is_empty()) {
+        return None;
+    }
+    if skill {
+        id.push_str("-skill");
+    }
+    Some(crate::core::api::RegisterCli {
+        id,
+        command: name.clone(),
+        name,
+        server_path: (!path.is_empty()).then(|| path.to_string()),
+        kind_detail: if skill { "skill" } else { "cli" },
+    })
 }
 
 /// The line under a section title (mockup `tlSecHead`).
@@ -66,7 +158,7 @@ pub fn kind_hint(kind: ToolKind) -> &'static str {
     match kind {
         ToolKind::Integration => "외부 신호가 팀원의 일이 됩니다",
         ToolKind::McpServer => "ember-server가 띄우고 허용된 세션의 에이전트 CLI에 붙입니다",
-        ToolKind::Cli => "ember-server에 설치하고 로그인한 명령 · 노드 터미널에서 부르면 서버에서 실행합니다",
+        ToolKind::Cli => "서버에 설치하고 로그인한 CLI와 에이전트 스킬 · CLI는 노드 터미널에서 부르면 서버에서 실행합니다",
     }
 }
 
@@ -303,6 +395,10 @@ pub struct ToolRow {
     pub github_card: bool,
     /// A server CLI runs on the server, its I/O relayed to the node terminal (FR-X8).
     pub relayed: bool,
+    /// An agent skill, not a command (FR-S18): it is handed to the agent, never relayed.
+    pub skill: bool,
+    /// The `CLI` or `Skill` pill of a CLI & Skill row.
+    pub pill_kind: Option<&'static str>,
 }
 
 /// Whether a row is the GitHub integration (its id, or the status path the server gives it).
@@ -314,7 +410,13 @@ pub fn tool_name(e: &ToolEntry) -> String {
     if e.name.is_empty() { e.id.clone() } else { e.name.clone() }
 }
 
+/// Whether a CLI & Skill row is a skill (`kind_detail` is `skill`).
+pub fn is_skill(kind: ToolKind, e: &ToolEntry) -> bool {
+    kind == ToolKind::Cli && e.kind_detail.as_deref() == Some("skill")
+}
+
 pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
+    let skill = is_skill(kind, e);
     ToolRow {
         kind,
         id: e.id.clone(),
@@ -327,7 +429,9 @@ pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
         agent_exceptions: e.access.agents.iter().map(|(g, m)| (agent_name(g), *m)).collect(),
         session_exceptions: e.access.sessions.iter().map(|(s, m)| (dir.session_name(s), *m)).collect(),
         github_card: is_github(kind, e),
-        relayed: kind == ToolKind::Cli,
+        relayed: kind == ToolKind::Cli && !skill,
+        skill,
+        pill_kind: kind_pill(kind, e),
     }
 }
 
@@ -336,7 +440,7 @@ pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
 pub struct ToolSection {
     pub kind: ToolKind,
     pub title: &'static str,
-    pub hint: &'static str,
+    pub hint: String,
     pub rows: Vec<ToolRow>,
 }
 
@@ -366,7 +470,7 @@ pub fn filter_chips(c: &ToolsCatalog) -> Vec<(Filter, String)> {
     v
 }
 
-/// The sections in the screen's order (연동, MCP 서버, 서버 CLI), each with the server's rows in
+/// The sections in the screen's order (연동, MCP 서버, CLI & Skill), each with the server's rows in
 /// the server's order. Every section is shown under 전체, even an empty one, so the kinds stay
 /// where the reader expects them.
 pub fn sections(c: &ToolsCatalog, dir: &Directory, filter: Filter) -> Vec<ToolSection> {
@@ -376,7 +480,7 @@ pub fn sections(c: &ToolsCatalog, dir: &Directory, filter: Filter) -> Vec<ToolSe
         .map(|kind| ToolSection {
             kind,
             title: kind_label(kind),
-            hint: kind_hint(kind),
+            hint: if kind == ToolKind::Cli { cli_section_hint(c.of(kind)) } else { kind_hint(kind).to_string() },
             rows: c.of(kind).iter().map(|e| row(kind, e, dir)).collect(),
         })
         .collect()
@@ -736,7 +840,7 @@ mod tests {
         let kinds: Vec<_> = s.iter().map(|x| x.kind).collect();
         assert_eq!(kinds, [ToolKind::Integration, ToolKind::McpServer, ToolKind::Cli]);
         let titles: Vec<_> = s.iter().map(|x| x.title).collect();
-        assert_eq!(titles, ["연동", "MCP 서버", "서버 CLI"]);
+        assert_eq!(titles, ["연동", "MCP 서버", "CLI & Skill"]);
         let ids: Vec<_> = s[0].rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["github", "slack"]);
         assert!(s.iter().all(|sec| sec.rows.iter().all(|r| r.kind == sec.kind)));
@@ -779,9 +883,55 @@ mod tests {
     }
 
     #[test]
+    fn fr_s18_the_cli_kind_is_titled_cli_and_skill_and_skill_rows_are_not_relayed() {
+        assert_eq!(kind_label(ToolKind::Cli), "CLI & Skill");
+        let mut c = catalog();
+        c.clis.push(ToolEntry { kind_detail: Some("skill".into()), ..entry("pdf", "pdf", Ask, &[], &[], &[]) });
+        let s = sections(&c, &dir(), Filter::Only(ToolKind::Cli));
+        assert_eq!(s[0].title, "CLI & Skill");
+        let ids: Vec<_> = s[0].rows.iter().map(|r| (r.id.as_str(), r.skill, r.relayed)).collect();
+        assert_eq!(ids, [("gh", false, true), ("pdf", true, false)], "a skill has access like a CLI but is not run on the server");
+        assert_eq!(s[0].rows[1].default_line, "기본값 요청 시 확인");
+        assert!(chips_of(&c).contains(&"CLI & Skill 2".to_string()));
+    }
+
+    #[test]
+    fn fr_s18_pills_subtitle_and_section_line_follow_the_mockup() {
+        let mut c = catalog();
+        c.clis.push(ToolEntry { kind_detail: Some("skill".into()), version: Some("1.0.0".into()), ..entry("pdf", "pdf", Ask, &[], &[], &[]) });
+        let s = sections(&c, &dir(), Filter::Only(ToolKind::Cli));
+        assert_eq!(s[0].rows[0].pill_kind, Some("CLI"));
+        assert_eq!(s[0].rows[1].pill_kind, Some("Skill"));
+        assert_eq!(sections(&c, &dir(), Filter::All)[0].rows[0].pill_kind, None);
+        assert!(s[0].hint.starts_with("CLI 1개 · Skill 1개 · ember-server에 한 번 등록하고"));
+        assert_eq!(sheet_subtitle(ToolKind::Cli, &c.clis[1]), "CLI & Skill · Skill · 1.0.0");
+        assert_eq!(sheet_subtitle(ToolKind::McpServer, &c.mcp_servers[0]), "MCP 서버");
+        assert!(shows_rec_skills(ToolKind::Cli, &c.clis[0]) && !shows_rec_skills(ToolKind::Cli, &c.clis[1]));
+        assert_eq!(entry_intro(ToolKind::Cli, &c.clis[1]), SKILL_INTRO);
+        assert!(REC_SKILLS_NOTE.contains("관리 방식 미정 (#1242)"));
+        assert_eq!((ADD_LABEL, FIELD_COMMAND, FIELD_PATH, FIELD_SKILL_DIR), ("CLI 또는 Skill 등록", "명령 이름", "서버의 경로", "스킬 폴더 (SKILL.md)"));
+    }
+
+    #[test]
+    fn fr_s18_registration_maps_the_sheet_fields_to_the_request() {
+        let cli = registration(false, " gh ", "/opt/homebrew/bin/gh").unwrap();
+        assert_eq!((cli.id.as_str(), cli.command.as_str(), cli.kind_detail), ("gh", "gh", "cli"));
+        assert_eq!(cli.server_path.as_deref(), Some("/opt/homebrew/bin/gh"));
+        assert_eq!(registration(false, "gh", "").unwrap().server_path, None);
+        let skill = registration(true, "", "~/.ember/skills/pr-review/").unwrap();
+        assert_eq!((skill.id.as_str(), skill.name.as_str(), skill.kind_detail), ("pr-review-skill", "pr-review", "skill"));
+        assert!(registration(false, "  ", "/x").is_none());
+        assert!(registration(true, "", "").is_none());
+    }
+
+    fn chips_of(c: &ToolsCatalog) -> Vec<String> {
+        filter_chips(c).into_iter().map(|(_, l)| l).collect()
+    }
+
+    #[test]
     fn fr_l38_filter_chips_count_each_kind() {
         let chips: Vec<String> = filter_chips(&catalog()).into_iter().map(|(_, l)| l).collect();
-        assert_eq!(chips, ["전체", "연동 2", "MCP 서버 1", "서버 CLI 1"]);
+        assert_eq!(chips, ["전체", "연동 2", "MCP 서버 1", "CLI & Skill 1"]);
     }
 
     #[test]
@@ -994,7 +1144,7 @@ mod tests {
         let c = crate::app::demo::tools_catalog();
         assert_eq!(c.integrations.len(), 6);
         assert_eq!(c.mcp_servers.len(), 4);
-        assert_eq!(c.clis.len(), 5);
+        assert_eq!(c.clis.len(), 7);
         let gh = &c.integrations[0];
         assert_eq!(gh.id, "github");
         assert!(gh.status_path.is_some());
@@ -1011,7 +1161,7 @@ mod tests {
     #[test]
     fn nfr_l4_tools_text_has_no_em_dash_and_no_plain_da_endings() {
         let mut all: Vec<&str> = vec![
-            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
+            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_PILL, REC_SKILLS_NOTE, REGISTER_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
             SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON,

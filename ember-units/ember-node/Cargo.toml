@@ -17,7 +17,8 @@ base64 = "0.22"
 # registering this computer to the user's account (SPEC FR-N2). `node-client`: the node API's
 # messages, the key store, the enrolment seal and the typed client `ember-term` and the API tests
 # use (SPEC FR-D1, #1182). `work`: the work the server sends this node, and its framing
-# (SPEC FR-X9a).
+# (SPEC FR-X9a), and the server CLI
+# calls its shims make (SPEC FR-X8).
 ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
 # The platform driver (SPEC FR-D3, #1178): PTY and keeper, exec, fs helpers, fs kind, env, ports.
 ember-platform = { path = "../../drivers/ember-platform" }

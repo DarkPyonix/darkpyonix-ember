@@ -458,6 +458,10 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsWrite(_)
         | work::Kind::FsPwrite(_)
         | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
+        // A server CLI call goes from the node to the server (FR-X8), never the other way.
+        work::Kind::ServerCli(_) => {
+            wire::refused(RefusalCode::WrongDirection, "the node does not carry out server_cli work".to_string())
+        }
     }
 }
 

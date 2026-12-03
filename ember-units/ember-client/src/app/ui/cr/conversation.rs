@@ -812,6 +812,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
         &model::account_labels(&ui.live.accounts.get()),
     );
     let busy = model::is_busy(status);
+    let chat_mode = record.chat_mode;
+    let record_cwd = record.cwd.clone();
     let mut meta = vec![record.project.clone(), record.agent.clone()];
     meta.push(account.unwrap_or_else(|| "서버 로그인".into()));
     if let Some(m) = &record.model {
@@ -977,9 +979,16 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                             Some(1),
                                         );
                                     }) };
+                                // FR-L42: 지식 or 에이전트 in the top bar.
+                                super::components::ChatBadge(chat_mode);
                                 StatusIndicator(status);
                                 ConversationActionsMenu(&sid);
                             }) };
+                    }
+
+                    // FR-L42, FR-S19 (3): a 지식 conversation says what it is and makes agents.
+                    if chat_mode == crate::core::wire::ChatMode::Knowledge {
+                        super::knowledge::KnowledgeStrip(&sid, &title, &record_cwd);
                     }
 
                     if let Some(text) = ko::approve_all_banner(approve_all) {
@@ -1311,6 +1320,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                         )
                                                     },
                                                 );
+                                                // FR-L42: the project and device are fixed for the
+                                                // session, so they are read-only chips (icons only on a phone).
+                                                super::session::FixedChips(&sid, is_phone);
                                                 // The chips share what the row leaves after the
                                                 // attach and send buttons and shorten their labels
                                                 // (ellipsis) in it, so the send or stop button keeps
@@ -2366,7 +2378,31 @@ pub(crate) fn empty_transcript_text(status: LauncherStatus, last_seq: i64) -> &'
 
 #[cfg(test)]
 mod tests {
+    /// FR-L42: in a conversation the project and device chips are read-only (no press, no
+    /// chevron) and sit before the model and mode chips; on a phone they are icons only.
+    #[test]
+    fn fr_l42_the_conversation_composer_has_read_only_project_and_device_chips() {
+        let src = include_str!("conversation.rs").split("mod tests {").next().unwrap();
+        let fixed = src.find("super::session::FixedChips(&sid, is_phone)").expect("fixed chips in the row");
+        assert!(fixed < src.find("super::session::ModeChip(&sid, is_phone)").unwrap());
+        let chips = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let ro = chips.split("fn ReadOnlyChip(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(!ro.contains("Clickable") && !ro.contains("CHEVRON"), "read-only: no press, no chevron");
+        assert!(ro.contains("icon_only"), "icons only at 390");
+        assert!(chips.contains("FixedChips(session: &str, icon_only: bool)"));
+    }
+
     use super::*;
+
+    /// FR-L42: the conversation's top bar names its mode, 지식 or 에이전트.
+    #[test]
+    fn fr_l42_the_conversation_top_bar_shows_the_chat_mode() {
+        let prod = include_str!("conversation.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("super::components::ChatBadge(chat_mode);"));
+        // The strip, its button, the sheet and the list are `cr/knowledge.rs` (FR-S19 (3)).
+        assert!(prod.contains("super::knowledge::KnowledgeStrip(&sid, &title, &record_cwd);"));
+    }
+
     use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
     use compose_rust::{
         EventPayload, Host, Recomposer, WindowHeightClass, WindowSizeClass, Composable,

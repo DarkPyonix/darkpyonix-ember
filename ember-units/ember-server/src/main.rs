@@ -303,6 +303,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let computer_registry = Registry::new(store.clone());
     let browser_egress_store: Arc<dyn ember_server::browser::EgressStore> = store.clone();
     let store_for_mcp = store.clone();
+    let store_for_tools = store.clone();
     let store_for_channels = store.clone();
     let store_for_guest = store.clone();
     let store_for_editor = store.clone();
@@ -310,6 +311,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
     let sessions = Sessions::new(store, adapters);
+    // The reference files of agents made from a 지식 conversation (FR-S19 (3)).
+    sessions.set_reference_dir(ember_server::runtime_dir::runtime_dir(&data_dir).join("knowledge-reference"));
     // Per-harness memory limits stored by the settings API (FR-L20, FR-S8).
     sessions.load_settings();
     accounts.install(&sessions);
@@ -505,6 +508,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // The central MCP registry (FR-A7): after the browser hook, so its server keeps its name.
     let mcp = McpRegistry::open(store_for_mcp.clone(), &data_dir)?;
     mcp.install(&sessions);
+    // Registered skills the session's access allows (FR-S18).
+    ember_server::skills::install(store_for_mcp.clone(), &sessions, ember_server::runtime_dir::runtime_dir(&data_dir));
 
     // Sign in with ChatGPT (FR-U4): self-hosted only; the loopback callback is served below.
     let chatgpt = ember_server::chatgpt::ChatGpt::new(
@@ -653,6 +658,9 @@ async fn serve_main() -> anyhow::Result<()> {
         .filter(|d| d.auto_close)
         .map(|d| ember_server::enrol_door::DoorGate::new(d.clone(), enrol.clone()));
     let enrol_app = enrol_door.as_ref().filter(|d| !d.auto_close).map(|d| d.app(enrol.clone()));
+    // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
+    let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
+    let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -668,6 +676,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
+        .merge(ember_server::api::tools::router(store_for_tools, mcp.clone()))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::a2a::api::router(a2a))
@@ -710,6 +719,8 @@ async fn serve_main() -> anyhow::Result<()> {
     let local_app = app
         .merge(devices::api::router(devices.clone()))
         .merge(antigravity::router(agy_hooks))
+        .merge(mcp_calls)
+        .merge(skill_calls)
         .merge(ember_server::hub::api::admin_router(hub.clone(), computers.clone()))
         // FR-C1: minting an enrol code is an admin act, local and token-protected only. There is
         // no redeem route (docs/design/COMPUTERS.md, "Adding a computer with an enrol code").

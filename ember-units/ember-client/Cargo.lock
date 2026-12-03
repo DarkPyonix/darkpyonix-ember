@@ -1639,6 +1639,7 @@ dependencies = [
  "tao",
  "tokio",
  "velopack",
+ "windows-sys 0.61.2",
  "wry",
 ]
 

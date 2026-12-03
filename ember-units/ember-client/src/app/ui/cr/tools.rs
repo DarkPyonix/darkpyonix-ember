@@ -1,6 +1,6 @@
 //! compose-rust Tools screen (FR-L38, #1181, INTENT D58; mockup `tools.html`, `tools.js`,
 //! `toolacc.js`, `tools.css`, `toolacc.css`): the server's Tools section (`FR-S14`,
-//! `GET /api/tools`) in three sections (연동, MCP 서버, 서버 CLI), each tool with its default and
+//! `GET /api/tools`) in three sections (연동, MCP 서버, CLI & Skill), each tool with its default and
 //! its project, agent and session settings, and an access sheet that edits one scoped mode
 //! (`PUT /api/tools/{kind}/{id}/access`). Only the owner edits; another member sees the sheet
 //! read-only. A server CLI is marked as run on the server and relayed to the node terminal
@@ -30,7 +30,7 @@ use compose_rust::ui::Modifier;
 use compose_rust::Alignment;
 
 use super::components::{
-    AppButton, ButtonKind, Choice, ChoiceButton, EmberCard, EmberSheetSized, FilterChip, InsetPanel, Label, Pill,
+    AppButton, ButtonKind, Choice, ChoiceButton, EmberCard, EmberField, EmberSheetSized, FieldOptions, FilterChip, InsetPanel, Label, Pill,
     PillTone, SheetTitle, SHEET_WIDTH_DEFAULT,
 };
 use super::home::{Cols, Part, Tile};
@@ -207,6 +207,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
     let filter = remember(|| mutable_state_of(filter_from_env()));
     let sheet = remember(|| mutable_state_of(initial_sheet()));
     let error = remember(|| mutable_state_of(None::<String>));
+    let add = remember(|| mutable_state_of(false));
     let held = catalog.get();
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad), {
@@ -229,7 +230,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                     ServerCard(c);
                     FilterBar(c, filter.clone());
                     for section in sections(c, &dir, filter.get()) {
-                        Section(ui, &section, &dir, window.width_dp, sheet.clone());
+                        Section(ui, &section, &dir, window.width_dp, sheet.clone(), editable.then(|| add.clone()));
                     }
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         NavIcon(super::shell::ICON_INFO_SVG, p.muted.to_argb(), 16.0);
@@ -239,6 +240,9 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
             }
         }) };
     }) };
+    if add.get() && editable {
+        RegisterSheet(catalog.clone(), error.clone(), add.clone(), sample);
+    }
     if let (Load::Ready(c), Some(target)) = (&held, sheet.get()) {
         if let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id) {
             AccessSheet(entry, &target, &dir, editable, sample, catalog.clone(), error.clone(), sheet.clone());
@@ -258,7 +262,7 @@ fn ServerCard(c: &ToolsCatalog) {
             Label(SERVER_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), None);
             Label(
                 &format!(
-                    "연동 연결 {}/{} · MCP 사용 가능 {}/{} · 서버 CLI {}",
+                    "연동 연결 {}/{} · MCP 사용 가능 {}/{} · CLI & Skill {}",
                     on(c.integrations.as_slice()),
                     c.integrations.len(),
                     on(c.mcp_servers.as_slice()),
@@ -274,7 +278,7 @@ fn ServerCard(c: &ToolsCatalog) {
     });
 }
 
-/// `.tl-filter`: 전체, 연동 N, MCP 서버 N, 서버 CLI N.
+/// `.tl-filter`: 전체, 연동 N, MCP 서버 N, CLI & Skill N.
 fn FilterBar(c: &ToolsCatalog, filter: MutableState<Filter>) {
     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
         for (f, label) in filter_chips(c) {
@@ -286,11 +290,18 @@ fn FilterBar(c: &ToolsCatalog, filter: MutableState<Filter>) {
 
 /// One kind's section: its head, then its rows (integrations as cards, the GitHub card first and
 /// wide; MCP servers and CLIs as rows of one card).
-fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, width_dp: f32, sheet: MutableState<Option<SheetTarget>>) {
+fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, width_dp: f32, sheet: MutableState<Option<SheetTarget>>, add: Option<MutableState<bool>>) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-        Label(s.title, Fs::Lg, Weight::Semibold, None, Some(1));
-        Label(s.hint, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            Label(s.title, Fs::Lg, Weight::Semibold, None, Some(1));
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+            // The register button (mockup `data-tladd="cli"`), owner only.
+            if let (ToolKind::Cli, Some(open)) = (s.kind, add.clone()) {
+                AppButton(ADD_LABEL, None, ButtonKind::Default, true, true, false, move || open.set(true));
+            }
+        }) };
+        Label(&s.hint, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
         if s.rows.is_empty() {
             Label(EMPTY_SECTION, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
         } else if s.kind == ToolKind::Integration {
@@ -347,7 +358,12 @@ fn ToolBody(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-            Label(&r.name, Fs::Md, Weight::Semibold, None, Some(1));
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
+                Label(&r.name, Fs::Md, Weight::Semibold, None, Some(1));
+                if let Some(k) = r.pill_kind {
+                    Pill(k, PillTone::Grey, true);
+                }
+            }) };
             if let Some(d) = &r.detail {
                 Label(d, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             }
@@ -547,11 +563,20 @@ fn AccessSheet(
     let chrome = super::components::SHEET_HEADER_CHROME_H;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, chrome);
     let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
-    let title = SheetTitle { text: &name, subtitle: Some(kind_label(target.kind)) };
+    let subtitle = sheet_subtitle(target.kind, entry);
+    let title = SheetTitle { text: &name, subtitle: Some(&subtitle) };
     EmberSheetSized(title, true, SHEET_WIDTH_DEFAULT, false, close, None, || {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
-                Label(kind_intro(target.kind), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                Label(entry_intro(target.kind, entry), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                if shows_rec_skills(target.kind, entry) {
+                    // A static notice: how the recommended-skill list is kept is not decided (#1242).
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                        Label(REC_SKILLS_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
+                        Pill(REC_SKILLS_PILL, PillTone::Orange, true);
+                    }) };
+                    Label(REC_SKILLS_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                }
                 if !editable {
                     Label(READ_ONLY_NOTE, Fs::Sm, Weight::Medium, Some(paint(p.orange.strong)), Some(2));
                 }
@@ -606,6 +631,113 @@ fn AccessSheet(
             }) };
         }) };
     });
+}
+
+/// The register sheet (mockup `tlAddOpen`): a CLI / Skill switch, the fields of the chosen kind
+/// and 등록, which sends `POST /api/tools/clis` and reads the list again.
+fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>>, open: MutableState<bool>, sample: bool) {
+    let p = ember_theme().palette;
+    let skill = remember(|| mutable_state_of(false));
+    let command = remember(|| mutable_state_of(String::new()));
+    let path = remember(|| mutable_state_of(String::new()));
+    let is_skill = skill.get();
+    let close = {
+        let o = open.clone();
+        move || o.set(false)
+    };
+    let w = crate::app::ui::window_size::current_window_size();
+    let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H);
+    let title = SheetTitle { text: ADD_LABEL, subtitle: Some(ADD_SUBTITLE) };
+    EmberSheetSized(title, true, SHEET_WIDTH_DEFAULT, false, close, None, || {
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
+                { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
+                    let s = skill.clone();
+                    FilterChip(PILL_CLI, !is_skill, move || s.set(false));
+                    let s = skill.clone();
+                    FilterChip(PILL_SKILL, is_skill, move || s.set(true));
+                }) };
+                if is_skill {
+                    Label(FIELD_SKILL_DIR, Fs::Sm, Weight::Medium, None, Some(1));
+                    let v = path.clone();
+                    EmberField(FieldOptions {
+                        fill_max_width: true,
+                        placeholder: "~/.ember/skills/pr-review".to_string(),
+                        on_value_change: Some(Box::new(move |t| v.set(t))),
+                        ..Default::default()
+                    });
+                    Label(ADD_SKILL_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                } else {
+                    Label(FIELD_COMMAND, Fs::Sm, Weight::Medium, None, Some(1));
+                    let v = command.clone();
+                    EmberField(FieldOptions {
+                        fill_max_width: true,
+                        placeholder: "gh".to_string(),
+                        on_value_change: Some(Box::new(move |t| v.set(t))),
+                        ..Default::default()
+                    });
+                    Label(FIELD_PATH, Fs::Sm, Weight::Medium, None, Some(1));
+                    let v = path.clone();
+                    EmberField(FieldOptions {
+                        fill_max_width: true,
+                        placeholder: "/opt/homebrew/bin/gh".to_string(),
+                        on_value_change: Some(Box::new(move |t| v.set(t))),
+                        ..Default::default()
+                    });
+                    Label(ADD_CLI_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                    Label(REC_SKILLS_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
+                    Pill(REC_SKILLS_PILL, PillTone::Orange, true);
+                    Label(REC_SKILLS_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                }
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterEnd, modifier = Modifier::new().fill_max_width(), {
+                    let o = open.clone();
+                    AppButton(CANCEL, None, ButtonKind::Default, true, true, false, move || o.set(false));
+                    let (o, c, e) = (open.clone(), catalog.clone(), error.clone());
+                    let (cmd, pth) = (command.clone(), path.clone());
+                    AppButton(REGISTER, None, ButtonKind::Primary, true, true, false, move || {
+                        if let Some(body) = registration(is_skill, &cmd.get_untracked(), &pth.get_untracked()) {
+                            register(c.clone(), e.clone(), body, sample);
+                            o.set(false);
+                        }
+                    });
+                }) };
+            }) };
+        }) };
+    });
+}
+
+/// Send a registration, then read the list again. The demo adds the row to its sample list.
+fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, body: crate::core::api::RegisterCli, sample: bool) {
+    error.set(None);
+    if sample {
+        if let Load::Ready(mut c) = catalog.get_untracked() {
+            c.clis.push(ToolEntry {
+                id: body.id.clone(),
+                name: body.name.clone(),
+                detail: body.server_path.clone(),
+                kind_detail: Some(body.kind_detail.to_string()),
+                ..Default::default()
+            });
+            catalog.set(Load::Ready(c));
+        }
+        return;
+    }
+    let Some(s) = try_services() else {
+        error.set(Some(REGISTER_FAILED.to_string()));
+        return;
+    };
+    run_shared(
+        async move { s.client.api().register_cli(&body).await.map_err(|e| (e.is_owner_required(), e.to_string())) },
+        move |r| match r {
+            Ok(()) => load(catalog, false),
+            Err((owner, text)) => {
+                if owner {
+                    super::notice::post(text.clone());
+                }
+                error.set(Some(format!("{REGISTER_FAILED}: {text}")));
+            }
+        },
+    );
 }
 
 /// One press on a control of `target`: what it sends, applied at once and sent (nothing in the
@@ -826,7 +958,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(tools_probe);
-        for want in ["도구", "연동", "MCP 서버", "서버 CLI", "Playwright", "kubectl", "Slack", "기본값 요청 시 확인", "접근 권한", "demo-project 허용", RULE_NOTE] {
+        for want in ["도구", "연동", "MCP 서버", "CLI & Skill", "Playwright", "kubectl", "Slack", "기본값 요청 시 확인", "접근 권한", "demo-project 허용", RULE_NOTE] {
             assert!(text.contains(want), "{want}");
         }
         // Agent and session settings show on the rows (FR-S14's three levels).
@@ -834,6 +966,8 @@ mod tests {
         assert!(text.contains("세션 릴리스 노트 초안 확인"), "github's demo-s4 setting, by name");
         // FR-X8: server CLIs run on the server, relayed to the node terminal.
         assert!(text.contains(SERVER_NOTE) && text.contains(RELAY_NOTE));
+        // FR-S18: the same section holds skills, each marked as handed to the agent.
+        assert!(text.contains("gh-pr") && text.contains("Skill") && text.contains("CLI 5개 · Skill 2개"));
         // The GitHub row carries the FR-L35 card, marked as a sample in the demo.
         assert!(text.contains(GITHUB_NAME));
         assert!(text.contains("(예시)"));
@@ -913,7 +1047,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(project_list_probe);
-        for want in [PROJECT_SCOPE_INTRO, "연동 6", "MCP 서버 4", "서버 CLI 5", "GitHub", "kubectl", "허용 설정", "설정 안 함 · 기본값 차단", OPEN_IN_TOOLS] {
+        for want in [PROJECT_SCOPE_INTRO, "연동 6", "MCP 서버 4", "CLI & Skill 7", "GitHub", "kubectl", "허용 설정", "설정 안 함 · 기본값 차단", OPEN_IN_TOOLS] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }

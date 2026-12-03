@@ -196,7 +196,7 @@ async fn fr_s12_non_owner_routes_keep_working_with_the_token() {
     }
     let cwd = f.dir.path().display().to_string();
     let got =
-        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "cwd": cwd })))
+        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": cwd })))
             .await;
     assert_eq!(got.0, StatusCode::CREATED, "{got:?}");
     let id = got.1["id"].as_str().unwrap().to_string();
@@ -220,7 +220,7 @@ async fn fr_s12_voiding_a_key_stops_future_authority_only() {
     let f = fx();
     let cwd = f.dir.path().display().to_string();
     let got =
-        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "cwd": cwd })))
+        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": cwd })))
             .await;
     assert_eq!(got.0, StatusCode::CREATED, "{got:?}");
     let id = got.1["id"].as_str().unwrap().to_string();
@@ -416,6 +416,7 @@ fn constant_path(expr: &str) -> Option<&'static str> {
         "super::oauth::CALLBACK_PATH" => Some(ember_server::chatgpt::oauth::CALLBACK_PATH),
         "JOIN_ROUTE.1" => Some(ember_server::guest_door::JOIN_ROUTE.1),
         "ENROL_REDEEM_PATH" => Some(ember_server::enrol_door::ENROL_REDEEM_PATH),
+        "CALLS_PATH" => Some(ember_server::skills::CALLS_PATH),
         _ => None,
     }
 }

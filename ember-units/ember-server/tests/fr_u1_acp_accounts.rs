@@ -71,6 +71,7 @@ fn new_session(kind: AgentKind, cwd: &Path) -> NewSession {
         cwd: cwd.to_path_buf(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 

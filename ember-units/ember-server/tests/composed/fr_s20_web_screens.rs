@@ -5,7 +5,7 @@
 //! The session's working folder is `<root>/work` on the node `box`; `<root>/secret` is inside the
 //! node's root but outside that folder, so only the server's check keeps it out.
 
-#[path = "composed/mem_node/mod.rs"]
+#[path = "mem_node/mod.rs"]
 mod mem_node;
 
 use std::collections::BTreeMap;

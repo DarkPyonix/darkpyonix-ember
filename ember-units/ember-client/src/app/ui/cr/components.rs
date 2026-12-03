@@ -3988,7 +3988,7 @@ mod tests {
     fn no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_the_pin() {
         // #1201 (AGENTS.md "No legacy or interim code"): a toolkit fix in the pin is used at
         // once, never "kept until checked on a display". The only toolkit markers left name
-        // compose-rust issues still open at pin 9171cd5c (#767 checkbox shape, #308 canvas path).
+        // compose-rust issues still open at pin 9171cd5c (#308 canvas path).
         let files = [
             ("a11y.rs", include_str!("a11y.rs")),
             ("add_computer.rs", include_str!("add_computer.rs")),
@@ -4033,7 +4033,7 @@ mod tests {
             }
             for (at, _) in production.match_indices(concat!("TODO(compose-rust#", "")) {
                 let issue: String = production[at + 18..].chars().take_while(|c| c.is_ascii_digit()).collect();
-                assert!(["767", "308"].contains(&issue.as_str()), "{name} waits on compose-rust#{issue}, which is in the pin");
+                assert_eq!(issue, "308", "{name} waits on compose-rust#{issue}, which is in the pin");
             }
         }
     }
@@ -4051,7 +4051,7 @@ mod tests {
         ];
         for (name, src) in files {
             let production = src.split("#[cfg(test)]").next().unwrap();
-            for issue in ["389", "521", "546", "771", "778", "826", "831"] {
+            for issue in ["389", "521", "546", "767", "771", "778", "826", "831"] {
                 assert!(!production.contains(&format!("TODO(compose-rust#{issue}")), "{name} cites closed #{issue}");
             }
         }

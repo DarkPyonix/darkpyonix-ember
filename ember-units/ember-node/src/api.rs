@@ -9,12 +9,6 @@
 //! | GET  | `/health` | → [`Health`] (no auth) |
 //! | GET  | `/env` | → [`EnvInfo`] |
 //! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
-//! | POST | `/jobs` | [`JobRequest`] → [`JobInfo`] |
-//! | GET  | `/jobs` | → `[JobInfo]` |
-//! | GET  | `/jobs/{id}?tail=<bytes>` | → [`JobDetail`] |
-//! | POST | `/jobs/{id}/kill` | [`KillRequest`] → 204 |
-//! | DELETE | `/jobs/{id}` | → 204 (409 while running) |
-//! | GET (WS) | `/events?after=<seq>` | receive [`NodeEvent`]s |
 //! | POST | `/terms` | [`TermCreateRequest`] → [`TermCreateResponse`] (201 created, 200 key matched) |
 //! | GET  | `/terms?project=&origin=&running=` | → `[TermInfo]` |
 //! | GET  | `/terms/{id}` | → [`TermInfo`] |
@@ -25,8 +19,9 @@
 //! | DELETE | `/terms/{id}` | → 204 (409 while running) |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Commands, file operations and file watching run as work, not as routes (`crate::work`, SPEC
-//! `FR-X9b`, `FR-X9j`); jobs are unaffected by any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
+//! Commands, file operations, file watching, background jobs and the node's event log run as
+//! work, not as routes (`crate::work`, SPEC `FR-X9b`, `FR-X9j`, `FR-X9m`). Persistent terminal
+//! sessions (`/terms`, [`crate::term`]) are owned by the
 //! daemon: closing an attach socket only detaches. Errors are [`ErrorBody`] with a matching
 //! status code.
 //!
@@ -47,8 +42,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use ember_platform::types::EnvInfo;
 use futures::{SinkExt, StreamExt};
-use serde::Deserialize;
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::NodeConfig;
 use crate::jobs::{Jobs, Removal};
@@ -230,10 +223,6 @@ fn routes() -> Router<Node> {
         // FR-G7 routes begin.
         // FR-G7 routes end.
         .route("/exec-server", get(crate::exec_server::ws))
-        .route("/jobs", get(list_jobs).post(start_job))
-        .route("/jobs/{id}", get(get_job).delete(remove_job))
-        .route("/jobs/{id}/kill", post(kill_job))
-        .route("/events", get(events_ws))
         .route("/terms", get(list_terms).post(create_term))
         .route("/terms/{id}", get(get_term).delete(remove_term))
         .route("/terms/{id}/snapshot", get(term_snapshot))
@@ -457,98 +446,12 @@ async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
     }
 }
 
-async fn start_job(State(n): State<Node>, Json(r): Json<JobRequest>) -> Result<(StatusCode, Json<JobInfo>), ApiError> {
-    let cwd = n.0.policy.resolve_existing(&r.command.cwd)?;
-    let info = n
-        .0
-        .jobs
-        .start(&r, cwd)
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, format!("{e:#}")))?;
-    Ok((StatusCode::CREATED, Json(info)))
-}
-
-async fn list_jobs(State(n): State<Node>) -> Json<Vec<JobInfo>> {
-    Json(n.0.jobs.list())
-}
-
-#[derive(Deserialize)]
-struct TailQuery {
-    tail: Option<usize>,
-}
-
-async fn get_job(State(n): State<Node>, Path(id): Path<String>, Query(q): Query<TailQuery>) -> ApiResult<JobDetail> {
-    n.0.jobs
-        .get(&id, q.tail)
-        .map(Json)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, format!("no job {id}")))
-}
-
-async fn kill_job(
-    State(n): State<Node>,
-    Path(id): Path<String>,
-    body: Option<Json<KillRequest>>,
-) -> Result<StatusCode, ApiError> {
-    let signal = body.and_then(|Json(b)| b.signal);
-    if n.0.jobs.kill(&id, signal) {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, format!("no job {id}")))
-    }
-}
-
-async fn remove_job(State(n): State<Node>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    match n.0.jobs.remove(&id) {
-        Removal::Removed => Ok(StatusCode::NO_CONTENT),
-        Removal::Unknown => Err(ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, format!("no job {id}"))),
-        Removal::StillRunning => Err(ApiError::new(StatusCode::CONFLICT, ErrorCode::BadRequest, "job is still running")),
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // WebSockets
 
 async fn send_json<T: serde::Serialize>(ws: &mut WebSocket, v: &T) -> bool {
     let text = serde_json::to_string(v).expect("serialisable");
     ws.send(Message::Text(text.into())).await.is_ok()
-}
-
-#[derive(Deserialize)]
-struct EventsQuery {
-    #[serde(default)]
-    after: u64,
-}
-
-async fn events_ws(State(n): State<Node>, Query(q): Query<EventsQuery>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| events_session(n, socket, q.after))
-}
-
-async fn events_session(node: Node, mut ws: WebSocket, after: u64) {
-    let (backlog, mut rx) = node.0.jobs.subscribe(after);
-    let mut last = after;
-    for ev in backlog {
-        last = ev.seq;
-        if !send_json(&mut ws, &ev).await {
-            return;
-        }
-    }
-    loop {
-        tokio::select! {
-            ev = rx.recv() => match ev {
-                Ok(ev) if ev.seq <= last => continue,
-                Ok(ev) => {
-                    last = ev.seq;
-                    if !send_json(&mut ws, &ev).await { return; }
-                }
-                // Too slow: close so the client reconnects with `after=<last>` and replays.
-                Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => break,
-            },
-            msg = ws.recv() => match msg {
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
-                _ => continue,
-            },
-        }
-    }
-    let _ = ws.send(Message::Close(None)).await;
 }
 
 // ---------------------------------------------------------------------------------------------

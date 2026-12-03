@@ -6,16 +6,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::{self, Node};
-use ember_network::node_proto::client::{shell, NodeClient};
 use ember_network::transport::{mem::MemNetwork, Dialer, PeerGate, Transport};
-use ember_network::work::{client::WorkClient, ListeningPortOwner, ListeningPortScope};
+use ember_network::work::{client::WorkClient, job_start, JobStart, JobState, ListeningPortOwner, ListeningPortScope};
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::*;
 
 const TOKEN: &str = "test-token";
 
 struct Fixture {
-    client: NodeClient,
     work: WorkClient,
     _node_transport: Transport,
     _net: MemNetwork,
@@ -38,7 +35,7 @@ async fn start() -> Fixture {
     tokio::spawn(ember_node::work::serve(&node_transport, node.clone(), gate).unwrap());
     let work = WorkClient::new(Dialer::new(server), node_transport.peer_id());
     tokio::spawn(api::serve(listener, node));
-    Fixture { client: NodeClient::new(&base, TOKEN).unwrap(), work, _node_transport: node_transport, _net: net, base, root, _dir: dir }
+    Fixture { work, _node_transport: node_transport, _net: net, base, root, _dir: dir }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -86,13 +83,19 @@ async fn fr_p7_a_job_listener_is_listed_with_its_owner_and_the_test_process_is_n
         let mine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let my_port = mine.local_addr().unwrap().port();
 
-        let job = f.client.start_job(&JobRequest { command: shell(LISTENER, &f.root), label: None }).await.unwrap();
+        let start = JobStart {
+            program: Some(job_start::Program::Shell(LISTENER.into())),
+            cwd: f.root.display().to_string(),
+            ..Default::default()
+        };
+        let job = f.work.job_start(start).await.unwrap();
         let port: u16 = loop {
-            let d = f.client.job(&job.id, Some(4096)).await.unwrap();
+            let d = f.work.job(&job.id, Some(4096)).await.unwrap();
             if let Some(p) = d.tail.lines().next().and_then(|l| l.trim().parse().ok()) {
                 break p;
             }
-            assert_eq!(d.info.state, JobState::Running, "the listener job ended early: {}", d.tail);
+            let state = d.job.as_ref().map(|j| j.state());
+            assert_eq!(state, Some(JobState::Running), "the listener job ended early: {}", d.tail);
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
 
@@ -114,7 +117,7 @@ async fn fr_p7_a_job_listener_is_listed_with_its_owner_and_the_test_process_is_n
         assert!(!raw.contains("time.sleep"), "{raw}");
         assert!(!raw.contains("127.0.0.1\",0"), "{raw}");
 
-        f.client.kill_job(&job.id, None).await.unwrap();
+        f.work.job_kill(&job.id, 0).await.unwrap();
         drop(mine);
     })
     .await;

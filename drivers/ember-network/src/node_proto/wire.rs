@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 // The value types the platform driver takes and returns (`ember_platform::types`, SPEC FR-D3)
 // are part of this wire; callers name them by their driver path.
-use ember_platform::types::{b64, CommandSpec, Program, PtySize};
+use ember_platform::types::{b64, Program, PtySize};
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -247,79 +247,12 @@ fn yes() -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Background jobs (FR-X4)
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JobRequest {
-    #[serde(flatten)]
-    pub command: CommandSpec,
-    /// Free-form label shown in listings (e.g. the session that started it).
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum JobState {
-    Running,
-    Exited,
-    Signaled,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct JobInfo {
-    pub id: String,
-    pub label: Option<String>,
-    pub program: Program,
-    pub cwd: PathBuf,
-    pub pid: Option<u32>,
-    pub state: JobState,
-    pub exit_code: Option<i32>,
-    pub signal: Option<i32>,
-    pub started_ms: u64,
-    pub finished_ms: Option<u64>,
-    /// Total bytes of output produced so far (stdout and stderr together).
-    pub output_bytes: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JobDetail {
-    #[serde(flatten)]
-    pub info: JobInfo,
-    /// The last bytes of combined stdout+stderr, lossily decoded.
-    pub tail: String,
-}
+// Signals (persistent terminal sessions)
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KillRequest {
     #[serde(default)]
     pub signal: Option<i32>,
-}
-
-/// Node → server notifications on `/events?after=<seq>`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct NodeEvent {
-    /// Strictly increasing for the daemon's lifetime; resume with `after=<last seen>`.
-    pub seq: u64,
-    /// Identifies this daemon run; a change means sequence numbers restarted.
-    pub boot_id: String,
-    #[serde(flatten)]
-    pub kind: NodeEventKind,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "type")]
-pub enum NodeEventKind {
-    JobStarted { job: JobInfo },
-    JobFinished {
-        job: JobInfo,
-        /// Output tail at completion (same as [`JobDetail::tail`]).
-        tail: String,
-    },
-    /// A persistent terminal session was created (or re-adopted after a node restart).
-    TermStarted { term: TermInfo },
-    /// A persistent terminal session's process exited, was killed, or was found lost.
-    TermFinished { term: TermInfo },
 }
 
 // ---------------------------------------------------------------------------------------------

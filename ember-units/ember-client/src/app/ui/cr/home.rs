@@ -731,6 +731,7 @@ fn PhoneLogo(ui: &SharedUi) {
 /// first 32 dp up and transparent, then moved into place (`dash-pour`, 0.56 s).
 #[allow(clippy::too_many_arguments)]
 fn DashLayer(ui: &SharedUi, l: Layout, content_w: f32, pad: f32, phone: bool, focus: &cu::FocusHandle, poured: bool) {
+    use crate::app::ui::dash_pull::{push_allowed, wheel_dp, DashPush};
     let p = ember_theme().palette;
     let dash = services().client.read(crate::app::ui::home::read_dash);
     let dash_scroll = cu::remember_scroll_state();
@@ -758,25 +759,100 @@ fn DashLayer(ui: &SharedUi, l: Layout, content_w: f32, pad: f32, phone: bool, fo
             }
         }
     };
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(p.bg)), focus_handle = focus, on_key_down = Some(keys), {
+    // Pushing past the end closes it: the remembered push lives only while the layer is open.
+    let push = remember(|| mutable_state_of(DashPush::default()));
+    let push_gen = remember(|| mutable_state_of(0u64));
+    let gesture = remember(|| std::rc::Rc::new(std::cell::RefCell::new(PullGesture::default())));
+    {
+        use compose_rust::runtime::{delay, launched_effect};
+        let n = push_gen.get();
+        launched_effect(n, move || async move {
+            if n == 0 {
+                return;
+            }
+            delay(std::time::Duration::from_millis(crate::app::ui::dash_pull::WHEEL_IDLE_MS)).await;
+            push.set(push.get_untracked().on_release());
+        });
+    }
+    let push_handler = {
+        let (u, scroll, gesture) = (ui.clone(), dash_scroll.clone(), gesture.clone());
+        move |e: compose_rust::PointerEvent| {
+            let now = now_ms().max(0) as u64;
+            let (offset, max) = (scroll.offset(), scroll.max_offset());
+            let at_end = offset >= max - 1.0;
+            let mut g = gesture.borrow_mut();
+            if !at_end {
+                g.scrolled_at_ms = now;
+            }
+            let p = push.get_untracked();
+            let step = match e.kind() {
+                compose_rust::PointerKind::Wheel => {
+                    if e.ctrl_key() {
+                        return;
+                    }
+                    let dy = wheel_dp(e.delta_y(), e.delta_mode(), scroll.viewport_size());
+                    let step = p.on_wheel(dy, push_allowed(offset, max, now.saturating_sub(g.scrolled_at_ms)));
+                    if step.taken {
+                        e.consume();
+                        push_gen.set(push_gen.get_untracked().wrapping_add(1));
+                    }
+                    step
+                }
+                compose_rust::PointerKind::Down if e.pointer_type() != compose_rust::PointerType::Mouse => {
+                    g.touch_y = at_end.then_some(e.y());
+                    return;
+                }
+                compose_rust::PointerKind::Move => match g.touch_y {
+                    Some(y0) => p.on_drag(y0 - e.y()),
+                    None => return,
+                },
+                compose_rust::PointerKind::Up | compose_rust::PointerKind::Cancel => {
+                    if g.touch_y.take().is_some() && p.is_pushing() {
+                        push.set(p.on_release());
+                    }
+                    return;
+                }
+                _ => return,
+            };
+            if step.close {
+                g.touch_y = None;
+                push.set(DashPush::default());
+                u.dash.set(u.dash.get_untracked().on_close());
+            } else if step.push != p {
+                push.set(step.push);
+            }
+        }
+    };
+    let pushed = push.get();
+    let follow = if pushed.is_pushing() {
+        compose_rust::AnimationSpec::tween(16.0, compose_rust::Timing::Linear)
+    } else {
+        compose_rust::AnimationSpec::tween(300.0, compose_rust::Timing::CubicBezier { x1: 0.2, y1: 0.8, x2: 0.2, y2: 1.0 })
+    };
+    let lift = compose_rust::animate_offset_as_state((0.0, -pushed.lift_dp()), follow);
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(p.bg)), focus_handle = focus, on_key_down = Some(keys), on_pointer = Some((PULL_POINTER_KINDS, push_handler)), {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &dash_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
-            { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad).animated_offset(shift).animated_alpha(fade), {
-                Dashboard(&dash, ui, l, content_w, phone, close);
-                DashFoot(close);
+            { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().animated_offset(lift), {
+                { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad).animated_offset(shift).animated_alpha(fade), {
+                    Dashboard(&dash, ui, l, content_w, phone, close);
+                    DashFoot(pushed, close);
+                }) };
             }) };
         }) };
     }) };
 }
 
 /// `.dash-foot`: the 36 dp pill at the end of the dashboard, the chevron turned up, that closes
-/// it.
-fn DashFoot(on_close: impl FnMut() + 'static) {
+/// it when pressed. While the dashboard is pushed past its end the pill turns `sel` and its
+/// text follows the push (`.dash-layer.pushing .dash-foot`).
+fn DashFoot(push: crate::app::ui::dash_pull::DashPush, on_close: impl FnMut() + 'static) {
     let p = ember_theme().palette;
+    let pushing = push.is_pushing();
     super::components::NamedClickable(
         super::a11y::DASH_CLOSE,
         Modifier::new()
             .height(36.0)
-            .background(paint(p.surface))
+            .background(paint(if pushing { p.sel } else { p.surface }))
             .border(1.0, paint(p.line))
             .shape_role(ShapeRole::Full),
         Alignment::Center,
@@ -784,8 +860,9 @@ fn DashFoot(on_close: impl FnMut() + 'static) {
         move || {
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[3])) };
-                NavIcon(ICON_CHEVRON_UP_SVG, p.muted.to_argb(), 14.0);
-                Label(crate::app::ui::dash_pull::FOOT_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.muted)), Some(1));
+                let ink = if pushing { p.text } else { p.muted };
+                NavIcon(ICON_CHEVRON_UP_SVG, ink.to_argb(), 14.0);
+                Label(push.foot(), Fs::Xs, Weight::Medium, Some(paint(ink)), Some(1));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[3])) };
             }) };
         },
@@ -3710,6 +3787,12 @@ mod tests {
         assert!(layer.contains("focus_handle = focus, on_key_down = Some(keys)"));
         assert!(layer.contains(".on_escape();"));
         assert!(body("fn DashEffects(").contains("take.request();"));
+        // Pushing past the dashboard's end closes it.
+        assert!(layer.contains("on_pointer = Some((PULL_POINTER_KINDS, push_handler))"));
+        assert!(layer.contains("p.on_wheel(dy, push_allowed(offset, max,"));
+        assert!(layer.contains("Some(y0) => p.on_drag(y0 - e.y()),"));
+        assert!(layer.contains("u.dash.set(u.dash.get_untracked().on_close());"));
+        assert!(layer.contains("DashFoot(pushed, close);"));
     }
 
     #[test]

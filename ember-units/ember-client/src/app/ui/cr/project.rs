@@ -37,7 +37,6 @@ use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
-use crate::app::ide::{plan, IdeAction, IdeKind};
 use crate::core::api::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
@@ -952,68 +951,6 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
 
 // --- IDE 열기 ---------------------------------------------------------------------------------
 
-/// The name a chooser entry shows.
-fn ide_name(kind: IdeKind) -> &'static str {
-    match kind {
-        IdeKind::Ember => "Ember 에디터",
-        IdeKind::VsCode => "VS Code",
-        IdeKind::Gateway => "JetBrains Gateway",
-    }
-}
-
-/// Hand an IDE choice to the OS, or open the Ember editor (FR-L7, FR-L31). The same steps as
-/// the Dioxus conversation view's `launch_ide` (D32: exactly the three IDEs).
-fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, String>>) {
-    let target = match &launch {
-        None => {
-            notice::post("IDE 목록을 받아오는 중입니다");
-            return;
-        }
-        Some(Err(e)) => {
-            notice::post(format!("IDE 목록을 받지 못했습니다: {e}"));
-            return;
-        }
-        Some(Ok(l)) => l.target(kind.key()).cloned(),
-    };
-    let label = ide_name(kind);
-    match plan(kind, target.as_ref()) {
-        // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
-        // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).
-        IdeAction::StartVsCode => {
-            let session = match &launch {
-                Some(Ok(l)) => l.session.clone(),
-                _ => String::new(),
-            };
-            run_shared(crate::app::ide::start_vscode(session, None), move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            })
-        }
-        IdeAction::OpenUrl(url) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()))
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
-        IdeAction::EmberPlaceholder => {
-            let c = crate::app::ide::editor_connection(launch.as_ref());
-            // The relay route alone is enough to reach the OSE (FR-N9.1).
-            if c.endpoint.as_deref().is_none_or(str::is_empty) && c.relay.as_deref().is_none_or(str::is_empty) {
-                notice::post("Ember 에디터: 서버가 OSE 런타임을 시작하지 못했습니다");
-                return;
-            }
-            ui.open_editor_connection(c);
-        }
-        IdeAction::Unavailable(why) => notice::post(format!("{label}: 사용할 수 없습니다: {why}")),
-    }
-}
-
 /// "IDE 열기" with the three-entry chooser. It asks the server for the targets of the project's
 /// first session when it appears (the demo serves the list itself); a project without a session
 /// has nothing to open.
@@ -1070,7 +1007,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
         move |i| {
             if let Some(c) = choices.get(i) {
                 crate::app::ui::cr::session::record_ide_pick(&ui2, &project, c.kind);
-                launch_ide(&ui2, c.kind, ide2.get_untracked());
+                super::session::launch_ide_shared(&ui2, c.kind, ide2.get_untracked());
             }
         },
         || {
@@ -1081,7 +1018,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
                         notice::post("세션이 없어 IDE를 열 수 없습니다");
                     } else {
                         crate::app::ui::cr::session::ide_main_click(remembered, &o, |kind| {
-                            launch_ide(&ui_btn, kind, ide_btn.get_untracked())
+                            super::session::launch_ide_shared(&ui_btn, kind, ide_btn.get_untracked())
                         });
                     }
                 });

@@ -86,6 +86,46 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
 }
 
 #[tokio::test]
+async fn fr_s14b_catalogue_shows_the_registered_http_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let app = || {
+        let store = Arc::new(Store::open(&db).unwrap());
+        let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+        tools::router(store, mcp.clone()).merge(ember_server::mcp::api::router(mcp))
+    };
+    let before_restart = app();
+    let url = "https://mcp.example.com/mcp";
+    let (status, registered) = request(
+        &before_restart,
+        Method::POST,
+        "/api/mcp",
+        json!({"name": "remote-tool", "transport": "http", "url": url}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = registered["id"].as_str().unwrap();
+    let updated_url = "https://mcp.example.com/tools";
+    let (status, _) = request(
+        &before_restart,
+        Method::PATCH,
+        &format!("/api/mcp/{id}"),
+        json!({"url": updated_url}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    drop(before_restart);
+
+    let (status, catalogue) = request(&app(), Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let entry = &catalogue["mcp_servers"][0];
+    assert_eq!(entry["id"], registered["id"]);
+    assert_eq!(entry["transport"], "http");
+    assert_eq!(entry["command"], updated_url);
+    assert!(entry.get("credential").is_none());
+}
+
+#[tokio::test]
 async fn fr_s14_cli_registration_requires_unique_names_and_a_server_install() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());

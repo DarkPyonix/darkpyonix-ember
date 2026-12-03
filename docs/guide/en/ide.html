@@ -169,6 +169,20 @@
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
       There are two runtimes:
     </p>
+    <p>
+      The DarkPyonix theme is to be installed by default in both runtimes: in OSE, Ember's own
+      build, and in your own VS Code (<code>code serve-web</code>). It sits in the extension set
+      the Ember server gives every computer and cannot be removed from it, and a new workbench
+      opens in DarkPyonix Dark; a colour theme you pick yourself wins. The Ember server carries
+      the theme as a VSIX file and the computer's DarkPyonix manager installs it, so no extension
+      marketplace is needed. If VS Code has never been started on a computer, Ember does not start
+      it for you: the computer's editor settings show the settings as waiting, and they are
+      applied the next time VS Code starts. This lands with
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1235">#1235</a> and needs
+      the manager change in
+      <a href="https://github.com/DarkPyonix/darkpyonix-core/issues/173">darkpyonix-core#173</a>;
+      until then OSE has the theme built in and VSC does not get it.
+    </p>
 
     <div class="tablewrap">
       <table>

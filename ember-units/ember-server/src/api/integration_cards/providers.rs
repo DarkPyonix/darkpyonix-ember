@@ -1,0 +1,560 @@
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveDate, SecondsFormat, TimeDelta, TimeZone, Utc};
+use chrono_tz::Tz;
+use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use reqwest::{Client, RequestBuilder, StatusCode, Url};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+const READ_DEADLINE: Duration = Duration::from_secs(8);
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_CALENDAR_PAGES: usize = 8;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(in crate::api) enum Provider {
+    Calendar,
+    Slack,
+    Discord,
+    Gmail,
+}
+
+impl Provider {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Calendar => "calendar",
+            Self::Slack => "slack",
+            Self::Discord => "discord",
+            Self::Gmail => "gmail",
+        }
+    }
+}
+
+// This configuration belongs to the server. Only Metrics represents provider data sent to clients.
+#[derive(Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum ProvisionedConnection {
+    Calendar {
+        token: ProviderToken,
+        calendar_id: String,
+        #[serde(deserialize_with = "parse_time_zone")]
+        time_zone: Tz,
+    },
+    Slack {
+        token: ProviderToken,
+        #[serde(default)]
+        channels: Vec<String>,
+    },
+    Discord {
+        token: ProviderToken,
+        guild_id: String,
+        #[serde(default)]
+        channel_ids: Vec<String>,
+    },
+    Gmail {
+        token: ProviderToken,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct ProviderToken(Zeroizing<String>);
+
+impl TryFrom<String> for ProviderToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = Zeroizing::new(value);
+        if value.is_empty() || value.bytes().any(|byte| !byte.is_ascii_graphic()) {
+            return Err("invalid provider token");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl ProviderToken {
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+fn parse_time_zone<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tz, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(|_| serde::de::Error::custom("invalid calendar time zone"))
+}
+
+impl ProvisionedConnection {
+    pub(super) fn provider(&self) -> Provider {
+        match self {
+            Self::Calendar { .. } => Provider::Calendar,
+            Self::Slack { .. } => Provider::Slack,
+            Self::Discord { .. } => Provider::Discord,
+            Self::Gmail { .. } => Provider::Gmail,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Connected,
+    Disconnected,
+    ReauthRequired,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+pub(in crate::api) struct Metrics {
+    provider: Provider,
+    state: State,
+    checked_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channels: Option<Vec<String>>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    calendar: Option<CalendarMetrics>,
+}
+
+impl Metrics {
+    fn status(provider: Provider, state: State, checked_at: DateTime<Utc>) -> Self {
+        Self {
+            provider,
+            state,
+            checked_at: checked_at.timestamp_millis(),
+            account: None,
+            channels: None,
+            calendar: None,
+        }
+    }
+
+    pub(super) fn disconnected(provider: Provider) -> Self {
+        Self::status(provider, State::Disconnected, Utc::now())
+    }
+
+    fn account(provider: Provider, account: String, channels: Option<Vec<String>>) -> Self {
+        Self {
+            account: Some(account),
+            channels,
+            ..Self::status(provider, State::Connected, Utc::now())
+        }
+    }
+}
+
+pub(super) async fn metrics(client: &Client, connection: &ProvisionedConnection) -> Metrics {
+    let result = tokio::time::timeout(READ_DEADLINE, read_connection(client, connection)).await;
+    match result {
+        Ok(Ok(metrics)) => metrics,
+        Ok(Err(state)) => Metrics::status(connection.provider(), state, Utc::now()),
+        Err(_) => Metrics::status(connection.provider(), State::Unavailable, Utc::now()),
+    }
+}
+
+async fn read_connection(
+    client: &Client,
+    connection: &ProvisionedConnection,
+) -> Result<Metrics, State> {
+    match connection {
+        ProvisionedConnection::Calendar {
+            token,
+            calendar_id,
+            time_zone,
+        } => calendar_metrics(client, token.as_str(), calendar_id, *time_zone).await,
+        ProvisionedConnection::Slack { token, channels } => {
+            let auth: SlackAuth = read_json(
+                client
+                    .post("https://slack.com/api/auth.test")
+                    .bearer_auth(token.as_str()),
+            )
+            .await?;
+            Ok(Metrics::account(
+                Provider::Slack,
+                auth.workspace()?,
+                Some(channels.clone()),
+            ))
+        }
+        ProvisionedConnection::Discord {
+            token,
+            guild_id,
+            channel_ids,
+        } => discord_metrics(client, token.as_str(), guild_id, channel_ids).await,
+        ProvisionedConnection::Gmail { token } => {
+            let profile: GmailProfile = read_json(
+                client
+                    .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
+                    .query(&[("fields", "emailAddress")])
+                    .bearer_auth(token.as_str()),
+            )
+            .await?;
+            Ok(Metrics::account(
+                Provider::Gmail,
+                profile.email_address,
+                None,
+            ))
+        }
+    }
+}
+
+async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, State> {
+    let mut response = request.send().await.map_err(|_| State::Unavailable)?;
+    match response.status() {
+        StatusCode::UNAUTHORIZED => return Err(State::ReauthRequired),
+        status if !status.is_success() => return Err(State::Unavailable),
+        _ => {}
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| State::Unavailable)? {
+        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+            return Err(State::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| State::Unavailable)
+}
+
+#[derive(Deserialize)]
+struct SlackAuth {
+    ok: bool,
+    team: Option<String>,
+    error: Option<String>,
+}
+
+impl SlackAuth {
+    fn workspace(self) -> Result<String, State> {
+        if self.ok {
+            return self.team.ok_or(State::Unavailable);
+        }
+        match self.error.as_deref() {
+            Some("invalid_auth" | "account_inactive" | "token_revoked" | "token_expired") => {
+                Err(State::ReauthRequired)
+            }
+            _ => Err(State::Unavailable),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DiscordGuild {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct DiscordChannel {
+    id: String,
+    name: String,
+}
+
+async fn discord_metrics(
+    client: &Client,
+    token: &str,
+    guild_id: &str,
+    channel_ids: &[String],
+) -> Result<Metrics, State> {
+    if guild_id.is_empty() || !guild_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(State::Unavailable);
+    }
+    let url = format!("https://discord.com/api/v10/guilds/{guild_id}");
+    let mut auth =
+        HeaderValue::from_str(&format!("Bot {token}")).map_err(|_| State::Unavailable)?;
+    auth.set_sensitive(true);
+    let request = |url: &str| {
+        client
+            .get(url)
+            .header(
+                USER_AGENT,
+                concat!(
+                    "DiscordBot (https://github.com/DarkPyonix/darkpyonix-ember, ",
+                    env!("CARGO_PKG_VERSION"),
+                    ")"
+                ),
+            )
+            .header(CONTENT_TYPE, "application/json")
+            .header(AUTHORIZATION, auth.clone())
+    };
+    let guild: DiscordGuild = read_json(request(&url)).await?;
+    let channels = if channel_ids.is_empty() {
+        Vec::new()
+    } else {
+        let channels = read_json(request(&format!("{url}/channels"))).await?;
+        configured_channels(channel_ids, channels)
+    };
+    Ok(Metrics::account(
+        Provider::Discord,
+        guild.name,
+        Some(channels),
+    ))
+}
+
+fn configured_channels(configured: &[String], channels: Vec<DiscordChannel>) -> Vec<String> {
+    let names: std::collections::HashMap<_, _> = channels
+        .into_iter()
+        .map(|channel| (channel.id, channel.name))
+        .collect();
+    configured
+        .iter()
+        .filter_map(|id| names.get(id).cloned())
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailProfile {
+    email_address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarPage {
+    summary: Option<String>,
+    next_page_token: Option<String>,
+    #[serde(default)]
+    items: Vec<CalendarEvent>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarEvent {
+    summary: Option<String>,
+    status: Option<String>,
+    event_type: Option<String>,
+    transparency: Option<String>,
+    start: Option<EventTime>,
+    end: Option<EventTime>,
+    #[serde(default)]
+    attendees: Vec<Attendee>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EventTime {
+    date_time: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attendee {
+    #[serde(rename = "self", default)]
+    this_calendar: bool,
+    #[serde(default)]
+    resource: bool,
+    response_status: Option<String>,
+}
+
+impl CalendarEvent {
+    fn kind(&self) -> Option<BlockKind> {
+        if self.status.as_deref() == Some("cancelled")
+            || self.transparency.as_deref() == Some("transparent")
+            || self.attendees.iter().any(|attendee| {
+                attendee.this_calendar && attendee.response_status.as_deref() == Some("declined")
+            })
+        {
+            return None;
+        }
+        match self.event_type.as_deref() {
+            Some("focusTime") => Some(BlockKind::Focus),
+            None | Some("default")
+                if self
+                    .attendees
+                    .iter()
+                    .any(|attendee| !attendee.this_calendar && !attendee.resource) =>
+            {
+                Some(BlockKind::Meeting)
+            }
+            _ => None,
+        }
+    }
+
+    fn block(self, day: &CalendarDay) -> Result<Option<CalendarBlock>, State> {
+        let Some(kind) = self.kind() else {
+            return Ok(None);
+        };
+        let start = self.start.and_then(|time| time.date_time);
+        let end = self.end.and_then(|time| time.date_time);
+        let (Some(start), Some(end)) = (start, end) else {
+            return Ok(None);
+        };
+        let time_zone = day.start.timezone();
+        let start = DateTime::parse_from_rfc3339(&start)
+            .map_err(|_| State::Unavailable)?
+            .with_timezone(&time_zone)
+            .max(day.start);
+        let end = DateTime::parse_from_rfc3339(&end)
+            .map_err(|_| State::Unavailable)?
+            .with_timezone(&time_zone)
+            .min(day.end);
+        if end <= start {
+            return Ok(None);
+        }
+        let title = self.summary.unwrap_or_else(|| match kind {
+            BlockKind::Focus => "Focus time".to_owned(),
+            BlockKind::Meeting => "Meeting".to_owned(),
+        });
+        Ok(Some(CalendarBlock {
+            start,
+            end,
+            kind,
+            title,
+        }))
+    }
+}
+
+struct CalendarDay {
+    date: NaiveDate,
+    start: DateTime<Tz>,
+    end: DateTime<Tz>,
+}
+
+impl CalendarDay {
+    fn at(now: DateTime<Utc>, time_zone: Tz) -> Option<Self> {
+        let date = now.with_timezone(&time_zone).date_naive();
+        Some(Self {
+            date,
+            start: day_start(date, time_zone)?,
+            end: day_start(date.succ_opt()?, time_zone)?,
+        })
+    }
+
+    fn metrics(
+        self,
+        account: Option<String>,
+        events: Vec<CalendarEvent>,
+        checked_at: DateTime<Utc>,
+    ) -> Result<Metrics, State> {
+        let mut blocks = Vec::new();
+        for event in events {
+            if let Some(block) = event.block(&self)? {
+                blocks.push(block);
+            }
+        }
+        blocks.sort_by_key(|block| block.start);
+        let meeting_count = blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::Meeting)
+            .count();
+
+        // Concurrent focus blocks describe the same time. Count their union once.
+        let mut focus_seconds = 0;
+        let mut focus_end = self.start;
+        for block in blocks.iter().filter(|block| block.kind == BlockKind::Focus) {
+            if block.end > focus_end {
+                focus_seconds += (block.end - block.start.max(focus_end)).num_seconds();
+                focus_end = block.end;
+            }
+        }
+        let calendar = CalendarMetrics {
+            time_zone: self.start.timezone().to_string(),
+            day: self.date.to_string(),
+            meeting_count,
+            focus_minutes: focus_seconds / 60,
+            timeline: blocks
+                .into_iter()
+                .map(|block| TimelineEntry {
+                    start: timestamp(block.start),
+                    end: timestamp(block.end),
+                    kind: block.kind,
+                    title: block.title,
+                })
+                .collect(),
+        };
+        Ok(Metrics {
+            account,
+            calendar: Some(calendar),
+            ..Metrics::status(Provider::Calendar, State::Connected, checked_at)
+        })
+    }
+}
+
+fn day_start(date: NaiveDate, time_zone: Tz) -> Option<DateTime<Tz>> {
+    let midnight = date.and_hms_opt(0, 0, 0)?;
+    // A calendar's civil day starts at its first valid local instant, even if DST skips midnight.
+    (0..=24 * 60).find_map(|minute| {
+        let local = midnight.checked_add_signed(TimeDelta::minutes(minute))?;
+        time_zone.from_local_datetime(&local).earliest()
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum BlockKind {
+    Meeting,
+    Focus,
+}
+
+struct CalendarBlock {
+    start: DateTime<Tz>,
+    end: DateTime<Tz>,
+    kind: BlockKind,
+    title: String,
+}
+
+#[derive(Serialize)]
+struct CalendarMetrics {
+    time_zone: String,
+    day: String,
+    meeting_count: usize,
+    focus_minutes: i64,
+    timeline: Vec<TimelineEntry>,
+}
+
+#[derive(Serialize)]
+struct TimelineEntry {
+    start: String,
+    end: String,
+    kind: BlockKind,
+    title: String,
+}
+
+fn timestamp(date_time: DateTime<Tz>) -> String {
+    date_time.to_rfc3339_opts(SecondsFormat::AutoSi, false)
+}
+
+async fn calendar_metrics(
+    client: &Client,
+    token: &str,
+    calendar_id: &str,
+    time_zone: Tz,
+) -> Result<Metrics, State> {
+    let mut url = Url::parse("https://www.googleapis.com/calendar/v3/calendars")
+        .map_err(|_| State::Unavailable)?;
+    url.path_segments_mut()
+        .map_err(|_| State::Unavailable)?
+        .extend([calendar_id, "events"]);
+
+    let day = CalendarDay::at(Utc::now(), time_zone).ok_or(State::Unavailable)?;
+    let start = timestamp(day.start);
+    let end = timestamp(day.end);
+    let query = [
+        ("timeMin", start.as_str()),
+        ("timeMax", end.as_str()),
+        ("timeZone", time_zone.name()),
+        ("singleEvents", "true"),
+        ("eventTypes", "default"),
+        ("eventTypes", "focusTime"),
+        ("maxResults", "250"),
+        ("fields", "nextPageToken,summary,items(summary,status,eventType,transparency,start(dateTime),end(dateTime),attendees(self,resource,responseStatus))"),
+    ];
+    let mut page_token = None;
+    let mut account = None;
+    let mut events = Vec::new();
+    for _ in 0..MAX_CALENDAR_PAGES {
+        let mut request = client.get(url.clone()).bearer_auth(token).query(&query);
+        if let Some(token) = &page_token {
+            request = request.query(&[("pageToken", token)]);
+        }
+        let page: CalendarPage = read_json(request).await?;
+        account = account.or(page.summary);
+        events.extend(page.items);
+        page_token = page.next_page_token;
+        if page_token.is_none() {
+            return day.metrics(account, events, Utc::now());
+        }
+    }
+    // A partial page sequence cannot produce accurate counts.
+    Err(State::Unavailable)
+}
+
+#[cfg(test)]
+mod tests;

@@ -27,7 +27,7 @@ use super::theme::*;
 use crate::app::owner_claim::ClaimState;
 use crate::core::api::{
     editor_error_text, ApplyReport, ComputerEditorSettings, EditorDefaultIde, EditorExtension, EditorOverrides,
-    ApiError, EditorServerKind, EditorSettings, APPLY_FIELDS, DEFAULT_EDITOR_THEME,
+    ApiError, EditorServerKind, EditorSettings, APPLY_FIELDS, DEFAULT_EDITOR_THEME, THEME_EXTENSION,
 };
 use crate::app::services::{run_shared, try_services};
 use crate::app::ui::coexist::shared_ui;
@@ -49,7 +49,6 @@ pub const EXTENSIONS_EMPTY: &str = "미리 설치할 확장이 없습니다.";
 pub const EXTENSION_PLACEHOLDER: &str = "publisher.name";
 pub const EXTENSION_ADD: &str = "추가";
 pub const EXTENSION_REMOVE: &str = "빼기";
-pub const VSCODE_EXTENSIONS_NOTE: &str = "VS Code의 확장은 사용자가 직접 설치합니다.";
 pub const THEME_LABEL: &str = "테마";
 pub const DEFAULT_IDE_LABEL: &str = "IDE 기본값";
 pub const DEFAULT_IDE_HINT: &str = "IDE를 고른 적 없는 프로젝트에서 IDE 열기가 이 IDE를 엽니다.";
@@ -62,6 +61,8 @@ pub const REPORT_LABEL: &str = "마지막 적용";
 pub const NO_REPORT: &str = "아직 적용한 결과가 없습니다.";
 pub const APPLIED: &str = "적용됨";
 pub const NOT_APPLIED: &str = "적용하지 못했습니다";
+pub const PENDING: &str = "대기";
+pub const PENDING_REASON: &str = "VS Code를 다음에 시작할 때 적용합니다";
 pub const UNREACHABLE: &str = "연결할 수 없음";
 pub const UNREACHABLE_NOTE: &str = "컴퓨터에 연결할 수 없어 마지막으로 받은 결과를 보여 줍니다.";
 
@@ -125,6 +126,22 @@ pub fn with_extension(list: &[EditorExtension], id: &str) -> Vec<EditorExtension
     out
 }
 
+/// Whether `id` is the DarkPyonix theme, which always stays in the set and shows without 빼기
+/// (SPEC FR-W6). Ids compare without case, as the gallery does.
+pub fn is_theme_extension(id: &str) -> bool {
+    id.eq_ignore_ascii_case(THEME_EXTENSION)
+}
+
+/// `list` with the DarkPyonix theme first when it is missing, as the server keeps every set
+/// (SPEC FR-W6).
+pub fn with_theme_extension(list: &[EditorExtension]) -> Vec<EditorExtension> {
+    let mut out = list.to_vec();
+    if !out.iter().any(|e| is_theme_extension(&e.id)) {
+        out.insert(0, EditorExtension { id: THEME_EXTENSION.to_string(), version: None });
+    }
+    out
+}
+
 /// How an extension reads in the list: `id` or `id@version`.
 pub fn extension_text(e: &EditorExtension) -> String {
     match e.version.as_deref().filter(|v| !v.is_empty()) {
@@ -136,7 +153,8 @@ pub fn extension_text(e: &EditorExtension) -> String {
 // ---- inherit and override (FR-W7a) ----------------------------------------------------------
 
 /// The node's settings with `o`'s present fields over the server's record `server`, the
-/// effective record the computer applies.
+/// effective record the computer applies, with the DarkPyonix theme always in the extensions
+/// (SPEC FR-W6).
 pub fn merged(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings {
     let mut e = server.clone();
     if let Some(v) = o.editor_server {
@@ -160,6 +178,7 @@ pub fn merged(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings {
     if let Some(v) = &o.settings {
         e.settings = v.clone();
     }
+    e.extensions = with_theme_extension(&e.extensions);
     e
 }
 
@@ -286,10 +305,12 @@ impl Draft {
     }
 }
 
-/// The record as it is sent: an empty script is none, an empty theme the default.
+/// The record as it is sent: an empty script is none, an empty theme the default, and the
+/// DarkPyonix theme in the extensions (SPEC FR-W6).
 pub fn record_to_send(d: &EditorSettings) -> EditorSettings {
     let mut d = d.clone();
     d.script = d.script.filter(|s| !s.trim().is_empty());
+    d.extensions = with_theme_extension(&d.extensions);
     if d.theme.trim().is_empty() {
         d.theme = DEFAULT_EDITOR_THEME.to_string();
     }
@@ -298,13 +319,15 @@ pub fn record_to_send(d: &EditorSettings) -> EditorSettings {
 
 // ---- the apply report -----------------------------------------------------------------------
 
-/// One line of the report: the field's name, "적용됨" or the reason, and whether it applied
-/// (the warning tone when not).
+/// One line of the report: the field's name, "적용됨", "대기: <reason>" or the reason, whether
+/// it applied and whether it waits (the warning tone for a field that neither applied nor
+/// waits).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportRow {
     pub label: &'static str,
     pub text: String,
     pub applied: bool,
+    pub pending: bool,
 }
 
 fn report_label(key: &str) -> &'static str {
@@ -323,12 +346,16 @@ pub fn report_rows(report: Option<&ApplyReport>) -> Vec<ReportRow> {
         .iter()
         .filter_map(|key| {
             let f = r.fields.get(*key)?;
+            let reason = f.reason.clone().filter(|t| !t.trim().is_empty());
+            let pending = !f.applied && f.pending;
             let text = if f.applied {
                 APPLIED.to_string()
+            } else if pending {
+                format!("{PENDING}: {}", reason.unwrap_or_else(|| PENDING_REASON.to_string()))
             } else {
-                f.reason.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| NOT_APPLIED.to_string())
+                reason.unwrap_or_else(|| NOT_APPLIED.to_string())
             };
-            Some(ReportRow { label: report_label(key), text, applied: f.applied })
+            Some(ReportRow { label: report_label(key), text, applied: f.applied, pending })
         })
         .collect()
 }
@@ -342,7 +369,7 @@ pub fn report_time(report: Option<&ApplyReport>) -> Option<String> {
 pub fn demo_computer() -> ComputerEditorSettings {
     let mut fields = std::collections::BTreeMap::new();
     for key in APPLY_FIELDS {
-        fields.insert(key.to_string(), crate::core::api::FieldApply { applied: true, reason: None });
+        fields.insert(key.to_string(), crate::core::api::FieldApply { applied: true, reason: None, pending: false });
     }
     ComputerEditorSettings {
         overrides: EditorOverrides::default(),
@@ -528,13 +555,11 @@ fn KindFields(d: &EditorSettings, sink: Draft, enabled: bool) {
     }
 }
 
-/// The extension list: each id with 빼기, and a field with 추가.
+/// The extension list: each id with 빼기 (the DarkPyonix theme has none, SPEC FR-W6), and a
+/// field with 추가.
 fn ExtensionFields(d: &EditorSettings, sink: Draft, new_ext: MutableState<String>, enabled: bool) {
     let p = ember_theme().palette;
     FieldTitle(EXTENSIONS_LABEL);
-    if d.editor_server == EditorServerKind::Vscode && !d.extensions.is_empty() {
-        Label(VSCODE_EXTENSIONS_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.orange.strong)), Some(2));
-    }
     if d.extensions.is_empty() {
         Hint(EXTENSIONS_EMPTY);
     }
@@ -544,9 +569,11 @@ fn ExtensionFields(d: &EditorSettings, sink: Draft, new_ext: MutableState<String
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                 Txt(&extension_text(e), TypeRole::Mono, Some(paint(p.text)), Some(1), None, None, None);
             }) };
-            AppButton(EXTENSION_REMOVE, None, ButtonKind::Default, true, enabled, false, move || {
-                sink.set(FieldChange::Extensions(rest.clone()))
-            });
+            if !is_theme_extension(&e.id) {
+                AppButton(EXTENSION_REMOVE, None, ButtonKind::Default, true, enabled, false, move || {
+                    sink.set(FieldChange::Extensions(rest.clone()))
+                });
+            }
         }) };
     }
     if enabled {
@@ -759,7 +786,8 @@ pub fn ComputerEditorSectionAs(computer: &str, owner: bool) {
     }) };
 }
 
-/// The last apply report: one line per field, the reason in the warning tone.
+/// The last apply report: one line per field, the reason in the warning tone (a waiting field
+/// in the secondary tone).
 fn ReportPanel(c: &ComputerEditorSettings) {
     let p = ember_theme().palette;
     let rows = report_rows(c.applied.as_ref());
@@ -777,7 +805,7 @@ fn ReportPanel(c: &ComputerEditorSettings) {
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
                     Label(row.label, Fs::Xs, Weight::Medium, Some(paint(p.text)), Some(1));
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
-                        let tone = if row.applied { p.text_2 } else { p.orange.strong };
+                        let tone = if row.applied || row.pending { p.text_2 } else { p.orange.strong };
                         Label(&row.text, Fs::Xs, Weight::Regular, Some(paint(tone)), Some(4));
                     }) };
                 }) };
@@ -948,10 +976,72 @@ mod tests {
     fn fr_w7_the_demo_section_shows_the_defaults() {
         let _guard = crate::app::services::test_guard();
         let all = compose_section(true, None);
-        for want in [SAVE, "Code OSE", DEFAULT_EDITOR_THEME, "Ember 에디터", EXTENSIONS_EMPTY] {
+        for want in [SAVE, "Code OSE", DEFAULT_EDITOR_THEME, "Ember 에디터", THEME_EXTENSION] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == LOADING), "{all:?}");
+    }
+
+    /// SPEC FR-W6 ([leader, 2026-12-03, #1235] (1)): the DarkPyonix theme is in the fresh set,
+    /// stays in the merged record and in what is sent even when a node's override or the draft
+    /// leaves it out, and is recognised without regard to case.
+    #[test]
+    fn fr_w6_the_theme_stays_in_the_set() {
+        let theme = EditorExtension { id: THEME_EXTENSION.into(), version: None };
+        assert_eq!(EditorSettings::default().extensions, vec![theme.clone()]);
+        let other = EditorExtension { id: "a.b".into(), version: None };
+        let o = EditorOverrides { extensions: Some(vec![other.clone()]), ..Default::default() };
+        assert_eq!(merged(&EditorSettings::default(), &o).extensions, vec![theme.clone(), other.clone()]);
+        let none = EditorOverrides { extensions: Some(vec![]), ..Default::default() };
+        assert_eq!(merged(&EditorSettings::default(), &none).extensions, vec![theme.clone()]);
+        let server = EditorSettings { extensions: vec![], ..Default::default() };
+        assert_eq!(merged(&server, &EditorOverrides::default()).extensions, vec![theme.clone()], "an older record");
+        assert_eq!(record_to_send(&server).extensions, vec![theme.clone()]);
+        let pinned = EditorExtension { id: "darkpyonix.VSCODE-darkpyonix-theme".into(), version: Some("1.0.0".into()) };
+        assert_eq!(with_theme_extension(std::slice::from_ref(&pinned)), vec![pinned], "present once, as written");
+        assert!(is_theme_extension(THEME_EXTENSION) && !is_theme_extension("darkpyonix.vscode-darkpyonix"));
+    }
+
+    /// SPEC FR-W6 (the client's 확장 list shows the theme without a remove button): the theme's
+    /// row has no 빼기, every other row has one.
+    #[test]
+    fn fr_w6_the_theme_row_has_no_remove_button() {
+        let _guard = crate::app::services::test_guard();
+        let only = compose_section(true, Some(EditorSettings::default()));
+        assert!(only.iter().any(|t| t == THEME_EXTENSION), "{only:?}");
+        assert!(!only.iter().any(|t| t == EXTENSION_REMOVE), "{only:?}");
+        let mut d = EditorSettings::default();
+        d.extensions.push(EditorExtension { id: "rust-lang.rust-analyzer".into(), version: None });
+        let two = compose_section(true, Some(d));
+        assert_eq!(two.iter().filter(|t| *t == EXTENSION_REMOVE).count(), 1, "{two:?}");
+    }
+
+    /// SPEC FR-W6 ([leader, 2026-12-03, #1235] (4)): a pending field reads 대기 with its reason
+    /// (or the default one), in the secondary tone, on the computer's page.
+    #[test]
+    fn fr_w6_a_pending_field_reads_as_waiting() {
+        let _guard = crate::app::services::test_guard();
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("theme".to_string(), FieldApply { applied: false, reason: Some("VS Code가 아직 시작된 적이 없습니다".into()), pending: true });
+        fields.insert("extensions".to_string(), FieldApply { applied: false, reason: None, pending: true });
+        fields.insert("settings".to_string(), FieldApply { applied: true, reason: None, pending: true });
+        let r = ApplyReport { applied_at: 1_795_559_536_184, fields };
+        assert_eq!(
+            report_rows(Some(&r)),
+            vec![
+                ReportRow { label: EXTENSIONS_LABEL, text: format!("{PENDING}: {PENDING_REASON}"), applied: false, pending: true },
+                ReportRow { label: THEME_LABEL, text: "대기: VS Code가 아직 시작된 적이 없습니다".into(), applied: false, pending: true },
+                ReportRow { label: "기타 설정", text: APPLIED.into(), applied: true, pending: false },
+            ]
+        );
+        let mut c = demo_computer();
+        c.applied = Some(r);
+        let mut host = Host::new(move || {
+            let c = c.clone();
+            Box::new(Recomposer::new(move || ReportPanel(&c)))
+        });
+        let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        assert!(all.iter().any(|t| t == "대기: VS Code가 아직 시작된 적이 없습니다"), "{all:?}");
     }
 
     /// SPEC FR-W7a: a group inherits until its toggle is turned off; turning it off keeps the
@@ -990,7 +1080,8 @@ mod tests {
         FieldChange::Theme("T".into()).apply_server(&mut d);
         FieldChange::Extensions(vec![EditorExtension { id: "a.b".into(), version: None }]).apply_server(&mut d);
         assert_eq!((d.theme.as_str(), d.extensions.len()), ("T", 1));
-        assert_eq!(OverrideField::Extensions.value_text(&EditorSettings::default()), EXTENSIONS_EMPTY);
+        assert_eq!(OverrideField::Extensions.value_text(&EditorSettings::default()), THEME_EXTENSION);
+        assert_eq!(OverrideField::Extensions.value_text(&EditorSettings { extensions: vec![], ..Default::default() }), EXTENSIONS_EMPTY);
         assert_eq!(OverrideField::Extensions.value_text(&d), "a.b");
     }
 
@@ -1000,17 +1091,17 @@ mod tests {
     fn fr_w7_the_report_reads_per_field() {
         assert!(report_rows(None).is_empty());
         let mut fields = std::collections::BTreeMap::new();
-        fields.insert("theme".to_string(), FieldApply { applied: true, reason: None });
-        fields.insert("editor_server".to_string(), FieldApply { applied: false, reason: Some("DarkPyonix 매니저가 설치되어 있지 않습니다".into()) });
-        fields.insert("extensions".to_string(), FieldApply { applied: false, reason: None });
+        fields.insert("theme".to_string(), FieldApply { applied: true, reason: None, pending: false });
+        fields.insert("editor_server".to_string(), FieldApply { applied: false, reason: Some("DarkPyonix 매니저가 설치되어 있지 않습니다".into()), pending: false });
+        fields.insert("extensions".to_string(), FieldApply { applied: false, reason: None, pending: false });
         let r = ApplyReport { applied_at: 1_795_559_536_184, fields };
         let rows = report_rows(Some(&r));
         assert_eq!(
             rows,
             vec![
-                ReportRow { label: TITLE, text: "DarkPyonix 매니저가 설치되어 있지 않습니다".into(), applied: false },
-                ReportRow { label: EXTENSIONS_LABEL, text: NOT_APPLIED.into(), applied: false },
-                ReportRow { label: THEME_LABEL, text: APPLIED.into(), applied: true },
+                ReportRow { label: TITLE, text: "DarkPyonix 매니저가 설치되어 있지 않습니다".into(), applied: false, pending: false },
+                ReportRow { label: EXTENSIONS_LABEL, text: NOT_APPLIED.into(), applied: false, pending: false },
+                ReportRow { label: THEME_LABEL, text: APPLIED.into(), applied: true, pending: false },
             ]
         );
         assert_eq!(report_time(Some(&r)), Some(format!("{REPORT_LABEL}: {}", crate::app::demo::day_string(1_795_559_536_184))));
@@ -1026,14 +1117,14 @@ mod tests {
         c.reachable = false;
         c.applied.as_mut().unwrap().fields.insert(
             "extensions".into(),
-            FieldApply { applied: false, reason: Some("VS Code의 확장은 사용자가 직접 설치합니다".into()) },
+            FieldApply { applied: false, reason: Some("확장을 설치하지 못했습니다: fail.ext was not installed".into()), pending: false },
         );
         let mut host = Host::new(move || {
             let c = c.clone();
             Box::new(Recomposer::new(move || ReportPanel(&c)))
         });
         let all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
-        for want in [UNREACHABLE_NOTE, "VS Code의 확장은 사용자가 직접 설치합니다", APPLIED, TITLE, THEME_LABEL] {
+        for want in [UNREACHABLE_NOTE, "확장을 설치하지 못했습니다: fail.ext was not installed", APPLIED, TITLE, THEME_LABEL] {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
 

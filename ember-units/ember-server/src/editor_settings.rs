@@ -15,6 +15,19 @@
 //! `default_ide` (`ember`, `vscode`, `gateway`) and `settings` (later editor defaults). A fresh
 //! server has [`EditorSettings::default`].
 //!
+//! **The DarkPyonix theme is always in the set** (SPEC FR-W6 (1), #1235). `extensions` holds
+//! [`THEME_EXTENSION`] on a fresh server, and every record the server reads, saves, makes
+//! effective for a computer or keeps as a computer's override has it, first
+//! ([`with_theme_extension`]): a stored record, a save or an override without it gets it back.
+//! The owner picks another colour theme with `theme`, and a user with the workbench's own setting.
+//!
+//! **The theme VSIX** (SPEC FR-W6 (2), (3)). `build.rs` packs `extensions/vscode-darkpyonix-theme`
+//! into a VSIX that this crate embeds ([`theme_vsix`]), so every build carries the same file.
+//! What a node is sent ([`node_settings`]) names the theme by that VSIX's SHA-256, and the
+//! `EditorSettingsPut` work carries the bytes with it ([`node_body`]); the node stores the file in
+//! its DarkPyonix manager, which installs it into `vsc` and `ose`. A record or overrides arriving
+//! through the API never carry a VSIX: a `vsix` field, at the top or in an extension, is 400.
+//!
 //! **Per computer.** A registered computer has [`EditorOverrides`]: the same fields, each absent
 //! or `null` to inherit. Its effective record is the server record with its present fields on top
 //! ([`effective`]). The local computer (`local`, this server's own machine) has no overrides.
@@ -29,7 +42,7 @@
 //! answer.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -39,7 +52,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use ember_network::work::{client::WorkError, RefusalCode};
-use ember_network::editor_config::{validate_parts, ApplyReport, EditorExtension, EditorServer, NodeEditorSettings};
+use ember_network::editor_config::{
+    validate_parts, with_theme_extension, ApplyReport, BundledVsix, EditorExtension, EditorServer, NodeEditorSettings,
+    THEME_EXTENSION,
+};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -63,6 +79,8 @@ CREATE TABLE IF NOT EXISTS computer_editor_settings (
 
 /// The default colour theme (SPEC FR-W6).
 pub const DEFAULT_THEME: &str = "DarkPyonix Dark";
+/// The theme VSIX `build.rs` packed (`build/theme_vsix.rs`).
+const THEME_VSIX_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/darkpyonix-theme.vsix"));
 /// Longest wait for a node's apply: an install downloads the editor server (the node's CLI
 /// limit is 10 minutes).
 pub const NODE_APPLY_TIMEOUT: Duration = Duration::from_secs(11 * 60);
@@ -109,7 +127,7 @@ impl Default for EditorSettings {
             vscode_license_accepted: false,
             vscode_license_accepted_by: None,
             vscode_license_accepted_at: None,
-            extensions: Vec::new(),
+            extensions: with_theme_extension(Vec::new()),
             theme: DEFAULT_THEME.to_string(),
             default_ide: DefaultIde::Ember,
             settings: Map::new(),
@@ -142,8 +160,20 @@ pub struct EditorOverrides {
     pub settings: Option<Map<String, Value>>,
 }
 
+/// The DarkPyonix theme VSIX this build carries (SPEC FR-W6 (2)), for extension
+/// [`THEME_EXTENSION`], with its SHA-256.
+pub fn theme_vsix() -> BundledVsix {
+    bundled_theme().clone()
+}
+
+fn bundled_theme() -> &'static BundledVsix {
+    static VSIX: OnceLock<BundledVsix> = OnceLock::new();
+    VSIX.get_or_init(|| BundledVsix::from_bytes(THEME_EXTENSION, THEME_VSIX_BYTES.to_vec()))
+}
+
 /// The server record with the present fields of `o` on top. The licence's `by` and `at` come
-/// from wherever the licence value comes from.
+/// from wherever the licence value comes from. The extensions keep the DarkPyonix theme
+/// ([`with_theme_extension`]).
 pub fn effective(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings {
     let mut e = server.clone();
     if let Some(v) = o.editor_server {
@@ -160,6 +190,7 @@ pub fn effective(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings
     if let Some(v) = &o.extensions {
         e.extensions = v.clone();
     }
+    e.extensions = with_theme_extension(std::mem::take(&mut e.extensions));
     if let Some(v) = &o.theme {
         e.theme = v.clone();
     }
@@ -172,16 +203,45 @@ pub fn effective(server: &EditorSettings, o: &EditorOverrides) -> EditorSettings
     e
 }
 
-/// What a node is sent: the effective record without `default_ide` and the licence bookkeeping.
+/// What a node keeps: the effective record without `default_ide` and the licence bookkeeping.
+/// The theme extension names the embedded VSIX by its SHA-256 (the VSIX fixes the version, so an
+/// owner's version for it is not sent); the bytes are not here ([`node_body`]).
 pub fn node_settings(e: &EditorSettings) -> NodeEditorSettings {
+    let sha256 = &bundled_theme().sha256;
+    let extensions = with_theme_extension(e.extensions.clone())
+        .into_iter()
+        .map(|mut x| {
+            if x.id == THEME_EXTENSION {
+                x.version = None;
+                x.vsix = Some(sha256.clone());
+            }
+            x
+        })
+        .collect();
     NodeEditorSettings {
         editor_server: e.editor_server,
         script: e.script.clone(),
         vscode_license_accepted: e.vscode_license_accepted,
-        extensions: e.extensions.clone(),
+        extensions,
         theme: Some(e.theme.clone()),
         settings: e.settings.clone(),
+        vsix: Vec::new(),
     }
+}
+
+/// What a node is sent (`EditorSettingsPut`): [`node_settings`] with the theme VSIX's bytes
+/// (SPEC FR-W6 (3)).
+pub fn node_body(e: &EditorSettings) -> NodeEditorSettings {
+    NodeEditorSettings { vsix: vec![theme_vsix()], ..node_settings(e) }
+}
+
+/// A record or overrides from the API carry no VSIX at the top; one in an extension is refused by
+/// [`validate_parts`] (SPEC FR-W6 (2): the server sends only its own build).
+fn refuse_vsix(v: &Value) -> Result<(), String> {
+    if v.get("vsix").is_some() {
+        return Err("vsix is not accepted: the server sends its own build of the DarkPyonix theme".into());
+    }
+    Ok(())
 }
 
 /// A record the server keeps: the node's checks ([`validate_parts`]) and the licence for
@@ -214,19 +274,25 @@ fn stamp(
 // ---------------------------------------------------------------------------------------------
 // Store
 
-/// The server record; the defaults when none was saved.
+/// The server record; the defaults when none was saved. Its extensions always have the
+/// DarkPyonix theme ([`with_theme_extension`]), also when it was stored without it.
 pub fn load(store: &Store) -> anyhow::Result<EditorSettings> {
     let conn = store.conn();
     let text: Option<String> =
         conn.query_row("SELECT json FROM editor_settings WHERE id = 1", [], |r| r.get(0)).optional()?;
-    Ok(match text {
+    let mut e: EditorSettings = match text {
         Some(t) => serde_json::from_str(&t)?,
         None => EditorSettings::default(),
-    })
+    };
+    e.extensions = with_theme_extension(std::mem::take(&mut e.extensions));
+    Ok(e)
 }
 
+/// Keeps the server record, with the DarkPyonix theme in its extensions.
 pub fn save(store: &Store, e: &EditorSettings) -> anyhow::Result<()> {
-    let text = serde_json::to_string(e)?;
+    let mut e = e.clone();
+    e.extensions = with_theme_extension(std::mem::take(&mut e.extensions));
+    let text = serde_json::to_string(&e)?;
     store.conn().execute(
         "INSERT INTO editor_settings (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
         params![text],
@@ -246,8 +312,11 @@ pub fn overrides(store: &Store, id: &str) -> anyhow::Result<EditorOverrides> {
     })
 }
 
+/// Keeps computer `id`'s overrides; an extensions override has the DarkPyonix theme.
 pub fn save_overrides(store: &Store, id: &str, o: &EditorOverrides) -> anyhow::Result<()> {
-    let text = serde_json::to_string(o)?;
+    let mut o = o.clone();
+    o.extensions = o.extensions.map(with_theme_extension);
+    let text = serde_json::to_string(&o)?;
     store.conn().execute(
         "INSERT INTO computer_editor_settings (computer_id, overrides) VALUES (?1, ?2)
          ON CONFLICT(computer_id) DO UPDATE SET overrides = excluded.overrides",
@@ -334,7 +403,7 @@ impl EditorSettingsService {
         let lock = self.lock_of(id);
         let _one = lock.lock().await;
         let body = match effective_for(&self.store, id) {
-            Ok(e) => node_settings(&e),
+            Ok(e) => node_body(&e),
             Err(e) => return ApplyReport::all_failed(format!("에디터 설정을 읽을 수 없습니다: {e:#}")),
         };
         let report = {
@@ -472,10 +541,23 @@ async fn put_server(State(s): State<Arc<EditorSettingsService>>, req: Request) -
         Ok(b) => b,
         Err(r) => return r,
     };
-    let mut new: EditorSettings = match serde_json::from_slice(&bytes) {
+    let new: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad editor settings: {e}")),
     };
+    if let Err(m) = refuse_vsix(&new) {
+        return error(StatusCode::BAD_REQUEST, m);
+    }
+    let mut new: EditorSettings = match serde_json::from_value(new) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad editor settings: {e}")),
+    };
+    // Checked as sent (an extension with `vsix` is refused, also a second theme entry that
+    // putting the theme back would drop), then with the theme back (the extensions limit).
+    if let Err(m) = validate(&new) {
+        return error(StatusCode::BAD_REQUEST, m);
+    }
+    new.extensions = with_theme_extension(std::mem::take(&mut new.extensions));
     if let Err(m) = validate(&new) {
         return error(StatusCode::BAD_REQUEST, m);
     }
@@ -550,10 +632,24 @@ async fn put_computer(State(s): State<Arc<EditorSettingsService>>, Path(id): Pat
         Ok(b) => b,
         Err(r) => return r,
     };
-    let mut new: EditorOverrides = match serde_json::from_slice(&bytes) {
+    let new: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad editor overrides: {e}")),
     };
+    if let Err(m) = refuse_vsix(&new) {
+        return error(StatusCode::BAD_REQUEST, m);
+    }
+    let mut new: EditorOverrides = match serde_json::from_value(new) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad editor overrides: {e}")),
+    };
+    // An extension with `vsix` is refused (validate_parts) before the theme is put back.
+    if let Some(list) = &new.extensions {
+        if let Err(m) = validate_parts(EditorServer::CodeOse, None, list, None) {
+            return error(StatusCode::BAD_REQUEST, m);
+        }
+    }
+    new.extensions = new.extensions.map(with_theme_extension);
     let (server, prev) = match (load(&s.store), overrides(&s.store, &id)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return internal(e),
@@ -591,9 +687,165 @@ async fn put_computer(State(s): State<Arc<EditorSettingsService>>, Path(id): Pat
     }
 }
 
+/// The packer `build.rs` runs, packed again by the tests (SPEC FR-W6 (2)).
+#[cfg(test)]
+#[path = "../build/theme_vsix.rs"]
+mod theme_vsix_pack;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::path::PathBuf;
+
+    fn ext(id: &str, version: Option<&str>) -> EditorExtension {
+        EditorExtension { id: id.into(), version: version.map(String::from), vsix: None }
+    }
+
+    fn theme_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(theme_vsix_pack::THEME_DIR)
+    }
+
+    fn sha256_hex(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn entry(zip: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, name: &str) -> String {
+        let mut text = String::new();
+        zip.by_name(name).unwrap_or_else(|e| panic!("{name}: {e}")).read_to_string(&mut text).unwrap();
+        text
+    }
+
+    /// SPEC FR-W6 (2): the embedded VSIX is a valid VSIX of the theme: a zip with
+    /// `[Content_Types].xml`, `extension.vsixmanifest` naming the theme's publisher, name and
+    /// version, and the theme's files under `extension/` with the same `package.json`.
+    #[test]
+    fn fr_w6_the_embedded_vsix_is_the_theme() {
+        let v = theme_vsix();
+        assert_eq!(v.id, THEME_EXTENSION);
+        assert_eq!(v.sha256, sha256_hex(&v.data));
+        assert!(v.verify().is_ok());
+        let package: Value = serde_json::from_slice(&std::fs::read(theme_dir().join("package.json")).unwrap()).unwrap();
+        let version = package["version"].as_str().unwrap();
+        assert_eq!(format!("{}.{}", package["publisher"].as_str().unwrap(), package["name"].as_str().unwrap()), THEME_EXTENSION);
+
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(v.data.clone())).unwrap();
+        let manifest = entry(&mut zip, "extension.vsixmanifest");
+        assert!(
+            manifest.contains(&format!(r#"Id="vscode-darkpyonix-theme" Version="{version}" Publisher="DarkPyonix""#)),
+            "{manifest}"
+        );
+        assert!(manifest.contains(r#"Path="extension/package.json""#), "{manifest}");
+        let types = entry(&mut zip, "[Content_Types].xml");
+        assert!(types.contains(r#"Extension=".vsixmanifest""#) && types.contains(r#"Extension=".json""#), "{types}");
+        let packed: Value = serde_json::from_str(&entry(&mut zip, "extension/package.json")).unwrap();
+        assert_eq!(packed["version"], version);
+        assert_eq!(packed, package);
+        for name in ["extension/themes/DarkPyonix Dark-color-theme.json", "extension/themes/DarkPyonix Light-color-theme.json"] {
+            let theme: Value = serde_json::from_str(&entry(&mut zip, name)).unwrap();
+            assert!(theme.is_object(), "{name}");
+        }
+        for name in ["extension/readme.md", "extension/changelog.md", "extension/LICENSE.txt"] {
+            zip.by_name(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert!(zip.file_names().all(|n| n == "extension.vsixmanifest" || n == "[Content_Types].xml" || n.starts_with("extension/")));
+        assert!(zip.by_name("extension/vsc-extension-quickstart.md").is_err(), "the quickstart is not part of the theme");
+    }
+
+    /// SPEC FR-W6 (2): packing is deterministic, so the hash a node is sent changes only with the
+    /// theme: the theme packed twice now is the same bytes as the file this build embedded.
+    #[test]
+    fn fr_w6_the_vsix_hash_is_stable() {
+        let a = theme_vsix_pack::pack(&theme_dir()).unwrap();
+        let b = theme_vsix_pack::pack(&theme_dir()).unwrap();
+        assert!(a == b, "two packs differ");
+        assert!(a == THEME_VSIX_BYTES, "the embedded VSIX is not the theme as it is now");
+        assert_eq!(theme_vsix().sha256, sha256_hex(&a));
+        assert_eq!(theme_vsix().sha256, theme_vsix().sha256);
+    }
+
+    /// SPEC FR-W6 (2): the file `build.rs` writes under its name is the one the binary embeds, so
+    /// the build script and `include_bytes!` cannot name different files.
+    #[test]
+    fn fr_w6_the_embedded_vsix_is_the_file_the_build_script_wrote() {
+        let written = std::fs::read(PathBuf::from(env!("OUT_DIR")).join(theme_vsix_pack::FILE_NAME)).unwrap();
+        assert!(written == THEME_VSIX_BYTES, "build.rs and include_bytes! name different files");
+    }
+
+    /// SPEC FR-W6 (1): the theme is in every set: a fresh record, a set without it (first), a set
+    /// with it (kept, with its version), and the effective record of a computer whose override or
+    /// server record leaves it out.
+    #[test]
+    fn fr_w6_the_theme_extension_is_always_in_the_set() {
+        assert_eq!(EditorSettings::default().extensions, [ext(THEME_EXTENSION, None)]);
+        assert_eq!(
+            with_theme_extension(vec![ext("redhat.vscode-yaml", None)]),
+            [ext(THEME_EXTENSION, None), ext("redhat.vscode-yaml", None)]
+        );
+        let o = EditorOverrides { extensions: Some(vec![ext("redhat.vscode-yaml", None)]), ..Default::default() };
+        let e = effective(&EditorSettings::default(), &o);
+        assert_eq!(e.extensions, [ext(THEME_EXTENSION, None), ext("redhat.vscode-yaml", None)]);
+        let server = EditorSettings { extensions: vec![], ..EditorSettings::default() };
+        assert_eq!(effective(&server, &EditorOverrides::default()).extensions, [ext(THEME_EXTENSION, None)]);
+        let o = EditorOverrides { extensions: Some(vec![]), ..Default::default() };
+        assert_eq!(effective(&server, &o).extensions, [ext(THEME_EXTENSION, None)]);
+    }
+
+    /// SPEC FR-W6 (1), (3): the store puts the theme back on save and on read, for an old record
+    /// stored without it and for a computer's override without it.
+    #[test]
+    fn fr_w6_the_store_keeps_the_theme() {
+        let store = Store::open_in_memory().unwrap();
+        let old = EditorSettings { extensions: vec![ext("redhat.vscode-yaml", None)], ..EditorSettings::default() };
+        store
+            .conn()
+            .execute("INSERT INTO editor_settings (id, json) VALUES (1, ?1)", params![serde_json::to_string(&old).unwrap()])
+            .unwrap();
+        assert_eq!(load(&store).unwrap().extensions, [ext(THEME_EXTENSION, None), ext("redhat.vscode-yaml", None)]);
+        save(&store, &EditorSettings { extensions: vec![], ..EditorSettings::default() }).unwrap();
+        let text: String = store.conn().query_row("SELECT json FROM editor_settings WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<EditorSettings>(&text).unwrap().extensions, [ext(THEME_EXTENSION, None)]);
+        save_overrides(&store, "c1", &EditorOverrides { extensions: Some(vec![]), ..Default::default() }).unwrap();
+        assert_eq!(overrides(&store, "c1").unwrap().extensions, Some(vec![ext(THEME_EXTENSION, None)]));
+        assert_eq!(effective_for(&store, "c1").unwrap().extensions, [ext(THEME_EXTENSION, None)]);
+    }
+
+    /// SPEC FR-W6 (3): what a node is sent names the theme by the embedded VSIX's SHA-256 (an
+    /// owner's version for it is not sent) and carries the bytes; what the node keeps has the
+    /// name only.
+    #[test]
+    fn fr_w6_a_node_is_sent_the_theme_vsix() {
+        let v = theme_vsix();
+        let named = EditorExtension { id: THEME_EXTENSION.into(), version: None, vsix: Some(v.sha256.clone()) };
+        let kept = node_settings(&EditorSettings::default());
+        assert_eq!(kept.extensions, [named.clone()]);
+        assert!(kept.vsix.is_empty());
+        let sent = node_body(&EditorSettings::default());
+        assert_eq!(sent.vsix, [v.clone()]);
+        assert_eq!(sent.extensions, kept.extensions);
+        assert!(sent.validate().is_ok(), "{:?}", sent.validate());
+
+        let pinned = EditorSettings {
+            extensions: vec![ext("redhat.vscode-yaml", None), ext("darkpyonix.VSCODE-darkpyonix-theme", Some("0.0.1"))],
+            ..EditorSettings::default()
+        };
+        assert_eq!(node_body(&pinned).extensions, [named, ext("redhat.vscode-yaml", None)]);
+    }
+
+    /// SPEC FR-W6 (2): a record from the API never carries a VSIX: not in an extension
+    /// ([`validate`]) and not at the top ([`refuse_vsix`]).
+    #[test]
+    fn fr_w6_a_record_with_a_vsix_is_refused() {
+        let mut e = EditorSettings::default();
+        e.extensions[0].vsix = Some(theme_vsix().sha256);
+        assert!(validate(&e).is_err());
+        e.extensions = vec![EditorExtension { vsix: Some("ab".repeat(32)), ..ext("redhat.vscode-yaml", None) }];
+        assert!(validate(&e).is_err());
+        assert!(validate(&EditorSettings::default()).is_ok());
+        assert!(refuse_vsix(&json!({ "vsix": [] })).is_err());
+        assert!(refuse_vsix(&json!({ "theme": "T" })).is_ok());
+    }
 
     #[test]
     fn fr_w7_defaults_hold_and_overrides_inherit_when_absent_or_null() {
@@ -603,7 +855,8 @@ mod tests {
             json!({
                 "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
                 "vscode_license_accepted_by": null, "vscode_license_accepted_at": null,
-                "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {}
+                "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark",
+                "default_ide": "ember", "settings": {}
             })
         );
         let o: EditorOverrides = serde_json::from_value(json!({ "theme": null, "default_ide": "gateway" })).unwrap();

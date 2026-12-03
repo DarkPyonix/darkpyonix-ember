@@ -215,7 +215,7 @@ async fn fr_n9_a_device_keeps_the_server_on_a_fixed_port_after_a_restart() {
 /// SPEC FR-N9.2 (#1260): after the server is killed without closing its sessions (a crash, a
 /// SIGKILL, a power loss) and starts again on the same key and port, the device's live link
 /// reaches it within 3 s: the restarted server refuses a rejoin of a session it never had with a
-/// signed reply (letify-link 3.1), the device ends that session and dials a new one.
+/// signed reply (the transport's refusal of FR-N9.2), the device ends that session and dials a new one.
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n9_a_live_device_link_reaches_the_server_within_3_s_after_a_hard_kill() {
     let opts = server_bin::transport_options();

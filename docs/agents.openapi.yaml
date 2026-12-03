@@ -24,6 +24,7 @@ paths:
     put:
       summary: Change one harness's settings
       description: Owner only. Changes apply on the harness's next fresh start.
+      security: [{bearer: [], owner: []}]
       parameters:
         - {name: agent, in: path, required: true, schema: {type: string}}
       requestBody:
@@ -77,6 +78,7 @@ paths:
     put:
       summary: Create or replace a profile
       description: Owner only. A default profile keeps its harness.
+      security: [{bearer: [], owner: []}]
       requestBody:
         required: true
         content:
@@ -96,6 +98,7 @@ paths:
     delete:
       summary: Delete a profile
       description: Owner only. Clear or replace a harness default before deleting it.
+      security: [{bearer: [], owner: []}]
       responses:
         '204': {description: Profile deleted}
         '400': {description: Invalid profile ID}
@@ -108,7 +111,9 @@ paths:
       summary: List models and permission modes by registered harness
       responses:
         '200':
-          description: A failed model lookup returns an empty model list and an error for that harness
+          description: >
+            The Codex default model comes first across all pages. A failed model lookup
+            returns an empty model list and an error for that harness.
           content:
             application/json:
               schema:
@@ -169,13 +174,14 @@ paths:
                 required: [session, mode, effort]
                 properties:
                   session: {$ref: '#/components/schemas/Session'}
-                  mode: {$ref: '#/components/schemas/PermissionMode'}
+                  mode: {$ref: '#/components/schemas/ResolvedPermissionMode'}
                   effort: {$ref: '#/components/schemas/Effort'}
         '401': {$ref: '#/components/responses/AuthenticationRequired'}
         '404': {description: Session not found}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
+    owner: {type: apiKey, in: header, name: X-Ember-Owner}
   responses:
     AuthenticationRequired: {description: Authentication required}
     OwnerRequired: {description: Owner presence or a full-scope device required}
@@ -183,13 +189,21 @@ components:
     PermissionMode:
       type: [string, 'null']
       enum: [ask, edits, plan, bypass, null]
+    ResolvedPermissionMode:
+      type: string
+      enum: [ask, edits, plan, bypass]
     Effort:
       type: [string, 'null']
       enum: [Low, Medium, High, null]
     HarnessSettingValues:
       type: object
       properties:
-        mem_limit_mb: {type: [integer, 'null'], minimum: 0, description: Zero or null clears the limit.}
+        mem_limit_mb:
+          description: Zero or null clears the limit.
+          oneOf:
+            - {type: integer, minimum: 256, maximum: 262144}
+            - {const: 0}
+            - {type: 'null'}
         shim: {type: [boolean, 'null']}
         sandbox: {type: [boolean, 'null'], description: Antigravity only}
         default_profile: {type: [string, 'null'], description: A profile belonging to this harness}
@@ -248,12 +262,23 @@ components:
         error: {type: string}
     Session:
       type: object
-      required: [id, project, agent, cwd, chat_mode]
+      required: [id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode]
       properties:
         id: {type: string}
         project: {type: string}
         agent: {type: string}
         cwd: {type: string}
+        model: {type: [string, 'null']}
+        native_id: {type: [string, 'null']}
+        status: {type: string, enum: [idle, running, waiting_for_approval, finished, failed]}
+        title: {type: string}
+        created_at: {type: integer, description: Unix milliseconds}
+        updated_at: {type: integer, description: Unix milliseconds}
+        last_seq: {type: integer, minimum: 0}
+        account_id: {type: [string, 'null']}
+        account_reason: {type: [string, 'null']}
+        pinned: {type: boolean}
+        archived: {type: boolean}
         chat_mode: {type: string, enum: [knowledge, agent]}
     SessionWithMode:
       allOf:
@@ -261,5 +286,5 @@ components:
         - type: object
           required: [mode, effort]
           properties:
-            mode: {$ref: '#/components/schemas/PermissionMode'}
+            mode: {$ref: '#/components/schemas/ResolvedPermissionMode'}
             effort: {$ref: '#/components/schemas/Effort'}

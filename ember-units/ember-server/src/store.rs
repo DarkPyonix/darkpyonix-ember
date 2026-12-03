@@ -274,6 +274,8 @@ const MIGRATIONS: &[&str] = &[
     CHAT_MODE_MIGRATION,
     crate::knowledge_agents::MIGRATION,
     crate::api::tools::CLI_SKILL_RECOMMENDATIONS_MIGRATION,
+    crate::api::tools::CLI_WEB_MIGRATION,
+    crate::api::web::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).

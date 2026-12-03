@@ -63,12 +63,15 @@
       are involved. After that, any session can move onto it.
     </p>
     <div class="note">
-      <span class="label">The API, for now</span>
+      <span class="label">In the client</span>
       <p>
-        The client lists computers, assigns them to projects and switches sessions between them,
-        but it cannot add a computer yet. Adding one goes through <code>ember-server</code>'s HTTP
-        API, run on the main server with <code>curl</code>. The routes live under
-        <code>/api</code> and carry no version.
+        The <strong>Add computer</strong> chip at the end of a project's computers opens a sheet
+        that adds a computer in all three ways. <strong>New computer</strong> makes a one-time
+        code. <strong>Add by peer id</strong> takes a name, the node's peer id and, if needed, its
+        transport addresses. Each device of your darkpyonix.dev account that is not a computer yet
+        has <strong>Add as computer</strong>. Each way ends with the computer in the list. Adding a
+        computer is an owner action, so the app asks for owner presence first when it does not
+        have it. The sections below say what the server and the node need for each way.
       </p>
     </div>
 
@@ -138,21 +141,18 @@ EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
         may touch, so a session cannot read or run anything outside them on that computer.
       </li>
       <li>
-        Register the node with its peer id. Add <code>addrs</code>, a list of
-        <code>host:port</code> addresses of the node's transport listener taken from the
-        <code>direct</code> list it printed, when the server cannot find it through the hub:
-<figure class="codeblock" data-copy="Copy" data-copied="Copied">
-  <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/computers \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop", "peer": "&lt;node peer id&gt;", "addrs": ["192.168.0.20:7000"]}'</span>
-
-curl http://127.0.0.1:8740/api/computers   <span class="c"># each computer, probed for reachability</span></code></pre>
-</figure>
+        In the client, open <strong>Add computer</strong> and choose <strong>Add by peer id</strong>.
+        Enter a name and the node's peer id (the <code>ember node peer id</code> line). When the
+        server cannot find the node through the hub, also enter the <code>ip:port</code>
+        addresses of its transport listener from the <code>direct</code> list it printed,
+        separated by commas. Choose <strong>Add</strong>, and the computer appears in the list
+        with its reachability.
       </li>
     </ol>
     <p>
-      A body with a <code>url</code> or a <code>token</code> is refused.
+      The sheet checks the peer id (64 hex characters) and the addresses before it sends them.
+      When the server refuses, the sheet says why: the peer id is not a device key, a computer
+      with that peer id or that name already exists, or the server runs without the transport.
       <span class="pill partial">Partial</span> The transport is tested on an in-memory network;
       its measurement across real networks (home, office, LTE, symmetric NAT) is pending
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/10">#10</a>).
@@ -171,17 +171,25 @@ curl http://127.0.0.1:8740/api/computers   <span class="c"># each computer, prob
     </p>
     <h3 id="hub-server">1. Link the main server</h3>
     <p>The hub needs the transport, so the server runs with <code>EMBER_TRANSPORT=1</code>.</p>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/hub/link \
-  -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"name": "mini"}'</span>
-<span class="c"># {"user_code": "...", "verification_uri": "...", "verification_uri_complete": "...", ...}</span></code></pre>
-    </figure>
     <p>
-      Open <code>verification_uri_complete</code> in a browser signed in to darkpyonix.dev with
-      GitHub, and approve. A main server must be approved in the browser.
-      <code>GET /api/hub</code> shows the registration afterwards. If the server restarts while
-      the link waits, it resumes the same link.
+      In the client, open <strong>Add computer</strong>. Above the account's devices it shows
+      whether this server is linked to the account: linked (with its name on the hub), waiting for
+      approval, removed by the hub, not linked, or hub off. Choose <strong>Link the server to the
+      hub</strong>, type a name for the server if you want one (left empty, the server names
+      itself after its host), and choose <strong>Start linking</strong>.
+    </p>
+    <p>
+      The sheet shows the user code, the approval address and the time left. Open the address in a
+      browser signed in to darkpyonix.dev with GitHub, and approve the code there. A main server
+      must be approved in the browser. The sheet follows the server and shows that it is linked
+      once the approval arrives; if the code is refused or expires, it says so and offers to link
+      again. <strong>Cancel linking</strong> stops the server waiting. Closing the sheet does not:
+      the server keeps waiting, resumes the same link if it restarts, and the sheet shows the same
+      code again under <strong>Show code</strong>. Linking is done from a client that reaches the
+      server over HTTP (on its computer, or through the SSH forward in
+      <a href="install.html#server">Install</a>), because the server does not serve it over the
+      peer-to-peer transport. <span class="pill partial">Partial</span> The sheet is tested against
+      the server's answers but not yet against the live hub.
     </p>
     <h3 id="hub-node">2. Register each computer</h3>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
@@ -194,14 +202,16 @@ curl http://127.0.0.1:8740/api/computers   <span class="c"># each computer, prob
     </figure>
     <p>
       Approve it in the browser, or let the main server approve it, since a computer's link may be
-      approved by the account's main server:
+      approved by the account's main server. In the client, open <strong>Add computer</strong>,
+      choose <strong>Approve a link code</strong> (offered once the server is linked), type the
+      code the computer printed (case and the dash do not matter), and choose
+      <strong>Check</strong>. The sheet shows who is asking: the name, the role (computer, client or
+      server) and the start of its endpoint id. Make sure it is the computer you just started, then
+      choose <strong>Approve</strong>, or <strong>Refuse</strong> to keep it out. A code that asks
+      for the server role can only be approved in a signed-in browser, so the sheet offers only
+      <strong>Refuse</strong> for it. An unknown, expired or already decided code is reported as
+      such.
     </p>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt;   <span class="c"># who is asking</span>
-curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
-  -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"approve": true}'</span></code></pre>
-    </figure>
     <p>
       The registration is saved in <code>~/.ember/node/hub.json</code>. Restart the node, or
       send it <code>SIGHUP</code>, so it publishes its
@@ -210,13 +220,14 @@ curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
       <code>ember-node hub status</code> shows the state at any time.
     </p>
     <h3 id="hub-add">3. Add it as a computer</h3>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/hub/devices   <span class="c"># your account's devices, with endpoint_id</span>
-curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop"}'</span></code></pre>
-    </figure>
+    <p>
+      In the client, open <strong>Add computer</strong>. It lists your account's devices with
+      their state (this server, registered as a computer, allowed, not registered) and whether the
+      hub sees them online. Choose <strong>Add as computer</strong> on the computer, keep the
+      hub's name or type another, and choose <strong>Add</strong>. The computer appears in the
+      list and the device shows as registered. When the hub is off on the server, or the server
+      is not linked to the account, the sheet says so and adds nothing.
+    </p>
     <p>
       The computer is stored by its peer id alone, and the server resolves its address through
       the hub's directory. The node admits the server by its peer id (in <code>allowed-peers</code>,

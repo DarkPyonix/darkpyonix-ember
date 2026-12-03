@@ -75,7 +75,7 @@
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell</figcaption>
 <pre><code>RUST_LOG=info ./target/release/ember-server 2&gt;&amp;1 | tee -a ember-server.log
-curl http://127.0.0.1:8740/api/health   <span class="c"># {"ok":true}</span></code></pre>
+./target/release/ember-server owner call GET /api/health   <span class="c"># {"ok": true}, 다른 터미널에서</span></code></pre>
     </figure>
     <p>
       시작할 때의 경고는 읽어 볼 만합니다. 서버는 그때 찾지 못한 선택 요소(<code>ember-exec</code>,
@@ -92,9 +92,10 @@ curl http://127.0.0.1:8740/api/health   <span class="c"># {"ok":true}</span></co
     <h3>오래된 데이터만 보이고 갱신되지 않음</h3>
     <p>
       클라이언트는 서버가 답하기 전에 캐시된 프로젝트와 세션부터 그리므로, 창에 내용이 있다고 서버에
-      닿는다는 뜻은 아닙니다. 클라이언트가 실행되는 기계에서 위의 상태 확인 경로를 불러 보세요. 서버가
-      다른 곳에서 돈다면 기본값이 루프백이라는 점을 기억하세요(<a href="install.html#server">설치</a>의
-      SSH 전달 참고).
+      닿는다는 뜻은 아닙니다. 닿는지는 사이드바 아래쪽에 표시됩니다: 서버와 <code>연결됨</code>, 또는
+      <code>연결 안 됨</code>, <code>연결 중</code>, <code>다시 연결 중</code>, <code>인증 필요</code>
+      (토큰이 거부됨) 가운데 하나입니다. 서버가 다른 곳에서 돈다면 기본값이 루프백이라는 점을
+      기억하세요(<a href="install.html#server">설치</a>의 SSH 전달 참고).
     </p>
     <h3>dioxus-compose에서 빌드가 멈춤</h3>
     <p>

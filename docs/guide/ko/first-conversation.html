@@ -116,15 +116,17 @@
       계정을 고릅니다. 계정이 하나도 없으면 세션은 서버 사용자의 로그인을 씁니다.
     </p>
     <p>
-      클라이언트는 계정을 보여 주기만 하고 아직 만들지는 못하므로, 계정은 API로 추가합니다. 응답의
-      <code>login</code> 필드에 계정 디렉터리가 지정된 로그인 명령이 그대로 들어 있습니다. 그 명령을
-      메인 서버에서 <code>ember-server</code> 를 실행하는 사용자로 실행합니다:
+      계정을 추가하려면 클라이언트에서 <strong>에이전트</strong> 를 열고 <strong>프로필</strong> 로
+      가서, <strong>계정</strong> 카드의 <strong>계정 추가</strong> 를 누릅니다. 하네스를 고르고 계정
+      이름을 입력한 뒤 <strong>만들기</strong> 를 누릅니다. 앱은 로그인 창을 열지 않습니다: 시트에
+      계정 디렉터리가 지정된 로그인 명령이 그대로 표시됩니다. 그 명령을 메인 서버에서
+      <code>ember-server</code> 를 실행하는 사용자로 실행한 뒤 <strong>로그인 확인</strong> 을
+      누릅니다. 메인 서버의 터미널에서는 소유자 명령으로 같은 일을 할 수 있고, 응답의
+      <code>login</code> 필드에 그 명령이 들어 있습니다:
     </p>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
       <figcaption>shell, 메인 서버에서</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/accounts \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"agent": "claude-code", "label": "work"}'</span>
+<pre><code>ember-server owner accounts add claude-code work
 <span class="c"># "login": {"login": "CLAUDE_CONFIG_DIR=... claude auth login", ...}</span></code></pre>
     </figure>
     <p>

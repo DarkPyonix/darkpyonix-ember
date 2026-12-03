@@ -9,21 +9,23 @@
 //!
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
-//! | GET    | `/api/hub` | → `HubStatus` (503 when the hub is off) |
+//! | GET    | `/api/hub` | → `HubStatus` (503 `hub_off` when the hub is off, on every route) |
 //! | GET    | `/api/hub/devices` | → `[HubDeviceView]` (the account's devices) |
-//! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?}` → 201 `Computer` |
+//! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?}` → 201 `Computer`; 404 when the device is not in the account; 400 with the `code` of `POST /api/computers` (`peer_already_registered`, `name_taken`) |
 //! | *admin* | | |
-//! | POST   | `/api/hub/link` | `{name?}` → 202 `PendingView` (user code + verification URL); 409 if registered. A removed server may link again once the owner re-admitted it on darkpyonix.dev (else 409 with that advice) |
+//! | POST   | `/api/hub/link` | `{name?}` → 202 `PendingView` (user code + verification URL); 409 `already_linked` if registered. A removed server may link again once the owner re-admitted it on darkpyonix.dev (else 409 `readmit_required` with that advice) |
 //! | DELETE | `/api/hub/link` | → 204 (stop waiting) |
 //! | POST   | `/api/hub/check` | → `{state}`: `active`, `revoked`, `rejected`, `unreachable`, `unregistered` |
 //! | DELETE | `/api/hub/registration[?local=1]` | → 204: leave the account (removed on the hub with the server's own token, then forgotten); `local=1` only forgets here |
 //! | DELETE | `/api/hub/devices/{endpoint_id}` | → 204 (removed on the hub) |
-//! | GET    | `/api/hub/link-codes/{user_code}` | → `LinkCodeInfo` |
-//! | POST   | `/api/hub/link-codes/{user_code}` | `{approve}` → 204; 403 when the hub needs a browser session (a `main_server` link, a re-admitted device) |
+//! | GET    | `/api/hub/link-codes/{user_code}` | → `LinkCodeInfo`; 404 `not_found` for an unknown, decided or expired code |
+//! | POST   | `/api/hub/link-codes/{user_code}` | `{approve}` → 204; 403 `browser_approval_required` when the hub needs a browser session (a `main_server` link, a re-admitted device) |
 //! | POST   | `/api/hub/sync-devices` | → `SyncReport` (devices allow-list ← account) |
 //! | PUT    | `/api/hub/sync-devices` | `{enabled}` → 204 (periodic sync on/off) |
 //!
-//! A revoked registration answers `410 Gone` on calls that need the hub token.
+//! A revoked registration answers `410 Gone` (`hub_revoked`) on calls that need the hub token, and
+//! an unregistered one `409` (`hub_not_linked`). Every refusal's typed `code` is
+//! [`hub_refusal_code`]; a hub that cannot be reached is `502` `hub_unreachable`.
 
 use std::sync::Arc;
 
@@ -97,7 +99,43 @@ impl IntoResponse for ApiError {
         // FR-L18 (#519): a transport error may quote a URL with a user name and password. The
         // query stays: hub errors name the `/link?code=` page the user must open.
         let error = crate::computers::strip_userinfo_in_text(&format!("{:#}", self.0));
-        (code, Json(json!({ "error": error }))).into_response()
+        // Adding a device as a computer refuses with the same typed codes as `POST /api/computers`;
+        // the other hub refusals carry their own (FR-C2, #1290), so the client never reads the text.
+        let typed = match &self.0 {
+            HubApiError::Computer(e) => crate::computers::register_refusal_code(e),
+            e => hub_refusal_code(e),
+        };
+        match typed {
+            Some(typed) => (code, Json(json!({ "error": error, "code": typed }))).into_response(),
+            None => (code, Json(json!({ "error": error }))).into_response(),
+        }
+    }
+}
+
+/// The typed `code` of a hub refusal, so that a client tells them apart without reading the
+/// text: `already_linked` (this server is linked already), `readmit_required` (the hub knows this
+/// key: it is registered, or it was removed and the owner has not re-admitted it),
+/// `hub_not_linked` (this server is not linked), `hub_revoked` (the hub removed this server),
+/// `not_found` (an unknown, decided or expired link code, or a device not in the account),
+/// `browser_approval_required` (only a signed-in browser may approve this code), `rate_limited`
+/// and `hub_unreachable`. `None` for any other error.
+pub fn hub_refusal_code(e: &HubApiError) -> Option<&'static str> {
+    match e {
+        HubApiError::AlreadyRegistered(_) => Some("already_linked"),
+        HubApiError::Link(LinkError::AlreadyRegistered(_)) => Some("readmit_required"),
+        HubApiError::NotRegistered => Some("hub_not_linked"),
+        HubApiError::Revoked(_) => Some("hub_revoked"),
+        HubApiError::NotFound(_) => Some("not_found"),
+        HubApiError::Forbidden(_) => Some("browser_approval_required"),
+        HubApiError::Link(LinkError::Hub(HubError::RateLimited)) | HubApiError::Hub(HubError::RateLimited) => {
+            Some("rate_limited")
+        }
+        HubApiError::Link(LinkError::Hub(
+            HubError::BadRequest(_) | HubError::Forbidden(_) | HubError::Conflict(_),
+        ))
+        | HubApiError::Hub(HubError::BadRequest(_) | HubError::Forbidden(_) | HubError::Conflict(_)) => None,
+        HubApiError::Link(_) | HubApiError::Hub(_) => Some("hub_unreachable"),
+        _ => None,
     }
 }
 
@@ -115,7 +153,10 @@ fn hub(s: &AppState) -> Result<&Arc<ServerHub>, Response> {
     s.hub.as_ref().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "the hub is off: it needs EMBER_TRANSPORT=1, and EMBER_HUB_URL not set to off" })),
+            Json(json!({
+                "error": "the hub is off: it needs EMBER_TRANSPORT=1, and EMBER_HUB_URL not set to off",
+                "code": "hub_off",
+            })),
         )
             .into_response()
     })

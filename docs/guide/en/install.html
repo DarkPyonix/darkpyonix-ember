@@ -130,13 +130,19 @@ cargo build --release --locked
     </p>
     <p>
       At start it logs <code>ember server listening on http://127.0.0.1:8740</code>. Check it from
-      the same machine:
+      another terminal on the same machine. The command asks for the code the server prints on its
+      console (<code>ember owner code: XXXX-XXXX</code>, see
+      <a href="#owner-presence">owner presence</a> below), then calls the health route:
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/health
-<span class="c"># {"ok":true}</span></code></pre>
+      <figcaption>shell, on the main server</figcaption>
+<pre><code>./target/release/ember-server owner call GET /api/health
+<span class="c"># {"ok": true}</span></code></pre>
     </figure>
+    <p>
+      Once the client runs, the foot of its sidebar shows the server and its state, such as
+      <code>127.0.0.1:8740 · 연결됨</code> when it is connected.
+    </p>
     <div class="warn">
       <span class="label">The HTTP listener needs the server token</span>
       <p>
@@ -196,9 +202,9 @@ ember-server owner call POST /api/accounts <span class="s">'{"agent": "claude-co
       </figure>
       <p>
         The command needs a real terminal and is refused inside Ember's own terminal panel or an
-        agent, because those run in process trees the server started. Where this guide shows
-        <code>curl</code> on one of the routes above, use <code>ember-server owner call</code> with the
-        same method, path and body. <code>EMBER_OWNER_CONFIRM=off</code> grants a claim without the
+        agent, because those run in process trees the server started. For an owner route the app has
+        no screen for, use <code>ember-server owner call</code> with the method, the path under
+        <code>/api/</code> and the JSON body. <code>EMBER_OWNER_CONFIRM=off</code> grants a claim without the
         console code; it lowers the protection and is meant for test rigs. A remote device with
         scope <code>full</code> counts as the owner for approvals over the transport; the device list
         itself is managed only on the server's computer. A server on Windows takes claims over its

@@ -1,9 +1,15 @@
-//! The pure model of the add-computer sheet (FR-C1 / FR-C2, D39, #490): the account's hub devices
-//! as read-only rows, the state pill and the online state of each, the cleaning of what the hub
-//! returned, and the fixed Korean sentence for each failure. The sheet takes no secret: a new
-//! computer joins with a one-time enrol code (D39), and that screen is later.
+//! The pure model of the add-computer sheet (FR-C1 / FR-C2, FR-X9h, D39, #490, #1290). The sheet
+//! adds a computer in three ways: with a one-time enrol code (`ui::enrol_flow`), by the peer id the
+//! owner types, and by picking one of the darkpyonix.dev account's hub devices. This module holds
+//! the device rows (the state pill, the online state, which rows can be added), the cleaning of
+//! what the hub returned, the checks of a typed peer id and its addresses, and the fixed Korean
+//! sentence for each failure. The sheet takes no secret: no node token and no URL. Linking this
+//! server to the hub and approving another device's link code, in the same sheet, are in
+//! `ui::hub_link`.
 
-use crate::core::api::{HubCallError, HubDevice};
+use std::net::SocketAddr;
+
+use crate::core::api::{AddComputerError, AddedComputer, HubCallError, HubDevice};
 
 use crate::app::ui::components::PillTone;
 
@@ -67,6 +73,8 @@ pub struct DeviceRow {
     pub online: (&'static str, PillTone),
     /// Shown as a sample (demo mode).
     pub sample: bool,
+    /// The row offers 컴퓨터로 추가 ([`registrable`]).
+    pub registrable: bool,
 }
 
 /// The state of one device: 이 서버, 컴퓨터로 등록됨, 허용됨 or 등록 안 됨.
@@ -118,6 +126,12 @@ pub fn device_kind(d: &HubDevice) -> String {
     }
 }
 
+/// True when the owner can add the device as a computer: it is not this server, no computer is
+/// registered for it yet, and it is not a client app (an app runs no node to work on).
+pub fn registrable(d: &HubDevice) -> bool {
+    !d.this_server && d.computer_id.is_none() && d.role != "client"
+}
+
 /// Rows in the hub's order, this server first. The name is cut to 64 characters and the address
 /// to 80; a device with no usable name is shown by the first 8 characters of its id.
 pub fn device_rows(devices: &[HubDevice], sample: bool) -> Vec<DeviceRow> {
@@ -133,6 +147,7 @@ pub fn device_rows(devices: &[HubDevice], sample: bool) -> Vec<DeviceRow> {
                 pill: device_state_pill(d),
                 online: online_label(d.online),
                 sample,
+                registrable: registrable(d),
             }
         })
         .collect();
@@ -165,22 +180,204 @@ pub fn demo_devices() -> Vec<HubDevice> {
     ]
 }
 
+// ---- adding by peer id or from the hub (FR-C2, FR-X9h, #1290) ------------------------------
+
+/// The list's second way in: a computer whose peer id the owner has.
+pub const NEW_BY_PEER: &str = "peer id로 추가";
+/// The heading over the account's devices.
+pub const HUB_SECTION: &str = "darkpyonix.dev 계정의 기기";
+/// The button of a device row that can be added.
+pub const HUB_ADD: &str = "컴퓨터로 추가";
+pub const PEER_LABEL: &str = "노드의 peer id";
+pub const PEER_PLACEHOLDER: &str = "16진수 64자";
+pub const PEER_HELP: &str = "노드가 시작할 때 출력하는 ember node peer id 값입니다. 노드의 allowed-peers에 이 서버의 peer id가 있어야 작업을 받습니다";
+pub const ADDRS_LABEL: &str = "전송 주소 (선택)";
+pub const ADDRS_PLACEHOLDER: &str = "예: 192.168.0.20:7000";
+pub const ADDRS_HELP: &str = "허브 없이 찾아야 할 때 노드가 출력한 direct 주소를 IP:포트로 넣습니다. 여러 개는 쉼표로 구분합니다";
+pub const PEER_EMPTY: &str = "peer id를 입력하세요";
+pub const PEER_BAD: &str = "peer id는 16진수 64자입니다. 노드가 출력한 값을 그대로 입력하세요";
+pub const ADDR_BAD: &str = "주소는 IP:포트 형식으로 입력합니다 (예: 192.168.0.20:7000)";
+pub const ADDR_TOO_MANY: &str = "주소는 8개까지 넣을 수 있습니다";
+pub const HUB_PICK_LINE: &str = "이 기기를 컴퓨터로 추가합니다. 주소는 서버가 허브에서 찾으므로 입력하지 않습니다";
+pub const HUB_NAME_HELP: &str = "비워 두면 허브에 등록된 이름이 그대로 쓰입니다";
+pub const ADD_LABEL: &str = "추가";
+pub const ADDING_LABEL: &str = "추가하는 중";
+/// An added computer, by peer id or from the hub.
+pub const ADDED_LINE: &str = "컴퓨터가 추가되었습니다";
+pub const ADDED_NEXT: &str = "이제 프로젝트의 컴퓨터 목록에서 고를 수 있습니다";
+
+pub const ADD_HUB_OFF: &str = "허브가 꺼져 있어 계정의 기기를 추가할 수 없습니다";
+pub const ADD_TRANSPORT_OFF: &str = "이 서버는 전송 계층이 꺼져 있어 컴퓨터를 추가할 수 없습니다. 서버를 EMBER_TRANSPORT=1로 시작하세요";
+pub const ADD_ALREADY_REGISTERED: &str = "이 peer id의 컴퓨터가 이미 등록되어 있습니다. 컴퓨터 목록을 확인하세요";
+pub const ADD_NAME_TAKEN: &str = "같은 이름의 컴퓨터가 이미 있습니다. 다른 이름을 입력하세요";
+pub const ADD_BAD_PEER: &str = "서버가 이 peer id를 기기 키로 읽지 못했습니다. 노드가 출력한 peer id를 확인하세요";
+pub const ADD_UNKNOWN_DEVICE: &str = "이 기기는 darkpyonix.dev 계정에 없습니다. 기기 목록을 다시 불러오세요";
+pub const ADD_HUB_NOT_LINKED: &str = "이 서버가 darkpyonix.dev 계정에 연결되어 있지 않습니다. 서버의 허브 연결을 확인하세요";
+pub const ADD_HUB_UNREACHABLE: &str = "허브에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요";
+pub const ADD_OWNER_NEEDED: &str = "컴퓨터 추가에는 소유자 확인이 필요합니다. 확인한 뒤 다시 시도하세요";
+pub const ADD_SCOPE_DENIED: &str = "이 기기에는 컴퓨터를 추가할 권한이 없습니다";
+pub const ADD_SERVER_FAILED: &str = "서버가 컴퓨터를 추가하지 못했습니다. 잠시 뒤 다시 시도하세요";
+pub const ADD_FAILED: &str = "컴퓨터를 추가하지 못했습니다. 연결을 확인하고 다시 시도하세요";
+
+/// Every sentence of the peer-id and hub ways, for the NFR-L4 ending check.
+pub const ADD_STRINGS: &[&str] = &[
+    HUB_OFF, NO_DEVICES, ENROL_NOTE, PEER_HELP, ADDRS_HELP, PEER_EMPTY, PEER_BAD, ADDR_BAD, ADDR_TOO_MANY,
+    HUB_PICK_LINE, HUB_NAME_HELP, ADDED_LINE, ADDED_NEXT, ADD_HUB_OFF, ADD_TRANSPORT_OFF, ADD_ALREADY_REGISTERED,
+    ADD_NAME_TAKEN, ADD_BAD_PEER, ADD_UNKNOWN_DEVICE, ADD_HUB_NOT_LINKED, ADD_HUB_UNREACHABLE, ADD_OWNER_NEEDED,
+    ADD_SCOPE_DENIED, ADD_SERVER_FAILED, ADD_FAILED,
+];
+
+/// The server's limit on transport addresses per computer.
+pub const MAX_ADDRS: usize = 8;
+
+/// The step of a peer-id or hub add. `None` in the sheet is the list (or the code flow).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DirectView {
+    /// The peer-id form: name, peer id, optional addresses.
+    PeerEntry,
+    /// A hub device the owner picked; the name field is optional.
+    HubPick { endpoint_id: String, hub_name: String },
+    /// The computer is in the list now.
+    Added { name: String },
+}
+
+/// The hub-pick step of a row the owner picked.
+pub fn hub_pick(row: &DeviceRow) -> DirectView {
+    DirectView::HubPick { endpoint_id: row.endpoint_id.clone(), hub_name: row.name.clone() }
+}
+
+/// A typed peer id, cleaned: whitespace anywhere (a wrapped paste) is dropped and hex is lowered.
+/// It must be 64 hex characters, the form `ember-node` prints.
+pub fn validate_peer_id(input: &str) -> Result<String, &'static str> {
+    let t: String = input.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    if t.is_empty() {
+        Err(PEER_EMPTY)
+    } else if t.len() != 64 || !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        Err(PEER_BAD)
+    } else {
+        Ok(t)
+    }
+}
+
+/// The optional addresses: `ip:port` (an IPv6 address in brackets), separated by commas or
+/// spaces, port not 0, at most [`MAX_ADDRS`] after repeats are dropped. Empty is no address.
+pub fn parse_addrs(input: &str) -> Result<Vec<String>, &'static str> {
+    let mut out: Vec<String> = Vec::new();
+    for part in input.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+        let a: SocketAddr = part.parse().map_err(|_| ADDR_BAD)?;
+        if a.port() == 0 {
+            return Err(ADDR_BAD);
+        }
+        let a = a.to_string();
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    if out.len() > MAX_ADDRS {
+        return Err(ADDR_TOO_MANY);
+    }
+    Ok(out)
+}
+
+/// What the peer-id form sends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerRequest {
+    pub name: String,
+    pub peer: String,
+    pub addrs: Vec<String>,
+}
+
+/// The peer-id form checked as a whole: the name, then the peer id, then the addresses; the first
+/// problem is the one shown.
+pub fn peer_request(name: &str, peer: &str, addrs: &str) -> Result<PeerRequest, &'static str> {
+    let name = crate::app::ui::enrol_flow::validate_name(name)?;
+    let peer = validate_peer_id(peer)?;
+    let addrs = parse_addrs(addrs)?;
+    Ok(PeerRequest { name, peer, addrs })
+}
+
+/// The name of a hub pick: empty keeps the hub's name (`None`), else a valid name.
+pub fn hub_pick_name(input: &str) -> Result<Option<String>, &'static str> {
+    if input.trim().is_empty() {
+        Ok(None)
+    } else {
+        crate::app::ui::enrol_flow::validate_name(input).map(Some)
+    }
+}
+
+/// The fixed sentence for a refused or failed add.
+pub fn add_error_text(e: &AddComputerError) -> &'static str {
+    match e {
+        AddComputerError::HubOff => ADD_HUB_OFF,
+        AddComputerError::TransportOff => ADD_TRANSPORT_OFF,
+        AddComputerError::AlreadyRegistered => ADD_ALREADY_REGISTERED,
+        AddComputerError::NameTaken => ADD_NAME_TAKEN,
+        AddComputerError::BadPeer => ADD_BAD_PEER,
+        AddComputerError::UnknownDevice => ADD_UNKNOWN_DEVICE,
+        AddComputerError::HubNotLinked => ADD_HUB_NOT_LINKED,
+        AddComputerError::HubUnreachable => ADD_HUB_UNREACHABLE,
+        AddComputerError::Api(a) if a.is_owner_required() => ADD_OWNER_NEEDED,
+        AddComputerError::Api(a) if a.is_scope_denied() => ADD_SCOPE_DENIED,
+        AddComputerError::Api(a) if matches!(a.status(), Some(s) if s >= 500) => ADD_SERVER_FAILED,
+        AddComputerError::Api(_) => ADD_FAILED,
+    }
+}
+
+/// The notice to post when the failure asks for owner presence: the error itself, which the
+/// notice reads as the owner sentence and which opens the owner claim. `None` for any other
+/// failure.
+pub fn add_owner_notice(e: &AddComputerError) -> Option<String> {
+    match e {
+        AddComputerError::Api(a) if a.is_owner_required() => Some(a.to_string()),
+        _ => None,
+    }
+}
+
+/// The view after an add answered: the added computer by the name the server gave it (cleaned;
+/// `fallback` when it sent none), or the sentence for the failure.
+pub fn add_answer(r: &Result<AddedComputer, AddComputerError>, fallback: &str) -> Result<DirectView, &'static str> {
+    match r {
+        Ok(c) => {
+            let name = sanitize_device_text(&c.name, MAX_NAME_CHARS);
+            Ok(DirectView::Added { name: if name.is_empty() { fallback.to_string() } else { name } })
+        }
+        Err(e) => Err(add_error_text(e)),
+    }
+}
+
 /// What a capture asks of the add-computer sheet (debug builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewMode {
     Off,
     /// `EMBER_CR_PROJECT_SHEET=add-computer`: the sheet open with sample devices.
     List,
+    /// `EMBER_CR_PROJECT_SHEET=add-peer`: the peer-id form.
+    Peer,
+    /// `EMBER_CR_PROJECT_SHEET=add-hub`: a sample hub device picked.
+    HubPick,
+    /// `EMBER_CR_PROJECT_SHEET=add-hub-link`: linking the server, the sample code waiting.
+    HubLink,
+    /// `EMBER_CR_PROJECT_SHEET=add-hub-approve`: a sample device asking with a link code.
+    HubApprove,
 }
 
 /// Decides the review mode from the env value and the debug flag; a release build is always
 /// `Off`, so the hook cannot open a sheet or skip the server for a user.
 pub fn review_mode(sheet: Option<&str>, debug: bool) -> ReviewMode {
-    if debug && sheet == Some("add-computer") {
-        ReviewMode::List
-    } else {
-        ReviewMode::Off
+    match (debug, sheet) {
+        (true, Some("add-computer")) => ReviewMode::List,
+        (true, Some("add-peer")) => ReviewMode::Peer,
+        (true, Some("add-hub")) => ReviewMode::HubPick,
+        (true, Some("add-hub-link")) => ReviewMode::HubLink,
+        (true, Some("add-hub-approve")) => ReviewMode::HubApprove,
+        _ => ReviewMode::Off,
     }
+}
+
+/// The sample hub pick of the review hook and the demo: the sample computer of [`demo_devices`].
+pub fn demo_hub_pick() -> DirectView {
+    let rows = device_rows(&demo_devices(), true);
+    rows.iter().find(|r| r.registrable).map(hub_pick).expect("the demo devices hold a computer")
 }
 
 #[cfg(test)]
@@ -279,6 +476,14 @@ mod tests {
     fn fr_c2_add_computer_review_hook_is_debug_only() {
         assert_eq!(review_mode(Some("add-computer"), true), ReviewMode::List);
         assert_eq!(review_mode(Some("add-computer"), false), ReviewMode::Off);
+        assert_eq!(review_mode(Some("add-peer"), true), ReviewMode::Peer);
+        assert_eq!(review_mode(Some("add-hub"), true), ReviewMode::HubPick);
+        assert_eq!(review_mode(Some("add-peer"), false), ReviewMode::Off);
+        assert_eq!(review_mode(Some("add-hub"), false), ReviewMode::Off);
+        assert_eq!(review_mode(Some("add-hub-link"), true), ReviewMode::HubLink);
+        assert_eq!(review_mode(Some("add-hub-approve"), true), ReviewMode::HubApprove);
+        assert_eq!(review_mode(Some("add-hub-link"), false), ReviewMode::Off);
+        assert_eq!(review_mode(Some("add-hub-approve"), false), ReviewMode::Off);
         assert_eq!(review_mode(Some("settings"), true), ReviewMode::Off);
         assert_eq!(review_mode(None, true), ReviewMode::Off);
     }
@@ -289,5 +494,129 @@ mod tests {
         assert_eq!(rows[0].pill.0, "이 서버");
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.sample && r.online.0 == "온라인"));
+    }
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn fr_c2_owner_adds_a_computer_by_peer_id() {
+        // A wrapped or upper-case paste is cleaned to the form the server reads.
+        let wrapped = format!("  {}\n{}  ", PEER[..40].to_ascii_uppercase(), &PEER[40..]);
+        assert_eq!(validate_peer_id(&wrapped), Ok(PEER.to_string()));
+        assert_eq!(validate_peer_id(" \n"), Err(PEER_EMPTY));
+        assert_eq!(validate_peer_id(&PEER[..63]), Err(PEER_BAD));
+        assert_eq!(validate_peer_id(&format!("{PEER}0")), Err(PEER_BAD));
+        assert_eq!(validate_peer_id(&format!("{}g", &PEER[..63])), Err(PEER_BAD));
+        assert_eq!(validate_peer_id(&format!("{PEER}@192.168.0.20:7000")), Err(PEER_BAD));
+
+        // Addresses are optional; commas and spaces separate them; repeats count once.
+        assert_eq!(parse_addrs("  "), Ok(vec![]));
+        assert_eq!(
+            parse_addrs("192.168.0.20:7000, [fe80::1]:7000 192.168.0.20:7000"),
+            Ok(vec!["192.168.0.20:7000".to_string(), "[fe80::1]:7000".to_string()])
+        );
+        assert_eq!(parse_addrs("lab.local:7000"), Err(ADDR_BAD));
+        assert_eq!(parse_addrs("192.168.0.20"), Err(ADDR_BAD));
+        assert_eq!(parse_addrs("http://192.168.0.20:7000"), Err(ADDR_BAD));
+        assert_eq!(parse_addrs("192.168.0.20:0"), Err(ADDR_BAD));
+        let nine: Vec<String> = (1..=9).map(|i| format!("10.0.0.{i}:7000")).collect();
+        assert_eq!(parse_addrs(&nine.join(",")), Err(ADDR_TOO_MANY));
+        assert_eq!(parse_addrs(&nine[..8].join(",")).map(|v| v.len()), Ok(8));
+
+        // The form as a whole: name first, then the peer id, then the addresses.
+        assert_eq!(
+            peer_request(" 연구실 ", PEER, "192.168.0.20:7000"),
+            Ok(PeerRequest { name: "연구실".into(), peer: PEER.into(), addrs: vec!["192.168.0.20:7000".into()] })
+        );
+        assert_eq!(peer_request("", "x", "y"), Err(crate::app::ui::enrol_flow::NAME_EMPTY));
+        assert_eq!(peer_request("lab", "x", "y"), Err(PEER_BAD));
+        assert_eq!(peer_request("lab", PEER, "y"), Err(ADDR_BAD));
+
+        // The answer: the computer by the server's name, which ends the step.
+        let ok: Result<AddedComputer, AddComputerError> = Ok(AddedComputer { id: "c1".into(), name: "lab\u{202E}".into() });
+        assert_eq!(add_answer(&ok, "typed"), Ok(DirectView::Added { name: "lab".into() }));
+        let nameless: Result<AddedComputer, AddComputerError> = Ok(AddedComputer { id: "c1".into(), name: String::new() });
+        assert_eq!(add_answer(&nameless, "typed"), Ok(DirectView::Added { name: "typed".into() }));
+    }
+
+    #[test]
+    fn fr_c2_owner_registers_a_hub_device() {
+        let mut free = dev("free");
+        free.role = "computer".into();
+        assert!(registrable(&free));
+        let mut unknown_role = dev("u");
+        unknown_role.allowed = true;
+        assert!(registrable(&unknown_role));
+        let mut me = dev("me");
+        me.this_server = true;
+        assert!(!registrable(&me));
+        let mut taken = dev("taken");
+        taken.computer_id = Some("c1".into());
+        assert!(!registrable(&taken));
+        let mut app = dev("phone");
+        app.role = "client".into();
+        assert!(!registrable(&app));
+        let rows = device_rows(&[me, taken, app, free], false);
+        assert_eq!(rows.iter().filter(|r| r.registrable).map(|r| r.endpoint_id.as_str()).collect::<Vec<_>>(), ["free"]);
+
+        // Picking a row carries its id and the hub's (cleaned) name; an empty name keeps it.
+        let row = rows.iter().find(|r| r.registrable).unwrap();
+        assert_eq!(hub_pick(row), DirectView::HubPick { endpoint_id: "free".into(), hub_name: "free".into() });
+        assert_eq!(hub_pick_name("  "), Ok(None));
+        assert_eq!(hub_pick_name(" gpu box "), Ok(Some("gpu box".into())));
+        assert_eq!(hub_pick_name(&"n".repeat(65)), Err(crate::app::ui::enrol_flow::NAME_TOO_LONG));
+
+        // The demo picks its sample computer and never this server.
+        match demo_hub_pick() {
+            DirectView::HubPick { endpoint_id, hub_name } => assert_eq!((endpoint_id.as_str(), hub_name.as_str()), ("demo-lab", "연구실 컴퓨터")),
+            v => panic!("{v:?}"),
+        }
+    }
+
+    #[test]
+    fn fr_c2_add_computer_refusals_read_as_sentences() {
+        use crate::core::api::ApiError;
+        let st = |status: u16, code: Option<&str>| ApiError::Status { status, message: "server words".into(), code: code.map(str::to_string) };
+        // Unknown peer: a peer id the server cannot read, or a hub device not in the account.
+        assert_eq!(add_error_text(&AddComputerError::BadPeer), ADD_BAD_PEER);
+        assert_eq!(add_error_text(&AddComputerError::UnknownDevice), ADD_UNKNOWN_DEVICE);
+        // Already registered, and hub off.
+        assert_eq!(add_error_text(&AddComputerError::AlreadyRegistered), ADD_ALREADY_REGISTERED);
+        assert_eq!(add_error_text(&AddComputerError::HubOff), ADD_HUB_OFF);
+        assert_eq!(add_error_text(&AddComputerError::from(st(400, Some("peer_already_registered")))), ADD_ALREADY_REGISTERED);
+        assert_eq!(add_error_text(&AddComputerError::from(st(503, None))), ADD_HUB_OFF);
+        assert_eq!(add_error_text(&AddComputerError::from(st(422, None))), ADD_BAD_PEER);
+        assert_eq!(add_error_text(&AddComputerError::from(st(404, None))), ADD_UNKNOWN_DEVICE);
+        assert_eq!(add_error_text(&AddComputerError::TransportOff), ADD_TRANSPORT_OFF);
+        assert_eq!(add_error_text(&AddComputerError::NameTaken), ADD_NAME_TAKEN);
+        assert_eq!(add_error_text(&AddComputerError::HubNotLinked), ADD_HUB_NOT_LINKED);
+        assert_eq!(add_error_text(&AddComputerError::HubUnreachable), ADD_HUB_UNREACHABLE);
+        let owner = AddComputerError::from(st(403, Some("owner_required")));
+        assert_eq!(add_error_text(&owner), ADD_OWNER_NEEDED);
+        assert!(add_owner_notice(&owner).is_some());
+        assert_eq!(add_owner_notice(&AddComputerError::AlreadyRegistered), None);
+        assert_eq!(add_error_text(&AddComputerError::from(st(403, Some("scope_denied")))), ADD_SCOPE_DENIED);
+        assert_eq!(add_error_text(&AddComputerError::from(st(500, None))), ADD_SERVER_FAILED);
+        assert_eq!(add_error_text(&AddComputerError::from(st(400, None))), ADD_FAILED);
+        assert_eq!(add_error_text(&AddComputerError::Api(ApiError::Peer("raw".into()))), ADD_FAILED);
+        let failed: Result<AddedComputer, AddComputerError> = Err(AddComputerError::AlreadyRegistered);
+        assert_eq!(add_answer(&failed, "lab"), Err(ADD_ALREADY_REGISTERED));
+        // No sentence carries the server's own words.
+        for s in ADD_STRINGS {
+            assert!(!s.contains("server words"));
+        }
+    }
+
+    #[test]
+    fn fr_c2_add_computer_sentences_follow_nfr_l4() {
+        for s in ADD_STRINGS {
+            let t = s.trim();
+            assert!(!t.contains('\u{2014}'), "{t}");
+            assert!(!t.contains("curl"), "{t}");
+            assert!(
+                !t.ends_with('다') || t.ends_with("입니다") || t.ends_with("합니다") || t.ends_with("습니다") || t.ends_with("됩니다"),
+                "{t}"
+            );
+        }
     }
 }

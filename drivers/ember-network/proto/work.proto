@@ -1236,6 +1236,7 @@ message JobFinished {
   JobInfo job = 1;
   // The output tail at completion, as JobDetail.tail.
   string tail = 2;
+}
 
 // ------------------------------------------------------------------------------------------
 // File transfers to the node's receiver (SPEC FR-X9d, FR-F13)

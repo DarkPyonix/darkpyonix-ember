@@ -105,20 +105,37 @@ impl CoreKeepers {
         let home = ScratchSocketDir::new();
         let src = home.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
+        let keeper_home = home.path().join("home");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&kernel, src.join("darkpyonix")).unwrap();
-        let bin = home.path().join("darkpyonix");
-        let script = format!(
-            "#!/bin/sh\nexport DARKPYONIX_HOME='{home}'\nexport PYTHONPATH='{src}'\n[ \"$1\" = term ] && shift\nexec python3 -m darkpyonix._term \"$@\"\n",
-            home = home.path().join("home").display(),
-            src = src.display(),
-        );
-        std::fs::write(&bin, script).unwrap();
-        #[cfg(unix)]
-        {
+        let bin = {
             use std::os::unix::fs::PermissionsExt;
+            std::os::unix::fs::symlink(&kernel, src.join("darkpyonix")).unwrap();
+            let bin = home.path().join("darkpyonix");
+            let script = format!(
+                "#!/bin/sh\nexport DARKPYONIX_HOME='{home}'\nexport PYTHONPATH='{src}'\n[ \"$1\" = term ] && shift\nexec python3 -m darkpyonix._term \"$@\"\n",
+                home = keeper_home.display(),
+                src = src.display(),
+            );
+            std::fs::write(&bin, script).unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+            bin
+        };
+        #[cfg(windows)]
+        let bin = {
+            // No symlink without privileges: a copy of the package, and a launcher that drops the
+            // leading `term` (`%*` ignores `shift` in cmd).
+            copy_dir(&kernel, &src.join("darkpyonix"));
+            let launcher = home.path().join("launcher.py");
+            let py = format!(
+                "import os, runpy, sys\nos.environ['DARKPYONIX_HOME'] = {home:?}\nos.environ['PYTHONPATH'] = {src:?}\nsys.path.insert(0, {src:?})\nargs = sys.argv[1:]\nif args[:1] == ['term']:\n    args = args[1:]\nsys.argv = ['darkpyonix._term'] + args\nrunpy.run_module('darkpyonix._term', run_name='__main__', alter_sys=True)\n",
+                home = keeper_home.display().to_string(),
+                src = src.display().to_string(),
+            );
+            std::fs::write(&launcher, py).unwrap();
+            let bin = home.path().join("darkpyonix.cmd");
+            std::fs::write(&bin, "@python \"%~dp0launcher.py\" %*\r\n").unwrap();
+            bin
+        };
         CoreKeepers { home, bin }
     }
 
@@ -155,6 +172,24 @@ impl CoreKeepers {
     }
 }
 
+/// `from` copied into `to`, recursively (the keeper package on Windows).
+#[cfg(windows)]
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == "__pycache__" {
+            continue;
+        }
+        if path.is_dir() {
+            copy_dir(&path, &to.join(&name));
+        } else {
+            std::fs::copy(&path, to.join(&name)).unwrap();
+        }
+    }
+}
+
 impl Default for CoreKeepers {
     fn default() -> Self {
         Self::new()
@@ -177,6 +212,7 @@ fn strings_in(json: &str, key: &str) -> Vec<String> {
 }
 
 /// The numbers of every `key` (such as `"pid":`) in `json`.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn numbers_in(json: &str, key: &str) -> Vec<i64> {
     let mut out = Vec::new();
     let mut rest = json;

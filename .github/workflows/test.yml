@@ -272,8 +272,25 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: e56fe98a100ad7565bc385028315347e48fcf065
     steps:
       - uses: actions/checkout@v5
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
+      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -325,6 +342,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: e56fe98a100ad7565bc385028315347e48fcf065
     steps:
       - uses: actions/checkout@v5
       - id: present
@@ -332,6 +351,23 @@ jobs:
         run: |
           if [ -f "${{ matrix.dir }}/Cargo.toml" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
           else echo "${{ matrix.dir }}/Cargo.toml not present on this ref; skipping"; echo "yes=false" >> "$GITHUB_OUTPUT"; fi
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
+      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:

@@ -8,6 +8,11 @@
 //! - Linux: an XDG autostart entry, `$XDG_CONFIG_HOME/autostart/<id>.desktop` (else
 //!   `~/.config/autostart/<id>.desktop`).
 //!
+//! Uninstalling removes the entry (FR-P8 (4b)): on Windows Velopack's uninstall hook calls
+//! [`remove`]. macOS and Linux have no uninstall hook (the app is moved to the Trash, the
+//! AppImage deleted), so their entry starts [`login_argv`]: `/bin/sh -c` with a check that starts
+//! the program while it is an executable file and otherwise deletes the entry file itself.
+//!
 //! The content of each entry is a pure function ([`launch_agent_plist`], [`run_value`],
 //! [`autostart_desktop`]), so it is tested on any OS. The file entries are written under a home
 //! folder the caller gives ([`install_in`], [`remove_in`], [`is_installed_in`]), so a test points
@@ -61,12 +66,53 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
+/// The shell that runs the check of [`login_argv`]: present on every macOS and Linux.
+pub const SH: &str = "/bin/sh";
+
+/// `s` as one word of a POSIX shell: in single quotes, a quote inside written `'\''`.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The check the macOS and Linux entries run (FR-P8 (4b)): `$0` is the program and `$@` its
+/// arguments. While the program is an executable file it replaces the shell; when it is gone
+/// (the app was moved to the Trash or the AppImage deleted, with no uninstall hook to run) the
+/// entry deletes its own file, found as [`entry_path`] finds it, and nothing starts. `None` for
+/// the OSes whose entry is not a file.
+pub fn login_check(os: Os, id: &str) -> Option<String> {
+    let start = r#"if [ -f "$0" ] && [ -x "$0" ]; then exec "$0" "$@"; fi; "#;
+    let remove = match os {
+        Os::MacOs => format!(r#"rm -f -- "$HOME/Library/LaunchAgents/"{}".plist""#, sh_quote(id)),
+        Os::Linux | Os::Other => format!(
+            r#"c=${{XDG_CONFIG_HOME:-}}; case $c in /*) ;; *) c=$HOME/.config ;; esac; rm -f -- "$c/autostart/"{}".desktop""#,
+            sh_quote(id)
+        ),
+        Os::Windows | Os::Android | Os::Ios => return None,
+    };
+    Some(format!("{start}{remove}"))
+}
+
+/// The command line the entry of `item` runs at login on `os`. On macOS and Linux it is
+/// [`SH`] `-c` [`login_check`] followed by the program and its arguments, so an entry whose
+/// program is gone removes itself; on Windows (Velopack's uninstall hook removes the entry) the
+/// program and its arguments.
+pub fn login_argv(os: Os, item: &LoginItem) -> Vec<String> {
+    let mut argv = match login_check(os, &item.id) {
+        Some(check) => vec![SH.to_owned(), "-c".to_owned(), check],
+        None => Vec::new(),
+    };
+    argv.push(item.program.to_string_lossy().into_owned());
+    argv.extend(item.args.iter().cloned());
+    argv
+}
+
 /// The LaunchAgent property list of `item` (macOS). `RunAtLoad` starts it when the agent is
 /// loaded, which launchd does at login; `LimitLoadToSessionType` `Aqua` keeps it to the
-/// graphical session (not an SSH login).
+/// graphical session (not an SSH login). It runs [`login_argv`], and
+/// `AssociatedBundleIdentifiers` names the app, so the Login Items list shows Ember and not
+/// the shell.
 pub fn launch_agent_plist(item: &LoginItem) -> String {
-    let mut argv = vec![item.program.to_string_lossy().into_owned()];
-    argv.extend(item.args.iter().cloned());
+    let argv = login_argv(Os::MacOs, item);
     let args: String = argv.iter().map(|a| format!("\t\t<string>{}</string>\n", xml_escape(a))).collect();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -79,6 +125,8 @@ pub fn launch_agent_plist(item: &LoginItem) -> String {
          \t<array>\n\
          {args}\
          \t</array>\n\
+         \t<key>AssociatedBundleIdentifiers</key>\n\
+         \t<string>{label}</string>\n\
          \t<key>RunAtLoad</key>\n\
          \t<true/>\n\
          \t<key>LimitLoadToSessionType</key>\n\
@@ -143,13 +191,10 @@ fn exec_arg(arg: &str) -> String {
     quoted.replace('\\', "\\\\").replace('%', "%%")
 }
 
-/// The XDG autostart entry of `item` (Linux).
+/// The XDG autostart entry of `item` (Linux). Its `Exec` runs [`login_argv`]; no `TryExec`,
+/// which would skip the entry of a deleted program before its check removes the file.
 pub fn autostart_desktop(item: &LoginItem) -> String {
-    let mut exec = exec_arg(&item.program.to_string_lossy());
-    for a in &item.args {
-        exec.push(' ');
-        exec.push_str(&exec_arg(a));
-    }
+    let exec = login_argv(Os::Linux, item).iter().map(|a| exec_arg(a)).collect::<Vec<_>>().join(" ");
     let name: String = item.name.chars().filter(|c| !c.is_control()).collect();
     format!(
         "[Desktop Entry]\n\
@@ -239,9 +284,10 @@ pub fn is_installed_in(os: Os, home: &Path, config_home: Option<&Path>, id: &str
     }
 }
 
-/// The user's home folder and `$XDG_CONFIG_HOME`, as this OS's login item is found from them.
+/// The user's home folder and `$XDG_CONFIG_HOME`, as this OS's login item is found from them
+/// (the `home` and `config_home` of [`install_in`], [`remove_in`] and [`is_installed_in`]).
 /// Windows needs neither (the registry), so an empty path stands there.
-fn homes() -> io::Result<(PathBuf, Option<PathBuf>)> {
+pub fn homes() -> io::Result<(PathBuf, Option<PathBuf>)> {
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
     if os::current() == Os::Windows {
         return Ok((PathBuf::new(), config));
@@ -379,15 +425,18 @@ mod tests {
     }
 
     /// SPEC FR-P8 (4b): the macOS entry is a LaunchAgent labelled with the app's id, starting the
-    /// program with its arguments at load, in the graphical session only; text is XML-escaped.
+    /// program with its arguments through the check at load, in the graphical session only, shown
+    /// as the app; text is XML-escaped.
     #[test]
     fn fr_p8_login_macos_entry_is_a_launch_agent() {
         let plist = launch_agent_plist(&item("/Applications/Ember.app/Contents/MacOS/ember-app", &["--a&b"]));
         assert!(plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist"), "{plist}");
         assert!(plist.contains("<key>Label</key>\n\t<string>dev.darkpyonix.ember</string>"), "{plist}");
-        assert!(plist.contains(
-            "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/Applications/Ember.app/Contents/MacOS/ember-app</string>\n\t\t<string>--a&amp;b</string>\n\t</array>"
-        ), "{plist}");
+        let check = xml_escape(&login_check(Os::MacOs, ID).unwrap());
+        assert!(plist.contains(&format!(
+            "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>{check}</string>\n\t\t<string>/Applications/Ember.app/Contents/MacOS/ember-app</string>\n\t\t<string>--a&amp;b</string>\n\t</array>"
+        )), "{plist}");
+        assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>\n\t<string>dev.darkpyonix.ember</string>"), "{plist}");
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(plist.contains("<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>"));
         assert!(!plist.contains("KeepAlive"), "a quit app is not started again");
@@ -414,7 +463,12 @@ mod tests {
     fn fr_p8_login_linux_entry_is_an_xdg_autostart_file() {
         let desktop = autostart_desktop(&item("/opt/Ember Apps/ember-app", &["50%", "a\"b$c"]));
         assert!(desktop.starts_with("[Desktop Entry]\nType=Application\nName=Ember\n"), "{desktop}");
-        assert!(desktop.contains("\nExec=\"/opt/Ember Apps/ember-app\" \"50%%\" \"a\\\\\"b\\\\$c\"\n"), "{desktop}");
+        let check = exec_arg(&login_check(Os::Linux, ID).unwrap());
+        assert!(
+            desktop.contains(&format!("\nExec=\"/bin/sh\" \"-c\" {check} \"/opt/Ember Apps/ember-app\" \"50%%\" \"a\\\\\"b\\\\$c\"\n")),
+            "{desktop}"
+        );
+        assert!(!desktop.contains("TryExec"), "a deleted program must still run the check that removes the file");
         assert!(desktop.contains("\nTerminal=false\n") && desktop.contains("\nX-GNOME-Autostart-enabled=true\n"));
         assert_eq!(exec_arg(r"a\b"), r#""a\\\\b""#, "a literal backslash is four in the file");
         let home = Path::new("/home/me");
@@ -465,6 +519,68 @@ mod tests {
             remove_in(os, home.path(), None, ID).unwrap();
             assert!(!is_installed_in(os, home.path(), None, ID));
             remove_in(os, home.path(), None, ID).unwrap();
+        }
+    }
+
+    /// SPEC FR-P8 (4b): macOS and Linux start the program through the check, Windows (where
+    /// Velopack's uninstall hook removes the entry) starts it directly; the id is one shell word.
+    #[test]
+    fn fr_p8_login_argv_per_os() {
+        let it = item("/a b/ember-app", &["--x"]);
+        for os in [Os::MacOs, Os::Linux] {
+            let argv = login_argv(os, &it);
+            assert_eq!(argv[..2], [SH.to_owned(), "-c".to_owned()], "{os:?}");
+            assert_eq!(argv[2], login_check(os, ID).unwrap());
+            assert_eq!(argv[3..], ["/a b/ember-app".to_owned(), "--x".to_owned()], "{os:?}");
+        }
+        assert_eq!(login_argv(Os::Windows, &it), ["/a b/ember-app", "--x"]);
+        for os in [Os::Windows, Os::Android, Os::Ios] {
+            assert_eq!(login_check(os, ID), None);
+        }
+        assert!(login_check(Os::MacOs, ID).unwrap().ends_with(r#"rm -f -- "$HOME/Library/LaunchAgents/"'dev.darkpyonix.ember'".plist""#));
+        assert_eq!(sh_quote("a'b"), r"'a'\''b'");
+    }
+
+    /// Runs the entry's command line as the login would, with `home` as `HOME` and `xdg` as
+    /// `XDG_CONFIG_HOME`.
+    #[cfg(unix)]
+    fn run_at_login(os: Os, it: &LoginItem, home: &Path, xdg: Option<&Path>) -> std::process::ExitStatus {
+        let argv = login_argv(os, it);
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..]).env("HOME", home).env_remove("XDG_CONFIG_HOME");
+        if let Some(x) = xdg {
+            cmd.env("XDG_CONFIG_HOME", x);
+        }
+        cmd.status().unwrap()
+    }
+
+    /// SPEC FR-P8 (4b): uninstalling with no hook (the app moved to the Trash, the AppImage
+    /// deleted) leaves no entry: at the next login the entry whose program is gone deletes its
+    /// own file and starts nothing. While the program is there, it starts with its arguments and
+    /// the entry stays.
+    #[cfg(unix)]
+    #[test]
+    fn fr_p8_login_entry_removes_itself_when_the_program_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        for (os, with_xdg) in [(Os::MacOs, false), (Os::Linux, false), (Os::Linux, true)] {
+            let home = scratch_home();
+            let xdg = with_xdg.then(|| home.path().join("xdg"));
+            let program = home.path().join("Ember App").join("ember-app");
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, "#!/bin/sh\nprintf '%s|' \"$@\" > \"$HOME/ran\"\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let it = LoginItem::app(&program, &["a b".to_owned(), "$c".to_owned()]);
+            install_in(os, home.path(), xdg.as_deref(), &it).unwrap();
+
+            assert!(run_at_login(os, &it, home.path(), xdg.as_deref()).success(), "{os:?}");
+            assert_eq!(std::fs::read_to_string(home.path().join("ran")).unwrap(), "a b|$c|", "{os:?}");
+            assert!(is_installed_in(os, home.path(), xdg.as_deref(), ID), "{os:?}: the entry of a present app stays");
+
+            std::fs::remove_file(home.path().join("ran")).unwrap();
+            std::fs::remove_file(&program).unwrap();
+            assert!(run_at_login(os, &it, home.path(), xdg.as_deref()).success(), "{os:?}");
+            assert!(!is_installed_in(os, home.path(), xdg.as_deref(), ID), "{os:?} xdg={with_xdg}: the entry removed itself");
+            assert!(!home.path().join("ran").exists(), "{os:?}: nothing started");
         }
     }
 

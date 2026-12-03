@@ -6,8 +6,16 @@
 //! Only a build the installer installed touches the entry: a build run from a checkout
 //! (`cargo run`, a test) neither starts itself at login nor removes the entry of the installed
 //! app.
+//!
+//! Uninstalling removes the entry, with no leftover: Velopack's uninstall hook (Windows) runs
+//! [`on_uninstall`]. A macOS or Linux app is removed by deleting it, with no hook; its entry
+//! removes itself at the next login (`ember_platform::login_item::login_check`).
 
+use std::io;
 use std::path::{Path, PathBuf};
+
+use ember_platform::login_item;
+use ember_platform::os::Os;
 
 use crate::app::config::AppPlatform;
 
@@ -45,6 +53,21 @@ fn installed_build() -> bool {
     crate::app::self_update::current().is_some_and(|u| u.state() != crate::app::self_update::UpdateState::NotInstalled)
 }
 
+/// What the uninstall hook does on `os`, for the login entry found under `home` and
+/// `config_home` (`login_item::homes`): removes it, whatever the switch says. It needs no
+/// window, server or network, because Velopack runs it in a process of its own and then exits.
+/// Nothing there is no error (the switch was off).
+pub fn uninstall(os: Os, home: &Path, config_home: Option<&Path>) -> io::Result<()> {
+    login_item::remove_in(os, home, config_home, login_item::ID)
+}
+
+/// Velopack's uninstall hook (`--veloapp-uninstall`, Windows; FR-P8 (4b)), registered by
+/// [`crate::app::self_update::startup`]: [`uninstall`] for this user. The process exits after
+/// it, before any log is set up, so a failure has nowhere to go and is dropped.
+pub fn on_uninstall() {
+    let _ = login_item::homes().and_then(|(home, config)| uninstall(ember_platform::os::current(), &home, config.as_deref()));
+}
+
 /// Brings the login entry in line with `start_at_login`, on the runtime's blocking pool. Called
 /// at the start of the desktop shell (after the update check started) and when the switch
 /// changes.
@@ -53,7 +76,7 @@ pub fn apply(start_at_login: bool) {
     let platform = s.config.platform;
     s.rt.spawn_blocking(move || {
         let installed = installed_build();
-        let action = login_action(start_at_login, platform, installed, installed && ember_platform::login_item::is_installed());
+        let action = login_action(start_at_login, platform, installed, installed && login_item::is_installed());
         let result = match action {
             LoginAction::Nothing => return,
             LoginAction::Install => {
@@ -65,9 +88,9 @@ pub fn apply(start_at_login: bool) {
                     }
                 };
                 let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
-                ember_platform::login_item::install(&app_path(&exe, appimage.as_deref()), &[])
+                login_item::install(&app_path(&exe, appimage.as_deref()), &[])
             }
-            LoginAction::Remove => ember_platform::login_item::remove(),
+            LoginAction::Remove => login_item::remove(),
         };
         match result {
             Ok(()) => tracing::info!(?action, "login entry updated"),
@@ -93,6 +116,27 @@ mod tests {
             assert_eq!(login_action(on, Desktop, false, there), LoginAction::Nothing, "a build run from a checkout");
             assert_eq!(login_action(on, Android, true, there), LoginAction::Nothing);
             assert_eq!(login_action(on, Ios, true, there), LoginAction::Nothing);
+        }
+    }
+
+    /// SPEC FR-P8 (4b): the uninstall hook removes the login entry the app installed, for a
+    /// temporary home, and an uninstall with no entry (the switch was off) is no error. macOS
+    /// and Linux run on any OS; Windows' `Run` value is `login_item`'s own test.
+    #[test]
+    fn fr_p8_login_uninstall_removes_the_entry() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        std::fs::create_dir_all(&root).unwrap();
+        for os in [Os::MacOs, Os::Linux] {
+            let home = tempfile::tempdir_in(&root).unwrap();
+            let item = login_item::LoginItem::app(Path::new("/opt/Ember/ember-app"), &[]);
+            login_item::install_in(os, home.path(), None, &item).unwrap();
+            assert!(login_item::is_installed_in(os, home.path(), None, login_item::ID), "{os:?}");
+            uninstall(os, home.path(), None).unwrap();
+            assert!(!login_item::is_installed_in(os, home.path(), None, login_item::ID), "{os:?}: no leftover");
+            let dir = login_item::entry_path(os, home.path(), None, login_item::ID).unwrap();
+            let left: Vec<_> = std::fs::read_dir(dir.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+            assert!(left.is_empty(), "{os:?}: {left:?}");
+            uninstall(os, home.path(), None).unwrap();
         }
     }
 

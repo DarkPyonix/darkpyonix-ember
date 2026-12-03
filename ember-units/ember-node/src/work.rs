@@ -41,7 +41,6 @@ mod transfers;
 /// The node's own model of exec and terminals, which the work wire is converted from and to.
 mod proto {
     pub use crate::term::model::*;
-    pub use ember_network::node_proto::*;
     pub use ember_platform::types::*;
 }
 

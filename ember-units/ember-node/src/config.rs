@@ -39,7 +39,6 @@ impl std::fmt::Debug for NodeConfig {
             .field("roots", &self.roots)
             .field("denied", &self.denied)
             .field("state_dir", &self.state_dir)
-            .field("pty_keeper", &self.pty_keeper)
             .field("socket_dir", &self.socket_dir)
             .field("egress", &self.egress)
             .field("received_dir", &self.received_dir)

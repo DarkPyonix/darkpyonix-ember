@@ -25,7 +25,7 @@
 //! - [`server_cli`]: shims that run the CLIs registered on the server there, with their I/O
 //!   relayed to the node's terminal (SPEC `FR-X8`).
 //! - [`egress`]: the SOCKS5 exit for the remote browser (FR-R1), served as work (one
-//!   WebSocket per proxied TCP connection) and optionally as a plain SOCKS5 listener.
+//!   `EgressOpen` work stream per proxied TCP connection) and optionally as a plain SOCKS5 listener.
 
 pub mod api;
 pub mod config;

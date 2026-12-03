@@ -53,8 +53,6 @@ pub enum ClientError {
     /// The request missed the client's deadline ([`NodeClient::with_deadline`]).
     #[error("request timed out after {0:?}")]
     Timeout(Duration),
-    #[error("websocket: {0}")]
-    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("protocol: {0}")]
@@ -78,7 +76,7 @@ impl ClientError {
     pub fn is_transport(&self) -> bool {
         matches!(
             self,
-            ClientError::Http(_) | ClientError::WebSocket(_) | ClientError::Transport(_) | ClientError::Timeout(_)
+            ClientError::Http(_) | ClientError::Transport(_) | ClientError::Timeout(_)
         )
     }
 

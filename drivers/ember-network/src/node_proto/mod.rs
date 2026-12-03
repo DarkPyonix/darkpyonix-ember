@@ -2,7 +2,7 @@
 //! the feature `node-proto`.
 //!
 //! A unit never references another unit, so everything both ends need lives in the network
-//! driver, and both units import it from here. The wire is JSON over HTTP and WebSocket; lane C
+//! driver, and both units import it from here. The wire is JSON over HTTP; lane C
 //! of the D58 plan moves each route group to the schema protocol of `FR-X9`, and the JSON types of
 //! a route group leave [`wire`] in the same change.
 //!

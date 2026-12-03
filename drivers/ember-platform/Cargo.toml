@@ -60,9 +60,26 @@ fuser = { version = "0.18", optional = true }
 velopack = { version = "1.2.161", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
 
-# The console of the `console` module on Windows (SPEC FR-X8). The version ember-node uses.
+# The console of the `console` module on Windows (SPEC FR-X8), and the restricted-token sandbox
+# of `sandbox::windows` (SPEC FR-X9l: tokens, ACLs, window stations, jobs). The version ember-node
+# and codex-rs's windows-sandbox-rs use.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"], optional = true }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+], optional = true }
+
+# The Windows sandbox test is its own supervisor: its `main` hands `__sandbox-run` to the driver.
+[[test]]
+name = "fr_x9l_windows_sandbox"
+harness = false
 
 [dev-dependencies]
 ember-platform = { path = ".", features = ["test-support"] }

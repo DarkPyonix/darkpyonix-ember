@@ -28,8 +28,9 @@
 #                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
-#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
-#                        owner presence tests run against the named-pipe door (FR-S12, #815)
+#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the
+#                        owner presence tests run against the named-pipe door (FR-S12, #815),
+#                        and the Windows sandbox tests run (FR-X9l, #1196)
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -281,6 +282,7 @@ jobs:
             ember-units/ember-node
             ember-units/ember-server
             ember-units/ember-client
+            drivers/ember-platform
       - name: cargo build (ember-node bins)
         run: cargo build --locked --manifest-path ember-units/ember-node/Cargo.toml --bins
       # The client test drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
@@ -299,6 +301,14 @@ jobs:
         run: cargo test --locked --manifest-path ember-units/ember-server/Cargo.toml --test fr_s12_owner_presence
       - name: cargo test (owner presence, client)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_s12_owner_client
+      # FR-X9l on Windows: the restricted-token sandbox's planning and its runs (a denied write
+      # fails, an allowed one lands, broad write grants do not reach the command, missing
+      # read-only paths get placeholders, network-off and deny-read are refused until setup).
+      # The tests keep their files in .scratch/.
+      - name: cargo test (Windows sandbox)
+        run: |
+          cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --lib fr_x9l_windows
+          cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --test fr_x9l_windows_sandbox
 
   rust:
     name: Cargo test (${{ matrix.crate }})

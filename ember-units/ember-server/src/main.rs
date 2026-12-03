@@ -106,6 +106,10 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some(ember_platform::pty::KEEPER_SUBCOMMAND) {
         std::process::exit(ember_platform::pty::keeper_main(&args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
+        // The local node's supervisor of a sandboxed command with placeholders.
+        std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
+    }
     serve_main()
 }
 

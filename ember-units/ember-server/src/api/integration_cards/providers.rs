@@ -6,6 +6,7 @@ use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 const READ_DEADLINE: Duration = Duration::from_secs(8);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -13,7 +14,7 @@ const MAX_CALENDAR_PAGES: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Provider {
+pub(in crate::api) enum Provider {
     Calendar,
     Slack,
     Discord,
@@ -36,25 +37,47 @@ impl Provider {
 #[serde(tag = "provider", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum ProvisionedConnection {
     Calendar {
-        token: String,
+        token: ProviderToken,
         calendar_id: String,
         #[serde(deserialize_with = "parse_time_zone")]
         time_zone: Tz,
     },
     Slack {
-        token: String,
+        token: ProviderToken,
         #[serde(default)]
         channels: Vec<String>,
     },
     Discord {
-        token: String,
+        token: ProviderToken,
         guild_id: String,
         #[serde(default)]
         channel_ids: Vec<String>,
     },
     Gmail {
-        token: String,
+        token: ProviderToken,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct ProviderToken(Zeroizing<String>);
+
+impl TryFrom<String> for ProviderToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = Zeroizing::new(value);
+        if value.is_empty() || value.bytes().any(|byte| !byte.is_ascii_graphic()) {
+            return Err("invalid provider token");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl ProviderToken {
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
 }
 
 fn parse_time_zone<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tz, D::Error> {
@@ -84,7 +107,7 @@ enum State {
 }
 
 #[derive(Serialize)]
-pub(super) struct Metrics {
+pub(in crate::api) struct Metrics {
     provider: Provider,
     state: State,
     checked_at: i64,
@@ -139,12 +162,12 @@ async fn read_connection(
             token,
             calendar_id,
             time_zone,
-        } => calendar_metrics(client, token, calendar_id, *time_zone).await,
+        } => calendar_metrics(client, token.as_str(), calendar_id, *time_zone).await,
         ProvisionedConnection::Slack { token, channels } => {
             let auth: SlackAuth = read_json(
                 client
                     .post("https://slack.com/api/auth.test")
-                    .bearer_auth(token),
+                    .bearer_auth(token.as_str()),
             )
             .await?;
             Ok(Metrics::account(
@@ -157,13 +180,13 @@ async fn read_connection(
             token,
             guild_id,
             channel_ids,
-        } => discord_metrics(client, token, guild_id, channel_ids).await,
+        } => discord_metrics(client, token.as_str(), guild_id, channel_ids).await,
         ProvisionedConnection::Gmail { token } => {
             let profile: GmailProfile = read_json(
                 client
                     .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
                     .query(&[("fields", "emailAddress")])
-                    .bearer_auth(token),
+                    .bearer_auth(token.as_str()),
             )
             .await?;
             Ok(Metrics::account(

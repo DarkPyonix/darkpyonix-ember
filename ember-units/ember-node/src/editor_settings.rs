@@ -14,10 +14,11 @@
 //!    written to `<state dir>/editor-script.sh` (0700; a changed script is installed again). Then
 //!    `darkpyonix editor use <runtime>` when the runtime is new or not the manager's default.
 //!    The CLI runs for at most [`CLI_TIMEOUT`]; the tail of its output is the reason on failure.
-//! 2. stores every VSIX the server sent with the settings (`BundledVsix`, the DarkPyonix theme,
-//!    SPEC FR-W6 (3)) in the manager, after checking its SHA-256: `PUT /api/editor/vsix/{sha256}`.
-//!    A VSIX that fails the check or the upload fails the extensions field and nothing is sent
-//!    (SPEC FR-W6 (5): no part of the settings is sent alone).
+//! 2. stores every VSIX the presets name (`BundledVsix`, the DarkPyonix theme, SPEC FR-W6 (3)) in
+//!    the manager, after checking its SHA-256: `PUT /api/editor/vsix/{sha256}`. The bytes are the
+//!    ones the server sent with the settings, else the file the node kept ([`load_vsix`]). A VSIX
+//!    that is missing, fails the check or fails the upload fails the extensions field and nothing
+//!    is sent (SPEC FR-W6 (5): no part of the settings is sent alone).
 //! 3. sends `PUT /api/editor/<runtime>/presets {extensions, theme, settings}` ([`presets_for`]):
 //!    the same extension set to every runtime, `vsc` included, each extension with a carried
 //!    VSIX naming it by SHA-256 (`vsix`). On 422 `vsix_missing` the VSIX files are stored again
@@ -33,9 +34,14 @@
 //! 4. answers an [`ApplyReport`]: per field whether it was applied, pending, and why not.
 //!
 //! The last settings and report are kept in `<state dir>/editor-settings.json` (0600) and applied
-//! again when the node starts ([`spawn_reapply`]), once the manager answers. The VSIX bytes are
-//! not kept there: the manager already stored them, and the presets name them by hash. A node
-//! with no state dir keeps the settings in memory only.
+//! again when the node starts ([`spawn_reapply`]), once the manager answers. The settings keep
+//! only the hash of each VSIX (in the extension that names it); the bytes are kept beside them in
+//! `<state dir>/editor/vsix/<sha256>.vsix` (0600, written atomically, [`keep_vsix`]), so a node
+//! or manager restart applies the theme again without the server (SPEC FR-W6 (3)). Every apply
+//! without fresh bytes (the start-up re-apply, the pending `vsc` apply, the retry after
+//! `vsix_missing`) loads them from there; after the settings are saved, a file they do not name
+//! is removed ([`prune_vsix`]). A node with no state dir keeps the settings in memory only and
+//! has no VSIX to apply again.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -47,7 +53,8 @@ use crate::editor_manager::{
     tail, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource, OSE_RELEASE,
 };
 use ember_network::editor_config::{
-    ApplyFields, ApplyReport, EditorServer, EditorSettingsState, FieldReport, NodeEditorSettings,
+    ApplyFields, ApplyReport, BundledVsix, EditorExtension, EditorServer, EditorSettingsState, FieldReport,
+    NodeEditorSettings,
 };
 
 /// The runtime whose settings wait for its editor server (SPEC FR-W6 (4)).
@@ -57,6 +64,9 @@ pub const VSC_RUNTIME: &str = "vsc";
 pub const SETTINGS_FILE: &str = "editor-settings.json";
 /// The owner's script, as the manager's `script` runtime runs it (mode 0700).
 pub const SCRIPT_FILE: &str = "editor-script.sh";
+/// The folders in the state dir, one inside the other, that keep every VSIX the server sent as
+/// `<sha256>.vsix` (mode 0600, SPEC FR-W6 (3)).
+pub const VSIX_DIR: [&str; 2] = ["editor", "vsix"];
 /// The DarkPyonix CLI to run instead of `darkpyonix` on `PATH`.
 pub const ENV_BIN: &str = "DARKPYONIX_BIN";
 /// The CLI's name on `PATH`.
@@ -193,6 +203,88 @@ fn write_private(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// True for 64 lower-case hex digits, the only form a kept VSIX's name takes.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The folder of `state_dir` that keeps the VSIX files ([`VSIX_DIR`]).
+pub fn vsix_dir(state_dir: &Path) -> PathBuf {
+    VSIX_DIR.iter().fold(state_dir.to_path_buf(), |p, part| p.join(part))
+}
+
+/// Where `state_dir` keeps the VSIX whose SHA-256 is `sha256`.
+pub fn vsix_path(state_dir: &Path, sha256: &str) -> PathBuf {
+    vsix_dir(state_dir).join(format!("{sha256}.vsix"))
+}
+
+/// Keeps `v` in `<state dir>/editor/vsix/<sha256>.vsix` with mode 0600 (atomically: a temporary
+/// file renamed over it), after checking its hash. A file that already holds these bytes is left
+/// as it is; one that does not (a corrupt copy) is replaced.
+pub fn keep_vsix(state_dir: &Path, v: &BundledVsix) -> std::io::Result<PathBuf> {
+    v.verify().map_err(std::io::Error::other)?;
+    let dir = vsix_dir(state_dir);
+    let path = dir.join(format!("{}.vsix", v.sha256));
+    if std::fs::read(&path).ok().as_deref() == Some(v.data.as_slice()) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join(format!("{}.vsix.tmp", v.sha256));
+    let _ = std::fs::remove_file(&tmp);
+    write_private(&tmp, &v.data, 0o600)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// Loads the VSIX of extension `id` whose SHA-256 is `sha256` from the files `state_dir` keeps
+/// ([`keep_vsix`]) and checks the bytes against the hash. An error is the extensions field's
+/// reason: no state dir, no file, or a file that does not match (the server's next send writes
+/// it again).
+pub fn load_vsix(state_dir: Option<&Path>, id: &str, sha256: &str) -> Result<BundledVsix, String> {
+    let dir = state_dir.ok_or_else(|| format!("이 컴퓨터에 상태 폴더가 없어 {id}의 VSIX를 불러올 수 없습니다"))?;
+    if !is_sha256(sha256) {
+        return Err(format!("{id}의 VSIX 해시가 올바르지 않습니다: {sha256}"));
+    }
+    let path = vsix_path(dir, sha256);
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "{id}의 VSIX 파일이 이 컴퓨터에 없습니다 ({}); 서버가 설정을 다시 보내면 복구됩니다",
+                path.display()
+            ))
+        }
+        Err(e) => return Err(format!("{id}의 VSIX 파일을 읽을 수 없습니다 ({}): {e}", path.display())),
+    };
+    let v = BundledVsix { id: id.to_string(), sha256: sha256.to_string(), data };
+    v.verify().map_err(|e| {
+        format!("{id}의 VSIX 파일이 손상되었습니다 ({}): {e}; 서버가 설정을 다시 보내면 복구됩니다", path.display())
+    })?;
+    Ok(v)
+}
+
+/// Removes every file in the kept VSIX folder of `state_dir` that is not `<sha256>.vsix` for a
+/// hash in `keep` (leftover temporary files included).
+pub fn prune_vsix(state_dir: &Path, keep: &[&str]) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(vsix_dir(state_dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let named = name.to_str().and_then(|n| n.strip_suffix(".vsix")).is_some_and(|sha| keep.contains(&sha));
+        if !named {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Installs and selects the runtime of `s` when needed (step 1). An error is the reason.
 async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSettings, status: &EditorStatus) -> Result<(), String> {
     let runtime = s.editor_server.runtime();
@@ -235,8 +327,13 @@ async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSett
 /// VSIX for naming it by SHA-256 (`vsix`; ids compare without case), the theme and the settings.
 /// Pure, for tests.
 pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
-    let extensions = s
-        .extensions
+    EditorPresets { extensions: Some(named_extensions(s)), theme: s.theme.clone(), settings: Some(s.settings.clone()) }
+}
+
+/// The extensions of `s`, each one `s` carries a VSIX for naming it by SHA-256 (ids compare
+/// without case); the others are as sent. What the presets send and what the node keeps.
+fn named_extensions(s: &NodeEditorSettings) -> Vec<EditorExtension> {
+    s.extensions
         .iter()
         .map(|e| {
             let mut e = e.clone();
@@ -245,20 +342,35 @@ pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
             }
             e
         })
-        .collect();
-    EditorPresets { extensions: Some(extensions), theme: s.theme.clone(), settings: Some(s.settings.clone()) }
+        .collect()
 }
 
-/// Stores in the manager every VSIX of `s` that `presets` names (step 2), after checking its
-/// hash; a file that does not match is never sent. An error is the extensions field's reason.
-async fn store_vsix(client: &ManagerClient, s: &NodeEditorSettings, presets: &EditorPresets) -> Result<(), String> {
-    let named = |sha: &str| presets.extensions.iter().flatten().any(|e| e.vsix.as_deref() == Some(sha));
-    for v in s.vsix.iter().filter(|v| named(&v.sha256)) {
-        if let Err(e) = v.verify() {
-            return Err(format!("{}의 VSIX를 확인하지 못했습니다: {e}", v.id));
+/// Stores in the manager every VSIX that `presets` names (step 2): the bytes `s` carries (sent by
+/// the server with these settings), else the file `state_dir` keeps ([`load_vsix`]), each checked
+/// against its hash first; a file that does not match is never sent. An error is the extensions
+/// field's reason.
+async fn store_vsix(
+    client: &ManagerClient,
+    state_dir: Option<&Path>,
+    s: &NodeEditorSettings,
+    presets: &EditorPresets,
+) -> Result<(), String> {
+    let mut stored: Vec<&str> = Vec::new();
+    for e in presets.extensions.iter().flatten() {
+        let Some(sha) = e.vsix.as_deref() else { continue };
+        if stored.contains(&sha) {
+            continue;
         }
-        if let Err(e) = client.put_vsix(&v.sha256, v.data.clone()).await {
-            return Err(format!("{}의 VSIX를 매니저에 저장하지 못했습니다: {}", v.id, manager_reason(&e)));
+        stored.push(sha);
+        let data = match s.vsix.iter().find(|v| v.sha256 == sha) {
+            Some(v) => {
+                v.verify().map_err(|err| format!("{}의 VSIX를 확인하지 못했습니다: {err}", e.id))?;
+                v.data.clone()
+            }
+            None => load_vsix(state_dir, &e.id, sha)?.data,
+        };
+        if let Err(err) = client.put_vsix(sha, data).await {
+            return Err(format!("{}의 VSIX를 매니저에 저장하지 못했습니다: {}", e.id, manager_reason(&err)));
         }
     }
     Ok(())
@@ -266,17 +378,21 @@ async fn store_vsix(client: &ManagerClient, s: &NodeEditorSettings, presets: &Ed
 
 /// Sends the presets of `s` (steps 2 and 3) and answers the extensions, theme and settings
 /// fields.
-async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (FieldReport, FieldReport, FieldReport) {
+async fn apply_presets(
+    client: &ManagerClient,
+    state_dir: Option<&Path>,
+    s: &NodeEditorSettings,
+) -> (FieldReport, FieldReport, FieldReport) {
     let runtime = s.editor_server.runtime();
     let presets = presets_for(s);
-    if let Err(reason) = store_vsix(client, s, &presets).await {
+    if let Err(reason) = store_vsix(client, state_dir, s, &presets).await {
         let not_sent = FieldReport::failed(format!("확장 VSIX를 저장하지 못해 보내지 않았습니다: {reason}"));
         return (FieldReport::failed(reason), not_sent.clone(), not_sent);
     }
     let mut result = client.put_presets(runtime, &presets).await;
     if matches!(result, Err(ManagerError::VsixMissing(_))) {
         // The manager lost a stored file (a new home, a cleanup): store it again, send once more.
-        if let Err(reason) = store_vsix(client, s, &presets).await {
+        if let Err(reason) = store_vsix(client, state_dir, s, &presets).await {
             let not_sent = FieldReport::failed(format!("확장 VSIX를 저장하지 못해 보내지 않았습니다: {reason}"));
             return (FieldReport::failed(reason), not_sent.clone(), not_sent);
         }
@@ -307,10 +423,10 @@ async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (Field
     }
 }
 
-/// Applies `s` through the manager of `source` (steps 1 to 4). `script_dir` is where the owner's
-/// script is written (the node's state dir). The server runs the same function for its own
-/// machine.
-pub async fn apply(source: &ManagerSource, cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSettings) -> ApplyReport {
+/// Applies `s` through the manager of `source` (steps 1 to 4). `state_dir` is the node's state
+/// dir: where the owner's script is written and where a VSIX `s` names but does not carry is
+/// loaded from. The server runs the same function for its own machine.
+pub async fn apply(source: &ManagerSource, cli: &Cli, state_dir: Option<&Path>, s: &NodeEditorSettings) -> ApplyReport {
     let client = match source.client() {
         Ok(c) => c,
         Err(e) => return ApplyReport::all_failed(manager_reason(&e)),
@@ -319,7 +435,7 @@ pub async fn apply(source: &ManagerSource, cli: &Cli, script_dir: Option<&Path>,
         Ok(s) => s,
         Err(e) => return ApplyReport::all_failed(manager_reason(&e)),
     };
-    if let Err(reason) = ensure_runtime(cli, script_dir, s, &status).await {
+    if let Err(reason) = ensure_runtime(cli, state_dir, s, &status).await {
         let not_ready = FieldReport::failed(NOT_READY);
         return ApplyReport {
             applied_at: now_ms(),
@@ -331,7 +447,7 @@ pub async fn apply(source: &ManagerSource, cli: &Cli, script_dir: Option<&Path>,
             },
         };
     }
-    let (extensions, theme, settings) = apply_presets(&client, s).await;
+    let (extensions, theme, settings) = apply_presets(&client, state_dir, s).await;
     ApplyReport { applied_at: now_ms(), fields: ApplyFields { editor_server: FieldReport::ok(), extensions, theme, settings } }
 }
 
@@ -386,20 +502,43 @@ impl EditorSettingsHost {
         self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn persist(&self) {
-        let Some(dir) = &self.state_dir else { return };
+    /// Writes the state to [`SETTINGS_FILE`]; true when it was written.
+    fn persist(&self) -> bool {
+        let Some(dir) = &self.state_dir else { return false };
         let state = self.state();
-        if let Err(e) = save(dir, &state) {
-            tracing::warn!("could not write {}: {e}", dir.join(SETTINGS_FILE).display());
+        match save(dir, &state) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("could not write {}: {e}", dir.join(SETTINGS_FILE).display());
+                false
+            }
         }
     }
 
     /// Keeps `s` (so a restart applies it again even if this apply is cut short), applies it and
-    /// keeps the report.
+    /// keeps the report. Every VSIX `s` carries is written to the state dir ([`keep_vsix`]); the
+    /// settings kept name it by hash only, and once they are saved the files they do not name are
+    /// removed ([`prune_vsix`]). This apply uses the bytes as sent.
     pub async fn apply(&self, source: &ManagerSource, s: NodeEditorSettings) -> ApplyReport {
         let _one = self.apply_lock.lock().await;
-        self.current.lock().unwrap_or_else(|e| e.into_inner()).settings = Some(s.clone());
-        self.persist();
+        if let Some(dir) = &self.state_dir {
+            for v in &s.vsix {
+                if let Err(e) = keep_vsix(dir, v) {
+                    tracing::warn!("could not keep the VSIX of {} in {}: {e}", v.id, vsix_dir(dir).display());
+                }
+            }
+        }
+        let kept = NodeEditorSettings { extensions: named_extensions(&s), vsix: Vec::new(), ..s.clone() };
+        let named: Vec<String> = kept.extensions.iter().filter_map(|e| e.vsix.clone()).collect();
+        self.current.lock().unwrap_or_else(|e| e.into_inner()).settings = Some(kept);
+        if self.persist() {
+            if let Some(dir) = &self.state_dir {
+                let keep: Vec<&str> = named.iter().map(String::as_str).collect();
+                if let Err(e) = prune_vsix(dir, &keep) {
+                    tracing::warn!("could not prune {}: {e}", vsix_dir(dir).display());
+                }
+            }
+        }
         self.run(source, &s).await
     }
 

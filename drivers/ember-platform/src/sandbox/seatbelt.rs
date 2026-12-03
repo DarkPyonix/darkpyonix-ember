@@ -112,12 +112,7 @@ impl Profile {
 pub fn resolve(request: &Sandbox, cwd: &Path, tmpdir: Option<&Path>) -> Result<Resolved, Unavailable> {
     let mut minimal = false;
     let mut accesses: BTreeMap<PathBuf, (Access, bool)> = BTreeMap::new();
-    let mut put = |path: PathBuf, access: Access, file: bool| {
-        let slot = accesses.entry(path).or_insert((access, file));
-        if strictness(access) > strictness(slot.0) {
-            *slot = (access, file);
-        }
-    };
+    let mut write_roots = Vec::new();
     for entry in &request.paths {
         let raw = match &entry.target {
             Target::Minimal => {
@@ -153,13 +148,26 @@ pub fn resolve(request: &Sandbox, cwd: &Path, tmpdir: Option<&Path>) -> Result<R
                 }
                 let logical = normalize_top_level_alias(&raw);
                 let file = std::fs::symlink_metadata(&logical).map(|m| !m.is_dir()).unwrap_or(false);
-                put(logical, Access::Write, file);
+                write_roots.push(logical.clone());
+                put(&mut accesses, logical, Access::Write, file);
             }
-            Access::Read => put(canonicalize_existing_prefix(&raw), Access::Read, false),
+            Access::Read => put(&mut accesses, canonicalize_existing_prefix(&raw), Access::Read, false),
             Access::Deny => {
                 // Deny both spellings, so neither the logical path nor its target is reachable.
-                put(normalize_top_level_alias(&raw), Access::Deny, false);
-                put(canonicalize_existing_prefix(&raw), Access::Deny, false);
+                put(&mut accesses, normalize_top_level_alias(&raw), Access::Deny, false);
+                put(&mut accesses, canonicalize_existing_prefix(&raw), Access::Deny, false);
+            }
+        }
+    }
+
+    // A writable worktree or submodule has a `.git` file pointing at its real git folder, which
+    // lies elsewhere; keep that folder read-only too, unless the sandbox names it (codex-rs
+    // rust-v0.167.0 `protocol/src/permissions.rs`: the resolved gitdirs that `seatbelt.rs` carves
+    // out of broader grants, `resolve_gitdir_from_file`).
+    for root in &write_roots {
+        if let Some(gitdir) = gitdir_of(&root.join(".git")) {
+            if !accesses.contains_key(&gitdir) {
+                put(&mut accesses, gitdir, Access::Read, false);
             }
         }
     }
@@ -193,6 +201,34 @@ pub fn resolve(request: &Sandbox, cwd: &Path, tmpdir: Option<&Path>) -> Result<R
             .collect(),
         deny_globs: deny_globs.into_iter().collect(),
     })
+}
+
+/// Records `access` for `path`; a path named twice keeps the strictest access.
+fn put(accesses: &mut BTreeMap<PathBuf, (Access, bool)>, path: PathBuf, access: Access, file: bool) {
+    let slot = accesses.entry(path).or_insert((access, file));
+    if strictness(access) > strictness(slot.0) {
+        *slot = (access, file);
+    }
+}
+
+/// The git folder a `.git` pointer file names (`gitdir: <path>`, relative to the file's folder),
+/// canonicalised; `None` when `dot_git` is not a file, does not hold a pointer, or the folder does
+/// not exist (codex-rs `is_git_pointer_file` and `resolve_gitdir_from_file`).
+fn gitdir_of(dot_git: &Path) -> Option<PathBuf> {
+    if !dot_git.is_file() {
+        return None;
+    }
+    let contents = std::fs::read_to_string(dot_git).ok()?;
+    let (prefix, raw) = contents.trim().split_once(':')?;
+    if prefix.trim() != "gitdir" {
+        return None;
+    }
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let gitdir = dot_git.parent()?.join(raw);
+    std::fs::canonicalize(gitdir).ok()
 }
 
 fn checked_absolute(path: &Path) -> Result<PathBuf, Unavailable> {
@@ -849,6 +885,65 @@ mod tests {
         let request = Sandbox { deny_read_globs: vec!["**/*.pem".into()], ..Sandbox::default() };
         let resolved = resolve(&request, Path::new("/no-such-dir-ember"), None).unwrap();
         assert_eq!(resolved.deny_globs, vec!["/no-such-dir-ember/**/*.pem".to_string()]);
+    }
+
+    #[test]
+    fn fr_x9l_macos_git_file_points_to_a_read_only_gitdir() {
+        let dir = crate::test_support::ScratchSocketDir::new();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let gitdir = root.join("main/.git/worktrees/wt");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        let worktree = root.join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        // Relative, as `git worktree add` may write it, and with a trailing newline.
+        std::fs::write(worktree.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        let sandbox = Sandbox {
+            read_all: true,
+            paths: vec![
+                SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write },
+                SandboxPath { target: Target::Path(worktree.join(".git")), access: Access::Read },
+            ],
+            ..Sandbox::default()
+        };
+        let resolved = resolve(&sandbox, &worktree, None).unwrap();
+        assert!(
+            resolved.paths.contains(&ResolvedPath { path: gitdir.clone(), access: Access::Read, file: false }),
+            "{:?}",
+            resolved.paths
+        );
+        // Inside another writable root (the main checkout), the gitdir is carved out of it.
+        let sandbox = Sandbox {
+            paths: vec![
+                SandboxPath { target: Target::Path(root.join("main")), access: Access::Write },
+                SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write },
+            ],
+            ..Sandbox::default()
+        };
+        let resolved = resolve(&sandbox, &worktree, None).unwrap();
+        let p = profile(&resolved).unwrap();
+        let gitdir = gitdir.to_str().unwrap();
+        assert!(
+            p.params.iter().any(|(k, v)| k.starts_with("WRITABLE_ROOT_") && k.contains("_EXCLUDED_") && v == gitdir),
+            "{:?}",
+            p.params
+        );
+        // A sandbox that names the gitdir itself keeps its own access.
+        let sandbox = Sandbox {
+            paths: vec![
+                SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write },
+                SandboxPath { target: Target::Path(PathBuf::from(gitdir)), access: Access::Write },
+            ],
+            ..Sandbox::default()
+        };
+        let resolved = resolve(&sandbox, &worktree, None).unwrap();
+        assert!(resolved.paths.iter().all(|p| p.access == Access::Write));
+        // A `.git` folder or a file without a pointer adds nothing.
+        std::fs::write(worktree.join(".git"), "not a pointer").unwrap();
+        let sandbox = Sandbox {
+            paths: vec![SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write }],
+            ..Sandbox::default()
+        };
+        assert_eq!(resolve(&sandbox, &worktree, None).unwrap().paths.len(), 1);
     }
 
     #[cfg(unix)]

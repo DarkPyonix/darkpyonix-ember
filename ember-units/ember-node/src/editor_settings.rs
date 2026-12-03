@@ -14,14 +14,28 @@
 //!    written to `<state dir>/editor-script.sh` (0700; a changed script is installed again). Then
 //!    `darkpyonix editor use <runtime>` when the runtime is new or not the manager's default.
 //!    The CLI runs for at most [`CLI_TIMEOUT`]; the tail of its output is the reason on failure.
-//! 2. sends `PUT /api/editor/<runtime>/presets {extensions, theme, settings}` (no `extensions`
-//!    for `vsc`: VS Code's extensions are the user's). An extension that fails (422) marks the
-//!    extensions field and the theme and settings are sent again without the extensions.
-//! 3. answers an [`ApplyReport`]: per field whether it was applied and why not.
+//! 2. stores every VSIX the server sent with the settings (`BundledVsix`, the DarkPyonix theme,
+//!    SPEC FR-W6 (3)) in the manager, after checking its SHA-256: `PUT /api/editor/vsix/{sha256}`.
+//!    A VSIX that fails the check or the upload fails the extensions field and nothing is sent
+//!    (SPEC FR-W6 (5): no part of the settings is sent alone).
+//! 3. sends `PUT /api/editor/<runtime>/presets {extensions, theme, settings}` ([`presets_for`]):
+//!    the same extension set to every runtime, `vsc` included, each extension with a carried
+//!    VSIX naming it by SHA-256 (`vsix`). On 422 `vsix_missing` the VSIX files are stored again
+//!    and the presets sent once more. An extension that fails (422 `extension_failed`) marks the
+//!    extensions field and the theme and settings are sent again without the extensions
+//!    (FR-W7a).
+//!    For `vsc`, 409 `editor_server_missing` means `code serve-web` was never started on this
+//!    machine. The node does not start VS Code or download its server (SPEC FR-W6 (4)): the
+//!    extensions, theme and settings fields are reported as pending ([`VSC_PENDING`]) and the
+//!    settings are applied again right after the next `vsc` launch the node carries out
+//!    ([`spawn_apply_pending`], called by the `OseLaunch` work). Any other refusal, such as a
+//!    manager from before core #173, fails the fields with its reason and nothing is resent.
+//! 4. answers an [`ApplyReport`]: per field whether it was applied, pending, and why not.
 //!
 //! The last settings and report are kept in `<state dir>/editor-settings.json` (0600) and applied
-//! again when the node starts ([`spawn_reapply`]), once the manager answers. A node with no state
-//! dir keeps them in memory only.
+//! again when the node starts ([`spawn_reapply`]), once the manager answers. The VSIX bytes are
+//! not kept there: the manager already stored them, and the presets name them by hash. A node
+//! with no state dir keeps the settings in memory only.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -35,6 +49,9 @@ use crate::editor_manager::{
 use ember_network::editor_config::{
     ApplyFields, ApplyReport, EditorServer, EditorSettingsState, FieldReport, NodeEditorSettings,
 };
+
+/// The runtime whose settings wait for its editor server (SPEC FR-W6 (4)).
+pub const VSC_RUNTIME: &str = "vsc";
 
 /// The file in the state dir that keeps the last settings and report (mode 0600).
 pub const SETTINGS_FILE: &str = "editor-settings.json";
@@ -56,8 +73,8 @@ const OUTPUT_TAIL: usize = 600;
 
 /// The reason of every field when this computer has no manager.
 pub const NO_MANAGER: &str = "DarkPyonix 매니저가 설치되어 있지 않습니다";
-/// The reason of the extensions field for VS Code.
-pub const VSC_EXTENSIONS: &str = "VS Code의 확장은 사용자가 직접 설치합니다";
+/// The reason of the preset fields kept for `vsc` until VS Code starts (SPEC FR-W6 (4)).
+pub const VSC_PENDING: &str = "VS Code가 다음에 시작되면 적용됩니다";
 /// The reason of the editor server field for VS Code without the licence.
 pub const VSC_LICENCE: &str = "VS Code Server 라이선스에 동의해야 설치합니다";
 /// The reason of the preset fields when the editor server is not ready.
@@ -138,6 +155,8 @@ fn manager_reason(e: &ManagerError) -> String {
         ManagerError::NotInstalled(_) => NO_MANAGER.to_string(),
         ManagerError::Unreachable(m) => format!("DarkPyonix 매니저에 연결할 수 없습니다: {m}"),
         ManagerError::Refused { status, error } => format!("DarkPyonix 매니저가 거절했습니다 ({status}): {error}"),
+        ManagerError::VsixMissing(error) => format!("DarkPyonix 매니저에 VSIX가 없습니다: {error}"),
+        ManagerError::EditorServerMissing(error) => format!("VS Code 서버가 아직 없습니다: {error}"),
     }
 }
 
@@ -211,21 +230,66 @@ async fn ensure_runtime(cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSett
     Ok(())
 }
 
-/// Sends the presets of `s` (step 2) and answers the extensions, theme and settings fields.
+/// What the node sends `PUT /api/editor/<runtime>/presets` for `s` (step 3, SPEC FR-W6,
+/// FR-W7a): the extension set as sent, for every runtime, each extension the server carried a
+/// VSIX for naming it by SHA-256 (`vsix`; ids compare without case), the theme and the settings.
+/// Pure, for tests.
+pub fn presets_for(s: &NodeEditorSettings) -> EditorPresets {
+    let extensions = s
+        .extensions
+        .iter()
+        .map(|e| {
+            let mut e = e.clone();
+            if let Some(v) = s.vsix.iter().find(|v| v.id.eq_ignore_ascii_case(&e.id)) {
+                e.vsix = Some(v.sha256.clone());
+            }
+            e
+        })
+        .collect();
+    EditorPresets { extensions: Some(extensions), theme: s.theme.clone(), settings: Some(s.settings.clone()) }
+}
+
+/// Stores in the manager every VSIX of `s` that `presets` names (step 2), after checking its
+/// hash; a file that does not match is never sent. An error is the extensions field's reason.
+async fn store_vsix(client: &ManagerClient, s: &NodeEditorSettings, presets: &EditorPresets) -> Result<(), String> {
+    let named = |sha: &str| presets.extensions.iter().flatten().any(|e| e.vsix.as_deref() == Some(sha));
+    for v in s.vsix.iter().filter(|v| named(&v.sha256)) {
+        if let Err(e) = v.verify() {
+            return Err(format!("{}의 VSIX를 확인하지 못했습니다: {e}", v.id));
+        }
+        if let Err(e) = client.put_vsix(&v.sha256, v.data.clone()).await {
+            return Err(format!("{}의 VSIX를 매니저에 저장하지 못했습니다: {}", v.id, manager_reason(&e)));
+        }
+    }
+    Ok(())
+}
+
+/// Sends the presets of `s` (steps 2 and 3) and answers the extensions, theme and settings
+/// fields.
 async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (FieldReport, FieldReport, FieldReport) {
     let runtime = s.editor_server.runtime();
-    let vsc = s.editor_server == EditorServer::Vscode;
-    let mut extensions = if vsc && !s.extensions.is_empty() { FieldReport::failed(VSC_EXTENSIONS) } else { FieldReport::ok() };
-    let presets = EditorPresets {
-        extensions: (!vsc).then(|| s.extensions.clone()),
-        theme: s.theme.clone(),
-        settings: Some(s.settings.clone()),
-    };
-    let first = client.put_presets(runtime, &presets).await;
-    match first {
-        Ok(_) => (extensions, FieldReport::ok(), FieldReport::ok()),
+    let presets = presets_for(s);
+    if let Err(reason) = store_vsix(client, s, &presets).await {
+        let not_sent = FieldReport::failed(format!("확장 VSIX를 저장하지 못해 보내지 않았습니다: {reason}"));
+        return (FieldReport::failed(reason), not_sent.clone(), not_sent);
+    }
+    let mut result = client.put_presets(runtime, &presets).await;
+    if matches!(result, Err(ManagerError::VsixMissing(_))) {
+        // The manager lost a stored file (a new home, a cleanup): store it again, send once more.
+        if let Err(reason) = store_vsix(client, s, &presets).await {
+            let not_sent = FieldReport::failed(format!("확장 VSIX를 저장하지 못해 보내지 않았습니다: {reason}"));
+            return (FieldReport::failed(reason), not_sent.clone(), not_sent);
+        }
+        result = client.put_presets(runtime, &presets).await;
+    }
+    match result {
+        Ok(_) => (FieldReport::ok(), FieldReport::ok(), FieldReport::ok()),
+        Err(ManagerError::EditorServerMissing(_)) if runtime == VSC_RUNTIME => {
+            let pending = FieldReport::pending(VSC_PENDING);
+            (pending.clone(), pending.clone(), pending)
+        }
         Err(ManagerError::Refused { status: 422, error }) if presets.extensions.as_ref().is_some_and(|e| !e.is_empty()) => {
-            extensions = FieldReport::failed(format!("확장을 설치하지 못했습니다: {error}"));
+            let extensions = FieldReport::failed(format!("확장을 설치하지 못했습니다: {error}"));
             // The theme and settings do not depend on the extensions: send them again alone.
             let rest = EditorPresets { extensions: None, ..presets };
             match client.put_presets(runtime, &rest).await {
@@ -238,15 +302,12 @@ async fn apply_presets(client: &ManagerClient, s: &NodeEditorSettings) -> (Field
         }
         Err(e) => {
             let r = FieldReport::failed(manager_reason(&e));
-            if extensions.applied {
-                extensions = r.clone();
-            }
-            (extensions, r.clone(), r)
+            (r.clone(), r.clone(), r)
         }
     }
 }
 
-/// Applies `s` through the manager of `source` (steps 1 to 3). `script_dir` is where the owner's
+/// Applies `s` through the manager of `source` (steps 1 to 4). `script_dir` is where the owner's
 /// script is written (the node's state dir). The server runs the same function for its own
 /// machine.
 pub async fn apply(source: &ManagerSource, cli: &Cli, script_dir: Option<&Path>, s: &NodeEditorSettings) -> ApplyReport {
@@ -342,6 +403,34 @@ impl EditorSettingsHost {
         self.run(source, &s).await
     }
 
+    /// The runtime of the settings kept now, if there are any.
+    pub fn runtime(&self) -> Option<&'static str> {
+        self.current.lock().unwrap_or_else(|e| e.into_inner()).settings.as_ref().map(|s| s.editor_server.runtime())
+    }
+
+    /// True when the settings kept now are for `runtime` and their last report has a field
+    /// waiting for its editor server (SPEC FR-W6 (4)).
+    pub fn pending_for(&self, runtime: &str) -> bool {
+        let cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let for_runtime = cur.settings.as_ref().is_some_and(|s| s.editor_server.runtime() == runtime);
+        let pending = cur.applied.as_ref().is_some_and(|r| {
+            let f = &r.fields;
+            f.editor_server.pending || f.extensions.pending || f.theme.pending || f.settings.pending
+        });
+        for_runtime && pending
+    }
+
+    /// Applies the kept settings again when they wait for `runtime`'s editor server (after the
+    /// node launched it, SPEC FR-W6 (4)). `None` when nothing waits.
+    pub async fn apply_pending(&self, source: &ManagerSource, runtime: &str) -> Option<ApplyReport> {
+        let _one = self.apply_lock.lock().await;
+        if !self.pending_for(runtime) {
+            return None;
+        }
+        let s = self.state().settings?;
+        Some(self.run(source, &s).await)
+    }
+
     /// Applies the settings kept now again, if there are any (the start-up re-apply).
     pub async fn reapply(&self, source: &ManagerSource) -> Option<ApplyReport> {
         let _one = self.apply_lock.lock().await;
@@ -391,6 +480,21 @@ pub fn spawn_reapply_with(node: &Node, poll: Duration, wait: Duration) -> Option
     }))
 }
 
+/// Applies the settings that wait for `runtime` in the background, right after the node launched
+/// it (SPEC FR-W6 (4)); the launch answer does not wait for it. `None` when nothing waits.
+pub fn spawn_apply_pending(node: &Node, runtime: &'static str) -> Option<tokio::task::JoinHandle<()>> {
+    if !node.editor_settings().pending_for(runtime) {
+        return None;
+    }
+    let node = node.clone();
+    Some(tokio::spawn(async move {
+        let source = node.editor().source().clone();
+        if let Some(report) = node.editor_settings().apply_pending(&source, runtime).await {
+            tracing::info!(runtime, all_applied = report.all_applied(), "pending editor settings applied after the launch");
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,7 +518,7 @@ mod tests {
 
     #[test]
     fn fr_w7a_validate_refuses_bad_ids_and_a_missing_script() {
-        let ext = |id: &str| EditorExtension { id: id.into(), version: None };
+        let ext = |id: &str| EditorExtension { id: id.into(), version: None, vsix: None };
         assert!(validate_parts(EditorServer::CodeOse, None, &[ext("redhat.vscode-yaml")], Some("DarkPyonix Dark")).is_ok());
         assert!(validate_parts(EditorServer::CodeOse, None, &[ext("../x")], None).is_err());
         assert!(validate_parts(EditorServer::ManualScript, None, &[], None).is_err());
@@ -422,6 +526,30 @@ mod tests {
         assert!(validate_parts(EditorServer::ManualScript, Some("exec code serve-web"), &[], None).is_ok());
         assert!(validate_parts(EditorServer::CodeOse, None, &[], Some("")).is_err());
         assert!(validate_parts(EditorServer::CodeOse, None, &[], Some("a\nb")).is_err());
+    }
+
+    /// SPEC FR-W6: every runtime gets the same set, `vsc` included; an extension the server
+    /// carried a VSIX for names it by SHA-256, the others are as sent.
+    #[test]
+    fn fr_w6_presets_name_the_carried_vsix_for_every_runtime() {
+        use ember_network::editor_config::{BundledVsix, THEME_EXTENSION};
+        let ext = |id: &str| EditorExtension { id: id.into(), version: None, vsix: None };
+        let vsix = BundledVsix::from_bytes("darkpyonix.VSCODE-darkpyonix-theme", b"theme".to_vec());
+        for server in [EditorServer::CodeOse, EditorServer::Vscode, EditorServer::ManualScript] {
+            let s = NodeEditorSettings {
+                editor_server: server,
+                extensions: vec![ext(THEME_EXTENSION), ext("redhat.vscode-yaml")],
+                theme: Some("DarkPyonix Dark".into()),
+                vsix: vec![vsix.clone()],
+                ..Default::default()
+            };
+            let p = presets_for(&s);
+            let e = p.extensions.unwrap();
+            assert_eq!(e.len(), 2, "{server:?}");
+            assert_eq!(e[0].vsix.as_deref(), Some(vsix.sha256.as_str()), "{server:?}");
+            assert_eq!(e[1].vsix, None);
+            assert_eq!(p.theme.as_deref(), Some("DarkPyonix Dark"));
+        }
     }
 
     #[cfg(unix)]

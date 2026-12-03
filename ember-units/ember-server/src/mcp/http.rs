@@ -202,7 +202,7 @@ pub(super) async fn relay(
                 ))
                 .into_response();
             }
-            Err(CallRefusal::Failed(response)) => return response,
+            Err(CallRefusal::Failed(response)) => return *response,
         }
     }
 

@@ -60,6 +60,9 @@ pub struct SharedLive {
     pub approval_wait: MutableState<crate::app::ui::usage::Load<crate::core::api::ApprovalWait>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
+    /// Each member's turns and tokens over the last 7 local days (FR-L23.2): the Home 팀원별
+    /// 효율 tile and the 성공률 KPI.
+    pub members_usage: MutableState<crate::app::ui::usage::Load<crate::core::api::MembersUsage>>,
     /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
     pub github: MutableState<crate::app::ui::github_card::GithubFetch>,
     /// Today's tokens per project, keyed by project name (the Session status tile, FR-L18).
@@ -97,6 +100,7 @@ impl SharedLive {
             usage: mutable_state_of(Vec::new()),
             approval_wait: mutable_state_of(Default::default()),
             usage_summary: mutable_state_of(Default::default()),
+            members_usage: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),
             computer_load: mutable_state_of(Default::default()),

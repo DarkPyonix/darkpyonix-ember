@@ -725,16 +725,19 @@ pub fn chatgpt_accounts(now: i64) -> Vec<ChatGptAccount> {
     }]
 }
 
-fn record(
-    data_dir: &Path,
-    id: &str,
-    project: &str,
-    agent: &str,
-    title: &str,
+/// The fields one demo session varies; the rest of its [`SessionRecord`] is fixed.
+struct DemoRecord<'a> {
+    id: &'a str,
+    project: &'a str,
+    agent: &'a str,
+    title: &'a str,
     status: SessionStatus,
     now: i64,
     last_seq: i64,
-) -> SessionRecord {
+}
+
+fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
+    let DemoRecord { id, project, agent, title, status, now, last_seq } = r;
     SessionRecord {
         id: id.into(),
         project: project.into(),
@@ -1019,23 +1022,27 @@ impl DemoSource {
         let sessions = vec![
             record(
                 &self.data_dir,
-                "demo-s1",
-                "demo-project",
-                "claude-code",
-                "포트 설정 추가",
-                SessionStatus::WaitingForApproval,
-                now,
-                n("demo-s1"),
+                DemoRecord {
+                    id: "demo-s1",
+                    project: "demo-project",
+                    agent: "claude-code",
+                    title: "포트 설정 추가",
+                    status: SessionStatus::WaitingForApproval,
+                    now,
+                    last_seq: n("demo-s1"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s2",
-                "demo-project",
-                "codex",
-                "README 정리",
-                SessionStatus::Finished,
-                now - 600_000,
-                n("demo-s2"),
+                DemoRecord {
+                    id: "demo-s2",
+                    project: "demo-project",
+                    agent: "codex",
+                    title: "README 정리",
+                    status: SessionStatus::Finished,
+                    now: now - 600_000,
+                    last_seq: n("demo-s2"),
+                },
             ),
             // A fuller team in the second project, so the box's "외 N명" deck, the pinned chips
             // and every status group show in review captures (no transcripts).
@@ -1043,75 +1050,89 @@ impl DemoSource {
                 pinned: true,
                 ..record(
                     &self.data_dir,
-                    "demo-s3",
-                    "second-project",
-                    "codex",
-                    "빌드 스크립트 점검",
-                    SessionStatus::Running,
-                    now - 60_000,
-                    n("demo-s3"),
+                    DemoRecord {
+                        id: "demo-s3",
+                        project: "second-project",
+                        agent: "codex",
+                        title: "빌드 스크립트 점검",
+                        status: SessionStatus::Running,
+                        now: now - 60_000,
+                        last_seq: n("demo-s3"),
+                    },
                 )
             },
             record(
                 &self.data_dir,
-                "demo-s4",
-                "second-project",
-                "claude-code",
-                "릴리스 노트 초안",
-                SessionStatus::Finished,
-                now - 900_000,
-                n("demo-s4"),
+                DemoRecord {
+                    id: "demo-s4",
+                    project: "second-project",
+                    agent: "claude-code",
+                    title: "릴리스 노트 초안",
+                    status: SessionStatus::Finished,
+                    now: now - 900_000,
+                    last_seq: n("demo-s4"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s5",
-                "second-project",
-                "codex",
-                "테스트 플레이크 조사",
-                SessionStatus::Failed,
-                now - 1_200_000,
-                n("demo-s5"),
+                DemoRecord {
+                    id: "demo-s5",
+                    project: "second-project",
+                    agent: "codex",
+                    title: "테스트 플레이크 조사",
+                    status: SessionStatus::Failed,
+                    now: now - 1_200_000,
+                    last_seq: n("demo-s5"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s6",
-                "second-project",
-                "claude-code",
-                "문서 링크 정리",
-                SessionStatus::WaitingForApproval,
-                now - 120_000,
-                n("demo-s6"),
+                DemoRecord {
+                    id: "demo-s6",
+                    project: "second-project",
+                    agent: "claude-code",
+                    title: "문서 링크 정리",
+                    status: SessionStatus::WaitingForApproval,
+                    now: now - 120_000,
+                    last_seq: n("demo-s6"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s7",
-                "second-project",
-                "codex",
-                "의존성 업데이트",
-                SessionStatus::Finished,
-                now - 1_800_000,
-                n("demo-s7"),
+                DemoRecord {
+                    id: "demo-s7",
+                    project: "second-project",
+                    agent: "codex",
+                    title: "의존성 업데이트",
+                    status: SessionStatus::Finished,
+                    now: now - 1_800_000,
+                    last_seq: n("demo-s7"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s8",
-                "second-project",
-                "claude-code",
-                "CI 캐시 정리",
-                SessionStatus::Running,
-                now - 240_000,
-                n("demo-s8"),
+                DemoRecord {
+                    id: "demo-s8",
+                    project: "second-project",
+                    agent: "claude-code",
+                    title: "CI 캐시 정리",
+                    status: SessionStatus::Running,
+                    now: now - 240_000,
+                    last_seq: n("demo-s8"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s9",
-                "second-project",
-                "codex",
-                "로그 형식 통일",
-                // Just added: no message yet, so its row shows no activity (FR-S17).
-                SessionStatus::Idle,
-                now - 2_400_000,
-                n("demo-s9"),
+                DemoRecord {
+                    id: "demo-s9",
+                    project: "second-project",
+                    agent: "codex",
+                    title: "로그 형식 통일",
+                    // Just added: no message yet, so its row shows no activity (FR-S17).
+                    status: SessionStatus::Idle,
+                    now: now - 2_400_000,
+                    last_seq: n("demo-s9"),
+                },
             ),
         ];
         sessions
@@ -1255,13 +1276,15 @@ impl DemoSource {
         let title = body.title.clone().unwrap_or_else(|| "새 세션".to_string());
         let mut rec = record(
             &self.data_dir,
-            &format!("demo-new-{n}"),
-            &body.project,
-            &body.agent,
-            &title,
-            SessionStatus::Idle,
-            now_ms(),
-            0,
+            DemoRecord {
+                id: &format!("demo-new-{n}"),
+                project: &body.project,
+                agent: &body.agent,
+                title: &title,
+                status: SessionStatus::Idle,
+                now: now_ms(),
+                last_seq: 0,
+            },
         );
         if !body.cwd.is_empty() {
             rec.cwd = body.cwd.clone();
@@ -1693,11 +1716,10 @@ fn split_patch(patch: &str) -> (Option<String>, Vec<String>) {
             last.push('\n');
         } else if let Some(p) = line.strip_prefix("+++ b/") {
             path = Some(p.to_string());
-        } else if path.is_none() {
-            if let Some(p) = line.strip_prefix("--- a/") {
+        } else if path.is_none()
+            && let Some(p) = line.strip_prefix("--- a/") {
                 path = Some(p.to_string());
             }
-        }
     }
     (path, hunks)
 }
@@ -2154,11 +2176,10 @@ impl GitState {
                 if self.branches.iter().any(|b| b.name == name) {
                     return Err(GitError::conflict(&format!("a branch named '{name}' already exists")));
                 }
-                if let Some(from) = str_of(body, "from") {
-                    if !self.branches.iter().any(|b| b.name == from) && self.find_commit(from).is_none() {
+                if let Some(from) = str_of(body, "from")
+                    && !self.branches.iter().any(|b| b.name == from) && self.find_commit(from).is_none() {
                         return Err(GitError::bad(&format!("not a valid object name: '{from}'")));
                     }
-                }
                 self.branches.push(DemoBranch { name: name.into(), upstream: None, ahead: 0, behind: 0 });
                 self.current = name.to_string();
                 Ok(Value::Null)
@@ -2375,7 +2396,7 @@ const PR_DETAIL_KEYS: &[&str] = &["body", "check_runs", "reviews", "comments", "
 
 /// The fixed fake head commit of a demo pull request: 40 hex characters.
 fn demo_head_sha(number: u64) -> String {
-    format!("{:040x}", 0xdec0de00_0000_0000u64 + number)
+    format!("{:040x}", 0xdec0_de00_0000_0000_u64 + number)
 }
 
 /// The merge gate of FR-L19 with the node's Korean texts (`ember-units/ember-node/src/git_prs.rs`).

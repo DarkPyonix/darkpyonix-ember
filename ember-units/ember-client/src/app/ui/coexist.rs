@@ -382,7 +382,6 @@ mod tests {
     use super::*;
     use compose_rust::protocol::{decode_batch, Mutation};
     use compose_rust::schema::PropertyKind;
-    use compose_rust::ui as cu;
     use compose_rust::{Host, Recomposer};
 
     #[test]
@@ -537,10 +536,10 @@ mod tests {
     #[test]
     fn shared_live_bumps_recompose_compose_rust_tree() {
         let live = SharedLive::new();
-        let launcher = live.launcher.clone();
+        let launcher = live.launcher;
 
         let mut host = Host::new(move || {
-            let launcher = launcher.clone();
+            let launcher = launcher;
             Box::new(Recomposer::new(move || {
                 let rev = launcher.get();
                 { use ::compose_rust::ui::Text; Text!(format!("rev:{rev}")) };

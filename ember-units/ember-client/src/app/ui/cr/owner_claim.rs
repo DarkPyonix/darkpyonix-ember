@@ -6,7 +6,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{mutable_state_of, remember};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 
 use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, SheetFooter};
@@ -49,7 +48,7 @@ fn OwnerClaimForm(view: &ClaimView, prompt: Prompt) {
                 if *holders > 0 {
                     Label(claim::HOLDERS_LINE, Fs::Xs, Weight::Regular, muted, Some(2));
                 }
-                let (typed, send) = (code.clone(), code.clone());
+                let (typed, send) = (code, code);
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     placeholder: claim::CODE_PLACEHOLDER.to_string(),
@@ -86,7 +85,7 @@ fn OwnerClaimForm(view: &ClaimView, prompt: Prompt) {
             Prompt::Code { checking, .. } => {
                 AppButton(claim::LATER, None, ButtonKind::Default, true, true, false, close.clone());
                 let typed = code.get();
-                let send = code.clone();
+                let send = code;
                 AppButton(claim::SUBMIT, None, ButtonKind::Primary, true, !checking && !typed.trim().is_empty(), false, move || {
                     submit(&send.get_untracked());
                     send.set(String::new());

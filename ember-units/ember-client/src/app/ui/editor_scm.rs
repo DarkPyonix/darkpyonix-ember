@@ -7,14 +7,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
 use crate::core::api::{ApiError, GitCommitted, GitDiff, GitFile, GitStatus};
 use serde_json::{json, Value};
 
 use crate::app::ui::editor_scm_repo::{self as repo, Toplevel};
 use crate::app::ui::vcs::{
-    commit_body, commit_done_text, failure_text, git_call, parse_unified, CommitRequest, ConflictChoice,
-    ConflictFile, ConflictLoad, ConflictSegment, ConflictStep, DeleteTap, FileDiff, FileStaging, Hunk,
+    commit_body, commit_done_text, failure_text, git_call, parse_unified, CommitRequest, ConflictChoice, ConflictLoad, ConflictStep, DeleteTap, FileDiff, FileStaging, Hunk,
     LineKind, RemoteAction,
 };
 
@@ -103,7 +101,7 @@ pub fn markers_from_file_diff(diff: &FileDiff, new_line_count: usize) -> Vec<cra
                         let del_line = if hunk.new_start == 0 {
                             0
                         } else {
-                            (hunk.new_start.saturating_sub(1)) as u32
+                            hunk.new_start.saturating_sub(1)
                         };
                         let del_line = del_line.min(new_line_count.saturating_sub(1) as u32);
                         markers.push(DiffLineMarker { line: del_line, kind: DiffLineKind::Deleted });
@@ -125,8 +123,11 @@ pub fn markers_from_file_diff(diff: &FileDiff, new_line_count: usize) -> Vec<cra
     markers
 }
 
+/// One side of a side-by-side row: line number, kind and text, or nothing.
+pub type SideCell = Option<(u32, LineKind, String)>;
+
 /// Pairs consecutive Del and Add lines side-by-side, placing Context lines on both sides.
-pub fn side_by_side_rows(hunk: &Hunk) -> Vec<(Option<(u32, LineKind, String)>, Option<(u32, LineKind, String)>)> {
+pub fn side_by_side_rows(hunk: &Hunk) -> Vec<(SideCell, SideCell)> {
     let mut rows = Vec::new();
     let mut i = 0;
     while i < hunk.lines.len() {
@@ -222,11 +223,12 @@ fn text_lines(text: &str) -> Vec<String> {
 /// changes the first removed lines pair with the first added ones as changed rows; the rest of the
 /// added lines are added rows, and the rest of the removed lines sit above the next row.
 pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
+    // Equal and Delete carry the base line; the working side is not read.
     #[derive(Clone, Copy)]
     enum Edit {
-        Equal(usize, usize),
+        Equal(usize),
         Delete(usize),
-        Insert(usize),
+        Insert,
     }
     let old = text_lines(base);
     let new = text_lines(working);
@@ -239,10 +241,10 @@ pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
         suffix += 1;
     }
     let (m, n) = (old.len() - prefix - suffix, new.len() - prefix - suffix);
-    let mut edits: Vec<Edit> = (0..prefix).map(|i| Edit::Equal(i, i)).collect();
+    let mut edits: Vec<Edit> = (0..prefix).map(Edit::Equal).collect();
     if m.saturating_mul(n) > crate::app::ui::editor::MAX_DIFF_MATRIX_CELLS || m == 0 || n == 0 {
         edits.extend((0..m).map(|i| Edit::Delete(prefix + i)));
-        edits.extend((0..n).map(|j| Edit::Insert(prefix + j)));
+        edits.extend(std::iter::repeat_n(Edit::Insert, n));
     } else {
         let (om, nm) = (&old[prefix..prefix + m], &new[prefix..prefix + n]);
         let mut dp = vec![vec![0u32; n + 1]; m + 1];
@@ -255,11 +257,11 @@ pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
         let (mut i, mut j) = (m, n);
         while i > 0 || j > 0 {
             if i > 0 && j > 0 && om[i - 1] == nm[j - 1] {
-                mid.push(Edit::Equal(prefix + i - 1, prefix + j - 1));
+                mid.push(Edit::Equal(prefix + i - 1));
                 i -= 1;
                 j -= 1;
             } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
-                mid.push(Edit::Insert(prefix + j - 1));
+                mid.push(Edit::Insert);
                 j -= 1;
             } else {
                 mid.push(Edit::Delete(prefix + i - 1));
@@ -269,14 +271,14 @@ pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
         mid.reverse();
         edits.extend(mid);
     }
-    edits.extend((0..suffix).map(|k| Edit::Equal(old.len() - suffix + k, new.len() - suffix + k)));
+    edits.extend((0..suffix).map(|k| Edit::Equal(old.len() - suffix + k)));
 
     let numbered = |i: usize| (i as u32 + 1, old[i].clone());
     let mut out = WorkingAlignment::default();
     let mut pending: Vec<(u32, String)> = Vec::new();
     let mut k = 0;
     while k < edits.len() {
-        if let Edit::Equal(i, _) = edits[k] {
+        if let Edit::Equal(i) = edits[k] {
             out.rows.push(WorkingRow { kind: RowKind::Same, base: Some(numbered(i)), deleted_above: std::mem::take(&mut pending) });
             k += 1;
             continue;
@@ -285,8 +287,8 @@ pub fn align_working_rows(base: &str, working: &str) -> WorkingAlignment {
         while k < edits.len() {
             match edits[k] {
                 Edit::Delete(i) => dels.push(i),
-                Edit::Insert(_) => ins += 1,
-                Edit::Equal(..) => break,
+                Edit::Insert => ins += 1,
+                Edit::Equal(_) => break,
             }
             k += 1;
         }
@@ -1143,15 +1145,14 @@ impl Scm {
             if s.gutter_diffs.contains_key(rel_path) {
                 return (false, false);
             }
-            if let ScmLoad::Ready(status) = &s.load {
-                if let Some(f) = status.files.iter().find(|f| f.path == rel_path) {
+            if let ScmLoad::Ready(status) = &s.load
+                && let Some(f) = status.files.iter().find(|f| f.path == rel_path) {
                     if f.index == '?' && f.worktree == '?' {
                         return (false, false);
                     }
                     let staged = f.worktree == '.' || f.worktree == ' ';
                     return (true, staged);
                 }
-            }
             (false, false)
         });
         if !needed || self.project.is_empty() {
@@ -1165,13 +1166,12 @@ impl Scm {
                 d.map(|d| d.patch)
             },
             move |result| {
-                if let Ok(patch) = result {
-                    if let Some(fd) = parse_unified(&patch).into_iter().next() {
+                if let Ok(patch) = result
+                    && let Some(fd) = parse_unified(&patch).into_iter().next() {
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         s.gutter_diffs.insert(path, fd);
                         Self::redraw(revision);
                     }
-                }
             },
         );
     }
@@ -1218,22 +1218,20 @@ impl Scm {
 
     pub fn toggle_diff_line(&self, hunk: usize, line: usize) {
         self.with(|s| {
-            if let Some(d) = &mut s.diff {
-                if let DiffView::Ready(fd) = &d.view {
+            if let Some(d) = &mut s.diff
+                && let DiffView::Ready(fd) = &d.view {
                     d.staging.toggle_line(fd, hunk, line);
                 }
-            }
         });
         Self::redraw(self.revision);
     }
 
     pub fn toggle_diff_hunk(&self, hunk: usize) {
         self.with(|s| {
-            if let Some(d) = &mut s.diff {
-                if let DiffView::Ready(fd) = &d.view {
+            if let Some(d) = &mut s.diff
+                && let DiffView::Ready(fd) = &d.view {
                     d.staging.toggle_hunk(fd, hunk);
                 }
-            }
         });
         Self::redraw(self.revision);
     }
@@ -1343,12 +1341,11 @@ impl Scm {
             async move { crate::app::ui::vcs::fetch_conflict(&project, &path_for_call).await },
             move |load| {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((p, _, step)) = &mut s.conflict {
-                    if *p == path_owned {
+                if let Some((p, _, step)) = &mut s.conflict
+                    && *p == path_owned {
                         *step = ConflictStep::Editing;
                         s.conflict = Some((path_owned, load, ConflictStep::Editing));
                     }
-                }
                 Self::redraw(revision);
             },
         );
@@ -1585,9 +1582,8 @@ impl Scm {
 
     /// Commits the index with the message box, after the gate's checks.
     pub fn commit(&self) {
-        let gate = self.with(|s| commit_gate_with_amend(&s.load, &s.message, s.amend, s.busy).map(|req| {
+        let gate = self.with(|s| commit_gate_with_amend(&s.load, &s.message, s.amend, s.busy).inspect(|_req| {
             s.busy = true;
-            req
         }));
         let req = match gate {
             Ok(req) => req,
@@ -1652,7 +1648,7 @@ pub mod view {
     use crate::app::ui::editor::{base_name, Side, ToolWindow};
     use crate::app::ui::editor_workbench::page::{icon, icon_px, icon_tone};
     use crate::app::ui::editor_workbench::Shared;
-    use crate::app::ui::vcs::{ConflictChoice, ConflictLoad, ConflictStep, LineKind, RemoteAction};
+    use crate::app::ui::vcs::{ConflictChoice, ConflictLoad, ConflictStep, LineKind};
 
     /// The folder part of a repository path, for the muted text after the name.
     fn dir_of(path: &str) -> &str {
@@ -2129,7 +2125,7 @@ pub mod view {
                                 rsx! { div { key: "{b}", class: if current { "ed-tn sel" } else { "ed-tn" }, role: "listitem",
                                     "aria-label": "{label}",
                                     tabindex: "0",
-                                    title: if current { format!("{b}") } else { format!("{b} (클릭하여 전환)") },
+                                    title: if current { b.to_string() } else { format!("{b} (클릭하여 전환)") },
                                     style: if current { "--d:1; cursor:default;" } else { "--d:1; cursor:pointer;" },
                                     onclick: move |_| { if !current { branch_click_s.scm.checkout(&b_str); } },
                                     onkeydown: move |event| {
@@ -2518,6 +2514,7 @@ pub mod diff_editor_view {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ui::vcs::{ConflictFile, ConflictSegment};
 
     fn file(path: &str, index: char, worktree: char) -> GitFile {
         GitFile { path: path.into(), old_path: None, index, worktree }

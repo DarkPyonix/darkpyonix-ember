@@ -332,11 +332,10 @@ pub fn warning_rows(rows: &ConfirmRows, chosen: &str) -> Vec<Warning> {
     if !a.is_empty() && !b.is_empty() && !a.contains(&b) && !b.contains(&a) {
         out.push(Warning::NameDiffers);
     }
-    if let Ok(ip) = observed_host.parse::<IpAddr>() {
-        if !private_or_local(ip) {
+    if let Ok(ip) = observed_host.parse::<IpAddr>()
+        && !private_or_local(ip) {
             out.push(Warning::PublicAddress);
         }
-    }
     out
 }
 
@@ -737,11 +736,10 @@ pub fn reduce(s: &mut SheetState, ev: Event) -> Vec<Effect> {
         Event::Leave => {
             let cancel = should_cancel_on_leave(s.view.as_ref(), s.confirmed, s.confirm_in_flight, s.sample) && !s.confirm_unknown;
             let run = s.guard.run_id().map(str::to_string);
-            if s.confirm_in_flight && !s.sample {
-                if let Some(id) = run.clone() {
+            if s.confirm_in_flight && !s.sample
+                && let Some(id) = run.clone() {
                     s.push_detached_confirm(id);
                 }
-            }
             if s.confirm_unknown {
                 out.push(Effect::Notice(CONFIRM_UNKNOWN.to_string()));
             }

@@ -8,7 +8,6 @@
 //! | ------ | ---- | --------------- |
 //! | GET  | `/health` | → [`Health`] (no auth) |
 //! | GET  | `/env` | → [`EnvInfo`] |
-//! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
 //! | POST | `/jobs` | [`JobRequest`] → [`JobInfo`] |
 //! | GET  | `/jobs` | → `[JobInfo]` |
 //! | GET  | `/jobs/{id}?tail=<bytes>` | → [`JobDetail`] |
@@ -229,7 +228,6 @@ fn routes() -> Router<Node> {
         // End FR-G6 stash routes.
         // FR-G7 routes begin.
         // FR-G7 routes end.
-        .route("/exec-server", get(crate::exec_server::ws))
         .route("/jobs", get(list_jobs).post(start_job))
         .route("/jobs/{id}", get(get_job).delete(remove_job))
         .route("/jobs/{id}/kill", post(kill_job))

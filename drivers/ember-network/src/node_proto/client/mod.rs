@@ -10,7 +10,7 @@
 //!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`], with no token:
 //!   the node admits the dialer's peer id by its allow-list (SPEC `FR-X9h`). Each HTTP
 //!   request runs on a fresh stream of one cached connection ([`Dialer`]); each WebSocket
-//!   (events, exec-server, terminal attach, OSE relay) gets its own stream. Commands go over the
+//!   (events, terminal attach, OSE relay) gets its own stream. Commands go over the
 //!   work wire instead (`crate::work::client`, SPEC `FR-X9b`).
 //!
 //! [`NodeClient::with_deadline`] bounds every HTTP request the same way on both reaches (for the
@@ -47,10 +47,6 @@ use tokio_tungstenite::WebSocketStream;
 
 use crate::node_proto::wire::*;
 use crate::node_proto::NODE_SERVICE;
-
-mod exec_server;
-
-pub use exec_server::ExecServerStream;
 
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";

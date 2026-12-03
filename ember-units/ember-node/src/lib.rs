@@ -32,7 +32,6 @@ pub mod config;
 pub mod egress;
 pub mod enrol;
 pub mod enrol_cli;
-pub mod exec_server;
 pub mod fs;
 pub mod fs_watch;
 pub mod git;

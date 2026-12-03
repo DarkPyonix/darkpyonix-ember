@@ -21,7 +21,6 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_STATE_DIR`: persistent terminal metadata and `local.json` (default
 ///   `$HOME/.ember/node`)
 /// - `EMBER_NODE_KEEP_PTY=0`: do not start PTY keepers (terminal sessions end with the daemon)
-/// - `EMBER_NODE_CODEX_BIN`: codex binary for `/exec-server` (default `codex` on `PATH`)
 /// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work` and the API on
 ///   `ember-node`, key in `<state dir>/transport.key`; the peer id and address are printed at
 ///   start. `EMBER_NODE_TRANSPORT=only` drops the TCP listener; no value turns the transport off
@@ -42,16 +41,11 @@ use ember_network::transport::PeerGate;
 /// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
-/// `ember-node exec-server` instead becomes `codex exec-server --listen stdio` on this process's
-/// stdio, the same command the daemon starts for each `/exec-server` connection.
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(pty::KEEPER_SUBCOMMAND) {
         // No runtime, no logging: the keeper is a few hundred kilobytes that hold one fd.
         std::process::exit(pty::keeper_main(&args[2..]));
-    }
-    if args.get(1).map(String::as_str) == Some("exec-server") {
-        return Err(ember_node::exec_server::run_stdio());
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
     ember_network::node_proto::keystore::install_from_env()?;

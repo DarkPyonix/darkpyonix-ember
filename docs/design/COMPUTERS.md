@@ -14,8 +14,7 @@
 | Registry | `ember-units/ember-server/src/computers/mod.rs` (`Registry`) | Tables `computers(id, name, token, created_at, peer_json, peer_id)` (a computer is its peer id plus optional transport addresses, FR-X9h; the `url` column was dropped by `schema::URL_DROP_MIGRATION`, which deleted every computer registered by URL alone) and `session_computer(session_id, computer_id, env_json, notice, switched_at)` in `ember.db`, created by store migration 3 (`computers/schema.rs`) and read through the main `Store` connection, like `accounts`. |
 | Service | `computers::Computers` | Register / list / probe (`/health`, `/env`) / remove; a session's current computer; `switch`. Installs three hooks on `Sessions`: an instructions hook (environment block), a start-config hook (Codex remote executor / Claude Code shell shim), and a message hook (the FR-S7 notice). |
 | HTTP API | `ember-units/ember-server/src/computers/api.rs` | `GET/POST /api/computers`, `GET/DELETE /api/computers/{id}`, `GET/PUT /api/sessions/{id}/computer`. `POST /api/computers {name, peer, addrs?, token}` registers by peer id; `addrs` are `host:port` of the node's letify listener (UDP), dialed as `PeerAddr::direct` on a LAN or without a hub. A body without `peer` is 400 `peer_id_missing`; a `url` field is refused. |
-| Codex relay | `ember-units/ember-server/src/computers/relay.rs` | Loopback WebSocket (`ws://127.0.0.1:<port>/<secret>`) that codex app-server connects to; re-frames to the node's raw `/exec-server` stream, opened over the transport. |
-| Node bridge | `ember-units/ember-node/src/exec_server.rs` | `GET /exec-server` (bearer auth) runs `codex exec-server --listen stdio` per connection and relays bytes; `ember-node exec-server` runs the same command on its own stdio. |
+| Codex executor | `ember-units/ember-server/src/computers/codex_exec.rs` | Loopback WebSocket (`ws://127.0.0.1:<port>/<secret>`) that codex app-server connects to. It serves Codex's exec-server protocol itself and carries out each process and file request as work on the node (`ExecStart`, the `Fs*` kinds; FR-X9l). No codex binary runs on the node (FR-A12, #1196). |
 | Browser egress | `ember-units/ember-server/src/computers/egress.rs`, `ember-units/ember-node/src/egress.rs` | Per computer, a loopback SOCKS5 listener (`socks5://127.0.0.1:<port>`) that a project's browser uses as `--proxy-server`; each connection becomes one node `/egress` stream where the node runs SOCKS5 (FR-R1, see `REMOTE-BROWSER.md`). A computer that is some project's browser egress cannot be removed (409). |
 | Claude shim | `ember-units/ember-server/src/computers/shim.rs`, `ember-units/ember-server/src/bin/ember-exec.rs` | `CLAUDE_CODE_SHELL_PREFIX` target; runs Bash-tool commands on the node as work frames (FR-X9b) through the server's exec bridge and carries the cwd back. |
 | Exec bridge | `ember-units/ember-server/src/computers/bridge.rs` | The shim's only channel to nodes (FR-X9i): a Unix domain socket with mode 0600 in a 0700 folder of the runtime dir, or a named pipe with an owner-only security descriptor on Windows. Each connection sends a per-launch secret first; a wrong secret is closed before any frame is read; a matching one becomes one stream to the node's `ember-work` service over the server's transport. |
@@ -57,7 +56,7 @@ Switching to the computer a session is already on is a no-op (`changed: false`).
 
 ## Per agent
 
-**Codex: tools run on the node (shell, unified exec, PTY, apply_patch file ops [U]).**
+**Codex: tools run on the node as work (shell, unified exec, PTY, apply_patch file ops [U]).**
 The start request carries `RemoteExec {environment_id: "ember-<computer id>", exec_server_url}`.
 The adapter then sends `initialize` with `capabilities: {experimentalApi: true,
 requestAttestation: false}`, `environment/add {environmentId, execServerUrl}`, `thread/start`
@@ -161,8 +160,7 @@ whose node is unreachable fails with "computer … is unreachable".
 | `ThreadStartParams.environments` and `TurnStartParams.environments: TurnEnvironmentParams[] = {environmentId, cwd, runtimeWorkspaceRoots?}`; absent from the non-experimental output; `ThreadResumeParams` has none | [V] same, diffed against `generate-ts` without `--experimental` |
 | `InitializeCapabilities {experimentalApi, requestAttestation, …}` opts into the experimental API | [V] same |
 | `developerInstructions` on `thread/start` and `thread/resume` | [V] same; whether it replaces or merges with config's instructions on resume is [U] |
-| `codex exec-server --listen stdio`; it exits when stdin closes. `--exit-on-stdin-close` requires `--environment-id`/`--remote` (remote registration only) | [V] `codex exec-server --help` + manual run, and an end-to-end Codex turn on a node |
-| exec-server stdio framing is newline-delimited JSON; its WebSocket form is one message per Text frame | [U] (the relay assumes both) |
+| The exec-server protocol (methods, parameters, `process/output`, `process/exited`, `process/closed`, `seq` from 1) is that of codex-rs/exec-server-protocol at rust-v0.167.0; its WebSocket form is one message per Text frame | [V] sources at that tag; not yet run against a real codex turn through Ember's executor |
 | codex keeps the URL path (`/<secret>`) when connecting to `execServerUrl` | [U] |
 | Claude Code builds `… && eval <cmd> && pwd -P >| <cwd-file>` and, with the prefix set, runs `$SHELL -c -l "<quoted prefix> <quoted command>"` (prefix split at its last ` -` so trailing flags stay flags) | [V] `claude` 2.1.288 binary strings (functions building the exec command and joining the prefix) |
 | The same prefix wraps hook commands and stdio MCP launches (`prefix 'cmd args'`) | [V] same |
@@ -201,9 +199,10 @@ whose node is unreachable fails with "computer … is unreachable".
 - **Shim secret exposure**: the launch's bridge secret sits in the Claude process environment
   (and so in its local hooks' environment). It opens only the bridge socket, which only the
   server's user can open, reaches only that session's computer, and dies with the launch.
-- **Codex needs a codex binary on the node** (outside FR-X5's "ember node only"), and the
-  exec-server is not confined by the node's path policy.
-- **Node protocol**: `/exec-server` and `/egress` were added to the node API (additive; the node reports no protocol number).
+- **Codex's sandbox is not enforced on the node yet**: `ExecStart` carries no sandbox (FR-X9l),
+  so the executor refuses every request that carries one instead of running it with weaker
+  restrictions (#1196).
+- **Node protocol**: `/egress` was added to the node API (additive; the node reports no protocol number).
 - Codex `additionalContext` (keyed context on `turn/start`) may be a cleaner carrier for the
   environment block than `developerInstructions`; not tried.
 - Switch is refused mid-turn; whether a user should be able to force it is open (`INTENT.md` Q2).

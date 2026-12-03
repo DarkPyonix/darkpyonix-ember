@@ -235,7 +235,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(stdout, b"bridged\n");
     assert_eq!(status.code, Some(5));
 
-    // Codex: the exec-server relay is created for the peer node too.
+    // Codex: its executor (FR-X9l) is created for the peer node too.
     let mut req = StartRequest::default();
     s.computers.registry().set_session_computer("s-codex", &gpu_id, None, None).unwrap();
     s.computers.configure_start(&record("s-codex", AgentKind::Codex), &mut req).unwrap();

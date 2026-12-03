@@ -18,13 +18,16 @@ paths:
         '401': {$ref: '#/components/responses/AuthenticationRequired'}
     post:
       summary: Register an MCP server
-      description: Owner only. Stdio and HTTP use the same live access policy and approval flow.
+      description: >
+        Owner only. Stdio and HTTP use the same live access policy and approval flow.
+        HTTP negotiates protocol revision 2025-03-26, 2025-06-18, or 2025-11-25.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [name]
               properties:
                 name: {type: string}
@@ -132,7 +135,11 @@ components:
       description: Streamable HTTP endpoint. HTTPS or numeric loopback HTTP. User info, query and fragment are disallowed.
     Credential:
       type: string
-      description: Alias in the server's private mcp-http-credentials.json file.
+      description: >
+        Alias in mcp-http-credentials.json in the server data directory.
+        The file is a JSON object mapping aliases to bearer tokens. Set mode 0600 on Unix
+        or restrict the ACL to the server account and administrators on Windows.
+        Restart ember-server after changing the file.
       writeOnly: true
     Entry:
       type: object

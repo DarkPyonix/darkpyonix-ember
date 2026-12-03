@@ -68,6 +68,7 @@ fn new(agent: AgentKind) -> NewSession {
         cwd: std::env::temp_dir(),
         model: None,
         title: "m".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 

@@ -55,7 +55,7 @@ mod tests {
             "version": 1,
             "exported_at": 9,
             "session": { "id": "s1", "project": "p", "agent": "codex", "cwd": "/w", "status": "finished",
-                         "title": "t", "created_at": 1, "updated_at": 2, "last_seq": 2, "pinned": true },
+                         "title": "t", "created_at": 1, "updated_at": 2, "chat_mode":"agent","last_seq":2, "pinned": true },
             "events": [
                 { "session_id": "s1", "seq": 1, "at": 1, "event": { "kind": "user_message", "text": "hi" } },
                 { "session_id": "s1", "seq": 2, "at": 2, "event": { "kind": "assistant_message", "text": "hello" } }

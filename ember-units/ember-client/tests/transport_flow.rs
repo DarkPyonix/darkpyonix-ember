@@ -74,6 +74,8 @@ async fn client_syncs_over_the_transport_and_revocation_cuts_it_off() {
             cwd: std::env::temp_dir().to_string_lossy().into(),
             model: None,
             title: Some("A".into()),
+            chat_mode: wire::ChatMode::Agent,
+            agent_profile: None,
             account: None,
             mode: None,
             effort: None,
@@ -85,7 +87,7 @@ async fn client_syncs_over_the_transport_and_revocation_cuts_it_off() {
     let r = server
         .request(reqwest::Method::POST, "/api/sessions")
         .json(&serde_json::json!({
-            "project": "acme", "agent": "scripted", "cwd": std::env::temp_dir(), "title": "B",
+            "project": "acme", "agent": "scripted", "cwd": std::env::temp_dir(), "title": "B", "chat_mode": "agent",
         }))
         .send()
         .await

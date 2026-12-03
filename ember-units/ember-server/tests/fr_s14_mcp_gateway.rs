@@ -100,7 +100,7 @@ async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 async fn started(w: &World) -> String {
     let id = w
         .sessions
-        .create(NewSession {
+        .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent,
             project: "acme".into(),
             agent: AgentKind::Scripted,
             cwd: std::env::temp_dir(),

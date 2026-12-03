@@ -218,7 +218,7 @@ async fn run_scripted_team(root: &Path) -> (Evidence, Vec<String>) {
     let lead = w
         .sessions
         .create_with_account(
-            NewSession { project: "team-run".into(), agent: AgentKind::Scripted, cwd: root.join("main"), model: None, title: "lead".into() },
+            NewSession { project: "team-run".into(), agent: AgentKind::Scripted, cwd: root.join("main"), model: None, title: "lead".into(), chat_mode: ember_server::store::ChatMode::Agent },
             Some("acct-lead"),
         )
         .unwrap()

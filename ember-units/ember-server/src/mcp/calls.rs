@@ -123,7 +123,7 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         // One use per approval: the Tools access is where "always" is set.
         "allow_always": false,
     });
-    let mut prompt = match c.sessions.hold_approval(&session, &body.call, tool, input) {
+    let mut prompt = match c.sessions.hold_approval(&session, &body.call, tool, input, crate::session::HoldEnds::WithRun) {
         Ok(p) => p,
         Err(HoldError::Taken(_)) => return error(StatusCode::CONFLICT, "conflict", "This MCP tool call is already waiting"),
         Err(HoldError::NoSession(_)) => return deny("unavailable"),

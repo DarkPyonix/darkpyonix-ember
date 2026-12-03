@@ -913,7 +913,10 @@ mod tests {
                 "/tmp",
                 None,
                 "t",
-                Some((account, "test")),
+                crate::store::SessionPlacement {
+                    account: Some((account, "test")),
+                    chat_mode: crate::store::ChatMode::Agent,
+                },
             )
             .unwrap()
             .id

@@ -39,7 +39,7 @@ async fn fr_s17_route_and_push_carry_the_open_approval_then_the_message() {
     let s = Sessions::new(store, vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
     let app = ember_server::api::router(s.clone());
     let rec = s
-        .create(NewSession { project: "acme".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "t".into() })
+        .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent, project: "acme".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "t".into() })
         .unwrap();
     let mut pushes = s.subscribe();
 

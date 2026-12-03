@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8741";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NodeConfig {
     /// Bearer token every request on the loopback TCP listener except `/health` must carry, and
     /// the SOCKS5 listener's password. Never checked over the transport, where the allow-listed
@@ -34,6 +34,22 @@ pub struct NodeConfig {
     pub received_dir: Option<PathBuf>,
     /// Who may start a transfer without an answer on this node (`FR-F15`).
     pub receive: crate::transfers::ReceivePolicy,
+}
+
+impl std::fmt::Debug for NodeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeConfig")
+            .field("token", &"<redacted>")
+            .field("roots", &self.roots)
+            .field("denied", &self.denied)
+            .field("state_dir", &self.state_dir)
+            .field("pty_keeper", &self.pty_keeper)
+            .field("socket_dir", &self.socket_dir)
+            .field("egress", &self.egress)
+            .field("received_dir", &self.received_dir)
+            .field("receive", &self.receive)
+            .finish()
+    }
 }
 
 impl NodeConfig {
@@ -175,12 +191,22 @@ pub fn listen_addr() -> anyhow::Result<SocketAddr> {
 /// `<state dir>/local.json`, written by the daemon at start (mode 0600): how local programs of
 /// the same user reach its loopback listener. The token in it grants nothing the user does not
 /// already have on this computer.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalEndpoint {
     /// `http://127.0.0.1:<port>`.
     pub url: String,
     pub token: String,
     pub pid: u32,
+}
+
+impl std::fmt::Debug for LocalEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalEndpoint")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .field("pid", &self.pid)
+            .finish()
+    }
 }
 
 pub const LOCAL_ENDPOINT_FILE: &str = "local.json";
@@ -247,6 +273,16 @@ impl LocalEndpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-S13: the loopback token never reaches a log through `{:?}`.
+    #[test]
+    fn fr_s13_debug_never_prints_local_endpoint_token() {
+        let secret = "tok-0123456789abcdef";
+        let e = LocalEndpoint { url: "http://127.0.0.1:8741".into(), token: secret.into(), pid: 7 };
+        let text = format!("{e:?}");
+        assert!(!text.contains(secret), "{text}");
+        assert!(text.contains("127.0.0.1:8741"), "{text}");
+    }
 
     #[test]
     fn parse_deny_splits_like_path_and_drops_empty_entries() {

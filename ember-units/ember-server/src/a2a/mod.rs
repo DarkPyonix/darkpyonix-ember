@@ -39,7 +39,7 @@ use crate::events::{AgentEvent, SessionStatus};
 use crate::session::{Push, Sessions};
 use crate::store::SessionRecord;
 pub use channel::ChannelReply;
-pub use store::{A2aMessage, A2aStore, TokenTimes};
+pub use store::{A2aMessage, A2aStore, SessionJob, TokenTimes};
 
 /// Name of the agent-side command (a bin target of this crate).
 pub const CLI_NAME: &str = "ember-a2a";
@@ -1334,6 +1334,16 @@ impl A2a {
              Scheduled prompts arrive as user messages whose first line starts with \
              `{SCHEDULE_TAG}`. Create schedules only when the user asked for one.\n\
              \n\
+             # Background jobs (Ember jobs)\n\
+             \n\
+             For a command that runs long (a full build, a test suite, a deployment), start it as a \
+             background job instead of waiting on it: `{CLI_NAME} job start [--cwd <dir>] [--label \
+             <text>] <command...>` runs it on this session's current computer and returns at once. \
+             The job keeps running when you move to another computer, and Ember tells you when it \
+             ends with a user message whose first line starts with `{HEADER_TAG} Job report`, \
+             holding the exit status and the end of its output. `{CLI_NAME} job list` shows your \
+             jobs.\n\
+             \n\
              # Channels (Ember channels)\n\
              \n\
              A person can mention you with `@name` in a channel. That message reaches you as a \
@@ -1856,6 +1866,17 @@ impl A2a {
         }
     }
 
+    /// Stores `text` as the report of job `job` on `computer` to the session that started it, once,
+    /// and delivers it: at once to an idle or released session, at its turn end to a busy one
+    /// (FR-X4). False when the job has no open record (already reported, or not started here).
+    pub async fn deliver_job_report(self: &Arc<Self>, computer: &str, job: &str, text: &str) -> anyhow::Result<bool> {
+        let Some(msg) = self.store.insert_job_report(computer, job, text)? else {
+            return Ok(false);
+        };
+        self.flush_logged(&msg.to_session).await;
+        Ok(true)
+    }
+
     async fn flush_all(self: &Arc<Self>) {
         match self.store.sessions_with_pending() {
             Ok(ids) => {
@@ -1898,6 +1919,16 @@ impl A2a {
                     "{HEADER_TAG} Message {} from {who} ({place})\n\
                      This message is from a person in a channel, not from another agent.\n\
                      {reply_hint}\n\n{}",
+                    m.id, m.text
+                ));
+                continue;
+            }
+            if m.is_job_report() {
+                // FR-X4: built by Ember when a job this session started ended.
+                parts.push(format!(
+                    "{HEADER_TAG} Job report {}\n\
+                     Ember reports the end of a background job this session started. No reply is \
+                     needed; act on it only if your own work needs it.\n\n{}",
                     m.id, m.text
                 ));
                 continue;

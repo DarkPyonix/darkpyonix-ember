@@ -60,6 +60,14 @@ Schedules (FR-A8):
   ember-a2a schedule rm <schedule-id>
       Delete a schedule of this project.
 
+Background jobs (FR-X4):
+  ember-a2a job start [--cwd <dir>] [--label <text>] [--] <command...>
+      Start <command> as a background job on this session's current computer, through its
+      shell, and return at once. Ember reports its end into this session. Options come before
+      the command; everything from the first other word on is the command.
+  ember-a2a job list [--json]
+      Your jobs: id, computer, state (running or reported), label, command.
+
 Channels (FR-T12):
   ember-a2a channel post <channel-id> <text...>
       Answer in a channel where a person mentioned you (within 30 minutes; 6 posts a minute at
@@ -290,6 +298,14 @@ impl Client {
 
     pub fn remove_schedule(&self, id: &str) -> anyhow::Result<Value> {
         self.ok("DELETE", &format!("/api/a2a/schedules/{}", path_seg(id)), None)
+    }
+
+    pub fn start_job(&self, body: &Value) -> anyhow::Result<Value> {
+        self.ok("POST", "/api/a2a/jobs", Some(body))
+    }
+
+    pub fn jobs(&self) -> anyhow::Result<Value> {
+        self.ok("GET", "/api/a2a/jobs", None)
     }
 }
 
@@ -567,6 +583,7 @@ fn run_inner(args: &[String]) -> Result<String, CliError> {
             Ok(serde_json::to_string_pretty(&v).unwrap_or_default())
         }
         "schedule" => run_schedule(&args[1..]),
+        "job" => run_job(&args[1..]),
         "channel" => run_channel(&args[1..]),
         "channel_post" => run_channel_post(&args[1..]),
         other => Err(CliError::Usage(format!("unknown command {other}"))),
@@ -895,6 +912,87 @@ fn run_schedule(args: &[String]) -> Result<String, CliError> {
     }
 }
 
+/// The `POST /api/a2a/jobs` body of `job start <args>` (FR-X4): `--cwd` and `--label` before the
+/// command, an optional `--`, then the command words joined by spaces, so the command's own
+/// options are never read as ours.
+pub fn job_start_body(args: &[String]) -> Result<Value, String> {
+    let mut body = json!({});
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        let (name, inline) = match a.strip_prefix("--").map(|r| r.split_once('=').map_or((r, None), |(n, v)| (n, Some(v)))) {
+            Some((n, v)) if n == "cwd" || n == "label" => (n, v),
+            _ => break,
+        };
+        let value = match inline {
+            Some(v) => v.to_string(),
+            None => {
+                i += 1;
+                args.get(i).cloned().ok_or_else(|| format!("--{name} needs a value"))?
+            }
+        };
+        body[name] = Value::String(value);
+        i += 1;
+    }
+    let command = args[i.min(args.len())..].join(" ");
+    if command.trim().is_empty() {
+        return Err("missing <command>".into());
+    }
+    body["command"] = Value::String(command);
+    Ok(body)
+}
+
+fn run_job(args: &[String]) -> Result<String, CliError> {
+    let Some(sub) = args.first() else {
+        return Err(CliError::Usage("missing job command (start, list)".into()));
+    };
+    let rest = &args[1..];
+    match sub.as_str() {
+        "start" => {
+            let body = job_start_body(rest).map_err(CliError::Usage)?;
+            let v = Client::from_env()?.start_job(&body)?;
+            Ok(format!(
+                "Started job {} on {}. Ember reports its end into this session.",
+                str_of(&v, "id"),
+                str_of(&v, "computer_name")
+            ))
+        }
+        "list" | "ls" => {
+            let a = parse_args(rest, &[], &["json"])?;
+            let v = Client::from_env()?.jobs()?;
+            if a.switches.iter().any(|s| s == "json") {
+                return Ok(pretty(&v));
+            }
+            Ok(format_jobs(&v))
+        }
+        other => Err(CliError::Usage(format!("unknown job command {other}"))),
+    }
+}
+
+fn format_jobs(v: &Value) -> String {
+    let rows = v.as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        return "No jobs started from this session.".into();
+    }
+    rows.iter()
+        .map(|r| {
+            let state = if r["reported_at"].is_i64() { "reported" } else { "running" };
+            format!(
+                "{}  {}  {state}  {}  {}",
+                str_of(r, "id"),
+                str_of(r, "computer_name"),
+                str_of(r, "label"),
+                str_of(r, "command")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn format_schedules(v: &Value) -> String {
     let rows = v.as_array().cloned().unwrap_or_default();
     if rows.is_empty() {
@@ -949,6 +1047,24 @@ pub(crate) fn format_targets(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn fr_x4_job_start_command_body() {
+        assert_eq!(job_start_body(&words("make all")).unwrap(), json!({ "command": "make all" }));
+        assert_eq!(
+            job_start_body(&words("--cwd sub --label=nightly cargo test --workspace")).unwrap(),
+            json!({ "cwd": "sub", "label": "nightly", "command": "cargo test --workspace" })
+        );
+        assert_eq!(job_start_body(&words("-- --cwd x")).unwrap(), json!({ "command": "--cwd x" }));
+        assert_eq!(job_start_body(&words("--other x")).unwrap(), json!({ "command": "--other x" }));
+        assert!(job_start_body(&words("--cwd")).is_err());
+        assert!(job_start_body(&words("--label x")).is_err());
+        assert!(job_start_body(&[]).is_err());
+    }
 
     #[test]
     fn parses_base_urls() {

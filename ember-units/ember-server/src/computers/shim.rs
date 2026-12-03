@@ -292,6 +292,8 @@ pub fn plan(inv: &Invocation, env: &ShimEnv, cwd: &Path) -> Plan {
             env_clear: false,
             pty: None,
             server_clis: None,
+            sandbox: None,
+            env_policy: None,
         },
         cwd_file,
     }

@@ -765,6 +765,14 @@ mod tests {
         assert_eq!(theme_vsix().sha256, theme_vsix().sha256);
     }
 
+    /// SPEC FR-W6 (2): the file `build.rs` writes under its name is the one the binary embeds, so
+    /// the build script and `include_bytes!` cannot name different files.
+    #[test]
+    fn fr_w6_the_embedded_vsix_is_the_file_the_build_script_wrote() {
+        let written = std::fs::read(PathBuf::from(env!("OUT_DIR")).join(theme_vsix_pack::FILE_NAME)).unwrap();
+        assert!(written == THEME_VSIX_BYTES, "build.rs and include_bytes! name different files");
+    }
+
     /// SPEC FR-W6 (1): the theme is in every set: a fresh record, a set without it (first), a set
     /// with it (kept, with its version), and the effective record of a computer whose override or
     /// server record leaves it out.

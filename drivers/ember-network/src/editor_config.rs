@@ -268,7 +268,8 @@ pub struct FieldReport {
     pub applied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[serde(default)]
+    /// Left out of the JSON when false, so a report from before the field reads and writes the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
 }
 

@@ -252,21 +252,21 @@ darkpyonix term rm &lt;id&gt;                   <span class="c"># remove a finis
 
     <h2 id="api">For client authors</h2>
     <p>
-      Ember clients use the node API: on this computer with the token in <code>local.json</code>,
-      and from the main server over the transport, where the server's peer id is its identity. The
-      VS Code extension and the <code>darkpyonix term</code> CLI talk to the keepers directly
+      Ember clients use the server's terminal routes below. The server sends each call to the
+      computer's node as terminal work over the transport, where the server's peer id is its
+      identity; the node itself serves no terminal HTTP route. The VS Code extension and the <code>darkpyonix term</code> CLI talk to the keepers directly
       instead (DarkPyonix PROTOCOL &sect;7).
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">Route</th><th scope="col">What it does</th></tr></thead>
         <tbody>
-          <tr><td><code>POST /terms</code></td><td>Create a session. A <code>key</code> makes it attach-or-create.</td></tr>
-          <tr><td><code>GET /terms?project=&amp;origin=&amp;running=</code></td><td>List sessions, oldest first.</td></tr>
-          <tr><td><code>GET /terms/{id}/snapshot</code></td><td>The current screen, without attaching.</td></tr>
-          <tr><td><code>GET /terms/{id}/attach</code></td><td>WebSocket: a hello, then input in and events out.</td></tr>
-          <tr><td><code>POST /terms/{id}/control</code></td><td>Take or release control.</td></tr>
-          <tr><td><code>POST /terms/{id}/kill</code></td><td>SIGHUP, then SIGKILL after 3 seconds.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms</code></td><td>Create a session. A <code>key</code> makes it attach-or-create.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms?project=&amp;origin=&amp;running=</code></td><td>List sessions, oldest first.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms/{tid}/snapshot</code></td><td>The current screen, without attaching.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms/{tid}/attach</code></td><td>WebSocket: a hello, then input in and events out.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms/{tid}/control</code></td><td>Take or release control.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms/{tid}/kill</code></td><td>SIGHUP, then SIGKILL after 3 seconds.</td></tr>
         </tbody>
       </table>
     </div>

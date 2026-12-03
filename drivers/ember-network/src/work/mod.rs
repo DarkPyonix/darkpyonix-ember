@@ -264,7 +264,13 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::FsGlob(_)
         | work::Kind::FsGrep(_)
         | work::Kind::FsWatch(_)
-        | work::Kind::ServerCli(_) => false,
+        | work::Kind::ServerCli(_)
+        | work::Kind::JobStart(_)
+        | work::Kind::JobList(_)
+        | work::Kind::JobGet(_)
+        | work::Kind::JobKill(_)
+        | work::Kind::JobRemove(_)
+        | work::Kind::NodeEvents(_) => false,
     }
 }
 
@@ -433,7 +439,11 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
     let wrong = || refused(RefusalCode::WrongInput, format!("{} takes no such input", work_name(work)));
     match (work, input.kind.as_ref().ok_or_else(wrong)?) {
         (
-            work::Kind::Exec(_) | work::Kind::TermAttach(_) | work::Kind::FsWatch(_) | work::Kind::ServerCli(_),
+            work::Kind::Exec(_)
+            | work::Kind::TermAttach(_)
+            | work::Kind::FsWatch(_)
+            | work::Kind::ServerCli(_)
+            | work::Kind::NodeEvents(_),
             kind @ input::Kind::Cancel(_),
         ) => Ok(kind),
         (work::Kind::Exec(_) | work::Kind::ServerCli(_), kind @ input::Kind::Exec(_)) => Ok(kind),
@@ -487,6 +497,12 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::OseExtensionInstall(_) => "ose_extension_install",
         work::Kind::OseExtensionRemove(_) => "ose_extension_remove",
         work::Kind::ServerCli(_) => "server_cli",
+        work::Kind::JobStart(_) => "job_start",
+        work::Kind::JobList(_) => "job_list",
+        work::Kind::JobGet(_) => "job_get",
+        work::Kind::JobKill(_) => "job_kill",
+        work::Kind::JobRemove(_) => "job_remove",
+        work::Kind::NodeEvents(_) => "node_events",
     }
 }
 

@@ -86,8 +86,9 @@ async fn fr_w4_local_node_websocket_upgrade_needs_the_token_whatever_the_origin(
         let c = computers(&keepers);
         c.local_node_client().unwrap();
         let addr = compose::local_addr(&c).unwrap();
-        // A WebSocket route of the listener; terminals have none (FR-X9b).
-        let url = format!("ws://{addr}/events?after=0");
+        // The listener's one WebSocket route; terminals, jobs and node events have none
+        // (FR-X9b, FR-X9m).
+        let url = format!("ws://{addr}/exec-server");
 
         let status = |r: Result<_, tokio_tungstenite::tungstenite::Error>| match r {
             Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => resp.status().as_u16(),

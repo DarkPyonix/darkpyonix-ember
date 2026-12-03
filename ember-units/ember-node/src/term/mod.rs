@@ -31,10 +31,8 @@ use std::time::{Duration, Instant};
 
 use ember_platform::types::PtySize;
 
-use crate::jobs::{now_ms, Jobs, Removal};
-use ember_network::node_proto::*;
-
-use self::model::{TermCreateRequest, TermCreateResponse, TermListQuery};
+use crate::jobs::{now_ms, Jobs, NodeEventKind, Removal};
+use self::model::{TermCreateRequest, TermCreateResponse, TermInfo, TermListQuery, TermOrigin, TermState};
 
 use self::keeper::{Announce, Cli, NewKeeper};
 use self::session::{Session, TermRecord};

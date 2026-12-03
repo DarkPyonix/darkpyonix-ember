@@ -53,6 +53,14 @@ message Work {
     // The one kind the node sends: a CLI registered on the server, called in a node terminal
     // (SPEC FR-X8). Only the server serves it; a node refuses it with WRONG_DIRECTION.
     ServerCliCall server_cli = 79;
+    // Background jobs and the node's event log (SPEC FR-X9m).
+    JobStart job_start = 80;
+    Empty job_list = 81;
+    JobGet job_get = 82;
+    JobKill job_kill = 83;
+    JobRemove job_remove = 84;
+    // Streams the node's event log until the server cancels or drops it.
+    NodeEvents node_events = 85;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -144,6 +152,11 @@ message Output {
     // A server CLI call whose access is ask and that belongs to no session: ask the person at
     // the calling terminal (FR-X8).
     ServerCliAsk server_cli_ask = 79;
+    // Background jobs and the node's event log (SPEC FR-X9m). JobKill and JobRemove answer Done.
+    JobInfo job = 80;
+    JobInfoList job_list = 81;
+    JobDetail job_detail = 82;
+    NodeEvent node_event = 85;
   }
 }
 
@@ -1099,4 +1112,107 @@ message ServerCliAsk {
 
 message ServerCliAnswer {
   bool allow = 1;
+}
+
+// ------------------------------------------------------------------------------------------
+// Background jobs and the node's event log (SPEC FR-X4, FR-X9m)
+
+// Starts a command with pipes that the node owns: it keeps running when the stream that started
+// it ends. Replaces POST /jobs.
+message JobStart {
+  oneof program {
+    // Run this argv directly, with no shell.
+    Argv argv = 1;
+    // Run through /bin/sh -c.
+    string shell = 2;
+  }
+  // Working directory; must be inside an allowed root.
+  string cwd = 3;
+  // Variables added to, or overriding, the node's environment.
+  map<string, string> env = 4;
+  // Start from an empty environment plus env.
+  bool env_clear = 5;
+  // Free-form label shown in listings, such as the session that started the job.
+  optional string label = 6;
+}
+
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_RUNNING = 1;
+  JOB_STATE_EXITED = 2;
+  JOB_STATE_SIGNALED = 3;
+}
+
+message JobInfo {
+  string id = 1;
+  optional string label = 2;
+  oneof program {
+    Argv argv = 3;
+    string shell = 4;
+  }
+  string cwd = 5;
+  // Set while the job runs.
+  optional uint32 pid = 6;
+  JobState state = 7;
+  // Set once the job finished.
+  ExitStatus exit = 8;
+  uint64 started_ms = 9;
+  optional uint64 finished_ms = 10;
+  // Bytes of output produced so far, stdout and stderr together.
+  uint64 output_bytes = 11;
+}
+
+// The node's jobs, oldest first.
+message JobInfoList {
+  repeated JobInfo jobs = 1;
+}
+
+message JobGet {
+  string id = 1;
+  // At most this many bytes of the output tail; unset for the whole kept tail.
+  optional uint64 tail = 2;
+}
+
+message JobDetail {
+  JobInfo job = 1;
+  // The last bytes of stdout and stderr together, lossily decoded as UTF-8.
+  string tail = 2;
+}
+
+message JobKill {
+  string id = 1;
+  // Signal for the job's process group; 0 is SIGTERM.
+  int32 signal = 2;
+}
+
+// Forgets a finished job.
+message JobRemove {
+  string id = 1;
+}
+
+// Streams the node's events with a seq greater than after: those the node still holds, then
+// each new one. Replaces the /events WebSocket.
+message NodeEvents {
+  uint64 after = 1;
+}
+
+message NodeEvent {
+  // Strictly increasing for the node's run; resume with after set to the last one seen.
+  uint64 seq = 1;
+  // Names this run of the node; another value means seq started again.
+  string boot_id = 2;
+  oneof kind {
+    JobInfo job_started = 3;
+    JobFinished job_finished = 4;
+    // A persistent terminal session was created, or adopted after a node restart.
+    TermInfo term_started = 5;
+    // A persistent terminal session's process exited, was killed, or was found lost.
+    TermInfo term_finished = 6;
+  }
+}
+
+message JobFinished {
+  JobInfo job = 1;
+  // The output tail at completion, as JobDetail.tail.
+  string tail = 2;
 }

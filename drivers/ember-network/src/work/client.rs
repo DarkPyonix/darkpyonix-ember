@@ -25,6 +25,10 @@
 //! [`WorkClient::term_list`] and the rest); an attach ([`WorkClient::term_attach`]) is a live
 //! handle like an exec's.
 //!
+//! Jobs (`FR-X9m`) are one call per operation: [`WorkClient::job_start`], [`WorkClient::jobs`],
+//! [`WorkClient::job`], [`WorkClient::job_kill`] and [`WorkClient::job_remove`];
+//! [`WorkClient::node_events`] follows the node's event log.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -41,8 +45,10 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
+mod jobs;
 mod ose;
 mod term;
+pub use jobs::NodeEventStream;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
 pub use term::{TermAttachment, TermEvents, TermSender};
 

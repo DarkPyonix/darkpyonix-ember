@@ -1,13 +1,13 @@
-//! The node's own model of a terminal session's requests and events. The work receiver
-//! (`crate::work`) converts the terminal work of SPEC `FR-X9b` from and to these; nothing else
-//! carries them. What the node's `/events` stream reports about a session (`TermInfo`,
-//! `TermClient`, `TermState`, `TermOrigin`) is in `ember_network::node_proto`.
+//! The node's own model of a terminal session: its requests, events and what it reports about
+//! a session (`TermInfo`, also carried by the node's event log, `crate::jobs`). The work receiver
+//! (`crate::work`) converts the terminal and event work of SPEC `FR-X9b` and `FR-X9m` from and to
+//! these; nothing else carries them.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use ember_network::node_proto::{TermClient, TermInfo, TermOrigin};
 use ember_platform::types::{Program, PtySize};
+use serde::{Deserialize, Serialize};
 
 /// What a new session runs and how it is labelled (`TermCreate`).
 #[derive(Debug, Clone)]
@@ -118,4 +118,114 @@ pub enum TermEvent {
     Exit { code: Option<i32>, signal: Option<i32> },
     /// Attach failed, or this client was dropped (e.g. too slow); last event.
     Error { message: String },
+}
+
+/// What started a persistent terminal session (FR-P6).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum TermOrigin {
+    /// A VS Code (IDE window) terminal, task or debuggee.
+    IdeVscode,
+    /// The Ember editor's terminal panel or run action.
+    IdeEmber,
+    /// An agent's tool call.
+    Agent,
+    /// Started outside Ember (e.g. `darkpyonix term new` in a plain terminal, SPEC FR-P9).
+    User,
+}
+
+impl TermOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TermOrigin::IdeVscode => "ide-vscode",
+            TermOrigin::IdeEmber => "ide-ember",
+            TermOrigin::Agent => "agent",
+            TermOrigin::User => "user",
+        }
+    }
+}
+
+impl std::str::FromStr for TermOrigin {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Ok(match s {
+            "ide-vscode" => TermOrigin::IdeVscode,
+            "ide-ember" => TermOrigin::IdeEmber,
+            "agent" => TermOrigin::Agent,
+            "user" => TermOrigin::User,
+            other => return Err(format!("unknown origin {other:?} (ide-vscode, ide-ember, agent, user)")),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TermState {
+    Running,
+    /// The process exited (or was killed).
+    Exited,
+}
+
+/// One attached client.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TermClient {
+    /// Unique within the session for the daemon's lifetime.
+    pub client: u64,
+    /// Human-readable device / window label shown in "controlled by <device>".
+    pub device: String,
+    /// Client kind, e.g. `vscode`, `ember_client::editor`, `agent`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The client's process id on this computer, if it runs here.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub read_only: bool,
+    /// The client's own viewport size, if it reported one.
+    #[serde(default)]
+    pub size: Option<PtySize>,
+    pub attached_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TermInfo {
+    pub id: String,
+    #[serde(default)]
+    pub key: Option<String>,
+    /// The requested title, else the program's last OSC title, else the program name.
+    pub title: String,
+    pub origin: TermOrigin,
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The argv actually started.
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    /// The session leader (the shell); `None` once finished.
+    pub pid: Option<u32>,
+    pub state: TermState,
+    /// Exit status. Both `None` after `Exited` means unknown (the process was re-adopted after
+    /// a node restart and is not the daemon's child, so its status cannot be collected).
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub size: PtySize,
+    pub created_ms: u64,
+    pub finished_ms: Option<u64>,
+    /// Last output or input.
+    pub last_activity_ms: u64,
+    #[serde(default)]
+    pub tags: BTreeMap<String, String>,
+    pub clients: Vec<TermClient>,
+    /// The client that has taken control, if any (FR-P4).
+    pub controller: Option<TermClient>,
+    /// A PTY keeper holds the session's PTY, so the process survives an ember node restart
+    /// (best effort).
+    pub survives_node_restart: bool,
+    /// This session was re-adopted from a previous node run.
+    pub adopted: bool,
+    /// Attaching yields a screen snapshot (false for lost sessions and for finished sessions
+    /// loaded from disk).
+    pub has_screen: bool,
+    /// The Ember session the terminal serves, if its creator named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }

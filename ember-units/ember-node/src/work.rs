@@ -2,8 +2,9 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec, terminals, files, Git, listening-port queries and the node's description with
-//! its environment (`FR-X9n`) run on this service; the node has no HTTP route for any of them
+//! frames. Exec, terminals, files, Git, listening-port queries, the node's description with its
+//! environment (`FR-X9n`), background jobs and the node's event log (`FR-X9m`) run on this
+//! service; the node has no HTTP route for any of them
 //! (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
@@ -33,6 +34,7 @@ use crate::policy::PolicyError;
 
 mod git;
 mod files;
+mod jobs;
 mod ose;
 
 /// The node's own model of exec and terminals, which the work wire is converted from and to.
@@ -194,6 +196,8 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         }
         // A watch is never deduplicated: it lives as long as its stream (FR-X9j).
         work::Kind::FsWatch(watch) => files::watch(&node, watch, &mut inputs, &mut out).await,
+        // Nor is an event stream: it lives as long as its stream (FR-X9m).
+        work::Kind::NodeEvents(request) => jobs::events(&node, request, &mut inputs, &mut out).await,
         // A read is not kept by its work id: it is read again (FR-X9j).
         work::Kind::FsRead(read) => match files::read(&node, read).await {
             Ok((head, data)) => {
@@ -318,7 +322,7 @@ async fn list_ports(node: &Node) -> wire::PortList {
         }
     }
     for job in node.jobs().list() {
-        if let (Some(pid), proto::JobState::Running) = (job.pid, job.state) {
+        if let (Some(pid), crate::jobs::JobState::Running) = (job.pid, job.state) {
             roots.push(Root { pid, owner: PortOwner { kind: PortOwnerKind::Job, id: job.id } });
         }
     }
@@ -472,6 +476,11 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsSetattr(_)
         | work::Kind::FsGlob(_)
         | work::Kind::FsGrep(_)) => files::unary(node, file).await,
+        work::Kind::JobStart(start) => jobs::start(node, start),
+        work::Kind::JobList(_) => jobs::list(node),
+        work::Kind::JobGet(get) => jobs::get(node, get),
+        work::Kind::JobKill(kill) => jobs::kill(node, kill),
+        work::Kind::JobRemove(remove) => jobs::remove(node, remove),
         work::Kind::Exec(_)
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
@@ -480,7 +489,8 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)
         | work::Kind::FsPwrite(_)
-        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
+        | work::Kind::FsWatch(_)
+        | work::Kind::NodeEvents(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {
             wire::refused(RefusalCode::WrongDirection, "the node does not carry out server_cli work".to_string())

@@ -167,12 +167,12 @@ async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_to
         assert!(work.term_list(Default::default()).await.unwrap().is_empty());
 
         // Without the token the listener refuses, and it serves no terminal route at all.
-        let r = reqwest::get(format!("http://{addr}/env")).await.unwrap();
+        let r = reqwest::get(format!("http://{addr}/metrics?top=0")).await.unwrap();
         assert_eq!(r.status(), 401);
-        let r = reqwest::Client::new().get(format!("http://{addr}/env")).bearer_auth("local").send().await.unwrap();
+        let r = reqwest::Client::new().get(format!("http://{addr}/metrics?top=0")).bearer_auth("local").send().await.unwrap();
         assert_eq!(r.status(), 401, "a guessable token is refused");
         let node = c.local_node_client().unwrap();
-        assert!(node.env().await.is_ok(), "the server's own client carries the token");
+        assert!(node.metrics(Some(0)).await.is_ok(), "the server's own client carries the token");
     })
     .await;
 }

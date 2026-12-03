@@ -55,9 +55,9 @@ one keeps terminal record files.
 ## 1. ember node: sessions
 
 Code: `ember-units/ember-node/src/term/` (`mod.rs` registry, `session.rs` one session, `screen.rs`
-VT model, `keeper.rs` the `darkpyonix term` CLI and the keeper connection), routes in
-`ember-units/ember-node/src/api.rs`, wire types in `drivers/ember-network/src/node_proto/wire.rs`,
-typed client in `drivers/ember-network/src/node_proto/client/`.
+VT model, `keeper.rs` the `darkpyonix term` CLI and the keeper connection, `model.rs` the node's
+own session types), the work receiver in `ember-units/ember-node/src/work.rs`, the schema in
+`drivers/ember-network/proto/work.proto`, typed client in `drivers/ember-network/src/work/client/term.rs`.
 
 A persistent session is separate from `/exec` (whose PTY lives as long as its WebSocket) and
 from jobs (pipes, no terminal). It is created by one request and runs until the program exits or
@@ -80,7 +80,7 @@ someone kills it. Attaching and detaching never start or stop it.
 | Finished | `exit` is the last event to every client. The session stays listed (100 most recent finished); the 20 most recent keep their screen, so attaching to a finished task shows its output then `exit` (FR-P5). A keeper that goes away while its program runs ends the session with an unknown status (`exit_code` and `signal` both null). |
 | Records | The node writes no terminal records: the keepers and their tags are the record. |
 | Limit | The server's in-process local node runs at most 64 terminals at once (`MAX_LOCAL_TERMS`; one more create answers 409). A standalone node has no cap. |
-| Events | `term_started` / `term_finished` (with the full `TermInfo`) on `/events`, next to the job events, so ember server keeps a per-computer list without polling. A keeper found by listing emits `term_started` when it is running. |
+| Events | `term_started` / `term_finished` (with the full `TermInfo`) on the node's `NodeEvents` work (SPEC `FR-X9m`), next to the job events, so ember server keeps a per-computer list without polling. A keeper found by listing emits `term_started` when it is running. |
 
 ### Surviving restarts (FR-P6)
 

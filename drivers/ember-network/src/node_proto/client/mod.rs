@@ -10,8 +10,8 @@
 //!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`], with no token:
 //!   the node admits the dialer's peer id by its allow-list (SPEC `FR-X9h`). Each HTTP
 //!   request runs on a fresh stream of one cached connection ([`Dialer`]); each WebSocket
-//!   (events, exec-server, OSE relay) gets its own stream. Commands and terminals go over the
-//!   work wire instead (`crate::work::client`, SPEC `FR-X9b`).
+//!   (exec-server, OSE relay) gets its own stream. Commands, terminals, jobs and node events go
+//!   over the work wire instead (`crate::work::client`, SPEC `FR-X9b`, `FR-X9m`).
 //!
 //! [`NodeClient::with_deadline`] bounds every HTTP request the same way on both reaches (for the
 //! transport: stream open, HTTP handshake, request and the whole response body). WebSockets are
@@ -27,12 +27,9 @@
 //! ```
 
 use std::fmt;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::transport::{Dialer, PeerAddr};
-use ember_platform::types::{CommandSpec, Program};
-use futures::StreamExt;
 use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -41,7 +38,6 @@ use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::node_proto::wire::*;
@@ -415,73 +411,5 @@ impl NodeClient {
             Some(n) => self.get(&format!("/metrics?top={n}")).await,
             None => self.get("/metrics").await,
         }
-    }
-
-
-    pub async fn start_job(&self, req: &JobRequest) -> Result<JobInfo> {
-        self.post("/jobs", req).await
-    }
-
-    pub async fn jobs(&self) -> Result<Vec<JobInfo>> {
-        self.get("/jobs").await
-    }
-
-    pub async fn job(&self, id: &str, tail_bytes: Option<usize>) -> Result<JobDetail> {
-        match tail_bytes {
-            Some(n) => self.get(&format!("/jobs/{id}?tail={n}")).await,
-            None => self.get(&format!("/jobs/{id}")).await,
-        }
-    }
-
-    pub async fn kill_job(&self, id: &str, signal: Option<i32>) -> Result<()> {
-        self.no_content(Method::POST, &format!("/jobs/{id}/kill"), Some(Self::json(&KillRequest { signal })))
-            .await
-    }
-
-    pub async fn remove_job(&self, id: &str) -> Result<()> {
-        self.no_content(Method::DELETE, &format!("/jobs/{id}"), None).await
-    }
-
-    /// Subscribe to node events with `seq > after` (0 for everything still in history).
-    pub async fn events(&self, after: u64) -> Result<EventStream> {
-        Ok(EventStream { ws: self.websocket(&format!("/events?after={after}")).await? })
-    }
-}
-
-async fn next_json<T: DeserializeOwned, S>(stream: &mut S) -> Result<Option<T>>
-where
-    S: futures::Stream<Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
-{
-    loop {
-        match stream.next().await {
-            None | Some(Ok(Message::Close(_))) => return Ok(None),
-            Some(Ok(Message::Text(t))) => {
-                return serde_json::from_str(&t).map(Some).map_err(|e| ClientError::Protocol(e.to_string()))
-            }
-            Some(Ok(_)) => continue,
-            Some(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)) => return Ok(None),
-            Some(Err(e)) => return Err(e.into()),
-        }
-    }
-}
-
-/// Node → server notifications. Reconnect with the last seen `seq` to resume.
-pub struct EventStream {
-    ws: Ws,
-}
-
-impl EventStream {
-    pub async fn recv(&mut self) -> Result<Option<NodeEvent>> {
-        next_json(&mut self.ws).await
-    }
-}
-
-/// Helper for building a [`CommandSpec`] that runs `sh -c <command>` in `cwd`.
-pub fn shell(command: impl Into<String>, cwd: impl Into<PathBuf>) -> CommandSpec {
-    CommandSpec {
-        program: Program::Shell(command.into()),
-        cwd: cwd.into(),
-        env: Default::default(),
-        env_clear: false,
     }
 }

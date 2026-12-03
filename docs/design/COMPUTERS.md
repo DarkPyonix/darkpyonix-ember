@@ -193,7 +193,7 @@ whose node is unreachable fails with "computer … is unreachable".
   `~/.gitconfig` on the node) are still the server's. Nested project directories of two sessions
   on one computer are refused; sessions of two computers on one path conflict.
 - **No change feed** on the node: external edits are seen after the TTL; a node fs watcher
-  pushing invalidations over `/events` would make it exact.
+  pushing invalidations (an `FsWatch` stream, SPEC `FR-X9j`) would make it exact.
 - **Exclusive rename / hard links / xattrs / locks** are not supported through the mount
   (`RENAME_NOREPLACE` → `EINVAL`, locks local only).
 - **Claude cwd tracking**: the shim writes the node's `pwd -P` to the local cwd file; with the

@@ -24,10 +24,9 @@ use tokio::sync::mpsc;
 use super::keeper::{self, Frame, Link};
 use super::screen::{Screen, SNAPSHOT_BYTES};
 use super::Shared;
-use crate::jobs::now_ms;
-use ember_network::node_proto::*;
+use crate::jobs::{now_ms, NodeEventKind};
 
-use super::model::{TermEvent, TermHello, TermRefusal, TermSnapshot};
+use super::model::{TermClient, TermEvent, TermHello, TermInfo, TermOrigin, TermRefusal, TermSnapshot, TermState};
 
 /// Events queued per client before it is considered too slow and dropped.
 pub const CLIENT_QUEUE: usize = 512;

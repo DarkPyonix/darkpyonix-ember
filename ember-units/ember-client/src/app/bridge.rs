@@ -324,7 +324,7 @@ pub fn request_project_day(project: &str) {
 
 /// What to show after a fetch: the new data, or the failure unless older data is held (a
 /// refresh that fails keeps the last good figures and logs).
-fn settle(old: &Load<UsageSummary>, got: Result<UsageSummary, String>) -> Load<UsageSummary> {
+fn settle<T: Clone>(old: &Load<T>, got: Result<T, String>) -> Load<T> {
     match got {
         Ok(u) => Load::Ready(u),
         Err(e) if matches!(old, Load::Ready(_)) => {
@@ -344,6 +344,40 @@ async fn fetch_usage_summary(s: &'static Services) {
     let new = settle(&old, got);
     if new != old {
         s.ui.live.usage_summary.set(new);
+    }
+}
+
+/// Ask for each member's turns and tokens over the last 7 days in the device's zone now (Home's
+/// dashboard opened: the 팀원별 효율 tile and the 성공률 KPI, FR-L23.2). The slow timer keeps it
+/// current after that.
+pub fn request_members_usage() {
+    let Some(s) = crate::app::services::try_services() else {
+        return;
+    };
+    s.spawn(async move { fetch_members_usage(s).await });
+}
+
+/// Read `GET /api/usage/members?days=7&tz=<device zone>`. The demo answers from
+/// `demo::members_usage` over its own sessions, and the tile marks those figures 예시.
+async fn fetch_members_usage(s: &'static Services) {
+    use crate::app::ui::home::{local_time_zone, EFF_DAYS};
+    let got = match &s.demo {
+        Some(_) => {
+            let sessions: Vec<(String, String)> = s.client.read(|st| {
+                st.projects()
+                    .into_iter()
+                    .flat_map(|p| p.sessions)
+                    .filter_map(|id| st.session(&id).filter(|v| !v.record.archived).map(|v| (id.clone(), v.record.agent.clone())))
+                    .collect()
+            });
+            Ok(crate::app::demo::members_usage(crate::app::demo::now_ms(), &sessions))
+        }
+        None => s.client.api().usage_members(EFF_DAYS, &local_time_zone()).await.map_err(|e| e.to_string()),
+    };
+    let old = s.ui.live.members_usage.get_untracked();
+    let new = settle(&old, got);
+    if new != old {
+        s.ui.live.members_usage.set(new);
     }
 }
 
@@ -579,6 +613,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         s.ui.live.agents.set(agt);
         crate::app::ui::home::install_catalog(crate::app::ui::home::catalog_from_server(&crate::app::demo::agent_models()));
         fetch_usage_summary(s).await;
+        fetch_members_usage(s).await;
         fetch_project_days(s).await;
         refresh_watched_metrics(s).await;
         fetch_projects_prs(s).await;
@@ -611,6 +646,7 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         Err(e) => tracing::debug!("usage refresh failed: {e}"),
     }
     fetch_usage_summary(s).await;
+    fetch_members_usage(s).await;
     if !first {
         fetch_github(s, false).await;
     }

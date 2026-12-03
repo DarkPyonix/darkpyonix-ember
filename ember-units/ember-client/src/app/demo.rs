@@ -393,6 +393,38 @@ pub fn project_day(now: i64, sessions: &[(String, String)]) -> crate::core::api:
     }
 }
 
+/// The 팀원별 효율 answer for the demo (FR-L23.2): the given sessions `(id, agent)`, each with
+/// sample turns and tokens in the shape `GET /api/usage/members` sends, most completed first.
+/// The figures follow the mockup's `homeStats.eff` (14, 11, 9, 8, 7 and 5 tasks); the sixth
+/// member's harness reported no usage, so its tokens per task read 알 수 없음. The tile marks the
+/// demo's figures 예시.
+pub fn members_usage(now: i64, sessions: &[(String, String)]) -> crate::core::api::MembersUsage {
+    use crate::core::api::{MemberUsageRow, MembersUsage};
+    // (completed, failed, interrupted, tokens per completed turn, reported)
+    const SAMPLE: [(u64, u64, u64, u64, bool); 6] = [
+        (14, 1, 2, 41_000, true),
+        (11, 1, 0, 32_000, true),
+        (9, 0, 1, 52_000, true),
+        (8, 1, 0, 38_000, true),
+        (7, 1, 3, 21_000, true),
+        (5, 1, 0, 0, false),
+    ];
+    let members = sessions
+        .iter()
+        .zip(SAMPLE)
+        .map(|((id, agent), (completed, failed, interrupted, per_task, reported))| MemberUsageRow {
+            session_id: id.clone(),
+            agent: agent.clone(),
+            completed,
+            failed,
+            interrupted,
+            total_tokens: completed * per_task,
+            reported,
+        })
+        .collect();
+    MembersUsage { from: day_string(now - 6 * DAY_MS), to: day_string(now), members }
+}
+
 /// A demo member's name; with `EMBER_CR_DEMO_LONG_NAMES=1` (review captures of a header that
 /// has to cut a long name) it carries a long role after it.
 pub fn demo_member_name(name: &str, long: bool) -> String {

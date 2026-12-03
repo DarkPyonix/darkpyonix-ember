@@ -98,6 +98,9 @@ base64 = "0.22"
 # device's own zone (`chrono::Local`), which the rooms' times and day dividers are shown in.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
+# The device's IANA zone name (FR-L23.2: the Home efficiency window is counted in it). Already in
+# Cargo.lock through chrono's `clock` feature; chrono's `Local` gives only an offset, not a name.
+iana-time-zone = "0.1"
 croner = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # TLS for the terminal relay (FR-L31.19, #333): wss verified against the webpki roots, the same

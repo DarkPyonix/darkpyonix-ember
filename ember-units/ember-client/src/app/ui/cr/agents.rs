@@ -68,6 +68,16 @@ fn mirror_load() -> AgentStore {
         .unwrap_or_default()
 }
 
+/// The store the screen shows. The demo never asks a server, so its settings are its own sample
+/// (the harness defaults) and count as loaded.
+fn screen_store(demo: bool) -> AgentStore {
+    let mut store = mirror_load();
+    if demo {
+        store.settings_loaded = true;
+    }
+    store
+}
+
 fn mirror_save(store: AgentStore) {
     if let Ok(mut g) = MIRROR.lock() {
         *g = Some(store);
@@ -350,13 +360,14 @@ pub fn AgentsScreenWith(
     let section = remember(move || mutable_state_of(initial_section));
     SAMPLE.store(live.sample, std::sync::atomic::Ordering::Relaxed);
     let sample = live.sample;
-    let store = remember(move || mutable_state_of(if sample { sample_store() } else { mirror_load() }));
+    let demo = live.demo;
+    let store = remember(move || mutable_state_of(if sample { sample_store() } else { screen_store(demo) }));
     if let Some(s) = crate::app::services::try_services() {
         let rev = s.ui.live.agent_store_rev.get();
         let seen = remember(move || mutable_state_of(rev));
         if seen.get_untracked() != rev {
             seen.set(rev);
-            store.set(mirror_load());
+            store.set(screen_store(demo));
         }
     }
     let window = crate::app::ui::window_size::current_window_size();
@@ -1047,6 +1058,12 @@ fn harness_shim_desc(h: AgentHarness) -> &'static str {
     }
 }
 
+/// The pill beside the 상주 shim count: 켜짐 in blue, as the mockup's tile; 예시 when the count
+/// comes from sample or demo settings; none while there is no count.
+pub fn shim_kpi_pill(count: Option<usize>, example: bool) -> Option<(&'static str, PillTone)> {
+    count.map(|_| if example { ("예시", PillTone::Orange) } else { ("켜짐", PillTone::Blue) })
+}
+
 fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: bool) {
     let profiles = effective_profiles(&store.get());
 
@@ -1060,13 +1077,8 @@ fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: 
         .collect();
     let limits: Vec<Option<u32>> = installed_h.iter().map(|h| store.get().settings(*h).mem_limit_mb).collect();
     let mem_total = crate::app::ui::agents::kpi_mem_total_mb(&limits).map(crate::app::ui::agents::mem_total_label);
-    // TODO(server): no shim or session-process count reaches the client; samples count the
-    // harnesses that support a shim, flagged 예시.
-    let shim_count = if live.sample {
-        Some(installed_h.iter().filter(|h| h.shim_supported()).count())
-    } else {
-        crate::app::ui::agents::kpi_shim(None)
-    };
+    // Installed harnesses with the shim switched on, from the settings the store holds (FR-L20c).
+    let shim_count = crate::app::ui::agents::kpi_shim_on(&store.get(), &live.detected);
     let checked = crate::app::services::try_services().and_then(|s| s.ui.live.agents_checked_ms.get());
     let last_detect = if live.sample {
         "방금".to_string()
@@ -1085,7 +1097,7 @@ fn HarnessSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: 
         (
             "상주 shim",
             crate::app::ui::agents::kpi_text(shim_count.map(|n| n.to_string())),
-            sample_pill(example && shim_count.is_some()),
+            shim_kpi_pill(shim_count, example),
         ),
         ("세션 메모리 한도 합", crate::app::ui::agents::kpi_text(mem_total), None),
         ("마지막 감지", last_detect, sample_pill(example && checked.is_some() || live.sample)),
@@ -2800,6 +2812,8 @@ pub fn sample_store() -> AgentStore {
         proxy: None,
     };
     let mut store = AgentStore::new();
+    // The sample's settings: nothing stored, so every harness shows its default (shim on).
+    store.apply_server_settings(&crate::core::api::AgentSettingsResponse::default());
     store.profiles = vec![
         profile("sample-claude", "Claude Code 기본", AgentHarness::ClaudeCode, &["claude:ncmnd", "claude:work"]),
         profile("sample-codex", "Codex 기본", AgentHarness::Codex, &["codex:ncmnd", "codex:work"]),
@@ -3035,6 +3049,32 @@ mod tests {
 
     fn children<'a>(nodes: &'a [Node], parent: &Node) -> Vec<&'a Node> {
         nodes.iter().filter(|n| n.parent == Some(parent.id)).collect()
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_pill_says_on_in_blue_or_example() {
+        assert_eq!(shim_kpi_pill(Some(2), false), Some(("켜짐", PillTone::Blue)));
+        assert_eq!(shim_kpi_pill(Some(2), true), Some(("예시", PillTone::Orange)));
+        assert_eq!(shim_kpi_pill(None, false), None);
+        assert_eq!(shim_kpi_pill(None, true), None);
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_sample_counts_from_the_sample_settings() {
+        let mut store = sample_store();
+        let live = sample_live();
+        let installed = crate::app::ui::agents::kpi_installed(&live.detected);
+        assert_eq!(crate::app::ui::agents::kpi_shim_on(&store, &live.detected), installed, "every sample shim is on");
+        store.settings_mut(AgentHarness::Codex).shim = false;
+        assert_eq!(
+            crate::app::ui::agents::kpi_shim_on(&store, &live.detected),
+            installed.map(|n| n - 1)
+        );
+    }
+
+    #[test]
+    fn fr_l20c_shim_kpi_demo_counts_its_own_settings() {
+        assert!(screen_store(true).settings_loaded);
     }
 
     #[test]

@@ -1,4 +1,10 @@
-//! `ember-a2a mcp`: a stdio MCP server with one tool, `channel_post` (SPEC FR-T12, #380).
+//! `ember-a2a mcp`: the stdio MCP server `ember-channels` with the tools `channel_post` (SPEC
+//! FR-T12, #380) and `web_screen_show` (SPEC FR-S20, #1243).
+//!
+//! `web_screen_show {path, title}` shows a page the agent made: it calls
+//! `POST /api/a2a/web-screens` with the runtime token, and the server checks the path against the
+//! session's working folder, stores the screen and posts the web card to the conversation. Its
+//! refusals are fixed sentences chosen by the server's `code`, as for `channel_post`.
 //!
 //! Newline-delimited JSON-RPC 2.0 on stdin and stdout, hand-written (no SDK dependency). Stdout
 //! carries protocol frames only, all written through [`write_frame`]. Diagnostics go to stderr
@@ -31,6 +37,12 @@ use super::client::{channel_post_path, Client};
 pub const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// The tool's name.
 pub const TOOL_NAME: &str = "channel_post";
+/// The web screen tool's name (FR-S20).
+pub const SCREEN_TOOL_NAME: &str = "web_screen_show";
+/// Longest `path` of `web_screen_show` (the server's `MAX_PATH_BYTES`).
+pub const MAX_SCREEN_PATH_BYTES: usize = 4096;
+/// Longest `title` of `web_screen_show`, in characters (the server's `MAX_TITLE_CHARS`).
+pub const MAX_SCREEN_TITLE_CHARS: usize = 200;
 /// A frame longer than this (without its newline) is discarded.
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Longest `text`. The agent route has no cap of its own; this is the guest route's cap
@@ -177,6 +189,64 @@ impl ChannelPoster for EnvPoster {
     }
 }
 
+/// Shows a page as a web screen (FR-S20); the real one calls the server, tests inject a fake.
+pub trait ScreenShower {
+    /// Returns the new screen's id.
+    fn show(&self, path: &str, title: &str) -> Result<String, PostRefusal>;
+}
+
+/// The real shower: reads `EMBER_URL` and `EMBER_RUNTIME_TOKEN` at each call.
+pub struct EnvScreens;
+
+impl ScreenShower for EnvScreens {
+    fn show(&self, path: &str, title: &str) -> Result<String, PostRefusal> {
+        let client = Client::from_env().map_err(|_| PostRefusal::new(SCREEN_NOT_IN_SESSION))?;
+        let (status, body) = client
+            .request("POST", "/api/a2a/web-screens", Some(&json!({ "path": path, "title": title })))
+            .map_err(|e| refusal_from_failure(&e))?;
+        if (200..300).contains(&status) {
+            Ok(body.get("id").and_then(Value::as_str).unwrap_or("?").to_string())
+        } else {
+            Err(screen_refusal_from_response(status, &body))
+        }
+    }
+}
+
+const SCREEN_NOT_IN_SESSION: &str =
+    "web_screen_show only works inside an Ember agent session (EMBER_URL and EMBER_RUNTIME_TOKEN are not set).";
+
+/// The refusal of `web_screen_show` for a non-2xx answer: a fixed sentence per `code` of
+/// `POST /api/a2a/web-screens` (`api/web.rs`), else per status class. The server's `error` text
+/// never reaches the model.
+pub fn screen_refusal_from_response(status: u16, body: &Value) -> PostRefusal {
+    let code = body.get("code").and_then(Value::as_str);
+    PostRefusal::new(code.and_then(screen_sentence_for_code).unwrap_or_else(|| screen_sentence_for_status(status)))
+}
+
+fn screen_sentence_for_code(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "unauthorized" => "The page was not shown: the runtime token was not accepted.",
+        "outside_working_folder" => "The page was not shown: the path is outside this session's working folder. Give a path inside it, without '..'.",
+        "not_found" => "The page was not shown: nothing is at that path in this session's working folder.",
+        "not_a_page" => "The page was not shown: give an .html file, or a folder that holds index.html.",
+        "no_working_folder" => "The page was not shown: this session's working folder cannot be read on its computer.",
+        "bad_request" => "The page was not shown: path and title must be non-empty text.",
+        "unreachable" => "The page was not shown: the session's computer did not answer. Try again later.",
+        "internal" => "The page was not shown: the Ember server had an internal error. Try again later.",
+        _ => return None,
+    })
+}
+
+fn screen_sentence_for_status(status: u16) -> &'static str {
+    match status {
+        400 => "The page was not shown: the server rejected the request as malformed.",
+        401 | 403 => "The page was not shown: this session is not allowed to show it.",
+        404 => "The page was not shown: nothing is at that path.",
+        500..=599 => "The page was not shown: the Ember server had an error. Try again later.",
+        _ => "The page was not shown: the Ember server refused it.",
+    }
+}
+
 /// The tools one stdio MCP server offers. The frame loop ([`serve_tools`]) owns the protocol; a
 /// tool set only names itself, lists its tools and answers a call.
 pub trait ToolSet {
@@ -193,9 +263,10 @@ pub trait ToolSet {
     fn call(&self, name: &str, arguments: Option<&Value>) -> Result<Value, (i64, &'static str)>;
 }
 
-/// The `ember-channels` server: the one tool `channel_post` (FR-T12).
+/// The `ember-channels` server: `channel_post` (FR-T12) and `web_screen_show` (FR-S20).
 struct ChannelTools<'a> {
     poster: &'a dyn ChannelPoster,
+    screens: &'a dyn ScreenShower,
 }
 
 impl ToolSet for ChannelTools<'_> {
@@ -204,10 +275,23 @@ impl ToolSet for ChannelTools<'_> {
     }
 
     fn tools(&self) -> Vec<Value> {
-        vec![tool_definition()]
+        vec![tool_definition(), screen_tool_definition()]
     }
 
     fn call(&self, name: &str, arguments: Option<&Value>) -> Result<Value, (i64, &'static str)> {
+        if name == SCREEN_TOOL_NAME {
+            let (path, title) = match validate_screen_arguments(arguments) {
+                Ok(v) => v,
+                Err(reason) => return Ok(tool_result(reason, true)),
+            };
+            return Ok(match self.screens.show(path, title) {
+                Ok(id) => tool_result(
+                    &format!("Showed web screen {id} in the conversation; the person can open it in a PWA window."),
+                    false,
+                ),
+                Err(refusal) => tool_result(&refusal.reason, true),
+            });
+        }
         if name != TOOL_NAME {
             return Err((-32602, "unknown tool"));
         }
@@ -224,7 +308,7 @@ impl ToolSet for ChannelTools<'_> {
 
 /// Entry point of `ember-a2a mcp`; returns the process exit code.
 pub fn run_stdio() -> i32 {
-    run_stdio_with(&ChannelTools { poster: &EnvPoster }, "ember-a2a mcp")
+    run_stdio_with(&ChannelTools { poster: &EnvPoster, screens: &EnvScreens }, "ember-a2a mcp")
 }
 
 /// Serve `tools` on this process's stdin and stdout; `label` starts each stderr line. Warns once
@@ -245,8 +329,13 @@ pub(crate) fn run_stdio_with(tools: &dyn ToolSet, label: &str) -> i32 {
 }
 
 /// Handle frames from `input` until EOF, one at a time, answering on `output`.
-pub fn serve<R: BufRead, W: Write>(input: R, output: W, poster: &dyn ChannelPoster) -> io::Result<()> {
-    serve_tools(input, output, &ChannelTools { poster })
+pub fn serve<R: BufRead, W: Write>(
+    input: R,
+    output: W,
+    poster: &dyn ChannelPoster,
+    screens: &dyn ScreenShower,
+) -> io::Result<()> {
+    serve_tools(input, output, &ChannelTools { poster, screens })
 }
 
 /// [`serve`] for any [`ToolSet`].
@@ -408,6 +497,50 @@ fn tool_definition() -> Value {
     })
 }
 
+fn screen_tool_definition() -> Value {
+    json!({
+        "name": SCREEN_TOOL_NAME,
+        "description": "Show a web page you made (an HTML dashboard, report or app) to the person in this conversation. It appears as a card they can open in an Ember PWA window. The page must be inside this session's working folder.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "An .html file, or a folder holding index.html, relative to the working folder (or absolute inside it). Assets next to the page are served with it."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "A short title for the card and the window."
+                }
+            },
+            "required": ["path", "title"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn validate_screen_arguments(arguments: Option<&Value>) -> Result<(&str, &str), &'static str> {
+    let Some(args) = arguments.and_then(Value::as_object) else {
+        return Err("arguments must be an object with path and title.");
+    };
+    if args.keys().any(|k| k != "path" && k != "title") {
+        return Err("only the arguments path and title are accepted.");
+    }
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return Err("path is required and must be a string.");
+    };
+    let Some(title) = args.get("title").and_then(Value::as_str) else {
+        return Err("title is required and must be a string.");
+    };
+    if path.trim().is_empty() || path.len() > MAX_SCREEN_PATH_BYTES {
+        return Err("path must not be empty (at most 4096 bytes).");
+    }
+    if title.trim().is_empty() || title.chars().count() > MAX_SCREEN_TITLE_CHARS {
+        return Err("title must not be empty (at most 200 characters).");
+    }
+    Ok((path, title))
+}
+
 fn call_tool(params: &Value, tools: &dyn ToolSet) -> Result<Value, (i64, &'static str)> {
     let Some(p) = params.as_object() else {
         return Err((-32602, "invalid params"));
@@ -477,10 +610,27 @@ mod tests {
         }
     }
 
+    /// `channel_post` and `web_screen_show` share the call log, so a test sees every call.
+    impl ScreenShower for Fake {
+        fn show(&self, path: &str, title: &str) -> Result<String, PostRefusal> {
+            self.calls.borrow_mut().push((path.into(), title.into()));
+            self.answer.clone()
+        }
+    }
+
+    /// For the `channel_post` tests: a `web_screen_show` call would be a test bug.
+    struct NoScreens;
+
+    impl ScreenShower for NoScreens {
+        fn show(&self, _: &str, _: &str) -> Result<String, PostRefusal> {
+            panic!("web_screen_show was called")
+        }
+    }
+
     /// Feed `input`, return the raw output after checking that every line is a JSON-RPC 2.0 frame.
     fn run_bytes(input: Vec<u8>, poster: &dyn ChannelPoster) -> Vec<Value> {
         let mut out = Vec::new();
-        serve(Cursor::new(input), &mut out, poster).unwrap();
+        serve(Cursor::new(input), &mut out, poster, &NoScreens).unwrap();
         if out.is_empty() {
             return vec![];
         }
@@ -573,10 +723,15 @@ mod tests {
     }
 
     #[test]
-    fn fr_t12_mcp_tools_list_has_exactly_the_channel_post_tool() {
+    fn fr_t12_mcp_tools_list_has_channel_post_then_web_screen_show() {
         let out = run(&[req(2, "tools/list", json!({}))], &Fake::ok());
         let tools = out[0]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
+        assert_eq!(tools.len(), 2);
+        let screen = &tools[1];
+        assert_eq!(screen["name"], "web_screen_show");
+        assert_eq!(screen["inputSchema"]["required"], json!(["path", "title"]));
+        assert_eq!(screen["inputSchema"]["additionalProperties"], false);
+        assert_eq!(screen["inputSchema"]["properties"].as_object().unwrap().len(), 2);
         let t = &tools[0];
         assert_eq!(t["name"], "channel_post");
         assert!(t["description"].as_str().unwrap().contains("30 minutes"));
@@ -754,7 +909,7 @@ mod tests {
         );
         assert_eq!(out.len(), 4);
         assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 2);
         assert_eq!(out[2]["error"]["code"], -32601);
         assert_eq!(out[3]["error"]["code"], -32601);
     }
@@ -850,7 +1005,7 @@ mod tests {
             call(1, json!({ "channel": "c", "text": "hello" })),
             req(2, "tools/list", json!({}))
         );
-        serve(Cursor::new(frames.into_bytes()), &mut out, &p).unwrap();
+        serve(Cursor::new(frames.into_bytes()), &mut out, &p, &p).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains(CANARY));
     }
@@ -1005,5 +1160,62 @@ mod tests {
         for bad in ["", ".", "..", "...", "a/b", "a b", "a\n", "é", &"a".repeat(129)] {
             assert!(!valid_channel(bad), "{bad:?}");
         }
+    }
+
+    /// Drive `frames` with `screens` as the web screen shower (and the channel poster).
+    fn run_screens(frames: &[Value], screens: &Fake) -> Vec<Value> {
+        let input: String = frames.iter().map(|f| format!("{f}\n")).collect();
+        let mut out = Vec::new();
+        serve(Cursor::new(input.into_bytes()), &mut out, screens, screens).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn show(id: i64, args: Value) -> Value {
+        req(id, "tools/call", json!({ "name": "web_screen_show", "arguments": args }))
+    }
+
+    #[test]
+    fn fr_s20_mcp_web_screen_show_shows_once_and_names_the_screen() {
+        let p = Fake::ok();
+        let out = run_screens(&[show(1, json!({ "path": "out/report", "title": "Report" }))], &p);
+        assert_eq!(*p.calls.borrow(), vec![("out/report".to_string(), "Report".to_string())]);
+        assert!(!tool_error(&out[0]), "{}", out[0]);
+        assert!(out[0]["result"]["content"][0]["text"].as_str().unwrap().contains("m-1"));
+    }
+
+    #[test]
+    fn fr_s20_mcp_web_screen_show_bad_arguments_never_call_the_server() {
+        let p = Fake::ok();
+        for args in [
+            json!({ "path": "a.html" }),
+            json!({ "title": "t" }),
+            json!({ "path": "", "title": "t" }),
+            json!({ "path": "a.html", "title": "  " }),
+            json!({ "path": 1, "title": "t" }),
+            json!({ "path": "a.html", "title": "t", "extra": 1 }),
+            json!({ "path": "a".repeat(MAX_SCREEN_PATH_BYTES + 1), "title": "t" }),
+            json!({ "path": "a.html", "title": "t".repeat(MAX_SCREEN_TITLE_CHARS + 1) }),
+            json!(null),
+        ] {
+            let out = run_screens(&[show(1, args.clone())], &p);
+            assert!(tool_error(&out[0]), "{args}: {}", out[0]);
+        }
+        assert!(p.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn fr_s20_mcp_web_screen_show_refusals_are_fixed_sentences() {
+        const CANARY: &str = "SCREEN-CANARY-77";
+        for code in ["unauthorized", "outside_working_folder", "not_found", "not_a_page", "no_working_folder", "bad_request", "unreachable", "internal", "new_code"] {
+            let r = screen_refusal_from_response(403, &json!({ "error": CANARY, "code": code }));
+            assert!(!r.reason.contains(CANARY), "{code}");
+            assert!(r.reason.starts_with("The page was not shown"), "{code}: {}", r.reason);
+        }
+        let r = screen_refusal_from_response(403, &json!({ "code": "outside_working_folder" }));
+        assert!(r.reason.contains("working folder"), "{}", r.reason);
+        let p = Fake::refusing(&r.reason);
+        let out = run_screens(&[show(1, json!({ "path": "../x.html", "title": "t" }))], &p);
+        assert!(tool_error(&out[0]));
+        assert_eq!(out[0]["result"]["content"][0]["text"], r.reason.as_str());
     }
 }

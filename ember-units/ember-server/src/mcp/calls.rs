@@ -42,26 +42,46 @@ fn note(server: &str, tool: &str) -> String {
 }
 
 #[derive(Clone)]
-struct Calls {
-    a2a: Arc<A2a>,
-    sessions: Arc<Sessions>,
-    registry: Arc<McpRegistry>,
+pub(super) struct Calls {
+    pub(super) a2a: Arc<A2a>,
+    pub(super) sessions: Arc<Sessions>,
+    pub(super) registry: Arc<McpRegistry>,
+    pub(super) http: reqwest::Client,
 }
 
 pub fn router(a2a: Arc<A2a>, sessions: Arc<Sessions>, registry: Arc<McpRegistry>) -> Router {
     Router::new()
         .route("/api/a2a/mcp/calls", post(decide))
         .route("/api/a2a/mcp/calls/{call}", delete(cancel))
-        .with_state(Calls { a2a, sessions, registry })
+        .route(
+            "/api/a2a/mcp/http/{server}",
+            post(super::http::relay).get(super::http::relay).delete(super::http::relay),
+        )
+        .with_state(Calls {
+            a2a,
+            sessions,
+            registry,
+            http: super::http::client(),
+        })
 }
 
 #[derive(Deserialize)]
-struct CallBody {
-    server: String,
-    call: String,
-    tool: String,
+pub(super) struct CallBody {
+    pub(super) server: String,
+    pub(super) call: String,
+    pub(super) tool: String,
     #[serde(default)]
-    arguments: Value,
+    pub(super) arguments: Value,
+}
+
+pub(super) enum CallRefusal {
+    Denied(&'static str),
+    /// Boxed: a `Response` is large, and the refusal travels in every `authorize` result.
+    Failed(Box<Response>),
+}
+
+fn failed(response: Response) -> CallRefusal {
+    CallRefusal::Failed(Box::new(response))
 }
 
 fn error(status: StatusCode, code: &'static str, msg: &'static str) -> Response {
@@ -94,24 +114,34 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    match authorize(&c, &session, body).await {
+        Ok(()) => allow(),
+        Err(CallRefusal::Denied(code)) => deny(code),
+        Err(CallRefusal::Failed(response)) => *response,
+    }
+}
+
+pub(super) async fn authorize(c: &Calls, session: &str, body: CallBody) -> Result<(), CallRefusal> {
+    use CallRefusal::Denied;
+
     // Before the mode is read, so no change between the read and the wait is missed.
     let mut changes = c.registry.watch_access();
     if !valid_call_id(&body.call) || !valid_name(&body.server) || !valid_name(&body.tool) {
-        return error(StatusCode::BAD_REQUEST, "bad_request", "Invalid MCP tool call");
+        return Err(failed(error(StatusCode::BAD_REQUEST, "bad_request", "Invalid MCP tool call")));
     }
-    let rec = match c.sessions.store().session(&session) {
+    let rec = match c.sessions.store().session(session) {
         Ok(Some(rec)) => rec,
-        Ok(None) => return deny("unavailable"),
-        Err(e) => return internal(e),
+        Ok(None) => return Err(Denied("unavailable")),
+        Err(e) => return Err(failed(internal(e))),
     };
     let (entry, mode) = match c.registry.mode_for(&body.server, &rec) {
         Ok(Some(found)) => found,
-        Ok(None) => return deny("unavailable"),
-        Err(e) => return internal(e),
+        Ok(None) => return Err(Denied("unavailable")),
+        Err(e) => return Err(failed(internal(e))),
     };
     match mode {
-        AccessMode::Allow => return allow(),
-        AccessMode::Deny => return deny("access"),
+        AccessMode::Allow => return Ok(()),
+        AccessMode::Deny => return Err(Denied("access")),
         AccessMode::Ask => {}
     }
     let tool = format!("mcp__{}__{}", entry.name, body.tool);
@@ -123,11 +153,11 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         // One use per approval: the Tools access is where "always" is set.
         "allow_always": false,
     });
-    let mut prompt = match c.sessions.hold_approval(&session, &body.call, tool, input, crate::session::HoldEnds::WithRun) {
+    let mut prompt = match c.sessions.hold_approval(session, &body.call, tool, input, crate::session::HoldEnds::WithRun) {
         Ok(p) => p,
-        Err(HoldError::Taken(_)) => return error(StatusCode::CONFLICT, "conflict", "This MCP tool call is already waiting"),
-        Err(HoldError::NoSession(_)) => return deny("unavailable"),
-        Err(HoldError::Other(e)) => return internal(e),
+        Err(HoldError::Taken(_)) => return Err(failed(error(StatusCode::CONFLICT, "conflict", "This MCP tool call is already waiting"))),
+        Err(HoldError::NoSession(_)) => return Err(Denied("unavailable")),
+        Err(HoldError::Other(e)) => return Err(failed(internal(e))),
     };
     // Held until answered, withdrawn, or the access no longer asks. Whenever the call ends
     // unanswered, `prompt` is dropped here, which withdraws the approval from the session (a
@@ -146,21 +176,21 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
         };
         let now = match c.registry.mode_for(&body.server, &rec) {
             Ok(found) => found.map(|(_, mode)| mode),
-            Err(e) => return internal(e),
+            Err(e) => return Err(failed(internal(e))),
         };
         return match (now, decision) {
             // The access changed while the call was held: deny answers it as denied, allow
             // releases it, and ask keeps it waiting.
-            (None, None) => deny("unavailable"),
-            (Some(AccessMode::Deny), None) => deny("access"),
-            (Some(AccessMode::Allow), None) => allow(),
+            (None, None) => Err(Denied("unavailable")),
+            (Some(AccessMode::Deny), None) => Err(Denied("access")),
+            (Some(AccessMode::Allow), None) => Ok(()),
             (Some(AccessMode::Ask), None) => continue,
             // Answered: read again, so a deny set at the same moment wins over the answer.
-            (None, Some(_)) => deny("unavailable"),
-            (Some(AccessMode::Deny), Some(_)) => deny("access"),
-            (_, Some(Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways))) => allow(),
-            (_, Some(Some(ApprovalDecision::Deny))) => deny("person"),
-            (_, Some(None)) => deny("unavailable"),
+            (None, Some(_)) => Err(Denied("unavailable")),
+            (Some(AccessMode::Deny), Some(_)) => Err(Denied("access")),
+            (_, Some(Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways))) => Ok(()),
+            (_, Some(Some(ApprovalDecision::Deny))) => Err(Denied("person")),
+            (_, Some(None)) => Err(Denied("unavailable")),
         };
     }
 }

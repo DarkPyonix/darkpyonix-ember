@@ -623,7 +623,7 @@ pub struct ToolEntry {
     pub name: String,
     #[serde(default)]
     pub access: ToolAccess,
-    /// The GitHub integration's status endpoint (the `FR-L35` card's `GET /api/integrations/github`).
+    /// The endpoint that supplies the integration card data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_path: Option<String>,
     /// `on`, `warn`, `off` or `busy` when the server reports it.

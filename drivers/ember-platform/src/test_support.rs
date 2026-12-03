@@ -91,7 +91,8 @@ fn private_builder() -> std::fs::DirBuilder {
 /// its discovery sees no other test's keepers. Hand [`CoreKeepers::bin`] to the node
 /// (`Node::with_darkpyonix_bin`). Dropping the fixture kills every keeper and child it started.
 pub struct CoreKeepers {
-    home: ScratchSocketDir,
+    // Held so the keepers' home and sockets live as long as the fixture.
+    _home: ScratchSocketDir,
     bin: PathBuf,
 }
 
@@ -136,7 +137,7 @@ impl CoreKeepers {
             std::fs::write(&bin, "@python \"%~dp0launcher.py\" %*\r\n").unwrap();
             bin
         };
-        CoreKeepers { home, bin }
+        CoreKeepers { _home: home, bin }
     }
 
     /// The `darkpyonix` a node under test runs.

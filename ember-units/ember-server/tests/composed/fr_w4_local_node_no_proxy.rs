@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_network::node_proto::wire::*;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 
@@ -34,7 +33,7 @@ async fn fr_w4_local_node_client_does_not_use_a_proxy_from_the_environment() {
         std::env::remove_var(k);
     }
 
-    // Its own keepers, so the empty list below is not the machine's terminals (FR-P9).
+    // Its own keepers, so the node it composes never looks at the machine's terminals (FR-P9).
     let keepers = ember_platform::test_support::CoreKeepers::new();
     let c = compose::composed_with_keepers(
         Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
@@ -42,12 +41,13 @@ async fn fr_w4_local_node_client_does_not_use_a_proxy_from_the_environment() {
         &keepers,
     );
     let client = c.local_node_client().unwrap();
-    let list = tokio::time::timeout(Duration::from_secs(20), client.terms(&TermListQuery::default()))
+    // A route that needs the token (terminals are work, not routes, FR-X9b).
+    let jobs = tokio::time::timeout(Duration::from_secs(20), client.jobs())
         .await
         .expect("answered")
         .expect("the local node answers directly, not through the proxy");
-    assert!(list.is_empty());
-    let health = client.with_deadline(Duration::from_secs(10)).terms(&TermListQuery::default()).await;
-    assert!(health.is_ok(), "with_deadline keeps no_proxy: {health:?}");
+    assert!(jobs.is_empty());
+    let again = client.with_deadline(Duration::from_secs(10)).jobs().await;
+    assert!(again.is_ok(), "with_deadline keeps no_proxy: {again:?}");
     assert_eq!(hits.load(Ordering::SeqCst), 0, "no connection reached the proxy");
 }

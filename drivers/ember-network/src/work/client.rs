@@ -21,6 +21,10 @@
 //! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
 //! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
 //!
+//! Terminal work (`FR-X9b`) is one call per kind ([`WorkClient::term_create`],
+//! [`WorkClient::term_list`] and the rest); an attach ([`WorkClient::term_attach`]) is a live
+//! handle like an exec's.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -38,7 +42,9 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
 mod ose;
+mod term;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
+pub use term::{TermAttachment, TermEvents, TermSender};
 
 use super::handler::{self, WorkHandler, DEPTH};
 use super::{
@@ -65,7 +71,8 @@ pub enum WorkError {
     /// The node refused the work.
     #[error("refused ({code:?}): {message}")]
     Refused { code: RefusalCode, message: String, errno: String, actual_sha256: Option<String> },
-    /// The command did not start (an exec's first event was its error).
+    /// The command did not start, or the terminal did not attach (the first event of the exec
+    /// or the attach was its error).
     #[error("the command did not start: {0}")]
     NotStarted(String),
     /// The node answered something the schema does not allow here.

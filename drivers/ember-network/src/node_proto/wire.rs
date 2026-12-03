@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 // The value types the platform driver takes and returns (`ember_platform::types`, SPEC FR-D3)
 // are part of this wire; callers name them by their driver path.
-use ember_platform::types::{b64, CommandSpec, Program, PtySize};
+use ember_platform::types::{CommandSpec, Program, PtySize};
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -242,11 +242,6 @@ pub struct MetricsQuery {
 }
 
 // ---------------------------------------------------------------------------------------------
-fn yes() -> bool {
-    true
-}
-
-// ---------------------------------------------------------------------------------------------
 // Background jobs (FR-X4)
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +319,9 @@ pub enum NodeEventKind {
 
 // ---------------------------------------------------------------------------------------------
 // Persistent terminal sessions (SPEC §P, docs/design/TERMINALS.md)
+//
+// Only what the node's `/events` stream carries about a session ([`NodeEventKind::TermStarted`],
+// [`NodeEventKind::TermFinished`]). Terminals themselves are work (SPEC `FR-X9b`, `crate::work`).
 
 /// What started a persistent terminal session (FR-P6).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -361,50 +359,6 @@ impl std::str::FromStr for TermOrigin {
             other => return Err(format!("unknown origin {other:?} (ide-vscode, ide-ember, agent, user)")),
         })
     }
-}
-
-/// `POST /terms`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TermCreateRequest {
-    /// What to run. `None`: the login shell of the daemon's user (`$SHELL`, else `/bin/sh`;
-    /// with `-l` on macOS, as VS Code does).
-    #[serde(default)]
-    pub program: Option<Program>,
-    /// Working directory; must be inside an allowed root.
-    pub cwd: PathBuf,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    /// Start from an empty environment plus `env` (a client forwarding its whole environment).
-    #[serde(default)]
-    pub env_clear: bool,
-    /// Initial size (default 24×80). Later the size follows the attached clients (FR-P4).
-    #[serde(default)]
-    pub size: Option<PtySize>,
-    pub origin: TermOrigin,
-    /// The project the session belongs to (normally the workspace folder's absolute path);
-    /// listings filter on it.
-    #[serde(default)]
-    pub project: Option<String>,
-    /// Display name; the program's OSC title is reported separately.
-    #[serde(default)]
-    pub title: Option<String>,
-    /// Idempotency key: if a **running** session already has this key, it is returned instead
-    /// of starting a new one (`created: false`). The attach-or-create primitive.
-    #[serde(default)]
-    pub key: Option<String>,
-    /// Free-form labels for clients (e.g. `vscode.pid`, `vscode.mode`).
-    #[serde(default)]
-    pub tags: BTreeMap<String, String>,
-    /// The Ember session the terminal serves, so a session's pane lists its own terminals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TermCreateResponse {
-    /// False when `key` matched a running session.
-    pub created: bool,
-    pub term: TermInfo,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -479,128 +433,3 @@ pub struct TermInfo {
     pub session: Option<String>,
 }
 
-/// `GET /terms` query.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TermListQuery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<TermOrigin>,
-    /// Only running (`true`) or only finished (`false`) sessions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub running: Option<bool>,
-    /// Only the terminals of this Ember session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-}
-
-/// `GET /terms/{id}/snapshot`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TermSnapshot {
-    pub size: PtySize,
-    /// Escape sequences that redraw scrollback, screen, cursor and modes on a reset terminal.
-    #[serde(with = "b64")]
-    pub data: Vec<u8>,
-    /// The visible screen as plain text, one line per row (trailing blanks trimmed).
-    pub text: String,
-}
-
-/// `POST /terms/{id}/control`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TermControlRequest {
-    /// The attached client that takes or releases control.
-    pub client: u64,
-    pub take: bool,
-}
-
-/// First message a client sends on `/terms/{id}/attach`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TermHello {
-    pub device: String,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub pid: Option<u32>,
-    /// The client's viewport size.
-    #[serde(default)]
-    pub size: Option<PtySize>,
-    /// Count this attach as activity, so the session takes this client's size when nobody has
-    /// control. A background re-attach (e.g. restoring the terminal list) sets `false`.
-    #[serde(default)]
-    pub active: bool,
-    /// Never send input (viewer).
-    #[serde(default)]
-    pub read_only: bool,
-    /// Send a [`TermEvent::Snapshot`] first (default true).
-    #[serde(default = "yes")]
-    pub snapshot: bool,
-}
-
-/// Client → daemon messages on `/terms/{id}/attach` after the [`TermHello`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "type")]
-pub enum TermInput {
-    /// Keystrokes / paste. Serialized with other clients' input in arrival order.
-    Input {
-        #[serde(with = "b64")]
-        data: Vec<u8>,
-    },
-    /// This client's viewport size.
-    Resize { size: PtySize },
-    TakeControl,
-    ReleaseControl,
-    /// Signal the session (default SIGHUP, escalating to SIGKILL after a grace period).
-    Kill {
-        #[serde(default)]
-        signal: Option<i32>,
-    },
-    /// Detach (same as closing the socket). Never ends the session.
-    Detach,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TermRefusal {
-    /// Another client has control.
-    Controlled,
-    /// This client attached read-only.
-    ReadOnly,
-    /// The session is not running.
-    NotRunning,
-}
-
-/// Daemon → client messages on `/terms/{id}/attach`.
-// A wire message: `Attached` is sent once per attach, so its size does not matter.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "type")]
-pub enum TermEvent {
-    /// First message: this client's id and the session.
-    Attached { client: u64, term: TermInfo },
-    /// Reset the terminal, then write `data` (scrollback, screen, cursor, modes, title).
-    /// Sent once, right after `attached`; `output` continues exactly where it ends.
-    Snapshot {
-        size: PtySize,
-        #[serde(with = "b64")]
-        data: Vec<u8>,
-    },
-    /// Raw PTY output.
-    Output {
-        #[serde(with = "b64")]
-        data: Vec<u8>,
-    },
-    /// The PTY size changed.
-    Resized { size: PtySize },
-    /// Control changed hands (`None`: released; everyone may type).
-    Control { controller: Option<TermClient> },
-    /// This client's input was not delivered.
-    Refused { reason: TermRefusal, controller: Option<TermClient> },
-    /// The set of attached clients changed.
-    Clients { clients: Vec<TermClient> },
-    /// The program set (or reset) its title.
-    Title { title: Option<String> },
-    /// The process exited; last message. Both `None`: status unknown (re-adopted session).
-    Exit { code: Option<i32>, signal: Option<i32> },
-    /// Attach failed, or this client was dropped (e.g. too slow); last message.
-    Error { message: String },
-}

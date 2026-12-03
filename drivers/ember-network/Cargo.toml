@@ -54,7 +54,6 @@ node-client = [
     "dep:http",
     "dep:http-body-util",
     "dep:reqwest",
-    "dep:serde_urlencoded",
     "dep:tokio-tungstenite",
 ]
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
@@ -120,7 +119,6 @@ zeroize = { version = "1", optional = true }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 # The query string of the terminal list.
-serde_urlencoded = { version = "0.7", optional = true }
 tokio-tungstenite = { version = "0.29", optional = true }
 
 [build-dependencies]

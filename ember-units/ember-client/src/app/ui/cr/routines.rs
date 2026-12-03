@@ -1369,7 +1369,7 @@ pub fn glyph_button_width(label: &str) -> f32 {
 /// 실행 with a play glyph, design review R2, #848). `AppButton` takes only a toolkit
 /// `IconRole`, which has no pencil and no play, so the pill is drawn here with the mockup's SVG
 /// and the pill itself is the button, named by its label (`NamedClickable`, compose-rust#429).
-fn GlyphButton(label: &'static str, svg: &'static str, primary: bool, on_click: impl FnMut() + 'static) {
+pub(crate) fn GlyphButton(label: &'static str, svg: &'static str, primary: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let (fill, border, text) = if primary { (p.ink, p.ink, p.ink_text) } else { (p.surface, p.line, p.text) };
     NamedClickableOn(

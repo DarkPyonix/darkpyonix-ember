@@ -282,7 +282,7 @@ jobs:
         with:
           workspaces: drivers/ember-platform
       - name: cargo test (sandbox enforcer)
-        run: cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::
+        run: "cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml sandbox::"
 
   windows-node-server:
     name: Windows node and server (windows-latest)

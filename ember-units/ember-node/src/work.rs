@@ -36,6 +36,7 @@ mod git;
 mod files;
 mod jobs;
 mod ose;
+mod sandbox;
 mod transfers;
 
 /// The node's own model of exec and terminals, which the work wire is converted from and to.
@@ -132,6 +133,18 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
             return;
         }
     };
+    // File work under a sandbox stays in its scope (FR-X9l).
+    let scope = match sandbox::scope(first.context.as_ref()) {
+        Ok(scope) => scope,
+        Err(refusal) => {
+            let _ = out.send(&refusal).await;
+            return;
+        }
+    };
+    if let Some(refusal) = scope.as_ref().and_then(|scope| sandbox::check(scope, node.policy(), &kind)) {
+        let _ = out.send(&refusal).await;
+        return;
+    }
     // A Work without an id is never matched with another.
     let id = first.context.as_ref().map(|context| context.work_id.clone()).filter(|id| !id.is_empty());
     match kind {
@@ -234,6 +247,10 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
+            let answer = match &scope {
+                Some(scope) => sandbox::filter(scope, answer),
+                None => answer,
+            };
             let _ = out.send(&answer).await;
         }
     }
@@ -697,9 +714,12 @@ fn is_last(event: &proto::ExecEvent) -> bool {
 }
 
 impl ExecJob {
-    /// Starts the command, or the error event to answer with when it does not start.
-    fn start(node: &Node, start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
-        let request = exec_request(start);
+    /// Starts the command, or the error event to answer with when it does not start. A start
+    /// with a sandbox runs under this OS's enforcer or is refused (FR-X9l).
+    fn start(node: &Node, mut start: wire::ExecStart) -> Result<Arc<Self>, wire::Output> {
+        let (confine, env_policy) = (start.sandbox.take(), start.env_policy.take());
+        let mut request = exec_request(start);
+        sandbox::prepare(&mut request.command, confine.as_ref(), env_policy.as_ref())?;
         let started = node
             .policy()
             .resolve_existing(&request.command.cwd)

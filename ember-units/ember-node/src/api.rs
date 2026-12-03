@@ -1,4 +1,4 @@
-//! The daemon's HTTP/WebSocket API. Routes carry no version prefix. On the loopback TCP
+//! The daemon's HTTP API. Routes carry no version prefix. On the loopback TCP
 //! listener ([`router`]) every route except `/health` requires `Authorization: Bearer <token>`
 //! (the node's local token, see [`crate::config::NodeConfig::token`]). Over the transport
 //! ([`peer_router`]) no route checks a token: the node admits only allow-listed peers before any
@@ -8,7 +8,6 @@
 //! | ------ | ---- | --------------- |
 //! | GET  | `/health` | → [`Health`] (no auth) |
 //! | GET  | `/metrics?top=<n>` | → [`MetricsSample`] (FR-X7) |
-//! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
 //!
 //! Commands, persistent terminal sessions ([`crate::term`]), file operations, file watching, the
 //! file receiver ([`crate::transfers`]), the computer's environment, background jobs and the
@@ -215,7 +214,6 @@ fn routes() -> Router<Node> {
         // End FR-G6 stash routes.
         // FR-G7 routes begin.
         // FR-G7 routes end.
-        .route("/exec-server", get(crate::exec_server::ws))
         // FR-W4b: the OSE of this computer's projects.
         // FR-W7a: the editor settings the server sends, applied through the manager.
 }

@@ -16,6 +16,8 @@
 //! - [`envinfo`]: the description of the computer (OS, host, toolchains on `PATH`).
 //! - [`fs`]: file hashes and portable errno names.
 //! - [`fs_kind`]: local disk or network share (SPEC FR-L31.24).
+//! - [`sandbox`]: running a command confined by a sandbox, per OS, and the file scope and
+//!   environment policy of sandboxed work (SPEC FR-X9l).
 //! - [`ports`]: listening TCP ports of owned processes (SPEC FR-P7).
 //! - [`socket`] (unix, feature `host`): the per-user unix socket directory and the length check before a bind
 //!   (SPEC FR-D3a).
@@ -47,6 +49,8 @@ pub mod fs_kind;
 pub mod machine;
 #[cfg(feature = "host")]
 pub mod ports;
+#[cfg(feature = "host")]
+pub mod sandbox;
 #[cfg(all(unix, feature = "host"))]
 pub mod socket;
 #[cfg(feature = "test-support")]

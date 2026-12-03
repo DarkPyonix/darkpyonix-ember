@@ -9,13 +9,12 @@
 //! - **Transport** ([`NodeClient::over_transport`]): the peer-to-peer transport (SPEC `FR-N1`,
 //!   `FR-N5`), dialing the node by its [`PeerAddr`] for service [`NODE_SERVICE`], with no token:
 //!   the node admits the dialer's peer id by its allow-list (SPEC `FR-X9h`). Each HTTP
-//!   request runs on a fresh stream of one cached connection ([`Dialer`]); each WebSocket
-//!   (exec-server, OSE relay) gets its own stream. Commands, terminals, jobs and node events go
-//!   over the work wire instead (`crate::work::client`, SPEC `FR-X9b`, `FR-X9m`).
+//!   request runs on a fresh stream of one cached connection ([`Dialer`]). Commands, terminals,
+//!   jobs and node events go over the work wire instead (`crate::work::client`, SPEC `FR-X9b`,
+//!   `FR-X9m`).
 //!
 //! [`NodeClient::with_deadline`] bounds every HTTP request the same way on both reaches (for the
-//! transport: stream open, HTTP handshake, request and the whole response body). WebSockets are
-//! not bounded.
+//! transport: stream open, HTTP handshake, request and the whole response body).
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), ember_network::node_proto::client::ClientError> {
@@ -34,30 +33,12 @@ use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::WebSocketStream;
 
 use crate::node_proto::wire::*;
 use crate::node_proto::NODE_SERVICE;
 
-mod exec_server;
-
-pub use exec_server::ExecServerStream;
-
 /// Host name used in requests over the transport (the stream already names the peer).
 const PEER_HOST: &str = "ember-node";
-
-/// Any byte stream a node WebSocket can run on (TCP or a transport stream).
-pub trait NodeStream: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static {}
-impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> NodeStream for T {}
-
-/// The stream under every node WebSocket, whichever way the node is reached.
-pub type NodeIo = Box<dyn NodeStream>;
-
-type Ws = WebSocketStream<NodeIo>;
-
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -178,7 +159,7 @@ impl NodeClient {
 
     /// Like [`NodeClient::new`], but the HTTP client ignores `HTTP_PROXY`, `HTTPS_PROXY` and
     /// `ALL_PROXY` (#474): for a node on this machine's loopback, whose Bearer token must never
-    /// go to a proxy named in the environment. WebSockets never use a proxy.
+    /// go to a proxy named in the environment.
     pub fn new_local(base: impl Into<String>, token: impl Into<String>) -> Result<Self> {
         let mut c = Self::new(base, token)?;
         if let Reach::Http { http, .. } = &mut c.reach {
@@ -190,7 +171,7 @@ impl NodeClient {
 
     /// Like [`NodeClient::new`], but every HTTP request fails after `timeout` (and connecting
     /// after `min(timeout, 5s)`) instead of waiting forever: for callers that must not hang
-    /// when the node goes away, such as the project mount. WebSockets are not affected.
+    /// when the node goes away, such as the project mount.
     /// Same as `NodeClient::new(base, token)?.with_deadline(timeout)`.
     pub fn with_timeout(base: impl Into<String>, token: impl Into<String>, timeout: Duration) -> Result<Self> {
         Ok(Self::new(base, token)?.with_deadline(timeout))
@@ -201,8 +182,7 @@ impl NodeClient {
     /// node is reached. Over the transport the deadline covers opening the stream (including
     /// dialing a connection that is not cached), the HTTP handshake, the request and reading
     /// the whole response. Over HTTP the reqwest client additionally gets
-    /// `timeout(deadline)` and `connect_timeout(min(deadline, 5s))`. WebSockets (events,
-    /// exec-server) are not affected.
+    /// `timeout(deadline)` and `connect_timeout(min(deadline, 5s))`.
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
         if let Reach::Http { http, .. } = &mut self.reach {
             let mut b = reqwest::Client::builder();
@@ -321,48 +301,6 @@ impl NodeClient {
 
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Self::decode(self.send(Method::GET, path, None, true).await?)
-    }
-
-    pub(crate) async fn websocket(&self, path: &str) -> Result<Ws> {
-        let url = match &self.reach {
-            Reach::Http { base, .. } => format!("ws{}{path}", base.strip_prefix("http").unwrap_or(base)),
-            Reach::Peer { .. } => format!("ws://{PEER_HOST}{path}"),
-        };
-        let mut req = url.into_client_request()?;
-        if let Reach::Http { token, .. } = &self.reach {
-            let auth = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|e| ClientError::Protocol(e.to_string()))?;
-            req.headers_mut().insert("authorization", auth);
-        }
-        let io: NodeIo = match &self.reach {
-            Reach::Http { .. } => {
-                let uri = req.uri();
-                if uri.scheme_str() != Some("ws") {
-                    return Err(ClientError::Url(format!("{uri}: only plain ws:// is supported over TCP")));
-                }
-                let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
-                let port = uri.port_u16().unwrap_or(80);
-                let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
-                let _ = tcp.set_nodelay(true);
-                Box::new(tcp)
-            }
-            Reach::Peer { dialer, addr } => {
-                Box::new(dialer.open_bi(addr, NODE_SERVICE).await.map_err(transport_err)?)
-            }
-        };
-        match tokio_tungstenite::client_async(req, io).await {
-            Ok((ws, _)) => Ok(ws),
-            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
-                let status = resp.status().as_u16();
-                let body = resp
-                    .body()
-                    .as_deref()
-                    .and_then(|b| serde_json::from_slice(b).ok())
-                    .unwrap_or(ErrorBody { code: ErrorCode::Unauthorized, error: format!("upgrade refused: {status}"), actual_sha256: None, errno: None });
-                Err(ClientError::Api { status, body })
-            }
-            Err(e) => Err(e.into()),
-        }
     }
 
     // -----------------------------------------------------------------------------------------

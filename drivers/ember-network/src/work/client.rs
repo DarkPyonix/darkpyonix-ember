@@ -63,7 +63,7 @@ use super::{
     Compression, Describe, DirListing, Empty, Encoding, ExecInput, ExecStart, FileChunk, FileReadHead, FileStat,
     FileWritten, FrameError, FrameReader, FrameWriter, FsGlob, FsGrep, FsList, FsLstat, FsMkdir, FsPwrite, FsRead,
     FsReadlink, FsRemove, FsRename, FsSetattr, FsStat, FsSymlink, FsWatch, FsWrite, GlobMatches, GrepMatches, Input,
-    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Work, WorkContext, ENCODINGS, MAX_WRITE,
+    LinkTarget, NodeDescription, Output, PtySize, RefusalCode, Sandbox, Work, WorkContext, ENCODINGS, MAX_WRITE,
     SERVICE,
 };
 
@@ -185,6 +185,8 @@ pub struct WorkClient {
     reach: Reach,
     agent: String,
     session: String,
+    /// The sandbox every unit of work this client sends stays in (`FR-X9l`).
+    scope: Option<Sandbox>,
     description: Arc<Mutex<Option<NodeDescription>>>,
 }
 
@@ -216,7 +218,7 @@ impl WorkClient {
     }
 
     fn with_reach(reach: Reach) -> Self {
-        Self { reach, agent: String::new(), session: String::new(), description: Arc::default() }
+        Self { reach, agent: String::new(), session: String::new(), scope: None, description: Arc::default() }
     }
 
     /// The agent and the session the work serves, sent in each work's context for the node's log.
@@ -224,6 +226,12 @@ impl WorkClient {
         self.agent = agent.into();
         self.session = session.into();
         self
+    }
+
+    /// A client sending the same work, each unit in `scope`'s file scope: the node refuses file
+    /// work that reads or changes a path the sandbox does not allow (`FR-X9l`).
+    pub fn scoped(&self, scope: Option<Sandbox>) -> Self {
+        Self { scope, ..self.clone() }
     }
 
     /// The node's transport address, when the client dials the node itself.
@@ -293,6 +301,7 @@ impl WorkClient {
             work_id,
             agent: self.agent.clone(),
             session: self.session.clone(),
+            scope: self.scope.clone(),
             ..Default::default()
         }
     }

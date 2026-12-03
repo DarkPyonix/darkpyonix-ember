@@ -12,9 +12,9 @@
 //! How an agent's tools reach the current computer (`docs/design/INTERCEPTION.md`):
 //!
 //! - **Codex**: the start request carries a [`RemoteExec`]; the Codex adapter registers it with
-//!   `environment/add`. The exec-server URL is a loopback relay in this process ([`relay`]) that
-//!   forwards over the transport to the node's `/exec-server`, which runs `codex exec-server --listen stdio`
-//!   there. Shell, PTY and file changes then run on the node.
+//!   `environment/add`. The exec-server URL is Codex's executor in this process ([`codex_exec`],
+//!   FR-X9l), which carries out each process and file request as work on the node (FR-X9b,
+//!   FR-X9j). No codex binary runs on the node (FR-A12).
 //! - **Claude Code**: `CLAUDE_CODE_SHELL_PREFIX` points at the `ember-exec` shim ([`shim`]), so
 //!   the Bash tool runs on the node over the work wire (FR-X9b). The shim is a separate process
 //!   with no transport identity, so it speaks work frames to the bridge in this process
@@ -58,6 +58,7 @@ use crate::store::{now_ms, SessionRecord, Store};
 
 pub mod api;
 pub mod bridge;
+pub mod codex_exec;
 pub mod egress;
 pub mod enrol;
 pub mod fs;
@@ -66,7 +67,6 @@ pub mod metrics;
 pub mod mount;
 pub mod observations;
 pub mod ports;
-pub mod relay;
 pub mod schema;
 pub mod shim;
 pub mod status_push;
@@ -942,8 +942,8 @@ pub struct Computers {
     connector: Connector,
     /// Absolute path of the `ember-exec` shim for Claude Code sessions.
     shim: Option<PathBuf>,
-    /// Codex exec-server relays, by computer id.
-    relays: Mutex<HashMap<String, relay::ExecServerRelay>>,
+    /// Codex's executors (FR-X9l), by computer id.
+    codex_executors: Mutex<HashMap<String, codex_exec::CodexExecutor>>,
     /// Project mounts for Claude Code's file tools, when enabled ([`Computers::enable_mounts`]).
     /// The project mounts and the `ember-exec` shim's control socket (none on Windows).
     mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, Option<mount::CtlSocket>)>,
@@ -1035,7 +1035,7 @@ impl Computers {
             registry,
             connector,
             shim,
-            relays: Mutex::new(HashMap::new()),
+            codex_executors: Mutex::new(HashMap::new()),
             mounts: std::sync::OnceLock::new(),
             dialer,
             bridge: Mutex::new(None),
@@ -1272,7 +1272,7 @@ impl Computers {
                 dialer.transport().revoke_peer(peer.peer);
             }
         }
-        self.relays.lock().unwrap().remove(id);
+        self.codex_executors.lock().unwrap().remove(id);
         self.works.lock().unwrap().remove(id);
         if let (Some(c), Some(b)) = (existing_peer, self.bridge.lock().unwrap().as_ref()) {
             b.revoke_peer(&c);
@@ -1653,15 +1653,16 @@ impl Computers {
         Ok(vars)
     }
 
-    /// Loopback exec-server URL for `c`, starting its relay on first use.
-    fn relay_url(&self, c: &Computer) -> anyhow::Result<String> {
-        let mut relays = self.relays.lock().unwrap();
-        if let Some(r) = relays.get(&c.id) {
-            return Ok(r.url().to_string());
+    /// Loopback URL of Codex's executor for `c` (FR-X9l), started on first use. `env` is the
+    /// computer's recorded environment, which the executor reports to codex.
+    fn codex_executor_url(&self, c: &Computer, env: Option<&EnvInfo>) -> anyhow::Result<String> {
+        let mut executors = self.codex_executors.lock().unwrap();
+        if let Some(e) = executors.get(&c.id) {
+            return Ok(e.url().to_string());
         }
-        let r = relay::ExecServerRelay::start(node_client(c, self.dialer.as_ref())?)?;
-        let url = r.url().to_string();
-        relays.insert(c.id.clone(), r);
+        let e = codex_exec::CodexExecutor::start(work_client(c, self.dialer.as_ref())?, env.cloned())?;
+        let url = e.url().to_string();
+        executors.insert(c.id.clone(), e);
         Ok(url)
     }
 
@@ -1697,7 +1698,7 @@ impl Computers {
         Ok(Some(env_description(name, env)))
     }
 
-    /// Route the agent's tools to a session's current computer: the Codex remote executor or the
+    /// Route the agent's tools to a session's current computer: Codex's executor or the
     /// Claude Code shell shim. The environment block is [`Computers::instructions`].
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
         let Some(sc) = self.registry.session_computer(&rec.id)? else {
@@ -1718,7 +1719,7 @@ impl Computers {
             AgentKind::Codex => {
                 req.remote = Some(RemoteExec {
                     environment_id: format!("ember-{}", c.id),
-                    exec_server_url: self.relay_url(&c)?,
+                    exec_server_url: self.codex_executor_url(&c, sc.env.as_ref())?,
                 });
             }
             AgentKind::Antigravity => {
@@ -2442,7 +2443,7 @@ mod tests {
             c.registry().set_session_computer(s, &pi.id, Some(&sample_env()), None).unwrap();
         }
 
-        // Codex needs no mount (its tools run on the node through the exec-server).
+        // Codex needs no mount (its tools run on the node as work through its executor, FR-X9l).
         c.prepare_start(&record("codex", AgentKind::Codex, &proj)).await.unwrap();
         assert!(f.mounted.lock().unwrap().is_empty());
 

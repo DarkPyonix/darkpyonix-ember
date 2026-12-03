@@ -224,7 +224,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(stdout, b"bridged\n");
     assert_eq!(status.code, Some(5));
 
-    // Codex: the exec-server relay is created for the peer node too.
+    // Codex: its executor (FR-X9l) is created for the peer node too.
     let mut req = StartRequest::default();
     s.computers.registry().set_session_computer("s-codex", &gpu_id, None, None).unwrap();
     s.computers.configure_start(&record("s-codex", AgentKind::Codex), &mut req).unwrap();
@@ -402,4 +402,71 @@ async fn server_api_over_the_transport_admits_only_devices() {
     assert!(device_health(&phone, &server_t).await.is_err());
     let (st, _) = call(&admin, Method::DELETE, &format!("/api/devices/{}", phone_t.peer_id()), None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+/// FR-A12: Codex can read a file and execute a command on a node with just the work service.
+#[tokio::test]
+async fn fr_a12_codex_uses_exec_and_file_work_without_a_node_http_service() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let net = MemNetwork::new();
+    let server_t = net.transport();
+    let node_t = net.transport();
+    let server = start_server(server_t.clone());
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    std::fs::write(root.join("node-only.txt"), b"hello from work").unwrap();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let gate = PeerGate::allow_list([server_t.peer_id()]);
+    gate.attach(&node_t);
+    tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
+    let computer = server.computers.registry().insert_peer("work-only", &node_t.local_addr()).unwrap();
+    let mut session = record("codex-work", AgentKind::Codex);
+    session.cwd = root.to_str().unwrap().into();
+    server.computers.registry().set_session_computer(&session.id, &computer.id, None, None).unwrap();
+    let mut start = StartRequest::default();
+    server.computers.configure_start(&session, &mut start).unwrap();
+
+    let (mut socket, _) = within(tokio_tungstenite::connect_async(start.remote.unwrap().exec_server_url)).await.unwrap();
+    for request in [
+        json!({ "id": 1, "method": "initialize", "params": { "clientName": "ember-test" } }),
+        json!({ "id": 2, "method": "fs/readFile", "params": { "path": reqwest::Url::from_file_path(root.join("node-only.txt")).unwrap().as_str() } }),
+        json!({ "id": 3, "method": "process/start", "params": {
+            "processId": "work-process", "cwd": reqwest::Url::from_directory_path(&root).unwrap().as_str(),
+            "argv": ["/bin/sh", "-c", "printf remote-work"], "env": {}, "tty": false
+        } }),
+    ] {
+        socket.send(Message::text(request.to_string())).await.unwrap();
+        let reply = loop {
+            let text = within(socket.next()).await.unwrap().unwrap().into_text().unwrap();
+            let reply: Value = serde_json::from_str(&text).unwrap();
+            if reply["id"] == request["id"] {
+                break reply;
+            }
+        };
+        assert!(reply.get("error").is_none(), "{reply}");
+        match request["id"].as_u64().unwrap() {
+            1 => assert!(reply["result"]["sessionId"].is_string(), "{reply}"),
+            2 => assert_eq!(reply["result"]["dataBase64"], "aGVsbG8gZnJvbSB3b3Jr"),
+            _ => assert_eq!(reply["result"]["processId"], "work-process"),
+        }
+        if request["id"] == 1 {
+            socket.send(Message::text(json!({ "method": "initialized" }).to_string())).await.unwrap();
+        }
+    }
+    let mut output = String::new();
+    loop {
+        let text = within(socket.next()).await.unwrap().unwrap().into_text().unwrap();
+        let event: Value = serde_json::from_str(&text).unwrap();
+        match event["method"].as_str() {
+            Some("process/output") => output.push_str(event["params"]["chunk"].as_str().unwrap()),
+            Some("process/exited") => {
+                assert_eq!(event["params"]["exitCode"], 0, "{event}");
+                break;
+            }
+            other => panic!("unexpected event {other:?}: {event}"),
+        }
+    }
+    assert_eq!(output, "cmVtb3RlLXdvcms=");
 }

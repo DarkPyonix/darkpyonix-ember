@@ -4,7 +4,7 @@
 //! search, commands (with pipes or a PTY) and background jobs, and describes its environment.
 //! It never runs agent CLIs or stores transcripts (FR-X5).
 //!
-//! - [`api`]: the authenticated HTTP/WebSocket API and [`api::serve`], generic over the listener:
+//! - [`api`]: the authenticated HTTP API and [`api::serve`], generic over the listener:
 //!   TCP, or the peer-to-peer transport via [`transport`].
 //! - [`transport`]: serving the API over the transport (service `ember-node`) to allowed
 //!   peers only (SPEC `FR-N1`, `FR-N3`).
@@ -32,7 +32,6 @@ pub mod config;
 pub mod egress;
 pub mod enrol;
 pub mod enrol_cli;
-pub mod exec_server;
 pub mod fs;
 pub mod fs_watch;
 pub mod git;

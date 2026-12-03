@@ -201,7 +201,7 @@ async fn refresh_once(s: &'static Services, first: bool, full: bool) {
 use std::sync::Mutex;
 
 use crate::app::ui::usage::Load;
-use crate::core::api::{UsagePeriod, UsageSummary};
+use crate::core::api::UsagePeriod;
 
 /// Projects whose day tile was asked for; the slow timer refreshes them.
 static WATCHED_PROJECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());

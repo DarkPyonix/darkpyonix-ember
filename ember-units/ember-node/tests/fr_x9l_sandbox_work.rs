@@ -18,6 +18,8 @@ use ember_node::work as node_work;
 struct Fixture {
     client: WorkClient,
     root: PathBuf,
+    /// The node's state directory (its home override), in the repository's `.scratch/`.
+    state: PathBuf,
     _transports: (Transport, Transport),
     _net: MemNetwork,
     _dir: tempfile::TempDir,
@@ -30,22 +32,28 @@ impl Fixture {
 }
 
 async fn start() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/node-sandbox-work");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(&scratch).unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
+    let state = dir.path().canonicalize().unwrap().join("state");
+    std::fs::create_dir_all(&state).unwrap();
     for d in ["proj/secret", "docs", "other"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
     for (file, text) in [("proj/a.txt", "a"), ("proj/.env", "KEY=1"), ("proj/secret/k", "k"), ("docs/d.md", "d"), ("other/o", "o")] {
         std::fs::write(root.join(file), text).unwrap();
     }
-    let node = Node::new(NodeConfig::new("test-token", vec![root.clone()])).unwrap();
+    let mut config = NodeConfig::new("test-token", vec![root.clone()]);
+    config.state_dir = Some(state.clone());
+    let node = Node::new(config).unwrap();
     let net = MemNetwork::new();
     let (node_t, server_t) = (net.transport(), net.transport());
     let gate = PeerGate::allow_list([server_t.peer_id()]);
     gate.attach(&node_t);
     tokio::spawn(node_work::serve(&node_t, node, gate).unwrap());
     let client = WorkClient::new(Dialer::new(server_t.clone()), node_t.peer_id());
-    Fixture { client, root, _transports: (node_t, server_t), _net: net, _dir: dir }
+    Fixture { client, root, state, _transports: (node_t, server_t), _net: net, _dir: dir }
 }
 
 async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -56,7 +64,7 @@ fn entry(path: &str, access: SandboxAccess) -> SandboxPath {
     SandboxPath { target: Some(sandbox_path::Target::Path(path.into())), access: access as i32 }
 }
 
-/// Writes `proj`, reads `docs`, never `proj/secret` nor a `.env` anywhere.
+/// Writes `proj`, reads `docs` and the platform defaults, never `proj/secret` nor a `.env` anywhere.
 fn project_sandbox(f: &Fixture) -> Sandbox {
     Sandbox {
         read_all: false,
@@ -64,6 +72,8 @@ fn project_sandbox(f: &Fixture) -> Sandbox {
             entry(&f.path("proj"), SandboxAccess::Write),
             entry(&f.path("docs"), SandboxAccess::Read),
             entry(&f.path("proj/secret"), SandboxAccess::Deny),
+            // The platform defaults, so a confined command finds /bin/sh.
+            SandboxPath { target: Some(sandbox_path::Target::Special(SpecialPath::Minimal as i32)), access: SandboxAccess::Read as i32 },
         ],
         network: false,
         deny_read_globs: vec!["**/.env".into()],
@@ -174,6 +184,10 @@ async fn fr_x9l_a_sandboxed_exec_runs_under_this_os_enforcer_or_is_refused_with_
                 target: ember_platform::sandbox::Target::Path(f.root.join("proj/secret")),
                 access: ember_platform::sandbox::Access::Deny,
             },
+            ember_platform::sandbox::SandboxPath {
+                target: ember_platform::sandbox::Target::Minimal,
+                access: ember_platform::sandbox::Access::Read,
+            },
         ],
         network: false,
         deny_read_globs: vec!["**/.env".into()],
@@ -184,7 +198,8 @@ async fn fr_x9l_a_sandboxed_exec_runs_under_this_os_enforcer_or_is_refused_with_
         env: Default::default(),
         env_clear: false,
     };
-    match ember_platform::sandbox::enforcer().wrap(&platform, &mut command) {
+    let context = ember_platform::sandbox::RunContext { terminal: false, state_dir: Some(&f.state) };
+    match ember_platform::sandbox::enforcer().wrap_run(&platform, &mut command, &context) {
         Err(unavailable) => {
             let Err(WorkError::Refused { code, message, .. }) = run(&f.client, start).await else {
                 panic!("a sandbox this OS cannot enforce ran")

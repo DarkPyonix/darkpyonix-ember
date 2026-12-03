@@ -87,11 +87,49 @@ pub trait SandboxEnforcer: Send + Sync {
     /// enforcer cannot express exactly is [`Unavailable`] with the reason, and `command` is left
     /// as it was.
     fn wrap(&self, sandbox: &Sandbox, command: &mut CommandSpec) -> Result<Mechanism, Unavailable>;
+
+    /// [`SandboxEnforcer::wrap`] for one run described by `run`: whether it has a PTY and where
+    /// the node keeps its state. An enforcer that needs either overrides this; the default
+    /// ignores `run`.
+    fn wrap_run(&self, sandbox: &Sandbox, command: &mut CommandSpec, run: &RunContext<'_>) -> Result<Mechanism, Unavailable> {
+        let _ = run;
+        self.wrap(sandbox, command)
+    }
+}
+
+/// What an enforcer may need to know about one run besides its sandbox and command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunContext<'a> {
+    /// The command runs under a PTY, which it must keep as its controlling terminal.
+    pub terminal: bool,
+    /// The node's state directory (its home override), where an enforcer keeps its own files.
+    pub state_dir: Option<&'a Path>,
+}
+
+/// The hidden subcommand of ember-node and ember-server that supervises a sandboxed command
+/// whose sandbox needed placeholders, and removes them after it exits ([`supervisor_main`]).
+pub const SUPERVISOR_SUBCOMMAND: &str = "__sandbox-run";
+
+/// `<program> __sandbox-run ...`: runs the sandboxed command and returns its exit code.
+pub fn supervisor_main(args: &[String]) -> i32 {
+    #[cfg(unix)]
+    let code = crate::sandbox_linux::supervise_main(args);
+    #[cfg(not(unix))]
+    let code = {
+        let _ = args;
+        eprintln!("{SUPERVISOR_SUBCOMMAND}: no sandbox supervisor on this OS");
+        2
+    };
+    code
 }
 
 /// The enforcer of this computer's OS.
 pub fn enforcer() -> &'static dyn SandboxEnforcer {
-    &NotBuilt(crate::os::CURRENT)
+    #[cfg(target_os = "linux")]
+    let enforcer: &'static dyn SandboxEnforcer = &crate::sandbox_linux::BUBBLEWRAP;
+    #[cfg(not(target_os = "linux"))]
+    let enforcer: &'static dyn SandboxEnforcer = &NotBuilt(crate::os::CURRENT);
+    enforcer
 }
 
 /// The enforcer of an OS whose enforcer is not built: every sandbox is [`Unavailable`].

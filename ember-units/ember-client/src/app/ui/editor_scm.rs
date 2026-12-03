@@ -1787,7 +1787,7 @@ pub mod view {
                                             super::RowKind::Added => ("background:var(--surface-2);", " "),
                                         };
                                         let (no, text) = base.map(|(n, t)| (n.to_string(), t)).unwrap_or_default();
-                                        // TODO(compose-rust, unfiled: no view zone above a code editor's first line):
+                                        // TODO(compose-rust#1121): no view zone goes above a code editor's first line, so the
                                         // base lines removed above the first line stay a red rule and a hover list.
                                         let mark = if rule.is_empty() { "" } else { "box-shadow:inset 0 2px 0 var(--c-red);" };
                                         (bg, sign, no, text, mark, deleted_lines_title(&rule))
@@ -3107,5 +3107,13 @@ mod tests {
         let body = &source[source.find("fn editable_body(").unwrap()..source.find("/// Shows the Git window").unwrap()];
         assert!(body.contains("base_rows(&model.alignment)") && body.contains("scroll.first_row()"));
         assert!(!body.contains(concat!("TODO(compose-rust#", "543")), "removed lines are rows, not a rule");
+    }
+
+    #[test]
+    fn fr_l31_10_every_toolkit_wait_names_its_issue() {
+        let source = include_str!("editor_scm.rs");
+        let production = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert!(!production.contains(concat!("TODO(compose-rust, ", "unfiled")), "the toolkit gap is filed");
+        assert!(production.contains(concat!("TODO(compose-rust#", "1121")), "the first-line view zone waits on its issue");
     }
 }

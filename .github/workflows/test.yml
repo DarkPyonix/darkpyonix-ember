@@ -28,8 +28,9 @@
 #                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
-#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
-#                        owner presence tests run against the named-pipe door (FR-S12, #815)
+#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the
+#                        owner presence tests run against the named-pipe door (FR-S12, #815),
+#                        and the Windows sandbox tests and its elevated setup run (FR-X9l, #1196)
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -281,6 +282,7 @@ jobs:
             ember-units/ember-node
             ember-units/ember-server
             ember-units/ember-client
+            drivers/ember-platform
       - name: cargo build (ember-node bins)
         run: cargo build --locked --manifest-path ember-units/ember-node/Cargo.toml --bins
       # The client test drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
@@ -299,6 +301,25 @@ jobs:
         run: cargo test --locked --manifest-path ember-units/ember-server/Cargo.toml --test fr_s12_owner_presence
       - name: cargo test (owner presence, client)
         run: cargo test --locked --manifest-path ember-units/ember-client/Cargo.toml --test fr_s12_owner_client
+      # FR-X9l on Windows: the restricted-token sandbox's planning, the setup detection and the
+      # runs (a denied write fails, an allowed one lands, broad write grants do not reach the
+      # command, missing read-only paths get placeholders, network-off and deny-read are refused
+      # until setup). The runner is an administrator, so the test then runs the elevated setup:
+      # a network-off run cannot reach a listener on 127.0.0.1 and a denied read fails with
+      # ERROR_ACCESS_DENIED. Then `ember-node sandbox setup` itself runs. The tests and the CLI
+      # keep their files, state directories included, in .scratch/.
+      - name: cargo test (Windows sandbox)
+        run: |
+          cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --lib fr_x9l_windows
+          cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --test fr_x9l_windows_sandbox
+      - name: ember-node sandbox setup (Windows sandbox)
+        shell: bash
+        run: |
+          dir="$PWD/.scratch/sandbox-setup-cli"
+          mkdir -p "$dir"
+          ember-units/ember-node/target/debug/ember-node.exe sandbox setup --state-dir "$(cygpath -w "$dir")"
+          test -f "$dir/sandbox/setup.json" || { echo "ember-node sandbox setup wrote no setup.json" >&2; exit 1; }
+          test -f "$dir/sandbox/users.json" || { echo "ember-node sandbox setup wrote no users.json" >&2; exit 1; }
 
   rust:
     name: Cargo test (${{ matrix.crate }})
@@ -353,6 +374,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune -af > /dev/null 2>&1 || true
           df -h /
+      # Linux nodes require bubblewrap for sandboxed exec work, and the platform and node tests run
+      # commands under it. Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and
+      # bubblewrap needs them.
+      - name: Bubblewrap
+        if: steps.present.outputs.yes == 'true' && (matrix.crate == 'platform' || matrix.crate == 'node')
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- true
       - name: Renderer system libraries
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
         # The compose-rust renderer links X11, GL, fontconfig and freetype on Linux.
@@ -394,6 +424,16 @@ jobs:
         run: |
           if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
+      # A root node's sandbox: the bubblewrap test binary run again as root, so the command must
+      # drop root and still cannot read a denied file. The test keeps its files in .scratch/.
+      - name: cargo test (sandbox as root)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
+        run: |
+          bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
+            | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
+          test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
+          sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints

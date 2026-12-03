@@ -173,7 +173,7 @@ impl Mode0600 for std::fs::OpenOptions {
 }
 
 #[cfg(unix)]
-fn check_private(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn check_private(path: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path)?.permissions().mode();
     anyhow::ensure!(
@@ -186,7 +186,7 @@ fn check_private(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_private(_path: &Path) -> anyhow::Result<()> {
+pub(crate) fn check_private(_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 

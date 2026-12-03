@@ -1115,6 +1115,16 @@
       "class": "owner"
     },
     {
+      "method": "POST",
+      "template": "/api/tools/integrations",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/metrics",
+      "class": "token"
+    },
+    {
       "method": "PUT",
       "template": "/api/tools/{kind}/{id}/access",
       "class": "owner"

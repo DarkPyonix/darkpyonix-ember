@@ -1,0 +1,90 @@
+# Provision Tools integrations
+
+Place `integration-connections.json` in the ember-server data directory. On Unix, set file mode to
+`0600`. On Windows, restrict its ACL to the account running ember-server and administrators.
+The file holds provider credentials. When rotating a token, replace it in this file and restart
+ember-server. Keep using the same alias so the existing Tools row can find the new credential.
+
+The file maps an alias to each connection. An alias starts with a lowercase ASCII letter or digit.
+It can contain lowercase ASCII letters, digits, hyphens, or underscores and is at most 64 characters.
+
+# 도구 연동 설정
+
+ember-server 데이터 디렉터리에 `integration-connections.json` 을 둡니다. Unix에서는 파일
+권한을 `0600` 으로 설정합니다. Windows에서는 ember-server 실행 계정과 관리자만 접근할 수
+있도록 ACL을 제한합니다. 이 파일에는 서비스 인증 정보가 들어 있습니다. 토큰을 교체할 때는
+이 파일에 새 토큰을 저장하고 ember-server를 재시작합니다. 기존 도구 항목이 새 인증 정보를
+찾을 수 있도록 같은 별칭을 사용합니다.
+
+파일의 각 별칭은 연동 하나를 가리킵니다. 별칭은 ASCII 소문자 또는 숫자로 시작합니다.
+ASCII 소문자, 숫자, 하이픈, 밑줄을 포함할 수 있으며 길이는 최대 64자입니다.
+
+```json
+{
+  "work-calendar": {
+    "provider": "calendar",
+    "token": "REPLACE_WITH_CALENDAR_ACCESS_TOKEN",
+    "calendar_id": "primary",
+    "time_zone": "Asia/Seoul"
+  },
+  "team-slack": {
+    "provider": "slack",
+    "token": "REPLACE_WITH_SLACK_TOKEN",
+    "channels": ["#ember-dev", "#alerts"]
+  },
+  "team-discord": {
+    "provider": "discord",
+    "token": "REPLACE_WITH_DISCORD_BOT_TOKEN",
+    "guild_id": "123456789012345678",
+    "channel_ids": ["123456789012345679"]
+  },
+  "reports-gmail": {
+    "provider": "gmail",
+    "token": "REPLACE_WITH_GMAIL_ACCESS_TOKEN"
+  }
+}
+```
+
+## Providers
+
+- Calendar uses a Google access token with `https://www.googleapis.com/auth/calendar.events.readonly`.
+  Set `calendar_id` to a calendar the token can read and `time_zone` to an IANA time zone. The
+  card reports timed meetings and Google Focus time blocks within today's local date. [Google Calendar Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
+- Slack uses a workspace bot or user token. The card checks the workspace via `auth.test` and
+  shows the optional channel names from the connection settings. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/)
+- Discord uses a bot token. Invite the bot to the configured guild. The card shows that guild and
+  resolves the optional channel IDs against its live channel list. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
+- Gmail uses a Google access token with `https://www.googleapis.com/auth/gmail.metadata` to read
+  the connected account's address. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
+
+The owner registers the connection through `POST /api/tools/integrations`. For example, send the
+following body to register `work-calendar`. The server includes the new row and its metrics path in
+`GET /api/tools`. GitHub already has an entry backed by the server's existing GitHub integration.
+Slack activity, Discord delivery, and Gmail summary delivery are tracked in #1270, #1272, and #1271.
+
+## 서비스별 설정
+
+- Calendar는 `https://www.googleapis.com/auth/calendar.events.readonly` 범위가 있는 Google
+  액세스 토큰을 사용합니다. `calendar_id` 에 토큰으로 읽을 수 있는 캘린더를 지정하고,
+  `time_zone` 에 IANA 시간대를 지정합니다. 카드는 현지 시각 기준 오늘의 시간 지정 회의와
+  Google 집중 시간 일정을 표시합니다. [Google Calendar Events list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
+- Slack은 워크스페이스의 봇 또는 사용자 토큰을 사용합니다. 카드는 `auth.test` 로
+  워크스페이스를 확인하고, 연동 설정에 채널 이름을 지정한 경우 함께 표시합니다. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/)
+- Discord는 봇 토큰을 사용합니다. 설정한 서버에 봇을 초대합니다. 카드는 해당 서버를 표시하고,
+  채널 ID를 지정한 경우 현재 채널 목록에서 이름을 확인합니다. [Discord Guild API](https://docs.discord.com/developers/resources/guild)
+- Gmail은 `https://www.googleapis.com/auth/gmail.metadata` 범위가 있는 Google 액세스 토큰으로
+  연결된 계정의 이메일 주소를 읽습니다. [Gmail users.getProfile](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
+
+소유자는 `POST /api/tools/integrations` 로 연동을 등록합니다. 아래 요청 본문은
+`work-calendar` 를 등록하는 예입니다. 새 항목과 지표 조회 경로는 `GET /api/tools` 에
+표시됩니다. GitHub 항목에는 서버의 기존 GitHub 연동을 사용합니다. Slack 활동 집계, Discord 메시지
+전달, Gmail 요약 발송은 각각 #1270, #1272, #1271에서 진행합니다.
+
+```json
+{
+  "id": "work-calendar",
+  "name": "Work calendar",
+  "provider": "calendar",
+  "connection": "work-calendar"
+}
+```

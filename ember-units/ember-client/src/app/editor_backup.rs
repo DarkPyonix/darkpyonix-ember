@@ -334,7 +334,7 @@ pub struct Collected {
 /// Puts several backups of one folder into one, the newest first: its tab is the current one, and a
 /// path that is in more than one keeps the newest file's text.
 pub fn merge_backups(mut files: Vec<BackupFile>) -> Option<BackupFile> {
-    files.sort_by(|a, b| b.written_at_ms.cmp(&a.written_at_ms));
+    files.sort_by_key(|f| std::cmp::Reverse(f.written_at_ms));
     let mut files = files.into_iter();
     let mut merged = files.next()?;
     for next in files {
@@ -545,11 +545,10 @@ impl Tracker {
             r.conflict = !r.equals_disk && r.entry.base.as_ref().is_some_and(|base| *base != BaseMark::of(disk_text));
         }
         // After a reconnect the disk already has the buffer's text: the document stays clean.
-        if let Some(t) = self.tracked.iter_mut().find(|t| t.path == path) {
-            if t.text == disk_text {
+        if let Some(t) = self.tracked.iter_mut().find(|t| t.path == path)
+            && t.text == disk_text {
                 t.reopening = false;
             }
-        }
     }
 
     /// The session reconnected and the window puts its buffers back (`FR-L31.6`): each document shows
@@ -769,11 +768,10 @@ fn flush_live(window: u32, only_seq: Option<u64>) {
             tracing::debug!(?done, "editor backup");
             // The buffers of the finished windows are in this window's own file now (or were all dealt with).
             for source in std::mem::take(&mut live.sources) {
-                if let Err(error) = std::fs::remove_file(&source) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
+                if let Err(error) = std::fs::remove_file(&source)
+                    && error.kind() != std::io::ErrorKind::NotFound {
                         tracing::warn!("could not remove the editor backup {}: {error}", source.display());
                     }
-                }
             }
         }
         Err(error) => tracing::warn!("could not write the editor backup in {}: {error}", live.dir.display()),

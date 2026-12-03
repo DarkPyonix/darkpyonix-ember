@@ -131,11 +131,10 @@ async fn wait_ready(addr: SocketAddr, data_dir: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let token = std::fs::read_to_string(data_dir.join("server-token")).ok().map(|t| t.trim().to_string());
-        if let Some(token) = token.filter(|t| !t.is_empty()) {
-            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+        if let Some(token) = token.filter(|t| !t.is_empty())
+            && tokio::net::TcpStream::connect(addr).await.is_ok() {
                 return token;
             }
-        }
         assert!(Instant::now() < deadline, "ember-server did not start on {addr} within 30 s");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -308,11 +307,10 @@ impl Server {
         self.child = cmd.spawn().unwrap_or_else(|e| panic!("cannot start {}: {e}", bin.display()));
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if let Ok(r) = self.request(reqwest::Method::GET, "/api/health").send().await {
-                if r.status().is_success() {
+            if let Ok(r) = self.request(reqwest::Method::GET, "/api/health").send().await
+                && r.status().is_success() {
                     break;
                 }
-            }
             assert!(Instant::now() < deadline, "ember-server did not restart on {} within 30 s", self.addr);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

@@ -266,7 +266,7 @@ fn traits(name: &str, fam: Family) -> Traits {
     let w = 0.86 + r.next() * 0.24;
     let h = 0.84 + r.next() * 0.22;
     let wob = 0.04 + r.next() * 0.07;
-    let rot = r.next() * 6.28;
+    let rot = r.next() * std::f32::consts::TAU;
     let r2 = [r.next(), r.next(), r.next()];
     let eye_w = 4.2 + r.next() * 2.6;
     let eye_h = 8.5 + r.next() * 6.0;
@@ -379,7 +379,7 @@ fn blob_path(t: &Traits, cx: f32, cy: f32, rad: f32) -> String {
     let boxy = if t.shape == 2 { 0.4 } else { 1.0 };
     let pts: Vec<(f32, f32)> = (0..n)
         .map(|i| {
-            let a = i as f32 / n as f32 * 6.2832 - 1.5708;
+            let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
             let k = radius(t, a) * (1.0 + (t.j[i % 12] - 0.5) * t.wob * boxy);
             (cx + a.cos() * rad * t.w * k, cy + a.sin() * rad * t.h * k)
         })
@@ -1010,7 +1010,7 @@ pub fn with_topic(word: &str) -> String {
         .chars()
         .last()
         .filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c))
-        .is_some_and(|c| (c as u32 - 0xAC00) % 28 != 0);
+        .is_some_and(|c| !(c as u32 - 0xAC00).is_multiple_of(28));
     format!("{word}{}", if batchim { "은" } else { "는" })
 }
 

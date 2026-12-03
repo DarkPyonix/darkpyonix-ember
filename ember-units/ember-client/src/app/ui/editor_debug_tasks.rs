@@ -354,14 +354,13 @@ pub(crate) fn answer(s: &Shared, choice: TaskChoice, remember: bool) {
             value: Some(serde_json::Value::String(value.to_owned())),
         });
     }
-    if remember && prompt.error {
-        if let Some(code) = task_choice_code(choice) {
+    if remember && prompt.error
+        && let Some(code) = task_choice_code(choice) {
             let message = prompt.message.clone();
             super::editor_debug::store(s, move |d| {
                 d.task_error_choices.insert(message, code);
             });
         }
-    }
     give_answer(s, prompt.start, choice);
 }
 

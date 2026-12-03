@@ -496,13 +496,13 @@ fn fr_l31_42_the_stopped_line_is_tinted_over_the_document_decorations() {
     let other = UriComponents::remote("sample", "/work/other.py");
     assert_eq!(
         stopped_line_decorations(&other, 4, &view, own()).decorations(),
-        [diff.clone()],
+        std::slice::from_ref(&diff),
         "another document keeps its own decorations"
     );
     let running = showing(running_session());
     assert_eq!(
         stopped_line_decorations(&uri(), 4, &running, own()).decorations(),
-        [diff.clone()],
+        std::slice::from_ref(&diff),
         "no stop, no tint"
     );
 }

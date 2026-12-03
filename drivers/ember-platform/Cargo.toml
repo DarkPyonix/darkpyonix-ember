@@ -2,23 +2,28 @@
 name = "ember-platform"
 version = "0.1.0"
 edition = "2021"
-description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, PTY and keeper, commands, filesystem kind and hashes, environment, listening ports, machine counters, FUSE, keychain, self-update, IDE window"
+description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, PTY and keeper, the console, commands, filesystem kind and hashes, environment, listening ports, machine counters, the served filesystem with its FUSE and ProjFS front ends, keychain, self-update, IDE window"
 license = "Apache-2.0"
 
 [lib]
 name = "ember_platform"
 
-# `os`, `open` and `file` are always built: they need nothing but `libc`. The rest is grouped by
-# what a unit takes, so the client (which also builds for Android and iOS) does not link the
-# server's PTY and process crates, and the server does not link the client's keychain or webview.
+# `os`, `open`, `file` and `vfs` are always built: they need nothing but `libc`. The rest is
+# grouped by what a unit takes, so the client (which also builds for Android and iOS) does not link
+# the server's PTY and process crates, and the server does not link the client's keychain or webview.
 [features]
 default = ["host"]
-# What ember-server and ember-node take: PTY and keeper, commands, environment, filesystem kind,
-# hashes, listening ports and the machine counters (`machine`).
+# What ember-server and ember-node take: PTY and keeper, the console, commands, environment,
+# filesystem kind, hashes, listening ports and the machine counters (`machine`).
 host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:sha2", "dep:sysinfo", "dep:tokio", "dep:windows-sys"]
-# A filesystem served from this process through FUSE (Linux, `fusermount3`); elsewhere
+# A `vfs::Filesystem` served from this process through FUSE (Linux, `fusermount3`); elsewhere
 # `fuse::mount` answers `Unsupported`. ember-server's `mount-fuse` turns it on.
 fuse = ["dep:fuser", "dep:tokio"]
+# A `vfs::Filesystem` projected into a Windows directory through the Projected File System (the
+# project mount on a Windows server, SPEC FR-X8). ProjectedFSLib.dll is loaded at run time;
+# elsewhere `projfs::Projection::start` answers `Unsupported`. ember-server's `mount-projfs` turns
+# it on.
+projfs = ["dep:tokio", "dep:windows-sys", "windows-sys/Win32_Storage_ProjectedFileSystem", "windows-sys/Win32_System_LibraryLoader"]
 # The OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service); Android and
 # iOS have none here and say so. ember-client takes it for the editor's secret state.
 keychain = ["dep:keyring"]
@@ -60,7 +65,8 @@ fuser = { version = "0.18", optional = true }
 velopack = { version = "1.2.161", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
 
-# The console of the `console` module on Windows (SPEC FR-X8). The version ember-node uses.
+# The console of the `console` module (`host`, SPEC FR-X8) and the ProjFS types (`projfs`) on
+# Windows. The version ember-node uses.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"], optional = true }
 

@@ -64,9 +64,11 @@ use ember_server::store::Store;
 ///   start mints a fresh token, while a run mid-turn keeps its token until the turn ends
 /// - `EMBER_EXEC_BIN`: the `ember-exec` shim for Claude Code on other computers (default: next
 ///   to this executable)
-/// - `EMBER_MOUNT`: `auto` (default), `nfs`, `fuse` or `off`. Mounts a Claude Code session's
-///   project directory from its computer at the same path (needs the `mount-nfs` / `mount-fuse`
-///   build feature); `EMBER_MOUNT_SHADOW=1` allows mounting over a non-empty local directory,
+/// - `EMBER_MOUNT`: `auto` (default), `nfs`, `fuse`, `projfs` or `off`. Mounts a session's
+///   project directory from its computer, at the same path with `nfs` / `fuse` (build features
+///   `mount-nfs` / `mount-fuse`), in a new directory under `EMBER_MOUNT_DIR` (default
+///   `<temp>/ember-mounts`) with `projfs` on Windows (build feature `mount-projfs`);
+///   `EMBER_MOUNT_SHADOW=1` allows mounting over a non-empty local directory,
 ///   `EMBER_MOUNT_TTL_MS` sets the attribute cache lifetime (default 1000)
 /// - `EMBER_HOSTED=1`: this server is a hosted service, not self-hosted; Sign in with ChatGPT
 ///   (FR-U4) is then off, since OpenAI allows plan usage only for locally hosted apps
@@ -345,7 +347,7 @@ async fn serve_main() -> anyhow::Result<()> {
             }
         }
     }
-    // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|auto).
+    // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|projfs|auto).
     // Opened like every other node client, so computers registered by peer mount too.
     if let Some(mounts) = computers::mount::ProjectMounts::from_env(computers.node_fs()) {
         if let Err(e) = computers.enable_mounts(mounts, None) {
@@ -676,7 +678,11 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
-        .merge(ember_server::api::tools::router(store_for_tools, mcp.clone()))
+        .merge(ember_server::api::tools::router_with_integrations(
+            store_for_tools,
+            mcp.clone(),
+            ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
+        ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::a2a::api::router(a2a))

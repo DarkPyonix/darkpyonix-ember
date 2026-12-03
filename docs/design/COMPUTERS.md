@@ -199,9 +199,10 @@ whose node is unreachable fails with "computer … is unreachable".
 - **Shim secret exposure**: the launch's bridge secret sits in the Claude process environment
   (and so in its local hooks' environment). It opens only the bridge socket, which only the
   server's user can open, reaches only that session's computer, and dies with the launch.
-- **Codex's sandbox is not enforced on the node yet**: `ExecStart` carries no sandbox (FR-X9l),
-  so the executor refuses every request that carries one instead of running it with weaker
-  restrictions (#1196).
+- **Codex's sandbox is enforced by the node's OS enforcer**: the executor maps Codex's sandbox
+  to `ExecStart.sandbox` and to the file work's `WorkContext.scope` (FR-X9l), and a node whose OS
+  has no `ember_platform::sandbox::SandboxEnforcer` answers `SANDBOX_UNAVAILABLE`, so a sandboxed
+  command never runs with weaker restrictions. The enforcers are built per OS (macOS in #1287).
 - **Node protocol**: `/egress` was added to the node API (additive; the node reports no protocol number).
 - Codex `additionalContext` (keyed context on `turn/start`) may be a cleaner carrier for the
   environment block than `developerInstructions`; not tried.

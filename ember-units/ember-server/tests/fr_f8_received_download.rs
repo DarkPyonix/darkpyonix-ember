@@ -77,7 +77,7 @@ async fn fr_f8_received_file_is_served_with_its_length() {
 async fn fr_f8_received_large_file_streams_intact() {
     let f = Fx::new();
     // Several read chunks long, and not a multiple of the chunk size.
-    let data: Vec<u8> = (0..(1_000_003u32)).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0..1_000_003u32).map(|i| (i % 251) as u8).collect();
     f.put("big.bin", &data);
     let (st, h, body) = get(&f.app, "/api/transfers/received/big.bin", &[]).await;
     assert_eq!(st, StatusCode::OK);

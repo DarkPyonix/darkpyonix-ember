@@ -6,7 +6,6 @@
 
 use compose_rust::runtime::{Composable, mutable_state_of, remember};
 use compose_rust::schema::Window;
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, IconRole, TypeRole};
 
@@ -56,7 +55,7 @@ pub fn gallery() {
                     };
                     ui.theme_pref.set(next);
                 });
-                let open = sheet_open.clone();
+                let open = sheet_open;
                 AppButton("시트 열기", None, ButtonKind::Primary, true, true, false, move || open.set(true));
             }) };
             section("Buttons", || {
@@ -124,7 +123,7 @@ pub fn gallery() {
                     });
                 }) };
             });
-            let close = sheet_open.clone();
+            let close = sheet_open;
             EmberSheet("시트 제목", sheet_open.get(), move || close.set(false), None, || {
                 Label("시트 내용", Fs::Md, Weight::Regular, None, None);
             });

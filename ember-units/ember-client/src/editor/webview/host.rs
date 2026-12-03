@@ -234,11 +234,10 @@ impl<H: WebviewHost> WebviewDriver<H> {
             }
             WebviewUpdate::Resource { handle, request, response } => self.host.answer_resource(handle, *request, response),
             WebviewUpdate::Disposed { handle } => {
-                if let Some(p) = self.pages.remove(handle) {
-                    if p.alive {
+                if let Some(p) = self.pages.remove(handle)
+                    && p.alive {
                         self.host.dispose(handle);
                     }
-                }
             }
             WebviewUpdate::Ready { .. }
             | WebviewUpdate::Title { .. }

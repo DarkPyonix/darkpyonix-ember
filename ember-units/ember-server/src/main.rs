@@ -668,7 +668,11 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::editor_settings::router(editor_settings))
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
-        .merge(ember_server::api::tools::router(store_for_tools, mcp.clone()))
+        .merge(ember_server::api::tools::router_with_integrations(
+            store_for_tools,
+            mcp.clone(),
+            ember_server::api::integration_cards::Provisioning::from_data_dir(&data_dir)?,
+        ))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))

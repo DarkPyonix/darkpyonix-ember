@@ -57,7 +57,7 @@ node-client = [
 # The node work wire: the protobuf schema in proto/work.proto and its framing (SPEC FR-X9a..FR-X9g).
 # The schema is compiled with no protoc binary: protox parses it in Rust and prost-build generates
 # the types from the descriptors it returns.
-work = ["dep:anyhow", "dep:serde_json", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
+work = ["dep:anyhow", "dep:serde_json", "dep:sha2", "dep:prost", "dep:zstd", "dep:prost-build", "dep:protox"]
 
 [dependencies]
 async-trait = "0.1"
@@ -75,7 +75,7 @@ tracing = "0.1"
 # dial-back, the public punch driver (letify_link::driver) that runs every punch, and with the
 # `signal` feature the client of letify's signalling Worker (letify_link::signal), an auxiliary
 # punch rendezvous (owner, 2026-11-23).
-letify-link = { version = "=3.0.7", optional = true, features = ["relay", "signal"] }
+letify-link = { version = "=3.1.0", optional = true, features = ["relay", "signal"] }
 # The hub's pkarr directory over HTTP (`letify`) and the hub client (`hub`), one client
 # setting for both. `json` is what the hub client adds.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
@@ -88,7 +88,8 @@ serde_json = { version = "1", optional = true }
 
 # The hub client (`hub`).
 base64 = { version = "0.22", optional = true }
-# File transfer (`transfer`) and the enrol seal's HKDF-SHA256 (`node-proto`).
+# File transfer (`transfer`), the enrol seal's HKDF-SHA256 (`node-proto`) and the hash of a VSIX
+# sent with the editor settings (`editor_config`, SPEC FR-W6).
 sha2 = { version = "0.10", optional = true }
 # The node work wire (`work`); zstd compresses its frames (SPEC FR-X9f).
 prost = { version = "0.14", optional = true }

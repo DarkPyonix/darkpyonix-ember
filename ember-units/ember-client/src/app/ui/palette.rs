@@ -135,11 +135,10 @@ fn char_matches(q: char, t: char) -> bool {
     if q == t {
         return true;
     }
-    if let Some(ch) = choseong_of(t) {
-        if q == ch {
+    if let Some(ch) = choseong_of(t)
+        && q == ch {
             return true;
         }
-    }
     false
 }
 
@@ -165,10 +164,10 @@ fn best_match(query: &[char], title: &[char]) -> Option<(i32, Vec<usize>)> {
     // dp[i][j]: best score with query[i] matched at title[j]; from[i][j]: the position of query[i - 1].
     let mut dp = vec![vec![i32::MIN; n]; m];
     let mut from = vec![vec![usize::MAX; n]; m];
-    for j in 0..n {
-        if char_matches(query[0], lower[j]) {
+    for (j, &lc) in lower.iter().enumerate() {
+        if char_matches(query[0], lc) {
             let mut s = 1;
-            if starts_word(title, j) || is_choseong_match(query[0], lower[j]) {
+            if starts_word(title, j) || is_choseong_match(query[0], lc) {
                 s += WORD_START;
             }
             if j == 0 {
@@ -177,20 +176,20 @@ fn best_match(query: &[char], title: &[char]) -> Option<(i32, Vec<usize>)> {
             dp[0][j] = s - (j as i32).min(LEAD_PENALTY_CAP);
         }
     }
-    for i in 1..m {
-        for j in i..n {
-            if !char_matches(query[i], lower[j]) {
+    for (i, &qc) in query.iter().enumerate().skip(1) {
+        for (j, &lc) in lower.iter().enumerate().skip(i) {
+            if !char_matches(qc, lc) {
                 continue;
             }
             let mut best = i32::MIN;
             let mut best_k = usize::MAX;
-            for k in (i - 1)..j {
-                if dp[i - 1][k] == i32::MIN {
+            for (k, &prev) in dp[i - 1].iter().enumerate().take(j).skip(i - 1) {
+                if prev == i32::MIN {
                     continue;
                 }
                 let gap = (j - k - 1) as i32;
                 let link = if gap == 0 { RUN } else { -gap.min(GAP_PENALTY_CAP) };
-                let s = dp[i - 1][k] + link;
+                let s = prev + link;
                 if s > best {
                     best = s;
                     best_k = k;
@@ -198,7 +197,7 @@ fn best_match(query: &[char], title: &[char]) -> Option<(i32, Vec<usize>)> {
             }
             if best != i32::MIN {
                 let mut s = best + 1;
-                if starts_word(title, j) || is_choseong_match(query[i], lower[j]) {
+                if starts_word(title, j) || is_choseong_match(qc, lc) {
                     s += WORD_START;
                 }
                 dp[i][j] = s;
@@ -413,7 +412,7 @@ pub fn file_items(folder: &str, paths: &[String]) -> Vec<Item> {
             Item { payload: Payload::File(path.clone()), title, hint: String::new(), enabled: true }
         })
         .collect();
-    items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    items.sort_by_key(|a| a.title.to_lowercase());
     items
 }
 
@@ -458,11 +457,10 @@ pub fn prioritize_recent_files<'a>(folder: &str, files: &'a [Item], recent_paths
     }
     let mut result = recent_items;
     for item in files {
-        if let Payload::File(path) = &item.payload {
-            if matched_recent.contains(path) {
+        if let Payload::File(path) = &item.payload
+            && matched_recent.contains(path) {
                 continue;
             }
-        }
         result.push(item.clone());
     }
     Cow::Owned(result)
@@ -600,18 +598,15 @@ pub fn parse_path_line_suffix(query: &str) -> (&str, Option<(usize, Option<usize
         if path_part.is_empty() {
             return (query, None);
         }
-        if let Some((path_inner, line_part)) = path_part.rsplit_once(':') {
-            if let (Ok(line), Ok(col)) = (line_part.trim().parse::<usize>(), suffix.trim().parse::<usize>()) {
-                if line > 0 && col > 0 && !path_inner.trim().is_empty() {
+        if let Some((path_inner, line_part)) = path_part.rsplit_once(':')
+            && let (Ok(line), Ok(col)) = (line_part.trim().parse::<usize>(), suffix.trim().parse::<usize>())
+                && line > 0 && col > 0 && !path_inner.trim().is_empty() {
                     return (path_inner.trim(), Some((line, Some(col))));
                 }
-            }
-        }
-        if let Ok(line) = suffix.trim().parse::<usize>() {
-            if line > 0 {
+        if let Ok(line) = suffix.trim().parse::<usize>()
+            && line > 0 {
                 return (path_part.trim(), Some((line, None)));
             }
-        }
     }
     (query, None)
 }

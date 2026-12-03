@@ -339,11 +339,10 @@ async fn run_fake_management(mut server: DuplexStream, disk: FakeRemoteDisk, aut
                 }
                 ("remoteExtensionsScanner", "scanExtensions") => Ok(IpcValue::json(&json!([])).unwrap()),
                 ("remoteFilesystem", "watch") => {
-                    if let IpcValue::Array(args) = &body {
-                        if let Some(p) = args.get(2).and_then(|a| a.to_json()["path"].as_str().map(str::to_owned)) {
+                    if let IpcValue::Array(args) = &body
+                        && let Some(p) = args.get(2).and_then(|a| a.to_json()["path"].as_str().map(str::to_owned)) {
                             watched.lock().unwrap().push(p);
                         }
-                    }
                     Ok(IpcValue::Undefined)
                 }
                 ("remoteFilesystem", "unwatch") => Ok(IpcValue::Undefined),
@@ -357,12 +356,11 @@ async fn run_fake_management(mut server: DuplexStream, disk: FakeRemoteDisk, aut
                     let injected = disk.read_failures.lock().unwrap().pop_front();
                     let snapshot = disk.files.lock().unwrap().get(&path).cloned();
                     let gate = disk.read_gate.lock().unwrap().clone();
-                    if let Some(gate) = gate {
-                        if gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if let Some(gate) = gate
+                        && gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
                             gate.entered.notify_waiters();
                             gate.release.notified().await;
                         }
-                    }
                     if let Some(msg) = injected {
                         Err(json!({ "name": "IOError", "message": msg }))
                     } else {
@@ -374,12 +372,11 @@ async fn run_fake_management(mut server: DuplexStream, disk: FakeRemoteDisk, aut
                 }
                 ("remoteFilesystem", "writeFile") => {
                     let gate = disk.write_gate.lock().unwrap().clone();
-                    if let Some(gate) = gate {
-                        if gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if let Some(gate) = gate
+                        && gate.triggered.fetch_add(1, Ordering::SeqCst) == 0 {
                             gate.entered.notify_waiters();
                             gate.release.notified().await;
                         }
-                    }
                     let injected = disk.write_failures.lock().unwrap().pop_front();
                     if let Some(msg) = injected {
                         Err(json!({ "name": "IOError", "message": msg }))
@@ -1229,11 +1226,9 @@ async fn connect_interactive_session_ext(
                                             last_client_id = reply_frame.id;
                                             if let Ok(RpcMessage::ReplyOk { req, .. } | RpcMessage::ReplyErr { req, .. }) =
                                                 RpcMessage::decode(&reply_frame.data)
-                                            {
-                                                if req == req_id {
+                                                && req == req_id {
                                                     break;
                                                 }
-                                            }
                                         }
                                     }
                                     return;

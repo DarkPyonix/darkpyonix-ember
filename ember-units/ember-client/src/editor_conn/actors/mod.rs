@@ -196,7 +196,6 @@ mod tests {
         assert_eq!(dispatch(&mut actors, &unknown).unwrap(), None);
         let bad = request(main_thread_diagnostics::PROXY, "$clear", vec![]);
         assert!(dispatch(&mut actors, &bad).is_err());
-        drop(actors);
         assert_eq!(d.0, vec!["9 ts".to_string()]);
     }
 }

@@ -152,7 +152,7 @@ fn time_phrase(h: u32, m: u32) -> String {
         return "정오".into();
     }
     let period = if h < 12 { "오전" } else { "오후" };
-    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    let h12 = if h.is_multiple_of(12) { 12 } else { h % 12 };
     if m == 0 {
         format!("{period} {h12}시")
     } else {
@@ -184,11 +184,10 @@ pub fn describe_cron(expr: &str) -> String {
             None => custom(),
         };
     }
-    if f[0] == "0" && rest_any {
-        if let Some(n) = step(f[1]) {
+    if f[0] == "0" && rest_any
+        && let Some(n) = step(f[1]) {
             return format!("{n}시간마다");
         }
-    }
     let (Some(m), Some(h)) = (num(f[0]), num(f[1])) else {
         return custom();
     };
@@ -1130,8 +1129,6 @@ impl RoutineStore for LocalStore {
 // Server schedules (FR-A8)
 // ---------------------------------------------------------------------------------------------
 
-/// Runs fetched per routine for the history and the dashboard.
-const RUNS_SHOWN: usize = 20;
 /// The longest routine name taken from a prompt.
 const NAME_MAX: usize = 28;
 

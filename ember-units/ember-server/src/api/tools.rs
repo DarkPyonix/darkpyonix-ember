@@ -1,6 +1,7 @@
 //! Read the server's Tools catalogue and register command names for node work. A registered CLI
 //! runs on the server when a node terminal calls it ([`server_cli`], SPEC `FR-X8`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -14,6 +15,8 @@ use serde_json::json;
 
 use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
+
+use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
 
 pub(crate) mod access;
 pub mod server_cli;
@@ -32,10 +35,16 @@ CREATE TABLE tool_clis (
 );
 ";
 
+/// Existing CLI and skill rows have no installer-supplied recommendations.
+pub(crate) const CLI_SKILL_RECOMMENDATIONS_MIGRATION: &str = "
+ALTER TABLE tool_clis ADD COLUMN recommended_skills_json TEXT NOT NULL DEFAULT '[]';
+";
+
 #[derive(Clone)]
 struct Tools {
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
+    integrations: Arc<Provisioning>,
 }
 
 /// What a row of the CLI & Skill kind is (FR-S18): a command on the server or an agent skill.
@@ -74,13 +83,15 @@ struct RegisteredCli {
     command: String,
     server_path: Option<String>,
     version: Option<String>,
+    #[serde(default)]
+    recommended_skills: Vec<RecommendedSkill>,
 }
 
-#[derive(Serialize)]
-struct Integration {
-    id: &'static str,
-    name: &'static str,
-    status_path: &'static str,
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecommendedSkill {
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -112,11 +123,29 @@ struct Catalogue {
 }
 
 pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
+    router_with_integrations(
+        store,
+        mcp,
+        Provisioning::from_json("{}").expect("default provider configuration"),
+    )
+}
+
+pub fn router_with_integrations(
+    store: Arc<Store>,
+    mcp: Arc<McpRegistry>,
+    provisioning: Provisioning,
+) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
+        .route("/api/tools/integrations", post(register_integration))
+        .route("/api/tools/integrations/{id}/metrics", get(integration_metrics))
         .route("/api/tools/{kind}/{id}/access", put(update_access))
-        .with_state(Tools { store, mcp })
+        .with_state(Tools {
+            store,
+            mcp,
+            integrations: Arc::new(provisioning),
+        })
 }
 
 /// A Tools API error: small enough to return in a `Result` (clippy::result_large_err), and turned
@@ -150,9 +179,14 @@ fn storage_error(err: impl std::fmt::Display) -> ApiError {
 fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     let conn = store.conn();
     let mut query = conn.prepare(
-        "SELECT id, name, command, server_path, version, kind_detail FROM tool_clis ORDER BY id",
+        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json
+         FROM tool_clis ORDER BY id",
     )?;
     let rows = query.query_map([], |row| {
+        let recommendations: String = row.get(6)?;
+        let recommended_skills = serde_json::from_str(&recommendations).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+        })?;
         Ok(RegisteredCli {
             kind_detail: KindDetail::from_column(&row.get::<_, String>(5)?),
             id: row.get(0)?,
@@ -160,6 +194,7 @@ fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
             command: row.get(2)?,
             server_path: row.get(3)?,
             version: row.get(4)?,
+            recommended_skills,
         })
     })?;
     rows.collect()
@@ -173,14 +208,16 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     let mut mcp_servers = Vec::with_capacity(mcp_entries.len());
     for entry in mcp_entries {
         let policy = with_access(ToolKind::Mcp, &entry.id)?;
+        let transport = entry.transport.as_str();
+        let endpoint = entry.url.unwrap_or(entry.command);
         mcp_servers.push(WithAccess {
             state: (!entry.enabled).then_some("off"),
-            detail: Some(format!("stdio · {}", entry.command)),
+            detail: Some(format!("{transport} · {endpoint}")),
             entry: McpTool {
                 id: entry.id,
                 name: entry.name,
-                command: entry.command,
-                transport: "stdio",
+                command: endpoint,
+                transport,
                 enabled: entry.enabled,
                 scope: entry.scope,
             },
@@ -202,20 +239,54 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
             detail,
         });
     }
-    Ok(Json(Catalogue {
-        integrations: vec![WithAccess {
-            entry: Integration {
-                id: "github",
-                name: "GitHub",
-                status_path: "/api/integrations/github",
-            },
-            access: with_access(ToolKind::Integration, "github")?,
+    let entries = integration_cards::list(&conn).map_err(storage_error)?;
+    let mut integrations = Vec::with_capacity(entries.len() + 1);
+    for entry in std::iter::once(Integration::github())
+        .chain(entries.into_iter().map(RegisteredIntegration::into_public))
+    {
+        integrations.push(WithAccess {
+            access: with_access(ToolKind::Integration, &entry.id)?,
+            entry,
             state: None,
             detail: None,
-        }],
+        });
+    }
+    Ok(Json(Catalogue {
+        integrations,
         mcp_servers,
         clis: registered,
     }))
+}
+
+async fn register_integration(
+    State(tools): State<Tools>,
+    Json(mut entry): Json<RegisteredIntegration>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !entry.validate() || !tools.integrations.contains(&entry.connection, entry.provider) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "Invalid integration or unknown provider connection",
+        ));
+    }
+    if entry.id == "github" || !entry.insert(&tools.store.conn()).map_err(storage_error)? {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "Integration ID or connection already registered",
+        ));
+    }
+    Ok((StatusCode::CREATED, Json(entry.into_public())))
+}
+
+async fn integration_metrics(
+    State(tools): State<Tools>,
+    Path(id): Path<String>,
+) -> Result<Json<Metrics>, ApiError> {
+    let entry = integration_cards::get(&tools.store.conn(), &id)
+        .map_err(storage_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+    Ok(Json(tools.integrations.metrics(entry).await))
 }
 
 async fn update_access(
@@ -232,7 +303,12 @@ async fn update_access(
         ));
     }
     let exists = match kind {
-        ToolKind::Integration => id == "github",
+        ToolKind::Integration => {
+            id == "github"
+                || integration_cards::get(&tools.store.conn(), &id)
+                    .map_err(storage_error)?
+                    .is_some()
+        }
         ToolKind::Mcp => match tools.mcp.get(&id) {
             Ok(_) => true,
             Err(McpError::NotFound(_)) => false,
@@ -250,7 +326,9 @@ async fn update_access(
         return Err(error(StatusCode::NOT_FOUND, "not_found", "Tool not found"));
     }
     let actor = crate::editor_settings::caller_name(&ext);
-    let policy = access::update(&tools.store, kind, &id, change, &actor).map_err(storage_error)?;
+    let policy = access::update(&tools.store, kind, &id, change, &actor)
+        .map_err(storage_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
     if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
         // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
         tools.mcp.access_changed();
@@ -268,6 +346,7 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || punctuation.contains(&b))
     }
+    let mut recommendation_ids = HashSet::new();
     identifier(&cli.id, b"-_")
         && identifier(&cli.command, b"-_.")
         && text(&cli.name, 128)
@@ -281,6 +360,13 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
             .is_none_or(|version| text(version, 128))
         // A skill is a directory on the server (FR-S18), so it must name one.
         && (cli.kind_detail == KindDetail::Cli || cli.server_path.is_some())
+        && (cli.kind_detail == KindDetail::Cli || cli.recommended_skills.is_empty())
+        && cli.recommended_skills.len() <= 64
+        && cli.recommended_skills.iter().all(|skill| {
+            identifier(&skill.id, b"-_")
+                && text(&skill.name, 128)
+                && recommendation_ids.insert(skill.id.as_str())
+        })
 }
 
 async fn register_cli(
@@ -294,19 +380,21 @@ async fn register_cli(
             "Invalid registered CLI metadata",
         ));
     }
+    let recommendations = serde_json::to_string(&cli.recommended_skills).map_err(storage_error)?;
     let inserted = tools
         .store
         .conn()
         .execute(
-            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
             params![
                 cli.id,
                 cli.name,
                 cli.command,
                 cli.server_path,
                 cli.version,
-                cli.kind_detail.as_str()
+                cli.kind_detail.as_str(),
+                recommendations,
             ],
         )
         .map_err(storage_error)?;
@@ -319,4 +407,3 @@ async fn register_cli(
     }
     Ok((StatusCode::CREATED, Json(cli)))
 }
-

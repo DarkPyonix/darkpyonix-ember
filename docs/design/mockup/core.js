@@ -302,6 +302,8 @@ var Ember=window.Ember=window.Ember||{};
 Ember.screens=Ember.screens||{};
 Ember.data=D;
 Ember.__press={pressTarget:pressTarget,ripple:ripple,pressStart:pressStart,selector:PRESS_SEL};
+/* 설정 sheet: 로그인할 때 Ember 시작 (FR-P8 (4b), #1259), on by default */
+function settingsSheet(){var on=lsGet("ember.loginStart","1")==="1"; sheet('<div class="sheet-h"><b class="sheet-t">설정</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><div class="list-row" style="cursor:default"><div class="tile">'+I("refresh")+'</div><div class="col spacer" style="min-width:0"><span class="t">로그인할 때 Ember 시작</span><span class="s">재부팅한 뒤에도 세션과 창이 다시 열립니다</span></div><button class="switch'+(on?" on":"")+'" data-act="loginstart" role="switch" aria-checked="'+on+'" aria-label="로그인할 때 Ember 시작"></button></div>',"setmodal")}
 function screenName(){return document.body.dataset.screen}
 function curScreen(){return Ember.screens[screenName()]||{}}
 document.addEventListener("click",function(e){
@@ -318,7 +320,8 @@ document.addEventListener("click",function(e){
   else if(act==="side") toggleSide();
   else if(act==="dash"){ if(Ember.dash&&screenName()==="home") Ember.dash.toggle(); else location.href="home.html#dash"}
   else if(act==="pmenu"){a.parentNode.classList.toggle("open")}
-  else if(act==="settings") toast("설정 (데모)");
+  else if(act==="settings") settingsSheet();
+  else if(act==="loginstart"){var lo=lsGet("ember.loginStart","1")!=="1"; lsSet("ember.loginStart",lo?"1":"0"); a.classList.toggle("on",lo); a.setAttribute("aria-checked",String(lo)); toast(lo?"로그인할 때 Ember를 시작합니다":"로그인할 때 Ember를 시작하지 않습니다")}
   else if(act==="closemodal"){var md=$(".modal"); if(md){if(sc.onModalClose) sc.onModalClose(md); md.remove()}}
   else if(act==="attach") toast("파일 첨부 (데모)");
   else if(act==="newin") newSession(a.dataset.pid,"");

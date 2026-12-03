@@ -97,7 +97,7 @@ pub struct SessionDto {
 /// host said `$sessionCached` for it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionRef {
-    Full(SessionDto),
+    Full(Box<SessionDto>),
     Id(String),
 }
 

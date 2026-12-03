@@ -1035,14 +1035,13 @@ impl SessionCore {
         let Some(doc) = self.docs.get(key) else { return };
         let disk = doc.disk_widget_text();
         let mut conflict = false;
-        if let Some(base) = base.map(|b| b.replace("\r\n", "\n")) {
-            if disk != base {
+        if let Some(base) = base.map(|b| b.replace("\r\n", "\n"))
+            && disk != base {
                 if normalized == base {
                     return;
                 }
                 conflict = normalized != disk;
             }
-        }
         if doc.widget_text() != normalized {
             self.replace_doc(key, |doc, generation| doc.restore(&normalized, generation));
             self.announce_buffer_state(key);
@@ -1091,11 +1090,10 @@ impl SessionCore {
                 self.cancel(vec![t]);
             }
         }
-        if let Some(sem) = self.semantic.remove(&key) {
-            if let Some((handle, result_id)) = sem.last_result {
+        if let Some(sem) = self.semantic.remove(&key)
+            && let Some((handle, result_id)) = sem.last_result {
                 self.rpc(exthost::release_document_semantic_tokens(handle, result_id));
             }
-        }
         self.semantic_due.remove(&key);
         let sem_inflight: Vec<(String, i64)> = self.semantic_inflight.keys().filter(|(d, _)| *d == key).cloned().collect();
         for k in sem_inflight {
@@ -1211,11 +1209,10 @@ impl SessionCore {
         // Monaco hides the hover on typing.
         let (tokens, shown) = self.hover.end_for(key);
         self.cancel(tokens);
-        if shown.is_some() {
-            if let Some(uri) = self.uri_of(key) {
+        if shown.is_some()
+            && let Some(uri) = self.uri_of(key) {
                 self.ui(SessionUpdate::HoverHidden { uri });
             }
-        }
         self.inline_after_change(key, range, text);
         let delay = self.opts.codelens_debounce;
         self.schedule_codelens(key, delay);
@@ -1301,11 +1298,10 @@ impl SessionCore {
         if let Some(key) = had_anchor_doc {
             self.touched.insert(key);
         }
-        if let Some(key) = shown {
-            if let Some(uri) = self.uri_of(&key) {
+        if let Some(key) = shown
+            && let Some(uri) = self.uri_of(&key) {
                 self.ui(SessionUpdate::HoverHidden { uri });
             }
-        }
     }
 
     // ---- line ending, encoding, language (FR-L31.7) --------------------------------------------
@@ -1888,11 +1884,10 @@ impl SessionCore {
             return;
         }
         let prev = self.semantic.get_mut(&key).and_then(|s| s.last_result.take());
-        if let Some((prev_handle, prev_id)) = prev {
-            if prev_id > 0 {
+        if let Some((prev_handle, prev_id)) = prev
+            && prev_id > 0 {
                 self.rpc(exthost::release_document_semantic_tokens(prev_handle, prev_id));
             }
-        }
         let entry = self.semantic.entry(key.clone()).or_default();
         entry.version = version;
         entry.runs = runs;
@@ -1963,24 +1958,22 @@ impl SessionCore {
             }
             RegistryChange::Unregistered { handle, kind: KindTag::InlineCompletions } => {
                 for k in keys {
-                    if let Some(st) = self.inline.get_mut(&k) {
-                        if st.ghost.as_ref().is_some_and(|g| g.item.handle == handle) {
+                    if let Some(st) = self.inline.get_mut(&k)
+                        && st.ghost.as_ref().is_some_and(|g| g.item.handle == handle) {
                             st.ghost = None;
                             self.touched.insert(k);
                         }
-                    }
                 }
             }
             RegistryChange::InlineCompletionsChanged { .. } => {
                 if !self.opts.inline_completions {
                     return;
                 }
-                if let Some(k) = self.active.clone() {
-                    if let (Some(delay), Some(pos)) = (self.inline_delay(&k), self.docs.get(&k).and_then(OpenDocument::cursor)) {
+                if let Some(k) = self.active.clone()
+                    && let (Some(delay), Some(pos)) = (self.inline_delay(&k), self.docs.get(&k).and_then(OpenDocument::cursor)) {
                         let now = self.now;
                         self.inline.entry(k).or_default().schedule(now, delay, pos, false);
                     }
-                }
             }
             _ => {}
         }
@@ -2025,11 +2018,10 @@ impl SessionCore {
         match p {
             Pending::CodeLens { doc, handle, version } => self.on_codelens_reply(token, doc, handle, version, result),
             Pending::CodeLensResolve { doc, handle, serial, index } => {
-                if let Ok(v) = result {
-                    if self.lenses.resolved(&doc, handle, serial, index, &v) {
+                if let Ok(v) = result
+                    && self.lenses.resolved(&doc, handle, serial, index, &v) {
                         self.touched.insert(doc);
                     }
-                }
             }
             Pending::Folding { doc, handle, version } => self.on_folding_reply(token, doc, handle, version, result),
             Pending::SemanticTokens { doc, handle, version } => self.on_semantic_reply(token, doc, handle, version, result),
@@ -2365,13 +2357,12 @@ impl SessionCore {
                 }
                 // The buffer takes the new text only now that it is on disk, and only if nobody typed meanwhile;
                 // otherwise the watcher reports the change like any other.
-                if let Some((version, text)) = write.open {
-                    if self.docs.get(&write.key).is_some_and(|d| d.ext_version() == version) {
+                if let Some((version, text)) = write.open
+                    && self.docs.get(&write.key).is_some_and(|d| d.ext_version() == version) {
                         self.reset_doc(&write.key, &text, None);
                         self.ui(SessionUpdate::Dirty { uri: uri.clone(), dirty: false });
                         self.ui(SessionUpdate::Saved { uri: uri.clone() });
                     }
-                }
                 self.replace_file_done(write.id);
             }
             Err(e) => {
@@ -2400,11 +2391,10 @@ impl SessionCore {
             }
             None => false,
         };
-        if finished {
-            if let Some(job) = self.replaces.remove(&id) {
+        if finished
+            && let Some(job) = self.replaces.remove(&id) {
                 self.ui(SessionUpdate::ReplaceDone { id, report: job.report });
             }
-        }
     }
 
     // ---- syntax highlighting ------------------------------------------------------------------
@@ -2538,11 +2528,10 @@ impl SessionCore {
             self.rpc(exthost::release_code_lenses(handle, cache_id));
         }
         self.textmate_runs.remove(key);
-        if let Some(sem) = self.semantic.remove(key) {
-            if let Some((handle, result_id)) = sem.last_result {
+        if let Some(sem) = self.semantic.remove(key)
+            && let Some((handle, result_id)) = sem.last_result {
                 self.rpc(exthost::release_document_semantic_tokens(handle, result_id));
             }
-        }
         let fold_inflight: Vec<(String, i64)> = self.folding_inflight.keys().filter(|(d, _)| d == key).cloned().collect();
         for k in fold_inflight {
             if let Some(t) = self.folding_inflight.remove(&k) {
@@ -2652,8 +2641,8 @@ impl SessionCore {
                 });
             }
             self.ids.retain(IdSpace::HoverAnchor, &key, &live_hover);
-            if let Some(g) = self.inline.get(&key).and_then(|s| s.ghost.as_ref()) {
-                if !g.text.is_empty() {
+            if let Some(g) = self.inline.get(&key).and_then(|s| s.ghost.as_ref())
+                && !g.text.is_empty() {
                     decorations.push(Decoration {
                         id: g.id,
                         version,
@@ -2664,7 +2653,6 @@ impl SessionCore {
                         text: g.text.clone(),
                     });
                 }
-            }
             decorations.sort_by(|a, b| a.range.cmp(&b.range).then(a.kind.cmp(&b.kind)).then(a.id.cmp(&b.id)));
             let (uri, generation) = (doc.uri.clone(), doc.generation());
             self.out.push(Effect::Ui(SessionUpdate::Decorations { uri, generation, decorations }));

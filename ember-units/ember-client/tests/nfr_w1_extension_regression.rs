@@ -413,12 +413,11 @@ async fn nfr_w1_regression_client() {
         println!("[regress-client] {} protocol gap(s) recorded in {}", all.0.len(), path.display());
         std::fs::write(&path, format!("{:#}\n", all.to_json())).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     }
-    if per_extension {
-        if let Some(path) = std::env::var_os("OSE_REGRESS_GAPS_BY_EXTENSION").map(PathBuf::from) {
+    if per_extension
+        && let Some(path) = std::env::var_os("OSE_REGRESS_GAPS_BY_EXTENSION").map(PathBuf::from) {
             println!("[regress-client] per-session records of {} session(s) in {}", by_label.len(), path.display());
             std::fs::write(&path, format!("{:#}\n", Value::Object(by_label))).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
         }
-    }
     assert!(
         lost_in.is_none(),
         "the connection to the OSE was lost in session {lost_in:?} before the settle time ended; the log comparison would not be trustworthy"

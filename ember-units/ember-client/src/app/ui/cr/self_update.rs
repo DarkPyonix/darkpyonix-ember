@@ -4,7 +4,6 @@
 
 #![allow(non_snake_case)]
 
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, TypeRole};
 

@@ -642,11 +642,10 @@ impl SessionCore {
             Err(failure) => job.summary.failures.push(failure),
         }
         job.remaining = job.remaining.saturating_sub(1);
-        if job.remaining == 0 {
-            if let Some(job) = self.lang.edit_jobs.remove(&id) {
+        if job.remaining == 0
+            && let Some(job) = self.lang.edit_jobs.remove(&id) {
                 self.lang_ui(LanguageUpdate::WorkspaceEditApplied { feature: job.feature, summary: job.summary });
             }
-        }
     }
 
     /// `MainThreadBulkEdits.$tryApplyWorkspaceEdit(dto, undoRedoGroupId?, isRefactoring?)` →
@@ -812,11 +811,10 @@ impl SessionCore {
         if self.lang.signature.as_ref().is_some_and(|s| s.doc == key) {
             self.lang_release_signature();
         }
-        if tell {
-            if let Some(uri) = self.uri_of(key) {
+        if tell
+            && let Some(uri) = self.uri_of(key) {
                 self.lang_ui(LanguageUpdate::SignatureHelp { uri, help: None });
             }
-        }
     }
 
     // ---- document symbols -----------------------------------------------------------------------

@@ -67,11 +67,10 @@ pub enum SaveTrigger {
 /// file changed on disk (the person chooses first, as Code-OSS's save conflict) or was deleted (an
 /// auto-save does not bring a deleted file back) is left alone.
 pub fn should_auto_save(mode: AutoSave, trigger: SaveTrigger, dirty: bool, external: Option<ExternalChange>) -> bool {
-    let wanted = match (mode, trigger) {
-        (AutoSave::AfterDelay, SaveTrigger::Delay) => true,
-        (AutoSave::OnFocusChange, SaveTrigger::FocusChange) => true,
-        _ => false,
-    };
+    let wanted = matches!(
+        (mode, trigger),
+        (AutoSave::AfterDelay, SaveTrigger::Delay) | (AutoSave::OnFocusChange, SaveTrigger::FocusChange)
+    );
     wanted && dirty && external.is_none()
 }
 
@@ -567,22 +566,18 @@ pub mod view {
             if !TIMER.with(|t| t.borrow_mut().fire(&path, seq)) || connection_lost(s) {
                 continue;
             }
-            if let Some((_, _, dirty, external)) = doc_state(s, &path) {
-                if should_auto_save(mode, SaveTrigger::Delay, dirty, external) {
+            if let Some((_, _, dirty, external)) = doc_state(s, &path)
+                && should_auto_save(mode, SaveTrigger::Delay, dirty, external) {
                     send_save(s, &path);
                 }
-            }
         }
         let previous = LAST_CURRENT.with(|l| l.replace(current.map(str::to_owned)));
-        if let Some(previous) = previous.filter(|p| Some(p.as_str()) != current) {
-            if !connection_lost(s) {
-                if let Some((_, _, dirty, external)) = doc_state(s, &previous) {
-                    if should_auto_save(mode, SaveTrigger::FocusChange, dirty, external) {
+        if let Some(previous) = previous.filter(|p| Some(p.as_str()) != current)
+            && !connection_lost(s)
+                && let Some((_, _, dirty, external)) = doc_state(s, &previous)
+                    && should_auto_save(mode, SaveTrigger::FocusChange, dirty, external) {
                         send_save(s, &previous);
                     }
-                }
-            }
-        }
         if let Some((path, result)) = compare {
             let mut sig = ui().compare;
             let waiting = matches!(sig.read().as_ref(), Some(CompareView::Loading { path: p }) if *p == path);

@@ -66,7 +66,6 @@ const BRANCH_NOT_REPO: &str = "git 저장소가 아닙니다";
 const BRANCH_FAILED: &str = "확인하지 못했습니다";
 const PR_LOADING: &str = "불러오는 중입니다";
 const PR_NONE_OPEN: &str = "열린 풀 리퀘스트가 없습니다";
-const TIMELINE_TITLE: &str = "에이전트 소통 타임라인";
 
 /// Every sentence this screen shows, checked for plain "~다" endings (NFR-L4).
 /// The summary line of the agent-to-agent timeline card. The figures are demo data; a real
@@ -1059,7 +1058,7 @@ pub enum PaneMove {
 }
 
 /// Swap `id` with its neighbour. False when it is at that end or not in the list.
-pub fn move_pane(order: &mut Vec<String>, id: &str, dir: PaneMove) -> bool {
+pub fn move_pane(order: &mut [String], id: &str, dir: PaneMove) -> bool {
     let Some(i) = order.iter().position(|x| x == id) else {
         return false;
     };
@@ -1855,7 +1854,7 @@ pub fn token_rows(demo: bool, members: &[Member]) -> Vec<TokenRow> {
         .enumerate()
         .map(|(i, m)| TokenRow { member: m.clone(), k: SAMPLE[i % SAMPLE.len()] })
         .collect();
-    rows.sort_by(|a, b| b.k.cmp(&a.k));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.k));
     rows
 }
 
@@ -2112,8 +2111,10 @@ mod tests {
         use crate::app::prefs::{Prefs, load, save};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
-        let mut p = Prefs::default();
-        p.session_view = Some(SessionView::Single.key().to_string());
+        let mut p = Prefs {
+            session_view: Some(SessionView::Single.key().to_string()),
+            ..Default::default()
+        };
         let mut panes = ProjectPanes::default();
         panes.add_tab(&[strings(&["a", "b"])]);
         panes.select(1);

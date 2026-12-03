@@ -186,8 +186,8 @@ pub fn section_model(load: &Load<UsageSummary>, today: &str, window: usize) -> S
             None => agents.push((a.agent.clone(), a.total_tokens)),
         }
     }
-    agents.sort_by(|a, b| b.1.cmp(&a.1));
-    let share = |n: u64| if input + output == 0 { "-".to_string() } else { format!("{}%", (n * 100 + (input + output) / 2) / (input + output)) };
+    agents.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let share = |n: u64| match (n * 100 + (input + output) / 2).checked_div(input + output) { Some(pct) => format!("{pct}%"), None => "-".to_string() };
     let mean = total / rows.len().max(1) as u64;
     let today_value = today_tokens(s, today);
     SectionModel {

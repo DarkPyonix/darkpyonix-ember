@@ -2,7 +2,7 @@
 name = "ember-platform"
 version = "0.1.0"
 edition = "2021"
-description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, the console, commands (piped or under a PTY), filesystem kind and hashes, environment, listening ports, machine counters, the served filesystem with its FUSE and ProjFS front ends, keychain, self-update, IDE window"
+description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, the console, commands (piped or under a PTY), filesystem kind and hashes, environment, listening ports, machine counters, the served filesystem with its FUSE and ProjFS front ends, keychain, self-update, IDE window, login item"
 license = "Apache-2.0"
 
 [lib]
@@ -33,6 +33,10 @@ self-update = ["dep:velopack"]
 # The native parts of the standalone IDE window (title bar, the webview's parent). Only
 # ember-client's `ide-webview` feature turns it on (SPEC NFR-L2: no webview by default).
 webview = ["dep:tao", "dep:wry"]
+# Starting the app at login (SPEC FR-P8 (4b), #1259): a LaunchAgent on macOS, the `Run` value of
+# the user's registry on Windows (through `windows-sys`), an XDG autostart entry on Linux.
+# ember-client takes it.
+login-item = ["dep:windows-sys"]
 # A short socket directory inside the repository for tests (SPEC FR-D3a,
 # `test_support::ScratchSocketDir`). Units turn it on in their dev-dependencies only.
 test-support = []
@@ -65,13 +69,13 @@ fuser = { version = "0.18", optional = true }
 velopack = { version = "1.2.161", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
 
-# The console of the `console` module (`host`, SPEC FR-X8) and the ProjFS types (`projfs`) on
-# Windows. The version ember-node uses.
+# The console of the `console` module (`host`, SPEC FR-X8), the ProjFS types (`projfs`) and the
+# `Run` value of `login_item` (FR-P8 (4b)) on Windows. The version ember-node uses.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"], optional = true }
 
 [dev-dependencies]
-ember-platform = { path = ".", features = ["test-support"] }
+ember-platform = { path = ".", features = ["test-support", "login-item"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

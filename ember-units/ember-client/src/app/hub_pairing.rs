@@ -167,11 +167,10 @@ fn relay_of(record: &AddressRecord) -> Option<String> {
 /// [`HubPairError::Removed`].
 fn on_hub_error(e: HubError, file: Option<&RegistrationFile>) -> HubPairError {
     if e.is_revocation() {
-        if let Some(f) = file {
-            if let Err(io) = f.mark_revoked() {
+        if let Some(f) = file
+            && let Err(io) = f.mark_revoked() {
                 tracing::warn!("recording the hub removal in {}: {io}", f.path().display());
             }
-        }
         HubPairError::Removed
     } else {
         HubPairError::Hub(e)

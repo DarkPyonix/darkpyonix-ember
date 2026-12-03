@@ -430,7 +430,7 @@ mod tests {
         let s = q("q0", false, true, true);
         // A secret question takes no pick and no text, and cannot be submitted from here.
         let d = set_other(toggle(QuestionDraft::default(), &s, "red"), &s, "hunter2");
-        assert!(values_of(&s, &d).is_empty() && !can_submit(&[s.clone()], &d));
+        assert!(values_of(&s, &d).is_empty() && !can_submit(std::slice::from_ref(&s), &d));
         assert!(has_secret(&[s]));
         // The draft of an ordinary question never prints a value either.
         let o = q("q1", false, false, true);

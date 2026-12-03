@@ -131,7 +131,7 @@ pub fn strip_arrow_enabled(offset: f32, max_offset: f32, dir: f32) -> bool {
 
 /// Cells that fill the last row of a grid so every card keeps the same width.
 pub fn row_padding(items: usize, columns: usize) -> usize {
-    if columns == 0 || items % columns == 0 {
+    if columns == 0 || items.is_multiple_of(columns) {
         0
     } else {
         columns - items % columns
@@ -2000,7 +2000,7 @@ mod tests {
         }
         assert!(!part_supported(SettingsPart::Links));
         assert_eq!(SOON, "준비 중입니다");
-        assert!(SETTINGS_SAVE_AVAILABLE);
+        const { assert!(SETTINGS_SAVE_AVAILABLE) };
     }
 
     fn server_project() -> Project {

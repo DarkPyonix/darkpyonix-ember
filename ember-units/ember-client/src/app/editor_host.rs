@@ -330,7 +330,7 @@ async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc
         if capped {
             break;
         }
-        if visited % INDEX_PUBLISH_EVERY == 0 {
+        if visited.is_multiple_of(INDEX_PUBLISH_EVERY) {
             let mut state = shared.lock().unwrap();
             if state.index_generation != generation {
                 return;
@@ -989,7 +989,8 @@ mod tests {
             server_url: String::new(),
             computer: String::new(),
             relay: String::new(),
-            vscode_session: String::new(),
+            session: String::new(),
+            vscode: false,
         };
 
         // Same server (localhost vs 127.0.0.1) in two different folders shares one StorageHub.
@@ -1019,7 +1020,8 @@ mod tests {
             server_url: "https://Ember.Example.com/".into(),
             computer: computer.into(),
             relay: format!("/api/computers/{computer}/ide/relay/1"),
-            vscode_session: String::new(),
+            session: String::new(),
+            vscode: false,
         };
         let r1 = session_config_for(&make_relay("mac-mini", "/a"), &pool).storage_hub.unwrap();
         let r2 = session_config_for(&make_relay("MAC-MINI", "/b"), &pool).storage_hub.unwrap();

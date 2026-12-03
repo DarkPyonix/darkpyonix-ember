@@ -221,11 +221,10 @@ impl Server {
             .stderr(Stdio::null())
             .status()
             .is_ok();
-        if !ok {
-            if let Some(c) = self.child.as_mut() {
+        if !ok
+            && let Some(c) = self.child.as_mut() {
                 let _ = c.kill();
             }
-        }
     }
 
     /// SIGTERM the group, wait up to 10 s, then SIGKILL. Returns the launcher's exit status.
@@ -812,11 +811,10 @@ async fn live_ose_end_to_end() {
             let files: Vec<(String, UriComponents)> = outputs.lock().unwrap_or_else(|e| e.into_inner()).loggers.clone();
             for (name, f) in files {
                 let f = if f.scheme == "file" { UriComponents::remote(&authority, &f.path) } else { f };
-                if let Ok(bytes) = fs.read_file(&f).await {
-                    if !bytes.is_empty() {
+                if let Ok(bytes) = fs.read_file(&f).await
+                    && !bytes.is_empty() {
                         return (name, bytes);
                     }
-                }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

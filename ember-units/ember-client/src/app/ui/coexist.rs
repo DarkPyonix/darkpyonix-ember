@@ -269,9 +269,9 @@ impl SharedUi {
     /// The shell composes a window for it. An editor already open on the same project, folder
     /// and computer is brought forward instead of opening a second window.
     pub fn open_editor_connection(&self, c: crate::app::ide::EditorConnection) {
-        // The VS Code target travels as the session whose launch the button asks for (SPEC
-        // FR-E10, FR-W4c (1c)).
-        let mut target = EditorTarget {
+        // The VS Code target travels as a flag on the session whose launch the button asks for
+        // (SPEC FR-E10, FR-W4c (1c)).
+        let target = EditorTarget {
             project: c.project,
             folder: c.folder,
             endpoint: c.endpoint.unwrap_or_default(),
@@ -280,15 +280,14 @@ impl SharedUi {
             server_url: c.server_url.unwrap_or_default(),
             computer: c.computer.unwrap_or_default(),
             relay: c.relay.unwrap_or_default(),
-            ..Default::default()
+            session: c.session,
+            vscode: c.vscode.is_some(),
         };
-        if let Some(crate::app::ide::VsCodeFallback::Start { session }) = c.vscode {
-            target.vscode_session = session;
-        }
         self.open_editor_target(target);
     }
 
-    /// Adds an editor for `target`, or raises the one already showing it. Returns its key.
+    /// Adds an editor for `target`, or raises the one already showing it. Returns its key. A new
+    /// window is recorded, so it opens again at the next start (FR-P8 (3)).
     pub fn open_editor_target(&self, target: EditorTarget) -> u64 {
         let mut editors = self.editors.get_untracked();
         if let Some(open) = editors.iter_mut().find(|e| e.shows(&target)) {
@@ -297,6 +296,7 @@ impl SharedUi {
             self.editors.set(editors);
             return key;
         }
+        crate::app::open_windows::record(crate::app::open_windows::WindowEntry::of_editor(&target, crate::app::open_windows::now_ms()));
         let editor = OpenEditor::new(target);
         let key = editor.key;
         editors.push(editor);
@@ -321,12 +321,17 @@ impl SharedUi {
 
     /// Close the editor `key`: its unsaved buffers are written to its backup first (hot exit,
     /// FR-L31.6a), then the shell stops composing its window, which drops its tree. Never ends
-    /// the process.
+    /// the process. Every caller is a close by the user (the window's close button, 에디터 닫기),
+    /// so the window is forgotten and does not open again at the next start (FR-P8 (3)); a quit
+    /// never comes here and keeps the record.
     pub fn close_editor_key(&self, key: u64) {
         if let Some(window) = open_editors::window_of(key) {
             crate::app::editor_backup::flush_window(window);
         }
         let mut editors = self.editors.get_untracked();
+        if let Some(closed) = editors.iter().find(|e| e.key == key) {
+            crate::app::open_windows::forget(&crate::app::open_windows::WindowEntry::of_editor(&closed.target, 0).key());
+        }
         let before = editors.len();
         editors.retain(|e| e.key != key);
         if editors.len() != before {
@@ -382,7 +387,6 @@ mod tests {
     use super::*;
     use compose_rust::protocol::{decode_batch, Mutation};
     use compose_rust::schema::PropertyKind;
-    use compose_rust::ui as cu;
     use compose_rust::{Host, Recomposer};
 
     #[test]
@@ -397,10 +401,11 @@ mod tests {
             server_url: Some("http://srv:1".into()),
             computer: Some("node-a".into()),
             relay: Some("/api/computers/node-a/ide/relay/l1".into()),
+            session: "s1".into(),
             vscode: Some(crate::app::ide::VsCodeFallback::Start { session: "s1".into() }),
         });
         let target = ui.editors.get_untracked().last().expect("an editor").target.clone();
-        assert_eq!(target.vscode_session, "s1");
+        assert_eq!((target.session.as_str(), target.vscode), ("s1", true));
         assert_eq!(target.relay, "/api/computers/node-a/ide/relay/l1");
         assert_eq!((target.server_url.as_str(), target.computer.as_str()), ("http://srv:1", "node-a"));
         assert_eq!(target.endpoint, "");
@@ -537,10 +542,10 @@ mod tests {
     #[test]
     fn shared_live_bumps_recompose_compose_rust_tree() {
         let live = SharedLive::new();
-        let launcher = live.launcher.clone();
+        let launcher = live.launcher;
 
         let mut host = Host::new(move || {
-            let launcher = launcher.clone();
+            let launcher = launcher;
             Box::new(Recomposer::new(move || {
                 let rev = launcher.get();
                 { use ::compose_rust::ui::Text; Text!(format!("rev:{rev}")) };

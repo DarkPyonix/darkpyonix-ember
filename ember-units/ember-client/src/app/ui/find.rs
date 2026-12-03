@@ -240,11 +240,10 @@ pub fn cached_doc_matches<'a>(
         options,
     };
     DOC_LAST.with(|last| {
-        if let Some((k, v)) = last.borrow().as_ref() {
-            if *k == key {
+        if let Some((k, v)) = last.borrow().as_ref()
+            && *k == key {
                 return v.clone();
             }
-        }
         let text = get_text();
         let found = find_matches_capped(text, query, options);
         *last.borrow_mut() = Some((key, found.clone()));
@@ -263,11 +262,10 @@ pub fn cached_matches(text: &str, query: &str, options: FindOptions) -> (Vec<Mat
     text.hash(&mut hasher);
     let key: Key = (hasher.finish(), text.len(), query.to_string(), options);
     LAST.with(|last| {
-        if let Some((k, v)) = last.borrow().as_ref() {
-            if *k == key {
+        if let Some((k, v)) = last.borrow().as_ref()
+            && *k == key {
                 return v.clone();
             }
-        }
         let found = find_matches_capped(text, query, options);
         *last.borrow_mut() = Some((key, found.clone()));
         found
@@ -365,20 +363,16 @@ pub fn find_nav_match(
         next_match(matches, from, forward).and_then(|i| matches.get(i).copied())
     } else {
         if forward {
-            if let Some(last) = matches.last() {
-                if from <= (last.line, last.start) {
-                    if let Some(i) = matches.iter().position(|m| (m.line, m.start) >= from) {
+            if let Some(last) = matches.last()
+                && from <= (last.line, last.start)
+                    && let Some(i) = matches.iter().position(|m| (m.line, m.start) >= from) {
                         return Some(matches[i]);
                     }
-                }
-            }
-        } else if let (Some(first), Some(last)) = (matches.first(), matches.last()) {
-            if from >= (first.line, first.end) && from <= (last.line, last.end) {
-                if let Some(i) = matches.iter().rposition(|m| (m.line, m.end) <= from) {
+        } else if let (Some(first), Some(last)) = (matches.first(), matches.last())
+            && from >= (first.line, first.end) && from <= (last.line, last.end)
+                && let Some(i) = matches.iter().rposition(|m| (m.line, m.end) <= from) {
                     return Some(matches[i]);
                 }
-            }
-        }
         scan_match(text, query, options, from, forward)
     }
 }

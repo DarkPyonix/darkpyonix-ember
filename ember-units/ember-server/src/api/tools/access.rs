@@ -174,9 +174,19 @@ pub(crate) fn update(
     id: &str,
     change: AccessChange,
     actor: &str,
-) -> anyhow::Result<AccessPolicy> {
+) -> anyhow::Result<Option<AccessPolicy>> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
+    if let AccessChange::Session { id, .. } = &change {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+    }
     let mut policy = read(&tx, kind, id)?;
     let before = serde_json::to_string(&policy)?;
     change.apply(&mut policy);
@@ -194,7 +204,7 @@ pub(crate) fn update(
         )?;
     }
     tx.commit()?;
-    Ok(policy)
+    Ok(Some(policy))
 }
 
 #[cfg(test)]

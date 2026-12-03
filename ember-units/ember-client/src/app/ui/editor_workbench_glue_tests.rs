@@ -41,7 +41,8 @@ fn target() -> EditorTarget {
         server_url: String::new(),
         computer: String::new(),
         relay: String::new(),
-        vscode_session: String::new(),
+        session: String::new(),
+        vscode: false,
     }
 }
 
@@ -569,7 +570,7 @@ fn fr_e8_extension_webview_panel_lifecycle_and_messaging() {
     assert_eq!(page.attr(tab, "aria-selected").as_deref(), Some("true"));
 
     // Check that webview pane placeholder renders with title and WAITING_TEXT
-    let region = page.find_where("the webview region", |id| {
+    let _region = page.find_where("the webview region", |id| {
         page.attr(id, "role").as_deref() == Some("region") && page.attr(id, "aria-label").as_deref() == Some("Markdown Preview")
     }).expect("webview region rendered in editor pane");
     assert!(page.text().contains("Markdown Preview"));
@@ -719,9 +720,12 @@ fn fr_l31_40_the_code_editor_box_is_the_pane_under_the_breadcrumb() {
     }
 }
 
+/// A laid-out box as `(x, y, width, height)`.
+type LayoutBox = (f32, f32, f32, f32);
+
 /// The page grid's and the status bar's boxes, as `(x, y, width, height)`, with the page laid out
 /// in a `width` by `height` viewport.
-fn page_and_bar_boxes(page: &mut Page, ed: NodeId, bar: NodeId, width: f32, height: f32) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+fn page_and_bar_boxes(page: &mut Page, ed: NodeId, bar: NodeId, width: f32, height: f32) -> (LayoutBox, LayoutBox) {
     let _ = page.dom.layout(width, height, 1.0);
     let list = page.dom.display_list().expect("laid out");
     let e = list.get(ed).expect("the page draws its background").rect;

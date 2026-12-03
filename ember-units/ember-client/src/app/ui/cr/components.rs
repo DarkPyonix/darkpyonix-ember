@@ -192,7 +192,7 @@ pub fn hover_layer(base: Color, target: Color, ink: Color) -> f32 {
 pub fn Clickable(
     modifier: Modifier,
     alignment: Alignment,
-    mut on_click: impl FnMut() + 'static,
+    on_click: impl FnMut() + 'static,
     content: impl FnOnce(),
 ) {
     ClickableOn(modifier, None, alignment, on_click, content);
@@ -204,14 +204,14 @@ pub fn ClickableOn(
     modifier: Modifier,
     fill: Option<Color>,
     alignment: Alignment,
-    mut on_click: impl FnMut() + 'static,
+    on_click: impl FnMut() + 'static,
     content: impl FnOnce(),
 ) {
     let modifier = match fill {
         Some(fill) => pressable_on(modifier, fill),
         None => pressable(modifier),
     };
-    { use ::compose_rust::ui::Box; Box!(modifier = modifier, alignment = alignment, on_click = Some(move || on_click()), content = content) };
+    { use ::compose_rust::ui::Box; Box!(modifier = modifier, alignment = alignment, on_click = Some(on_click), content = content) };
 }
 
 /// A [`Clickable`] of the given [`Press`] kind (a `.list-row`, a `.cs-card`).
@@ -219,10 +219,10 @@ pub fn ClickableAs(
     modifier: Modifier,
     kind: Press,
     alignment: Alignment,
-    mut on_click: impl FnMut() + 'static,
+    on_click: impl FnMut() + 'static,
     content: impl FnOnce(),
 ) {
-    { use ::compose_rust::ui::Box; Box!(modifier = pressable_as(modifier, kind), alignment = alignment, on_click = Some(move || on_click()), content = content) };
+    { use ::compose_rust::ui::Box; Box!(modifier = pressable_as(modifier, kind), alignment = alignment, on_click = Some(on_click), content = content) };
 }
 
 /// A [`Clickable`] named for assistive technology with `Modifier::label` (compose-rust v0.0.7,
@@ -368,7 +368,7 @@ fn select_field(
     use compose_rust::runtime::{mutable_state_of, remember};
     let p = ember_theme().palette;
     let open = remember(|| mutable_state_of(false));
-    let (toggle, dismiss) = (open.clone(), open.clone());
+    let (toggle, dismiss) = (open, open);
     let is_open = open.get();
     let trigger = Modifier::new()
         .fill_max_width()
@@ -900,7 +900,7 @@ fn PopFooter(footer: &mut dyn FnMut()) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(10.0), content = || footer()) };
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(10.0), content = footer) };
 }
 
 /// The footer every sheet and dialog shares: a line, then actions right-aligned (`.snew-foot`).
@@ -1138,7 +1138,7 @@ pub fn EmberField(o: FieldOptions) {
     // `.field:focus{border-color:var(--ink)}` (FR-L10.2, #878): the frame is this row, so the
     // field's focus events redraw its border; the caller's own handlers still run.
     let focused = remember(|| mutable_state_of(false));
-    let (gained, lost) = (focused.clone(), focused.clone());
+    let (gained, lost) = (focused, focused);
     let (mut user_gained, mut user_lost) = (o.on_focus_gained.take(), o.on_focus_lost.take());
     o.on_focus_gained = Some(Box::new(move || {
         gained.set(true);
@@ -1367,6 +1367,8 @@ pub fn NameThenPillFace(name: &str, fs: Fs, weight: Weight, color: Option<Paint>
 
 /// [`NameThenPillFace`] whose name may wrap to `lines` lines when it does not fit beside the
 /// pill (a model name in the 1280 model table, FR-L20b, #886), instead of ending in "...".
+// Mirrors Compose `Text(text, fontSize, fontWeight, color, fontFamily, maxLines)` plus a trailing slot.
+#[allow(clippy::too_many_arguments)]
 pub fn NameThenPillLines(name: &str, fs: Fs, weight: Weight, color: Option<Paint>, mono: bool, lines: u32, gap: f32, pill: impl FnOnce()) {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0).width(0.0), {
         { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight_unfilled(1.0), {
@@ -2722,11 +2724,10 @@ mod tests {
     #[test]
     fn fr_l10_1_new_session_long_hints_are_the_field_placeholder() {
         let src = include_str!("new_session.rs");
-        for ph in ["\"/path/to/project\""] {
-            let at = src.find(ph).unwrap_or_else(|| panic!("{ph}"));
-            let opts = &src[src[..at].rfind("EmberField(FieldOptions {").expect("field")..at];
-            assert!(!opts.contains("one_line_hint"), "{ph}: {opts}");
-        }
+        let ph = "\"/path/to/project\"";
+        let at = src.find(ph).unwrap_or_else(|| panic!("{ph}"));
+        let opts = &src[src[..at].rfind("EmberField(FieldOptions {").expect("field")..at];
+        assert!(!opts.contains("one_line_hint"), "{ph}: {opts}");
     }
 
     #[test]
@@ -3473,7 +3474,7 @@ mod tests {
         // 싱글 header was 52 high with 12 padding all round, so the back square drew 32 x 28 at
         // x 12; the mockup has 32 x 32 at x 20.
         assert_eq!((TOPBAR_H, TOPBAR_PAD_X), (56.0, 20.0));
-        assert!(TOPBAR_H - H_CTL >= 2.0 * SP[1], "room above and below the 32 dp square");
+        const { assert!(TOPBAR_H - H_CTL >= 2.0 * SP[1], "room above and below the 32 dp square") };
         let session = include_str!("session.rs").split("#[cfg(test)]").next().unwrap();
         let header = session.split("// `.topbar` in `.detail`").nth(1).expect("the 싱글 header").split("ConversationView(").next().unwrap();
         assert!(header.contains(".height(super::theme::TOPBAR_H)"), "{header}");
@@ -3877,21 +3878,19 @@ mod tests {
         for label in ["브랜치", "전체", "새 세션", "IDE 열기", "보내기"] {
             let mut target_nodes = Vec::new();
             for m in &batch {
-                if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m {
-                    if *s == label {
+                if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m
+                    && *s == label {
                         target_nodes.push(*node_id);
                     }
-                }
             }
             let mut found = false;
             for nid in target_nodes {
                 for m in &batch {
-                    if let Mutation::SetProp { node_id, property: PropertyKind::MaxLines, value: PropertyValue::Integer(1) } = m {
-                        if *node_id == nid {
+                    if let Mutation::SetProp { node_id, property: PropertyKind::MaxLines, value: PropertyValue::Integer(1) } = m
+                        && *node_id == nid {
                             found = true;
                             break;
                         }
-                    }
                 }
             }
             assert!(found, "expected text '{label}' to emit MaxLines(1)");
@@ -4416,7 +4415,7 @@ mod tests {
         }
     }
 
-    fn children_of<'a>(nodes: &'a [EmittedNode], id: u32) -> Vec<&'a EmittedNode> {
+    fn children_of(nodes: &[EmittedNode], id: u32) -> Vec<&EmittedNode> {
         let mut kids: Vec<&EmittedNode> = nodes.iter().filter(|n| n.parent == Some(id)).collect();
         kids.sort_by_key(|n| (n.index, n.id));
         kids
@@ -4648,7 +4647,7 @@ mod tests {
         assert_menu_entries_take_the_focus_mark("select", &nodes, &entries, &["Claude Code", "Codex", "Gemini CLI"], 1);
         assert!(entries.iter().all(|e| !is_under(&nodes, e, anchor.id)), "the rows are the box's, not the field's");
         let images = |r: &EmittedNode| nodes.iter().filter(|n| n.widget == "Image" && is_under(&nodes, n, r.id)).count();
-        assert_eq!(entries.iter().map(|e| images(*e)).collect::<Vec<_>>(), vec![0, 1, 0], "the check on the current row only");
+        assert_eq!(entries.iter().map(|e| images(e)).collect::<Vec<_>>(), vec![0, 1, 0], "the check on the current row only");
         assert_eq!(select_rows(&["a".to_string(), "b".to_string()], 0).iter().map(|r| r.chosen).collect::<Vec<_>>(), vec![true, false]);
     }
 
@@ -5095,7 +5094,7 @@ mod tests {
             crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 let rows = pop_sample_rows();
                 PopoverMenuWith(
                     open.get(),
@@ -5158,7 +5157,7 @@ mod tests {
             crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 EmberSheetSized(title, open.get(), SHEET_WIDTH_DEFAULT, monitor, move || close.set(false), None, || {});
             });
             assert_eq!(mh.open_modals().len(), 1, "{w}x{h} monitor={monitor} title={title}");
@@ -5171,7 +5170,7 @@ mod tests {
         {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 let opts = vec!["하나".to_string(), "둘".to_string()];
                 OptionSheet(open.get(), &opts, Some(0), 200.0, move || close.set(false), |_| {});
             });
@@ -5199,7 +5198,7 @@ mod tests {
             crate::app::ui::window_size::set_opened_for_test(Some((w, h)));
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 let rows = pop_sample_rows();
                 PopoverMenu(
                     open.get(),
@@ -5220,7 +5219,7 @@ mod tests {
         {
             let mut mh = ModalHost::new(|| {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 crate::app::ui::cr::settings::SettingsSheet(open.get(), move || close.set(false));
             });
             assert_eq!(mh.open_modals().len(), 1);
@@ -5340,16 +5339,9 @@ mod tests {
                 let open = remember(|| mutable_state_of(true));
                 let draft = remember(|| mutable_state_of(crate::app::ui::routines::FormDraft::new("ember")));
                 if open.get() {
-                    let close = open.clone();
+                    let close = open;
                     crate::app::ui::cr::routines::RoutineForm(
-                        crate::app::ui::routines::FormDraft::new("ember"),
-                        None,
-                        false,
-                        &[],
-                        &["ember".to_string()],
-                        crate::app::ui::routines::FormLayout::Sheet,
-                        520.0,
-                        &draft,
+                        crate::app::ui::cr::routines::RoutineFormProps { initial: crate::app::ui::routines::FormDraft::new("ember"), editing: None, computers: &[], projects: &["ember".to_string()], layout: crate::app::ui::routines::FormLayout::Sheet, field_w: 520.0, draft: &draft },
                         |_| {},
                         move || close.set(false),
                     );
@@ -5366,7 +5358,7 @@ mod tests {
             let fp = first_proj.clone();
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 crate::app::ui::cr::session::NewMemberSheet(&fp, open.get(), move || close.set(false));
             });
             assert_eq!(mh.open_modals().len(), 1);
@@ -5378,7 +5370,7 @@ mod tests {
             let fp = first_proj.clone();
             let mut mh = ModalHost::new(move || {
                 let open = remember(|| mutable_state_of(true));
-                let close = open.clone();
+                let close = open;
                 crate::app::ui::cr::vcs::VcsSheet(&fp, open.get(), move || close.set(false));
             });
             assert_eq!(mh.open_modals().len(), 1);
@@ -5416,7 +5408,7 @@ mod tests {
                     a.phase = crate::app::ui::agents::AddPhase::Busy;
                     mutable_state_of(a)
                 });
-                *sc.lock().unwrap() = Some(add.clone());
+                *sc.lock().unwrap() = Some(add);
                 crate::app::ui::cr::agents::AddAccountSheet(&add, true);
             });
             assert_eq!(mh.open_modals().len(), 1);
@@ -5443,7 +5435,7 @@ mod tests {
                 if compact {
                     c.lists(ui);
                 } else {
-                    let close = c.open.clone();
+                    let close = c.open;
                     c.model_popover(ui, &sel, None, || {}, move || close.set(None));
                 }
             });
@@ -5497,11 +5489,11 @@ mod tests {
             let mut mh = ModalHost::new(move || {
                 let more = remember(|| mutable_state_of(true));
                 let settings = remember(|| mutable_state_of(true));
-                *mc.lock().unwrap() = Some(more.clone());
-                *sc.lock().unwrap() = Some(settings.clone());
-                let close_more = more.clone();
+                *mc.lock().unwrap() = Some(more);
+                *sc.lock().unwrap() = Some(settings);
+                let close_more = more;
                 EmberSheet("더보기", more.get(), move || close_more.set(false), None, || {});
-                let close_settings = settings.clone();
+                let close_settings = settings;
                 crate::app::ui::cr::settings::SettingsSheet(settings.get(), move || close_settings.set(false));
                 crate::app::ui::cr::new_session::NewSessionDialog();
                 crate::app::ui::cr::owner_claim::OwnerClaimSheet();
@@ -5554,16 +5546,9 @@ mod tests {
                 let open = remember(|| mutable_state_of(true));
                 let draft = remember(|| mutable_state_of(crate::app::ui::routines::FormDraft::new("ember")));
                 if open.get() {
-                    let close = open.clone();
+                    let close = open;
                     crate::app::ui::cr::routines::RoutineForm(
-                        crate::app::ui::routines::FormDraft::new("ember"),
-                        None,
-                        false,
-                        &[],
-                        &["ember".to_string()],
-                        crate::app::ui::routines::FormLayout::Sheet,
-                        520.0,
-                        &draft,
+                        crate::app::ui::cr::routines::RoutineFormProps { initial: crate::app::ui::routines::FormDraft::new("ember"), editing: None, computers: &[], projects: &["ember".to_string()], layout: crate::app::ui::routines::FormLayout::Sheet, field_w: 520.0, draft: &draft },
                         |_| {},
                         move || close.set(false),
                     );
@@ -5640,11 +5625,11 @@ mod tests {
             let mut mh = ModalHost::new(move || {
                 let base = remember(|| mutable_state_of(true));
                 let top = remember(|| mutable_state_of(true));
-                *bc.lock().unwrap() = Some(base.clone());
-                *tc.lock().unwrap() = Some(top.clone());
-                let close_base = base.clone();
+                *bc.lock().unwrap() = Some(base);
+                *tc.lock().unwrap() = Some(top);
+                let close_base = base;
                 EmberSheet("더보기", base.get(), move || close_base.set(false), None, || {});
-                let close_top = top.clone();
+                let close_top = top;
                 EmberSheet("세부 정보", top.get(), move || close_top.set(false), None, || {});
             });
             assert_eq!(mh.open_modals().len(), 2, "both sheets open");

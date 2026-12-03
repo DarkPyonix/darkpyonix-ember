@@ -430,12 +430,11 @@ impl State {
             }
             Input::Push(Push::Event { status, event, activity }) => {
                 // FR-S17: the event's push carries the session's new activity line.
-                if let Some(a) = activity {
-                    if self.activity.get(&a.session_id) != Some(&a) {
+                if let Some(a) = activity
+                    && self.activity.get(&a.session_id) != Some(&a) {
                         ch.projects = true;
                         self.activity.insert(a.session_id.clone(), a);
                     }
-                }
                 self.on_event(Some(status), event, &mut ch)
             }
             Input::ActivitiesLoaded(list) => {
@@ -564,13 +563,12 @@ impl State {
                     Some(false) => Some(Reachability::Offline),
                     None => None,
                 };
-                if let (Some(now), Some(c)) = (now, self.computers.iter_mut().find(|c| c.id == computer_id)) {
-                    if c.reachability != now {
+                if let (Some(now), Some(c)) = (now, self.computers.iter_mut().find(|c| c.id == computer_id))
+                    && c.reachability != now {
                         c.reachability = now;
                         ch.computers = true;
                         ch.persist = true;
                     }
-                }
             }
             Input::Push(Push::TransferUpdated { id }) => {
                 ch.transfers.insert(id);
@@ -723,11 +721,10 @@ impl State {
         // Members the new view no longer lists leave the index.
         self.team_of.retain(|sid, tid| *tid != id || team.member(sid).is_some());
         for m in &team.members {
-            if let Some(old) = self.team_of.insert(m.session_id.clone(), id.clone()) {
-                if old != id {
+            if let Some(old) = self.team_of.insert(m.session_id.clone(), id.clone())
+                && old != id {
                     ch.teams.insert(old);
                 }
-            }
         }
         self.teams.insert(id.clone(), team);
         ch.teams.insert(id);

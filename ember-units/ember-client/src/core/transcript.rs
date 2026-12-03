@@ -240,11 +240,9 @@ impl Transcript {
                 // withdrawn one.
                 if let Some(TranscriptItem::Question { state, .. }) =
                     self.question_index.get(question_id).and_then(|&i| self.items.get_mut(i))
-                {
-                    if *state == QuestionState::Pending {
+                    && *state == QuestionState::Pending {
                         *state = if answers.is_empty() { QuestionState::Skipped } else { QuestionState::Answered(answers.clone()) };
                     }
-                }
             }
             AgentEvent::Usage { input_tokens, output_tokens } => {
                 self.usage.input_tokens += input_tokens;
@@ -277,11 +275,10 @@ impl Transcript {
     /// Something other than a delta arrived: a streaming message without a final one stays as
     /// assembled.
     fn end_stream(&mut self) {
-        if let Some(i) = self.streaming.take() {
-            if let TranscriptItem::Assistant { streaming, .. } = &mut self.items[i] {
+        if let Some(i) = self.streaming.take()
+            && let TranscriptItem::Assistant { streaming, .. } = &mut self.items[i] {
                 *streaming = false;
             }
-        }
     }
 }
 

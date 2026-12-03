@@ -9,7 +9,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole};
 
@@ -33,6 +32,12 @@ pub struct NewChannelState {
     pub(super) confirm: MutableState<bool>,
     /// A review window (debug builds, `EMBER_CR_NEWCHANNEL=1`): sample choices, 만들기 never sends.
     review: bool,
+}
+
+impl Default for NewChannelState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NewChannelState {
@@ -175,7 +180,7 @@ fn create(st: &NewChannelState, feed: &Feed, open: &MutableState<Option<String>>
     let Some(body) = st.draft.get_untracked().to_new_channel(rooms, agents) else { return };
     st.busy.set(true);
     st.failure.set(None);
-    let (st, feed, open) = (st.clone(), feed.clone(), open.clone());
+    let (st, feed, open) = (st.clone(), feed.clone(), *open);
     crate::app::services::run_shared(
         async move {
             let api = crate::app::services::services().client.api();
@@ -193,7 +198,7 @@ fn create(st: &NewChannelState, feed: &Feed, open: &MutableState<Option<String>>
                         Some(list) => feed.rooms.set(crate::app::ui::channels::rooms_from(&list, &old)),
                         None => feed.rooms.update(|v| v.push(crate::app::ui::channels::room_from(&made))),
                     }
-                    if let Some(d) = crate::app::services::try_services().map(|s| s.ui.detail_open.clone()) {
+                    if let Some(d) = crate::app::services::try_services().map(|s| s.ui.detail_open) {
                         d.set(true);
                     }
                     open.set(Some(made.id));
@@ -210,7 +215,7 @@ fn create(st: &NewChannelState, feed: &Feed, open: &MutableState<Option<String>>
 
 /// The sheet. `rooms` are the existing channels (a taken name is caught here), `feed` is `None`
 /// when nothing can be created.
-pub fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>, open: &MutableState<Option<String>>) {
+pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>, open: &MutableState<Option<String>>) {
     let p = ember_theme().palette;
     let draft = st.draft.get();
     let busy = st.busy.get();
@@ -240,7 +245,7 @@ pub fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>,
                 // Name.
                 { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().fill_max_width(), {
                     Label("이름", Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-                    let d = st.draft.clone();
+                    let d = st.draft;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "채널 이름".to_string(),
@@ -266,7 +271,7 @@ pub fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>,
                     }
                     { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width().height(H_CTL + SP[0]), {
                         for name in projects.iter() {
-                            let (d, n) = (st.draft.clone(), name.clone());
+                            let (d, n) = (st.draft, name.clone());
                             FilterChip(&display_name(name), *name == draft.project, move || {
                                 let mut x = d.get_untracked();
                                 x.set_project(&n);
@@ -284,7 +289,7 @@ pub fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>,
                     }
                     { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width().height(H_CTL + SP[0]), {
                         for a in agents.iter() {
-                            let (d, id) = (st.draft.clone(), a.id.clone());
+                            let (d, id) = (st.draft, a.id.clone());
                             FilterChip(&a.label, draft.has_member(&a.id), move || {
                                 let mut x = d.get_untracked();
                                 x.toggle_member(&id);
@@ -307,7 +312,7 @@ pub fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>,
         }) };
         SheetFooter(|| {
             AppButton("취소", None, ButtonKind::Default, true, !busy, false, request_close.clone());
-            let (s2, f2, o2) = (st.clone(), feed.clone(), open.clone());
+            let (s2, f2, o2) = (st.clone(), feed.clone(), *open);
             let (rooms2, agents2) = (rooms.to_vec(), agents.clone());
             AppButton(if busy { "만드는 중" } else { "만들기" }, None, ButtonKind::Primary, true, valid, false, move || {
                 if s2.review {
@@ -321,15 +326,15 @@ pub fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option<Feed>,
     // The unsaved-changes question (FR-L26 pattern): 닫기 leaves, 계속 편집 goes back.
     {
         let keep = {
-            let c = st.confirm.clone();
+            let c = st.confirm;
             move || c.set(false)
         };
-        EmberSheet("변경 사항", st.confirm.get() && sheet_open, keep.clone(), None, || {
+        EmberSheet("변경 사항", st.confirm.get() && sheet_open, keep, None, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
             SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep.clone());
+                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
                 let s = st.clone();
                 AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || s.close());
             });

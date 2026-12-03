@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use dioxus_compose::html::prelude::dioxus_signals::WritableExt;
 use serde::Deserialize;
 use serde_json::json;
 

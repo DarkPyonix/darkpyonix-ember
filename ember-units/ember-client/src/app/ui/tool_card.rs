@@ -244,15 +244,14 @@ pub fn is_shell_tool(tool: &str, input: &Value) -> bool {
 /// The approval card's title and body for `tool` with `input` on `computer`.
 pub fn approval_text(computer: Option<&str>, tool: &str, input: &Value) -> ApprovalText {
     let pc = computer.map(str::trim).filter(|c| !c.is_empty()).unwrap_or(THIS_COMPUTER);
-    if is_shell_tool(tool, input) {
-        if let Some(cmd) = command_of(input) {
+    if is_shell_tool(tool, input)
+        && let Some(cmd) = command_of(input) {
             return ApprovalText {
                 kind: ApprovalKind::Command,
                 title: format!("{pc}에서 명령을 실행할까요?"),
                 body: cmd,
             };
         }
-    }
     let file_tool = matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch" | "edit" | "write");
     if file_tool {
         let body = str_field(input, &["file_path", "path", "notebook_path"])

@@ -200,8 +200,8 @@ impl Chord {
             return Some(Chord::DoubleShift);
         }
         let (mut ctrl, mut shift, mut alt, mut meta) = (false, false, false, false);
-        let key;
-        match os {
+        
+        let key = match os {
             Os::Mac => {
                 let mut rest = text;
                 while let Some(c) = rest.chars().next() {
@@ -214,7 +214,7 @@ impl Chord {
                     }
                     rest = &rest[c.len_utf8()..];
                 }
-                key = if rest == "\u{238B}" { "Esc" } else { rest };
+                if rest == "\u{238B}" { "Esc" } else { rest }
             }
             Os::Other => {
                 let parts: Vec<&str> = text.split('+').collect();
@@ -228,9 +228,9 @@ impl Chord {
                         _ => return None,
                     }
                 }
-                key = last;
+                *last
             }
-        }
+        };
         if key.is_empty() {
             return None;
         }

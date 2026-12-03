@@ -939,11 +939,10 @@ impl ExtensionStorage {
             .collect();
         let mut writes = Vec::new();
         for key in due_write_keys {
-            if let Some(retry) = self.retry_writes.remove(&key) {
-                if let Some(cmd) = self.start_write(key, retry.bytes, retry.attempt, &mut next_token) {
+            if let Some(retry) = self.retry_writes.remove(&key)
+                && let Some(cmd) = self.start_write(key, retry.bytes, retry.attempt, &mut next_token) {
                     writes.push(cmd);
                 }
-            }
         }
 
         let mut reads = Vec::new();

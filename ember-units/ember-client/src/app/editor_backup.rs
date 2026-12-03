@@ -2,7 +2,8 @@
 //! buffers of a window are kept in a backup file on this device and put back when the window opens
 //! again for the same computer, project and folder.
 //!
-//! - The file format, its location, pruning and the atomic write are pure functions.
+//! - The file format, its location and pruning are pure functions; the file is written with
+//!   [`crate::app::atomic_file::write_atomic`].
 //! - [`Tracker`] is the core without a clock or a window: it follows the documents the window shows
 //!   ([`Tracker::observe`]), says what to put back ([`Tracker::take_restore_plan`]) and writes the
 //!   file when something changed ([`Tracker::flush`]).
@@ -246,37 +247,6 @@ pub fn expired(written_at_ms: u64, now_ms: u64, days: u32) -> bool {
     now_ms.saturating_sub(written_at_ms) > u64::from(days) * DAY_MS
 }
 
-/// Writes `bytes` to a temporary file beside `path` and renames it over `path`. On Unix the file
-/// is readable by its owner only (0600): it holds unsaved source text.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        // The mode above applies to a new file only; a temporary file left by a killed write keeps its own.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
-}
-
 /// What [`load`] found at a window's backup path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loaded {
@@ -334,7 +304,7 @@ pub struct Collected {
 /// Puts several backups of one folder into one, the newest first: its tab is the current one, and a
 /// path that is in more than one keeps the newest file's text.
 pub fn merge_backups(mut files: Vec<BackupFile>) -> Option<BackupFile> {
-    files.sort_by(|a, b| b.written_at_ms.cmp(&a.written_at_ms));
+    files.sort_by_key(|f| std::cmp::Reverse(f.written_at_ms));
     let mut files = files.into_iter();
     let mut merged = files.next()?;
     for next in files {
@@ -545,11 +515,10 @@ impl Tracker {
             r.conflict = !r.equals_disk && r.entry.base.as_ref().is_some_and(|base| *base != BaseMark::of(disk_text));
         }
         // After a reconnect the disk already has the buffer's text: the document stays clean.
-        if let Some(t) = self.tracked.iter_mut().find(|t| t.path == path) {
-            if t.text == disk_text {
+        if let Some(t) = self.tracked.iter_mut().find(|t| t.path == path)
+            && t.text == disk_text {
                 t.reopening = false;
             }
-        }
     }
 
     /// The session reconnected and the window puts its buffers back (`FR-L31.6`): each document shows
@@ -699,7 +668,7 @@ impl Tracker {
         let path = dir.join(&self.file_name);
         let done = match self.snapshot(now_ms) {
             Some(file) => {
-                write_atomic(&path, &encode(&file))?;
+                crate::app::atomic_file::write_atomic(&path, &encode(&file))?;
                 Flush::Written(path)
             }
             None => {
@@ -769,11 +738,10 @@ fn flush_live(window: u32, only_seq: Option<u64>) {
             tracing::debug!(?done, "editor backup");
             // The buffers of the finished windows are in this window's own file now (or were all dealt with).
             for source in std::mem::take(&mut live.sources) {
-                if let Err(error) = std::fs::remove_file(&source) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
+                if let Err(error) = std::fs::remove_file(&source)
+                    && error.kind() != std::io::ErrorKind::NotFound {
                         tracing::warn!("could not remove the editor backup {}: {error}", source.display());
                     }
-                }
             }
         }
         Err(error) => tracing::warn!("could not write the editor backup in {}: {error}", live.dir.display()),

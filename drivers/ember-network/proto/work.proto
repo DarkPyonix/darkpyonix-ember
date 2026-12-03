@@ -1076,6 +1076,17 @@ enum EditorRuntime {
 message EditorPresetExtension {
   string id = 1;
   optional string version = 2;
+  // The lower-case hex SHA-256 of a VSIX stored in the manager that the extension installs from
+  // (core FR-M10, SPEC FR-W6). Only the server sets it.
+  optional string vsix = 3;
+}
+
+// A VSIX sent with the settings (SPEC FR-W6): the extension id, the lower-case hex SHA-256 of
+// `data`, and the file's bytes. The node stores it in the manager.
+message EditorVsix {
+  string id = 1;
+  string sha256 = 2;
+  bytes data = 3;
 }
 
 message EditorSettingsRecord {
@@ -1086,11 +1097,15 @@ message EditorSettingsRecord {
   optional string theme = 5;
   // The manager's arbitrary settings object. Keep JSON numbers and nested values intact.
   bytes settings_json = 6;
+  // The VSIX files the extensions name (SPEC FR-W6). Never stored in the node's JSON.
+  repeated EditorVsix vsix = 7;
 }
 
 message EditorApplyField {
   bool applied = 1;
   optional string reason = 2;
+  // Kept to apply later (SPEC FR-W6: VS Code was never started); not applied.
+  bool pending = 3;
 }
 
 message EditorApplyResult {

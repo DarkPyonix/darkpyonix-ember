@@ -70,7 +70,7 @@ pub(crate) enum RestStep {
     Language,
     /// The debug hover asks for the value; the language hover is hidden meanwhile
     /// (`preventDefaultEditorHover`).
-    Debug(DebugRequest),
+    Debug(Box<DebugRequest>),
     /// The same expression is shown or asked for already (`ShowDebugHoverResult.NOT_CHANGED`).
     Keep,
 }
@@ -187,7 +187,7 @@ impl DebugHover {
             expression: target.expression.clone(),
         };
         self.pending = Some((id, target));
-        RestStep::Debug(request)
+        RestStep::Debug(Box::new(request))
     }
 
     /// The answer to a hover request: the value, or why there is none.
@@ -539,7 +539,7 @@ pub(crate) mod view {
             RestStep::Debug(request) => {
                 // `preventDefaultEditorHover`: the language hover goes while the value is asked for.
                 language(s, uri, decoration, pos, HoverPhase::Leave);
-                send(s, request);
+                send(s, *request);
                 true
             }
         }

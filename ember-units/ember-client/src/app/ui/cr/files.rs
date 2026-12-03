@@ -421,13 +421,13 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
                 let subtitle = "연결된 모든 장비 사이에서 파일을 주고받습니다. 휴대폰과 태블릿도 포함됩니다.";
                 let secondary = || {
                     ShareButton(compact, {
-                        let o = share_open.clone();
+                        let o = share_open;
                         move || o.set(true)
                     });
                     ThemeButton(&ui);
                 };
                 let primary = || {
-                    let s = st.sheet.clone();
+                    let s = st.sheet;
                     let open = move || s.set(Some(SendDraft::default()));
                     if compact {
                         InkIconButton(IconRole::Send, open);
@@ -721,7 +721,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                     .devices
                     .iter()
                     .map(|d| -> Part {
-                        let s = st.sheet.clone();
+                        let s = st.sheet;
                         let d_id = d.id.clone();
                         let d_name = d.name.clone();
                         let presence = d.presence;
@@ -783,7 +783,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
             }) };
             let demo = is_demo();
             let can_pick = file_picker_available() || demo;
-            let (s, version) = (st.sheet.clone(), st.version.clone());
+            let (s, version) = (st.sheet, st.version);
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], {
                 AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, can_pick, false, move || {
                     if demo {
@@ -792,7 +792,7 @@ fn Stage(model: &FilesModel, members: &[CrewMember], extras: &Extras, st: &State
                             files: vec![demo_files()[0].to_string()],
                         }));
                     } else {
-                        let (s, version) = (s.clone(), version.clone());
+                        let (s, version) = (s, version);
                         pick_send_files(move |draft| s.set(Some(draft)), move || version.set(version.get_untracked() + 1));
                     }
                 });
@@ -857,8 +857,8 @@ fn DeviceTile(d: &Device, info: Option<&DeviceInfo>, on_send: impl FnMut(Vec<Str
     let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[3]);
     let offline = matches!(d.presence, Presence::Offline | Presence::Unknown);
     let sub = info.map(|i| i.os.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| d.kind.label().to_string());
-    { use ::compose_rust::ui::FileDropTarget; FileDropTarget!(move |drop: compose_rust::FileDrop| (&mut *on_drop.borrow_mut())(drop.paths().to_vec()), modifier = Modifier::new().fill_max_width(), content = move || {
-    Clickable(if offline { m.alpha(0.62) } else { m }, Alignment::TopStart, move || (&mut *on_send.borrow_mut())(Vec::new()), || {
+    { use ::compose_rust::ui::FileDropTarget; FileDropTarget!(move |drop: compose_rust::FileDrop| (*on_drop.borrow_mut())(drop.paths().to_vec()), modifier = Modifier::new().fill_max_width(), content = move || {
+    Clickable(if offline { m.alpha(0.62) } else { m }, Alignment::TopStart, move || (*on_send.borrow_mut())(Vec::new()), || {
         { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(48.0, 48.0), {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(48.0, 48.0).background(paint(p.surface_2)).border(1.0, paint(p.line)).shape_role(ShapeRole::Full), content = || NavIcon(kind_icon(d.kind), p.text.to_argb(), 24.0)) };
@@ -1233,8 +1233,8 @@ fn OfferCard(offer: &Offer, pending: &[Offer], devices: &[Device], st: &State, w
                     }) }; }
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         for (text, kind, answer) in [("거절", ButtonKind::Default, Answer::Decline), ("받기", ButtonKind::Primary, Answer::Accept)] {
-                            let (id, pending, answered) = (offer.id.clone(), pending.to_vec(), st.answered.clone());
-                            let st_ver = st.version.clone();
+                            let (id, pending, answered) = (offer.id.clone(), pending.to_vec(), st.answered);
+                            let st_ver = st.version;
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                 AppButton(text, None, kind, false, true, true, move || {
                                     let mut list = answered.get_untracked();
@@ -1367,7 +1367,7 @@ fn TransferRow(t: &Transfer, devices: &[Device], st: &State) {
                     TransferAction::Resume | TransferAction::Retry | TransferAction::Start => ICON_PLAY,
                     _ => ICON_CANCEL,
                 };
-                let st_ver = st.version.clone();
+                let st_ver = st.version;
                 let on_act = move || {
                     svc.control(&id, action);
                     st_ver.set(st_ver.get_untracked() + 1);
@@ -1496,13 +1496,13 @@ fn HistoryCard(model: &FilesModel, st: &State, ready: bool, w: f32) {
             { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().weight(1.0).height(H_CTL + SP[0]), {
                     for f in HistoryFilter::ALL {
-                        let s = st.filter.clone();
+                        let s = st.filter;
                         FilterChip(f.label(), f == filter, move || s.set(f));
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                     }
                 }) };
                 if w > 560.0 {
-                    let s = st.peer.clone();
+                    let s = st.peer;
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(200.0), {
                         super::components::Select(&options[peer], &options, peer, 200.0, move |i| s.set(i));
                     }) };
@@ -1653,7 +1653,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
     let sheet_w = super::components::sheet_width(w, super::components::SHEET_WIDTH_DEFAULT);
     let inner = chip_avail(sheet_w);
     let close = {
-        let s = st.sheet.clone();
+        let s = st.sheet;
         move || s.set(None)
     };
     // The receivers flow left to right and wrap: devices first, then agents.
@@ -1676,7 +1676,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
         })
         .collect();
     let lines = chip_rows(&widths, SP[1], inner);
-    EmberSheet("파일 보내기", open, close.clone(), None, || {
+    EmberSheet("파일 보내기", open, close, None, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
             Label("받는 곳", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
             // The full name below the chips, only when the chosen chip had to cut it.
@@ -1690,7 +1690,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                     for &i in line {
                         let (label, icon, sel, dim, target) = &chips[i];
-                        let (s, base) = (st.sheet.clone(), d.clone());
+                        let (s, base) = (st.sheet, d.clone());
                         let target = target.clone();
                         let is_disabled = *dim;
                         let glyph = if matches!(icon, TargetIcon::Agent(_)) { 22.0 } else { 16.0 };
@@ -1712,9 +1712,9 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
             Label("파일", Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
             Label(&files_line(d.files.len(), picker || demo), Fs::Sm, Weight::Regular, None, Some(2));
             if picker && !demo {
-                let (sheet, version) = (st.sheet.clone(), st.version.clone());
+                let (sheet, version) = (st.sheet, st.version);
                 AppButton("파일 고르기", Some(IconRole::Add), ButtonKind::Default, true, !lost, false, move || {
-                    let (sheet, version) = (sheet.clone(), version.clone());
+                    let (sheet, version) = (sheet, version);
                     pick_send_files(
                         move |picked| {
                             if let Some(mut draft) = sheet.get_untracked() {
@@ -1731,7 +1731,7 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
                     for fname in demo_files() {
                         let fname_str = fname.to_string();
                         let is_file_sel = d.files.iter().any(|f| f == fname);
-                        let s = st.sheet.clone();
+                        let s = st.sheet;
                         let base = d.clone();
                         FilterChip(fname, is_file_sel, move || {
                             let mut next = base.clone();
@@ -1757,9 +1757,9 @@ pub(super) fn SendSheet(st: &State, devices: &[Device], members: &[CrewMember], 
                 Label("종단 간 암호화", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
             }
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            let (files, s) = (d.files.clone(), st.sheet.clone());
+            let (files, s) = (d.files.clone(), st.sheet);
             let target = target_device.clone();
-            let st_ver = st.version.clone();
+            let st_ver = st.version;
             AppButton("보내기", Some(IconRole::Send), ButtonKind::Primary, true, can_send, false, move || {
                 if let Some(id) = target.as_deref() {
                     let svc = transfer_service();
@@ -1861,7 +1861,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
     let p = ember_theme().palette;
     let is_open = open.get();
     let close = {
-        let o = open.clone();
+        let o = *open;
         move || o.set(false)
     };
     let window = crate::app::ui::window_size::current_window_size();
@@ -1880,7 +1880,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
     let picker = file_picker_available();
     let (file_title, file_why) = share_file_card(&files, picker);
     let tap = {
-        let (devices, o, files, picked_clear) = (devices.to_vec(), open.clone(), files.clone(), picked.clone());
+        let (devices, o, files, picked_clear) = (devices.to_vec(), *open, files.clone(), picked);
         move |target: SendTarget| match share_tap_at(&target, &devices, &files, picker, ready, lost) {
             ShareTap::Blocked(why) => notice::post(why),
             ShareTap::Send(SendTarget::Device(id)) => match transfer_service().send(&id, files.clone()) {
@@ -1897,7 +1897,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
     // The dialog draws the mockup's grab bar; the bottom sheet has the toolkit's own.
     let grab = !bottom;
     // An empty title: `.fl-share` has no header. Escape and the scrim still close it.
-    EmberSheetSized("", is_open, SHARE_SHEET_WIDTH, false, close.clone(), None, || {
+    EmberSheetSized("", is_open, SHARE_SHEET_WIDTH, false, close, None, || {
         let body = || {
             // `.fl-share` padding `--sp3 --sp4 --sp5`: 12 above, 16 at the sides, 20 below.
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
@@ -1925,13 +1925,13 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                                     }) };
                                 };
                                 if picker {
-                                    let (picked, answer) = (picked.clone(), picker_answer.clone());
+                                    let (picked, answer) = (picked, picker_answer);
                                     NamedClickable(
                                         "파일 고르기",
                                         Modifier::new().weight(1.0).squircle(CORNER_SM),
                                         Alignment::CenterStart,
                                         move || {
-                                            let (picked, answer) = (picked.clone(), answer.clone());
+                                            let (picked, answer) = (picked, answer);
                                             pick_send_files(move |draft| picked.set(draft.files), move || answer.set(answer.get_untracked() + 1));
                                         },
                                         pick_content,
@@ -1939,7 +1939,7 @@ pub(super) fn ShareSheet(open: &MutableState<bool>, devices: &[Device], members:
                                 } else {
                                     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), alignment = Alignment::CenterStart, content = pick_content) };
                                 }
-                                super::components::CloseButton(close.clone());
+                                super::components::CloseButton(close);
                             }) };
                         ShareSectionLabel("Ember로 보내기");
                         if rows.is_empty() {

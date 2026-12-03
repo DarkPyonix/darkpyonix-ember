@@ -15,7 +15,6 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use dioxus_compose::prelude::*;
 use crate::editor::extensions::{group, id_key, InstalledExtension};
 
 use crate::core::api::{ApiError, GalleryExtension, GallerySearch};
@@ -152,7 +151,7 @@ pub fn result_rows(results: &[GalleryExtension], scan: &ExtensionScan) -> Vec<Re
 pub fn downloads_text(n: u64) -> String {
     fn one_decimal(n: u64, unit: u64) -> String {
         let tenths = n * 10 / unit;
-        if tenths % 10 == 0 || tenths >= 100 { format!("{}", tenths / 10) } else { format!("{}.{}", tenths / 10, tenths % 10) }
+        if tenths.is_multiple_of(10) || tenths >= 100 { format!("{}", tenths / 10) } else { format!("{}.{}", tenths / 10, tenths % 10) }
     }
     match n {
         0..=999 => n.to_string(),

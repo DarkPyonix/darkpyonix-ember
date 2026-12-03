@@ -62,12 +62,12 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
     let busy = remember_with_key(key, || mutable_state_of(false));
 
     {
-        let (agents, sid_load) = (agents.clone(), sid.to_string());
+        let (agents, sid_load) = (agents, sid.to_string());
         launched_effect(sid.to_string(), move || async move {
             if services().demo.is_some() {
                 return;
             }
-            let (agents, sid) = (agents.clone(), sid_load.clone());
+            let (agents, sid) = (agents, sid_load.clone());
             run_shared(async move { services().conversation_agents(&sid).await }, move |r| {
                 if let Ok(list) = r {
                     agents.set(list);
@@ -77,7 +77,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
     }
 
     let open_sheet = {
-        let (open, name, instructions) = (open.clone(), name.clone(), instructions.clone());
+        let (open, name, instructions) = (open, name, instructions);
         let initial = default_agent_name(title);
         move || {
             name.set(initial.clone());
@@ -86,7 +86,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
         }
     };
     let close = {
-        let (open, busy) = (open.clone(), busy.clone());
+        let (open, busy) = (open, busy);
         move || {
             if !busy.get_untracked() {
                 open.set(false);
@@ -95,7 +95,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
     };
     let create = {
         let (open, name, instructions, busy, agents) =
-            (open.clone(), name.clone(), instructions.clone(), busy.clone(), agents.clone());
+            (open, name, instructions, busy, agents);
         let sid = sid.to_string();
         move || {
             let n = name.get_untracked();
@@ -104,7 +104,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
             }
             busy.set(true);
             let ins = instructions.get_untracked();
-            let (sid, open, busy, agents) = (sid.clone(), open.clone(), busy.clone(), agents.clone());
+            let (sid, open, busy, agents) = (sid.clone(), open, busy, agents);
             run_shared(async move { services().make_agent(&sid, &n, &ins).await }, move |r| {
                 busy.set(false);
                 match r {
@@ -137,10 +137,10 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
                 AppButton("시작", None, ButtonKind::Default, true, true, false, move || start_made_agent(&agent, &cwd, &ui));
             }) };
         }
-        EmberSheet("에이전트 만들기", open.get(), close.clone(), None, || {
+        EmberSheet("에이전트 만들기", open.get(), close, None, || {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label("이름", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                let v = name.clone();
+                let v = name;
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     text: Some(name.get_untracked()),
@@ -148,7 +148,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
                     ..Default::default()
                 });
                 Label("지침", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
-                let v = instructions.clone();
+                let v = instructions;
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     multiline: true,
@@ -169,7 +169,7 @@ pub fn KnowledgeStrip(sid: &str, title: &str, cwd: &str) {
                 if busy.get() {
                     { use ::compose_rust::ui::IndeterminateProgressIndicator; IndeterminateProgressIndicator!(circular = true, modifier = Modifier::new().size(18.0, 18.0)) };
                 }
-                AppButton("취소", None, ButtonKind::Default, true, !busy.get(), false, close.clone());
+                AppButton("취소", None, ButtonKind::Default, true, !busy.get(), false, close);
                 AppButton("만들기", None, ButtonKind::Primary, true, can_make(busy.get(), &name.get()), false, create);
             });
         });
@@ -200,12 +200,12 @@ pub fn MadeAgentsCard(key: &str, project: Option<String>, ui: &crate::app::ui::c
     let p = ember_theme().palette;
     let agents = remember_with_key(format!("made:{key}"), || mutable_state_of(Vec::<KnowledgeAgent>::new()));
     {
-        let (agents, project) = (agents.clone(), project.clone());
+        let (agents, project) = (agents, project.clone());
         launched_effect(format!("made:{key}"), move || async move {
             if services().demo.is_some() {
                 return;
             }
-            let (agents, project) = (agents.clone(), project.clone());
+            let (agents, project) = (agents, project.clone());
             run_shared(async move { services().knowledge_agents(project.as_deref()).await }, move |r| {
                 if let Ok(list) = r {
                     agents.set(list);

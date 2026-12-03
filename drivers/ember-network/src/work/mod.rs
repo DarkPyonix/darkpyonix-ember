@@ -55,6 +55,17 @@ impl std::fmt::Debug for TermCreate {
     }
 }
 
+/// The bytes are left out: a VSIX is large and says nothing in a log.
+impl std::fmt::Debug for EditorVsix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditorVsix")
+            .field("id", &self.id)
+            .field("sha256", &self.sha256)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
+}
+
 /// `skip_debug` on `TermCreate` reaches its `program` oneof too; the program is not secret.
 impl std::fmt::Debug for term_create::Program {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

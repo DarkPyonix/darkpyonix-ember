@@ -3390,12 +3390,11 @@ mod tests {
     fn fr_c2_a_registrar_that_cannot_say_does_not_require_the_fingerprint() {
         // FR-X9h: the only path is `peer`; a registrar that cannot say (the trait default) asks
         // for no fingerprint.
-        for path in [None] {
-            let (_, e) = svc();
-            let reg = by(path);
-            let (eid, _) = open_node(&e, &node(None, Some(&real_id())), T0);
-            assert!(e.confirm(&eid, None, None, T0 + 10, &reg).is_ok(), "{path:?}");
-        }
+        let path = None;
+        let (_, e) = svc();
+        let reg = by(path);
+        let (eid, _) = open_node(&e, &node(None, Some(&real_id())), T0);
+        assert!(e.confirm(&eid, None, None, T0 + 10, &reg).is_ok(), "{path:?}");
     }
 
     #[test]

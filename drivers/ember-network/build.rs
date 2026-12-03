@@ -14,7 +14,7 @@ fn main() {
 fn generate() {
     let descriptors = protox::compile(["work.proto"], ["proto"]).expect("proto/work.proto does not compile");
     prost_build::Config::new()
-        .skip_debug([".ember.work.v1.OseLaunched", ".ember.work.v1.TermCreate"])
+        .skip_debug([".ember.work.v1.OseLaunched", ".ember.work.v1.TermCreate", ".ember.work.v1.EditorVsix"])
         .compile_fds(descriptors)
         .expect("the work schema types could not be generated");
 }

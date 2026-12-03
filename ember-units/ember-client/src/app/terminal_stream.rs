@@ -561,11 +561,10 @@ impl TerminalState {
     /// Banner shown over a connected terminal: another device is typing, or the last input was
     /// refused. `None` when this client may type.
     pub fn banner(&self) -> Option<String> {
-        if let Some(controller) = &self.controller {
-            if Some(controller.client) != self.client {
+        if let Some(controller) = &self.controller
+            && Some(controller.client) != self.client {
                 return Some(format!("다른 기기가 입력 중입니다: {}", controller.device));
             }
-        }
         match self.refusal? {
             TermRefusal::Controlled => Some("다른 기기가 입력 중입니다.".to_owned()),
             TermRefusal::ReadOnly => Some("읽기 전용으로 연결되어 입력할 수 없습니다.".to_owned()),
@@ -1191,7 +1190,7 @@ pub fn attach_existing(base_url: &str, computer_id: &str, term_id: &str, on_chan
         // names a terminal the node keeps, so attaching again never starts a second one.
         let mut policy = Reconnect::default();
         loop {
-            let end = match stream(&task_shared, &base, &computer, &term, hello.clone(), token.clone(), &mut rx, Some(&mut policy)).await {
+            let end = match stream(&task_shared, RelayTarget { base: &base, computer: &computer, term_id: &term, token: token.clone() }, hello.clone(), &mut rx, Some(&mut policy)).await {
                 Ok(end) => end,
                 Err(e) => {
                     tracing::warn!("editor terminal reattach failed: {e}");
@@ -1571,8 +1570,8 @@ async fn run_peer(
 ) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     let (cols, rows) = {
         let strong = shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()))?;
-        let size = *strong.size.lock().unwrap_or_else(|e| e.into_inner());
-        size
+        
+        *strong.size.lock().unwrap_or_else(|e| e.into_inner())
     };
     let size = PtySize { rows, cols };
     let request = serde_json::to_value(task_request(folder, project, size, launch))
@@ -1636,8 +1635,8 @@ async fn run_http(
     let live = || shared.upgrade().ok_or_else(|| ClientError::Protocol("terminal closed".into()));
     let (cols, rows) = {
         let strong = live()?;
-        let size = *strong.size.lock().unwrap_or_else(|e| e.into_inner());
-        size
+        
+        *strong.size.lock().unwrap_or_else(|e| e.into_inner())
     };
     let size = PtySize { rows, cols };
     let request = task_request(folder, project, size, launch);
@@ -1669,7 +1668,7 @@ async fn run_http(
     };
     // Same key, so a reattach after a drop re-adopts the PTY the node kept (FR-P6); the hello
     // asks for a snapshot, which redraws the screen.
-    stream(shared, base, computer, &created.term.id, hello, token, rx, Some(policy)).await
+    stream(shared, RelayTarget { base, computer, term_id: &created.term.id, token }, hello, rx, Some(policy)).await
 }
 
 /// The create request: the panel's shell under the `"<project>:<folder>"` key, or a task's
@@ -1697,18 +1696,24 @@ pub fn task_request(folder: &str, project: &str, size: PtySize, launch: Option<T
     }
 }
 
-/// Attaches to terminal `term_id` with `hello` as the first frame and runs until it ends.
+/// Where a relay attachment connects: the server, the computer, the terminal and the token.
+struct RelayTarget<'a> {
+    base: &'a str,
+    computer: &'a str,
+    term_id: &'a str,
+    token: Option<String>,
+}
+
+/// Attaches to `target` with `hello` as the first frame and runs until it ends.
 async fn stream(
     shared: &std::sync::Weak<Shared>,
-    base: &str,
-    computer: &str,
-    term_id: &str,
+    target: RelayTarget<'_>,
     hello: TermHello,
-    token: Option<String>,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
     policy: Option<&mut crate::app::terminal_reconnect::Reconnect>,
 ) -> Result<crate::app::terminal_reconnect::StreamEnd, ClientError> {
     // FR-L31.19: wss for an https server, verified against the webpki roots.
+    let RelayTarget { base, computer, term_id, token } = target;
     check_relay(base)?;
     ensure_tls_provider();
     let mut upgrade = attach_url(base, computer, term_id).into_client_request()?;
@@ -1751,11 +1756,10 @@ where
                             continue;
                         }
                     };
-                    if matches!(event, TermEvent::Attached { .. }) {
-                        if let Some(policy) = policy.as_deref_mut() {
+                    if matches!(event, TermEvent::Attached { .. })
+                        && let Some(policy) = policy.as_deref_mut() {
                             policy.attached();
                         }
-                    }
                     let end = match &event {
                         TermEvent::Exit { .. } => Some(StreamEnd::Exited),
                         TermEvent::Error { .. } => Some(StreamEnd::Dropped),
@@ -1804,11 +1808,10 @@ pub fn start_view(
     let task_shared = Arc::downgrade(&shared);
     let (base, computer, project) = (base_url.to_owned(), computer_id.to_owned(), project.to_owned());
     crate::app::services::services().rt.spawn(async move {
-        if let Err(e) = view(&task_shared, &base, &computer, &project, rx).await {
-            if let Some(shared) = task_shared.upgrade() {
+        if let Err(e) = view(&task_shared, &base, &computer, &project, rx).await
+            && let Some(shared) = task_shared.upgrade() {
                 shared.update(|s| s.fail(e.to_string()));
             }
-        }
         if let Some(shared) = task_shared.upgrade() {
             shared.update(|s| s.disconnected());
         }
@@ -1838,7 +1841,7 @@ async fn view(
         }
         return Ok(());
     };
-    stream(shared, base, computer, term_id, TermHello::viewer(), token, &mut rx, None).await.map(|_| ())
+    stream(shared, RelayTarget { base, computer, term_id, token }, TermHello::viewer(), &mut rx, None).await.map(|_| ())
 }
 
 #[cfg(test)]

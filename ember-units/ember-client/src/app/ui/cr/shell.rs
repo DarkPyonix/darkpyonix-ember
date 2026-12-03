@@ -16,10 +16,9 @@ use std::collections::HashMap;
 
 use compose_rust::runtime::{Composable, mutable_state_of, remember};
 use compose_rust::schema::Window;
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, AssetKind, DesignSystem, Paint, SpaceRole, Theme,
+    Alignment, AssetKind, Paint, SpaceRole,
 };
 
 pub use crate::app::ui::shell::{
@@ -118,10 +117,13 @@ pub fn open_search(ui: &SharedUi) {
 // Pieces
 // ---------------------------------------------------------------------------------------------
 
+/// Leaked tinted icon bytes keyed by (icon, size, colour).
+type IconCache = HashMap<(usize, i32, u32), &'static [u8]>;
+
 thread_local! {
     /// Tinted icon documents by (icon, size, colour). The toolkit takes `'static` bytes, so each
     /// distinct icon is leaked once and then reused.
-    static ICONS: RefCell<HashMap<(usize, i32, u32), &'static [u8]>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
 /// A generated document (a ring, a mark) as `'static` bytes, leaked once per distinct text.
@@ -253,8 +255,8 @@ pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, rail: bool, on_click
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 }
             }) };
-            if rail {
-                if let NavBadge::Alert(n) = badge {
+            if rail
+                && let NavBadge::Alert(n) = badge {
                     // `.app.collapsed .nav .redbadge`: top 2, left 30, on the icon.
                     { use ::compose_rust::ui::Column; Column!({
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
@@ -264,7 +266,6 @@ pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, rail: bool, on_click
                         }) };
                     }) };
                 }
-            }
             }) };
         },
     );
@@ -606,16 +607,15 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             ToolRow(ICON_SEARCH_SVG, "검색", rail, move || open_search(&us));
                             ToolRow(ICON_GEAR_SVG, "설정", rail, on_settings);
                             if demo_tools {
-                                let pl = plat_ios.clone();
+                                let pl = plat_ios;
                                 ToolRow(ICON_CPU_SVG, plat_label, rail, move || {
                                     pl.set(!pl.get_untracked());
                                 });
                                 ToolRow(NavMenu::Routines.svg(), "데모 초기화", rail, || {
-                                    if let Some(s) = crate::app::services::try_services() {
-                                        if s.reset_demo() {
+                                    if let Some(s) = crate::app::services::try_services()
+                                        && s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
-                                    }
                                 });
                             }
                             // `.me`: 8 margin and 8 padding above the avatar.
@@ -744,7 +744,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopEnd, {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-            let o = open.clone();
+            let o = open;
             NamedClickable(
                 super::a11y::MENU,
                 with_shadows(Modifier::new(), theme.shadow_sm())
@@ -765,35 +765,34 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
-                            let (u, o) = (ui.clone(), open.clone());
+                            let (u, o) = (ui.clone(), open);
                             menu_item(theme_svg, "테마 전환", move || {
                                 u.set_theme_pref(u.theme_pref.get_untracked().next());
                                 o.set(false);
                             });
-                            let (u, o) = (ui.clone(), open.clone());
+                            let (u, o) = (ui.clone(), open);
                             menu_item(ICON_SEARCH_SVG, "검색", move || {
                                 o.set(false);
                                 open_search(&u);
                             });
-                            let (o, mut s) = (open.clone(), on_settings.clone());
+                            let (o, mut s) = (open, on_settings.clone());
                             menu_item(ICON_GEAR_SVG, "설정", move || {
                                 o.set(false);
                                 s();
                             });
                             if demo_tools {
-                                let (pl, o) = (plat_ios.clone(), open.clone());
+                                let (pl, o) = (plat_ios, open);
                                 menu_item(ICON_CPU_SVG, plat_label, move || {
                                     pl.set(!pl.get_untracked());
                                     o.set(false);
                                 });
-                                let o = open.clone();
+                                let o = open;
                                 menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
                                     o.set(false);
-                                    if let Some(s) = crate::app::services::try_services() {
-                                        if s.reset_demo() {
+                                    if let Some(s) = crate::app::services::try_services()
+                                        && s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
-                                    }
                                 });
                             }
                         }) };
@@ -905,22 +904,22 @@ pub fn shell() {
                     content();
                     if bottom_bar_shown(detail) {
                         let u = ui.clone();
-                        let more = more_open.clone();
+                        let more = more_open;
                         BottomBar(active, counts, move |tab: BottomTab| match tab {
                             BottomTab::NavMenu(m) => choose(&u, m),
                             BottomTab::More => more.set(true),
                         });
                     }
                 }) };
-                let s = settings_open.clone();
+                let s = settings_open;
                 // The mockup hides the menu while a detail view (an open room) is shown.
                 if !detail {
-                    PhoneMenu(phone_menu.clone(), move || s.set(true));
+                    PhoneMenu(phone_menu, move || s.set(true));
                 }
             } else {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-                    let c = collapsed.clone();
-                    let s = settings_open.clone();
+                    let c = collapsed;
+                    let s = settings_open;
                     Sidebar(
                         mode == ShellMode::Rail,
                         active,
@@ -932,11 +931,11 @@ pub fn shell() {
                 }) };
             }
 
-            let close = more_open.clone();
+            let close = more_open;
             EmberSheet("더보기", more_open.get(), move || close.set(false), None, || {
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_role(SpaceRole::Md), space_role = SpaceRole::Sm, {
                     for menu in MORE_MENUS {
-                        let (u, more) = (ui.clone(), more_open.clone());
+                        let (u, more) = (ui.clone(), more_open);
                         NavRow(menu, menu == active, NavBadge::None, false, move || {
                             more.set(false);
                             choose(&u, menu);
@@ -948,19 +947,19 @@ pub fn shell() {
                     ToolRow(svg, &format!("테마: {}", ui.theme_pref.get().label()), false, move || {
                         u.set_theme_pref(u.theme_pref.get_untracked().next());
                     });
-                    let (more, u) = (more_open.clone(), ui.clone());
+                    let (more, u) = (more_open, ui.clone());
                     ToolRow(ICON_SEARCH_SVG, "검색", false, move || {
                         more.set(false);
                         open_search(&u);
                     });
-                    let (more, settings) = (more_open.clone(), settings_open.clone());
+                    let (more, settings) = (more_open, settings_open);
                     ToolRow(ICON_GEAR_SVG, "설정", false, move || {
                         more.set(false);
                         settings.set(true);
                     });
                 }) };
             });
-            let close = settings_open.clone();
+            let close = settings_open;
             super::settings::SettingsSheet(settings_open.get(), move || close.set(false));
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
@@ -1142,7 +1141,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
     if shell_open.get() {
         let (w, h) = requested_size();
         let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
-        let close = shell_open.clone();
+        let close = shell_open;
         Window!(
             move || close.set(false),
             title = "Ember",
@@ -2161,5 +2160,126 @@ mod tests {
         let _ = host.render_frame(48_000_000).expect("render");
         assert_eq!(crate::app::open_editors::window_of(a), None);
         compose_rust::window::reset_window_size();
+    }
+
+    /// Set in the child process of [`fr_p8_windows_open_writes_user_close_removes_and_exit_keeps`]:
+    /// the data folder its services use.
+    const P8_CHILD_DIR: &str = "EMBER_TEST_P8_WINDOWS_DIR";
+    /// What the child prints once the user's close is in the record.
+    const P8_CLOSED: &str = "the user's close is recorded";
+
+    /// The child half (FR-P8 (3)): services with a server (not the demo) on their own data folder,
+    /// the shell's windows composed, two editors opened (two windows, each recorded), the first
+    /// closed by its window's own close request (forgotten), then the process ends the way the
+    /// launch ends it, with the second still open.
+    #[test]
+    #[ignore = "run by fr_p8_windows_open_writes_user_close_removes_and_exit_keeps in a child process"]
+    fn fr_p8_windows_child_opens_two_closes_one_then_exits() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::schema::{EventPayload, PropertyKind};
+        use crate::app::open_windows::{load, WindowKind};
+        let Ok(dir) = std::env::var(P8_CHILD_DIR) else { return };
+        let data = std::path::PathBuf::from(dir);
+        let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data.clone()), None);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
+        let initial_prefs = crate::app::prefs::Prefs::default();
+        let s = crate::app::services::install(crate::app::services::Services {
+            config,
+            rt,
+            client,
+            demo: None,
+            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
+            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
+            initial_prefs,
+        });
+        compose_rust::window::reset_window_size();
+        let ui = &s.ui;
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let _ = host.rebuild().expect("rebuild");
+        let path = data.join(crate::app::open_windows::OPEN_WINDOWS_FILE);
+        assert!(load(&path).windows.is_empty(), "nothing is recorded before a window opens");
+
+        let target = |project: &str, folder: &str, session: &str| crate::app::ui::editor::EditorTarget {
+            project: project.into(),
+            folder: folder.into(),
+            session: session.into(),
+            computer: "node-a".into(),
+            ticket: "tk-secret".into(),
+            relay: "/api/computers/node-a/ide/relay/l1".into(),
+            server_url: "http://srv.example:1".into(),
+            ose_path: "/ide/ose/".into(),
+            ..Default::default()
+        };
+        let a = ui.open_editor_target(target("alpha", "/a", "s-a"));
+        let b = ui.open_editor_target(target("beta", "/b", "s-b"));
+        let opened = decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode");
+        let wa = crate::app::open_editors::window_of(a).expect("the first editor's window");
+        assert!(crate::app::open_editors::window_of(b).is_some());
+        let close_a = opened
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnWindowCloseRequested, value: PropertyValue::Integer(h) }
+                    if *node_id == wa => Some(*h as u64),
+                _ => None,
+            })
+            .expect("the editor's window takes close requests");
+
+        // Each open is recorded at once, and nothing of how it connects.
+        let record = load(&path);
+        let shown: Vec<(WindowKind, &str, &str, &str, &str)> = record
+            .windows
+            .iter()
+            .map(|e| (e.kind, e.computer.as_str(), e.project.as_str(), e.folder.as_str(), e.session.as_str()))
+            .collect();
+        assert_eq!(shown, [(WindowKind::Ember, "node-a", "alpha", "/a", "s-a"), (WindowKind::Ember, "node-a", "beta", "/b", "s-b")]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for secret in ["tk-secret", "/ide/relay/", "srv.example", "/ide/ose/"] {
+            assert!(!text.contains(secret), "{secret} is in the record: {text}");
+        }
+        // Opening the first again brings it forward: still two entries.
+        ui.open_editor_target(target("alpha", "/a", "s-a"));
+        assert_eq!(load(&path).windows.len(), 2);
+
+        // The user closes the first window.
+        let (batch, _) = host.dispatch(HostEvent::new(wa, close_a, EventPayload::WindowCloseRequested)).expect("close request");
+        let _ = decode_batch(batch).expect("decode");
+        let _ = host.render_frame(32_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(a), None);
+        let left: Vec<String> = load(&path).windows.iter().map(|e| e.project.clone()).collect();
+        assert_eq!(left, ["beta"], "only the closed window is forgotten");
+        eprintln!("{P8_CLOSED}");
+        // The composition goes before the process ends, as the window loop's does when it
+        // returns: `process::exit` on this (non-main) thread runs its thread-local destructors on
+        // macOS, and the Dioxus trees still held here would reach thread-locals already gone.
+        // Tearing the windows down is not a user close, so the record keeps `beta`.
+        drop(host);
+        compose_rust::window::reset_window_size();
+        assert_eq!(load(&path).windows.len(), 1, "tearing the windows down forgets nothing");
+        std::process::exit(crate::app::shutdown());
+    }
+
+    /// SPEC FR-P8 (3): opening an editor window records it, the user closing it removes only its
+    /// entry, and the process ending with a window open keeps that window recorded for the next
+    /// start.
+    #[test]
+    fn fr_p8_windows_open_writes_user_close_removes_and_exit_keeps() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+        let child = format!("{module}::fr_p8_windows_child_opens_two_closes_one_then_exits");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
+            .env(P8_CHILD_DIR, dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
+        assert!(stderr.contains(P8_CLOSED), "the child did not get to its close: {stderr}");
+        let record = crate::app::open_windows::load(&dir.path().join(crate::app::open_windows::OPEN_WINDOWS_FILE));
+        let left: Vec<(&str, &str)> = record.windows.iter().map(|e| (e.project.as_str(), e.session.as_str())).collect();
+        assert_eq!(left, [("beta", "s-b")], "the exit kept the window that was open");
     }
 }

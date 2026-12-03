@@ -1162,11 +1162,10 @@ fn snapshot_local_storage_dir(dir: &std::path::Path) -> HashMap<String, (u64, Op
         if !name.ends_with(".json") || name.starts_with('.') {
             continue;
         }
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_file() {
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file() {
                 map.insert(name, (meta.len(), meta.modified().ok()));
             }
-        }
     }
     map
 }
@@ -1486,8 +1485,8 @@ impl Driver {
                 }
                 Effect::Respond { req, result } => self.peer.respond(req, result),
                 Effect::Highlight(job) => {
-                    if let Some(tx) = &self.highlight {
-                        if let Err(std::sync::mpsc::TrySendError::Full(job)) = tx.try_send(job) {
+                    if let Some(tx) = &self.highlight
+                        && let Err(std::sync::mpsc::TrySendError::Full(job)) = tx.try_send(job) {
                             // The thread is far behind: drop the job and have the document built again from the
                             // session's text instead of leaving the colours wrong.
                             if let Some((key, seq)) = job.target() {
@@ -1495,7 +1494,6 @@ impl Driver {
                                 let _ = internal.send(Input::Highlighted(rebuild));
                             }
                         }
-                    }
                 }
                 Effect::SecretState { req, op } => {
                     if let Some(tx) = &self.secret_tx {

@@ -91,10 +91,6 @@ pub fn note_computers(list: &[crate::core::api::ComputerStatus]) {
     *PEERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) = map;
 }
 
-fn has_peer(id: &str) -> Option<bool> {
-    PEERS.get()?.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied()
-}
-
 /// Writes why a send to a computer failed to the log; the user sees only the fixed sentence.
 fn log_failure(target: &TransferTarget, e: &TransferError) {
     if let TransferTarget::Computer(id) = target {
@@ -500,8 +496,8 @@ impl Book {
             Err(TransferError::Expired) => Some(HistoryResult::Expired),
             _ => None,
         };
-        if let (Some(result), o) = (ended, &self.outgoing[pos]) {
-            if o.target != TransferTarget::Server {
+        if let (Some(result), o) = (ended, &self.outgoing[pos])
+            && o.target != TransferTarget::Server {
                 self.relayed.push(HistoryEntryAt {
                     name: o.name.clone(),
                     device: o.device.clone(),
@@ -510,7 +506,6 @@ impl Book {
                     at_ms: now_ms,
                 });
             }
-        }
         match end {
             Ok(UploadEnd::Done(_)) => {
                 let o = self.outgoing.remove(pos);
@@ -669,14 +664,11 @@ async fn run_send(book: Arc<Mutex<Book>>, api: Api, local_id: String, from: Stri
         b.finish_send(&local_id, &end);
         name
     };
-    match name {
-        Some(name) => {
-            if let Some(text) = end_notice(&name, &end) {
-                notify(text);
-            }
-        }
-        // The row was cancelled while the send ran: its cancel call already told the receiver.
-        None => {}
+    // A `None` row was cancelled while the send ran: its cancel call already told the receiver.
+    if let Some(name) = name
+        && let Some(text) = end_notice(&name, &end)
+    {
+        notify(text);
     }
     let _ = refresh(&book, &api).await;
     redraw();
@@ -777,11 +769,10 @@ impl ServerTransferService {
                 Plan::Cancel(id) => api.cancel_transfer_at(&target, id).await.map(|_| ()),
             };
             // 404 and 409: the transfer already moved on; the fresh snapshot shows where to.
-            if let Err(e) = result {
-                if !matches!(e.status(), Some(404) | Some(409)) {
+            if let Err(e) = result
+                && !matches!(e.status(), Some(404) | Some(409)) {
                     notify(ACTION_FAILED);
                 }
-            }
             let _ = refresh(&book, &api).await;
             redraw();
         });

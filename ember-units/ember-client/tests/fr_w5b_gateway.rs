@@ -16,10 +16,13 @@ use tokio_tungstenite::tungstenite::Message;
 
 const RELAY: &str = "/api/computers/node-a/ide/relay/launch-1";
 
+/// One relay stream's request path and its `Authorization` header.
+type Upgrade = (String, Option<String>);
+
 #[derive(Default, Clone)]
 struct Seen {
     /// One entry per relay stream: (path, Authorization).
-    upgrades: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    upgrades: Arc<Mutex<Vec<Upgrade>>>,
     /// The bytes each stream received, in order.
     bytes: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -35,6 +38,8 @@ async fn fake_relay() -> (String, Seen) {
             let s = s.clone();
             tokio::spawn(async move {
                 let up = s.upgrades.clone();
+                // tungstenite's handshake callback fixes this signature, `ErrorResponse` included.
+                #[allow(clippy::result_large_err)]
                 let callback = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
                     let auth = req.headers().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
                     up.lock().unwrap().push((req.uri().path().to_owned(), auth));

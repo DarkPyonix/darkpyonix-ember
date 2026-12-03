@@ -321,7 +321,7 @@ mod tree {
 }
 
 mod selection {
-    use super::*;
+    
     use ember_client::app::ui::editor::{prune_redundant_selection, update_tree_selection, TreeRow};
 
     fn make_rows() -> Vec<TreeRow> {
@@ -1364,10 +1364,10 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
 
     // A rename staged, then unstaged with its old path.
     let renamed = g.changes.iter().find(|e| e.old_path.is_some()).unwrap().clone();
-    d.git("demo-project", "stage", &json!({ "paths": op_paths(&[renamed.clone()]) })).unwrap();
+    d.git("demo-project", "stage", &json!({ "paths": op_paths(std::slice::from_ref(&renamed)) })).unwrap();
     let g = groups(&status(&d));
     let staged_rename = g.staged.iter().find(|e| e.path == renamed.path).unwrap().clone();
-    assert_eq!(op_paths(&[staged_rename.clone()]).len(), 2);
+    assert_eq!(op_paths(std::slice::from_ref(&staged_rename)).len(), 2);
     d.git("demo-project", "unstage", &json!({ "paths": op_paths(&[staged_rename]) })).unwrap();
     assert!(groups(&status(&d)).changes.iter().any(|e| e.path == renamed.path));
 
@@ -1392,7 +1392,7 @@ fn fr_l31_2_diff_gutter_and_scm_helpers() {
         side_by_side_rows, ScmLoad,
     };
     use ember_client::app::ui::vcs::{
-        parse_unified, ConflictChoice, ConflictFile, ConflictSegment, DeleteTap, FileDiff, LineKind,
+        parse_unified, ConflictChoice, ConflictFile, ConflictSegment, DeleteTap, LineKind,
     };
     use ember_client::core::api::{GitFile, GitStatus};
 

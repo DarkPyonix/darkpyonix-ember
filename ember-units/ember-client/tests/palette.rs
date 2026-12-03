@@ -4,10 +4,10 @@
 use ember_client::app::ui::keymap::{Action, Keymap, Os};
 use ember_client::app::ui::palette::{
     action_items, apply_line_suffix, choseong_of, effective_mode, empty_text, extension_command_items,
-    file_items, goto_line_item, highlight_segments, items_for, items_for_workbench, mode_for,
+    file_items, goto_line_item, highlight_segments, items_for, mode_for,
     move_selection, normalize_hangul, parse_contributed_commands, parse_goto_line, parse_path_line_suffix,
     placeholder, prioritize_recent_files, rank, record_recent_path, search_label,
-    skipped_directory, ContributedCommand, Item, Mode, Payload, RankingCache,
+    skipped_directory, Item, Mode, Payload, RankingCache,
 };
 
 fn items(titles: &[&str]) -> Vec<Item> {

@@ -448,38 +448,34 @@ impl WidgetBridge {
                 BridgeAction::None
             }
             SessionUpdate::Decorations { uri, generation, decorations } => {
-                if let Some(doc) = self.docs.get_mut(&uri.key()) {
-                    if doc.generation == generation {
+                if let Some(doc) = self.docs.get_mut(&uri.key())
+                    && doc.generation == generation {
                         doc.decoration_bytes = encode_for_widget(&decorations, doc.widget_base);
                         doc.decorations = decorations;
                     }
-                }
                 BridgeAction::None
             }
             SessionUpdate::Syntax { uri, generation, version, runs, .. } => {
-                if let Some(doc) = self.docs.get_mut(&uri.key()) {
-                    if doc.generation == generation {
+                if let Some(doc) = self.docs.get_mut(&uri.key())
+                    && doc.generation == generation {
                         doc.version = doc.version.max(version);
                         doc.syntax = SyntaxRuns { version, runs };
                     }
-                }
                 BridgeAction::None
             }
             SessionUpdate::Folds { uri, generation, version, folds } => {
-                if let Some(doc) = self.docs.get_mut(&uri.key()) {
-                    if doc.generation == generation {
+                if let Some(doc) = self.docs.get_mut(&uri.key())
+                    && doc.generation == generation {
                         doc.version = doc.version.max(version);
                         doc.folds = folds;
                     }
-                }
                 BridgeAction::None
             }
             SessionUpdate::Hover(popup) => {
-                if let Some(doc) = self.docs.get_mut(&popup.doc) {
-                    if doc.generation == popup.generation {
+                if let Some(doc) = self.docs.get_mut(&popup.doc)
+                    && doc.generation == popup.generation {
                         doc.hover = Some(popup);
                     }
-                }
                 BridgeAction::None
             }
             SessionUpdate::HoverHidden { uri } => {

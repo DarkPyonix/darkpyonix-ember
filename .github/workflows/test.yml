@@ -402,15 +402,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:
-          components: ${{ matrix.crate == 'server' && 'clippy' || '' }}
+          components: ${{ (matrix.crate == 'server' || matrix.crate == 'client') && 'clippy' || '' }}
       - uses: Swatinem/rust-cache@v2
         if: steps.present.outputs.yes == 'true'
         with:
           workspaces: ${{ matrix.dir }}
+      # Every server target, tests included, is held to clippy's warnings as errors.
       - name: cargo clippy (server)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
-        run: cargo clippy --locked -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       # The merged client crate is built twice (default features, then `ide-webview`); two full
       # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
       - name: Free disk space
@@ -443,6 +444,11 @@ jobs:
         # --offline`, which needs the crates of every platform on disk, not only Linux's.
         working-directory: ember-units/ember-client
         run: cargo fetch --locked
+      # Every client target, tests included, is held to clippy's warnings as errors (#1262).
+      - name: cargo clippy (client)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
+        working-directory: ember-units/ember-client
+        run: cargo clippy --locked --all-targets -- -D warnings
       # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
       # `local-node` (a default feature) and export its path; the tests fail in CI without it.
       - name: cargo build (ember-server for the client tests)

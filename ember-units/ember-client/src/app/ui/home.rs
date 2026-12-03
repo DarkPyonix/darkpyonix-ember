@@ -504,7 +504,7 @@ fn intern(s: &str) -> &'static str {
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let set = g.get_or_insert_with(Default::default);
     if let Some(x) = set.get(s) {
-        return *x;
+        return x;
     }
     let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
     set.insert(leaked);
@@ -519,7 +519,7 @@ fn intern_efforts(list: &[String]) -> &'static [&'static str] {
         .collect();
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = g.iter().find(|x| **x == wanted.as_slice()) {
-        return *x;
+        return x;
     }
     let leaked: &'static [&'static str] = Box::leak(wanted.into_boxed_slice());
     g.push(leaked);
@@ -1090,11 +1090,10 @@ pub struct Kpi {
 /// number's size, 500, `muted`): the unit ("4" and "명"), or for a ratio the denominator ("3" and
 /// "/5", `home.js:52`). Design review 2026-11-13 B9: the denominator was drawn at the number's size.
 pub fn kpi_value_parts(kpi: &Kpi) -> (String, String) {
-    if kpi.unit.is_empty() {
-        if let Some((num, den)) = kpi.value.split_once('/') {
+    if kpi.unit.is_empty()
+        && let Some((num, den)) = kpi.value.split_once('/') {
             return (num.to_string(), format!("/{den}"));
         }
-    }
     (kpi.value.clone(), kpi.unit.to_string())
 }
 

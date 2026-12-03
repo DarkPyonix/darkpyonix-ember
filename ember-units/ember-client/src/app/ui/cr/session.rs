@@ -180,13 +180,17 @@ fn use_leases_cr(wanted: &[String], focus: Option<&str>) {
     }
 }
 
-/// Hand an IDE choice to the OS or open the Ember editor screen (`FR-L7`).
+/// Hand an IDE choice to the OS or open the Ember editor (`FR-L7`, FR-L31). The one place every
+/// IDE button opens from (the project screen's IDE 열기 and the conversation header's), so every
+/// opened window is recorded in one place and opens again at the next start (FR-P8 (3)): the
+/// Ember editor when its window opens, VS Code when its helper starts, and a JetBrains Gateway
+/// hand-off once the OS took the link.
 pub fn launch_ide_shared(
     ui: &SharedUi,
     kind: IdeKind,
     launch: Option<Result<IdeLaunch, String>>,
 ) {
-    let target = match &launch {
+    let listing = match &launch {
         None => {
             notice::post("IDE 목록을 받아오는 중입니다");
             return;
@@ -195,38 +199,45 @@ pub fn launch_ide_shared(
             notice::post(format!("IDE 목록을 받지 못했습니다: {e}"));
             return;
         }
-        Some(Ok(l)) => l.target(kind.key()).cloned(),
+        Some(Ok(l)) => l,
     };
+    let target = listing.target(kind.key()).cloned();
     let label = ide_label(kind);
     match plan(kind, target.as_ref()) {
         // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
         // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).
         IdeAction::StartVsCode => {
-            let session = match &launch {
-                Some(Ok(l)) => l.session.clone(),
-                _ => String::new(),
-            };
-            run_shared(crate::app::ide::start_vscode(session, None), move |r| match r {
+            run_shared(crate::app::ide::start_vscode(listing.session.clone(), None), move |r| match r {
                 Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
                 Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
             })
         }
-        IdeAction::OpenUrl(url) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()))
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
+        IdeAction::OpenUrl(url) => {
+            let entry = crate::app::open_windows::WindowEntry::of_gateway(
+                listing,
+                &crate::app::open_windows::listing_computer(listing),
+                crate::app::open_windows::now_ms(),
+            );
+            run_shared(
+                async move {
+                    tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()))
+                },
+                move |r| match r {
+                    Ok(()) => {
+                        crate::app::open_windows::record(entry);
+                        notice::post(format!("{label}: 여는 중입니다"));
+                    }
+                    Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
+                },
+            )
+        }
         IdeAction::EmberPlaceholder => {
             let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).
-            if c.endpoint.as_deref().map_or(true, str::is_empty) && c.relay.as_deref().map_or(true, str::is_empty) {
+            if c.endpoint.as_deref().is_none_or(str::is_empty) && c.relay.as_deref().is_none_or(str::is_empty) {
                 notice::post("Ember 에디터: 서버가 OSE 런타임을 시작하지 못했습니다");
                 return;
             }
@@ -322,7 +333,7 @@ pub fn ModelChip(session: &str, compact_label: bool) {
     let dot_col = harness_dot_color(&agent, p);
 
     let rows = model_chip_rows();
-    let (mm, mm_d) = (model_menu.clone(), model_menu.clone());
+    let (mm, mm_d) = (model_menu, model_menu);
     let expanded = model_menu.get();
     PopoverMenuWith(
         model_menu.get(),
@@ -424,10 +435,10 @@ pub fn ModeChip(session: &str, _compact_label: bool) {
         .map(crate::app::ui::home::mode_header)
         .unwrap_or_else(|| format!("권한 모드 \u{b7} {agent}"));
 
-    let md_d = mode_menu.clone();
+    let md_d = mode_menu;
     let sid_m = sid.clone();
     let rows_c = rows.clone();
-    let md = mode_menu.clone();
+    let md = mode_menu;
     let expanded = mode_menu.get();
     PopoverMenu(
         mode_menu.get(),
@@ -524,13 +535,13 @@ pub fn FixedChips(session: &str, icon_only: bool) {
     };
     let device = remember_with_key(format!("{sid}:fixed-device"), || mutable_state_of(String::new()));
     {
-        let (device, sid) = (device.clone(), sid.clone());
+        let (device, sid) = (device, sid.clone());
         launched_effect(format!("{sid}:fixed-device"), move || async move {
             if services().demo.is_some() {
                 device.set("mac-mini".to_string());
                 return;
             }
-            let (device, sid) = (device.clone(), sid.clone());
+            let (device, sid) = (device, sid.clone());
             run_shared(
                 async move { services().client.api().session_computer(&sid).await.map_err(|e| e.to_string()) },
                 move |r: Result<CurrentComputer, String>| {
@@ -746,8 +757,8 @@ pub fn IdeMenu(session: &str) {
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     {
         let sid_load = sid.clone();
-        let ide_load = ide.clone();
-        let computer_load = computer.clone();
+        let ide_load = ide;
+        let computer_load = computer;
         launched_effect(sid.clone(), move || async move {
             load_session_computer(sid_load.clone(), computer_load);
             if services().demo.is_some() {
@@ -762,7 +773,7 @@ pub fn IdeMenu(session: &str) {
                 return;
             }
             let s_id = sid_load.clone();
-            let ide_st = ide_load.clone();
+            let ide_st = ide_load;
             run_shared(
                 async move {
                     services()
@@ -791,7 +802,7 @@ pub fn IdeMenu(session: &str) {
     let ide_sub = crate::app::ui::session::ide_menu_subtitle(crate::app::ui::session::ide_menu_computer(ide.get().as_ref(), computer.get().as_deref()).as_deref(), &cwd);
     let rows = ide_pop_rows(&choices, remembered);
     let rows = with_ember_notice(rows, &choices, ide.get().as_ref());
-    let o_d = open.clone();
+    let o_d = open;
     let choices_c = choices.clone();
     let ui_c = ui.clone();
     let launch_now = ide.get();
@@ -814,12 +825,12 @@ pub fn IdeMenu(session: &str) {
             }
         },
         move || {
-            let o = open.clone();
-            let o_main = open.clone();
+            let o = open;
+            let o_main = open;
             let ui_main = ui.clone();
             let launch_main = ide.get();
             if is_phone {
-                let o_chev = open.clone();
+                let o_chev = open;
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, spacing = 4.0, content = move || {
                         IdeChevron(o_chev, false);
                         Clickable(
@@ -864,8 +875,8 @@ pub fn IdeMenu(session: &str) {
                                             Some(paint(split.ink)),
                                             Some(1),
                                         );
-                                        if show_cur {
-                                            if let Some(cur_label) = cur_label {
+                                        if show_cur
+                                            && let Some(cur_label) = cur_label {
                                                 Label(
                                                     cur_label,
                                                     Fs::Xs,
@@ -874,7 +885,6 @@ pub fn IdeMenu(session: &str) {
                                                     Some(1),
                                                 );
                                             }
-                                        }
                                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
                                     }) };
                             },
@@ -938,13 +948,13 @@ pub fn SideList(
                         .padding(SP[2]), content = move || {
                     Label("세션", Fs::Lg, Weight::Semibold, Some(paint(p.text)), Some(1));
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                    if let Some(mut collapse_cb) = on_collapse {
+                    if let Some(collapse_cb) = on_collapse {
                         Clickable(
                             Modifier::new()
                                 .size(32.0, 32.0)
                                 .squircle(CORNER_SM),
                             Alignment::Center,
-                            move || collapse_cb(),
+                            collapse_cb,
                             || NavIcon(ICON_SIDEBAR_CLOSE_SVG, p.muted.to_argb(), 16.0),
                         );
                     }
@@ -977,7 +987,7 @@ pub fn SideList(
                                         let active_in_sec = active_id.clone();
                                         let open_cb = on_open.clone();
                                         let is_closed = closed_secs.get().contains(&sec_proj);
-                                        let cs_toggle = closed_secs.clone();
+                                        let cs_toggle = closed_secs;
                                         let sec_proj_toggle = sec_proj.clone();
                                         let wait_in_sec = sec_members
                                             .iter()
@@ -1241,7 +1251,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
     // read 이 컴퓨터에서 because no name was passed).
     let computer = remember_with_key(format!("{sid}:pane-computer"), || mutable_state_of(None::<String>));
     {
-        let (sid_load, computer_load) = (sid.clone(), computer.clone());
+        let (sid_load, computer_load) = (sid.clone(), computer);
         launched_effect(sid.clone(), move || async move {
             load_session_computer(sid_load, computer_load);
         });
@@ -1275,8 +1285,8 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                 let items_c = crate::app::ui::conversation::group_shell_calls(&items);
                 let sid_c = sid.clone();
                 let agent_c = agent_name.clone();
-                let exp_c = expanded.clone();
-                let ans_c = answering.clone();
+                let exp_c = expanded;
+                let ans_c = answering;
                 let computer_c = computer_name.clone();
                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[1]), content = move || {
@@ -1311,9 +1321,9 @@ pub fn PaneTerminal(member: &Member, project: &str) {
     let handle = remember_with_key(sid.clone(), || Rc::new(RefCell::new(None::<TerminalHandle>)));
     if !demo {
         {
-            let (sid, computer) = (sid.clone(), computer.clone());
+            let (sid, computer) = (sid.clone(), computer);
             launched_effect(sid.clone(), move || async move {
-                let (s_id, c_st) = (sid.clone(), computer.clone());
+                let (s_id, c_st) = (sid.clone(), computer);
                 run_shared(
                     async move { services().client.api().session_computer(&s_id).await.map_err(|e| e.to_string()) },
                     move |r: Result<CurrentComputer, String>| {
@@ -1339,7 +1349,7 @@ pub fn PaneTerminal(member: &Member, project: &str) {
             })
         });
         // The stream runs on a worker; read its revision here, on the UI thread, and recompose on change.
-        let (handle_poll, revision_poll) = (handle.clone(), revision.clone());
+        let (handle_poll, revision_poll) = (handle.clone(), revision);
         launched_effect(sid.clone(), move || async move {
             loop {
                 delay(std::time::Duration::from_millis(250)).await;
@@ -1425,7 +1435,6 @@ pub fn PaneComposer(session: &str, busy: bool) {
 
     let send = {
         let sid = sid.clone();
-        let draft = draft.clone();
         let field = field.clone();
         move |text: String| {
             let text = text.trim().to_string();
@@ -1459,7 +1468,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
                         ModelChip(&sid, short_model);
                         ModeChip(&sid, short_model);
                     }
-                    let draft_ch = draft.clone();
+                    let draft_ch = draft;
                     let send_sub = send.clone();
                     EmberField(FieldOptions {
                         weight: Some(1.0),
@@ -1476,7 +1485,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
                             "메시지".to_string()
                         },
                         on_value_change: Some(Box::new(move |v| draft_ch.set(v))),
-                        on_submit: Some(Box::new(move |v| send_sub(v))),
+                        on_submit: Some(Box::new(send_sub)),
                         ..Default::default()
                     });
                     if busy {
@@ -1500,7 +1509,7 @@ pub fn PaneComposer(session: &str, busy: bool) {
                         });
                     } else {
                         let send_btn = send.clone();
-                        let draft_btn = draft.clone();
+                        let draft_btn = draft;
                         SendCircleButton(30.0, move || {
                             send_btn(draft_btn.get_untracked());
                         });
@@ -1637,14 +1646,13 @@ pub fn Pane(
                     let arm_h = arm.clone();
                     let id_arm = id.clone();
                     let arm_press = move |e: compose_rust::PointerEvent| {
-                        if let Some(a) = &arm_h {
-                            if e.button() == compose_rust::input::pointer_button::PRIMARY {
+                        if let Some(a) = &arm_h
+                            && e.button() == compose_rust::input::pointer_button::PRIMARY {
                                 *a.borrow_mut() = Some(id_arm.clone());
                             }
-                        }
                     };
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), on_pointer = Some((compose_rust::PointerKinds::DOWN, arm_press)), {
-                            let m_open = menu.clone();
+                            let m_open = menu;
                             Clickable(
                                 Modifier::new()
                                     .size(18.0, 28.0)
@@ -1683,7 +1691,7 @@ pub fn Pane(
                             } else {
                                 Pill(label, tone.into(), true);
                             }
-                            let tg_seg = toggle.clone();
+                            let tg_seg = toggle;
                             if icon_toggle {
                                 // One icon button (`.ph-mode`): shows the view it opens, so the
                                 // title keeps the remaining width. Its accessible name is
@@ -1764,7 +1772,7 @@ pub fn Pane(
             if move_opts.is_empty() {
                 move_opts.push("이동할 수 있는 위치가 없습니다".to_string());
             }
-            let m_d = menu.clone();
+            let m_d = menu;
             let ui_mv = ui.clone();
             let proj_mv = proj_owned.clone();
             let all_mv = all_owned.clone();
@@ -1886,7 +1894,7 @@ fn PaneGrid(
     let flat: Vec<String> = rows.iter().flatten().cloned().collect();
 
     let on_pointer = {
-        let (arm, drag, view) = (arm.clone(), drag.clone(), view.clone());
+        let (arm, drag, view) = (arm.clone(), drag.clone(), view);
         let (rows, all, ui, proj) = (rows.to_vec(), all.to_vec(), ui.clone(), proj.clone());
         move |e: compose_rust::PointerEvent| {
             use compose_rust::schema::PointerKind;
@@ -1946,7 +1954,7 @@ fn PaneGrid(
         }
     };
     let on_back = {
-        let (drag, view) = (drag.clone(), view.clone());
+        let (drag, view) = (drag.clone(), view);
         move |b: compose_rust::BackRequested| {
             let dragging = drag.borrow().as_ref().is_some_and(|d| d.active);
             if dragging {
@@ -1958,7 +1966,6 @@ fn PaneGrid(
     };
 
     let overlay = {
-        let view = view.clone();
         move || DropIndicator(view.get().indicator)
     };
     let members = members.to_vec();
@@ -2074,10 +2081,10 @@ pub fn MultiView(
                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, {
                                             let multi_tabs = panes.tabs.len() > 1;
                                             for (i, t) in panes.tabs.iter().enumerate() {
-                                                let pg = page.clone();
+                                                let pg = page;
                                                 let u = ui.clone();
                                                 let pr = proj_owned.clone();
-                                                let (pg_s, u_s, pr_s) = (pg.clone(), u.clone(), pr.clone());
+                                                let (pg_s, u_s, pr_s) = (pg, u.clone(), pr.clone());
                                                 PaneTabChip(
                                                     &t.name,
                                                     visible_panes(t, &all).len(),
@@ -2099,7 +2106,7 @@ pub fn MultiView(
                                             }
                                             // Circular .stab-add "+" button (30x30)
                                             {
-                                                let pg = page.clone();
+                                                let pg = page;
                                                 let u = ui.clone();
                                                 let pr = proj_owned.clone();
                                                 let rows_add = rows.clone();
@@ -2118,7 +2125,7 @@ pub fn MultiView(
                                                 );
                                             }
                                             if !hidden.is_empty() {
-                                                let am = add_menu.clone();
+                                                let am = add_menu;
                                                 PickChip(
                                                     "팀원 추가",
                                                     Some(IconRole::Add),
@@ -2195,7 +2202,7 @@ pub fn MultiView(
             // Add-member OptionSheet
             if !hidden.is_empty() {
                 let labels: Vec<String> = hidden.iter().map(|m| m.accessible_name()).collect();
-                let am_d = add_menu.clone();
+                let am_d = add_menu;
                 let hidden_c = hidden.clone();
                 let u_add = ui.clone();
                 let pr_add = proj_owned.clone();
@@ -2242,14 +2249,14 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
 
     {
         let sid_load = sid.clone();
-        let comp_load = computer.clone();
+        let comp_load = computer;
         launched_effect(sid.clone(), move || async move {
             if services().demo.is_some() {
                 comp_load.set(Some("mac-mini".to_string()));
                 return;
             }
             let s_id = sid_load.clone();
-            let c_st = comp_load.clone();
+            let c_st = comp_load;
             run_shared(
                 async move {
                     services()
@@ -2281,12 +2288,12 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
     // Keyed on the project too, so a record that arrives after the panel still starts the read.
     {
         let project = rec.as_ref().map(|r| r.project.clone());
-        let (sid_load, br_load) = (sid.clone(), branch.clone());
+        let (sid_load, br_load) = (sid.clone(), branch);
         launched_effect((sid.clone(), project.clone()), move || async move {
             let Some(project) = project else {
                 return;
             };
-            let st = br_load.clone();
+            let st = br_load;
             run_shared(
                 async move {
                     crate::app::ui::vcs::git_call_in::<crate::core::api::GitStatus>(&project, &sid_load, "status", serde_json::json!({}))
@@ -2327,9 +2334,9 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width(), content = move || {
                     for (idx, card) in InfoCard::ALL.into_iter().enumerate() {
                         let rows_c = rows.clone();
-                        let (tm_c, to_c) = (tools_member.clone(), tools_open.clone());
+                        let (tm_c, to_c) = (tools_member.clone(), tools_open);
                         let is_off = collapsed.get().contains(&idx);
-                        let col_toggle = collapsed.clone();
+                        let col_toggle = collapsed;
                         let ag_c = agent_str.clone();
                         let md_c = model_str.clone();
                         let comp_c = comp_str.clone();
@@ -2444,7 +2451,7 @@ pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
                                             }
                                             InfoCard::Tools => {
                                                 if let Some(m) = &tm_c {
-                                                    super::tools::SessionToolsCard(m, to_c.clone());
+                                                    super::tools::SessionToolsCard(m, to_c);
                                                 } else {
                                                     Label(SOON, Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
                                                 }
@@ -2555,7 +2562,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
         mutable_state_of(crate::app::ui::tools::session_sheet_from_env())
     });
     let tools_member = super::tools::session_member(&sid);
-    let tools_sheet_open = tools_open.clone();
+    let tools_sheet_open = tools_open;
     use_leases_cr(std::slice::from_ref(&sid), focus.as_deref());
     let wide = window.class == compose_rust::WindowSizeClass::Expanded;
 
@@ -2585,10 +2592,10 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
             let sid_actions = sid.clone();
             let sid_p = sid.clone();
             let sid_sh = sid.clone();
-            let info_btn = info_open.clone();
-            let pv_btn = panel_visible.clone();
-            let tools_btn = tools_open.clone();
-            let (tools_p, tools_sh) = (tools_open.clone(), tools_open.clone());
+            let info_btn = info_open;
+            let pv_btn = panel_visible;
+            let tools_btn = tools_open;
+            let (tools_p, tools_sh) = (tools_open, tools_open);
             let show_inline = wide && panel_visible.get();
             let back_cb = on_back.clone();
             let m_opt = member_info.clone();
@@ -2606,7 +2613,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(super::theme::TOPBAR_PAD_X)) };
                                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().weight(1.0), content = move || {
                                     let b_cb = back_cb.clone();
-                                    BackButton(move || b_cb());
+                                    BackButton(b_cb);
                                     if let Some((proj_id, m)) = m_opt {
                                         let (st_txt, st_tone) = status_pill(m.status);
                                         Character(
@@ -2640,7 +2647,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                     super::conversation::SessionComputerMenu(&sid_comp, true);
                                     super::conversation::ConversationActionsMenu(&sid_actions);
                                     // `data-act="tasheet"`: this session's 도구 접근.
-                                    let to = tools_btn.clone();
+                                    let to = tools_btn;
                                     NamedClickable(
                                         crate::app::ui::tools::SESSION_TOOLS_BUTTON,
                                         Modifier::new()
@@ -2653,8 +2660,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                         move || to.set(true),
                                         || NavIcon(ICON_SHIELD_SVG, p.text_2.to_argb(), 16.0),
                                     );
-                                    let io = info_btn.clone();
-                                    let pv = pv_btn.clone();
+                                    let io = info_btn;
+                                    let pv = pv_btn;
                                     // `.rp-btn`: the `sidebar-open` icon button (`session.js`).
                                     IconButton(ICON_SIDEBAR_OPEN_SVG, PANEL_TOGGLE_NAME, true, move || {
                                         if wide {
@@ -2677,13 +2684,13 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                 .fill_max_height()
                                 .background(paint(p.line))) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(INFO_PANEL_W).fill_max_height(), content = move || {
-                                InfoPanel(&sid_p, tools_p.clone());
+                                InfoPanel(&sid_p, tools_p);
                             }) };
                     }
                 }) };
 
             if !wide {
-                let io_d = info_open.clone();
+                let io_d = info_open;
                 EmberSheet(
                     "세션 정보",
                     info_open.get(),
@@ -2691,7 +2698,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                     None,
                     move || {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(PANE_H), content = move || {
-                                InfoPanel(&sid_sh, tools_sh.clone());
+                                InfoPanel(&sid_sh, tools_sh);
                             }) };
                     },
                 );
@@ -3068,7 +3075,7 @@ fn TimelineCard(project: &str) {
     let total_events = DEMO_TL_LANES.len();
     let active_lane = pb.active_index(total_events);
     if pb.playing {
-        let pb_tick = playback.clone();
+        let pb_tick = playback;
         let step_ms = if cur_spd >= 2 { 450 } else { 900 };
         launched_effect((pb.playing, pb.cursor, cur_spd), move || async move {
             delay(std::time::Duration::from_millis(step_ms)).await;
@@ -3266,9 +3273,9 @@ fn TimelineCard(project: &str) {
                     { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
 
                     // 3. Footer (.tl-foot: ~72dp high): play (40x40), restart (32x32), speed 1x/2x, time, legend
-                    let spd_st = speed.clone();
-                    let pb_play = playback.clone();
-                    let pb_rst = playback.clone();
+                    let spd_st = speed;
+                    let pb_play = playback;
+                    let pb_rst = playback;
                     let play_icon = if pb.playing { ICON_PAUSE_SVG } else { ICON_PLAY_SVG };
                     let play_label = pb.action_label();
                     let step_label = format!(
@@ -3324,7 +3331,7 @@ fn TimelineCard(project: &str) {
                                         } else {
                                             (paint(Color::argb(0)), p.muted)
                                         };
-                                        let sp_c = spd_st.clone();
+                                        let sp_c = spd_st;
                                         Clickable(
                                             Modifier::new()
                                                 .height(22.0)
@@ -3786,11 +3793,7 @@ pub fn StatusView(
     let run_cnt = count(LauncherStatus::Running);
     let wait_cnt = count(LauncherStatus::WaitingForApproval);
     let fail_cnt = count(LauncherStatus::Failed);
-    let ok_pct = if total_cnt == 0 {
-        100
-    } else {
-        ((total_cnt.saturating_sub(fail_cnt)) * 100) / total_cnt
-    };
+    let ok_pct = (total_cnt.saturating_sub(fail_cnt) * 100).checked_div(total_cnt).unwrap_or(100);
 
     let kpis: Vec<(String, String, String, Option<Color>)> = vec![
         (
@@ -3858,7 +3861,8 @@ pub fn StatusView(
                         .fill_max_width()
                         .padding(status_page_pad(window.width_dp)), content = move || {
                     // 1. 6 KPI cards grid (.skpis)
-                    let kpi_rows: Vec<Vec<(String, String, String, Option<Color>)>> = kpis
+                    type KpiCell = (String, String, String, Option<Color>);
+                    let kpi_rows: Vec<Vec<KpiCell>> = kpis
                         .chunks(kpi_per_row)
                         .map(|c| c.to_vec())
                         .collect();
@@ -4078,7 +4082,7 @@ fn ProjectSwitchMenu(
     let rows = project_switch_rows(boxes, current);
     let head = project_switch_head(current);
     let ids: Vec<String> = boxes.iter().map(|b| b.id.clone()).collect();
-    let (dismiss, proj_st, ui_p) = (open.clone(), project.clone(), ui.clone());
+    let (dismiss, proj_st, ui_p) = (*open, *project, ui.clone());
     PopoverMenuWith(
         open.get(),
         PopMenu {
@@ -4149,7 +4153,7 @@ fn WebMenu(
     let port_input = remember(|| mutable_state_of(String::new()));
     let load_now = load.clone();
     let host_direct = host.cloned();
-    let port_submit = port_input.clone();
+    let port_submit = port_input;
     let dismiss_direct = on_dismiss.clone();
     let open_direct = move |raw: String| {
         let url = crate::app::ui::session::parse_direct_port(&raw).and_then(|port| match &host_direct {
@@ -4186,7 +4190,7 @@ fn WebMenu(
                 }) };
             }
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                let port_ch = port_input.clone();
+                let port_ch = port_input;
                 let open_sub = open_direct.clone();
                 EmberField(FieldOptions {
                     weight: Some(1.0),
@@ -4194,10 +4198,10 @@ fn WebMenu(
                     placeholder: "포트 (예: 3000)".to_string(),
                     label: Some("포트 번호"),
                     on_value_change: Some(Box::new(move |v| port_ch.set(v))),
-                    on_submit: Some(Box::new(move |v| open_sub(v))),
+                    on_submit: Some(Box::new(open_sub)),
                     ..Default::default()
                 });
-                let port_btn = port_input.clone();
+                let port_btn = port_input;
                 let open_btn = open_direct.clone();
                 AppButton(
                     "열기",
@@ -4354,7 +4358,7 @@ pub(super) fn NewMemberSheet(
     let c_idx = comp_idx.get();
 
     let close_guarded = {
-        let b = busy.clone();
+        let b = busy;
         let mut cl = on_close.clone();
         move || {
             if !b.get_untracked() {
@@ -4367,10 +4371,10 @@ pub(super) fn NewMemberSheet(
     let create_cb = {
         let ui = ui.clone();
         let proj_c = proj_owned.clone();
-        let role_c = role_name.clone();
-        let model_c = model_opt.clone();
-        let mode_c = perm_mode.clone();
-        let busy_c = busy.clone();
+        let role_c = role_name;
+        let model_c = model_opt;
+        let mode_c = perm_mode;
+        let busy_c = busy;
         let mut close_done = on_close.clone();
         move || {
             if busy_c.get_untracked() {
@@ -4410,7 +4414,7 @@ pub(super) fn NewMemberSheet(
                 effort: chosen_opt.effort.map(str::to_string),
             };
             busy_c.set(true);
-            let b_done = busy_c.clone();
+            let b_done = busy_c;
             let u_done = ui.clone();
             let mut cl_done = close_done.clone();
             run_shared(
@@ -4442,7 +4446,7 @@ pub(super) fn NewMemberSheet(
         .squircle(CORNER_XL);
     let is_compact = current_window_size().is_compact();
     let body = move || {
-        let mut cl_h = close_hdr.clone();
+        let cl_h = close_hdr.clone();
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
                 // Header (.sheet-h): title + project name on the left, close button on the right
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(SHEET_HEADER_H), content = move || {
@@ -4457,7 +4461,7 @@ pub(super) fn NewMemberSheet(
                             Some(1),
                         );
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                        CloseButton(move || cl_h());
+                        CloseButton(cl_h);
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[4])) };
                     }) };
                 { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
@@ -4553,12 +4557,12 @@ pub(super) fn NewMemberSheet(
                         let model_dot = harness_dot_color(cur_model.harness.kind(), p);
                         let mo_expanded = model_open.get();
                         let (mo_btn, mo_dismiss, mo_pick, mo_close_mode) = (
-                            model_open.clone(),
-                            model_open.clone(),
-                            model_open.clone(),
-                            mode_open.clone(),
+                            model_open,
+                            model_open,
+                            model_open,
+                            mode_open,
                         );
-                        let (m_state, md_sync) = (model_opt.clone(), perm_mode.clone());
+                        let (m_state, md_sync) = (model_opt, perm_mode);
                         let cat_pick = catalog.clone();
 
                         let mode_list = crate::app::ui::home::modes_for(cur_model.harness);
@@ -4592,12 +4596,12 @@ pub(super) fn NewMemberSheet(
                         let mode_chip_text = cur_mode.label();
                         let md_expanded = mode_open.get();
                         let (md_btn, md_dismiss, md_pick, md_close_model) = (
-                            mode_open.clone(),
-                            mode_open.clone(),
-                            mode_open.clone(),
-                            model_open.clone(),
+                            mode_open,
+                            mode_open,
+                            mode_open,
+                            model_open,
                         );
-                        let mode_state = perm_mode.clone();
+                        let mode_state = perm_mode;
 
                         { use ::compose_rust::ui::Column; Column!(spacing = 8.0, modifier = Modifier::new().fill_max_width(), {
                                 Label(
@@ -4751,12 +4755,12 @@ pub(super) fn NewMemberSheet(
                                     Some(paint(p.text_2)),
                                     Some(1),
                                 );
-                                let ci = comp_idx.clone();
+                                let ci = comp_idx;
                                 Select(&comp_opts[c_idx.min(comp_opts.len() - 1)], &comp_opts, c_idx, 440.0, move |i| ci.set(i));
                             }) };
                     }) };
                 SheetFooter(move || {
-                    let mut cl = close_f.clone();
+                    let cl = close_f.clone();
                     Clickable(
                         Modifier::new()
                             .height(H_CTL)
@@ -4764,7 +4768,7 @@ pub(super) fn NewMemberSheet(
                             .border(1.0, paint(p.line))
                             .shape_role(ShapeRole::Full),
                         Alignment::Center,
-                        move || cl(),
+                        cl,
                         || {
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, {
                                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(12.0)) };
@@ -4831,22 +4835,20 @@ pub fn SessionScreen(focus: Option<String>) {
     });
 
     let view = remember(|| {
-        if let Ok(env_v) = std::env::var("EMBER_CR_SESSION_VIEW") {
-            if let Some(v) = SessionView::from_key(env_v.trim()) {
+        if let Ok(env_v) = std::env::var("EMBER_CR_SESSION_VIEW")
+            && let Some(v) = SessionView::from_key(env_v.trim()) {
                 return mutable_state_of(v);
             }
-        }
         mutable_state_of(view_from_saved(
             ui.prefs.get_untracked().session_view.as_deref(),
         ))
     });
 
     let project = remember(|| {
-        if let Ok(env_p) = std::env::var("EMBER_CR_SESSION_PROJECT") {
-            if !env_p.trim().is_empty() {
+        if let Ok(env_p) = std::env::var("EMBER_CR_SESSION_PROJECT")
+            && !env_p.trim().is_empty() {
                 return mutable_state_of(Some(env_p.trim().to_string()));
             }
-        }
         mutable_state_of(
             focus_project
                 .clone()
@@ -4933,20 +4935,16 @@ pub fn SessionScreen(focus: Option<String>) {
 
     // Opening the 웹 페이지 list reads the listening ports of the session's computer (FR-P7).
     let open_web_menu = {
-        let web_menu = web_menu.clone();
-        let web_pages = web_pages.clone();
-        let web_sub = web_sub.clone();
-        let web_host = web_host.clone();
         let sid = target.clone().or_else(|| members.first().map(|m| m.session_id.clone()));
         move || {
             web_menu.set(true);
             web_pages.set(WebPagesLoad::Loading);
-            let done = web_pages.clone();
-            let sub = web_sub.clone();
+            let done = web_pages;
+            let sub = web_sub;
             // The line of the last open is not shown while another session's ports load, or
             // after a read that fails.
             sub.set(None);
-            let host_state = web_host.clone();
+            let host_state = web_host;
             host_state.set(None);
             if services().demo.is_some() {
                 let host = ComputerHost { host: Some(crate::app::demo::DEMO_HOST.to_string()), ..Default::default() };
@@ -4992,7 +4990,6 @@ pub fn SessionScreen(focus: Option<String>) {
     }
 
     let set_view = {
-        let view = view.clone();
         let ui = ui.clone();
         move |v: SessionView| {
             view.set(v);
@@ -5001,12 +4998,9 @@ pub fn SessionScreen(focus: Option<String>) {
     };
 
     let open_member = {
-        let drawer = drawer.clone();
         let current = current.clone();
         let members = members.clone();
-        let project = project.clone();
         let ui = ui.clone();
-        let view = view.clone();
         let set_view = set_view.clone();
         move |proj: String, id: String| {
             drawer.set(false);
@@ -5032,7 +5026,6 @@ pub fn SessionScreen(focus: Option<String>) {
 
     let to_single = {
         let current = current.clone();
-        let project = project.clone();
         let ui = ui.clone();
         let set_view = set_view.clone();
         move |id: String| {
@@ -5057,7 +5050,7 @@ pub fn SessionScreen(focus: Option<String>) {
     // flag (`BackStep::CloseDetail`), which takes this screen back to the 멀티 view.
     {
         let want = crate::app::ui::session::is_detail_view(window.width_dp, view_now, target.is_some());
-        let wrote = detail_wrote.clone();
+        let wrote = detail_wrote;
         match crate::app::ui::session::detail_sync(want, wrote.get_untracked(), ui.detail_open.get()) {
             crate::app::ui::session::DetailSync::Keep => {
                 if wrote.get_untracked() != want {
@@ -5096,10 +5089,10 @@ pub fn SessionScreen(focus: Option<String>) {
             let sections_col = sections.clone();
             let current_col = current.clone();
             let target_col = target.clone();
-            let query_col = query.clone();
+            let query_col = query;
             let open_col = open_member.clone();
-            let rc_col = rail_collapsed.clone();
-            let dr_rail = drawer.clone();
+            let rc_col = rail_collapsed;
+            let dr_rail = drawer;
 
             { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                     if show_column {
@@ -5107,8 +5100,8 @@ pub fn SessionScreen(focus: Option<String>) {
                                     .width(SIDE_LIST_W)
                                     .fill_max_height()
                                     .background(paint(p.surface_2)), content = move || {
-                                let q_st = query_col.clone();
-                                let rc_btn = rc_col.clone();
+                                let q_st = query_col;
+                                let rc_btn = rc_col;
                                 SideList(
                                     &sections_col,
                                     &current_col,
@@ -5127,8 +5120,8 @@ pub fn SessionScreen(focus: Option<String>) {
                         let sec_r = sections_col.clone();
                         let tgt_r = target_col.clone();
                         let op_r = open_col.clone();
-                        let rc_exp = rc_col.clone();
-                        let dr_exp = dr_rail.clone();
+                        let rc_exp = rc_col;
+                        let dr_exp = dr_rail;
                         SideListRail(
                             &sec_r,
                             tgt_r.as_deref(),
@@ -5154,10 +5147,10 @@ pub fn SessionScreen(focus: Option<String>) {
                             // they go to a second row, so the title keeps its room and nothing
                             // runs under the floating menu button (FR-L28.2, FR-L28.6).
                             let trailing = || {
-                                let vo = vcs_open.clone();
+                                let vo = vcs_open;
                                 ToolbarBtn(ICON_GIT_SVG, "버전 관리", SESSION_HEADER_LABELS, false, None, move || vo.set(true));
                                 let wm = open_web_menu.clone();
-                                let wm_d = web_menu.clone();
+                                let wm_d = web_menu;
                                 let web_member = target
                                     .as_deref()
                                     .and_then(|sid| members.iter().find(|m| m.session_id == sid))
@@ -5195,7 +5188,7 @@ pub fn SessionScreen(focus: Option<String>) {
                                         // the menu room.
                                         .padding(if is_phone { SP[1] } else { SP[2] }), {
                                     if is_phone {
-                                        let dr = drawer.clone();
+                                        let dr = drawer;
                                         NamedClickable(
                                             super::a11y::MENU,
                                             Modifier::new()
@@ -5210,7 +5203,7 @@ pub fn SessionScreen(focus: Option<String>) {
                                             || NavIcon(ICON_LIST_SVG, p.text_2.to_argb(), 15.0),
                                         );
                                     }
-                                    let pm = project_menu.clone();
+                                    let pm = project_menu;
                                     let p_name = project_name.clone();
                                     let s_line = sub_line.clone();
                                     let mut proj_mod = Modifier::new().padding(2.0);
@@ -5270,12 +5263,12 @@ pub fn SessionScreen(focus: Option<String>) {
                                     }
                                     if !chips_below {
                                         let sv = set_view.clone();
-                                        ViewSeg(view_now, hide_view_lbl, false, move |v| sv(v));
+                                        ViewSeg(view_now, hide_view_lbl, false, sv);
                                     }
                                     {
                                         // Icon-only 32 px buttons with tooltips at every width, as the
                                         // mockup's `.sesshead` (owner placement rule 2026-11-13, rule 6).
-                                        let nm = new_member_open.clone();
+                                        let nm = new_member_open;
                                         ToolbarBtn(ICON_PLUS_SVG, "새 팀원", SESSION_HEADER_LABELS, false, None, move || nm.set(true));
                                     }
                                     if is_phone {
@@ -5303,7 +5296,7 @@ pub fn SessionScreen(focus: Option<String>) {
                                             .background(paint(p.surface))
                                             .padding(SP[1]), {
                                         let sv = set_view.clone();
-                                        ViewSeg(view_now, hide_view_lbl, true, move |v| sv(v));
+                                        ViewSeg(view_now, hide_view_lbl, true, sv);
                                     }) };
                             }
 
@@ -5350,14 +5343,14 @@ pub fn SessionScreen(focus: Option<String>) {
             // `on_back_requested` (FR-L36); the scrim and the close button also close it.
             // The toggle, the scrim and the drawer are named (compose-rust v0.0.7, #429).
             if crate::app::ui::session::drawer_open_effective(show_column, drawer.get()) {
-                let dr_s = drawer.clone();
-                let dr_x = drawer.clone();
-                let dr_k = drawer.clone();
-                let dr_b = drawer.clone();
+                let dr_s = drawer;
+                let dr_x = drawer;
+                let dr_k = drawer;
+                let dr_b = drawer;
                 let sec_d = sections.clone();
                 let cur_d = current.clone();
                 let tgt_d = target.clone();
-                let q_d = query.clone();
+                let q_d = query;
                 let op_d = open_member.clone();
                 let is_m = view_now == SessionView::Multi;
                 let theme = ember_theme();
@@ -5416,13 +5409,13 @@ pub fn SessionScreen(focus: Option<String>) {
 
             // New member sheet (#snew)
             {
-                let nm_d = new_member_open.clone();
+                let nm_d = new_member_open;
                 NewMemberSheet(&current, new_member_open.get(), move || nm_d.set(false));
             }
 
             // 버전 관리 sheet over the conversation (#495)
             {
-                let vo_d = vcs_open.clone();
+                let vo_d = vcs_open;
                 super::vcs::VcsSheet(&current, vcs_open.get(), move || vo_d.set(false));
             }
 
@@ -5457,7 +5450,7 @@ mod tests {
         let head = head.split("if chips_below {").next().unwrap();
         assert!(!head.contains("ICON_MORE_H_SVG"));
         // Owner placement rule 2026-11-13 (rule 6): icon only at every width.
-        assert!(!super::SESSION_HEADER_LABELS);
+        const { assert!(!super::SESSION_HEADER_LABELS) };
         assert_eq!(head.matches(", SESSION_HEADER_LABELS, false, None, move ||").count(), 2);
         assert!(!head.contains("show_btn_lbl"));
         // The globe is the 웹 페이지 menu's control, a split with a chevron (review SE3, #888).
@@ -5567,7 +5560,7 @@ mod tests {
         let _ = services();
         let open = remember(|| mutable_state_of(true));
         let project = remember(|| mutable_state_of(None::<String>));
-        let boxes = services().client.read(|s| project_boxes(s));
+        let boxes = services().client.read(project_boxes);
         let current = boxes.first().map(|b| b.id.clone()).unwrap_or_default();
         ProjectSwitchMenu(&open, &boxes, &current, &project, shared_ui(), || {
             Label("프로젝트 컨트롤", Fs::Lg, Weight::Semibold, None, Some(1));
@@ -5607,7 +5600,7 @@ mod tests {
         }
         assert!(!pops[0].3.iter().any(|p| p == "Align=Integer(3)"));
         assert!(pops[0].2.iter().any(|m| m == "Width(340.0)"), "{:?}", pops[0].2);
-        let boxes = services().client.read(|s| project_boxes(s));
+        let boxes = services().client.read(project_boxes);
         let current = boxes.first().map(|b| b.id.clone()).unwrap_or_default();
         let rows = project_switch_rows(&boxes, &current);
         assert!(!boxes.is_empty(), "the demo has projects, so the rows below are checked");
@@ -5936,8 +5929,8 @@ mod tests {
     #[Composable]
     fn host_ide_chevron() {
         let open = remember(|| mutable_state_of(false));
-        CHEVRON_OPEN.with(|c| *c.borrow_mut() = Some(open.clone()));
-        IdeChevron(open.clone(), false);
+        CHEVRON_OPEN.with(|c| *c.borrow_mut() = Some(open));
+        IdeChevron(open, false);
     }
 
     /// FR-L7, #270: with an IDE remembered, every header's main button launches it and leaves
@@ -6058,7 +6051,7 @@ mod tests {
     #[Composable]
     fn host_ide_chevron_in_the_pill() {
         let open = remember(|| mutable_state_of(false));
-        IdeChevron(open.clone(), true);
+        IdeChevron(open, true);
     }
 
     #[Composable]
@@ -6241,7 +6234,7 @@ mod tests {
         for want in ["Width(26.0)", "Height(32.0)", "MinTouchTarget { size: 44.0 }"] {
             assert!(mods.iter().any(|m| m == want), "{want}: {mods:?}");
         }
-        let open = CHEVRON_OPEN.with(|c| c.borrow().clone()).expect("state captured");
+        let open = CHEVRON_OPEN.with(|c| *c.borrow()).expect("state captured");
         assert!(!open.get_untracked());
         host.dispatch(HostEvent::new(clicks[0].0, clicks[0].1, EventPayload::Clicked))
         .expect("dispatch");
@@ -6311,7 +6304,7 @@ mod tests {
         // Review and2: at 48 dp the subtitle lost its bottom 3 to 4 px.
         let inner = Fs::Md.line_height() + 1.0 + Fs::Xs2.line_height() + 2.0 * 2.0;
         assert_eq!(PHONE_HEAD_ROW_H, 2.0 * SP[1] + inner);
-        assert!(PHONE_HEAD_ROW_H >= 48.0 && PHONE_HEAD_ROW_H - 2.0 * SP[1] >= 32.0);
+        const { assert!(PHONE_HEAD_ROW_H >= 48.0 && PHONE_HEAD_ROW_H - 2.0 * SP[1] >= 32.0) };
         assert_eq!(PHONE_HEAD_ROW_H, 59.0);
     }
 

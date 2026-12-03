@@ -538,11 +538,10 @@ async fn live_session_probe_hover_codelens_inline() {
             session.widget_event(uri.clone(), generation, rest).unwrap();
             let until = tokio::time::Instant::now() + Duration::from_secs(3);
             while let Ok(Some(u)) = tokio::time::timeout_at(until, rx.recv()).await {
-                if let SessionUpdate::Hover(h) = &u {
-                    if let Some(m) = h.contents.iter().find(|m| m.value.contains("ember-probe hover")) {
+                if let SessionUpdate::Hover(h) = &u
+                    && let Some(m) = h.contents.iter().find(|m| m.value.contains("ember-probe hover")) {
                         return m.value.clone();
                     }
-                }
             }
         }
     })
@@ -558,13 +557,12 @@ async fn live_session_probe_hover_codelens_inline() {
             session.trigger_inline_completion(uri.clone(), generation, WidgetPos::new(1, 11)).unwrap();
             let until = tokio::time::Instant::now() + Duration::from_secs(3);
             while let Ok(Some(u)) = tokio::time::timeout_at(until, rx.recv()).await {
-                if let SessionUpdate::Decorations { uri: du, decorations, .. } = &u {
-                    if du.path == uri.path
+                if let SessionUpdate::Decorations { uri: du, decorations, .. } = &u
+                    && du.path == uri.path
                         && decorations.iter().any(|d| d.kind == DecorationKind::GhostText && d.text.contains("ember-probe-ghost"))
                     {
                         return;
                     }
-                }
             }
         }
     })

@@ -7,7 +7,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::TypeRole;
 
@@ -71,13 +70,13 @@ pub fn ThisDeviceSection() {
 
     // Over the transport, ask the server once whether it admits this device (FR-N9).
     if reach.is_some() {
-        let st = status.clone();
+        let st = status;
         launched_effect(("this-device",), move || {
-            let st = st.clone();
+            let st = st;
             async move {
                 if try_services().is_some_and(|s| s.demo.is_none()) {
                     run_shared(
-                        async move { device_link::check(&crate::app::services::services().client.api()).await },
+                        async move { device_link::check(crate::app::services::services().client.api()).await },
                         move |r| st.set(Some(r)),
                     );
                 }
@@ -114,11 +113,11 @@ pub fn ThisDeviceSection() {
     });
 
     // Pairing through the hub (FR-N9, FR-N2, #1044), above the hand-typed fields it fills in.
-    super::hub_pairing::HubPairingSection(typed_peer.clone(), typed_relay.clone(), saved.clone());
+    super::hub_pairing::HubPairingSection(typed_peer, typed_relay, saved);
 
     Label(ADDR_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     {
-        let (t, e, s) = (typed_peer.clone(), error.clone(), saved.clone());
+        let (t, e, s) = (typed_peer, error, saved);
         EmberField(FieldOptions {
             fill_max_width: true,
             placeholder: ADDR_PLACEHOLDER.to_string(),
@@ -134,7 +133,7 @@ pub fn ThisDeviceSection() {
     Label(ADDR_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
     Label(RELAY_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     {
-        let (t, e, s) = (typed_relay.clone(), error.clone(), saved.clone());
+        let (t, e, s) = (typed_relay, error, saved);
         EmberField(FieldOptions {
             fill_max_width: true,
             placeholder: RELAY_PLACEHOLDER.to_string(),
@@ -149,7 +148,7 @@ pub fn ThisDeviceSection() {
     }
     Label(HTTP_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(3));
     {
-        let (tp, tr, e, s) = (typed_peer.clone(), typed_relay.clone(), error.clone(), saved.clone());
+        let (tp, tr, e, s) = (typed_peer, typed_relay, error, saved);
         AppButton(SAVE_LABEL, None, ButtonKind::Default, true, true, false, move || {
             match save_values(&tp.get_untracked(), &tr.get_untracked()) {
                 Ok(values) => {

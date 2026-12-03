@@ -297,11 +297,10 @@ pub fn access(head: &[u8], token: &str) -> Access {
             continue;
         }
         for cookie in value.split(';') {
-            if let Some((COOKIE_NAME, v)) = cookie.trim().split_once('=') {
-                if same(v.trim(), token) {
+            if let Some((COOKIE_NAME, v)) = cookie.trim().split_once('=')
+                && same(v.trim(), token) {
                     return Access::Join;
                 }
-            }
         }
     }
     Access::Refused

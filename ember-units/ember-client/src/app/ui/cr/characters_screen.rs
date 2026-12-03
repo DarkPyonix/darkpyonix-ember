@@ -377,7 +377,7 @@ pub fn CharactersScreen() {
                     for line in CharStyle::ALL.chunks(per_line) {
                         { use ::compose_rust::ui::Row; Row!(spacing = 6.0, alignment = Alignment::CenterStart, {
                             for &s in line {
-                                let (c, m) = (chosen.clone(), message.clone());
+                                let (c, m) = (chosen, message);
                                 // The chosen style says it is pressed (aria-pressed, compose-rust#473).
                                 ChoiceButton(s.label(), Choice::Toggle, s == style, true, true, move || {
                                     c.set(Some(s));
@@ -388,7 +388,7 @@ pub fn CharactersScreen() {
                     }
                     let needed = style_apply_needed(current, style);
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                        let (pr, sv, ms) = (project.clone(), saving.clone(), message.clone());
+                        let (pr, sv, ms) = (project.clone(), saving, message);
                         AppButton(
                             if saving.get() { "저장 중" } else { "이 프로젝트에 적용" },
                             None,
@@ -398,7 +398,7 @@ pub fn CharactersScreen() {
                             false,
                             move || {
                                 if let Some(n) = pr.clone() {
-                                    apply_style(n, style, sv.clone(), ms.clone());
+                                    apply_style(n, style, sv, ms);
                                 }
                             },
                         );
@@ -465,7 +465,7 @@ pub fn CharactersScreen() {
                             let at = labels.iter().position(|n| *n == trimmed_name);
                             let shown = at.map(|i| labels[i].as_str()).unwrap_or("직접 입력");
                             let chosen = at.unwrap_or(0);
-                            let (n, m) = (ed_name.clone(), ed_message.clone());
+                            let (n, m) = (ed_name, ed_message);
                             let pick_labels = labels.clone();
                             NamedSelect("팀원", shown, &labels, chosen, 260.0, move |i| {
                                 if let Some(picked) = pick_labels.get(i) {
@@ -478,7 +478,7 @@ pub fn CharactersScreen() {
                 };
                 let name_field = || {
                     FieldRow("이름", || {
-                        let (n, m) = (ed_name.clone(), ed_message.clone());
+                        let (n, m) = (ed_name, ed_message);
                         EmberField(FieldOptions {
                             fill_max_width: true,
                             placeholder: "ember-리더".to_string(),
@@ -497,7 +497,7 @@ pub fn CharactersScreen() {
                     FieldRow("하네스", || {
                         let labels: Vec<String> = EDITOR_HARNESSES.iter().map(|(_, l)| l.to_string()).collect();
                         let at = ed_harness.get().min(labels.len() - 1);
-                        let (h, m) = (ed_harness.clone(), ed_message.clone());
+                        let (h, m) = (ed_harness, ed_message);
                         NamedSelect("하네스", &labels[at], &labels, at, 260.0, move |i| {
                             h.set(i);
                             m.set(None);
@@ -508,7 +508,7 @@ pub fn CharactersScreen() {
                     FieldRow("역할", || {
                         let labels: Vec<String> = EDITOR_ROLES.iter().map(|r| r.to_string()).collect();
                         let at = ed_role.get().min(labels.len() - 1);
-                        let (r, m) = (ed_role.clone(), ed_message.clone());
+                        let (r, m) = (ed_role, ed_message);
                         NamedSelect("역할", &labels[at], &labels, at, 260.0, move |i| {
                             r.set(i);
                             m.set(None);
@@ -519,7 +519,7 @@ pub fn CharactersScreen() {
                     FieldRow("스타일", || {
                         let labels: Vec<String> = CharStyle::ALL.iter().map(|s| s.label().to_string()).collect();
                         let at = CharStyle::ALL.iter().position(|&s| s == ed_v).unwrap_or(0);
-                        let (v, m) = (ed_style.clone(), ed_message.clone());
+                        let (v, m) = (ed_style, ed_message);
                         NamedSelect("스타일", &labels[at], &labels, at, 260.0, move |i| {
                             v.set(CharStyle::ALL.get(i).copied());
                             m.set(None);
@@ -532,7 +532,7 @@ pub fn CharactersScreen() {
                             let mut labels = vec!["자동 (이름이 정합니다)".to_string()];
                             labels.extend(SILHOUETTES.iter().map(|s| s.to_string()));
                             let at = pin.map(|i| i + 1).unwrap_or(0);
-                            let (pn, m) = (ed_pin.clone(), ed_message.clone());
+                            let (pn, m) = (ed_pin, ed_message);
                             NamedSelect("실루엣 고정", &labels[at], &labels, at, 260.0, move |i| {
                                 pn.set(i.checked_sub(1));
                                 m.set(None);
@@ -548,7 +548,7 @@ pub fn CharactersScreen() {
                         for line in CharState::ALL.chunks(per_line) {
                             { use ::compose_rust::ui::Row; Row!(spacing = 6.0, {
                                 for &s in line {
-                                    let (st, m) = (ed_state.clone(), ed_message.clone());
+                                    let (st, m) = (ed_state, ed_message);
                                     ChoiceButton(state_label(s), Choice::Toggle, ed_state.get() == s, true, true, move || {
                                         st.set(s);
                                         m.set(None);
@@ -576,8 +576,8 @@ pub fn CharactersScreen() {
                                 trimmed_name.clone(),
                                 candidate.clone(),
                                 current_overrides.clone(),
-                                ed_saving.clone(),
-                                ed_message.clone(),
+                                ed_saving,
+                                ed_message,
                             );
                             AppButton(
                                 if ed_saving.get() { "저장 중" } else { "팀원 설정 저장" },
@@ -588,7 +588,7 @@ pub fn CharactersScreen() {
                                 false,
                                 move || {
                                     if let Some(proj) = pr.clone() {
-                                        save_character_override(proj, nm.clone(), Some(cand.clone()), ovs.clone(), sv.clone(), ms.clone());
+                                        save_character_override(proj, nm.clone(), Some(cand.clone()), ovs.clone(), sv, ms);
                                     }
                                 },
                             );
@@ -597,8 +597,8 @@ pub fn CharactersScreen() {
                                     project.clone(),
                                     trimmed_name.clone(),
                                     current_overrides.clone(),
-                                    ed_saving.clone(),
-                                    ed_message.clone(),
+                                    ed_saving,
+                                    ed_message,
                                 );
                                 AppButton(
                                     "초기화",
@@ -609,7 +609,7 @@ pub fn CharactersScreen() {
                                     false,
                                     move || {
                                         if let Some(proj) = pr.clone() {
-                                            save_character_override(proj, nm.clone(), None, ovs.clone(), sv.clone(), ms.clone());
+                                            save_character_override(proj, nm.clone(), None, ovs.clone(), sv, ms);
                                         }
                                     },
                                 );

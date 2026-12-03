@@ -5,10 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use ember_client::app::editor_backup::{
-    backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, touch_marker, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice, write_atomic,
+    backup_dir, backup_file_name, collect_for_key, decode, live_marker_name, marker_is_live, merge_backups, touch_marker, window_file_name, encode, expired, load, prune_dir, restore_failed_notice, unreadable_notice,
     BackupEntry, BackupError, BackupFile, BackupKey, BaseMark, DocView, Flush, Loaded, Tracker, WriteSchedule, BACKUP_DEBOUNCE_MS, BACKUP_QUIET_MS, BACKUP_VERSION,
     DEFAULT_BACKUP_DAYS,
 };
+use ember_client::app::atomic_file::write_atomic;
 use ember_client::app::prefs::{self, Prefs};
 use ember_client::app::ui::editor_states::Reopen;
 
@@ -424,7 +425,7 @@ fn fr_l31_hot_exit_old_backups_of_other_projects_are_pruned_too() {
     write_atomic(&fresh, &encode(&file(vec![entry("/w/a.rs", "1\n", "0\n")], None, NOW - DAY_MS))).unwrap();
     std::fs::write(&broken, b"{").unwrap();
     std::fs::write(&other, b"old").unwrap();
-    assert_eq!(prune_dir(dir.path(), NOW, 30), [old.clone()]);
+    assert_eq!(prune_dir(dir.path(), NOW, 30), std::slice::from_ref(&old));
     assert!(!old.exists() && fresh.exists() && broken.exists() && other.exists());
     // A folder that is not there is nothing to prune.
     assert!(prune_dir(&dir.path().join("none"), NOW, 30).is_empty());

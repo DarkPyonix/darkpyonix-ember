@@ -17,7 +17,6 @@ use compose_rust::runtime::{
     MutableState,
 };
 use crate::app::ui::window_size::current_window_size;
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ButtonVariant, Color, DrawList, IconRole, ShapeRole};
 
@@ -45,7 +44,7 @@ pub use crate::app::ui::routines::{
     RoutineStore, Run, RunStatus, StoreError, Trigger, LOCAL_NOTE, LOCAL_OFFSET_MIN, OFFLINE_NOTE,
 };
 use crate::app::ui::home::{
-    bar_rects, computer_chip_text, default_mode, default_option, filter_models, harness_block,
+    bar_rects, computer_chip_text, default_mode, default_option, harness_block,
     model_catalog, modes_for, project_options, DEFAULT_PROJECT, Harness, Selection,
 };
 use super::components::{
@@ -54,7 +53,6 @@ use super::components::{
 };
 use super::characters::{CharState, Character};
 use super::compat::Spinner;
-use super::project::PHONE_MENU_ROOM;
 use super::shell::NavIcon;
 use super::theme::*;
 use crate::app::services::{run_shared, services, try_services};
@@ -125,7 +123,7 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
     if try_services().is_none() {
         return;
     }
-    let (entries_st, tick) = (entries_st.clone(), tick.clone());
+    let (entries_st, tick) = (*entries_st, *tick);
     let id = id.to_string();
     run_shared(
         async move {
@@ -165,11 +163,10 @@ fn demo_run(id: &str, entries_st: &MutableState<Vec<Entry>>, tick: &MutableState
 /// Capture-only hook, debug builds only: `EMBER_CR_ROUTINE_EDIT=1` opens the edit form of the
 /// routine selected by `EMBER_CR_ROUTINE` at start.
 fn capture_edit_panel(selected: Option<&str>) -> Panel {
-    if cfg!(debug_assertions) && std::env::var("EMBER_CR_ROUTINE_EDIT").as_deref() == Ok("1") {
-        if let Some(id) = selected {
+    if cfg!(debug_assertions) && std::env::var("EMBER_CR_ROUTINE_EDIT").as_deref() == Ok("1")
+        && let Some(id) = selected {
             return Panel::Edit(id.to_string());
         }
-    }
     Panel::View
 }
 
@@ -362,11 +359,10 @@ pub fn finish_remote_run_now(
             });
             sync_from_remote(entries_st, online_st);
             let mut cur = entries_st.get();
-            if let Some(le) = cur.iter_mut().find(|e| e.routine.id == id) {
-                if rollback_optimistic_run(le) {
+            if let Some(le) = cur.iter_mut().find(|e| e.routine.id == id)
+                && rollback_optimistic_run(le) {
                     entries_st.set(cur);
                 }
-            }
             format!("서버가 요청을 처리하지 못했습니다: {e}")
         }
     }
@@ -391,21 +387,19 @@ fn remote_run_now(
     }
     tick.update(|v| *v += 1);
     let id = id.to_string();
-    let entries_st = entries_st.clone();
-    let online_st = online_st.clone();
-    let tick = tick.clone();
+    let entries_st = *entries_st;
+    let online_st = *online_st;
+    let tick = *tick;
     run_shared(
         async move {
             let svc = services();
             let api = svc.client.api();
             let run_res = api.run_schedule(&id).await;
-            if let Ok(run) = &run_res {
-                if run.session_id.is_some() {
-                    if let Ok(sessions) = api.sessions(None).await {
+            if let Ok(run) = &run_res
+                && run.session_id.is_some()
+                    && let Ok(sessions) = api.sessions(None).await {
                         svc.client.apply(crate::core::Input::SessionsLoaded(sessions));
                     }
-                }
-            }
             let list = load_remote().await;
             (id, run_res, list)
         },
@@ -470,7 +464,7 @@ fn status_tone(s: RunStatus) -> PillTone {
 }
 
 fn detail_state() -> Option<MutableState<bool>> {
-    try_services().map(|s| s.ui.detail_open.clone())
+    try_services().map(|s| s.ui.detail_open)
 }
 
 /// The room a phone keeps below the content so the floating tab bar (`TABBAR_H` plus its
@@ -654,7 +648,7 @@ pub fn RoutinesScreen() {
         // Read at the start and again on every schedule push or reconnect (PR-1, #1049): the
         // bridge bumps `live.schedules`, so a running run's progress comes without a timer.
         let pushed = try_services().map(|s| s.ui.live.schedules.get()).unwrap_or(0);
-        let tick_refresh = tick.clone();
+        let tick_refresh = tick;
         launched_effect(pushed, move || async move {
             refresh(tick_refresh);
         });
@@ -825,15 +819,15 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     let form_w_sheet = form_field_width(window.width_dp, panel_w, FormLayout::Sheet);
 
     let on_toggle = {
-        let entries_st = entries_state.clone();
-        let online_st = online_state.clone();
-        let tick_ref = tick.clone();
+        let entries_st = entries_state;
+        let online_st = online_state;
+        let tick_ref = tick;
         move |id: String, on: bool| {
             if is_remote(&id) {
                 remote_action(
-                    tick_ref.clone(),
-                    entries_st.clone(),
-                    online_st.clone(),
+                    tick_ref,
+                    entries_st,
+                    online_st,
                     async move {
                         let api = services().client.api();
                         if on {
@@ -845,13 +839,12 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                     },
                 );
             } else {
-                if with_store(|s| s.set_enabled(&id, on)).is_err() {
-                    if let Some(e) = entries_st.get().iter().find(|e| e.routine.id == id) {
+                if with_store(|s| s.set_enabled(&id, on)).is_err()
+                    && let Some(e) = entries_st.get().iter().find(|e| e.routine.id == id) {
                         let mut r = e.routine.clone();
                         r.enabled = on;
                         with_store(|s| s.save(r));
                     }
-                }
                 entries_st.update(|list| {
                     if let Some(e) = list.iter_mut().find(|e| e.routine.id == id) {
                         e.routine.enabled = on;
@@ -863,9 +856,9 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     };
 
     let on_run_now = {
-        let tick_ref = tick.clone();
-        let entries_st = entries_state.clone();
-        let online_st = online_state.clone();
+        let tick_ref = tick;
+        let entries_st = entries_state;
+        let online_st = online_state;
         move |id: String| {
             if is_remote(&id) {
                 remote_run_now(&id, &entries_st, &online_st, &tick_ref);
@@ -889,11 +882,11 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     };
 
     let on_save = {
-        let entries_st = entries_state.clone();
-        let online_st = online_state.clone();
-        let tick_ref = tick.clone();
-        let panel_ref = panel.clone();
-        let selected_ref = selected.clone();
+        let entries_st = entries_state;
+        let online_st = online_state;
+        let tick_ref = tick;
+        let panel_ref = panel;
+        let selected_ref = selected;
         move |(draft, editing): (FormDraft, Option<String>)| {
             if let Some(id) = editing.clone().filter(|id| is_remote(id)) {
                 let old = with_remote(|r| {
@@ -927,9 +920,9 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                     return;
                 }
                 remote_action(
-                    tick_ref.clone(),
-                    entries_st.clone(),
-                    online_st.clone(),
+                    tick_ref,
+                    entries_st,
+                    online_st,
                     async move {
                         services().client.api().update_schedule(&id, &patch).await?;
                         Ok(not_saved_sentence(&unsaved).map(|n| format!("{n}. 나머지 변경 사항은 저장했습니다")))
@@ -947,10 +940,10 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
                     return;
                 };
                 let body = new_schedule(&draft, &cwd);
-                let tick_spawn = tick_ref.clone();
-                let sel_spawn = selected_ref.clone();
-                let ent_spawn = entries_st.clone();
-                let onl_spawn = online_st.clone();
+                let tick_spawn = tick_ref;
+                let sel_spawn = selected_ref;
+                let ent_spawn = entries_st;
+                let onl_spawn = online_st;
                 run_shared(
                     async move {
                         let made = services().client.api().create_schedule(&body).await;
@@ -1038,8 +1031,8 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     // starting point, which is what "changed" is measured against.
     let perform = {
         let (panel, selected, form_draft, form_init) =
-            (panel.clone(), selected.clone(), form_draft.clone(), form_init.clone());
-        let (entries_st, filter) = (entries_state.clone(), filter.clone());
+            (panel, selected, form_draft, form_init);
+        let (entries_st, filter) = (entries_state, filter);
         move |leave: Leave| {
             let open_form = |p: Panel| {
                 let init = match &p {
@@ -1086,7 +1079,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
         }
     };
     let request_leave = {
-        let (perform, pending) = (perform.clone(), pending_leave.clone());
+        let (perform, pending) = (perform, pending_leave);
         let open = form_initial.is_some();
         move |leave: Leave| match leave_decision(open, form_dirty, false) {
             LeaveDecision::Go => perform(leave),
@@ -1100,7 +1093,7 @@ pub fn RoutinesScreenWith(entries: Vec<Entry>, online: bool) {
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad), {
                     if mode != PaneMode::DetailOnly {
-                        let rl_new = request_leave.clone();
+                        let rl_new = request_leave;
                         RoutineHeader(compact, move || {
                             if compact {
                                 // The painted pill is the control (compose-rust#429).
@@ -1151,53 +1144,34 @@ modifier = pressable_on(
                             { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
                                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(list_pane_width(window.width_dp)), {
                                     ListPane(
-                                        &cur_entries,
-                                        &groups,
-                                        &pills,
-                                        &filter,
-                                        &query,
-                                        shown.as_deref(),
-                                        now,
-                                        &computers,
+                                        ListPaneProps { entries: &cur_entries, groups: &groups, pills: &pills, filter: &filter, query: &query, selected_id: shown.as_deref(), now, computers: &computers },
                                         {
-                                            let sel = selected.clone();
+                                            let _sel = selected;
                                             // Opening another routine leaves the inline form, asking first.
-                                            let rl = request_leave.clone();
+                                            let rl = request_leave;
                                             move |id| rl(Leave::OpenRoutine(id))
                                         },
-                                        on_toggle.clone(),
+                                        on_toggle,
                                     );
                                 }) };
                                 // Clipped to its column: the inline form never spreads over the
                                 // list beside it (design review R6, #848).
                                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).clip(true), {
                                     if let (true, Some((initial, editing))) = (inline_form, form_initial.as_ref()) {
-                                        let rl_close = request_leave.clone();
-                                        let save_cb = on_save.clone();
+                                        let rl_close = request_leave;
+                                        let save_cb = on_save;
                                         let editing_save = editing.clone();
                                         RoutineForm(
-                                            initial.clone(),
-                                            editing.clone(),
-                                            editing.as_deref().is_some_and(is_remote),
-                                            &computers,
-                                            &existing_projects,
-                                            FormLayout::Inline,
-                                            form_w_inline,
-                                            &form_draft,
+                                            RoutineFormProps { initial: initial.clone(), editing: editing.clone(), computers: &computers, projects: &existing_projects, layout: FormLayout::Inline, field_w: form_w_inline, draft: &form_draft },
                                             move |d| save_cb((d, editing_save.clone())),
                                             move || rl_close(Leave::Cancel),
                                         );
                                         return;
                                     }
                                     DetailPane(
-                                        detail.as_ref(),
-                                        now,
-                                        false,
-                                        panel_w,
-                                        &computers,
-                                        cur_entries.is_empty(),
+                                        DetailPaneProps { entry: detail.as_ref(), now, compact: false, panel_w, computers: &computers, empty: cur_entries.is_empty() },
                                         {
-                                            let sel = selected.clone();
+                                            let sel = selected;
                                             move || {
                                                 sel.set(None);
                                                 if let Some(d) = detail_state() {
@@ -1206,27 +1180,20 @@ modifier = pressable_on(
                                             }
                                         },
                                         {
-                                            let rl = request_leave.clone();
+                                            let rl = request_leave;
                                             move |id| rl(Leave::EditForm(id))
                                         },
-                                        on_run_now.clone(),
-                                        on_toggle.clone(),
+                                        on_run_now,
+                                        on_toggle,
                                     );
                                 }) };
                             }) };
                         }
                         PaneMode::ListOnly => {
                             ListPane(
-                                &cur_entries,
-                                &groups,
-                                &pills,
-                                &filter,
-                                &query,
-                                None,
-                                now,
-                                &computers,
+                                ListPaneProps { entries: &cur_entries, groups: &groups, pills: &pills, filter: &filter, query: &query, selected_id: None, now, computers: &computers },
                                 {
-                                    let sel = selected.clone();
+                                    let sel = selected;
                                     move |id| {
                                         sel.set(Some(id));
                                         if let Some(d) = detail_state() {
@@ -1234,19 +1201,14 @@ modifier = pressable_on(
                                         }
                                     }
                                 },
-                                on_toggle.clone(),
+                                on_toggle,
                             );
                         }
                         PaneMode::DetailOnly => {
                             DetailPane(
-                                detail.as_ref(),
-                                now,
-                                true,
-                                panel_w,
-                                &computers,
-                                cur_entries.is_empty(),
+                                DetailPaneProps { entry: detail.as_ref(), now, compact: true, panel_w, computers: &computers, empty: cur_entries.is_empty() },
                                 {
-                                    let sel = selected.clone();
+                                    let sel = selected;
                                     move || {
                                         sel.set(None);
                                         if let Some(d) = detail_state() {
@@ -1255,11 +1217,11 @@ modifier = pressable_on(
                                     }
                                 },
                                 {
-                                    let rl = request_leave.clone();
+                                    let rl = request_leave;
                                     move |id| rl(Leave::EditForm(id))
                                 },
-                                on_run_now.clone(),
-                                on_toggle.clone(),
+                                on_run_now,
+                                on_toggle,
                             );
                         }
                     }
@@ -1270,17 +1232,10 @@ modifier = pressable_on(
         }) };
 
     if let (false, Some((initial, editing))) = (inline_form, form_initial) {
-        let rl_close = request_leave.clone();
-        let save_cb = on_save.clone();
+        let rl_close = request_leave;
+        let save_cb = on_save;
         RoutineForm(
-            initial,
-            editing.clone(),
-            editing.as_deref().is_some_and(is_remote),
-            &computers,
-            &existing_projects,
-            FormLayout::Sheet,
-            form_w_sheet,
-            &form_draft,
+            RoutineFormProps { initial, editing: editing.clone(), computers: &computers, projects: &existing_projects, layout: FormLayout::Sheet, field_w: form_w_sheet, draft: &form_draft },
             move |d| save_cb((d, editing.clone())),
             move || rl_close(Leave::Cancel),
         );
@@ -1288,7 +1243,7 @@ modifier = pressable_on(
     // The unsaved-changes question: 버리기 goes where the user was going, 계속 편집 stays.
     {
         let keep = {
-            let c = pending_leave.clone();
+            let c = pending_leave;
             move || {
                 c.set(None);
                 if let Some(svc) = try_services() {
@@ -1299,13 +1254,13 @@ modifier = pressable_on(
         let asked = pending_leave
             .get()
             .or_else(|| try_services().and_then(|s| s.ui.routine_pending_leave.get()));
-        EmberSheet("변경 사항", asked.is_some(), keep.clone(), None, || {
+        EmberSheet("변경 사항", asked.is_some(), keep, None, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(ROUTINE_DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
             SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep.clone());
-                let (c, perform) = (pending_leave.clone(), perform.clone());
+                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+                let (c, perform) = (pending_leave, perform);
                 AppButton("버리기", None, ButtonKind::Primary, true, true, false, move || {
                     let next = c.get().or_else(|| {
                         try_services().and_then(|s| s.ui.routine_pending_leave.get())
@@ -1414,7 +1369,7 @@ pub fn glyph_button_width(label: &str) -> f32 {
 /// 실행 with a play glyph, design review R2, #848). `AppButton` takes only a toolkit
 /// `IconRole`, which has no pencil and no play, so the pill is drawn here with the mockup's SVG
 /// and the pill itself is the button, named by its label (`NamedClickable`, compose-rust#429).
-fn GlyphButton(label: &'static str, svg: &'static str, primary: bool, on_click: impl FnMut() + 'static) {
+pub(crate) fn GlyphButton(label: &'static str, svg: &'static str, primary: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let (fill, border, text) = if primary { (p.ink, p.ink, p.ink_text) } else { (p.surface, p.line, p.text) };
     NamedClickableOn(
@@ -1762,18 +1717,24 @@ fn RoutineKpiView(kpi: &RoutineKpi, index: usize) {
 // List pane & Routine row
 // ---------------------------------------------------------------------------------------------
 
-fn ListPane(
-    entries: &[Entry],
-    groups: &[Group],
-    pills: &[String],
-    filter: &MutableState<Option<String>>,
-    query: &MutableState<String>,
-    selected_id: Option<&str>,
+/// What the routine list shows: the entries, their groups and filters, and the selection.
+struct ListPaneProps<'a> {
+    entries: &'a [Entry],
+    groups: &'a [Group],
+    pills: &'a [String],
+    filter: &'a MutableState<Option<String>>,
+    query: &'a MutableState<String>,
+    selected_id: Option<&'a str>,
     now: Minutes,
-    computers: &[(String, String)],
+    computers: &'a [(String, String)],
+}
+
+fn ListPane(
+    props: ListPaneProps<'_>,
     on_open: impl Fn(String) + Clone + 'static,
     on_toggle: impl Fn(String, bool) + Clone + 'static,
 ) {
+    let ListPaneProps { entries, groups, pills, filter, query, selected_id, now, computers } = props;
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
@@ -1786,18 +1747,18 @@ fn ListPane(
                 // wider than the panel (`flex-wrap:nowrap;overflow-x:auto`); each label stays on
                 // one line (compose-rust#328, #427).
                 { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width().height(H_CTL + SP[0]), {
-                        let f_all = filter.clone();
+                        let f_all = *filter;
                         FilterSegButton("전체", filter.get().is_none(), move || f_all.set(None));
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
                         for name in pills {
-                            let f_proj = filter.clone();
+                            let f_proj = *filter;
                             let n = name.clone();
                             let is_sel = filter.get().as_deref() == Some(name.as_str());
                             FilterSegButton(name, is_sel, move || f_proj.set(Some(n.clone())));
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
                         }
                     }) };
-                let q_set = query.clone();
+                let q_set = *query;
                 SearchField("루틴 검색", H_BTN, move |v| q_set.set(v));
                 if groups.is_empty() {
                     Label(
@@ -1889,7 +1850,7 @@ fn RoutineRow(
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), content = move || {
                             Label(&routine_name, Fs::Md, Weight::Semibold, Some(paint(p.text)), Some(1));
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                            let mut toggle_fn = on_toggle;
+                            let toggle_fn = on_toggle;
                             RoutineSwitch(&routine_name, routine_enabled, move |v| toggle_fn(toggle_id.clone(), v));
                         }) };
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width(), content = move || {
@@ -1927,18 +1888,24 @@ fn RoutineRow(
 // Detail pane
 // ---------------------------------------------------------------------------------------------
 
-fn DetailPane(
-    entry: Option<&Entry>,
+/// What the detail pane shows for the selected routine and how it is laid out.
+struct DetailPaneProps<'a> {
+    entry: Option<&'a Entry>,
     now: Minutes,
     compact: bool,
     panel_w: f32,
-    computers: &[(String, String)],
+    computers: &'a [(String, String)],
     empty: bool,
+}
+
+fn DetailPane(
+    props: DetailPaneProps<'_>,
     on_back: impl Fn() + 'static,
     on_edit: impl Fn(String) + 'static,
     on_run: impl Fn(String) + 'static,
     on_toggle: impl Fn(String, bool) + 'static,
 ) {
+    let DetailPaneProps { entry, now, compact, panel_w, computers, empty } = props;
     let p = ember_theme().palette;
     let Some(entry) = entry else {
         EmberCard(false, true, None, None, None, || {
@@ -2040,7 +2007,7 @@ fn DetailPane(
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(DETAIL_HEADER_H), content = move || {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TOPBAR_PAD_X)) };
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().weight(1.0), content = move || {
-                        BackButton(move || on_back_fn());
+                        BackButton(on_back_fn);
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), alignment = Alignment::CenterStart, {
                                 Label(&routine_name_c, Fs::Md, Weight::Semibold, None, Some(1));
                             }) };
@@ -2380,20 +2347,25 @@ fn form_save_handler(
     }
 }
 
+/// The routine form's starting draft, its choices and its layout.
+pub(super) struct RoutineFormProps<'a> {
+    pub(super) initial: FormDraft,
+    pub(super) editing: Option<String>,
+    pub(super) computers: &'a [(String, String)],
+    pub(super) projects: &'a [String],
+    pub(super) layout: FormLayout,
+    pub(super) field_w: f32,
+    pub(super) draft: &'a MutableState<FormDraft>,
+}
+
 pub(super) fn RoutineForm(
-    initial: FormDraft,
-    editing: Option<String>,
-    _server: bool,
-    computers: &[(String, String)],
-    projects: &[String],
-    layout: FormLayout,
-    field_w: f32,
-    draft: &MutableState<FormDraft>,
+    props: RoutineFormProps<'_>,
     on_save: impl FnMut(FormDraft) + Clone + 'static,
     on_close: impl FnMut() + Clone + 'static,
 ) {
+    let RoutineFormProps { initial, editing, computers, projects, layout, field_w, draft } = props;
     let p = ember_theme().palette;
-    let draft = draft.clone();
+    let draft = *draft;
     let tried = remember(|| mutable_state_of(false));
     let ctx = FormCtx {
         field_w,
@@ -2417,35 +2389,34 @@ pub(super) fn RoutineForm(
         let (close, save) = (
             on_close.clone(),
             form_save_handler(
-                ctx.draft.clone(),
-                ctx.tried.clone(),
+                ctx.draft,
+                ctx.tried,
                 ctx.editing.then(|| ctx.initial.clone()),
                 on_save.clone(),
             ),
         );
-        let mut close_x = on_close.clone();
+        let close_x = on_close.clone();
         EmberCard(false, true, None, Some(0.0), None, move || {
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().height(64.0).padding(16.0), content = move || {
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                             Label(title, Fs::Xl, Weight::Semibold, None, Some(1));
                         }) };
-                        let mut close = close;
-                        AppButton("취소", None, ButtonKind::Default, true, true, false, move || close());
+                        let close = close;
+                        AppButton("취소", None, ButtonKind::Default, true, true, false, close);
                         AppButton("저장", None, ButtonKind::Primary, true, true, false, save);
                         // The mockup's close button beside 취소 and 저장 (R7, #848).
-                        CloseButton(move || close_x());
+                        CloseButton(close_x);
                     }) };
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
                 // The first error also sits under the header buttons once a save was tried, so
                 // it is seen without scrolling to the end of the form.
-                if ctx.tried.get() {
-                    if let Some(e) = ctx.draft.get().errors_with_initial(ctx.editing.then_some(&ctx.initial)).first() {
+                if ctx.tried.get()
+                    && let Some(e) = ctx.draft.get().errors_with_initial(ctx.editing.then_some(&ctx.initial)).first() {
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding(16.0), {
                             Label(e.message(), Fs::Sm, Weight::Medium, Some(paint(p.red.strong)), Some(2));
                         }) };
                     }
-                }
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(16.0), content = move || {
                         FormFields(&ctx);
                         // The last field clears the page bottom.
@@ -2474,15 +2445,15 @@ pub(super) fn RoutineForm(
     // dialog (560 dp and wider) keeps `SheetFooter` below its capped scrolling body.
     let mut header_actions = {
         let close = on_close.clone();
-        let draft = ctx.draft.clone();
-        let tried = ctx.tried.clone();
+        let draft = ctx.draft;
+        let tried = ctx.tried;
         let editing_initial = ctx.editing.then(|| ctx.initial.clone());
         let save_cb = on_save.clone();
         move || {
-            let mut c = close.clone();
-            AppButton("취소", None, ButtonKind::Default, true, true, false, move || c());
+            let c = close.clone();
+            AppButton("취소", None, ButtonKind::Default, true, true, false, c);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
-            let save = form_save_handler(draft.clone(), tried.clone(), editing_initial.clone(), save_cb.clone());
+            let save = form_save_handler(draft, tried, editing_initial.clone(), save_cb.clone());
             AppButton("저장", None, ButtonKind::Primary, true, true, false, save);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }
@@ -2496,8 +2467,8 @@ pub(super) fn RoutineForm(
             } else {
                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().height(body_height), content = fields) };
                 SheetFooter(move || {
-                    let mut close = on_close.clone();
-                    AppButton("취소", None, ButtonKind::Default, true, true, false, move || close());
+                    let close = on_close.clone();
+                    AppButton("취소", None, ButtonKind::Default, true, true, false, close);
                     AppButton(
                         "저장",
                         None,
@@ -2506,8 +2477,8 @@ pub(super) fn RoutineForm(
                         true,
                         false,
                         form_save_handler(
-                            ctx.draft.clone(),
-                            ctx.tried.clone(),
+                            ctx.draft,
+                            ctx.tried,
                             ctx.editing.then(|| ctx.initial.clone()),
                             on_save.clone(),
                         ),
@@ -2564,7 +2535,7 @@ fn FormFields(ctx: &FormCtx) {
         match f {
             FormField::Name => {
                 FormLabel("이름");
-                let draft_name = draft.clone();
+                let draft_name = *draft;
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     text: Some(d.name.clone()),
@@ -2582,7 +2553,7 @@ fn FormFields(ctx: &FormCtx) {
             FormField::Project => {
                 FormLabel("프로젝트");
                 // Wrapped, never scrolled sideways, so the chosen one is always in view (#493).
-                let (sel_proj, names) = (draft.clone(), project_choices.clone());
+                let (sel_proj, names) = (*draft, project_choices.clone());
                 if pick {
                     let at = project_choices.iter().position(|n| *n == d.sel.project).unwrap_or(0);
                     NamedSelect("프로젝트", &project_choices[at], &project_choices, at, w, move |i| {
@@ -2599,7 +2570,7 @@ fn FormFields(ctx: &FormCtx) {
             FormField::Trigger => {
                 FormLabel("트리거");
                 let labels: Vec<String> = Trigger::ALL.iter().map(|t| t.label().to_string()).collect();
-                let sel_trig = draft.clone();
+                let sel_trig = *draft;
                 if pick {
                     let at = Trigger::ALL.iter().position(|t| *t == d.trigger).unwrap_or(0);
                     NamedSelect("트리거", &labels[at], &labels, at, w, move |i| {
@@ -2620,7 +2591,7 @@ fn FormFields(ctx: &FormCtx) {
             }
             FormField::Schedule => {
                 FormLabel(if d.trigger == Trigger::Time { "cron" } else { "이벤트" });
-                let sel_cron = draft.clone();
+                let sel_cron = *draft;
                 let ph = if editing && initial.trigger == d.trigger {
                     "바꾸려면 새 값을 입력하세요".to_string()
                 } else if d.trigger == Trigger::Time {
@@ -2640,7 +2611,7 @@ fn FormFields(ctx: &FormCtx) {
             }
             FormField::TimeZone => {
                 FormLabel("시간대");
-                let draft_zone = draft.clone();
+                let draft_zone = *draft;
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     label: Some("시간대"),
@@ -2654,7 +2625,7 @@ fn FormFields(ctx: &FormCtx) {
             }
             FormField::Model => {
                 FormLabel("하네스 · 모델 · 추론 강도");
-                let (pick, choices) = (draft.clone(), models.clone());
+                let (pick, choices) = (*draft, models.clone());
                 NamedSelect("하네스 · 모델 · 추론 강도", &model_labels[model_at.min(model_labels.len().saturating_sub(1))], &model_labels, model_at, 320.0, move |i| {
                     if let Some(o) = choices.get(i).copied() {
                         pick.update(|d| {
@@ -2666,7 +2637,7 @@ fn FormFields(ctx: &FormCtx) {
             }
             FormField::Mode => {
                 FormLabel("권한 모드");
-                let (pick, choices) = (draft.clone(), modes.clone());
+                let (pick, choices) = (*draft, modes.clone());
                 NamedSelect("권한 모드", &mode_labels[mode_at], &mode_labels, mode_at, 300.0, move |i| {
                     if let Some(m) = choices.get(i).copied() {
                         pick.update(|d| d.sel = d.sel.with_mode(m));
@@ -2681,7 +2652,7 @@ fn FormFields(ctx: &FormCtx) {
                 let labels: Vec<String> = std::iter::once("이 서버".to_string())
                     .chain(ctx.computers.iter().map(|(_, name)| name.clone()))
                     .collect();
-                let (sel_c, pick_ids) = (draft.clone(), ids.clone());
+                let (sel_c, pick_ids) = (*draft, ids.clone());
                 SegChoices(&labels, |i| d.sel.computer == ids[i], move |i| {
                     let c = pick_ids[i].clone();
                     sel_c.update(|d| d.sel.computer = c);
@@ -2689,7 +2660,7 @@ fn FormFields(ctx: &FormCtx) {
             }
             FormField::Prompt => {
                 FormLabel("프롬프트");
-                let sel_p = draft.clone();
+                let sel_p = *draft;
                 EmberField(FieldOptions {
                     fill_max_width: true,
                     height: Some(120.0),
@@ -3348,7 +3319,7 @@ mod tests {
         let mut seen = Seen::default();
         let mut value_change: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
         let mut placeholders: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
-        let mut scan_all = |batch: &[Mutation<'_>],
+        let scan_all = |batch: &[Mutation<'_>],
                             seen: &mut Seen,
                             vc: &mut std::collections::HashMap<u32, u64>,
                             ph: &mut std::collections::HashMap<u32, String>| {
@@ -3418,7 +3389,7 @@ mod tests {
             .map(|(id, _)| *id)
             .expect("name field with OnValueChange");
         let (bytes, _) = host
-            .dispatch(HostEvent::new(name_field, value_change[&name_field], EventPayload::TextChanged("수정된 루틴 이름".into())))
+            .dispatch(HostEvent::new(name_field, value_change[&name_field], EventPayload::TextChanged("수정된 루틴 이름")))
             .expect("change routine name");
         scan_all(&decode_batch(bytes).expect("decode"), &mut seen, &mut value_change, &mut placeholders);
         assert!(svc.ui.routine_form_dirty.get(), "editing a field marks routine_form_dirty");
@@ -3566,7 +3537,7 @@ mod tests {
         let fields = src.split("fn FormFields(").nth(1).unwrap().split("\nfn FormLabel(").next().unwrap();
         assert!(!fields.contains("current_window_size()"), "the fields never read the window inside the sheet");
         assert!(src.contains("let form_w_sheet = form_field_width(window.width_dp, panel_w, FormLayout::Sheet);"));
-        assert!(src.contains("            form_w_sheet,\n            &form_draft,"), "the sheet gets the screen's width");
+        assert!(src.contains("field_w: form_w_sheet, draft: &form_draft"), "the sheet gets the screen's width");
         let production = src.split("#[cfg(test)]").next().unwrap();
         for gone in [["fn seg", "_lines"].concat(), ["fn seg", "_width"].concat(), ["fn seg_line", "_room"].concat()] {
             assert!(!production.contains(&gone), "{gone}: the estimate is gone");
@@ -4209,13 +4180,12 @@ mod tests {
             }
         }
         for m in mutations {
-            if let Mutation::SetModifier { node_id, modifier, .. } = m {
-                if created_boxes.contains(node_id)
-                    && matches!(modifier, compose_rust::Modifier::Semantics { .. })
-                    && format!("{modifier:?}").contains("role: Button,")
-                {
-                    buttons.entry(*node_id).or_insert(None);
-                }
+            if let Mutation::SetModifier { node_id, modifier, .. } = m
+                && created_boxes.contains(node_id)
+                && matches!(modifier, compose_rust::Modifier::Semantics { .. })
+                && format!("{modifier:?}").contains("role: Button,")
+            {
+                buttons.entry(*node_id).or_insert(None);
             }
         }
         for m in mutations {
@@ -4352,13 +4322,13 @@ mod tests {
         }
 
         compose_rust::window::reset_window_size();
-        let mut host = Host::new(|| Box::new(Recomposer::new(|| RoutinesScreen())));
+        let mut host = Host::new(|| Box::new(Recomposer::new(RoutinesScreen)));
         let initial = host.rebuild().expect("rebuild");
         let mutations = decode_batch(initial).expect("decode");
 
         let buttons = extract_buttons(&mutations);
         let button_labels: Vec<&str> = buttons.iter().filter_map(|(_, t)| *t).collect();
-        let has_ci = button_labels.iter().any(|lbl| *lbl == "develop CI 실패 요약")
+        let has_ci = button_labels.contains(&"develop CI 실패 요약")
             || mutations.iter().any(|m| match m {
                 Mutation::SetProp {
                     property: PropertyKind::Text,
@@ -4444,14 +4414,12 @@ mod tests {
             );
 
             for node_id in node_ids {
-                let has_max_lines_one = mutations.iter().any(|m| match m {
+                let has_max_lines_one = mutations.iter().any(|m| matches!(m,
                     Mutation::SetProp {
                         node_id: n,
                         property: PropertyKind::MaxLines,
                         value: PropertyValue::Integer(1),
-                    } if *n == node_id => true,
-                    _ => false,
-                });
+                    } if *n == node_id));
 
                 assert!(
                     has_max_lines_one,
@@ -4475,22 +4443,14 @@ mod tests {
 
         let mut host = Host::new({
             let initial = initial.clone();
-            let draft = draft.clone();
             move || {
                 let initial = initial.clone();
-                let draft = draft.clone();
+                let draft = draft;
                 let computers = computers.clone();
                 let projects = projects.clone();
                 Box::new(Recomposer::new(move || {
                     RoutineForm(
-                        initial.clone(),
-                        Some("rt1".to_string()),
-                        true,
-                        &computers,
-                        &projects,
-                        FormLayout::Inline,
-                        form_field_width(1440.0, 742.0, FormLayout::Inline),
-                        &draft,
+                        RoutineFormProps { initial: initial.clone(), editing: Some("rt1".to_string()), computers: &computers, projects: &projects, layout: FormLayout::Inline, field_w: form_field_width(1440.0, 742.0, FormLayout::Inline), draft: &draft },
                         |_| {},
                         || {},
                     );
@@ -4539,14 +4499,12 @@ mod tests {
         );
 
         assert!(field_texts.contains(&"Europe/Berlin"), "{field_texts:?}");
-        let any_disabled = mutations.iter().any(|m| match m {
+        let any_disabled = mutations.iter().any(|m| matches!(m,
             Mutation::SetProp {
                 node_id,
                 property: PropertyKind::Enabled,
                 value: PropertyValue::Bool(false),
-            } if text_fields.contains(node_id) => true,
-            _ => false,
-        });
+            } if text_fields.contains(node_id)));
         assert!(!any_disabled, "none of the edit form text fields should be disabled");
         compose_rust::window::reset_window_size();
     }
@@ -5191,14 +5149,7 @@ mod design_review_tests {
         let draft = remember(|| mutable_state_of(FormDraft::new("ember")));
         let projects = vec!["ember".to_string(), "second-project".to_string()];
         RoutineForm(
-            FormDraft::new("ember"),
-            Some("rt1".to_string()),
-            false,
-            &[],
-            &projects,
-            FormLayout::Sheet,
-            NARROW_SHEET_FIELD_W,
-            &draft,
+            RoutineFormProps { initial: FormDraft::new("ember"), editing: Some("rt1".to_string()), computers: &[], projects: &projects, layout: FormLayout::Sheet, field_w: NARROW_SHEET_FIELD_W, draft: &draft },
             |_| {},
             || {},
         );
@@ -5341,7 +5292,7 @@ mod design_review_tests {
     fn design_r6_r7_inline_form_stays_in_its_column() {
         let src = source();
         assert!(src.contains("Column!(modifier = Modifier::new().weight(1.0).clip(true), {\n                                    if let (true, Some((initial, editing))) = (inline_form"));
-        assert!(src.contains("CloseButton(move || close_x());"));
+        assert!(src.contains("CloseButton(close_x);"));
         assert!(src.contains("let two = form_two_columns(ctx.layout, field_w);"));
         let label = src.split("fn FormLabel(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(label.contains("Label(text, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));"));

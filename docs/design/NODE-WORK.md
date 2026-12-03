@@ -227,7 +227,8 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
    ember-node. The repository check of FR-X9 criterion 1 is added.
 
-`ember-term` (a local user's terminal client) and `ember/proxy` call the node's HTTP today. How
-a local client reaches terminals without a node HTTP listener is open; the candidates are
-going through ember-server like every other client (FR-D1), or a work stream over a local
-socket that only the node's user can open.
+Local terminal clients do not need the node's HTTP: a local user's terminals are core terminal
+keepers, which `darkpyonix term` and the VS Code extension reach directly (`FR-P9`). How other
+local programs reach the node without a node HTTP listener is open; the candidates are going
+through ember-server like every other client (FR-D1), or a work stream over a local socket that
+only the node's user can open.

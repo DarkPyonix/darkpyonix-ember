@@ -5,7 +5,6 @@
 //! and unit code has no `cfg(target_os)` (`.github/scripts/checks/check-no-target-os-in-units.sh`).
 //!
 //! Always built:
-//! - [`app_entry`]: an installed web-screen app's record and OS app-list entry (SPEC `FR-L41.2`).
 //! - [`os`]: the OS this build runs on, as a value a unit can branch on.
 //! - [`open`]: handing a URL to the OS's handler (default browser, Gateway, ...).
 //! - [`file`]: opening a file for reading without blocking on a FIFO.
@@ -27,10 +26,9 @@
 //! - [`types`]: the value types these take and return.
 //!
 //! Other features: [`fuse`] (`fuse`) and [`projfs`] (`projfs`), the OS front ends of a
-//! [`vfs::Filesystem`]; [`keychain`] (`keychain`), [`login_item`] (`login-item`),
+//! [`vfs::Filesystem`]; [`keychain`] (`keychain`), [`login_item`] (`login-item`), [`app_entry`] (`app-entry`),
 //! [`self_update`] (`self-update`), [`webview`] (`webview`).
 
-pub mod app_entry;
 pub mod file;
 pub mod open;
 pub mod os;
@@ -59,6 +57,8 @@ pub mod test_support;
 #[cfg(feature = "host")]
 pub mod types;
 
+#[cfg(feature = "app-entry")]
+pub mod app_entry;
 #[cfg(feature = "fuse")]
 pub mod fuse;
 #[cfg(feature = "keychain")]

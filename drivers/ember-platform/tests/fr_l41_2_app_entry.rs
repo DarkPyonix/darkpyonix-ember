@@ -17,6 +17,23 @@ fn rec() -> InstallRecord {
 }
 
 #[test]
+fn record_json_is_the_documented_object() {
+    let mut r = rec();
+    r.paths = vec!["/p".into()];
+    assert_eq!(
+        r.to_json(),
+        r#"{"id":"sales-board","screen":"scr_01","mode":"online","title":"Sales \"Q4\" <board> & 100%","icon":"icon.png","paths":["/p"]}"#
+    );
+    r.icon = None;
+    r.paths.clear();
+    r.mode = AppMode::OfflinePage;
+    assert_eq!(
+        r.to_json(),
+        r#"{"id":"sales-board","screen":"scr_01","mode":"offline","title":"Sales \"Q4\" <board> & 100%","icon":null,"paths":[]}"#
+    );
+}
+
+#[test]
 fn record_json_round_trips() {
     let r = rec();
     assert_eq!(InstallRecord::from_json(&r.to_json()).unwrap(), r);
@@ -40,19 +57,14 @@ fn record_json_skips_unknown_keys_and_reads_escapes() {
 
 #[test]
 fn record_json_refuses_bad_input() {
-    assert_eq!(
-        InstallRecord::from_json(r#"{"screen":"s","mode":"online","title":"t"}"#),
-        Err(AppEntryError::MissingField("id"))
-    );
+    let json_err = |t: &str| matches!(InstallRecord::from_json(t), Err(AppEntryError::Json(_)));
+    assert!(json_err(r#"{"screen":"s","mode":"online","title":"t"}"#));
     assert_eq!(
         InstallRecord::from_json(r#"{"id":"../x","screen":"s","mode":"online","title":"t"}"#),
         Err(AppEntryError::BadId)
     );
-    assert_eq!(
-        InstallRecord::from_json(r#"{"id":"a","screen":"s","mode":"pwa","title":"t"}"#),
-        Err(AppEntryError::BadMode)
-    );
-    assert!(InstallRecord::from_json(r#"{"id":"a","screen":"s","mode":"online","title":"t"} x"#).is_err());
+    assert!(json_err(r#"{"id":"a","screen":"s","mode":"pwa","title":"t"}"#));
+    assert!(json_err(r#"{"id":"a","screen":"s","mode":"online","title":"t"} x"#));
 }
 
 #[test]

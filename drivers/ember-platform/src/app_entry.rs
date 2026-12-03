@@ -1,21 +1,27 @@
 //! Installed web-screen apps: the install record and the OS app-list entry (SPEC `FR-L41.2`).
 //!
-//! Everything here is pure: it builds text and paths from an [`InstallRecord`] and an [`Os`],
-//! and parses the record back. Writing the files, running the OS's refresh and removing them is
-//! the caller's work, so every OS's layout is testable on any OS.
+//! Everything here is pure, like the entry texts of `login_item` (`FR-P8` (4b)): it builds text
+//! and paths from an [`InstallRecord`] and an [`Os`], and reads the record back with serde.
+//! Writing the files, running the OS's refresh and removing them is the caller's work, so every
+//! OS's layout is testable on any OS.
 
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::os::Os;
 
 /// The build mode of an installed app (`FR-L41` (3)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppMode {
     /// The app loads the live screen through the server.
+    #[serde(rename = "online")]
     OnlinePage,
     /// The app carries the screen's snapshot and needs no network.
+    #[serde(rename = "offline")]
     OfflinePage,
     /// A dioxus-compose binary built by the fixed translator.
+    #[serde(rename = "native")]
     Native,
 }
 
@@ -41,7 +47,7 @@ impl AppMode {
 }
 
 /// What the client stores for one installed app, in `<data dir>/ember/apps/<id>/app.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallRecord {
     /// `[a-z0-9-]`, 1 to 64 characters; also the folder name and the OS entry's file stem.
     pub id: String,
@@ -51,19 +57,21 @@ pub struct InstallRecord {
     /// The name shown in the OS app list and in Ember's 앱 list.
     pub title: String,
     /// The icon file inside the app's folder, if the screen had one.
+    #[serde(default)]
     pub icon: Option<String>,
     /// Every file or folder the install made outside the app's folder (the OS entry), removed
     /// on uninstall together with the app's folder.
+    #[serde(default)]
     pub paths: Vec<String>,
 }
 
 /// Why a record or an id is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEntryError {
+    /// The id is not `[a-z0-9-]`, 1 to 64 characters.
     BadId,
-    BadJson(&'static str),
-    MissingField(&'static str),
-    BadMode,
+    /// The text is not a record: bad JSON, a missing field, a wrong type or an unknown mode.
+    Json(String),
 }
 
 /// Whether `id` is a valid app id: `[a-z0-9-]`, 1 to 64 characters, not starting with `-`.
@@ -299,202 +307,19 @@ pub fn windows_shortcut(rec: &InstallRecord, exe: &Path, icon: Option<&Path>) ->
 
 // ---- Record JSON ----
 
-fn json_str(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 impl InstallRecord {
-    /// The record as one JSON object.
+    /// The record as one JSON object, fields in declaration order.
     pub fn to_json(&self) -> String {
-        let icon = self.icon.as_deref().map(json_str).unwrap_or_else(|| "null".to_string());
-        let paths = self.paths.iter().map(|p| json_str(p)).collect::<Vec<_>>().join(",");
-        format!(
-            "{{\"id\":{},\"screen\":{},\"mode\":{},\"title\":{},\"icon\":{},\"paths\":[{}]}}",
-            json_str(&self.id),
-            json_str(&self.screen),
-            json_str(self.mode.as_str()),
-            json_str(&self.title),
-            icon,
-            paths
-        )
+        serde_json::to_string(self).expect("an InstallRecord always serializes")
     }
 
-    /// Parses a record written by [`InstallRecord::to_json`]; unknown keys with string, null or
-    /// string-array values are skipped, so a later field does not break an older client.
+    /// Parses a record; unknown keys are skipped, so a later field does not break an older
+    /// client. A record whose id is not [`valid_id`] is refused, since the id names folders.
     pub fn from_json(text: &str) -> Result<InstallRecord, AppEntryError> {
-        let mut p = Parser { s: text.as_bytes(), i: 0 };
-        let (mut id, mut screen, mut mode, mut title, mut icon, mut paths) = (None, None, None, None, None, None);
-        p.ws();
-        p.eat(b'{')?;
-        p.ws();
-        if p.peek() == Some(b'}') {
-            p.i += 1;
-        } else {
-            loop {
-                p.ws();
-                let key = p.string()?;
-                p.ws();
-                p.eat(b':')?;
-                p.ws();
-                let v = p.value()?;
-                match (key.as_str(), v) {
-                    ("id", Val::Str(s)) => id = Some(s),
-                    ("screen", Val::Str(s)) => screen = Some(s),
-                    ("mode", Val::Str(s)) => mode = Some(AppMode::parse(&s).ok_or(AppEntryError::BadMode)?),
-                    ("title", Val::Str(s)) => title = Some(s),
-                    ("icon", Val::Str(s)) => icon = Some(Some(s)),
-                    ("icon", Val::Null) => icon = Some(None),
-                    ("paths", Val::Arr(a)) => paths = Some(a),
-                    ("id" | "screen" | "mode" | "title" | "icon" | "paths", _) => {
-                        return Err(AppEntryError::BadJson("wrong type"))
-                    }
-                    _ => {}
-                }
-                p.ws();
-                match p.next() {
-                    Some(b',') => continue,
-                    Some(b'}') => break,
-                    _ => return Err(AppEntryError::BadJson("expected , or }")),
-                }
-            }
-        }
-        p.ws();
-        if p.i != p.s.len() {
-            return Err(AppEntryError::BadJson("trailing text"));
-        }
-        let id = id.ok_or(AppEntryError::MissingField("id"))?;
-        if !valid_id(&id) {
+        let rec: InstallRecord = serde_json::from_str(text).map_err(|e| AppEntryError::Json(e.to_string()))?;
+        if !valid_id(&rec.id) {
             return Err(AppEntryError::BadId);
         }
-        Ok(InstallRecord {
-            id,
-            screen: screen.ok_or(AppEntryError::MissingField("screen"))?,
-            mode: mode.ok_or(AppEntryError::MissingField("mode"))?,
-            title: title.ok_or(AppEntryError::MissingField("title"))?,
-            icon: icon.unwrap_or(None),
-            paths: paths.unwrap_or_default(),
-        })
-    }
-}
-
-enum Val {
-    Str(String),
-    Null,
-    Arr(Vec<String>),
-}
-
-struct Parser<'a> {
-    s: &'a [u8],
-    i: usize,
-}
-
-impl Parser<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.s.get(self.i).copied()
-    }
-    fn next(&mut self) -> Option<u8> {
-        let c = self.peek();
-        self.i += 1;
-        c
-    }
-    fn ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-            self.i += 1;
-        }
-    }
-    fn eat(&mut self, c: u8) -> Result<(), AppEntryError> {
-        if self.next() == Some(c) { Ok(()) } else { Err(AppEntryError::BadJson("unexpected character")) }
-    }
-    fn value(&mut self) -> Result<Val, AppEntryError> {
-        match self.peek() {
-            Some(b'"') => Ok(Val::Str(self.string()?)),
-            Some(b'n') => {
-                if self.s[self.i..].starts_with(b"null") {
-                    self.i += 4;
-                    Ok(Val::Null)
-                } else {
-                    Err(AppEntryError::BadJson("bad literal"))
-                }
-            }
-            Some(b'[') => {
-                self.i += 1;
-                let mut out = Vec::new();
-                self.ws();
-                if self.peek() == Some(b']') {
-                    self.i += 1;
-                    return Ok(Val::Arr(out));
-                }
-                loop {
-                    self.ws();
-                    out.push(self.string()?);
-                    self.ws();
-                    match self.next() {
-                        Some(b',') => continue,
-                        Some(b']') => return Ok(Val::Arr(out)),
-                        _ => return Err(AppEntryError::BadJson("expected , or ]")),
-                    }
-                }
-            }
-            _ => Err(AppEntryError::BadJson("unsupported value")),
-        }
-    }
-    fn hex4(&mut self) -> Result<u32, AppEntryError> {
-        let h = self.s.get(self.i..self.i + 4).ok_or(AppEntryError::BadJson("short escape"))?;
-        let h = std::str::from_utf8(h).map_err(|_| AppEntryError::BadJson("bad escape"))?;
-        self.i += 4;
-        u32::from_str_radix(h, 16).map_err(|_| AppEntryError::BadJson("bad escape"))
-    }
-    fn string(&mut self) -> Result<String, AppEntryError> {
-        self.eat(b'"')?;
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            match self.next() {
-                None => return Err(AppEntryError::BadJson("unterminated string")),
-                Some(b'"') => break,
-                Some(b'\\') => match self.next() {
-                    Some(b'"') => out.push(b'"'),
-                    Some(b'\\') => out.push(b'\\'),
-                    Some(b'/') => out.push(b'/'),
-                    Some(b'n') => out.push(b'\n'),
-                    Some(b'r') => out.push(b'\r'),
-                    Some(b't') => out.push(b'\t'),
-                    Some(b'b') => out.push(8),
-                    Some(b'f') => out.push(12),
-                    Some(b'u') => {
-                        let mut cp = self.hex4()?;
-                        if (0xD800..0xDC00).contains(&cp) {
-                            if self.next() != Some(b'\\') || self.next() != Some(b'u') {
-                                return Err(AppEntryError::BadJson("lone surrogate"));
-                            }
-                            let lo = self.hex4()?;
-                            if !(0xDC00..0xE000).contains(&lo) {
-                                return Err(AppEntryError::BadJson("lone surrogate"));
-                            }
-                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                        }
-                        let c = char::from_u32(cp).ok_or(AppEntryError::BadJson("bad escape"))?;
-                        let mut b = [0u8; 4];
-                        out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
-                    }
-                    _ => return Err(AppEntryError::BadJson("bad escape")),
-                },
-                Some(c) if c < 0x20 => return Err(AppEntryError::BadJson("control character")),
-                Some(c) => out.push(c),
-            }
-        }
-        String::from_utf8(out).map_err(|_| AppEntryError::BadJson("not UTF-8"))
+        Ok(rec)
     }
 }

@@ -57,6 +57,8 @@ use ember_network::node_proto::*;
 use crate::term::Terms;
 
 struct Inner {
+    /// The node's state directory (`NodeConfig::state_dir`).
+    state_dir: Option<std::path::PathBuf>,
     token: String,
     policy: PathPolicy,
     jobs: Arc<Jobs>,
@@ -105,6 +107,7 @@ impl Node {
             crate::editor_settings::Cli::from_env(),
         ));
         Ok(Self(Arc::new(Inner {
+            state_dir: config.state_dir.clone(),
             token: config.token,
             policy: PathPolicy::with_denied(config.roots, config.denied)?,
             jobs,
@@ -117,6 +120,12 @@ impl Node {
             watch_limits: crate::fs_watch::WatchLimits::default(),
             watch_total: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })))
+    }
+
+    /// The node's state directory (`EMBER_NODE_STATE_DIR`, else `$HOME/.ember/node`; the local
+    /// node's own), or `None` when it has none.
+    pub fn state_dir(&self) -> Option<&std::path::Path> {
+        self.0.state_dir.as_deref()
     }
 
     /// The editor launches and relays of this node (`FR-W4b`, D55).

@@ -8,8 +8,9 @@
 //!    bind of each readable entry (and of the platform defaults for `Minimal`); `--dev /dev`.
 //! 2. Then, from the shallowest path to the deepest: `--bind` for each writable entry, a
 //!    read-only bind for each readable entry inside a writable one, and a mask for each denied
-//!    path (a directory gets an unreadable tmpfs that is then made read-only; a file gets a
-//!    read-only bind of `/dev/null`). Deny globs are expanded on the node into denied paths.
+//!    path (a directory gets an empty mode-000 tmpfs that is then made read-only; a file gets a
+//!    read-only bind of an empty mode-000 file, so reads fail with `EACCES`). Deny globs are
+//!    expanded on the node into denied paths.
 //! 3. `--new-session --die-with-parent`, new user, PID and IPC namespaces, `--unshare-net`
 //!    unless the network is allowed, a fresh `/proc`, and `--cap-drop ALL`.
 //!
@@ -17,7 +18,8 @@
 //! creation as codex-rs does: its first missing component gets a read-only placeholder (an empty
 //! directory for a protected metadata name, else `/dev/null`), which bubblewrap creates on the
 //! node's disk as the mount point. Such a run starts `bwrap` through the node's supervisor
-//! ([`supervise_main`], `__sandbox-run`), which records the placeholders in a registry and
+//! ([`supervise_main`], `__sandbox-run`), which records the placeholders in a registry in the
+//! node's state directory ([`registry_in`]) and
 //! removes them after bwrap exits unless another running sandbox recorded them too, as
 //! codex-rs's launcher (`linux_run_main.rs`, synthetic mount targets) does. A path the command
 //! could redirect through a symlink inside a writable entry is refused.
@@ -35,7 +37,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::sandbox::SUPERVISOR_SUBCOMMAND;
+use crate::sandbox::{RunContext, SUPERVISOR_SUBCOMMAND};
 
 use crate::sandbox::{Access, Mechanism, Sandbox, SandboxEnforcer, Target, Unavailable};
 use crate::types::{CommandSpec, Program};
@@ -71,7 +73,8 @@ pub struct Host {
     pub wsl_interop: bool,
     /// `/mnt/wslg/distro` is a second view of `/`.
     pub wslg_duplicate_root: bool,
-    /// Where running sandboxes record their placeholders ([`default_registry`]).
+    /// Where running sandboxes record their placeholders, in the node's state directory
+    /// ([`registry_in`]); it also holds the unreadable file bound over denied files.
     pub registry: Option<PathBuf>,
 }
 
@@ -103,27 +106,40 @@ pub struct Plan {
     pub placeholders: Vec<Placeholder>,
 }
 
-/// `~/.ember/sandbox-placeholders` (by the home folder's real path), or `None` without a home.
-/// It is made by the first run that needs it ([`create_registry`]).
-pub fn default_registry() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)?;
-    Some(home.canonicalize().ok()?.join(".ember").join("sandbox-placeholders"))
+/// The placeholder registry of a node: `<state dir>/sandbox-placeholders`, by the state
+/// directory's real path when it exists. The state directory is the node's home override
+/// (`EMBER_NODE_STATE_DIR`, the local node's own), never looked up here.
+pub fn registry_in(state_dir: &Path) -> PathBuf {
+    state_dir.canonicalize().unwrap_or_else(|_| state_dir.to_path_buf()).join("sandbox-placeholders")
 }
 
-/// Makes the registry folder, private to this user.
+/// The empty mode-000 file in `registry` that is bound over denied files.
+pub fn denied_file(registry: &Path) -> PathBuf {
+    registry.join("denied")
+}
+
+/// Makes the registry folder, private to this user, and its unreadable [`denied_file`].
 pub fn create_registry(registry: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(registry)
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(registry)?;
+    let denied = denied_file(registry);
+    let ok = std::fs::symlink_metadata(&denied).is_ok_and(|m| m.is_file() && m.len() == 0 && m.permissions().mode() & 0o777 == 0);
+    if !ok {
+        let _ = std::fs::remove_file(&denied);
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o000).open(&denied)?;
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000))?;
+    }
+    Ok(())
 }
 
 impl Host {
-    /// This machine.
-    pub fn probe() -> Host {
+    /// This machine, for a node whose state directory is `state_dir`.
+    pub fn probe(state_dir: Option<&Path>) -> Host {
         Host {
             tmpdir: std::env::var_os("TMPDIR").map(PathBuf::from).filter(|p| p.is_absolute()),
             wsl_interop: Path::new(WSL_INTEROP_DIR).is_dir(),
             wslg_duplicate_root: is_duplicate_root(Path::new(WSLG_DISTRO_ROOT)),
-            registry: default_registry(),
+            registry: state_dir.map(registry_in),
         }
     }
 }
@@ -256,7 +272,7 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
     placeholders.sort_by(|a, b| a.path.cmp(&b.path));
     placeholders.dedup_by(|a, b| a.path == b.path);
     if !placeholders.is_empty() && host.registry.is_none() {
-        return Err(refuse("protecting a missing path needs the placeholder registry, and this node has no home directory"));
+        return Err(refuse("protecting a missing path needs the placeholder registry in the node's state directory, and this node has none"));
     }
 
     let readable: BTreeSet<PathBuf> =
@@ -324,7 +340,7 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
             Op::Carveout => push(&mut args, ["--ro-bind", p, p]),
             Op::Placeholder(PlaceholderKind::Dir) => push(&mut args, ["--perms", "555", "--tmpfs", p, "--remount-ro", p]),
             Op::Placeholder(PlaceholderKind::File) => push(&mut args, ["--ro-bind", "/dev/null", p]),
-            Op::Deny => mask(&mut args, &path, &writable)?,
+            Op::Deny => mask(&mut args, &path, &writable, host.registry.as_deref())?,
         }
     }
 
@@ -421,11 +437,19 @@ pub fn gitdir_from_file(dot_git: &Path) -> Option<PathBuf> {
 }
 
 /// Hide `path`: a directory behind an empty tmpfs, made read-only (traversable only when a
-/// writable path below it is bound again), a file behind `/dev/null`.
-fn mask(args: &mut Vec<String>, path: &Path, writable: &[PathBuf]) -> Result<(), Unavailable> {
+/// writable path below it is bound again), a file behind the registry's empty mode-000 file, so
+/// a read fails with `EACCES` either way.
+fn mask(args: &mut Vec<String>, path: &Path, writable: &[PathBuf], registry: Option<&Path>) -> Result<(), Unavailable> {
     let p = text(path)?;
     if !path.is_dir() {
-        push(args, ["--ro-bind", "/dev/null", p]);
+        let Some(registry) = registry else {
+            return Err(refuse(format!(
+                "denying the file {} needs the node's state directory for its unreadable stand-in, and this node has none",
+                path.display()
+            )));
+        };
+        let denied = denied_file(registry);
+        push(args, ["--ro-bind", text(&denied)?, p]);
         return Ok(());
     }
     let mut below: Vec<&PathBuf> = writable.iter().filter(|w| w.as_path() != path && w.starts_with(path)).collect();
@@ -858,28 +882,28 @@ impl Default for Bubblewrap {
 
 impl SandboxEnforcer for Bubblewrap {
     fn wrap(&self, sandbox: &Sandbox, command: &mut CommandSpec) -> Result<Mechanism, Unavailable> {
-        self.wrap_terminal(sandbox, command, false)
+        self.wrap_run(sandbox, command, &RunContext::default())
     }
 
-    fn wrap_terminal(&self, sandbox: &Sandbox, command: &mut CommandSpec, terminal: bool) -> Result<Mechanism, Unavailable> {
+    fn wrap_run(&self, sandbox: &Sandbox, command: &mut CommandSpec, run: &RunContext<'_>) -> Result<Mechanism, Unavailable> {
         let argv = match &command.program {
             Program::Argv(v) if v.is_empty() => return Err(refuse("the sandboxed command is empty")),
             Program::Argv(v) => v.clone(),
             Program::Shell(s) => vec!["/bin/sh".into(), "-c".into(), s.clone()],
         };
-        let host = Host::probe();
+        let host = Host::probe(run.state_dir);
         // Made before the arguments, so a registry inside a writable path is bound read-only.
-        let made = host.registry.as_deref().map(create_registry);
-        let Some(plan) = bwrap_args(sandbox, &command.cwd, &host, terminal)? else {
+        if let Some(registry) = host.registry.as_deref() {
+            create_registry(registry)
+                .map_err(|e| refuse(format!("cannot make the sandbox registry {}: {e}", registry.display())))?;
+        }
+        let Some(plan) = bwrap_args(sandbox, &command.cwd, &host, run.terminal)? else {
             return Ok(Mechanism::LinuxBubblewrap);
         };
         let bwrap = self.program()?;
         let wrapped = wrap_argv(text(bwrap)?, plan.args, argv);
         let argv = match host.registry.as_deref() {
             Some(registry) if !plan.placeholders.is_empty() => {
-                if let Some(Err(e)) = made {
-                    return Err(refuse(format!("cannot make the placeholder registry {}: {e}", registry.display())));
-                }
                 let me = std::env::current_exe().map_err(|e| refuse(format!("cannot find this program to supervise the sandbox: {e}")))?;
                 supervisor_argv(text(&me)?, registry, &plan.placeholders, wrapped)?
             }
@@ -1162,8 +1186,19 @@ mod tests {
         args.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b))
     }
 
+    /// A registry shared by the argument tests, in the repository's `.scratch/`.
+    fn unit_registry() -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/sandbox-linux/unit-state");
+        std::fs::create_dir_all(&dir).unwrap();
+        registry_in(&dir)
+    }
+
+    fn unit_host() -> Host {
+        Host { registry: Some(unit_registry()), ..Host::default() }
+    }
+
     fn build(sandbox: &Sandbox, cwd: &Path) -> Vec<String> {
-        bwrap_args(sandbox, cwd, &Host::default(), false).unwrap().expect("wrapped").args
+        bwrap_args(sandbox, cwd, &unit_host(), false).unwrap().expect("wrapped").args
     }
 
     #[test]
@@ -1222,7 +1257,8 @@ mod tests {
         let (p, sec, k) = (s(&proj), s(&secrets), s(&key));
         let bind = find_seq(&args, &["--bind", &p, &p]).unwrap();
         let dir_mask = find_seq(&args, &["--perms", "000", "--tmpfs", &sec, "--remount-ro", &sec]).expect("dir masked");
-        let file_mask = find_seq(&args, &["--ro-bind", "/dev/null", &k]).expect("file masked");
+        let denied = s(&denied_file(&unit_registry()));
+        let file_mask = find_seq(&args, &["--ro-bind", &denied, &k]).expect("file masked");
         assert!(bind < dir_mask && bind < file_mask, "{args:?}");
     }
 
@@ -1314,7 +1350,7 @@ mod tests {
         let args = build(&sandbox, &proj);
         for f in [".env", "a/.env", "a/b/.env", "a/b/id.key"] {
             let m = s(&proj.join(f));
-            assert!(find_seq(&args, &["--ro-bind", "/dev/null", &m]).is_some(), "{f} not masked: {args:?}");
+            assert!(find_seq(&args, &["--ro-bind", &s(&denied_file(&unit_registry())), &m]).is_some(), "{f} not masked: {args:?}");
         }
         assert!(!args.iter().any(|a| a.ends_with("x.txt")), "{args:?}");
     }
@@ -1594,5 +1630,33 @@ mod tests {
         assert_eq!(registry, Path::new("/home/u/.ember/sandbox-placeholders"));
         assert_eq!(placeholders.len(), 2);
         assert_eq!(rest, ["/usr/bin/bwrap", "--", "ls"]);
+    }
+
+    #[test]
+    fn fr_x9l_linux_registry_is_in_the_node_state_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, root) = scratch();
+        let state = root.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let registry = registry_in(&state);
+        assert_eq!(registry, state.join("sandbox-placeholders"));
+        assert_eq!(Host::probe(Some(&state)).registry, Some(registry.clone()));
+        assert_eq!(Host::probe(None).registry, None, "no state directory, no registry: $HOME is never used");
+        create_registry(&registry).unwrap();
+        let denied = std::fs::metadata(denied_file(&registry)).unwrap();
+        assert!(denied.is_file() && denied.len() == 0 && denied.permissions().mode() & 0o777 == 0);
+        // A stand-in someone changed is made again.
+        std::fs::set_permissions(denied_file(&registry), std::fs::Permissions::from_mode(0o644)).unwrap();
+        create_registry(&registry).unwrap();
+        assert_eq!(std::fs::metadata(denied_file(&registry)).unwrap().permissions().mode() & 0o777, 0);
+        std::fs::set_permissions(denied_file(&registry), std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Denying a file needs the registry.
+        let proj = root.join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        std::fs::write(proj.join("k"), "k").unwrap();
+        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj.join("k"), Access::Deny)], network: true, deny_read_globs: vec![] };
+        let refused = bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap_err();
+        assert!(refused.reason.contains("state directory"), "{refused}");
     }
 }

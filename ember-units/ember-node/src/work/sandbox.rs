@@ -71,7 +71,7 @@ pub(super) fn env_policy(wire: &wire::EnvPolicy) -> Result<EnvPolicy, wire::Outp
 /// `SANDBOX_UNAVAILABLE`, and nothing runs.
 pub(super) fn prepare(
     command: &mut ember_platform::types::CommandSpec,
-    terminal: bool,
+    run: &ember_platform::sandbox::RunContext<'_>,
     sandbox: Option<&wire::Sandbox>,
     policy: Option<&wire::EnvPolicy>,
 ) -> Result<(), wire::Output> {
@@ -84,7 +84,7 @@ pub(super) fn prepare(
     if let Some(sandbox) = sandbox {
         let sandbox = self::sandbox(sandbox)?;
         platform::enforcer()
-            .wrap_terminal(&sandbox, command, terminal)
+            .wrap_run(&sandbox, command, run)
             .map_err(|unavailable| wire::refused(RefusalCode::SandboxUnavailable, unavailable.reason))?;
     }
     Ok(())

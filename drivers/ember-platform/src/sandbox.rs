@@ -88,13 +88,22 @@ pub trait SandboxEnforcer: Send + Sync {
     /// as it was.
     fn wrap(&self, sandbox: &Sandbox, command: &mut CommandSpec) -> Result<Mechanism, Unavailable>;
 
-    /// [`SandboxEnforcer::wrap`] for a command that runs under a PTY (`terminal`) or with pipes.
-    /// An enforcer whose confinement would take a PTY command's controlling terminal away
-    /// overrides this; the default ignores `terminal`.
-    fn wrap_terminal(&self, sandbox: &Sandbox, command: &mut CommandSpec, terminal: bool) -> Result<Mechanism, Unavailable> {
-        let _ = terminal;
+    /// [`SandboxEnforcer::wrap`] for one run described by `run`: whether it has a PTY and where
+    /// the node keeps its state. An enforcer that needs either overrides this; the default
+    /// ignores `run`.
+    fn wrap_run(&self, sandbox: &Sandbox, command: &mut CommandSpec, run: &RunContext<'_>) -> Result<Mechanism, Unavailable> {
+        let _ = run;
         self.wrap(sandbox, command)
     }
+}
+
+/// What an enforcer may need to know about one run besides its sandbox and command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunContext<'a> {
+    /// The command runs under a PTY, which it must keep as its controlling terminal.
+    pub terminal: bool,
+    /// The node's state directory (its home override), where an enforcer keeps its own files.
+    pub state_dir: Option<&'a Path>,
 }
 
 /// The hidden subcommand of ember-node and ember-server that supervises a sandboxed command

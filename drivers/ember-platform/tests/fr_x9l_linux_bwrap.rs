@@ -7,9 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use ember_platform::sandbox::{Access, Mechanism, Sandbox, SandboxEnforcer, SandboxPath, Target};
-use ember_platform::sandbox::SUPERVISOR_SUBCOMMAND;
-use ember_platform::sandbox_linux::{bwrap_args, run_supervised, supervisor_argv, wrap_argv, Bubblewrap, Exit, Host};
+use ember_platform::sandbox::{Access, Mechanism, RunContext, Sandbox, SandboxEnforcer, SandboxPath, Target, SUPERVISOR_SUBCOMMAND};
+use ember_platform::sandbox_linux::{bwrap_args, registry_in, run_supervised, supervisor_argv, wrap_argv, Bubblewrap, Exit, Host};
 use ember_platform::types::{CommandSpec, ExecEvent, Program, PtySize};
 
 /// A fresh directory in the repository's `.scratch/`, by its real path.
@@ -25,11 +24,21 @@ fn entry(path: &Path, access: Access) -> SandboxPath {
     SandboxPath { target: Target::Path(path.to_path_buf()), access }
 }
 
+/// The node state directory of these tests: the home override, inside the repository's
+/// `.scratch/`, never `$HOME`.
+fn state_dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/sandbox-linux/run-state");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
 /// Runs `script` with `/bin/sh -c` in `cwd`, confined by `sandbox`.
 fn run(enforcer: &Bubblewrap, sandbox: &Sandbox, cwd: &Path, script: &str) -> Output {
     let mut command =
         CommandSpec { program: Program::Shell(script.into()), cwd: cwd.to_path_buf(), env: Default::default(), env_clear: false };
-    let mechanism = enforcer.wrap(sandbox, &mut command).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
+    let state = state_dir();
+    let context = RunContext { terminal: false, state_dir: Some(&state) };
+    let mechanism = enforcer.wrap_run(sandbox, &mut command, &context).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
     assert_eq!(mechanism, Mechanism::LinuxBubblewrap);
     let Program::Argv(argv) = &command.program else { panic!("not wrapped: {command:?}") };
     assert!(argv[0].ends_with("bwrap"), "{argv:?}");
@@ -125,7 +134,7 @@ fn fr_x9l_linux_bwrap_keeps_missing_protected_paths_from_being_created_and_clean
         network: false,
         deny_read_globs: vec![],
     };
-    let host = Host { registry: Some(registry.clone()), ..Host::probe() };
+    let host = Host { registry: Some(registry.clone()), ..Host::probe(None) };
     let plan = bwrap_args(&sandbox, &proj, &host, false).unwrap().expect("wrapped");
     assert_eq!(plan.placeholders.len(), 2, "{:?}", plan.placeholders);
     let bwrap = Bubblewrap::new();
@@ -144,7 +153,8 @@ fn fr_x9l_linux_bwrap_keeps_missing_protected_paths_from_being_created_and_clean
     assert_eq!(std::fs::read_to_string(proj.join("ok.txt")).unwrap(), "ok\n");
     assert!(!proj.join(".codex").exists(), "the .codex placeholder was left behind");
     assert!(!proj.join("later").exists(), "the later placeholder was left behind");
-    assert_eq!(std::fs::read_dir(&registry).unwrap().filter(|e| e.as_ref().unwrap().file_name() != ".lock").count(), 0);
+    let left: Vec<_> = std::fs::read_dir(&registry).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != ".lock" && n != "denied").collect();
+    assert!(left.is_empty(), "records left in the registry: {left:?}");
 }
 
 #[tokio::test]
@@ -157,7 +167,9 @@ async fn fr_x9l_linux_pty_keeps_its_terminal() {
         env: Default::default(),
         env_clear: false,
     };
-    Bubblewrap::new().wrap_terminal(&sandbox, &mut command, true).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
+    let state = state_dir();
+    let context = RunContext { terminal: true, state_dir: Some(&state) };
+    Bubblewrap::new().wrap_run(&sandbox, &mut command, &context).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
     let Program::Argv(argv) = &command.program else { panic!("not wrapped") };
     assert!(!argv.iter().any(|a| a == "--new-session"), "{argv:?}");
     let mut running = ember_platform::exec::spawn_pty(&command, &root, PtySize { rows: 24, cols: 80 }).unwrap();
@@ -174,4 +186,66 @@ async fn fr_x9l_linux_pty_keeps_its_terminal() {
     let output = String::from_utf8_lossy(&output);
     assert_eq!(exit, Some(Some(0)), "{output}");
     assert!(output.contains("TTY-OK"), "{output}");
+}
+
+#[test]
+fn fr_x9l_linux_bwrap_denied_reads_fail_with_permission_denied() {
+    let (_dir, root) = scratch();
+    let proj = root.join("proj");
+    let secrets = proj.join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(proj.join("secret.txt"), "top-secret").unwrap();
+    std::fs::write(secrets.join("k"), "top-secret").unwrap();
+    let sandbox = Sandbox {
+        read_all: true,
+        paths: vec![entry(&proj, Access::Write), entry(&proj.join("secret.txt"), Access::Deny), entry(&secrets, Access::Deny)],
+        network: false,
+        deny_read_globs: vec![],
+    };
+    let enforcer = Bubblewrap::new();
+    for script in ["cat secret.txt", "ls secrets"] {
+        let out = run(&enforcer, &sandbox, &proj, script);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{script} succeeded: {}", String::from_utf8_lossy(&out.stdout));
+        assert!(stderr.contains("Permission denied"), "{script}: {stderr}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("top-secret"));
+    }
+}
+
+#[test]
+fn fr_x9l_linux_registry_follows_the_node_state_dir_not_home() {
+    let (_dir, root) = scratch();
+    let proj = root.join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    std::fs::write(proj.join("secret.txt"), "s").unwrap();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let home_registry = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ember/sandbox-placeholders"));
+    let home_before = home_registry.as_ref().is_some_and(|p| p.exists());
+
+    let sandbox = Sandbox {
+        read_all: true,
+        paths: vec![entry(&proj, Access::Write), entry(&proj.join(".codex"), Access::Read), entry(&proj.join("secret.txt"), Access::Deny)],
+        network: false,
+        deny_read_globs: vec![],
+    };
+    let mut command =
+        CommandSpec { program: Program::Shell("true".into()), cwd: proj.clone(), env: Default::default(), env_clear: false };
+    let context = RunContext { terminal: false, state_dir: Some(&state) };
+    Bubblewrap::new().wrap_run(&sandbox, &mut command, &context).unwrap_or_else(|e| panic!("bwrap is required on Linux: {e}"));
+    let Program::Argv(argv) = &command.program else { panic!("not wrapped") };
+    let registry = registry_in(&state);
+    assert!(registry.starts_with(&state), "{}", registry.display());
+    assert!(registry.join("denied").is_file(), "the unreadable stand-in is in the state dir");
+    let reg = registry.to_str().unwrap();
+    assert_eq!(argv[1], SUPERVISOR_SUBCOMMAND);
+    assert!(argv.windows(2).any(|w| w[0] == "--registry" && w[1] == reg), "{argv:?}");
+    assert!(argv.iter().all(|a| !a.contains("/.ember/sandbox-placeholders")), "{argv:?}");
+    assert_eq!(home_registry.as_ref().is_some_and(|p| p.exists()), home_before, "the run touched $HOME");
+
+    // Without a state directory nothing is written anywhere and the run is refused.
+    let mut command =
+        CommandSpec { program: Program::Shell("true".into()), cwd: proj.clone(), env: Default::default(), env_clear: false };
+    let refused = Bubblewrap::new().wrap(&sandbox, &mut command).unwrap_err();
+    assert!(refused.reason.contains("state directory"), "{refused}");
 }

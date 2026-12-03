@@ -26,8 +26,8 @@
 //! - [`types`]: the value types these take and return.
 //!
 //! Other features: [`fuse`] (`fuse`) and [`projfs`] (`projfs`), the OS front ends of a
-//! [`vfs::Filesystem`]; [`keychain`] (`keychain`), [`self_update`]
-//! (`self-update`), [`webview`] (`webview`).
+//! [`vfs::Filesystem`]; [`keychain`] (`keychain`), [`login_item`] (`login-item`),
+//! [`self_update`] (`self-update`), [`webview`] (`webview`).
 
 pub mod file;
 pub mod open;
@@ -63,6 +63,8 @@ pub mod fuse;
 pub mod keychain;
 #[cfg(feature = "projfs")]
 pub mod projfs;
+#[cfg(feature = "login-item")]
+pub mod login_item;
 #[cfg(feature = "self-update")]
 pub mod self_update;
 #[cfg(feature = "webview")]

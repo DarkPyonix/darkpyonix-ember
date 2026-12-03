@@ -820,7 +820,6 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "axum",
- "base64 0.22.1",
  "ember-network",
  "ember-platform",
  "futures",

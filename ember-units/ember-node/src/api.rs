@@ -23,10 +23,9 @@
 //! | POST | `/terms/{id}/control` | [`TermControlRequest`] → 204 |
 //! | POST | `/terms/{id}/kill` | [`KillRequest`] → 204 (default SIGHUP, then SIGKILL) |
 //! | DELETE | `/terms/{id}` | → 204 (409 while running) |
-//! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Commands, file operations and file watching run as work, not as routes (`crate::work`, SPEC
-//! `FR-X9b`, `FR-X9j`); jobs are unaffected by any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
+//! Commands, file operations, file watching and the file receiver ([`crate::transfers`]) run as
+//! work, not as routes (`crate::work`, SPEC `FR-X9b`, `FR-X9j`, `FR-X9d`); jobs are unaffected by any connection. Persistent terminal sessions (`/terms`, [`crate::term`]) are owned by the
 //! daemon: closing an attach socket only detaches. Errors are [`ErrorBody`] with a matching
 //! status code.
 //!
@@ -240,7 +239,6 @@ fn routes() -> Router<Node> {
         .route("/terms/{id}/attach", get(term_attach_ws))
         .route("/terms/{id}/control", post(term_control))
         .route("/terms/{id}/kill", post(kill_term))
-        .merge(transfer_routes())
         // FR-W4b: the OSE of this computer's projects.
         // FR-W7a: the editor settings the server sends, applied through the manager.
 }
@@ -323,122 +321,6 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 
 // ---------------------------------------------------------------------------------------------
 // Handlers
-
-// ---------------------------------------------------------------------------------------------
-// File receiver (FR-F13 to FR-F16)
-
-impl From<crate::transfers::RecvError> for ApiError {
-    fn from(e: crate::transfers::RecvError) -> Self {
-        use crate::transfers::RecvError as E;
-        let (status, code) = match &e {
-            E::NotFound(_) => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
-            E::Expired(_) => (StatusCode::GONE, ErrorCode::Expired),
-            E::BadRequest(_) => (StatusCode::BAD_REQUEST, ErrorCode::BadRequest),
-            E::Forbidden(_) => (StatusCode::FORBIDDEN, ErrorCode::Forbidden),
-            E::TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge),
-            E::Conflict(_) => (StatusCode::CONFLICT, ErrorCode::Conflict),
-            E::NoSpace(_) => (StatusCode::INSUFFICIENT_STORAGE, ErrorCode::NoSpace),
-            E::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
-        };
-        ApiError::new(status, code, e.to_string())
-    }
-}
-
-fn transfer_routes() -> Router<Node> {
-    Router::new()
-        .route("/transfers", get(tr_snapshot))
-        .route("/transfers/offers", post(tr_offer))
-        .route("/transfers/offers/{id}/accept", post(tr_accept))
-        .route("/transfers/offers/{id}/decline", post(tr_decline))
-        .route("/transfers/{id}/chunks", post(tr_chunk))
-        .route("/transfers/{id}/resume-offset/{file}", get(tr_resume_offset))
-        .route("/transfers/{id}/complete", post(tr_complete))
-        .route("/transfers/{id}/pause", post(tr_pause))
-        .route("/transfers/{id}/resume", post(tr_resume))
-        .route("/transfers/{id}/cancel", post(tr_cancel))
-        .route("/transfers/history", get(tr_history).delete(tr_clear_history))
-}
-
-/// Runs a receiver call off the async threads: it writes and hashes files.
-async fn on_receiver<T, F>(node: &Node, f: F) -> Result<T, ApiError>
-where
-    T: Send + 'static,
-    F: FnOnce(&crate::transfers::Receiver) -> Result<T, crate::transfers::RecvError> + Send + 'static,
-{
-    let rx = node.transfers().clone();
-    tokio::task::spawn_blocking(move || f(&rx))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string()))?
-        .map_err(ApiError::from)
-}
-
-async fn tr_snapshot(State(node): State<Node>) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(on_receiver(&node, |r| r.snapshot()).await?))
-}
-
-async fn tr_offer(
-    State(node): State<Node>,
-    Json(body): Json<crate::transfers::OfferBody>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    Ok((StatusCode::CREATED, Json(on_receiver(&node, move |r| r.offer(body)).await?)))
-}
-
-async fn tr_accept(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.accept(&id)).await?))
-}
-
-async fn tr_decline(
-    State(node): State<Node>,
-    Path(id): Path<String>,
-) -> Result<Json<ember_network::transfer::store::HistoryRecord>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.decline(&id)).await?))
-}
-
-async fn tr_chunk(
-    State(node): State<Node>,
-    Path(id): Path<String>,
-    Json(body): Json<crate::transfers::ChunkBody>,
-) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.chunk(&id, &body)).await?))
-}
-
-async fn tr_resume_offset(
-    State(node): State<Node>,
-    Path((id, file)): Path<(String, usize)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let tid = id.clone();
-    let offset = on_receiver(&node, move |r| r.resume_offset(&tid, file)).await?;
-    Ok(Json(serde_json::json!({ "id": id, "file": file, "offset": offset })))
-}
-
-async fn tr_complete(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> {
-    let stored = on_receiver(&node, move |r| r.complete(&id)).await?;
-    Ok(Json(serde_json::json!({ "stored": stored })))
-}
-
-async fn tr_pause(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.pause(&id)).await?))
-}
-
-async fn tr_resume(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.resume(&id)).await?))
-}
-
-async fn tr_cancel(
-    State(node): State<Node>,
-    Path(id): Path<String>,
-) -> Result<Json<ember_network::transfer::store::HistoryRecord>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.cancel(&id)).await?))
-}
-
-async fn tr_history(State(node): State<Node>) -> Result<Json<Vec<ember_network::transfer::store::HistoryRecord>>, ApiError> {
-    Ok(Json(on_receiver(&node, |r| r.history()).await?))
-}
-
-async fn tr_clear_history(State(node): State<Node>) -> Result<Json<serde_json::Value>, ApiError> {
-    on_receiver(&node, |r| r.clear_history()).await?;
-    Ok(Json(serde_json::json!({ "cleared": true })))
-}
 
 /// Healthy, with the computer's OS and the kinds of work this node takes (FR-X10a).
 async fn health() -> Json<Health> {

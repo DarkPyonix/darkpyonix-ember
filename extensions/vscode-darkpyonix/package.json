@@ -1,7 +1,7 @@
 {
   "name": "vscode-darkpyonix",
   "displayName": "DarkPyonix Notebooks",
-  "description": "Open DarkPyonix .pynb/.py notebooks as notebooks: cells per the DarkPyonix format, latest run outputs, live runs and multi-client collaboration through the DarkPyonix manager. Also Ember's persistent terminals and debuggees: integrated terminals that live in ember node and keep running when every window is closed.",
+  "description": "Open DarkPyonix .pynb/.py notebooks as notebooks: cells per the DarkPyonix format, latest run outputs, live runs and multi-client collaboration through the DarkPyonix manager. Also Ember's persistent terminals and debuggees: integrated terminals that are DarkPyonix terminal keepers and keep running when every window is closed.",
   "version": "0.1.0",
   "publisher": "darkpyonix",
   "license": "Apache-2.0",

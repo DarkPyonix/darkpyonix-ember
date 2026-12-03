@@ -300,9 +300,6 @@ impl Session {
     /// the queue has that output in place of the snapshot.
     pub fn attach_at(&self, hello: TermHello, from: Option<(u64, u64)>) -> Result<Attached, String> {
         let mut g = self.inner.lock().unwrap();
-        if g.rec.state == TermState::Lost {
-            return Err(format!("terminal session {} was lost when ember node restarted", self.id));
-        }
         let id = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(CLIENT_QUEUE);
         let running = g.rec.state == TermState::Running;

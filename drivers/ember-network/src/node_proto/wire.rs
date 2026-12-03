@@ -413,9 +413,6 @@ pub enum TermState {
     Running,
     /// The process exited (or was killed).
     Exited,
-    /// Found running in the metadata of a previous node run but could not be re-adopted: the
-    /// process died with that node, or its PTY could not be recovered.
-    Lost,
 }
 
 /// One attached client.

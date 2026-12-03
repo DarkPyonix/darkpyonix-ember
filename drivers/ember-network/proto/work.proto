@@ -300,7 +300,10 @@ enum TermState {
   TERM_STATE_UNSPECIFIED = 0;
   RUNNING = 1;
   EXITED = 2;
-  LOST = 3;
+  // 3 was LOST (a session of a previous node run that could not be re-adopted); terminals
+  // are core keepers now and are always re-attached.
+  reserved 3;
+  reserved "LOST";
 }
 
 enum TermRefusal {

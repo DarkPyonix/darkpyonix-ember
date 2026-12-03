@@ -1246,7 +1246,6 @@ fn term_info(info: &proto::TermInfo) -> wire::TermInfo {
         state: (match info.state {
             proto::TermState::Running => wire::TermState::Running,
             proto::TermState::Exited => wire::TermState::Exited,
-            proto::TermState::Lost => wire::TermState::Lost,
         }) as i32,
         exit: (info.exit_code.is_some() || info.signal.is_some()).then(|| exit_status(info.exit_code, info.signal)),
         size: Some(wire_size(info.size)),

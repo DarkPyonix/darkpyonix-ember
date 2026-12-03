@@ -17,7 +17,7 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_ROOTS`: colon-separated allowed roots (default `$HOME`)
 /// - `EMBER_NODE_DENY`: colon-separated paths inside the roots that the file API refuses (default
 ///   none; a node refuses nothing beyond its roots unless asked)
-/// - `EMBER_NODE_STATE_DIR`: persistent terminal metadata and `local.json` (default
+/// - `EMBER_NODE_STATE_DIR`: `local.json` and the transport key (default
 ///   `$HOME/.ember/node`)
 /// - `EMBER_NODE_CODEX_BIN`: codex binary for `/exec-server` (default `codex` on `PATH`)
 /// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work` and the API on

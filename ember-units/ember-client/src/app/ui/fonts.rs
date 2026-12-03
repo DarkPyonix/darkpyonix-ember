@@ -7,11 +7,11 @@
 //! included for the prose faces, because a face no text asks for is only download size. Code
 //! uses 400, 500 (types, `editor.css` `.t-ty`) and 400 italic (comments, `.t-com`).
 //!
-//! The launcher registers only Inter and Pretendard at start (NFR-L1, #1082). JetBrains Mono
-//! (824,600 bytes) is registered the first time a text asks for the `Mono` role
-//! ([`text_role`]), and the running theme gains it in the same batch, because most launcher
-//! screens draw no code. The editor window is a code view and registers it with its theme
-//! ([`editor_theme`]).
+//! The launcher sends only Inter and Pretendard at start (NFR-L1, #1082). The theme names
+//! JetBrains Mono (824,600 bytes) for the `Mono` role from the start, but its faces are set aside
+//! with `lazy_asset` ([`mono_font`]): they stay on the Host until the Renderer draws the first
+//! letter in that role and asks for them, because most launcher screens draw no code. The editor
+//! window is a code view and sends them with its theme ([`editor_theme`]).
 //!
 //! The Inter faces are subset to the code points Pretendard does not already draw (NFR-L1,
 //! #1082): Greek, Cyrillic and the symbols both families carry come from Pretendard, whose
@@ -21,7 +21,7 @@
 use std::cell::Cell;
 
 use compose_rust::schema::OverlayTokens;
-use compose_rust::{asset, AssetKind, ColorRole, ColorScheme, DesignSystem, FontStack, Palette, Theme, TypeRole};
+use compose_rust::{asset, lazy_asset, AssetKind, ColorRole, ColorScheme, DesignSystem, FontStack, Palette, Theme, TypeRole};
 
 /// One bundled face: its file name under `assets/fonts/` and its bytes.
 pub struct Face {
@@ -81,50 +81,27 @@ pub fn app_font() -> u32 {
 }
 
 thread_local! {
-    /// The `Mono` stack's font id, once something on this thread has asked for it. Kept per
-    /// thread because compose-rust's asset registry is: an id names a font only on the thread
-    /// that registered it.
+    /// The `Mono` stack's font id on this thread. Kept per thread because compose-rust's asset
+    /// registry is: an id names a font only on the thread that registered it.
     static MONO: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-/// Registers JetBrains Mono, with Pretendard behind it for Hangul in comments and strings,
-/// once per thread, and returns the stack's font id for the `Mono` role.
+/// The `Mono` role's font id: JetBrains Mono, with Pretendard behind it for Hangul in comments
+/// and strings, registered once per thread.
 ///
-/// Only a code view calls this directly ([`editor_theme`]); launcher text reaches it through
-/// [`text_role`], so the launcher does not register the faces until a text needs them
-/// (NFR-L1, #1082).
+/// The JetBrains Mono faces are a lazy family (NFR-L1, #1082): their ids are handed out by
+/// `lazy_asset` and their bytes stay on the Host until the Renderer meets the first letter set in
+/// the role and asks for them, so a theme can name the stack from the start and a launcher that
+/// draws no code never sends them. The stack itself is a few bytes and goes with the first batch.
 pub fn mono_font() -> u32 {
     if let Some(id) = MONO.get() {
         return id;
     }
     let _ = app_font();
-    let id = FontStack::new().family(register(&JETBRAINS_MONO)).family(register(&PRETENDARD)).register();
+    let jetbrains = JETBRAINS_MONO.iter().map(|f| lazy_asset(AssetKind::Font, f.bytes));
+    let id = FontStack::new().lazy_family(jetbrains).family(register(&PRETENDARD)).register();
     MONO.set(Some(id));
     id
-}
-
-/// Whether the `Mono` stack has been registered on this thread (NFR-L1, #1082).
-pub fn mono_registered() -> bool {
-    MONO.get().is_some()
-}
-
-/// The role a text is set in, with its font ready: the first `Mono` text registers JetBrains
-/// Mono and gives the running theme its `Mono` font (NFR-L1, #1082).
-///
-/// Every launcher text in the `Mono` role names its role through this. The registration and the
-/// new theme ride the batch of the render that asked, and the Renderer applies a whole batch
-/// before it draws any of it, so the first mono text is drawn in JetBrains Mono. The check
-/// reads the running theme, not [`mono_registered`], so a theme set after the first call
-/// without `Mono` gets it back on the next mono text.
-///
-/// TODO(compose-rust#1086): once a theme role can name a lazily registered font, set it in
-/// `app_theme` and remove this helper and its call-site test.
-pub fn text_role(role: TypeRole) -> TypeRole {
-    if role == TypeRole::Mono && compose_rust::theme::current_theme().font(TypeRole::Mono).is_none() {
-        let id = mono_font();
-        compose_rust::theme::set_theme(compose_rust::theme::current_theme().with_font(TypeRole::Mono, id));
-    }
-    role
 }
 
 // Overlay surfaces and ink follow the same tokens as Ember's own components.
@@ -234,25 +211,25 @@ pub const APP_OVERLAY: OverlayTokens = OverlayTokens::new()
     .toast_padding(16, 10)
     .toast_type(13, 18);
 
-/// The toolkit theme the app launches with: the prose roles in Inter and Pretendard. `Mono`
-/// is JetBrains Mono once a text has asked for it ([`text_role`]); until then the launcher
-/// has not registered it and the theme leaves the role unset (NFR-L1, #1082).
+/// The toolkit theme the app launches with: the prose roles in Inter and Pretendard, and `Mono`
+/// in the JetBrains Mono stack, whose faces load on the first mono letter ([`mono_font`],
+/// NFR-L1, #1082).
 pub fn app_theme(scheme: ColorScheme) -> Theme {
-    let theme = Theme::unified(DesignSystem::Cupertino)
+    Theme::unified(DesignSystem::Cupertino)
         .with_palette(&APP_PALETTE)
         .with_overlay_tokens(&APP_OVERLAY)
         .with_color_scheme(scheme)
-        .with_default_font(app_font());
-    match MONO.get() {
-        Some(id) => theme.with_font(TypeRole::Mono, id),
-        None => theme,
-    }
+        .with_default_font(app_font())
+        .with_font(TypeRole::Mono, mono_font())
 }
 
-/// The theme of the separate editor window: [`app_theme`] with the editor palette and `Mono`
-/// in JetBrains Mono from the start, because the window is a code view.
+/// The theme of the separate editor window: [`app_theme`] with the editor palette. The window is
+/// a code view, so it sends the JetBrains Mono faces with its theme rather than waiting for the
+/// Renderer to ask: `asset` sends bytes set aside by [`mono_font`] under the ids the stack names.
 pub fn editor_theme(scheme: ColorScheme) -> Theme {
-    app_theme(scheme).with_palette(&EDITOR_PALETTE).with_font(TypeRole::Mono, mono_font())
+    let theme = app_theme(scheme).with_palette(&EDITOR_PALETTE);
+    let _ = register(&JETBRAINS_MONO);
+    theme
 }
 
 #[cfg(test)]
@@ -446,7 +423,7 @@ mod tests {
     }
 
     /// Design review 2026-11-13 C6: `Mono` is the bundled JetBrains Mono stack, not a system face,
-    /// in the editor window from the start and in the launcher once a mono text has asked.
+    /// in the launcher and in the editor window alike.
     #[test]
     fn design_c6_mono_role_is_the_bundled_jetbrains_mono() {
         on_fresh_thread(|| {
@@ -455,65 +432,82 @@ mod tests {
             assert_ne!(mono, 0);
             assert_eq!(mono, mono_font());
             assert_ne!(Some(mono), editor.font(TypeRole::Body));
-            // Registered now, so a launcher theme built afterwards carries it too.
             assert_eq!(app_theme(ColorScheme::Light).font(TypeRole::Mono), Some(mono));
         });
     }
 
-    /// NFR-L1 (#1082): the launcher starts without JetBrains Mono; its theme leaves `Mono`
-    /// unset and nothing has registered the faces.
+    /// The assets the first batch of a Host in `theme` registers, as (id, bytes).
+    fn first_batch_assets(theme: Theme) -> Vec<(u32, Vec<u8>)> {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        let mut host = compose_rust::Host::with_theme(|| Box::new(compose_rust::Recomposer::new(|| {})), theme);
+        let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::RegisterAsset { asset_id, bytes, .. } => Some((*asset_id, bytes.to_vec())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// NFR-L1 (#1082) with compose-rust #1084: the launcher theme names the `Mono` stack from the
+    /// start, as a lazy JetBrains Mono family with Pretendard behind it, and its first batch sends
+    /// the stack but none of the JetBrains Mono faces; the Renderer asks for them on the first
+    /// mono letter.
     #[test]
-    fn nfr_l1_startup_theme_leaves_mono_unregistered() {
+    fn nfr_l1_app_theme_names_mono_as_a_lazy_jetbrains_mono_stack() {
         on_fresh_thread(|| {
             let theme = app_theme(ColorScheme::Light);
-            assert!(!mono_registered(), "building the launcher theme registers no mono face");
-            assert_eq!(theme.font(TypeRole::Mono), None);
+            let mono = theme.font(TypeRole::Mono).expect("the app theme names the Mono font");
+            assert_eq!(mono, mono_font());
             assert_eq!(theme.font(TypeRole::Body), Some(app_font()));
-            assert_eq!(theme.font(TypeRole::Title), Some(app_font()));
-            // Prose roles never ask for mono.
-            for role in [TypeRole::Body, TypeRole::Title, TypeRole::Label, TypeRole::Caption] {
-                assert_eq!(text_role(role), role);
+            let sent = first_batch_assets(theme);
+            for face in &JETBRAINS_MONO {
+                assert!(!sent.iter().any(|(_, bytes)| bytes.as_slice() == face.bytes), "{} went out at start", face.file);
             }
-            assert!(!mono_registered());
+            let (_, stack) = sent.iter().find(|(id, _)| *id == mono).expect("the Mono stack goes out with the theme");
+            let stack = FontStack::from_bytes(stack).expect("the Mono stack reads back");
+            let jetbrains: Vec<u32> = JETBRAINS_MONO.iter().map(|f| lazy_asset(AssetKind::Font, f.bytes)).collect();
+            assert_eq!(stack.families(), &[jetbrains, register(&PRETENDARD)]);
+            assert!(stack.is_lazy(0), "JetBrains Mono waits for the Renderer to ask");
+            assert!(!stack.is_lazy(1), "Pretendard is already sent for the prose roles");
         });
     }
 
-    /// NFR-L1 (#1082): the first `Mono` text registers the stack and gives the running theme its
-    /// `Mono` font; the prose font is untouched and a second call changes nothing.
+    /// The editor window is a code view: its theme sends the JetBrains Mono faces at once, under
+    /// the ids the lazy family names.
     #[test]
-    fn nfr_l1_mono_registers_on_first_need() {
+    fn design_c6_the_editor_theme_sends_jetbrains_mono_at_once() {
         on_fresh_thread(|| {
-            compose_rust::theme::set_theme(app_theme(ColorScheme::Light));
-            assert_eq!(compose_rust::theme::current_theme().font(TypeRole::Mono), None);
-            assert_eq!(text_role(TypeRole::Mono), TypeRole::Mono);
-            assert!(mono_registered());
-            let running = compose_rust::theme::current_theme();
-            assert_eq!(running.font(TypeRole::Mono), Some(mono_font()));
-            assert_eq!(running.font(TypeRole::Body), Some(app_font()));
-            assert_eq!(running.palette.and_then(|p| p.get(ColorRole::Surface, ColorScheme::Light)), Some(LIGHT.surface));
-            text_role(TypeRole::Mono);
-            assert_eq!(compose_rust::theme::current_theme(), running);
+            let sent = first_batch_assets(editor_theme(ColorScheme::Dark));
+            for face in &JETBRAINS_MONO {
+                let id = lazy_asset(AssetKind::Font, face.bytes);
+                assert!(sent.iter().any(|(at, bytes)| *at == id && bytes.as_slice() == face.bytes), "{} is sent", face.file);
+            }
         });
     }
 
-    /// NFR-L1 (#1082): every launcher text in the `Mono` role names it through `text_role`, so
-    /// none is drawn before the stack is registered.
+    /// compose-rust #1084 lets the theme name a lazily loaded font, so no helper registers Mono on
+    /// the first mono text and patches the running theme; a mono text names the role directly.
     #[test]
-    fn nfr_l1_launcher_mono_text_goes_through_text_role() {
+    fn nfr_l1_mono_text_names_the_role_without_a_helper() {
         let sources = [
-            ("components.rs", include_str!("cr/components.rs")),
-            ("vcs.rs", include_str!("cr/vcs.rs")),
+            ("fonts.rs", include_str!("fonts.rs")),
+            ("cr/components.rs", include_str!("cr/components.rs")),
+            ("cr/vcs.rs", include_str!("cr/vcs.rs")),
         ];
         for (file, source) in sources {
             let production = source.split("#[cfg(test)]").next().unwrap();
-            assert!(!production.contains("type_role = TypeRole::Mono"), "{file} names Mono without text_role");
-            assert!(!production.contains("Some(TypeRole::Mono) } else"), "{file} names Mono without text_role");
+            assert!(!production.contains(concat!("fn text", "_role")), "{file} defines the helper");
+            assert!(!production.contains(concat!("fonts::text", "_role")), "{file} calls the helper");
+            assert!(!production.contains(concat!("TODO(compose-rust#", "1086")), "{file} keeps the marker");
+            assert!(!production.contains(concat!("set_theme", "(")), "{file} patches the running theme");
         }
-        let components = include_str!("cr/components.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(components.contains("type_role = o.type_role.map(crate::app::ui::fonts::text_role)"), "fields resolve their role");
-        // Txt; a mono name in a row is a `MonoLine` since the measuring copy went (#1201).
-        assert_eq!(components.matches("Some(crate::app::ui::fonts::text_role(TypeRole::Mono))").count(), 1, "Txt");
-        assert_eq!(components.matches("type_role = crate::app::ui::fonts::text_role(TypeRole::Mono)").count(), 2, "MonoLabel and MonoLine");
+        let fonts = include_str!("fonts.rs").split("#[cfg(test)]").next().unwrap();
+        let app = &fonts[fonts.find("pub fn app_theme(").expect("app_theme")..];
+        let app = &app[..app.find("\n}\n").expect("end of app_theme")];
+        assert!(app.contains(".with_font(TypeRole::Mono, mono_font())"), "the app theme names the Mono font");
+        assert!(fonts.contains(".lazy_family("), "JetBrains Mono is a lazy family");
     }
 
     /// #873: the toast is the mockup's inverted ink pill (dark on light theme, light on dark),

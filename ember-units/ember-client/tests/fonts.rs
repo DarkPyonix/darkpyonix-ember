@@ -1,13 +1,13 @@
 //! The bundled app fonts: Inter, then Pretendard, then system fonts, for every role but Mono;
 //! JetBrains Mono, then Pretendard, for Mono (design review 2026-11-13 C6). The launcher
-//! registers Mono on first need and Inter is subset to what Pretendard lacks (NFR-L1, #1082).
+//! names Mono as a lazily loaded font and Inter is subset to what Pretendard lacks (NFR-L1, #1082).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use compose_rust::{ColorScheme, TypeRole};
 use ember_client::app::ui::fonts::{
-    app_font, app_theme, editor_theme, mono_font, mono_registered, text_role, Face, INTER, JETBRAINS_MONO, LICENSES,
+    app_font, app_theme, editor_theme, mono_font, Face, INTER, JETBRAINS_MONO, LICENSES,
     PRETENDARD,
 };
 
@@ -42,23 +42,17 @@ fn on_fresh_thread(f: impl FnOnce() + Send + 'static) {
 }
 
 #[test]
-fn app_theme_sets_the_bundled_font_and_jetbrains_mono_on_first_need() {
+fn app_theme_sets_the_bundled_font_and_jetbrains_mono() {
     on_fresh_thread(|| {
         let theme = app_theme(ColorScheme::Light);
         assert!(theme.font(TypeRole::Body).is_some_and(|id| id != 0));
         assert!(theme.font(TypeRole::Title).is_some_and(|id| id != 0));
         assert_eq!(theme.font(TypeRole::Body), theme.font(TypeRole::Title));
         assert_eq!(theme.font(TypeRole::Body), Some(app_font()));
-        // NFR-L1 (#1082): the launcher starts without JetBrains Mono.
-        assert_eq!(theme.font(TypeRole::Mono), None);
-        assert!(!mono_registered());
-        // The first mono text registers it and gives the running theme its `Mono` font.
-        compose_rust::theme::set_theme(theme);
-        assert_eq!(text_role(TypeRole::Mono), TypeRole::Mono);
-        assert!(mono_registered());
-        let running = compose_rust::theme::current_theme();
-        assert_eq!(running.font(TypeRole::Mono), Some(mono_font()));
-        assert_ne!(running.font(TypeRole::Mono), running.font(TypeRole::Body));
+        // NFR-L1 (#1082): the theme names the Mono stack from the start; its JetBrains Mono faces
+        // load when the Renderer draws the first mono letter (tested in `ui::fonts`).
+        assert_eq!(theme.font(TypeRole::Mono), Some(mono_font()));
+        assert_ne!(theme.font(TypeRole::Mono), theme.font(TypeRole::Body));
         assert_eq!(app_theme(ColorScheme::Dark).font(TypeRole::Mono), Some(mono_font()));
     });
 }

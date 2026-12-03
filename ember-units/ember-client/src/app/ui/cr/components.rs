@@ -28,8 +28,9 @@ use super::theme::Palette;
 
 // The prose and mono font stacks are the toolkit theme's: `ui::fonts::app_theme` registers the
 // bundled Inter and Pretendard faces for every `TypeRole` but `Mono` (compose-rust#374, Ember
-// #216), and `ui::fonts::text_role` registers JetBrains Mono for `Mono` the first time a text
-// asks (NFR-L1, #1082), so `Label` and `Txt` name no font of their own.
+// #216), and names JetBrains Mono for `Mono` as a lazily loaded font that the Renderer asks for
+// the first time it draws a letter in that role (NFR-L1, #1082), so `Label` and `Txt` name no
+// font of their own.
 
 /// The app palette colour standing in for a toolkit colour role, so a screen that still names
 /// a role draws the mockup's tokens in both schemes.
@@ -980,7 +981,7 @@ pub fn MonoLabel(text: &str, fs: Fs, weight: Weight, color: Option<Paint>) {
     let color = color.unwrap_or_else(|| paint(theme.palette.text));
     { use ::compose_rust::ui::Text; Text!(
         text,
-        type_role = crate::app::ui::fonts::text_role(TypeRole::Mono),
+        type_role = TypeRole::Mono,
         font_size = fs.size(),
         line_height = fs.line_height(),
         font_weight = weight.value(),
@@ -994,7 +995,7 @@ fn MonoLine(text: &str, fs: Fs, weight: Weight, color: Option<Paint>) {
     { use ::compose_rust::ui::Text; Text!(
         text,
         word_break = WordBreak::KeepAll,
-        type_role = crate::app::ui::fonts::text_role(TypeRole::Mono),
+        type_role = TypeRole::Mono,
         font_size = fs.size(),
         line_height = fs.line_height(),
         font_weight = weight.value(),
@@ -1023,9 +1024,9 @@ pub fn Txt(
         None if type_role == TypeRole::Caption => paint(theme.palette.muted),
         None => paint(theme.palette.text),
     };
-    // The theme's monospace face: the bundled JetBrains Mono stack, registered the first time a
-    // mono text asks (`ui::fonts::text_role`, NFR-L1).
-    let mono_role = if mono { Some(crate::app::ui::fonts::text_role(TypeRole::Mono)) } else { None };
+    // The theme's monospace face: the bundled JetBrains Mono stack, whose faces the Renderer
+    // asks for the first time it draws a mono letter (`ui::fonts::mono_font`, NFR-L1).
+    let mono_role = mono.then_some(TypeRole::Mono);
     let overflow = overflow.or(max_lines.map(|_| TextOverflow::Ellipsis));
     { use ::compose_rust::ui::Text; Text!(
         text,
@@ -1277,7 +1278,7 @@ fn FieldNode(o: FieldOptions, modifier: Modifier) {
         placeholder_color = placeholder_color,
         multiline = o.multiline,
         enabled = o.enabled.unwrap_or(true),
-        type_role = o.type_role.map(crate::app::ui::fonts::text_role),
+        type_role = o.type_role,
         font_size = fs.size(),
         line_height = o.line_height.unwrap_or(fs.line_height()),
         letter_spacing = fs.letter_spacing(),
@@ -3988,7 +3989,7 @@ mod tests {
     fn no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_the_pin() {
         // #1201 (AGENTS.md "No legacy or interim code"): a toolkit fix in the pin is used at
         // once, never "kept until checked on a display". The only toolkit markers left name
-        // compose-rust issues still open at pin 9171cd5c (#767 checkbox shape, #308 canvas path).
+        // compose-rust issues still open at pin 9171cd5c (#308 canvas path).
         let files = [
             ("a11y.rs", include_str!("a11y.rs")),
             ("add_computer.rs", include_str!("add_computer.rs")),
@@ -4033,7 +4034,7 @@ mod tests {
             }
             for (at, _) in production.match_indices(concat!("TODO(compose-rust#", "")) {
                 let issue: String = production[at + 18..].chars().take_while(|c| c.is_ascii_digit()).collect();
-                assert!(["767", "308"].contains(&issue.as_str()), "{name} waits on compose-rust#{issue}, which is in the pin");
+                assert_eq!(issue, "308", "{name} waits on compose-rust#{issue}, which is in the pin");
             }
         }
     }
@@ -4051,7 +4052,7 @@ mod tests {
         ];
         for (name, src) in files {
             let production = src.split("#[cfg(test)]").next().unwrap();
-            for issue in ["389", "521", "546", "771", "778", "826", "831"] {
+            for issue in ["389", "521", "546", "767", "771", "778", "826", "831"] {
                 assert!(!production.contains(&format!("TODO(compose-rust#{issue}")), "{name} cites closed #{issue}");
             }
         }

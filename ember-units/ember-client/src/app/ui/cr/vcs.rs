@@ -293,25 +293,15 @@ pub const STAGE_CHECK_SIDE: f32 = 18.0;
 pub const STAGE_LINE_CHECK_SIDE: f32 = 14.0;
 /// Corner radius of a stage check (`vcs.css:68`, `border-radius:5px`).
 pub const STAGE_CHECK_RADIUS: f32 = CORNER_2XS;
-/// Border width of a stage check that is off or partial (`vcs.css:68`).
-pub const STAGE_CHECK_BORDER: f32 = 1.5;
 /// Width of the tap area around a stage check; its height is the row's.
 pub const STAGE_CHECK_HIT_W: f32 = 26.0;
 
-/// What a stage check draws inside its square.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckMark {
-    None,
-    Tick,
-    Dash,
-}
-
-/// The painted look of a stage check (`vcs.css:68-72`).
+/// The colours of a stage check (`vcs.css:68-72`). The tick of an on check and the dash of a
+/// partial one are the toolkit checkbox's own marks, drawn in `mark_color`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageCheckLook {
     pub fill: Color,
     pub border: Color,
-    pub mark: CheckMark,
     pub mark_color: Color,
 }
 
@@ -319,37 +309,39 @@ pub struct StageCheckLook {
 /// Partial: `surface` with an `ink` border and an `ink` dash.
 pub fn stage_check_look(check: Check, p: &Palette) -> StageCheckLook {
     match check {
-        Check::Off => StageCheckLook { fill: p.surface, border: p.grey.strong, mark: CheckMark::None, mark_color: p.ink },
-        Check::On => StageCheckLook { fill: p.ink, border: p.ink, mark: CheckMark::Tick, mark_color: p.ink_text },
-        Check::Partial => StageCheckLook { fill: p.surface, border: p.ink, mark: CheckMark::Dash, mark_color: p.ink },
+        Check::Off => StageCheckLook { fill: p.surface, border: p.grey.strong, mark_color: p.ink },
+        Check::On => StageCheckLook { fill: p.ink, border: p.ink, mark_color: p.ink_text },
+        Check::Partial => StageCheckLook { fill: p.surface, border: p.ink, mark_color: p.ink },
     }
 }
 
-const ICON_TICK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"#;
-
-// TODO(compose-rust#767): v0.0.7 `Checkbox` takes a container
-// and check colour and a size (#428, closed), but no shape or corner radius and no partial state. The square is painted and
-// the toolkit checkbox lies over it at alpha 0, so the role, the checked state, keyboard focus and
-// the tap stay the toolkit's. A partial check reports unchecked to assistive tech.
-/// A stage check (`.vcs-cb`): a painted `side` px square over an invisible toolkit checkbox that
-/// fills a [`STAGE_CHECK_HIT_W`] by `hit_h` tap area. A tap calls `on_toggle`.
+/// A stage check (`.vcs-cb`): the toolkit checkbox, a `side` px rounded square, in a
+/// [`STAGE_CHECK_HIT_W`] by `hit_h` tap area. A tap calls `on_toggle`.
 fn StageCheck(check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     StageCheckWith(Modifier::new(), check, side, hit_h, on_toggle);
 }
 
+/// The checkbox draws the square, the tick and the partial dash, and a partial check is the
+/// toolkit's mixed state, so assistive technology hears it as mixed and a press on it asks for
+/// checked. The background under the box is the `surface` an off check shows, since the toolkit
+/// fills only a checked or mixed box. The tap area is the checkbox's own: its touch target grows
+/// to cover the cell, and the cell clips it to `STAGE_CHECK_HIT_W` by `hit_h`.
 fn StageCheckWith(modifier: Modifier, check: Check, side: f32, hit_h: f32, on_toggle: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let look = stage_check_look(check, p);
     let mut on_toggle = on_toggle;
-    { use ::compose_rust::ui::Box; Box!(modifier = modifier.width(STAGE_CHECK_HIT_W.max(side)).height(hit_h.max(side)), alignment = Alignment::Center, content = move || {
-        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(side, side).background(paint(look.fill)).border(STAGE_CHECK_BORDER, paint(look.border)).corner_radius(STAGE_CHECK_RADIUS), alignment = Alignment::Center, content = move || match look.mark {
-                CheckMark::None => {}
-                CheckMark::Tick => NavIcon(ICON_TICK_SVG, look.mark_color.to_argb(), side - 4.0),
-                CheckMark::Dash => {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(side - 6.0 - 2.0 * STAGE_CHECK_BORDER).height(2.0).background(paint(look.mark_color)).corner_radius(1.0)) };
-                }
-            }) };
-        { use ::compose_rust::ui::Checkbox; Checkbox!(check == Check::On, move |_| on_toggle(), modifier = Modifier::new().fill_max_size().alpha(0.0)) };
+    let (hit_w, hit_h) = (STAGE_CHECK_HIT_W.max(side), hit_h.max(side));
+    { use ::compose_rust::ui::Box; Box!(modifier = modifier.width(hit_w).height(hit_h).clip(true), alignment = Alignment::Center, content = move || {
+        { use ::compose_rust::ui::Checkbox; Checkbox!(
+            check == Check::On,
+            move |_| on_toggle(),
+            modifier = Modifier::new().background(paint(look.fill)).corner_radius(STAGE_CHECK_RADIUS).min_touch_target(hit_w.max(hit_h)),
+            size = side,
+            indeterminate = check == Check::Partial,
+            container_color = paint(look.fill),
+            check_color = paint(look.mark_color),
+            outline_color = paint(look.border),
+        ) };
     }) };
 }
 
@@ -1477,7 +1469,7 @@ fn DiffViewAtWidth(file: &FileDiff, staging: &MutableState<Staging>, pane_width:
                                 Label(sign_str, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                             }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(4.0)) };
-                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = crate::app::ui::fonts::text_role(TypeRole::Mono), font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
+                            { use ::compose_rust::ui::Text; Text!(&l.text, type_role = TypeRole::Mono, font_size = Fs::Xs2.size(), line_height = Fs::Xs2.line_height(), color = paint(p.text), max_lines = 1, word_break = compose_rust::WordBreak::KeepAll) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                         }) };
                     }
@@ -7235,17 +7227,68 @@ mod tests {
         assert_eq!(STAGE_CHECK_SIDE, 18.0);
         assert_eq!(STAGE_CHECK_RADIUS, 5.0);
         let on = stage_check_look(Check::On, &p);
-        assert_eq!((on.fill, on.border, on.mark, on.mark_color), (p.ink, p.ink, CheckMark::Tick, p.ink_text));
+        assert_eq!((on.fill, on.border, on.mark_color), (p.ink, p.ink, p.ink_text));
         let part = stage_check_look(Check::Partial, &p);
-        assert_eq!((part.fill, part.border, part.mark, part.mark_color), (p.surface, p.ink, CheckMark::Dash, p.ink));
+        assert_eq!((part.fill, part.border, part.mark_color), (p.surface, p.ink, p.ink));
         let off = stage_check_look(Check::Off, &p);
-        assert_eq!((off.fill, off.border, off.mark), (p.surface, p.grey.strong, CheckMark::None));
+        assert_eq!((off.fill, off.border), (p.surface, p.grey.strong));
         const { assert!(STAGE_CHECK_HIT_W >= STAGE_CHECK_SIDE, "the tap area is at least the square") };
-        // Every stage check on the screen is the painted square; the only toolkit checkbox left is
-        // the invisible one inside `StageCheck` that keeps the role and the keyboard.
+        // Every stage check on the screen is the toolkit checkbox inside `StageCheckWith`.
         let src = include_str!("vcs.rs");
         let code = &src[..src.find("#[cfg(test)]").expect("tests")];
         assert_eq!(code.matches("Checkbox!(").count(), 1);
+    }
+
+    #[test]
+    fn fr_l19_stage_checks_have_no_painted_stand_in() {
+        // compose-rust #960 gave the checkbox a mixed state, an outline and the node's corners,
+        // so the painted square under an invisible checkbox is gone.
+        let src = include_str!("vcs.rs");
+        let code = &src[..src.find("#[cfg(test)]").expect("tests")];
+        assert!(!code.contains(concat!("TODO(compose-rust#", "767")), "the stand-in marker is gone");
+        assert!(!code.contains(concat!(".alpha(", "0.0)")), "no invisible checkbox over a painted square");
+        assert!(!code.contains(concat!("ICON_TICK", "_SVG")), "the tick is the checkbox's own");
+    }
+
+    fn stage_checks_probe() {
+        StageCheck(Check::Off, STAGE_CHECK_SIDE, 34.0, || {});
+        StageCheck(Check::On, STAGE_CHECK_SIDE, 34.0, || {});
+        StageCheck(Check::Partial, STAGE_LINE_CHECK_SIDE, 21.0, || {});
+    }
+
+    #[test]
+    fn fr_l19_stage_checks_are_the_toolkit_checkbox_with_a_mixed_state() {
+        let _guard = crate::app::services::test_guard();
+        let p = ember_theme().palette;
+        let nodes = nodes_of(stage_checks_probe);
+        let boxes: Vec<&N> = nodes.iter().filter(|n| n.widget == "Checkbox").collect();
+        assert_eq!(boxes.len(), 3, "one toolkit checkbox per stage check");
+        let bits = |c: Color| format!("=Integer({})", paint(c).to_bits() as i64);
+        let has = |n: &N, prop: &str| n.props.iter().any(|x| x == prop);
+        for (n, check, side, hit) in [
+            (boxes[0], Check::Off, STAGE_CHECK_SIDE, (STAGE_CHECK_HIT_W, 34.0)),
+            (boxes[1], Check::On, STAGE_CHECK_SIDE, (STAGE_CHECK_HIT_W, 34.0)),
+            (boxes[2], Check::Partial, STAGE_LINE_CHECK_SIDE, (STAGE_CHECK_HIT_W, 21.0)),
+        ] {
+            let look = stage_check_look(check, p);
+            assert!(has(n, &format!("Checked=Bool({})", check == Check::On)), "{check:?}: {:?}", n.props);
+            // Partial is the toolkit's mixed state, which is what assistive technology hears.
+            assert_eq!(has(n, "Indeterminate=Bool(true)"), check == Check::Partial, "{check:?}: {:?}", n.props);
+            assert!(has(n, &format!("OutlineColor{}", bits(look.border))), "{check:?}: {:?}", n.props);
+            assert!(has(n, &format!("ContainerColor{}", bits(look.fill))), "{check:?}: {:?}", n.props);
+            assert!(has(n, &format!("CheckColor{}", bits(look.mark_color))), "{check:?}: {:?}", n.props);
+            let size: Vec<u8> = [side.to_bits().to_le_bytes(), side.to_bits().to_le_bytes()].concat();
+            assert!(has(n, &format!("ControlSize=Bytes({size:?})")), "{check:?}: the box is {side} px: {:?}", n.props);
+            let fill = format!("{:?}", compose_rust::schema::Modifier::Background(paint(look.fill)));
+            assert!(n.mods.contains(&fill), "{check:?}: an off box shows surface under it: {:?}", n.mods);
+            let target = format!("{:?}", compose_rust::schema::Modifier::MinTouchTarget { size: hit.0.max(hit.1) });
+            assert!(n.mods.contains(&target), "{check:?}: the tap area is the checkbox's: {:?}", n.mods);
+            // The cell is the tap area, and clips the grown touch target to it.
+            let cell = nodes.iter().find(|c| Some(c.id) == n.parent).expect("the cell");
+            for m in [format!("Width({:?})", hit.0), format!("Height({:?})", hit.1), "Clip(true)".to_string()] {
+                assert!(cell.mods.contains(&m), "{check:?}: {m} in {:?}", cell.mods);
+            }
+        }
     }
 
     #[compose_rust::runtime::Composable]

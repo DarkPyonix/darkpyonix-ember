@@ -422,31 +422,6 @@ impl TransportConfig {
 mod tests {
     use super::*;
 
-    /// FR-S13: a terminal's environment values never reach a log through `{:?}`, only its keys.
-    #[test]
-    fn fr_s13_debug_never_prints_term_create_env() {
-        use crate::node_proto::wire::{TermCreateRequest, TermOrigin};
-        let secret = "sk-term-0123456789";
-        let mut env = std::collections::BTreeMap::new();
-        env.insert("API_KEY".to_string(), secret.to_string());
-        let r = TermCreateRequest {
-            program: None,
-            cwd: "/w".into(),
-            env,
-            env_clear: false,
-            size: None,
-            origin: TermOrigin::User,
-            project: None,
-            title: None,
-            key: None,
-            tags: Default::default(),
-            session: None,
-        };
-        let text = format!("{r:?}");
-        assert!(!text.contains(secret), "{text}");
-        assert!(text.contains("API_KEY"), "{text}");
-    }
-
     /// D58 (#1188): a link that went quiet can resume within one hour.
     #[test]
     fn default_resume_window_is_one_hour() {

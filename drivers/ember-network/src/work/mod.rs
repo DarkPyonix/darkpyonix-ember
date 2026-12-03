@@ -33,6 +33,38 @@ impl std::fmt::Debug for OseLaunched {
     }
 }
 
+/// A terminal's environment values never reach a log through `{:?}`, only its keys (FR-S13).
+impl std::fmt::Debug for TermCreate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut env_keys: Vec<&String> = self.env.keys().collect();
+        env_keys.sort();
+        f.debug_struct("TermCreate")
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &env_keys)
+            .field("env_clear", &self.env_clear)
+            .field("size", &self.size)
+            .field("origin", &self.origin)
+            .field("project", &self.project)
+            .field("title", &self.title)
+            .field("key", &self.key)
+            .field("tags", &self.tags)
+            .field("session", &self.session)
+            .field("server_clis", &self.server_clis)
+            .finish()
+    }
+}
+
+/// `skip_debug` on `TermCreate` reaches its `program` oneof too; the program is not secret.
+impl std::fmt::Debug for term_create::Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            term_create::Program::Argv(argv) => f.debug_tuple("Argv").field(argv).finish(),
+            term_create::Program::Shell(shell) => f.debug_tuple("Shell").field(shell).finish(),
+        }
+    }
+}
+
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 pub mod git;
@@ -41,6 +73,10 @@ pub mod socks5;
 
 /// Converts persistent editor settings and reports to and from work frames.
 pub mod editor_settings;
+
+/// Converts the node's environment description to and from its work frame (SPEC `FR-X9n`).
+#[cfg(feature = "node-proto")]
+pub mod environment;
 
 /// The node's side as values, and the framed adapter that carries it over a stream.
 pub mod handler;
@@ -200,6 +236,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         work::Kind::Egress(_) | work::Kind::OseRelay(_) => true,
         work::Kind::Git(_) => true,
         work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
+        work::Kind::TransferWrite(_) => true,
         work::Kind::ListPorts(_)
         | work::Kind::Describe(_)
         | work::Kind::Exec(_)
@@ -210,6 +247,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
         | work::Kind::TermKill(_)
+        | work::Kind::TermRemove(_)
         | work::Kind::OseLaunch(_)
         | work::Kind::OseExtensionInstall(_)
         | work::Kind::OseExtensionRemove(_)
@@ -233,7 +271,13 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::JobGet(_)
         | work::Kind::JobKill(_)
         | work::Kind::JobRemove(_)
-        | work::Kind::NodeEvents(_) => false,
+        | work::Kind::NodeEvents(_)
+        | work::Kind::TransferState(_)
+        | work::Kind::TransferOffer(_)
+        | work::Kind::TransferAnswer(_)
+        | work::Kind::TransferResumeOffset(_)
+        | work::Kind::TransferControl(_)
+        | work::Kind::TransferHistoryClear(_) => false,
     }
 }
 
@@ -414,9 +458,10 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
-        (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_), kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_))) => {
-            Ok(kind)
-        }
+        (
+            work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::TransferWrite(_),
+            kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_)),
+        ) => Ok(kind),
         (work::Kind::OseRelay(_), kind @ input::Kind::OseRelay(_)) => Ok(kind),
         _ => Err(wrong()),
     }
@@ -436,6 +481,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::TermRemove(_) => "term_remove",
         work::Kind::FsStat(_) => "fs_stat",
         work::Kind::FsLstat(_) => "fs_lstat",
         work::Kind::FsList(_) => "fs_list",
@@ -465,10 +511,36 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::JobKill(_) => "job_kill",
         work::Kind::JobRemove(_) => "job_remove",
         work::Kind::NodeEvents(_) => "node_events",
+        work::Kind::TransferState(_) => "transfer_state",
+        work::Kind::TransferOffer(_) => "transfer_offer",
+        work::Kind::TransferAnswer(_) => "transfer_answer",
+        work::Kind::TransferWrite(_) => "transfer_write",
+        work::Kind::TransferResumeOffset(_) => "transfer_resume_offset",
+        work::Kind::TransferControl(_) => "transfer_control",
+        work::Kind::TransferHistoryClear(_) => "transfer_history_clear",
     }
 }
 
 /// `data` cut into payloads of at most [`MAX_CHUNK`] bytes; nothing for empty data.
 pub fn chunks(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     data.chunks(MAX_CHUNK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FR-S13: a terminal's environment values never reach a log through `{:?}`, only its keys.
+    #[test]
+    fn fr_s13_debug_never_prints_term_create_env() {
+        let secret = "sk-term-0123456789";
+        let r = TermCreate {
+            cwd: "/w".into(),
+            env: [("API_KEY".to_string(), secret.to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        let text = format!("{r:?}");
+        assert!(!text.contains(secret), "{text}");
+        assert!(text.contains("API_KEY"), "{text}");
+    }
 }

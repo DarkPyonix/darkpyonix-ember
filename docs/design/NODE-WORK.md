@@ -176,6 +176,12 @@ the node kinds of FR-X10 (`COMMON_AGENT`, `COMPUTER_USE`, `MOBILE_USE`, `BROWSER
 server sends `Describe` on the first stream of each connection and sends a kind of work only to
 a node that announced it, which is FR-X10 criterion 1.
 
+`Describe { environment: true }` also fills `NodeDescription.environment` (`NodeEnvironment`: OS
+release, kernel, host name, user, home, shell, roots and the toolchains on the node's `PATH`),
+the description of the computer the server gives the agent (FR-X3, FR-S7, FR-X9n). It replaces
+`GET /env`. The negotiating `Describe` leaves it unset, because probing the toolchains takes
+time; the server asks for it on each computer probe and switch and never keeps it.
+
 ### Exec (first group)
 
 Replaces `GET /exec` (WebSocket). The messages carry what `ExecRequest`, `ExecInput` and
@@ -205,12 +211,13 @@ message ExecEvent {
 
 ### Terminals (first group)
 
-Replaces `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`. `TermCreate`,
-`TermList`, `TermGet`, `TermSnapshotGet`, `TermControl` and `TermKill` are unary. `TermAttach`
+Replaced `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`, which are gone
+(`FR-X9b`). `TermCreate`, `TermList`, `TermGet`, `TermSnapshotGet`, `TermControl`, `TermKill` and
+`TermRemove` are unary; `TermRemove` answers `Done`, or `CONFLICT` while the session runs. `TermAttach`
 streams: it carries what `TermHello` carries, its inputs are `TermInput` (input, resize, take
 or release control, kill, detach) and its events are `TermEvent` (attached, snapshot, output,
-resized, control, refused, clients, title, exit, error). The fields are the ones in
-`ember/node/src/proto.rs`; `TermOrigin` and `TermState` become enums.
+resized, control, refused, clients, title, exit, error). The messages are in
+`drivers/ember-network/proto/work.proto`; `TermOrigin` and `TermState` are enums.
 
 ### Files (FR-X9j)
 
@@ -254,8 +261,8 @@ one kind of work the node opens.
   longer registered. Ask with a session raises the session's approval; ask with no session sends
   `ServerCliAsk`, the shim asks the person on its terminal and the node relays the
   `ServerCliAnswer`. Then the server opens the project folder through its project mount (the
-  node's folder at the same path, served over the node's file work; `NO_PROJECT_FILES` when it
-  cannot), runs its own binary in `project_cwd` there under a PTY of the caller's size (or with
+  node's folder served over the node's file work, at the same path on macOS and Linux and in a
+  directory of the mount's own on Windows; `NO_PROJECT_FILES` when it cannot), runs its own binary in `project_cwd` there under a PTY of the caller's size (or with
   pipes) and streams events as for an exec. `Cancel`, or a lost stream, kills the process group.
   When the shim goes away the node sends `Cancel`.
 
@@ -271,17 +278,18 @@ exec and terminal and serves the local socket.
 The node serves both the HTTP router and `ember-work` while callers move, one group per pull
 request. Each group's HTTP routes are removed in the pull request that moves its last caller.
 
-1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
-   ACP adapter's terminal calls.
+1. Exec and terminals: `computers/terms.rs` (moved, the node's `/terms` routes are removed), the
+   `ember-exec` shim and its loopback bridge, the ACP adapter's terminal calls.
 2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
-5. Transfers, metrics, ports, jobs and node events (`FR-X9m`), egress, the editor and OSE routes,
-   health and environment.
+5. Transfers, metrics, ports, jobs and node events (done: `FR-X9m`), egress, the editor and OSE
+   routes, health and environment (environment done: `Describe { environment: true }`, FR-X9n).
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
    ember-node. The repository check of FR-X9 criterion 1 is added.
 
-`ember-term` (a local user's terminal client) and `ember/proxy` call the node's HTTP today. How
-a local client reaches terminals without a node HTTP listener is open; the candidates are
-going through ember-server like every other client (FR-D1), or a work stream over a local
-socket that only the node's user can open.
+Local terminal clients do not need the node's HTTP: a local user's terminals are core terminal
+keepers, which `darkpyonix term` and the VS Code extension reach directly (`FR-P9`). How other
+local programs reach the node without a node HTTP listener is open; the candidates are going
+through ember-server like every other client (FR-D1), or a work stream over a local socket that
+only the node's user can open.

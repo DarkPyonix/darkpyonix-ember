@@ -15,10 +15,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ember_network::node_proto::TermInfo;
 use ember_platform::exec::{self, kill_group};
 use ember_platform::types::{CommandSpec, ExecEvent, Program};
 use tokio::sync::broadcast;
+
+use crate::term::model::TermInfo;
 
 /// Bytes of output kept per job.
 pub const TAIL_BYTES: usize = 256 * 1024;

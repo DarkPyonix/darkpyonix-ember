@@ -8,9 +8,9 @@
 //! - [`os`]: the OS this build runs on, as a value a unit can branch on.
 //! - [`open`]: handing a URL to the OS's handler (default browser, Gateway, ...).
 //! - [`file`]: opening a file for reading without blocking on a FIFO.
+//! - [`vfs`]: a filesystem this process serves to the OS (the project mount, SPEC `FR-X2`, `FR-X8`).
 //!
 //! Feature `host` (default; ember-server and ember-node):
-//! - [`pty`]: the PTY of a persistent terminal session and its keeper process ([`pty::keeper_main`]).
 //! - [`console`]: the terminal a process runs in: size, raw mode, resizes (SPEC `FR-X8`).
 //! - [`exec`]: starting commands with pipes or under a PTY, and signalling their process group.
 //! - [`envinfo`]: the description of the computer (OS, host, toolchains on `PATH`).
@@ -24,12 +24,14 @@
 //! - [`machine`]: OS name and version, per-process energy and GPU counters (SPEC FR-X7).
 //! - [`types`]: the value types these take and return.
 //!
-//! Other features: [`fuse`] (`fuse`), [`keychain`] (`keychain`), [`self_update`]
+//! Other features: [`fuse`] (`fuse`) and [`projfs`] (`projfs`), the OS front ends of a
+//! [`vfs::Filesystem`]; [`keychain`] (`keychain`), [`self_update`]
 //! (`self-update`), [`webview`] (`webview`).
 
 pub mod file;
 pub mod open;
 pub mod os;
+pub mod vfs;
 
 #[cfg(feature = "host")]
 pub mod console;
@@ -45,8 +47,6 @@ pub mod fs_kind;
 pub mod machine;
 #[cfg(feature = "host")]
 pub mod ports;
-#[cfg(feature = "host")]
-pub mod pty;
 #[cfg(all(unix, feature = "host"))]
 pub mod socket;
 #[cfg(feature = "test-support")]
@@ -58,6 +58,8 @@ pub mod types;
 pub mod fuse;
 #[cfg(feature = "keychain")]
 pub mod keychain;
+#[cfg(feature = "projfs")]
+pub mod projfs;
 #[cfg(feature = "self-update")]
 pub mod self_update;
 #[cfg(feature = "webview")]

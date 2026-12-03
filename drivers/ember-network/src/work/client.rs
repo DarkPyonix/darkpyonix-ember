@@ -21,9 +21,17 @@
 //! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
 //! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
 //!
+//! Terminal work (`FR-X9b`) is one call per kind ([`WorkClient::term_create`],
+//! [`WorkClient::term_list`] and the rest); an attach ([`WorkClient::term_attach`]) is a live
+//! handle like an exec's.
+//!
 //! Jobs (`FR-X9m`) are one call per operation: [`WorkClient::job_start`], [`WorkClient::jobs`],
 //! [`WorkClient::job`], [`WorkClient::job_kill`] and [`WorkClient::job_remove`];
 //! [`WorkClient::node_events`] follows the node's event log.
+//!
+//! File transfers to a node's receiver (`FR-X9d`) are one call per kind as well:
+//! [`WorkClient::transfer_offer`], [`WorkClient::transfer_write`] (its bytes as chunk inputs on a
+//! bulk stream), [`WorkClient::transfer_complete`] and the rest.
 //!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
@@ -43,8 +51,11 @@ use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, Send
 
 mod jobs;
 mod ose;
+mod term;
 pub use jobs::NodeEventStream;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
+mod transfer;
+pub use term::{TermAttachment, TermEvents, TermSender};
 
 use super::handler::{self, WorkHandler, DEPTH};
 use super::{
@@ -71,7 +82,8 @@ pub enum WorkError {
     /// The node refused the work.
     #[error("refused ({code:?}): {message}")]
     Refused { code: RefusalCode, message: String, errno: String, actual_sha256: Option<String> },
-    /// The command did not start (an exec's first event was its error).
+    /// The command did not start, or the terminal did not attach (the first event of the exec
+    /// or the attach was its error).
     #[error("the command did not start: {0}")]
     NotStarted(String),
     /// The node answered something the schema does not allow here.
@@ -241,7 +253,7 @@ impl WorkClient {
         if let Some(description) = kept {
             return Ok(description);
         }
-        let work = Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() };
+        let work = Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         let description = match stream.read().await? {
             output::Kind::Description(description) => description,
@@ -249,6 +261,17 @@ impl WorkClient {
         };
         *self.description.lock().unwrap() = Some(description.clone());
         Ok(description)
+    }
+
+    /// The node's description with its environment (`Describe { environment: true }`, SPEC
+    /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
+    pub async fn environment(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) if description.environment.is_some() => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
     }
 
     /// The encoding for the frames after a `Work`: zstd when both sides speak it.

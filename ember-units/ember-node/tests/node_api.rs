@@ -1,7 +1,8 @@
 //! In-process integration tests: the daemon on an ephemeral port, driven through the client.
-//! Covers authentication, the environment, metrics and health. Files, search, commands, jobs and
-//! node events run over the work wire (`tests/fr_x9j_file_work.rs`,
-//! `tests/fr_x9b_work_client.rs`, `tests/fr_x9m_job_work.rs`).
+//! Covers authentication, metrics and health. Files, search, commands, terminals, the computer's
+//! environment, jobs and node events run over the work wire (`tests/fr_x9j_file_work.rs`,
+//! `tests/fr_x9b_work_client.rs`, `tests/terms.rs`, `tests/fr_x9n_environment_work.rs`,
+//! `tests/fr_x9m_job_work.rs`); no terminal or job route is left (FR-X9b, FR-X9m).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -47,41 +48,18 @@ async fn health_is_open_but_everything_else_needs_the_token() {
 
     for token in ["wrong", ""] {
         let bad = NodeClient::new(&f.base, token).unwrap();
-        let e = bad.env().await.unwrap_err();
+        let e = bad.metrics(Some(0)).await.unwrap_err();
         assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
         assert_eq!(e.code(), Some(ErrorCode::Unauthorized));
         // WebSocket upgrades are refused too.
-        let hello = TermHello {
-            device: "test".into(),
-            kind: None,
-            pid: None,
-            size: None,
-            active: false,
-            read_only: true,
-            snapshot: false,
-        };
-        let e = bad.term_attach("none", &hello).await.err().unwrap();
+        let e = bad.exec_server().await.err().unwrap();
         assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
     }
 
     // Raw request without any Authorization header.
-    let r = reqwest::Client::new().get(format!("{}/terms", f.base)).send().await.unwrap();
+    let r = reqwest::Client::new().get(format!("{}/metrics?top=0", f.base)).send().await.unwrap();
     assert_eq!(r.status(), 401);
-    assert!(f.client.env().await.is_ok());
-}
-
-#[tokio::test]
-async fn env_describes_the_computer() {
-    let f = start().await;
-    let e = f.client.env().await.unwrap();
-    assert_eq!(e.os, std::env::consts::OS);
-    assert_eq!(e.arch, std::env::consts::ARCH);
-    assert!(!e.hostname.is_empty());
-    assert_eq!(e.roots, vec![f.root.clone()]);
-    assert!(e.kernel.is_some());
-    // `sh` is not probed, but every test machine has git.
-    let git = e.toolchains.get("git").expect("git on PATH");
-    assert!(git.version.as_deref().unwrap_or("").starts_with("git version"), "{git:?}");
+    assert!(f.client.metrics(Some(0)).await.is_ok());
 }
 
 #[tokio::test]
@@ -111,4 +89,26 @@ async fn fr_x10a_health_over_the_api_announces_the_os_and_kinds() {
     assert_eq!(h.os.as_deref(), Some(std::env::consts::OS));
     assert_eq!(h.arch.as_deref(), Some(std::env::consts::ARCH));
     assert_eq!(h.kinds, vec![NodeKind::CommonAgent]);
+}
+
+/// FR-X9b (3): terminals are work only; no `/terms` path of the node API exists, for any method,
+/// even with the right token.
+#[tokio::test]
+async fn fr_x9b_the_node_serves_no_terminal_route() {
+    let f = start().await;
+    let http = reqwest::Client::new();
+    let routes = [
+        (reqwest::Method::GET, "/terms"),
+        (reqwest::Method::POST, "/terms"),
+        (reqwest::Method::GET, "/terms/t1"),
+        (reqwest::Method::DELETE, "/terms/t1"),
+        (reqwest::Method::GET, "/terms/t1/snapshot"),
+        (reqwest::Method::GET, "/terms/t1/attach"),
+        (reqwest::Method::POST, "/terms/t1/control"),
+        (reqwest::Method::POST, "/terms/t1/kill"),
+    ];
+    for (method, path) in routes {
+        let r = within(http.request(method.clone(), format!("{}{path}", f.base)).bearer_auth(TOKEN).send()).await.unwrap();
+        assert_eq!(r.status(), 404, "{method} {path}");
+    }
 }

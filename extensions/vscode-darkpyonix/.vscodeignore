@@ -1,6 +1,5 @@
 **
 !dist/extension.js
-!dist/web/extension.js
 !package.json
 !README.md
 !LICENSE

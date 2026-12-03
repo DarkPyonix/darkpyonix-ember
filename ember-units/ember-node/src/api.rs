@@ -7,23 +7,14 @@
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
 //! | GET  | `/health` | → [`Health`] (no auth) |
-//! | GET  | `/env` | → [`EnvInfo`] |
+//! | GET  | `/metrics?top=<n>` | → [`MetricsSample`] (FR-X7) |
 //! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
-//! | POST | `/terms` | [`TermCreateRequest`] → [`TermCreateResponse`] (201 created, 200 key matched) |
-//! | GET  | `/terms?project=&origin=&running=` | → `[TermInfo]` |
-//! | GET  | `/terms/{id}` | → [`TermInfo`] |
-//! | GET  | `/terms/{id}/snapshot` | → [`TermSnapshot`] |
-//! | GET (WS) | `/terms/{id}/attach` | send [`TermHello`], then [`TermInput`]s; receive [`TermEvent`]s |
-//! | POST | `/terms/{id}/control` | [`TermControlRequest`] → 204 |
-//! | POST | `/terms/{id}/kill` | [`KillRequest`] → 204 (default SIGHUP, then SIGKILL) |
-//! | DELETE | `/terms/{id}` | → 204 (409 while running) |
-//! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Commands, file operations, file watching, background jobs and the node's event log run as
-//! work, not as routes (`crate::work`, SPEC `FR-X9b`, `FR-X9j`, `FR-X9m`). Persistent terminal
-//! sessions (`/terms`, [`crate::term`]) are owned by the
-//! daemon: closing an attach socket only detaches. Errors are [`ErrorBody`] with a matching
-//! status code.
+//! Commands, persistent terminal sessions ([`crate::term`]), file operations, file watching, the
+//! file receiver ([`crate::transfers`]), the computer's environment, background jobs and the
+//! node's event log run as work, not as routes (`crate::work`, SPEC `FR-X9b`, `FR-X9d`,
+//! `FR-X9j`, `FR-X9m`, `FR-X9n`); jobs are unaffected by any connection. Errors are
+//! [`ErrorBody`] with a matching status code.
 //!
 //! The router is transport-agnostic: [`serve`] accepts any [`axum::serve::Listener`], so the same
 //! API runs over TCP and over the peer-to-peer transport ([`crate::transport`], service
@@ -33,18 +24,15 @@
 
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
-use ember_platform::types::EnvInfo;
-use futures::{SinkExt, StreamExt};
 
 use crate::config::NodeConfig;
-use crate::jobs::{Jobs, Removal};
+use crate::jobs::Jobs;
 use crate::editor_manager::{EditorRelays, ManagerSource};
 use crate::policy::{PathPolicy, PolicyError};
 use ember_network::node_proto::*;
@@ -88,7 +76,11 @@ impl Node {
     pub fn with_editor(config: NodeConfig, editor: Arc<EditorRelays>) -> anyhow::Result<Self> {
         anyhow::ensure!(!config.token.is_empty(), "token must not be empty");
         let jobs = Jobs::new();
-        let terms = Terms::new(config.state_dir.as_deref(), config.pty_keeper.clone(), config.socket_dir.clone(), jobs.clone());
+        // Terminals are core keepers (FR-P9), started and listed by the DarkPyonix CLI.
+        let terms = Terms::new(
+            crate::term::keeper::Cli::new(crate::editor_settings::darkpyonix_bin(std::env::var_os(crate::editor_settings::ENV_BIN))),
+            jobs.clone(),
+        );
         let transfers = Arc::new(crate::transfers::Receiver::open(
             config.state_dir.as_deref(),
             config.received_dir.as_deref(),
@@ -128,6 +120,8 @@ impl Node {
     pub fn with_darkpyonix_bin(mut self, bin: impl Into<std::path::PathBuf>) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("with_darkpyonix_bin before the node is shared");
         let state_dir = inner.editor_settings.state_dir().map(std::path::Path::to_path_buf);
+        let bin = bin.into();
+        inner.terms.set_cli(crate::term::keeper::Cli::new(bin.clone()));
         let cli = crate::editor_settings::Cli::new(bin);
         inner.editor_settings = Arc::new(crate::editor_settings::EditorSettingsHost::new(state_dir, cli));
         self
@@ -213,7 +207,6 @@ fn assemble(node: Node, routes: Router<Node>) -> Router {
 
 fn routes() -> Router<Node> {
     Router::new()
-        .route("/env", get(env))
         .route("/metrics", get(metrics))
         // FR-G5: history route.
         // End FR-G5.
@@ -223,13 +216,6 @@ fn routes() -> Router<Node> {
         // FR-G7 routes begin.
         // FR-G7 routes end.
         .route("/exec-server", get(crate::exec_server::ws))
-        .route("/terms", get(list_terms).post(create_term))
-        .route("/terms/{id}", get(get_term).delete(remove_term))
-        .route("/terms/{id}/snapshot", get(term_snapshot))
-        .route("/terms/{id}/attach", get(term_attach_ws))
-        .route("/terms/{id}/control", post(term_control))
-        .route("/terms/{id}/kill", post(kill_term))
-        .merge(transfer_routes())
         // FR-W4b: the OSE of this computer's projects.
         // FR-W7a: the editor settings the server sends, applied through the manager.
 }
@@ -313,129 +299,9 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 // ---------------------------------------------------------------------------------------------
 // Handlers
 
-// ---------------------------------------------------------------------------------------------
-// File receiver (FR-F13 to FR-F16)
-
-impl From<crate::transfers::RecvError> for ApiError {
-    fn from(e: crate::transfers::RecvError) -> Self {
-        use crate::transfers::RecvError as E;
-        let (status, code) = match &e {
-            E::NotFound(_) => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
-            E::Expired(_) => (StatusCode::GONE, ErrorCode::Expired),
-            E::BadRequest(_) => (StatusCode::BAD_REQUEST, ErrorCode::BadRequest),
-            E::Forbidden(_) => (StatusCode::FORBIDDEN, ErrorCode::Forbidden),
-            E::TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge),
-            E::Conflict(_) => (StatusCode::CONFLICT, ErrorCode::Conflict),
-            E::NoSpace(_) => (StatusCode::INSUFFICIENT_STORAGE, ErrorCode::NoSpace),
-            E::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
-        };
-        ApiError::new(status, code, e.to_string())
-    }
-}
-
-fn transfer_routes() -> Router<Node> {
-    Router::new()
-        .route("/transfers", get(tr_snapshot))
-        .route("/transfers/offers", post(tr_offer))
-        .route("/transfers/offers/{id}/accept", post(tr_accept))
-        .route("/transfers/offers/{id}/decline", post(tr_decline))
-        .route("/transfers/{id}/chunks", post(tr_chunk))
-        .route("/transfers/{id}/resume-offset/{file}", get(tr_resume_offset))
-        .route("/transfers/{id}/complete", post(tr_complete))
-        .route("/transfers/{id}/pause", post(tr_pause))
-        .route("/transfers/{id}/resume", post(tr_resume))
-        .route("/transfers/{id}/cancel", post(tr_cancel))
-        .route("/transfers/history", get(tr_history).delete(tr_clear_history))
-}
-
-/// Runs a receiver call off the async threads: it writes and hashes files.
-async fn on_receiver<T, F>(node: &Node, f: F) -> Result<T, ApiError>
-where
-    T: Send + 'static,
-    F: FnOnce(&crate::transfers::Receiver) -> Result<T, crate::transfers::RecvError> + Send + 'static,
-{
-    let rx = node.transfers().clone();
-    tokio::task::spawn_blocking(move || f(&rx))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string()))?
-        .map_err(ApiError::from)
-}
-
-async fn tr_snapshot(State(node): State<Node>) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(on_receiver(&node, |r| r.snapshot()).await?))
-}
-
-async fn tr_offer(
-    State(node): State<Node>,
-    Json(body): Json<crate::transfers::OfferBody>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    Ok((StatusCode::CREATED, Json(on_receiver(&node, move |r| r.offer(body)).await?)))
-}
-
-async fn tr_accept(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.accept(&id)).await?))
-}
-
-async fn tr_decline(
-    State(node): State<Node>,
-    Path(id): Path<String>,
-) -> Result<Json<ember_network::transfer::store::HistoryRecord>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.decline(&id)).await?))
-}
-
-async fn tr_chunk(
-    State(node): State<Node>,
-    Path(id): Path<String>,
-    Json(body): Json<crate::transfers::ChunkBody>,
-) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.chunk(&id, &body)).await?))
-}
-
-async fn tr_resume_offset(
-    State(node): State<Node>,
-    Path((id, file)): Path<(String, usize)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let tid = id.clone();
-    let offset = on_receiver(&node, move |r| r.resume_offset(&tid, file)).await?;
-    Ok(Json(serde_json::json!({ "id": id, "file": file, "offset": offset })))
-}
-
-async fn tr_complete(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> {
-    let stored = on_receiver(&node, move |r| r.complete(&id)).await?;
-    Ok(Json(serde_json::json!({ "stored": stored })))
-}
-
-async fn tr_pause(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.pause(&id)).await?))
-}
-
-async fn tr_resume(State(node): State<Node>, Path(id): Path<String>) -> Result<Json<crate::transfers::Transfer>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.resume(&id)).await?))
-}
-
-async fn tr_cancel(
-    State(node): State<Node>,
-    Path(id): Path<String>,
-) -> Result<Json<ember_network::transfer::store::HistoryRecord>, ApiError> {
-    Ok(Json(on_receiver(&node, move |r| r.cancel(&id)).await?))
-}
-
-async fn tr_history(State(node): State<Node>) -> Result<Json<Vec<ember_network::transfer::store::HistoryRecord>>, ApiError> {
-    Ok(Json(on_receiver(&node, |r| r.history()).await?))
-}
-
-async fn tr_clear_history(State(node): State<Node>) -> Result<Json<serde_json::Value>, ApiError> {
-    on_receiver(&node, |r| r.clear_history()).await?;
-    Ok(Json(serde_json::json!({ "cleared": true })))
-}
-
 /// Healthy, with the computer's OS and the kinds of work this node takes (FR-X10a).
 async fn health() -> Json<Health> {
     Json(crate::metrics::health())
-}
-
-async fn env(State(n): State<Node>) -> Json<EnvInfo> {
-    Json(ember_platform::envinfo::describe(n.0.policy.roots().to_vec()).await)
 }
 
 async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
@@ -444,165 +310,4 @@ async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {
         Ok(s) => Ok(Json(s)),
         Err(e) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string())),
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// WebSockets
-
-async fn send_json<T: serde::Serialize>(ws: &mut WebSocket, v: &T) -> bool {
-    let text = serde_json::to_string(v).expect("serialisable");
-    ws.send(Message::Text(text.into())).await.is_ok()
-}
-
-// ---------------------------------------------------------------------------------------------
-// Persistent terminal sessions
-
-fn no_term(id: &str) -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, format!("no terminal session {id}"))
-}
-
-async fn create_term(
-    State(n): State<Node>,
-    Json(r): Json<TermCreateRequest>,
-) -> Result<(StatusCode, Json<TermCreateResponse>), ApiError> {
-    let cwd = n.0.policy.resolve_existing(&r.cwd)?;
-    let terms = n.0.terms.clone();
-    // Spawning forks and may start a keeper: keep it off the async workers.
-    let res = tokio::task::spawn_blocking(move || terms.create(&r, cwd))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal, e.to_string()))?
-        .map_err(|e| match e.downcast_ref::<crate::term::TermLimit>() {
-            Some(_) => ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, format!("{e:#}")),
-            None => ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, format!("{e:#}")),
-        })?;
-    let status = if res.created { StatusCode::CREATED } else { StatusCode::OK };
-    Ok((status, Json(res)))
-}
-
-async fn list_terms(State(n): State<Node>, Query(q): Query<TermListQuery>) -> Json<Vec<TermInfo>> {
-    Json(n.0.terms.list(&q))
-}
-
-async fn get_term(State(n): State<Node>, Path(id): Path<String>) -> ApiResult<TermInfo> {
-    n.0.terms.get(&id).map(|s| Json(s.info())).ok_or_else(|| no_term(&id))
-}
-
-async fn term_snapshot(State(n): State<Node>, Path(id): Path<String>) -> ApiResult<TermSnapshot> {
-    let s = n.0.terms.get(&id).ok_or_else(|| no_term(&id))?;
-    s.snapshot().map(Json).ok_or_else(|| {
-        ApiError::new(StatusCode::CONFLICT, ErrorCode::BadRequest, "this session has no screen (lost, or finished before the node restarted)")
-    })
-}
-
-async fn term_control(
-    State(n): State<Node>,
-    Path(id): Path<String>,
-    Json(r): Json<TermControlRequest>,
-) -> Result<StatusCode, ApiError> {
-    let s = n.0.terms.get(&id).ok_or_else(|| no_term(&id))?;
-    s.control(r.client, r.take)
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, ErrorCode::BadRequest, e))
-}
-
-async fn kill_term(
-    State(n): State<Node>,
-    Path(id): Path<String>,
-    body: Option<Json<KillRequest>>,
-) -> Result<StatusCode, ApiError> {
-    let signal = body.and_then(|Json(b)| b.signal);
-    if n.0.terms.kill(&id, signal) {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(no_term(&id))
-    }
-}
-
-async fn remove_term(State(n): State<Node>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    match n.0.terms.remove(&id) {
-        Removal::Removed => Ok(StatusCode::NO_CONTENT),
-        Removal::Unknown => Err(no_term(&id)),
-        Removal::StillRunning => Err(ApiError::new(StatusCode::CONFLICT, ErrorCode::BadRequest, "session is still running")),
-    }
-}
-
-async fn term_attach_ws(State(n): State<Node>, Path(id): Path<String>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| term_attach_session(n, id, socket))
-}
-
-async fn term_attach_session(node: Node, id: String, mut ws: WebSocket) {
-    let hello: TermHello = loop {
-        match ws.recv().await {
-            Some(Ok(Message::Text(t))) => match serde_json::from_str(&t) {
-                Ok(h) => break h,
-                Err(e) => {
-                    send_json(&mut ws, &TermEvent::Error { message: format!("bad hello: {e}") }).await;
-                    return;
-                }
-            },
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-            _ => return,
-        }
-    };
-    let Some(session) = node.0.terms.get(&id) else {
-        send_json(&mut ws, &TermEvent::Error { message: format!("no terminal session {id}") }).await;
-        return;
-    };
-    let (client, mut rx) = match session.attach(hello) {
-        Ok(x) => x,
-        Err(message) => {
-            send_json(&mut ws, &TermEvent::Error { message }).await;
-            return;
-        }
-    };
-    tracing::debug!(term = %id, client, "terminal client attached");
-    let (mut sink, mut stream) = ws.split();
-    let mut saw_last = false;
-    let mut dropped = false;
-    loop {
-        tokio::select! {
-            ev = rx.recv() => {
-                let Some(ev) = ev else { dropped = true; break };
-                let last = matches!(ev, TermEvent::Exit { .. } | TermEvent::Error { .. });
-                let text = serde_json::to_string(&ev).expect("serialisable");
-                if sink.send(Message::Text(text.into())).await.is_err() {
-                    break;
-                }
-                if last {
-                    saw_last = true;
-                    break;
-                }
-            }
-            msg = stream.next() => {
-                let input = match msg {
-                    Some(Ok(Message::Text(t))) => serde_json::from_str::<TermInput>(&t),
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => continue,
-                };
-                match input {
-                    Ok(TermInput::Input { data }) => session.input(client, data),
-                    Ok(TermInput::Resize { size }) => session.resize(client, size),
-                    Ok(TermInput::TakeControl) => {
-                        if let Err(e) = session.control(client, true) {
-                            tracing::debug!(term = %id, client, "take control: {e}");
-                        }
-                    }
-                    Ok(TermInput::ReleaseControl) => {
-                        let _ = session.control(client, false);
-                    }
-                    Ok(TermInput::Kill { signal }) => session.kill(signal),
-                    Ok(TermInput::Detach) => break,
-                    Err(e) => tracing::debug!(term = %id, client, "bad terminal input: {e}"),
-                }
-            }
-        }
-    }
-    // Detach only: the session (and its process) is owned by the daemon, not by this socket.
-    session.detach(client);
-    if !saw_last && dropped && session.is_running() {
-        let ev = TermEvent::Error { message: "dropped: this client fell behind; re-attach for a fresh snapshot".into() };
-        let _ = sink.send(Message::Text(serde_json::to_string(&ev).expect("serialisable").into())).await;
-    }
-    let _ = sink.close().await;
-    tracing::debug!(term = %id, client, "terminal client detached");
 }

@@ -63,6 +63,20 @@ fn app_theme_sets_the_bundled_font_and_jetbrains_mono_on_first_need() {
     });
 }
 
+// NFR-L1: font ids are per thread in compose-rust, so the app stack asked for on one thread is
+// registered again on another, and the Mono stack there never takes its id.
+#[test]
+fn nfr_l1_each_thread_gets_its_own_app_and_mono_font_ids() {
+    on_fresh_thread(|| {
+        let _ = app_font();
+    });
+    on_fresh_thread(|| {
+        let body = app_font();
+        let mono = mono_font();
+        assert_ne!(body, mono, "the app stack and the Mono stack are two fonts on this thread too");
+    });
+}
+
 #[test]
 fn design_c6_jetbrains_mono_ships_with_its_license() {
     let files: Vec<&str> = JETBRAINS_MONO.iter().map(|f| f.file).collect();

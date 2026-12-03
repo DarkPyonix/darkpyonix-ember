@@ -15,7 +15,7 @@ name = "ember_platform"
 default = ["host"]
 # What ember-server and ember-node take: the console, commands (piped or under a PTY), environment,
 # filesystem kind, hashes, listening ports and the machine counters (`machine`).
-host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:sha2", "dep:sysinfo", "dep:tokio", "dep:windows-sys"]
+host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:serde_json", "dep:sha2", "dep:sysinfo", "dep:tokio", "dep:windows-sys"]
 # A `vfs::Filesystem` served from this process through FUSE (Linux, `fusermount3`); elsewhere
 # `fuse::mount` answers `Unsupported`. ember-server's `mount-fuse` turns it on.
 fuse = ["dep:fuser", "dep:tokio"]
@@ -51,6 +51,8 @@ futures = { version = "0.3", optional = true }
 hex = { version = "0.4", optional = true }
 portable-pty = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
+# The elevated Windows sandbox's setup files (SPEC FR-X9l).
+serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 # Process tree walk for the listening ports (SPEC FR-P7). Pinned: the API changes between minors.
 sysinfo = { version = "=0.33.1", default-features = false, features = ["system"], optional = true }
@@ -69,10 +71,33 @@ fuser = { version = "0.18", optional = true }
 velopack = { version = "1.2.161", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
 
-# The console of the `console` module (`host`, SPEC FR-X8), the ProjFS types (`projfs`) and the
-# `Run` value of `login_item` (FR-P8 (4b)) on Windows. The version ember-node uses.
+# The console of the `console` module on Windows (SPEC FR-X8), the `Run` value of `login_item`
+# (FR-P8 (4b)), and the sandbox of
+# `sandbox::windows` (SPEC FR-X9l: tokens, ACLs, window stations, jobs; the elevated backend's
+# local accounts, DPAPI, random passwords and WFP filters). The version ember-node and codex-rs's
+# windows-sandbox-rs use.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"], optional = true }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_JobObjects",
+    "Win32_System_Rpc",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+], optional = true }
+
+# The Windows sandbox test is its own supervisor: its `main` hands `__sandbox-run` to the driver.
+[[test]]
+name = "fr_x9l_windows_sandbox"
+harness = false
 
 [dev-dependencies]
 ember-platform = { path = ".", features = ["test-support", "login-item"] }

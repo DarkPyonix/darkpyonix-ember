@@ -37,6 +37,8 @@ use ember_network::transport::PeerGate;
 ///   authentication; others use the local token as RFC 1929 password)
 ///
 /// `ember-node __sandbox-run …` supervises a sandboxed command (see `ember_platform::sandbox`).
+/// `ember-node sandbox setup [--state-dir <dir>]` provisions the elevated Windows sandbox once,
+/// from an administrator terminal (SPEC FR-X9l, `ember_platform::sandbox::windows::setup`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 fn main() -> anyhow::Result<()> {
@@ -44,6 +46,9 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some(ember_platform::sandbox::SUPERVISOR_SUBCOMMAND) {
         // The supervisor of a sandboxed command with placeholders: no runtime, no logging.
         std::process::exit(ember_platform::sandbox::supervisor_main(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("sandbox") {
+        std::process::exit(sandbox_cli(&args[2..]));
     }
     // Keys in the OS keystore where available (FR-S13, EMBER_KEYSTORE=file|os|auto).
     ember_network::node_proto::keystore::install_from_env()?;
@@ -65,6 +70,53 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve())
+}
+
+/// `ember-node sandbox setup [--state-dir <dir>]`: the elevated Windows sandbox's one-time setup
+/// for the node whose state directory is `<dir>` (default `EMBER_NODE_STATE_DIR`, else
+/// `$HOME/.ember/node`). Exit status 0 when done, 1 when it failed, 2 on a usage error.
+fn sandbox_cli(args: &[String]) -> i32 {
+    const USAGE: &str = "usage: ember-node sandbox setup [--state-dir <dir>]";
+    if args.first().map(String::as_str) != Some("setup") {
+        eprintln!("{USAGE}");
+        return 2;
+    }
+    let mut state_dir = config::default_state_dir();
+    let mut it = args[1..].iter();
+    while let Some(arg) = it.next() {
+        match (arg.as_str(), it.next()) {
+            ("--state-dir", Some(dir)) => state_dir = Some(std::path::PathBuf::from(dir)),
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let Some(state_dir) = state_dir else {
+        eprintln!("error: no state dir (pass --state-dir, or set EMBER_NODE_STATE_DIR or HOME)");
+        return 2;
+    };
+    #[cfg(windows)]
+    {
+        match ember_platform::sandbox::windows::setup::run(&state_dir) {
+            Ok(done) => {
+                for line in done {
+                    println!("{line}");
+                }
+                println!("the elevated Windows sandbox is set up for the node in {}", state_dir.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("error: ember-node sandbox setup provisions the elevated Windows sandbox, and {} is not on Windows", state_dir.display());
+        1
+    }
 }
 
 async fn serve() -> anyhow::Result<()> {

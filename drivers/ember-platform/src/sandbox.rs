@@ -109,14 +109,17 @@ pub struct RunContext<'a> {
 }
 
 /// The hidden subcommand of ember-node and ember-server that supervises a sandboxed command
-/// whose sandbox needed placeholders, and removes them after it exits ([`supervisor_main`]).
+/// whose sandbox needed placeholders (on Windows every sandboxed command: it starts the command
+/// with the restricted token), and removes the placeholders after it exits ([`supervisor_main`]).
 pub const SUPERVISOR_SUBCOMMAND: &str = "__sandbox-run";
 
 /// `<program> __sandbox-run ...`: runs the sandboxed command and returns its exit code.
 pub fn supervisor_main(args: &[String]) -> i32 {
+    #[cfg(windows)]
+    let code = windows::supervise_main(args);
     #[cfg(unix)]
     let code = crate::sandbox_linux::supervise_main(args);
-    #[cfg(not(unix))]
+    #[cfg(not(any(windows, unix)))]
     let code = {
         let _ = args;
         eprintln!("{SUPERVISOR_SUBCOMMAND}: no sandbox supervisor on this OS");
@@ -125,11 +128,17 @@ pub fn supervisor_main(args: &[String]) -> i32 {
     code
 }
 
+/// The Windows enforcer: codex-rs's restricted-token backend.
+#[cfg(windows)]
+pub mod windows;
+
 /// The enforcer of this computer's OS.
 pub fn enforcer() -> &'static dyn SandboxEnforcer {
+    #[cfg(windows)]
+    let enforcer: &'static dyn SandboxEnforcer = &windows::RESTRICTED_TOKEN;
     #[cfg(target_os = "linux")]
     let enforcer: &'static dyn SandboxEnforcer = &crate::sandbox_linux::BUBBLEWRAP;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let enforcer: &'static dyn SandboxEnforcer = match crate::os::CURRENT {
         Os::MacOs => &seatbelt::Seatbelt,
         _ => &NotBuilt(crate::os::CURRENT),

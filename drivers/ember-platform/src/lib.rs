@@ -10,7 +10,6 @@
 //! - [`file`]: opening a file for reading without blocking on a FIFO.
 //!
 //! Feature `host` (default; ember-server and ember-node):
-//! - [`pty`]: the PTY of a persistent terminal session and its keeper process ([`pty::keeper_main`]).
 //! - [`exec`]: starting commands with pipes or under a PTY, and signalling their process group.
 //! - [`envinfo`]: the description of the computer (OS, host, toolchains on `PATH`).
 //! - [`fs`]: file hashes and portable errno names.
@@ -42,8 +41,6 @@ pub mod fs_kind;
 pub mod machine;
 #[cfg(feature = "host")]
 pub mod ports;
-#[cfg(feature = "host")]
-pub mod pty;
 #[cfg(all(unix, feature = "host"))]
 pub mod socket;
 #[cfg(feature = "test-support")]

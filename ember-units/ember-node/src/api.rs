@@ -95,7 +95,11 @@ impl Node {
     pub fn with_editor(config: NodeConfig, editor: Arc<EditorRelays>) -> anyhow::Result<Self> {
         anyhow::ensure!(!config.token.is_empty(), "token must not be empty");
         let jobs = Jobs::new();
-        let terms = Terms::new(config.state_dir.as_deref(), config.pty_keeper.clone(), config.socket_dir.clone(), jobs.clone());
+        // Terminals are core keepers (FR-P9), started and listed by the DarkPyonix CLI.
+        let terms = Terms::new(
+            crate::term::keeper::Cli::new(crate::editor_settings::darkpyonix_bin(std::env::var_os(crate::editor_settings::ENV_BIN))),
+            jobs.clone(),
+        );
         let transfers = Arc::new(crate::transfers::Receiver::open(
             config.state_dir.as_deref(),
             config.received_dir.as_deref(),
@@ -135,6 +139,8 @@ impl Node {
     pub fn with_darkpyonix_bin(mut self, bin: impl Into<std::path::PathBuf>) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("with_darkpyonix_bin before the node is shared");
         let state_dir = inner.editor_settings.state_dir().map(std::path::Path::to_path_buf);
+        let bin = bin.into();
+        inner.terms.set_cli(crate::term::keeper::Cli::new(bin.clone()));
         let cli = crate::editor_settings::Cli::new(bin);
         inner.editor_settings = Arc::new(crate::editor_settings::EditorSettingsHost::new(state_dir, cli));
         self

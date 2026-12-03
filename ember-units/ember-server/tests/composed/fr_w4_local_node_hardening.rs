@@ -1,8 +1,7 @@
 //! FR-W4 (#474): follow-ups of the local node review. The token is 32 random bytes, the
 //! WebSocket upgrade needs the Bearer token whatever the Origin, an attach in flight outlives the
 //! dropped `Computers` (the listener closes, accepted connections end on their own), and an
-//! attach aborted half way leaves the session usable.
-//! Written test first; not compiled by the author (sub-agents do not build).
+//! attach aborted half way leaves the session usable. Terminals are real core keepers (FR-P9).
 #![cfg(unix)]
 
 #[path = "compose/mod.rs"]
@@ -13,14 +12,19 @@ use std::time::Duration;
 
 use ember_network::node_proto::client::TermAttachment;
 use ember_network::node_proto::wire::*;
+use ember_platform::test_support::CoreKeepers;
 use ember_platform::types::{Program, PtySize};
 use compose::local_node::new_token;
 use ember_server::computers::{self, Computers, Registry};
 use ember_server::store::Store;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-fn computers() -> Arc<Computers> {
-    compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default())
+fn computers(keepers: &CoreKeepers) -> Arc<Computers> {
+    compose::composed_with_keepers(
+        Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
+        Default::default(),
+        keepers,
+    )
 }
 
 async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -83,8 +87,9 @@ fn fr_w4_local_node_token_is_32_random_bytes() {
 
 #[tokio::test]
 async fn fr_w4_local_node_websocket_upgrade_needs_the_token_whatever_the_origin() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
+        let c = computers(&keepers);
         let client = c.local_node_client().unwrap();
         let made = client.term_create(&create_req()).await.unwrap();
         let addr = compose::local_addr(&c).unwrap();
@@ -115,8 +120,9 @@ async fn fr_w4_local_node_websocket_upgrade_needs_the_token_whatever_the_origin(
 
 #[tokio::test]
 async fn fr_w4_local_node_attach_in_flight_outlives_dropped_computers() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
+        let c = computers(&keepers);
         let client = c.local_node_client().unwrap();
         let made = client.term_create(&create_req()).await.unwrap();
         let mut a = client.term_attach(&made.term.id, &hello()).await.unwrap();
@@ -141,8 +147,9 @@ async fn fr_w4_local_node_attach_in_flight_outlives_dropped_computers() {
 
 #[tokio::test]
 async fn fr_w4_local_node_attach_aborted_in_flight_leaves_the_session_usable() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
+        let c = computers(&keepers);
         let client = c.local_node_client().unwrap();
         let made = client.term_create(&create_req()).await.unwrap();
         // Abort attaches at several points of the handshake.

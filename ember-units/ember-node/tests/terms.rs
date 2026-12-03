@@ -1,8 +1,9 @@
 //! Persistent terminal sessions (SPEC §P): the daemon on an ephemeral port, driven through the
 //! client. Covers create / attach / detach / re-attach with a snapshot (FR-P1, FR-P2), several
 //! clients typing (FR-P3, FR-P4), take/release control, the resize policy, kill, a session
-//! outliving every client, finished sessions, idempotent create, and re-adoption by a new node
-//! through the PTY keeper (FR-P6).
+//! outliving every client, finished sessions, idempotent create, and the core keepers behind
+//! every session (FR-P9): a new node attaches to them with their screen, a keeper made outside
+//! Ember is in the list, and no node secret reaches a terminal.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,12 +11,11 @@ use std::time::Duration;
 use ember_network::node_proto::client::{NodeClient, TermAttachment};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
-use ember_platform::test_support::ScratchSocketDir;
 use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
 mod term_server;
-use term_server::TermServer;
+use term_server::{CoreKeepers, TermServer};
 
 const TOKEN: &str = "test-token";
 
@@ -25,17 +25,12 @@ struct Fixture {
     root: PathBuf,
     state: PathBuf,
     _dir: tempfile::TempDir,
-    /// The keepers' sockets, inside the repository (FR-D3a); dropped after the node.
-    sockets: ScratchSocketDir,
+    /// The core keepers of this test (FR-P9); dropped after the node, which kills them.
+    keepers: CoreKeepers,
 }
 
-fn config(root: &Path, state: &Path, sockets: &Path) -> NodeConfig {
-    NodeConfig {
-        state_dir: Some(state.to_path_buf()),
-        socket_dir: Some(sockets.to_path_buf()),
-        pty_keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-node"))),
-        ..NodeConfig::new(TOKEN, vec![root.to_path_buf()])
-    }
+fn config(root: &Path, state: &Path) -> NodeConfig {
+    NodeConfig { state_dir: Some(state.to_path_buf()), ..NodeConfig::new(TOKEN, vec![root.to_path_buf()]) }
 }
 
 async fn start() -> Fixture {
@@ -44,9 +39,9 @@ async fn start() -> Fixture {
     let root = base.join("root");
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
-    let sockets = ScratchSocketDir::new();
-    let (client, node) = TermServer::start(config(&root, &state, sockets.path()), TOKEN).await;
-    Fixture { client, node, root, state, _dir: dir, sockets }
+    let keepers = CoreKeepers::new();
+    let (client, node) = TermServer::start(config(&root, &state), TOKEN, &keepers).await;
+    Fixture { client, node, root, state, _dir: dir, keepers }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
@@ -124,7 +119,7 @@ async fn create_attach_detach_and_reattach_with_snapshot() {
         let t = created.term;
         assert_eq!(t.state, TermState::Running);
         assert_eq!(t.origin, TermOrigin::IdeVscode);
-        assert!(t.survives_node_restart, "a keeper should hold the PTY");
+        assert!(t.survives_node_restart, "a keeper holds the terminal");
 
         let mut a = f.client.term_attach(&t.id, &hello("laptop", Some(PtySize { rows: 24, cols: 80 }), true)).await.unwrap();
         assert_eq!(a.term.clients.len(), 1);
@@ -369,12 +364,12 @@ async fn key_makes_create_idempotent_and_listing_filters() {
     within(async {
         let mut r = req(&f.root, &["sleep", "30"]);
         r.key = Some("vscode:term-1".into());
-        r.tags.insert("ember-term.pid".into(), "1234".into());
+        r.tags.insert("vscode.pid".into(), "1234".into());
         let first = f.client.term_create(&r).await.unwrap();
         let second = f.client.term_create(&r).await.unwrap();
         assert!(first.created && !second.created);
         assert_eq!(first.term.id, second.term.id);
-        assert_eq!(second.term.tags.get("ember-term.pid").map(String::as_str), Some("1234"));
+        assert_eq!(second.term.tags.get("vscode.pid").map(String::as_str), Some("1234"));
 
         let mut other = req(&f.root, &["sleep", "30"]);
         other.origin = TermOrigin::Agent;
@@ -403,42 +398,25 @@ async fn key_makes_create_idempotent_and_listing_filters() {
 }
 
 #[tokio::test]
-async fn a_new_node_readopts_running_sessions_and_reports_lost_ones() {
+async fn fr_p9_a_new_node_attaches_to_running_keepers_with_their_screen() {
     let f = start().await;
     within(async {
         let t = f.client.term_create(&req(&f.root, &["/bin/sh"])).await.unwrap().term;
-        // Without a keeper the session cannot be re-adopted: fail here, not as a "lost" below.
-        assert!(t.survives_node_restart, "a keeper should hold the PTY");
         let mut a = f.client.term_attach(&t.id, &hello("A", None, true)).await.unwrap();
         let (mut out, mut seen) = (String::new(), Vec::new());
         a.tx.input("X=42; echo before-$X\n").await.unwrap();
         until(&mut a, &mut out, "before-42", &mut seen).await;
         drop(a);
 
-        // A graceful stop saves the screen next to the record.
-        f.node.terms().shutdown();
-        assert!(f.state.join("terms").join(format!("{}.snap", t.id)).exists());
-
-        // A record of a previous run whose process is gone.
-        let lost_id = "0123456789abcdef0123456789abcdef";
-        let mut lost = serde_json::to_value(f.client.term(&t.id).await.unwrap()).unwrap();
-        let o = lost.as_object_mut().unwrap();
-        o.insert("id".into(), lost_id.into());
-        o.insert("pid".into(), 999_999.into());
-        o.insert("keeper_socket".into(), serde_json::Value::Null);
-        std::fs::write(f.state.join("terms").join(format!("{lost_id}.json")), serde_json::to_vec(&lost).unwrap()).unwrap();
-
-        // "Restart": a second node on the same state dir. (The first one still runs in this
+        // "Restart": a second node with the same keepers. (The first one still runs in this
         // process; only the second is used from here on.)
-        let (c2, _node2) = TermServer::start(config(&f.root, &f.state, f.sockets.path()), TOKEN).await;
+        let (c2, _node2) = TermServer::start(config(&f.root, &f.state), TOKEN, &f.keepers).await;
         let t2 = c2.term(&t.id).await.unwrap();
         assert_eq!(t2.state, TermState::Running);
         assert!(t2.adopted);
-        let l = c2.term(lost_id).await.unwrap();
-        assert_eq!(l.state, TermState::Lost);
-        assert!(c2.term_attach(lost_id, &hello("A", None, true)).await.is_err());
+        assert_eq!(t2.origin, TermOrigin::IdeVscode, "the origin comes back from the keeper's tags");
 
-        // The restored model has the scrollback from before the restart.
+        // The keeper replayed its output, so the new model has the screen from before.
         let snap = c2.term_snapshot(&t.id).await.unwrap();
         assert!(String::from_utf8_lossy(&snap.data).contains("before-42"));
 
@@ -456,6 +434,77 @@ async fn a_new_node_readopts_running_sessions_and_reports_lost_ones() {
         }
         c2.term_kill(&t.id, Some(9)).await.unwrap();
         wait_state(&c2, &t.id, TermState::Exited).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fr_p9_sessions_are_keepers_with_the_nodes_tags() {
+    let f = start().await;
+    within(async {
+        let mut r = req(&f.root, &["/bin/sh"]);
+        r.key = Some("k-1".into());
+        r.title = Some("build".into());
+        r.session = Some("s-1".into());
+        r.tags.insert("vscode.mode".into(), "task".into());
+        let t = f.client.term_create(&r).await.unwrap().term;
+        let listed: Vec<serde_json::Value> = serde_json::from_str(f.keepers.list_json().trim()).unwrap();
+        let k = listed.iter().find(|k| k["term_id"] == t.id.as_str()).expect("the session is a keeper");
+        let tags = &k["tags"];
+        assert_eq!(tags["ember.origin"], "ide-vscode");
+        assert_eq!(tags["ember.key"], "k-1");
+        assert_eq!(tags["ember.title"], "build");
+        assert_eq!(tags["ember.session"], "s-1");
+        assert_eq!(tags["ember.tag.vscode.mode"], "task");
+        f.client.term_kill(&t.id, Some(9)).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fr_p9_no_node_secret_reaches_a_terminal() {
+    let f = start().await;
+    within(async {
+        let mut r = req(&f.root, &["/bin/sh", "-c", "echo tok=${MY_SECRET_TOKEN:-none} ok=${PLAIN:-none}; exec /bin/sh"]);
+        r.env.insert("MY_SECRET_TOKEN".into(), "do-not-pass".into());
+        r.env.insert("PLAIN".into(), "yes".into());
+        let t = f.client.term_create(&r).await.unwrap().term;
+        let mut a = f.client.term_attach(&t.id, &hello("A", None, true)).await.unwrap();
+        let (mut out, mut seen) = (String::new(), Vec::new());
+        until(&mut a, &mut out, "ok=yes", &mut seen).await;
+        assert!(out.contains("tok=none"), "{out}");
+        f.client.term_kill(&t.id, Some(9)).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fr_p9_a_keeper_made_outside_ember_is_in_the_nodes_list() {
+    let f = start().await;
+    within(async {
+        // As VS Code's profile or a person would: straight through the core CLI.
+        let made: serde_json::Value = serde_json::from_str(
+            f.keepers.term(&["new", "--cwd", &f.root.display().to_string(), "--", "/bin/sh"]).trim(),
+        )
+        .unwrap();
+        let id = made["term_id"].as_str().unwrap().to_string();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let t = loop {
+            let all = f.client.terms(&TermListQuery::default()).await.unwrap();
+            if let Some(t) = all.into_iter().find(|t| t.id == id) {
+                break t;
+            }
+            assert!(std::time::Instant::now() < deadline, "the node never listed keeper {id}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        assert_eq!(t.state, TermState::Running);
+        assert_eq!(t.origin, TermOrigin::User, "no ember.origin tag: made by hand");
+        let mut a = f.client.term_attach(&id, &hello("A", None, true)).await.unwrap();
+        let (mut out, mut seen) = (String::new(), Vec::new());
+        a.tx.input("echo outside-$((3+4))\n").await.unwrap();
+        until(&mut a, &mut out, "outside-7", &mut seen).await;
+        f.client.term_kill(&id, None).await.unwrap();
+        wait_state(&f.client, &id, TermState::Exited).await;
     })
     .await;
 }
@@ -488,141 +537,4 @@ async fn fr_p1_terms_running_session_cap_refuses_one_more() {
         assert!(freed, "a killed session frees its slot");
     })
     .await;
-}
-
-/// FR-D3a: a state dir deeper than 100 bytes still gets a PTY keeper, because its socket is in the
-/// short per-user socket directory, not under the state dir.
-#[cfg(unix)]
-#[tokio::test]
-async fn fr_d3a_keeper_binds_under_a_deep_state_dir() {
-    within(async {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let root = base.join("root");
-        let state = base.join("d".repeat(60)).join("e".repeat(60));
-        std::fs::create_dir_all(&root).unwrap();
-        let sockets = ScratchSocketDir::new();
-        let (client, node) = TermServer::start(config(&root, &state, sockets.path()), TOKEN).await;
-        let term = client.term_create(&req(&root, &["/bin/sh"])).await.unwrap().term;
-        let socket = node.terms().get(&term.id).unwrap().record().keeper_socket.expect("a keeper started");
-        assert_eq!(socket.parent(), Some(sockets.path()));
-        assert!(socket.file_name().unwrap().to_str().unwrap().starts_with("pty-"), "{}", socket.display());
-        assert!(socket.as_os_str().len() <= ember_platform::socket::max_path_len());
-        assert!(socket.exists());
-        assert!(state.join("terms").join(format!("{}.json", term.id)).as_os_str().len() > 108);
-        client.term_kill(&term.id, None).await.unwrap();
-        drop((client, node, dir, sockets));
-    })
-    .await;
-}
-
-/// The test finds its own keeper by the fixture's socket and shell PID, then waits for that
-/// keeper process to exit. Removing the temporary directory alone also removes the socket.
-#[cfg(unix)]
-#[tokio::test]
-async fn fr_p6_panicking_fixture_reaps_its_terminal_and_keeper() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    let f = start().await;
-    let t = f.client.term_create(&req(&f.root, &["/bin/sh"])).await.unwrap().term;
-    let session = f.node.terms().get(&t.id).unwrap();
-    // Keep the red regression from leaking the shell or keeper when the fixture fails to stop them.
-    struct StopSession(std::sync::Arc<ember_node::term::session::Session>);
-    impl Drop for StopSession {
-        fn drop(&mut self) {
-            self.0.kill(Some(ember_platform::exec::SIGKILL));
-        }
-    }
-    let cleanup = StopSession(session);
-    let socket = cleanup.0.record().keeper_socket.unwrap();
-    let shell = t.pid.unwrap();
-    let keeper = keeper_pid(&socket, shell).expect("the fixture's keeper is running");
-
-    let panic = catch_unwind(AssertUnwindSafe(move || {
-        let _f = f;
-        panic!("simulate a test assertion failure");
-    }));
-    assert!(panic.is_err());
-
-    let wait_for_exit = || async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while ember_platform::pty::alive(shell) || ember_platform::pty::alive(keeper) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-    };
-    let reaped_by_fixture = wait_for_exit().await.is_ok();
-    drop(cleanup);
-    if !reaped_by_fixture {
-        wait_for_exit().await.expect("test fallback cleanup");
-    }
-    assert!(reaped_by_fixture, "unwinding left shell {shell} or keeper {keeper} alive");
-}
-
-#[cfg(unix)]
-fn keeper_pid(socket: &Path, shell: u32) -> Option<u32> {
-    use std::ffi::OsStr;
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-
-    let shell_arg = shell.to_string();
-    let mut processes = System::new();
-    processes.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
-    processes
-        .processes()
-        .iter()
-        .find(|(_, process)| {
-            process.parent() == Some(Pid::from_u32(std::process::id()))
-                && matches!(
-                    process.cmd(),
-                    [_, cmd, socket_flag, path, pid_flag, pid, fd_flag, _]
-                        if cmd == ember_platform::pty::KEEPER_SUBCOMMAND
-                            && socket_flag == "--socket" && path == socket.as_os_str()
-                            && pid_flag == "--pid" && pid == OsStr::new(&shell_arg)
-                            && fd_flag == "--fd"
-                )
-        })
-        .map(|(pid, _)| pid.as_u32())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn fr_p6_fixture_fails_and_reaps_a_keeper_that_outlives_its_socket() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    let fixture = start().await;
-    let term = fixture.client.term_create(&req(&fixture.root, &["/bin/sh"])).await.unwrap().term;
-    let session = fixture.node.terms().get(&term.id).unwrap();
-    let socket = session.record().keeper_socket.unwrap();
-    let shell = term.pid.unwrap();
-    let keeper = keeper_pid(&socket, shell).expect("the fixture's keeper is running");
-
-    // A failing regression must also clean up the keeper it stopped.
-    struct KillKeeper {
-        pid: u32,
-        socket: PathBuf,
-        shell: u32,
-    }
-    impl Drop for KillKeeper {
-        fn drop(&mut self) {
-            if keeper_pid(&self.socket, self.shell) == Some(self.pid) {
-                // SAFETY: the PID still identifies the child started by this fixture.
-                unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
-            }
-        }
-    }
-
-    let _cleanup = KillKeeper { pid: keeper, socket: socket.clone(), shell };
-    // SAFETY: keeper_pid matched the test process, exact socket and shell PID.
-    assert_eq!(unsafe { libc::kill(keeper as libc::pid_t, libc::SIGSTOP) }, 0);
-    std::fs::remove_file(&socket).unwrap();
-    let error = catch_unwind(AssertUnwindSafe(|| drop(fixture)))
-        .expect_err("fixture teardown accepted a keeper that was still running");
-    let message = error.downcast_ref::<String>().expect("teardown timeout diagnostic");
-    assert!(message.contains("terminal fixture cleanup timed out"), "{message}");
-    assert!(keeper_pid(&socket, shell).is_none(), "fixture did not kill its stalled keeper");
 }

@@ -6,12 +6,11 @@ use ember_node::api::{self, Node};
 use ember_node::config::{self, LocalEndpoint, NodeConfig};
 use ember_node::hub;
 use ember_node::transport;
-use ember_platform::pty;
 use ember_network::transport::PeerGate;
 
 /// Configuration from the environment:
-/// - `EMBER_NODE_LISTEN`: the loopback TCP listener for programs on this computer (`ember-term`,
-///   the VS Code companion; default `127.0.0.1:8741`)
+/// - `EMBER_NODE_LISTEN`: the loopback TCP listener for programs on this computer (default
+///   `127.0.0.1:8741`)
 /// - `EMBER_NODE_TOKEN`: that listener's bearer token (default: the `node_token` of
 ///   `enrol.json`, else random for this run; written to `local.json`). Nothing served over the
 ///   transport checks a token: the allow-listed peer id is the identity (FR-X9h)
@@ -20,7 +19,6 @@ use ember_network::transport::PeerGate;
 ///   none; a node refuses nothing beyond its roots unless asked)
 /// - `EMBER_NODE_STATE_DIR`: persistent terminal metadata and `local.json` (default
 ///   `$HOME/.ember/node`)
-/// - `EMBER_NODE_KEEP_PTY=0`: do not start PTY keepers (terminal sessions end with the daemon)
 /// - `EMBER_NODE_CODEX_BIN`: codex binary for `/exec-server` (default `codex` on `PATH`)
 /// - The peer-to-peer transport always runs (FR-X9h): work on service `ember-work` and the API on
 ///   `ember-node`, key in `<state dir>/transport.key`; the peer id and address are printed at
@@ -39,17 +37,12 @@ use ember_network::transport::PeerGate;
 /// - `EMBER_NODE_SOCKS_LISTEN`: also serve plain SOCKS5 on this address (loopback clients need no
 ///   authentication; others use the local token as RFC 1929 password)
 ///
-/// `ember-node __keep-pty …` is the internal PTY keeper (see `ember_platform::pty`).
 /// `ember-node hub <register [--name N] | status | forget>` manages the hub registration.
 /// `ember-node enrol <code> --server <url>` joins this computer to an ember server (`enrol_cli`).
 /// `ember-node exec-server` instead becomes `codex exec-server --listen stdio` on this process's
 /// stdio, the same command the daemon starts for each `/exec-server` connection.
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some(pty::KEEPER_SUBCOMMAND) {
-        // No runtime, no logging: the keeper is a few hundred kilobytes that hold one fd.
-        std::process::exit(pty::keeper_main(&args[2..]));
-    }
     if args.get(1).map(String::as_str) == Some("exec-server") {
         return Err(ember_node::exec_server::run_stdio());
     }
@@ -107,7 +100,7 @@ async fn serve() -> anyhow::Result<()> {
         let local = listener.local_addr()?;
         tracing::info!(roots = ?node.policy().roots(), "ember node listening on http://{local}");
         if let Some(dir) = &state_dir {
-            // How ember-term and the VS Code companion on this computer find us.
+            // How programs on this computer find us.
             if let Err(e) = LocalEndpoint::for_addr(local, &token).write(dir) {
                 tracing::warn!("could not write {}: {e}", dir.join(config::LOCAL_ENDPOINT_FILE).display());
             }
@@ -197,13 +190,6 @@ async fn serve() -> anyhow::Result<()> {
         (result, _, _) = futures::future::select_all(servers) => Some(result),
         _ = shutdown_signal() => None,
     };
-    if served.is_none() {
-        // Graceful stop: save every running terminal's screen so a re-adopting node (the
-        // PTY keepers hold the processes) restores scrollback and screen.
-        tracing::info!("shutting down; saving terminal snapshots");
-        let terms = node.terms().clone();
-        tokio::task::spawn_blocking(move || terms.shutdown()).await?;
-    }
     if let Some(t) = bound {
         t.close().await;
     }

@@ -873,7 +873,6 @@ dependencies = [
  "ignore",
  "libc",
  "notify",
- "portable-pty",
  "reqwest",
  "serde",
  "serde_json",

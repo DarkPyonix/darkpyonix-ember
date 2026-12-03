@@ -10,7 +10,7 @@ anyhow = "1"
 # The one exception to FR-D1 (owner, 2026-11-30, "이거만 예외로 허용"): only the binary entry,
 # src/main.rs, composes this machine's node, behind the feature `local-node`.
 ember-node = { path = "../ember-node", optional = true }
-# The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
+# The platform driver (SPEC FR-D3, #1178): env description, file hashes, fs kind.
 ember-platform = { path = "../../drivers/ember-platform" }
 # The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
 # default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
@@ -115,16 +115,6 @@ required-features = ["local-node"]
 [[test]]
 name = "fr_p3_ws_origin"
 path = "tests/composed/fr_p3_ws_origin.rs"
-required-features = ["local-node"]
-
-[[test]]
-name = "fr_p5_local_node_endpoint_file"
-path = "tests/composed/fr_p5_local_node_endpoint_file.rs"
-required-features = ["local-node"]
-
-[[test]]
-name = "fr_p6_local_terms_survive_restart"
-path = "tests/composed/fr_p6_local_terms_survive_restart.rs"
 required-features = ["local-node"]
 
 [[test]]

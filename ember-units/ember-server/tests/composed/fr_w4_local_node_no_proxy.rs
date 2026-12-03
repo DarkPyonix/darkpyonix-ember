@@ -34,7 +34,13 @@ async fn fr_w4_local_node_client_does_not_use_a_proxy_from_the_environment() {
         std::env::remove_var(k);
     }
 
-    let c = compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default());
+    // Its own keepers, so the empty list below is not the machine's terminals (FR-P9).
+    let keepers = ember_platform::test_support::CoreKeepers::new();
+    let c = compose::composed_with_keepers(
+        Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
+        Default::default(),
+        &keepers,
+    );
     let client = c.local_node_client().unwrap();
     let list = tokio::time::timeout(Duration::from_secs(20), client.terms(&TermListQuery::default()))
         .await

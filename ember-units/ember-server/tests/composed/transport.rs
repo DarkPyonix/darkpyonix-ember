@@ -14,6 +14,7 @@ use ember_node::api::Node;
 use ember_network::work::client::{ExecEvents, WorkClient};
 use ember_network::work::{exec_event, exec_start, ExecStart, ExitStatus};
 use ember_node::config::NodeConfig;
+use ember_platform::test_support::CoreKeepers;
 use ember_network::node_proto::wire::*;
 use ember_platform::types::{Program, PtySize};
 use ember_server::agents::scripted::ScriptedAdapter;
@@ -61,6 +62,8 @@ struct NodeFixture {
     gate: PeerGate,
     root: PathBuf,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); ends every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 /// A real ember node on `net` that admits only `server`.
@@ -68,12 +71,13 @@ fn start_node(net: &MemNetwork, server: &Transport) -> NodeFixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let keepers = CoreKeepers::new();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let node_t = net.transport();
     let gate = PeerGate::allow_list([server.peer_id()]);
     tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
     tokio::spawn(ember_node::work::serve(&node_t, node, gate.clone()).unwrap());
-    NodeFixture { node_t, gate, root, _dir: dir }
+    NodeFixture { node_t, gate, root, _dir: dir, _keepers: keepers }
 }
 
 struct ServerFixture {

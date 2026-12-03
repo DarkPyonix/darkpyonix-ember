@@ -14,7 +14,7 @@
 //! Configuration:
 //! - The transport always runs (SPEC `FR-X9h`): no setting turns it off.
 //!   `EMBER_NODE_TRANSPORT=only` serves it instead of the TCP listener (then no `local.json` is
-//!   written and `ember-term` cannot find the daemon); anything else keeps the TCP listener of
+//!   written and local programs cannot find the daemon); anything else keeps the TCP listener of
 //!   the routes that are not work yet beside it.
 //! - `<state dir>/transport.key`: the node's persistent identity (created on first start, 0600).
 //! - `EMBER_NODE_TRANSPORT_LISTEN` ([`LISTEN_ENV`]): the `ip:port` the letify listener binds, so

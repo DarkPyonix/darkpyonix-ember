@@ -31,6 +31,7 @@ use axum::routing::get;
 use ember_node::api::Node;
 use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
+use ember_platform::test_support::CoreKeepers;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
@@ -296,16 +297,19 @@ struct NodeFx {
     direct: NodeClient,
     root: std::path::PathBuf,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); ends every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 async fn start_node() -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
+    let keepers = CoreKeepers::new();
     let mem = MemNet::new();
-    let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap()).addr;
+    let addr = mem.serve(Node::new(NodeConfig::new(NODE_TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin())).addr;
     let direct = NodeClient::over_transport(mem.dialer(), addr.clone());
-    NodeFx { mem, addr, direct, root, _dir: dir }
+    NodeFx { mem, addr, direct, root, _dir: dir, _keepers: keepers }
 }
 
 fn hello(device: &str) -> String {

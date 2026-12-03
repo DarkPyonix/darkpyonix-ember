@@ -1,5 +1,5 @@
 //! The one typed client of the ember node API (SPEC FR-D1, #1182), behind the feature
-//! `node-client`. ember-server and ember-node's `ember-term` both use it; its messages are
+//! `node-client`. ember-server and ember-node's API tests use it; its messages are
 //! [`crate::node_proto`]'s.
 //!
 //! A [`NodeClient`] reaches the node one of two ways, behind the same API:

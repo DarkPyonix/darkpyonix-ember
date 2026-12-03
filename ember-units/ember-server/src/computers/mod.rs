@@ -756,8 +756,6 @@ pub trait LocalComputer: Send + Sync {
     fn node_client(&self) -> anyhow::Result<NodeClient>;
     /// The node's work, handed over in memory ([`WorkClient::in_process`]).
     fn work(&self) -> WorkClient;
-    /// Graceful stop: the node saves each running terminal's screen (FR-P6).
-    fn shutdown(&self);
 }
 
 /// Starts this machine's node; see [`Computers::set_local_start`].
@@ -1067,10 +1065,6 @@ impl Computers {
     pub async fn shutdown(&self) {
         if let Some(m) = self.mounts() {
             m.shutdown().await;
-        }
-        // Save the local terminals' screens for the next server's local node (FR-P6).
-        if let Some(n) = self.local.lock().unwrap().as_ref() {
-            n.shutdown();
         }
     }
 

@@ -1,6 +1,6 @@
 //! FR-W4 (#455): the local computer's terminal relay `/api/computers/local/terms` is served by an
-//! in-process node on a loopback listener, started on first use, with a random in-memory token.
-//! Written test first; not compiled by the author (sub-agents do not build).
+//! in-process node on a loopback listener, started on first use, with a random in-memory token. Its
+//! terminals are real core keepers (FR-P9) of the test's own [`CoreKeepers`].
 
 #[path = "compose/mod.rs"]
 mod compose;
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use ember_network::node_proto::wire::*;
 use ember_server::computers::{self, Computers, Registry};
+use ember_platform::test_support::CoreKeepers;
 use ember_server::store::Store;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -17,8 +18,12 @@ use tokio_tungstenite::tungstenite::Message;
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-fn computers() -> Arc<Computers> {
-    compose::composed(Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()), Default::default())
+fn computers(keepers: &CoreKeepers) -> Arc<Computers> {
+    compose::composed_with_keepers(
+        Computers::new(Registry::new(Arc::new(Store::open_in_memory().unwrap())), computers::default_connector()),
+        Default::default(),
+        keepers,
+    )
 }
 
 async fn serve(c: Arc<Computers>) -> (String, tokio::task::JoinHandle<()>) {
@@ -89,8 +94,9 @@ async fn type_until(ws: &mut Ws, line: &str, needle: &str) {
 
 #[tokio::test]
 async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let (base, task) = serve(computers()).await;
+        let (base, task) = serve(computers(&keepers)).await;
         let http = |p: &str| format!("http://{base}/api/computers/local/terms{p}");
         let c = reqwest::Client::new();
 
@@ -145,8 +151,9 @@ async fn fr_w4_local_terms_create_list_attach_kill_and_delete() {
 
 #[tokio::test]
 async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_token() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
+        let c = computers(&keepers);
         assert!(compose::local_addr(&c).is_none(), "nothing is bound before the first terminal use");
         // Other computers' routes and a listing of computers do not start it.
         let _ = c.client("nope");
@@ -169,8 +176,9 @@ async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_to
 
 #[tokio::test]
 async fn fr_w4_local_terms_two_calls_share_one_node() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
+        let c = computers(&keepers);
         c.local_node_client().unwrap();
         let first = compose::local_addr(&c).unwrap();
         c.local_node_client().unwrap();
@@ -187,8 +195,9 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
 
 #[tokio::test]
 async fn fr_w4_local_terms_dropping_computers_closes_the_port() {
+    let keepers = CoreKeepers::new();
     within(async {
-        let c = computers();
+        let c = computers(&keepers);
         c.local_node_client().unwrap();
         let addr = compose::local_addr(&c).unwrap();
         assert!(tokio::net::TcpStream::connect(addr).await.is_ok());

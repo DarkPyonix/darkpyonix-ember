@@ -98,19 +98,8 @@ use ember_server::store::Store;
 ///   only the guest routes and `/join`, never the owner API. `EMBER_GUEST_LISTEN_ALLOW_REMOTE=1`
 ///   is required for a non-loopback address; `EMBER_GUEST_ALLOWED_HOSTS` and
 ///   `EMBER_GUEST_PUBLIC_URL` name the hosts guests use. See `guest_door`.
-///
-/// `ember-server __keep-pty …` is the local node's PTY keeper (FR-P6): dispatched before any
-/// runtime or logging starts, as in `ember-node`, so a keeper holds one fd and little memory.
-fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some(ember_platform::pty::KEEPER_SUBCOMMAND) {
-        std::process::exit(ember_platform::pty::keeper_main(&args[2..]));
-    }
-    serve_main()
-}
-
 #[tokio::main]
-async fn serve_main() -> anyhow::Result<()> {
+async fn main() -> anyhow::Result<()> {
     let started = std::time::SystemTime::now();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -326,22 +315,11 @@ async fn serve_main() -> anyhow::Result<()> {
     );
     // The ember-exec shim's bridge socket lives in the runtime dir (FR-X9i, FR-A11).
     computers.set_runtime_dir(ember_server::runtime_dir::runtime_dir(&data_dir));
-    // The local computer's terminals outlive this process (FR-P6): records and PTY keepers in
-    // `<data dir>/local-node`; a restart re-adopts them. EMBER_NODE_KEEP_PTY=0 turns it off.
     // The local computer is this binary's own node, handed to the server (SPEC FR-D1 process
-    // structure, the one exception).
+    // structure, the one exception). Its terminals are core terminal keepers, which outlive this
+    // process (FR-P9); the node finds them again when it starts.
     #[cfg(feature = "local-node")]
-    let local_node_options = local_node::LocalNodeOptions::from_env(&data_dir);
-    #[cfg(feature = "local-node")]
-    {
-        computers.set_local_start(local_node::start(local_node_options.clone()));
-        if local_node_options.has_records() {
-            match computers.start_local() {
-                Ok(_) => tracing::info!("local node resumed the terminals of the previous run"),
-                Err(e) => tracing::warn!("local node could not resume terminals: {e}"),
-            }
-        }
-    }
+    computers.set_local_start(local_node::start(local_node::LocalNodeOptions::from_env(&data_dir)));
     // Claude Code's file tools on other computers (EMBER_MOUNT=off|nfs|fuse|auto).
     // Opened like every other node client, so computers registered by peer mount too.
     if let Some(mounts) = computers::mount::ProjectMounts::from_env(computers.node_fs()) {
@@ -610,16 +588,6 @@ async fn serve_main() -> anyhow::Result<()> {
     // "Open IDE" takes its computers from the registry and the session's current computer
     // (FR-L7, FR-W4); EMBER_IDE_COMPUTERS stays as an override merged onto them.
     let ide = Arc::new(ember_server::api::ide::IdeConfig::from_env()?);
-    // FR-P5 (#26): VS Code tasks run through `ember-term`, which finds the local node by its
-    // `local.json`; the node starts now so the file names the running node. [provisional]
-    #[cfg(feature = "local-node")]
-    if local_node::find_ember_term_dir(std::env::var_os("EMBER_TERM_BIN"), std::env::current_exe().ok()).is_some()
-        && local_node_options.state_dir.is_some()
-    {
-        if let Err(e) = computers.start_local() {
-            tracing::warn!("local node did not start for ember-term: {e}");
-        }
-    }
     // FR-W7, FR-W7a (D56): the editor settings, applied to each computer through its manager; the
     // local computer through the manager above, in this process.
     let editor_settings = Arc::new(

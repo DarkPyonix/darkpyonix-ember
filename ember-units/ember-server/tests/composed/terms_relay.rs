@@ -10,6 +10,7 @@ use std::time::Duration;
 use ember_node::api::{self, Node};
 use ember_network::node_proto::client::NodeClient;
 use ember_node::config::NodeConfig;
+use ember_platform::test_support::CoreKeepers;
 use ember_network::node_proto::wire::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
@@ -39,19 +40,22 @@ struct NodeFx {
     direct: NodeClient,
     root: std::path::PathBuf,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); dropped last, ending every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 async fn start_node() -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    let keepers = CoreKeepers::new();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(api::serve(listener, node.clone()));
     let mem = MemNet::new();
     let peer = mem.serve(node).addr.peer.to_string();
-    NodeFx { direct: NodeClient::new(&url, TOKEN).unwrap(), mem, peer, root, _dir: dir }
+    NodeFx { direct: NodeClient::new(&url, TOKEN).unwrap(), mem, peer, root, _dir: dir, _keepers: keepers }
 }
 
 /// One server instance over `store`, listening on loopback, on `mem` (a restarted server keeps its

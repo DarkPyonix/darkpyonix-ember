@@ -335,7 +335,7 @@ pub enum TermOrigin {
     IdeEmber,
     /// An agent's tool call.
     Agent,
-    /// Started by hand (e.g. `ember-term` in a plain terminal).
+    /// Started outside Ember (e.g. `darkpyonix term new` in a plain terminal, SPEC FR-P9).
     User,
 }
 
@@ -425,10 +425,10 @@ pub struct TermClient {
     pub client: u64,
     /// Human-readable device / window label shown in "controlled by <device>".
     pub device: String,
-    /// Client kind, e.g. `ember-term`, `ember_client::editor`, `agent`.
+    /// Client kind, e.g. `vscode`, `ember_client::editor`, `agent`.
     #[serde(default)]
     pub kind: Option<String>,
-    /// The client's process id on this computer, if it runs here (ember-term).
+    /// The client's process id on this computer, if it runs here.
     #[serde(default)]
     pub pid: Option<u32>,
     #[serde(default)]

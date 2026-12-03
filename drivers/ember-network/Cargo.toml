@@ -46,7 +46,7 @@ node-proto = [
     "dep:zeroize",
 ]
 # The one typed client of the node API (SPEC FR-D1, #1182), over HTTP or the transport: ember-server
-# and ember-node's `ember-term` use it. A feature of its own, because it brings the HTTP and
+# and ember-node's API tests use it. A feature of its own, because it brings the HTTP and
 # WebSocket clients.
 node-client = [
     "node-proto",

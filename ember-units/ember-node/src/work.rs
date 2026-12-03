@@ -2,7 +2,8 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec, files, Git and listening-port queries run on this service. Terminals still
+//! frames. Exec, files, Git, file transfers to the receiver (`FR-X9d`) and listening-port
+//! queries run on this service. Terminals still
 //! have an HTTP route until their callers move (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
@@ -32,6 +33,7 @@ use crate::policy::PolicyError;
 mod git;
 mod files;
 mod ose;
+mod transfers;
 
 /// The node's JSON model of exec and terminals, which the work wire is converted from and to.
 mod proto {
@@ -213,6 +215,14 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         write @ (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_)) => {
             let answer = match files::receive(&write, &mut inputs).await {
                 Ok(data) => once(&works, id, files::write(&node, write, data)).await,
+                Err(refusal) => refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
+        // A transfer write takes its bytes first, then runs once per work id (FR-X9d).
+        work::Kind::TransferWrite(write) => {
+            let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
                 Err(refusal) => refusal,
             };
             let _ = out.send(&answer).await;
@@ -449,6 +459,12 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsSetattr(_)
         | work::Kind::FsGlob(_)
         | work::Kind::FsGrep(_)) => files::unary(node, file).await,
+        transfer @ (work::Kind::TransferState(_)
+        | work::Kind::TransferOffer(_)
+        | work::Kind::TransferAnswer(_)
+        | work::Kind::TransferResumeOffset(_)
+        | work::Kind::TransferControl(_)
+        | work::Kind::TransferHistoryClear(_)) => transfers::unary(node, transfer).await,
         work::Kind::Exec(_)
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
@@ -457,7 +473,8 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)
         | work::Kind::FsPwrite(_)
-        | work::Kind::FsWatch(_) => unreachable!("streaming kinds are handled apart"),
+        | work::Kind::FsWatch(_)
+        | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {
             wire::refused(RefusalCode::WrongDirection, "the node does not carry out server_cli work".to_string())

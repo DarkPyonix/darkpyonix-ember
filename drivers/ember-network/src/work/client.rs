@@ -21,6 +21,10 @@
 //! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
 //! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
 //!
+//! File transfers to a node's receiver (`FR-X9d`) are one call per kind as well:
+//! [`WorkClient::transfer_offer`], [`WorkClient::transfer_write`] (its bytes as chunk inputs on a
+//! bulk stream), [`WorkClient::transfer_complete`] and the rest.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -39,6 +43,7 @@ use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, Send
 
 mod ose;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
+mod transfer;
 
 use super::handler::{self, WorkHandler, DEPTH};
 use super::{

@@ -998,7 +998,7 @@ mod tests {
         assert_eq!(merged(&server, &EditorOverrides::default()).extensions, vec![theme.clone()], "an older record");
         assert_eq!(record_to_send(&server).extensions, vec![theme.clone()]);
         let pinned = EditorExtension { id: "darkpyonix.VSCODE-darkpyonix-theme".into(), version: Some("1.0.0".into()) };
-        assert_eq!(with_theme_extension(&[pinned.clone()]), vec![pinned], "present once, as written");
+        assert_eq!(with_theme_extension(std::slice::from_ref(&pinned)), vec![pinned], "present once, as written");
         assert!(is_theme_extension(THEME_EXTENSION) && !is_theme_extension("darkpyonix.vscode-darkpyonix"));
     }
 

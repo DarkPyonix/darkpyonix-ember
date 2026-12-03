@@ -174,7 +174,7 @@ pub fn remember_catalog(key: &str) -> MutableState<Load> {
     let catalog = remember_with_key(key.to_string(), || {
         mutable_state_of(if sample { Load::Ready(crate::app::demo::tools_catalog()) } else { Load::Loading })
     });
-    let c = catalog.clone();
+    let c = catalog;
     launched_effect(("tools-catalog", key.to_string()), move || async move {
         if !sample {
             load(c, false)
@@ -187,7 +187,7 @@ pub fn remember_catalog(key: &str) -> MutableState<Load> {
 pub fn may_edit() -> bool {
     let sample = is_demo();
     let who = remember(|| mutable_state_of(None::<crate::core::api::Whoami>));
-    let w = who.clone();
+    let w = who;
     launched_effect(("tools-who",), move || async move { load_who(w) });
     let ui = shared_ui().clone();
     super::editor_settings::can_edit(sample, &ui.owner_claim.get().state, who.get().as_ref()) && !read_only_from_env()
@@ -230,7 +230,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
             super::project::HeaderGap(TITLE, SUBTITLE, phone, phone, SP[0], true, || {
                 super::project::ThemeButton(ui);
                 if editable {
-                    let a = add.clone();
+                    let a = add;
                     AddToolButton(phone, move || a.set(true));
                 }
             });
@@ -245,9 +245,9 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                 Load::Failed(t) => Label(t, Fs::Md, Weight::Regular, Some(paint(p.red.strong)), Some(3)),
                 Load::Ready(c) => {
                     ServerCard(c, w);
-                    FilterBar(c, filter.clone());
+                    FilterBar(c, filter);
                     for section in sections(c, &dir, filter.get()) {
-                        Section(ui, &section, &dir, w, sheet.clone(), editable.then(|| add.clone()));
+                        Section(ui, &section, &dir, w, sheet, editable.then(|| add));
                     }
                     // `.tl-rule`: the shield and the rule.
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
@@ -261,13 +261,13 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
         }) };
     }) };
     if add.get() && editable {
-        RegisterSheet(catalog.clone(), error.clone(), add.clone(), sample);
+        RegisterSheet(catalog, error, add, sample);
     }
-    if let (Load::Ready(c), Some(target)) = (&held, sheet.get()) {
-        if let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id) {
-            let recs = shows_rec_skills(target.kind, entry).then(|| rec_skills(c, entry));
-            AccessSheet(entry, &target, &dir, editable, sample, recs, catalog.clone(), error.clone(), sheet.clone());
-        }
+    if let (Load::Ready(c), Some(target)) = (&held, sheet.get())
+        && let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id)
+    {
+        let recs = shows_rec_skills(target.kind, entry).then(|| rec_skills(c, entry));
+        AccessSheet(entry, &target, &dir, editable, sample, recs, catalog, error, sheet);
     }
 }
 
@@ -401,7 +401,7 @@ fn ServerCard(c: &ToolsCatalog, w: f32) {
 fn FilterBar(c: &ToolsCatalog, filter: MutableState<Filter>) {
     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
         for (f, label) in filter_chips(c) {
-            let fs = filter.clone();
+            let fs = filter;
             SegChip(&label, filter.get() == f, move || fs.set(f));
         }
     }) };
@@ -445,7 +445,7 @@ fn IntGrid(ui: &SharedUi, s: &ToolSection, dir: &Directory, w: f32, sheet: Mutab
             .iter()
             .filter(|r| !r.github_card)
             .map(|r| -> Part {
-                let sh = sheet.clone();
+                let sh = sheet;
                 Box::new(move || IntCard(r, dir, sh))
             })
             .collect()
@@ -454,12 +454,12 @@ fn IntGrid(ui: &SharedUi, s: &ToolSection, dir: &Directory, w: f32, sheet: Mutab
     match github {
         Some(g) if w > WIDE_W => {
             { use ::compose_rust::ui::Row; Row!(spacing = GAP_CARD, alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = || GithubRow(ui, g, dir, sheet.clone())) };
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = || GithubRow(ui, g, dir, sheet)) };
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = || Cols(2, GAP_CARD, parts())) };
             }) };
         }
         Some(g) => {
-            GithubRow(ui, g, dir, sheet.clone());
+            GithubRow(ui, g, dir, sheet);
             Cols(cols, GAP_CARD, parts());
         }
         None => Cols(cols, GAP_CARD, parts()),
@@ -524,7 +524,7 @@ fn ListCard(s: &ToolSection, dir: &Directory, w: f32, sheet: MutableState<Option
             if i > 0 {
                 { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
             }
-            ListRow(r, dir, w, sheet.clone());
+            ListRow(r, dir, w, sheet);
         }
     });
 }
@@ -572,7 +572,7 @@ fn ListRow(r: &ToolRow, dir: &Directory, w: f32, sheet: MutableState<Option<Shee
             tile();
             main();
             AccessChips(r, dir, false);
-            AccessButton(r, sheet.clone());
+            AccessButton(r, sheet);
         }) };
     } else {
         let phone = w <= PHONE_W;
@@ -584,7 +584,7 @@ fn ListRow(r: &ToolRow, dir: &Directory, w: f32, sheet: MutableState<Option<Shee
             }) };
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding_each(if phone { 0.0 } else { 48.0 }, 0.0, 0.0, 0.0), {
                 { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || AccessChips(r, dir, false)) };
-                AccessButton(r, sheet.clone());
+                AccessButton(r, sheet);
             }) };
         }) };
     }
@@ -753,13 +753,13 @@ pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool, access:
     }
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
         if let Some((r, _, sheet)) = &access {
-            AccessButton(r, sheet.clone());
+            AccessButton(r, *sheet);
         }
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         match &card.action {
             // Pressing only shows how to log in; Ember runs nothing and stores no token.
             Some(action) => {
-                let g = guidance.clone();
+                let g = guidance;
                 AppButton(action.label, None, ButtonKind::Primary, true, true, false, move || g.set(true));
             }
             None => {
@@ -831,12 +831,12 @@ fn AccessSheet(
     // before, as `components::sheet_presentation` decides).
     let phone = w.width_dp > 0.0 && w.width_dp <= PHONE_W;
     let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H);
-    let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
+    let on_press = press_handler(catalog, error, target.clone(), editable, sample);
     let (h, top) = if phone { (SP[3], SP[2]) } else { (SP[4], SP[3]) };
     // No shared title: the head is the mockup's `.sheet-h` with the tool's tile, two lines and the
     // state pill ([`SheetHead`]).
-    EmberSheetSized("", true, SHEET_WIDTH_DEFAULT, false, close.clone(), None, || {
-        SheetHead(entry, target.kind, phone, close.clone());
+    EmberSheetSized("", true, SHEET_WIDTH_DEFAULT, false, close, None, || {
+        SheetHead(entry, target.kind, phone, close);
         { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
             // `.tl-sbody`: 8 between blocks, 20/16 in, 32 at the bottom.
@@ -874,14 +874,14 @@ fn AccessSheet(
                 Group(SESSIONS_HEAD, Some(SESSIONS_HINT), || {
                     // `.tl-pf`: every session, or one project's.
                     { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width().padding_each(0.0, SP[0], 0.0, SP[0]), content = || {
-                        let pf = project_filter.clone();
+                        let pf = project_filter;
                         SegChip(&format!("전체 {}", d.sessions.len()), project_filter.get().is_none(), move || pf.set(None));
                         for pid in &d.projects {
                             let n = d.sessions.iter().filter(|m| &m.project == pid).count();
                             if n == 0 {
                                 continue;
                             }
-                            let pf = project_filter.clone();
+                            let pf = project_filter;
                             let id = pid.clone();
                             SegChip(&format!("{pid} {n}"), project_filter.get().as_deref() == Some(pid.as_str()), move || pf.set(Some(id.clone())));
                         }
@@ -980,7 +980,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
     let path = remember(|| mutable_state_of(String::new()));
     let is_skill = skill.get();
     let close = {
-        let o = open.clone();
+        let o = open;
         move || o.set(false)
     };
     let w = crate::app::ui::window_size::current_window_size();
@@ -998,37 +998,37 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
             });
         }) };
     };
-    EmberSheetSized("", true, SHEET_WIDTH_DEFAULT, false, close.clone(), None, || {
-        SheetHeadWith(if is_skill { ICON_SPARK_SVG } else { ICON_CMD_SVG }, false, false, ADD_LABEL, ADD_SUBTITLE, None, phone, close.clone());
+    EmberSheetSized("", true, SHEET_WIDTH_DEFAULT, false, close, None, || {
+        SheetHeadWith(if is_skill { ICON_SPARK_SVG } else { ICON_CMD_SVG }, false, false, ADD_LABEL, ADD_SUBTITLE, None, phone, close);
         { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
             // `.tl-add`: 12 between blocks.
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding_each(h, top, h, SP[6]), {
                 // `.seg.tl-tabs`: CLI or Skill.
                 { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
-                    let s = skill.clone();
+                    let s = skill;
                     SegChip(PILL_CLI, !is_skill, move || s.set(false));
-                    let s = skill.clone();
+                    let s = skill;
                     SegChip(PILL_SKILL, is_skill, move || s.set(true));
                 }) };
                 if is_skill {
-                    field(FIELD_SKILL_DIR, "~/.ember/skills/pr-review", path.clone());
+                    field(FIELD_SKILL_DIR, "~/.ember/skills/pr-review", path);
                     Label(ADD_SKILL_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                 } else {
-                    field(FIELD_COMMAND, "gh", command.clone());
-                    field(FIELD_PATH, "/opt/homebrew/bin/gh", path.clone());
+                    field(FIELD_COMMAND, "gh", command);
+                    field(FIELD_PATH, "/opt/homebrew/bin/gh", path);
                     Label(ADD_CLI_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                     RecSkillsBox(None);
                 }
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                    let o = open.clone();
+                    let o = open;
                     AppButton(CANCEL, None, ButtonKind::Default, true, true, false, move || o.set(false));
-                    let (o, c, e) = (open.clone(), catalog.clone(), error.clone());
-                    let (cmd, pth) = (command.clone(), path.clone());
+                    let (o, c, e) = (open, catalog, error);
+                    let (cmd, pth) = (command, path);
                     AppButton(REGISTER, None, ButtonKind::Primary, true, true, false, move || {
                         if let Some(body) = registration(is_skill, &cmd.get_untracked(), &pth.get_untracked()) {
-                            register(c.clone(), e.clone(), body, sample);
+                            register(c, e, body, sample);
                             o.set(false);
                         }
                     });
@@ -1122,7 +1122,7 @@ fn press_handler(
 ) -> impl Fn(&Tri, ToolMode) + Clone + 'static {
     move |t: &Tri, m: ToolMode| {
         if let Some(edit) = press(editable, t, m) {
-            send_edit(catalog.clone(), error.clone(), target.clone(), edit, sample);
+            send_edit(catalog, error, target.clone(), edit, sample);
         }
     }
 }
@@ -1287,7 +1287,7 @@ pub fn ScopeAccessList(scope: &Scope, editable: bool) {
                     for (i, r) in rows.into_iter().enumerate() {
                         Divider(i);
                         let target = SheetTarget { kind, id: r.id.clone() };
-                        let on_press = press_handler(catalog.clone(), error.clone(), target.clone(), editable, sample);
+                        let on_press = press_handler(catalog, error, target.clone(), editable, sample);
                         let shown = Tri { caption: r.caption.clone(), ..r.tri.clone() };
                         AccessRow(Lead::Tile(glyph_svg(r.glyph)), &r.name, &shown, r.effective, editable, phone, on_press);
                         let ui = shared_ui().clone();

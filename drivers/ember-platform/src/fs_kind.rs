@@ -162,6 +162,19 @@ pub use imp::fs_type_name;
 mod tests {
     use super::*;
 
+    /// FR-S13: a command's environment values never reach a log through `{:?}`, only its keys.
+    #[test]
+    fn fr_s13_debug_never_prints_command_env() {
+        use crate::types::{CommandSpec, Program};
+        let secret = "sk-cmd-0123456789";
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("API_KEY".to_string(), secret.to_string());
+        let c = CommandSpec { program: Program::Shell("true".into()), cwd: "/w".into(), env, env_clear: false };
+        let text = format!("{c:?}");
+        assert!(!text.contains(secret), "{text}");
+        assert!(text.contains("API_KEY"), "{text}");
+    }
+
     /// #789: the owner's projects are on `/Volumes/macMini`, a local external APFS disk.
     #[test]
     fn fr_l31_24_local_filesystems_are_local_whatever_the_mount_point() {

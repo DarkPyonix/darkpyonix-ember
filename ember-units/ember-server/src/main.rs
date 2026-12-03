@@ -311,6 +311,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // (redeem, poll, from step C3a) share its failure windows and its pending-token map, which live per instance.
     let enrol = computers::enrol::Enrol::with_server_key(store.clone(), server_key, transport_on);
     let sessions = Sessions::new(store, adapters);
+    // The reference files of agents made from a 지식 conversation (FR-S19 (3)).
+    sessions.set_reference_dir(ember_server::runtime_dir::runtime_dir(&data_dir).join("knowledge-reference"));
     // Per-harness memory limits stored by the settings API (FR-L20, FR-S8).
     sessions.load_settings();
     accounts.install(&sessions);
@@ -506,6 +508,8 @@ async fn serve_main() -> anyhow::Result<()> {
     // The central MCP registry (FR-A7): after the browser hook, so its server keeps its name.
     let mcp = McpRegistry::open(store_for_mcp.clone(), &data_dir)?;
     mcp.install(&sessions);
+    // Registered skills the session's access allows (FR-S18).
+    ember_server::skills::install(store_for_mcp.clone(), &sessions, ember_server::runtime_dir::runtime_dir(&data_dir));
 
     // Sign in with ChatGPT (FR-U4): self-hosted only; the loopback callback is served below.
     let chatgpt = ember_server::chatgpt::ChatGpt::new(
@@ -656,6 +660,7 @@ async fn serve_main() -> anyhow::Result<()> {
     let enrol_app = enrol_door.as_ref().filter(|d| !d.auto_close).map(|d| d.app(enrol.clone()));
     // The MCP gateway's call route (FR-S14): agents run here, so it is served locally only.
     let mcp_calls = ember_server::mcp::calls::router(a2a.clone(), sessions.clone(), mcp.clone());
+    let skill_calls = ember_server::skills::calls_router(a2a.clone(), sessions.clone(), mcp.clone());
     let app = ember_server::api::router(sessions.clone())
         .merge(computers::api::router(computers.clone(), sessions.clone()))
         .merge(computers::terms::router(computers.clone()))
@@ -715,6 +720,7 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(devices::api::router(devices.clone()))
         .merge(antigravity::router(agy_hooks))
         .merge(mcp_calls)
+        .merge(skill_calls)
         .merge(ember_server::hub::api::admin_router(hub.clone(), computers.clone()))
         // FR-C1: minting an enrol code is an admin act, local and token-protected only. There is
         // no redeem route (docs/design/COMPUTERS.md, "Adding a computer with an enrol code").

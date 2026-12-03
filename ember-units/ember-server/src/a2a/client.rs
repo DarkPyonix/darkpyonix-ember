@@ -473,6 +473,9 @@ fn dechunk(mut data: &[u8]) -> anyhow::Result<Vec<u8>> {
 /// Entry point of `ember-a2a`; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
     // `mcp` owns stdout for protocol frames, so it never goes through the `println!` below.
+    if args.first().map(String::as_str) == Some(crate::skills::SUBCOMMAND) {
+        return crate::skills::run_gate(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("mcp") {
         return match &args[1..] {
             [] => super::mcp::run_stdio(),

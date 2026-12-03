@@ -264,7 +264,7 @@ async fn fr_n7_session_created_by_a_revoked_device_survives_the_revocation() {
 
     let stream = open_stream(&phone, &f.server_t).await.unwrap();
     let mut http = http1_handshake::<Full<hyper::body::Bytes>>(stream).await.unwrap();
-    let body = json!({ "project": "acme", "agent": "scripted", "cwd": "/tmp" }).to_string();
+    let body = json!({ "project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": "/tmp" }).to_string();
     let req = hyper::Request::post("http://ember-server/api/sessions")
         .header("content-type", "application/json")
         .body(Full::new(hyper::body::Bytes::from(body)))

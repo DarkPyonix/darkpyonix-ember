@@ -458,39 +458,59 @@ jobs:
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           ls "$sdk/ndk/$NDK_VERSION/toolchains/llvm/prebuilt"
-      - uses: actions/cache@v4
+      # What the Gradle build downloads is decided by the project dx generates (DX_VERSION), the
+      # renderer Kotlin and Gradle settings compose-rust's build script writes into it (Cargo.lock
+      # pins compose-rust), and the app's Dioxus.toml, android/ files and build script. An older
+      # key is taken when one of them changed, and Gradle then fetches only what moved. Saved
+      # even when the build fails, so a run cut off by Maven Central's 429 still leaves what it
+      # fetched for the next one.
+      - id: gradle-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-ember-${{ hashFiles('ember-units/ember-client/Cargo.lock') }}
-          restore-keys: gradle-android-ember-
+          key: gradle-android-ember-dx-${{ env.DX_VERSION }}-${{ hashFiles('ember-units/ember-client/Dioxus.toml', 'ember-units/ember-client/android/**', 'ember-units/ember-client/scripts/build-android.sh', 'ember-units/ember-client/Cargo.lock') }}
+          restore-keys: |
+            gradle-android-ember-dx-${{ env.DX_VERSION }}-
+            gradle-android-ember-
       - name: Install the Dioxus CLI
         run: |
           if ! dx --version 2>/dev/null | grep -q "^dioxus $DX_VERSION "; then
             cargo install dioxus-cli --version "$DX_VERSION" --locked --force
           fi
           dx --version
-      # Train branches are new each run, so the Gradle cache above never restores there and every
-      # run downloads the Android Gradle plugin's dependencies from Maven Central, which sometimes
-      # answers 429 Too Many Requests (em-train-24). Only that failure is retried, after a pause;
-      # any other failure ends the step at once.
+      # Maven Central answers 429 Too Many Requests to busy runners (em-train-24, #1261). Gradle
+      # retries each download itself (6 tries, from a 5 s backoff, doubling) before it gives up;
+      # the whole build is then retried only for a rate limit or a server error, after 1, 2 and
+      # 4 minutes. Any other failure ends the step at once.
       - name: Build the APK
+        env:
+          GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=5000
         run: |
           set -o pipefail
           cd ember-units/ember-client
           log="$RUNNER_TEMP/build-android.log"
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4; do
             if ./scripts/build-android.sh --release --cargo-args=--locked 2>&1 | tee "$log"; then
               exit 0
             fi
-            if ! grep -q 'Received status code 429' "$log"; then
+            if ! grep -qE 'Received status code (429|5[0-9][0-9])|Too Many Requests' "$log"; then
               exit 1
             fi
-            echo "::warning::Maven Central rate-limited the Gradle build (attempt $attempt of 3)"
-            sleep $((attempt * 60))
+            [ "$attempt" -lt 4 ] || break
+            echo "::warning::Maven Central refused the Gradle build's downloads (attempt $attempt of 4)"
+            sleep $((60 * 2 ** (attempt - 1)))
           done
           exit 1
+      - name: Keep the Gradle downloads
+        if: always() && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - name: Verify APK output
         # The release Rust profile produces a debug-signed APK when no keystore is configured.
         run: |

@@ -298,7 +298,7 @@ async fn fr_s14_every_scoped_mcp_server_starts_behind_the_gateway_whatever_its_m
     let uri = format!("/api/tools/mcp_servers/{}/access", entry.id);
     let start = |project: &str, agent| {
         sessions
-            .create(NewSession {
+            .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent,
                 project: project.into(),
                 agent,
                 cwd: dir.path().to_path_buf(),
@@ -364,4 +364,216 @@ async fn fr_s14_every_scoped_mcp_server_starts_behind_the_gateway_whatever_its_m
     let id = start("alpha", AgentKind::Scripted);
     sessions.send(&id, "hi").await.unwrap();
     assert!(starts.try_recv().unwrap().mcp_servers.is_empty());
+}
+
+#[tokio::test]
+async fn fr_s18_skills_share_the_cli_kind_with_access_and_a_denied_skill_is_absent_from_a_session() {
+    use async_trait::async_trait;
+    use ember_server::agents::{
+        scripted::ScriptedAdapter, AgentAdapter, AgentKind, AgentRun, Detected, StartRequest,
+    };
+    use ember_server::events::AgentEvent;
+    use ember_server::session::{NewSession, Sessions};
+    use tokio::sync::mpsc;
+
+    struct Recording(mpsc::UnboundedSender<StartRequest>);
+    #[async_trait]
+    impl AgentAdapter for Recording {
+        fn kind(&self) -> AgentKind {
+            AgentKind::Scripted
+        }
+
+        async fn detect(&self) -> Detected {
+            ScriptedAdapter.detect().await
+        }
+
+        async fn start(
+            &self,
+            req: StartRequest,
+            events: mpsc::Sender<AgentEvent>,
+        ) -> anyhow::Result<Box<dyn AgentRun>> {
+            self.0.send(req.clone()).unwrap();
+            ScriptedAdapter.start(req, events).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store.clone(), mcp);
+    let gh = json!({"id": "gh", "name": "GitHub CLI", "command": "gh"});
+    let skill_dir = dir.path().join("pdf");
+    let pdf = json!({
+        "id": "pdf-skill", "name": "PDF", "command": "pdf", "kind_detail": "skill",
+        "server_path": skill_dir.to_str().unwrap()
+    });
+    let other = json!({"id": "gh-skill", "name": "GitHub skill", "command": "gh", "kind_detail": "skill", "server_path": dir.path().join("gh-skill").to_str().unwrap()});
+    for body in [gh, pdf, other] {
+        assert_eq!(
+            request(&app, Method::POST, "/api/tools/clis", body).await.0,
+            StatusCode::CREATED
+        );
+    }
+    // A skill is a directory on the server, so it needs its path.
+    let no_path = json!({"id": "y", "name": "Y", "command": "y", "kind_detail": "skill"});
+    assert_eq!(
+        request(&app, Method::POST, "/api/tools/clis", no_path).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let bad = json!({"id": "x", "name": "X", "command": "x", "kind_detail": "plugin"});
+    assert_eq!(
+        request(&app, Method::POST, "/api/tools/clis", bad).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // One kind lists both; a CLI is a "cli" unless said otherwise, and each has its access.
+    let (_, catalogue) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    let rows = catalogue["clis"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("gh")["kind_detail"], "cli");
+    assert_eq!(row("pdf-skill")["kind_detail"], "skill");
+    assert_eq!(row("pdf-skill")["access"]["default"], "ask");
+
+    // Access is set like a CLI's, at the same three levels.
+    let uri = "/api/tools/clis/pdf-skill/access";
+    let (status, policy) = request(
+        &app,
+        Method::PUT,
+        uri,
+        json!({"scope": "project", "id": "beta", "mode": "deny"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(policy["projects"]["beta"], "deny");
+
+    let (seen, mut starts) = mpsc::unbounded_channel();
+    let sessions = Sessions::new(store.clone(), vec![Arc::new(Recording(seen))]);
+    ember_server::skills::install(store, &sessions, dir.path().join("runtime"));
+    let instructions_of = |project: &str| {
+        let id = sessions
+            .create(NewSession { chat_mode: ember_server::store::ChatMode::Agent,
+                project: project.into(),
+                agent: AgentKind::Scripted,
+                cwd: dir.path().to_path_buf(),
+                model: None,
+                title: "Skills".into(),
+            })
+            .unwrap()
+            .id;
+        (id, project.to_string())
+    };
+    let (alpha, _) = instructions_of("alpha");
+    sessions.send(&alpha, "hi").await.unwrap();
+    let alpha = starts.try_recv().unwrap().instructions.unwrap_or_default();
+    let (beta, _) = instructions_of("beta");
+    sessions.send(&beta, "hi").await.unwrap();
+    let beta = starts.try_recv().unwrap().instructions.unwrap_or_default();
+    let path = skill_dir.to_str().unwrap();
+    assert!(alpha.contains(path), "{alpha}");
+    assert!(!beta.contains(path), "{beta}");
+    // A CLI is not a skill: it is never listed among the session's skills.
+    assert!(!alpha.contains("GitHub CLI"), "{alpha}");
+}
+
+#[tokio::test]
+async fn fr_s18a_catalogue_keeps_cli_recommendations_and_skill_access_after_reopen() {
+    use ember_server::agents::AgentKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let open = || {
+        let store = Arc::new(Store::open(&db).unwrap());
+        let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+        let app = tools::router(store.clone(), mcp).layer(axum::Extension(
+            ember_server::owner::OwnerCaller {
+                name: "Tools operator".into(),
+            },
+        ));
+        (app, store)
+    };
+    let (app, store) = open();
+    let session = store
+        .create_session(
+            "alpha",
+            AgentKind::Scripted,
+            dir.path().to_str().unwrap(),
+            None,
+            "Tools",
+        )
+        .unwrap()
+        .id;
+    let register = "/api/tools/clis";
+    let suggested = json!([
+        {"id": "review-skill", "name": "Review"},
+        {"id": "release-skill", "name": "Release notes"}
+    ]);
+    let cli =
+        json!({"id": "gh", "name": "GitHub CLI", "command": "gh", "recommended_skills": suggested});
+    let skill = json!({
+        "id": "review-skill", "name": "Review", "command": "gh", "kind_detail": "skill",
+        "server_path": dir.path().to_str().unwrap()
+    });
+
+    let (status, installed) = request(&app, Method::POST, register, cli).await;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+    assert_eq!(installed["recommended_skills"], suggested);
+    assert_eq!(
+        request(&app, Method::POST, register, skill).await.0,
+        StatusCode::CREATED
+    );
+
+    for (tool, mode) in [("gh", "deny"), ("review-skill", "allow")] {
+        let (status, _) = request(
+            &app,
+            Method::PUT,
+            &format!("{register}/{tool}/access"),
+            json!({"scope": "session", "id": session, "mode": mode}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    drop((app, store));
+    let (app, _) = open();
+    let (status, listing) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = listing["clis"].as_array().unwrap();
+    let cli = rows.iter().find(|row| row["id"] == "gh").unwrap();
+    let skill = rows.iter().find(|row| row["id"] == "review-skill").unwrap();
+    assert_eq!(cli["kind_detail"], "cli");
+    assert_eq!(cli["recommended_skills"], suggested);
+    assert_eq!(cli["access"]["sessions"][session.as_str()], "deny");
+    assert_eq!(skill["kind_detail"], "skill");
+    assert_eq!(skill["recommended_skills"], json!([]));
+    assert_eq!(skill["access"]["sessions"][session.as_str()], "allow");
+    assert_eq!(rows.len(), 2, "a recommendation must not register a skill");
+}
+
+#[tokio::test]
+async fn fr_s18a_registration_rejects_invalid_or_duplicate_skill_recommendations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp);
+    let suggested = json!({"id": "review", "name": "Review"});
+    for (kind, recommendations) in [
+        ("skill", json!([suggested])),
+        ("cli", json!([{"id": "../review", "name": "Review"}])),
+        ("cli", json!([{"id": "review", "name": " "}])),
+        ("cli", json!([suggested, suggested])),
+    ] {
+        let (status, body) = request(
+            &app,
+            Method::POST,
+            "/api/tools/clis",
+            json!({
+                "id": "test", "name": "Test", "command": "test", "kind_detail": kind,
+                "server_path": dir.path().to_str().unwrap(), "recommended_skills": recommendations
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (_, catalogue) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(catalogue["clis"], json!([]));
 }

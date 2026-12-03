@@ -632,6 +632,37 @@ pub struct ToolEntry {
     /// One line under the name (an account, a transport and command, a version and path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// In the CLI & Skill kind (FR-S18): `cli` (or absent) or `skill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_detail: Option<String>,
+    /// The version the server recorded for a CLI or skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// A CLI's recommended skills as its registration reported them (FR-S18a): empty for a CLI
+    /// registered without any and for every other row. A recommendation may name a skill that is
+    /// not registered on this server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_skills: Vec<RecommendedSkill>,
+}
+
+/// One recommended skill of a CLI (FR-S18a): the skill's id and display name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecommendedSkill {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// `POST /api/tools/clis` (FR-S18): register a CLI or a skill. A skill names its folder in
+/// `server_path`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RegisterCli {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_path: Option<String>,
+    pub kind_detail: &'static str,
 }
 
 /// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
@@ -1443,6 +1474,13 @@ impl Api {
     pub async fn set_tool_access(&self, kind: ToolKind, id: &str, edit: &ToolAccessEdit) -> ApiResult<()> {
         let body = serde_json::to_value(edit).expect("ToolAccessEdit serialises");
         Self::check(self.send(Method::PUT, &tool_access_path(kind, id), Some(body)).await?)?;
+        Ok(())
+    }
+
+    /// Register a CLI or a skill in the CLI & Skill kind (owner only).
+    pub async fn register_cli(&self, body: &RegisterCli) -> ApiResult<()> {
+        let body = serde_json::to_value(body).expect("RegisterCli serialises");
+        Self::check(self.send(Method::POST, "/tools/clis", Some(body)).await?)?;
         Ok(())
     }
 
@@ -3125,7 +3163,7 @@ mod tests {
     fn fr_s5_session_detail_decodes_fork_fields() {
         let d: SessionDetail = serde_json::from_value(json!({
             "session": {"id":"s","project":"p","agent":"codex","cwd":"/","status":"idle","title":"t",
-                        "created_at":1,"updated_at":1,"last_seq":3},
+                        "created_at":1,"updated_at":1,"chat_mode":"agent","last_seq":3},
             "live": false, "can_fork": true, "fork_turns": [2, 5],
             "fork_of": {"parent_id": "q", "turn_seq": 2, "forked_at": 9}
         }))
@@ -3137,7 +3175,7 @@ mod tests {
         // Older servers omit the fields.
         let d: SessionDetail = serde_json::from_value(json!({
             "session": {"id":"s","project":"p","agent":"codex","cwd":"/","status":"idle","title":"t",
-                        "created_at":1,"updated_at":1,"last_seq":3},
+                        "created_at":1,"updated_at":1,"chat_mode":"agent","last_seq":3},
             "live": false
         }))
         .unwrap();
@@ -4076,6 +4114,20 @@ mod tools_tests {
         assert_eq!(c.of(ToolKind::Cli).len(), 1);
         // An empty body is an empty catalog.
         assert_eq!(serde_json::from_value::<ToolsCatalog>(json!({})).unwrap(), ToolsCatalog::default());
+        // FR-S18a: a CLI row as the server sends it, with its recommendations; a row without them
+        // reads as none.
+        let cli: ToolEntry = serde_json::from_value(json!({
+            "id": "gh", "name": "gh", "command": "gh", "server_path": "/opt/homebrew/bin/gh", "version": "2.62.0",
+            "kind_detail": "cli", "recommended_skills": [{"id": "gh-pr", "name": "gh-pr"}, {"id": "pr-review", "name": "PR 리뷰"}],
+            "access": {"default": "ask"}
+        }))
+        .unwrap();
+        assert_eq!(cli.version.as_deref(), Some("2.62.0"));
+        assert_eq!(cli.recommended_skills, vec![
+            RecommendedSkill { id: "gh-pr".into(), name: "gh-pr".into() },
+            RecommendedSkill { id: "pr-review".into(), name: "PR 리뷰".into() },
+        ]);
+        assert!(c.clis[0].recommended_skills.is_empty());
     }
 
     #[test]
@@ -4089,6 +4141,17 @@ mod tools_tests {
         assert_eq!(tool_access_path(ToolKind::Integration, "github"), "/tools/integrations/github/access");
         assert_eq!(tool_access_path(ToolKind::McpServer, "a b"), "/tools/mcp_servers/a%20b/access");
         assert_eq!(tool_access_path(ToolKind::Cli, "gh"), "/tools/clis/gh/access");
+        let skill = RegisterCli {
+            id: "pdf-skill".into(),
+            name: "pdf".into(),
+            command: "pdf".into(),
+            server_path: Some("/srv/skills/pdf".into()),
+            kind_detail: "skill",
+        };
+        assert_eq!(
+            serde_json::to_value(&skill).unwrap(),
+            json!({"id": "pdf-skill", "name": "pdf", "command": "pdf", "server_path": "/srv/skills/pdf", "kind_detail": "skill"})
+        );
         let session = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: Some(ToolMode::Ask) };
         assert_eq!(serde_json::to_value(&session).unwrap(), json!({"scope": "session", "id": "s9", "mode": "ask"}));
         let session_reset = ToolAccessEdit { scope: AccessScope::Session, id: Some("s9".into()), mode: None };

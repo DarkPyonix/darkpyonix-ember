@@ -72,10 +72,19 @@ impl Outcome {
 }
 
 /// Where the CLI reaches the server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Context {
     pub server_url: String,
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("server_url", &self.server_url)
+            .field("token", &self.token.is_some())
+            .finish()
+    }
 }
 
 impl Context {

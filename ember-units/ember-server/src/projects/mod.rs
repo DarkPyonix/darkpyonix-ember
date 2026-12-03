@@ -670,6 +670,7 @@ impl Store {
             tx.execute("DELETE FROM session_computer WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_designated WHERE session_id = ?1", params![sid])?;
             tx.execute("DELETE FROM session_proxy WHERE session_id = ?1", params![sid])?;
+            tx.execute("DELETE FROM session_knowledge_agent WHERE session_id = ?1", params![sid])?;
             if has_a2a_tokens {
                 tx.execute("DELETE FROM a2a_tokens WHERE session_id = ?1", params![sid])?;
             }
@@ -703,6 +704,7 @@ impl Store {
             tx.execute("DELETE FROM schedule_events WHERE schedule_id = ?1", params![scid])?;
             tx.execute("DELETE FROM schedules WHERE id = ?1", params![scid])?;
         }
+        tx.execute("DELETE FROM knowledge_agents WHERE project = ?1", params![name])?;
         tx.execute("DELETE FROM sessions WHERE project = ?1", params![name])?;
         tx.execute("DELETE FROM project_computers WHERE project = ?1", params![name])?;
         tx.execute("DELETE FROM browser_egress WHERE project = ?1", params![name])?;

@@ -86,7 +86,7 @@ const STDOUT_END_LIMIT: Duration = Duration::from_secs(5);
 pub const KILLED_LINGER: Duration = Duration::from_secs(10);
 
 /// What to run, written by the server and read by the shim.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ShimSpec {
     pub session: String,
     pub program: PathBuf,
@@ -100,6 +100,21 @@ pub struct ShimSpec {
     /// How long the shim waits for the final acknowledgement after the agent ends
     /// (default 3600 s).
     pub linger_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for ShimSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShimSpec")
+            .field("session", &self.session)
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .field("mem_limit_bytes", &self.mem_limit_bytes)
+            .field("mem_poll_ms", &self.mem_poll_ms)
+            .field("linger_secs", &self.linger_secs)
+            .finish()
+    }
 }
 
 /// An entry of an agent's `env` list that is not a variable: the child starts with an empty

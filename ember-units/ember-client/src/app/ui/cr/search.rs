@@ -202,6 +202,7 @@ mod tests {
             status: crate::core::LauncherStatus::Running,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         }
     }
 

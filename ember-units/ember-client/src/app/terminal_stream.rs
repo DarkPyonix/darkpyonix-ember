@@ -154,12 +154,23 @@ pub enum TermProgram {
 }
 
 /// A terminal to start for a task (FR-L31.16): always a new session (no key).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TermLaunch {
     pub program: TermProgram,
     pub cwd: String,
     pub env: std::collections::BTreeMap<String, String>,
     pub title: String,
+}
+
+impl std::fmt::Debug for TermLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermLaunch")
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("title", &self.title)
+            .finish()
+    }
 }
 
 #[derive(Serialize)]

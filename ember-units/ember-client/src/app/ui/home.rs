@@ -287,20 +287,20 @@ const MODEL_POPOVER_TOP_REST: f32 = 322.0;
 
 pub const MODEL_POPOVER_HEIGHT: f32 = 480.0;
 
-/// The composer's chips in order: project, model, mode, computer.
+/// The composer's chips in order: project, computer, model, mode (FR-L42, mockup).
 pub const CHIP_COUNT: usize = 4;
-/// The most text (composer pixels, [`composer_text_px`]) each chip shows: project 170, model 240
-/// ("Claude Code · Opus 5.5 · 높음" measures about 184), mode 140, computer 150.
-pub const CHIP_TEXT_CAPS: [f32; CHIP_COUNT] = [170.0, 240.0, 140.0, 150.0];
+/// The most text (composer pixels, [`composer_text_px`]) each chip shows: project 170, computer
+/// 150, model 160 ("Opus 5.5 · 높음", the harness name is not in the chip), mode 140.
+pub const CHIP_TEXT_CAPS: [f32; CHIP_COUNT] = [170.0, 150.0, 160.0, 140.0];
 /// The least text each chip keeps when a line is very narrow: project and computer four Korean
 /// glyphs and an ellipsis, model and mode enough for "Claud...".
-pub const CHIP_TEXT_MINS: [f32; CHIP_COUNT] = [54.0, 40.0, 40.0, 54.0];
+pub const CHIP_TEXT_MINS: [f32; CHIP_COUNT] = [54.0, 54.0, 40.0, 40.0];
 /// What each chip is wide besides its text (mockup `.pickchip`: padding 12, a 16 glyph and the
 /// 8 gap, padding 12; the model and mode pickers add an 8 gap and the 14 chevron). The project
 /// and computer chips are the mockup's `select.pickchip`, which has no chevron (#573). The
 /// earlier single estimate of 50 was 20 short for a chevron chip, so a line that "fitted" ran
 /// under the send button.
-pub const CHIP_FRAMES: [f32; CHIP_COUNT] = [48.0, 70.0, 70.0, 48.0];
+pub const CHIP_FRAMES: [f32; CHIP_COUNT] = [48.0, 48.0, 70.0, 70.0];
 const CHIP_GAP: f32 = 6.0;
 /// How much wider than the estimate a line of chips may really be (#573): the chips keep their
 /// own widths only when the estimate fits with this to spare. Past it the toolkit shares the
@@ -461,8 +461,17 @@ impl ModelOption {
         }
     }
 
-    /// "Claude Code · Opus 5.5 · 높음", the chip text.
+    /// "Opus 5.5 · 높음", the composer's chip text: the model and its effort, without the
+    /// harness name (FR-L42). The settings pickers keep the harness name ([`Self::full_label`]).
     pub fn chip_label(&self) -> String {
+        match self.effort {
+            Some(e) => format!("{} · {}", self.name, effort_name(e)),
+            None => self.name.to_string(),
+        }
+    }
+
+    /// "Claude Code · Opus 5.5 · 높음", with the harness name, for the settings pickers.
+    pub fn full_label(&self) -> String {
         match self.effort {
             Some(e) => format!("{} · {} · {}", self.harness.label(), self.name, effort_name(e)),
             None => format!("{} · {}", self.harness.label(), self.name),
@@ -839,6 +848,9 @@ pub struct Selection {
     pub mode: PermMode,
     /// Computer id; `None` is the main server.
     pub computer: Option<String>,
+    /// 지식 or 에이전트 for a conversation started from here (FR-S19, FR-L42): 지식 at first,
+    /// one press of the toggle switches it.
+    pub chat_mode: crate::core::wire::ChatMode,
 }
 
 impl Selection {
@@ -849,6 +861,7 @@ impl Selection {
             option: default_option(Harness::ClaudeCode),
             mode: default_mode(Harness::ClaudeCode),
             computer: None,
+            chat_mode: crate::core::wire::ChatMode::Knowledge,
         }
     }
 
@@ -901,6 +914,11 @@ impl Selection {
             return self.clone();
         }
         self.with_option(default_option(h))
+    }
+
+    /// Choosing 지식 or 에이전트 (FR-L42).
+    pub fn with_chat_mode(&self, chat_mode: crate::core::wire::ChatMode) -> Selection {
+        Selection { chat_mode, ..self.clone() }
     }
 
     pub fn with_mode(&self, mode: PermMode) -> Selection {
@@ -1397,6 +1415,20 @@ pub fn read_dash(state: &State) -> Dash {
 mod tests {
     use super::*;
 
+    /// FR-L42: Home's toggle starts at 지식 and one press switches it to 에이전트 and back.
+    #[test]
+    fn fr_l42_home_toggle_starts_at_knowledge_and_one_press_switches() {
+        use crate::core::wire::ChatMode;
+        let sel = Selection::initial();
+        assert_eq!(sel.chat_mode, ChatMode::Knowledge, "지식 is the default");
+        let a = sel.with_chat_mode(sel.chat_mode.toggled());
+        assert_eq!(a.chat_mode, ChatMode::Agent);
+        assert_eq!(a.with_chat_mode(a.chat_mode.toggled()).chat_mode, ChatMode::Knowledge);
+        // The harness, model and mode choices keep the chosen conversation mode.
+        assert_eq!(a.with_harness(Harness::Codex).chat_mode, ChatMode::Agent);
+        assert_eq!(a.with_mode(PermMode::Ask).chat_mode, ChatMode::Agent);
+    }
+
     #[test]
     fn fr_l11_attachments_validate_remove_and_form_message() {
         let mut items = Vec::new();
@@ -1610,8 +1642,8 @@ mod tests {
             for i in 0..CHIP_COUNT {
                 assert!(b[i] >= CHIP_TEXT_MINS[i] && b[i] <= CHIP_TEXT_CAPS[i], "{w} {i} {}", b[i]);
             }
-            // Project and computer keep at least four Korean glyphs.
-            assert!(b[0] >= 54.0 && b[3] >= 54.0);
+            // Project and computer (chips 0 and 1, FR-L42 order) keep at least four Korean glyphs.
+            assert!(b[0] >= 54.0 && b[1] >= 54.0);
         }
     }
 
@@ -1619,8 +1651,9 @@ mod tests {
     fn fr_l15_chip_budget_is_the_caps_when_a_line_has_room() {
         let b = composer_chip_budget(718.0);
         assert_eq!(b, CHIP_TEXT_CAPS);
-        assert_eq!(b[1], 240.0);
-        assert_eq!(b[2], 140.0);
+        assert_eq!(b[1], 150.0);
+        assert_eq!(b[2], 160.0);
+        assert_eq!(b[3], 140.0);
     }
 
     #[test]
@@ -1651,17 +1684,17 @@ mod tests {
     #[test]
     fn fr_l11_chip_frames_follow_the_mockup_pickchip() {
         // `.pickchip{padding:0 12px;gap:8px}` with a 16 glyph; the pickers add the 14 chevron.
-        assert_eq!(CHIP_FRAMES, [12.0 + 16.0 + 8.0 + 12.0, 70.0, 70.0, 48.0]);
-        assert_eq!(CHIP_FRAMES[1], CHIP_FRAMES[0] + 8.0 + 14.0);
+        assert_eq!(CHIP_FRAMES, [12.0 + 16.0 + 8.0 + 12.0, 48.0, 70.0, 70.0]);
+        assert_eq!(CHIP_FRAMES[2], CHIP_FRAMES[0] + 8.0 + 14.0);
     }
 
     /// The demo labels of the composer chips.
     fn demo_chip_labels() -> [String; CHIP_COUNT] {
         [
             DEFAULT_PROJECT.to_string(),
+            "이 컴퓨터".to_string(),
             default_option(Harness::ClaudeCode).chip_label(),
             PermMode::Ask.label().to_string(),
-            "이 컴퓨터".to_string(),
         ]
     }
 
@@ -1675,26 +1708,26 @@ mod tests {
     #[test]
     fn fr_l11_the_estimate_no_longer_cuts_the_demo_labels_at_1440() {
         // #573: the labels go to the toolkit whole at 718 (they were "기본 프로...", "Claude
-        // Co...", "명령마다..." by the estimate), and the line is shared by measured widths.
+        // Co...", "명령마다..." by the estimate). Since FR-L42 the model chip has no harness name
+        // ("Opus 5.5 \u{b7} 높음"), so the demo labels need about 547 dp with the gaps and fit the
+        // 602 the chips have: every chip keeps its own width.
         let fitted = composer_chip_fit(&demo_chip_labels(), 718.0);
         assert_eq!(fitted, demo_chip_labels());
-        let ChipLine::Shared(weights) = composer_chip_line(&fitted, 718.0) else {
-            panic!("the demo labels need about 639 of 604 dp, so the line is shared");
-        };
-        // Each chip keeps its frame and gives up part of its label only; together they take
-        // the line the chips have (604 less the three gaps).
-        for i in 0..CHIP_COUNT {
-            assert!(weights[i] > CHIP_FRAMES[i] && weights[i] < composer_chip_width(i, &fitted[i]), "{weights:?}");
-        }
-        let sum: f32 = weights.iter().sum();
-        assert!((sum - (composer_chips_avail(718.0) - 3.0 * CHIP_GAP)).abs() < 0.5, "{sum}");
-        // At a 700 dp window the short computer label still has room for a glyph and the ellipsis.
-        let ChipLine::Shared(narrow) = composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 564.0), 564.0) else {
+        assert_eq!(composer_chip_line(&fitted, 718.0), ChipLine::Natural);
+        // At a 700 dp window (card 564) the line is shared: each chip keeps its frame and gives
+        // up part of its label only, and together they take the line the chips have.
+        let narrow_fit = composer_chip_fit(&demo_chip_labels(), 564.0);
+        let ChipLine::Shared(narrow) = composer_chip_line(&narrow_fit, 564.0) else {
             panic!("564 is shared");
         };
-        assert!(narrow[3] - CHIP_FRAMES[3] >= 21.0, "{narrow:?}");
-        // The longest label has the largest share and the computer chip the smallest.
-        assert!(weights[1] > weights[2] && weights[2] > weights[0] && weights[0] > weights[3], "{weights:?}");
+        for i in 0..CHIP_COUNT {
+            assert!(narrow[i] > CHIP_FRAMES[i] && narrow[i] < composer_chip_width(i, &narrow_fit[i]), "{narrow:?}");
+        }
+        let sum: f32 = narrow.iter().sum();
+        assert!((sum - (composer_chips_avail(564.0) - 3.0 * CHIP_GAP)).abs() < 0.5, "{sum}");
+        // The short computer label still has room for a glyph and the ellipsis.
+        assert!(narrow[1] - CHIP_FRAMES[1] >= 21.0, "{narrow:?}");
+        assert!(narrow.iter().all(|w| *w > 48.0), "{narrow:?}");
     }
 
     #[test]
@@ -1708,10 +1741,14 @@ mod tests {
     fn fr_l11_composer_chips_stay_on_one_line_at_1440_and_at_700() {
         // Review 2026-11-14 H1 (#849): the mockup keeps the four chips on one line. 718 is the
         // card at 1440, 564 the card at a 700 dp window (rail 72, page padding 32 either side).
+        // With the shorter FR-L42 model label the wide cards fit whole (Natural) and the
+        // narrower ones share the line; none wraps.
         for w in [718.0_f32, 700.0, 640.0, 600.0, 564.0] {
             let line = composer_chip_line(&composer_chip_fit(&demo_chip_labels(), w), w);
-            assert!(matches!(line, ChipLine::Shared(_)), "{w}: {line:?}");
+            assert!(matches!(line, ChipLine::Natural | ChipLine::Shared(_)), "{w}: {line:?}");
         }
+        assert_eq!(composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 718.0), 718.0), ChipLine::Natural);
+        assert!(matches!(composer_chip_line(&composer_chip_fit(&demo_chip_labels(), 600.0), 600.0), ChipLine::Shared(_)));
     }
 
     #[test]
@@ -1849,7 +1886,7 @@ mod tests {
     #[test]
     fn fr_l15_chip_width_counts_the_frame_and_the_text() {
         assert_eq!(composer_chip_width(0, ""), 48.0);
-        assert_eq!(composer_chip_width(1, "가나"), 70.0 + 24.0);
+        assert_eq!(composer_chip_width(2, "가나"), 70.0 + 24.0);
     }
 
     #[test]
@@ -1971,10 +2008,12 @@ mod tests {
     #[test]
     fn fr_l15_chip_and_row_text() {
         let o = default_option(Harness::ClaudeCode);
-        assert_eq!(o.chip_label(), "Claude Code · Opus 5.5 · 높음");
+        assert_eq!(o.chip_label(), "Opus 5.5 · 높음", "FR-L42: no harness name in the composer chip");
+        assert_eq!(o.full_label(), "Claude Code · Opus 5.5 · 높음");
         assert_eq!(o.row_title(), "Opus 5.5 (높음)");
         let g = default_option(Harness::Gemini);
-        assert_eq!(g.chip_label(), "Gemini · Gemini Pro");
+        assert_eq!(g.chip_label(), "Gemini Pro");
+        assert_eq!(g.full_label(), "Gemini · Gemini Pro");
         assert_eq!(g.row_title(), "Gemini Pro");
     }
 
@@ -2349,6 +2388,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         };
 
         let mut s = State::new();

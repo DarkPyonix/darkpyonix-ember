@@ -162,8 +162,9 @@ pub struct RemoteComputer {
     pub work: ember_network::work::client::WorkClient,
 }
 
-/// Everything an adapter needs to start or resume an agent process.
-#[derive(Debug, Clone, Default)]
+/// Everything an adapter needs to start or resume an agent process. Its `Debug` names the
+/// environment's keys only, as [`McpServer`]'s does: the values hold tokens (the runtime token).
+#[derive(Clone, Default)]
 pub struct StartRequest {
     /// Working directory the agent sees.
     pub cwd: PathBuf,
@@ -214,6 +215,12 @@ pub struct StartRequest {
     /// The session's effort (FR-L16a), Ember's key (`Low`, `Medium`, `High`): Claude Code gets
     /// `--effort`, Codex the `effort` of every `turn/start`. Never set for an agent without one.
     pub effort: Option<String>,
+    /// Plugin directories for this run (Claude Code `--plugin-dir`): the session's staged skills
+    /// (FR-S18, `crate::skills`). Other adapters never get one.
+    pub plugin_dirs: Vec<PathBuf>,
+    /// The command of the `PreToolUse` hook that gates Claude Code's `Skill` tool through
+    /// Ember's ask flow (FR-S18). `None`: no hook.
+    pub skill_gate: Option<String>,
 }
 
 /// The native session a fork starts from (FR-S5).
@@ -256,6 +263,29 @@ pub struct McpServer {
     /// from the claude 2.1.332 binary). Codex, Antigravity and ACP agents have no deferred loading
     /// on their MCP surfaces, so their adapters ignore it.
     pub always_load: bool,
+}
+
+impl std::fmt::Debug for StartRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartRequest")
+            .field("cwd", &self.cwd)
+            .field("resume_native_id", &self.resume_native_id)
+            .field("model", &self.model)
+            .field("env_keys", &self.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .field("instructions", &self.instructions.as_ref().map(|i| i.len()))
+            .field("remote", &self.remote)
+            .field("mcp_servers", &self.mcp_servers)
+            .field("computer", &self.computer)
+            .field("fork_from", &self.fork_from)
+            .field("mem_limit_mb", &self.mem_limit_mb)
+            .field("allowed_tools", &self.allowed_tools)
+            .field("sandbox", &self.sandbox)
+            .field("plan", &self.plan)
+            .field("effort", &self.effort)
+            .field("plugin_dirs", &self.plugin_dirs)
+            .field("skill_gate", &self.skill_gate)
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for McpServer {

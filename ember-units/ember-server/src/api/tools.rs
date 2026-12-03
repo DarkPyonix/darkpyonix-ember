@@ -1,5 +1,7 @@
-//! Read the server's Tools catalogue and register command names for node work.
+//! Read the server's Tools catalogue and register command names for node work. A registered CLI
+//! runs on the server when a node terminal calls it ([`server_cli`], SPEC `FR-X8`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -15,6 +17,7 @@ use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
 pub(crate) mod access;
+pub mod server_cli;
 
 use access::{AccessChange, AccessPolicy, ToolKind};
 
@@ -22,10 +25,17 @@ pub(crate) const MIGRATION: &str = "
 CREATE TABLE tool_clis (
     id             TEXT PRIMARY KEY,
     name           TEXT NOT NULL,
-    command        TEXT NOT NULL UNIQUE,
+    command        TEXT NOT NULL,
     server_path    TEXT,
-    version        TEXT
+    version        TEXT,
+    kind_detail    TEXT NOT NULL DEFAULT 'cli' CHECK (kind_detail IN ('cli', 'skill')),
+    UNIQUE (kind_detail, command)
 );
+";
+
+/// Existing CLI and skill rows have no installer-supplied recommendations.
+pub(crate) const CLI_SKILL_RECOMMENDATIONS_MIGRATION: &str = "
+ALTER TABLE tool_clis ADD COLUMN recommended_skills_json TEXT NOT NULL DEFAULT '[]';
 ";
 
 #[derive(Clone)]
@@ -34,14 +44,51 @@ struct Tools {
     mcp: Arc<McpRegistry>,
 }
 
+/// What a row of the CLI & Skill kind is (FR-S18): a command on the server or an agent skill.
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum KindDetail {
+    #[default]
+    Cli,
+    Skill,
+}
+
+impl KindDetail {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Skill => "skill",
+        }
+    }
+
+    fn from_column(value: &str) -> Self {
+        if value == "skill" {
+            Self::Skill
+        } else {
+            Self::Cli
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RegisteredCli {
+    #[serde(default)]
+    kind_detail: KindDetail,
     id: String,
     name: String,
     command: String,
     server_path: Option<String>,
     version: Option<String>,
+    #[serde(default)]
+    recommended_skills: Vec<RecommendedSkill>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecommendedSkill {
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -87,11 +134,26 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
         .with_state(Tools { store, mcp })
 }
 
-fn error(status: StatusCode, code: &'static str, msg: &'static str) -> Response {
-    (status, Json(json!({ "code": code, "error": msg }))).into_response()
+/// A Tools API error: small enough to return in a `Result` (clippy::result_large_err), and turned
+/// into the `{code, error}` JSON response only when the handler answers.
+#[derive(Debug, Clone, Copy)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    msg: &'static str,
 }
 
-fn storage_error(err: impl std::fmt::Display) -> Response {
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "code": self.code, "error": self.msg }))).into_response()
+    }
+}
+
+fn error(status: StatusCode, code: &'static str, msg: &'static str) -> ApiError {
+    ApiError { status, code, msg }
+}
+
+fn storage_error(err: impl std::fmt::Display) -> ApiError {
     tracing::error!(%err, "Tools catalogue storage failed");
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -102,21 +164,29 @@ fn storage_error(err: impl std::fmt::Display) -> Response {
 
 fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     let conn = store.conn();
-    let mut query =
-        conn.prepare("SELECT id, name, command, server_path, version FROM tool_clis ORDER BY id")?;
+    let mut query = conn.prepare(
+        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json
+         FROM tool_clis ORDER BY id",
+    )?;
     let rows = query.query_map([], |row| {
+        let recommendations: String = row.get(6)?;
+        let recommended_skills = serde_json::from_str(&recommendations).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+        })?;
         Ok(RegisteredCli {
+            kind_detail: KindDetail::from_column(&row.get::<_, String>(5)?),
             id: row.get(0)?,
             name: row.get(1)?,
             command: row.get(2)?,
             server_path: row.get(3)?,
             version: row.get(4)?,
+            recommended_skills,
         })
     })?;
     rows.collect()
 }
 
-async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, Response> {
+async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiError> {
     let clis = list_clis(&tools.store).map_err(storage_error)?;
     let mcp_entries = tools.mcp.list().map_err(storage_error)?;
     let conn = tools.store.conn();
@@ -174,7 +244,7 @@ async fn update_access(
     Path((kind, id)): Path<(ToolKind, String)>,
     ext: axum::http::Extensions,
     Json(change): Json<AccessChange>,
-) -> Result<Json<AccessPolicy>, Response> {
+) -> Result<Json<AccessPolicy>, ApiError> {
     if !change.valid() {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -204,8 +274,8 @@ async fn update_access(
     let policy = access::update(&tools.store, kind, &id, change, &actor)
         .map_err(storage_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
-    if matches!(kind, ToolKind::Mcp) {
-        // A call held for approval resolves at once when its mode is no longer ask (FR-S14).
+    if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
+        // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
         tools.mcp.access_changed();
     }
     Ok(Json(policy))
@@ -221,6 +291,7 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || punctuation.contains(&b))
     }
+    let mut recommendation_ids = HashSet::new();
     identifier(&cli.id, b"-_")
         && identifier(&cli.command, b"-_.")
         && text(&cli.name, 128)
@@ -232,12 +303,21 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
             .version
             .as_ref()
             .is_none_or(|version| text(version, 128))
+        // A skill is a directory on the server (FR-S18), so it must name one.
+        && (cli.kind_detail == KindDetail::Cli || cli.server_path.is_some())
+        && (cli.kind_detail == KindDetail::Cli || cli.recommended_skills.is_empty())
+        && cli.recommended_skills.len() <= 64
+        && cli.recommended_skills.iter().all(|skill| {
+            identifier(&skill.id, b"-_")
+                && text(&skill.name, 128)
+                && recommendation_ids.insert(skill.id.as_str())
+        })
 }
 
 async fn register_cli(
     State(tools): State<Tools>,
     Json(cli): Json<RegisteredCli>,
-) -> Result<impl IntoResponse, Response> {
+) -> Result<impl IntoResponse, ApiError> {
     if !valid_cli(&cli) {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -245,13 +325,22 @@ async fn register_cli(
             "Invalid registered CLI metadata",
         ));
     }
+    let recommendations = serde_json::to_string(&cli.recommended_skills).map_err(storage_error)?;
     let inserted = tools
         .store
         .conn()
         .execute(
-            "INSERT INTO tool_clis (id, name, command, server_path, version)
-         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
-            params![cli.id, cli.name, cli.command, cli.server_path, cli.version],
+            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            params![
+                cli.id,
+                cli.name,
+                cli.command,
+                cli.server_path,
+                cli.version,
+                cli.kind_detail.as_str(),
+                recommendations,
+            ],
         )
         .map_err(storage_error)?;
     if inserted == 0 {

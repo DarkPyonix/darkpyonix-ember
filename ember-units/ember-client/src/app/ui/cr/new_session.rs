@@ -25,6 +25,7 @@ use crate::app::model::{self, index_of};
 use crate::app::prefs::LastUsed;
 use crate::core::api::AgentDefaults;
 use crate::core::wire::NewSession;
+use crate::core::wire::ChatMode;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::shared_ui;
 use crate::app::ui::home::{
@@ -66,6 +67,9 @@ pub fn folder_for_new_default(typed: &str, old_default: &str, new_default: &str)
 pub fn can_start(busy: bool, project: &str, cwd: &str, agent: &str) -> bool {
     !busy && !project.is_empty() && !cwd.is_empty() && !agent.is_empty()
 }
+
+/// The hint under the 대화 종류 toggle (FR-L42, mockup).
+pub const CHAT_MODE_HINT: &str = "기본은 지식입니다. 누르면 에이전트로 바뀝니다.";
 
 /// Selectable catalog rows for the new-session picker (FR-L15): excludes harnesses marked
 /// unavailable (such as Gemini) or uninstalled when `GET /agents` has answered, while keeping
@@ -134,6 +138,7 @@ pub fn resolve_initial_selection(
 /// FR-L16, FR-L17). Accounts come from the harness profile, so `account` is always `None`.
 pub fn build_request(
     project: &str,
+    chat_mode: ChatMode,
     option: ModelOption,
     mode: PermMode,
     cwd: &str,
@@ -149,6 +154,8 @@ pub fn build_request(
         cwd: cwd.to_string(),
         model: model.clone(),
         title: (!title.is_empty()).then(|| title.to_string()),
+        chat_mode,
+        agent_profile: None,
         account: None,
         // FR-L16a: the server starts the session in this mode (bypass included).
         mode: Some(mode.key().to_string()),
@@ -214,6 +221,8 @@ fn NewSessionForm(preset: &str) {
     // The default the folder field was last given.
     let cwd_default = remember_with_key(key.clone(), || mutable_state_of(String::new()));
     let title = remember_with_key(key.clone(), || mutable_state_of(String::new()));
+    // FR-L42: 지식 at first; one press of the toggle switches it.
+    let chat_mode = remember_with_key(key.clone(), || mutable_state_of(ChatMode::Knowledge));
     let busy = remember_with_key(key, || mutable_state_of(false));
 
     // ---- options ---------------------------------------------------------------------------
@@ -309,6 +318,7 @@ fn NewSessionForm(preset: &str) {
     }
     let cwd_text = cwd.get();
     let cwd_value = cwd_text.trim().to_string();
+    let chat_mode_now = chat_mode.get();
     let can_start = can_start(
         busy.get(),
         &effective_project,
@@ -338,6 +348,7 @@ fn NewSessionForm(preset: &str) {
             let t = title.get_untracked();
             let (body, remember) = build_request(
                 &effective_project,
+                chat_mode_now,
                 effective_option,
                 effective_mode,
                 &cwd_value,
@@ -436,6 +447,11 @@ fn NewSessionForm(preset: &str) {
                         });
                     });
                 }
+                Field("대화 종류", || {
+                    let chat_mode = chat_mode.clone();
+                    super::components::ChatToggle(chat_mode_now, move || chat_mode.set(chat_mode.get_untracked().toggled()));
+                    Label(CHAT_MODE_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+                });
                 Field("컴퓨터의 폴더", || {
                     let v = cwd.clone();
                     EmberField(FieldOptions {
@@ -581,6 +597,26 @@ mod tests {
         assert!(!can_start(false, "ember", "/work", ""));
     }
 
+    /// FR-L42: the dialog's toggle starts at 지식, and the choice goes to the server.
+    #[test]
+    fn fr_l42_the_request_carries_the_toggled_chat_mode() {
+        for m in [ChatMode::Knowledge, ChatMode::Agent] {
+            let (body, _) = build_request("p", m, default_option(Harness::ClaudeCode), PermMode::Ask, "/w", "t", None);
+            assert_eq!(body.chat_mode, m);
+            let wire = if m == ChatMode::Knowledge { "knowledge" } else { "agent" };
+            assert_eq!(serde_json::to_value(&body).unwrap()["chat_mode"], wire);
+        }
+    }
+
+    #[test]
+    fn fr_l42_the_dialog_toggle_follows_the_mockup() {
+        let prod = include_str!("new_session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("Field(\"대화 종류\""));
+        assert!(prod.contains("mutable_state_of(ChatMode::Knowledge)"));
+        assert!(prod.contains("ChatToggle(chat_mode_now"));
+        assert_eq!(CHAT_MODE_HINT, "기본은 지식입니다. 누르면 에이전트로 바뀝니다.");
+    }
+
     #[test]
     fn fr_l8_the_request_carries_the_choices_and_the_remembered_combination() {
         let opt = model_catalog()
@@ -593,6 +629,7 @@ mod tests {
             .expect("codex gpt-5-codex High");
         let (body, remember) = build_request(
             "ember",
+            ChatMode::Agent,
             opt,
             PermMode::Edits,
             "/work",
@@ -614,7 +651,7 @@ mod tests {
         assert_eq!(remember.cwd, "/work");
 
         let default_opt = default_option(Harness::ClaudeCode);
-        let (blank, rem_blank) = build_request("p", default_opt, PermMode::Ask, "/w", "   ", None);
+        let (blank, rem_blank) = build_request("p", ChatMode::Agent, default_opt, PermMode::Ask, "/w", "   ", None);
         assert_eq!(blank.title, None);
         assert_eq!(blank.account, None);
         assert_eq!(rem_blank.mode.as_deref(), Some("ask"));
@@ -623,7 +660,7 @@ mod tests {
     #[test]
     fn fr_l16a_the_mode_goes_to_the_server() {
         for mode in [PermMode::Ask, PermMode::Edits, PermMode::Plan, PermMode::Bypass] {
-            let (body, _) = build_request("p", default_option(Harness::ClaudeCode), mode, "/w", "t", None);
+            let (body, _) = build_request("p", ChatMode::Agent, default_option(Harness::ClaudeCode), mode, "/w", "t", None);
             assert_eq!(body.mode.as_deref(), Some(mode.key()));
         }
         let source = include_str!("new_session.rs");

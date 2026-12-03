@@ -107,7 +107,7 @@ backend; tests use the in-memory `MemNetwork`.
                    table (FR-N3)       connection/node)   peer ids (FR-N3)
                                        │
           ember-exec shim ─http://127.0.0.1:<p>─▶ bridge ─(one stream per TCP conn)─▶ node
-          codex app-server ─ws://127.0.0.1:<p>/<secret>─▶ exec-server relay ─▶ node
+          codex app-server ─ws://127.0.0.1:<p>/<secret>─▶ Codex executor ─(work)─▶ node
 ```
 
 | Piece | Where | Role |

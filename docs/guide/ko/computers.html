@@ -242,7 +242,7 @@ curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer 
       <table>
         <thead><tr><th scope="col">에이전트</th><th scope="col">다른 컴퓨터에서</th></tr></thead>
         <tbody>
-          <tr><td>Codex</td><td>모든 도구가 <code>codex exec-server</code> 를 거쳐 노드에서 실행되므로, 그 컴퓨터에도 Codex가 설치되어 있어야 합니다.</td></tr>
+          <tr><td>Codex</td><td>Codex는 메인 서버에서 실행됩니다. Ember가 메인 서버에서 Codex의 실행기를 맡고 모든 명령과 파일 변경을 노드에서 수행하므로, 노드에는 Codex가 필요 없습니다. Codex의 샌드박스는 작업과 함께 노드로 갑니다. 노드는 샌드박스가 걸린 명령을 그 OS의 샌드박스 안에서 실행하고, 샌드박스가 걸린 파일 요청은 샌드박스가 허용한 경로 안에서만 수행하며, <code>.git</code>, <code>.agents</code>, <code>.codex</code>, <code>.aws</code>는 Codex와 같이 읽기 전용으로 둡니다. OS가 그 샌드박스를 지킬 수 없는 노드는 명령을 거부하고 이유를 알려 주며, 더 약한 제한으로 실행하지 않습니다. 전체 접근(<code>danger-full-access</code>)은 샌드박스를 요청하지 않으므로 어느 노드에서나 실행됩니다.</td></tr>
           <tr><td>Claude Code</td><td>Bash는 <code>ember-exec</code> 를 거쳐 노드에서 실행됩니다. Read, Edit, Write, Glob, Grep은 메인 서버의 디스크에서 동작하며, <a href="#mount">프로젝트 마운트</a>가 노드의 폴더를 그곳에 붙여 줍니다.</td></tr>
           <tr><td>OMP와 그 밖의 ACP 에이전트</td><td>에이전트가 Ember에 요청하는 파일 읽기, 쓰기, 터미널이 노드에서 실행됩니다.</td></tr>
           <tr><td>Antigravity</td><td>아직 지원하지 않습니다: "Antigravity sessions cannot run on another computer yet".</td></tr>

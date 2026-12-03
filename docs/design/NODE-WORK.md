@@ -262,7 +262,7 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 
 1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
    ACP adapter's terminal calls.
-2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
+2. The server-owned Codex executor endpoint translates process and filesystem requests into exec and file work. The node does not run Codex (#1196).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
 5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.

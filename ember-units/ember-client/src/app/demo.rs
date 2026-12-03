@@ -325,6 +325,74 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
     }
 }
 
+/// Today's tokens of one project for the demo (the Session status view): the project's
+/// sessions `(id, agent)` each with a sample count, and the day's totals and harness split
+/// summed from them, as the server's `day=` summary adds them up. The cost stays unknown.
+pub fn project_day(now: i64, sessions: &[(String, String)]) -> crate::core::api::UsageSummary {
+    use crate::core::api::{AgentUsageRow, SessionDayRow, UsageDayRow, UsageSummary};
+    const SAMPLE: [u64; 4] = [360_000, 210_000, 90_000, 40_000];
+    let mut by_session: Vec<SessionDayRow> = sessions
+        .iter()
+        .enumerate()
+        .map(|(i, (id, agent))| {
+            let total = SAMPLE[i % SAMPLE.len()];
+            SessionDayRow {
+                session_id: id.clone(),
+                agent: agent.clone(),
+                input_tokens: total * 4 / 5,
+                output_tokens: total - total * 4 / 5,
+                total_tokens: total,
+                turns: 3 + i as u64,
+                cost_usd: None,
+            }
+        })
+        .collect();
+    by_session.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.session_id.cmp(&b.session_id)));
+    let mut by_agent: Vec<AgentUsageRow> = Vec::new();
+    for r in &by_session {
+        match by_agent.iter_mut().find(|a| a.agent == r.agent) {
+            Some(a) => {
+                a.input_tokens += r.input_tokens;
+                a.output_tokens += r.output_tokens;
+                a.total_tokens += r.total_tokens;
+                a.turns += r.turns;
+            }
+            None => by_agent.push(AgentUsageRow {
+                agent: r.agent.clone(),
+                input_tokens: r.input_tokens,
+                output_tokens: r.output_tokens,
+                total_tokens: r.total_tokens,
+                turns: r.turns,
+                cost_usd: None,
+            }),
+        }
+    }
+    let sum = |f: fn(&SessionDayRow) -> u64| by_session.iter().map(f).sum::<u64>();
+    let day = UsageDayRow {
+        day: day_string(now),
+        input_tokens: sum(|r| r.input_tokens),
+        output_tokens: sum(|r| r.output_tokens),
+        total_tokens: sum(|r| r.total_tokens),
+        turns: sum(|r| r.turns),
+        cost_usd: None,
+        sessions: by_session.len() as u64,
+        by_agent: by_agent.clone(),
+        by_session,
+    };
+    UsageSummary {
+        from: day.day.clone(),
+        to: day.day.clone(),
+        input_tokens: day.input_tokens,
+        output_tokens: day.output_tokens,
+        total_tokens: day.total_tokens,
+        turns: day.turns,
+        cost_usd: None,
+        by_agent,
+        cost_note: Some("no price table".into()),
+        days: vec![day],
+    }
+}
+
 /// A demo member's name; with `EMBER_CR_DEMO_LONG_NAMES=1` (review captures of a header that
 /// has to cut a long name) it carries a long role after it.
 pub fn demo_member_name(name: &str, long: bool) -> String {

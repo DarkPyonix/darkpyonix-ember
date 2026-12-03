@@ -307,8 +307,9 @@ pub fn rescan_agents() {
     });
 }
 
-/// Ask for today's tokens of `project` (the Session status tile). Only the first call per
-/// project starts a request; the slow timer refreshes it.
+/// Ask for today's tokens of `project` (the Session status tile and its 팀원별 오늘 토큰 rows,
+/// from `days[].by_session`). Only the first call per project starts a request; the slow
+/// timer refreshes it.
 pub fn request_project_day(project: &str) {
     {
         let mut w = WATCHED_PROJECTS.lock().unwrap();
@@ -350,9 +351,15 @@ async fn fetch_project_day(s: &'static Services, project: &str) {
     let today = crate::app::ui::home::today_utc();
     let got = match &s.demo {
         Some(_) => {
-            let mut u = crate::app::demo::usage_summary(crate::app::demo::now_ms());
-            u.days.retain(|d| d.day == today);
-            Ok(u)
+            let sessions: Vec<(String, String)> = s.client.read(|st| {
+                st.projects()
+                    .into_iter()
+                    .filter(|p| p.name == project)
+                    .flat_map(|p| p.sessions)
+                    .filter_map(|id| st.session(&id).map(|v| (id.clone(), v.record.agent.clone())))
+                    .collect()
+            });
+            Ok(crate::app::demo::project_day(crate::app::demo::now_ms(), &sessions))
         }
         None => s
             .client

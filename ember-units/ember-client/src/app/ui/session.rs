@@ -1838,34 +1838,67 @@ pub fn vendor_accent(agent: &str) -> StatusTone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TokenRow {
     pub member: Member,
-    /// Thousands of tokens today.
-    pub k: u32,
+    /// Tokens the member's harness reported today (UTC day), input and output together.
+    pub tokens: u64,
 }
 
-/// Token rows, biggest first. The server sends no per-member usage yet (TODO(server): FR-U7), so
-/// outside the demo there are none.
-pub fn token_rows(demo: bool, members: &[Member]) -> Vec<TokenRow> {
-    if !demo {
+/// The 팀원별 오늘 토큰 rows (FR-U7): every member of the project whose harness reported tokens
+/// today, from the day summary's `by_session` (`GET /api/usage/summary?day=&project=`), biggest
+/// first. A member that reported nothing today is left out rather than drawn as 0, because no
+/// report is unknown, not none used. Nothing while the summary loads or after it failed.
+pub fn token_rows(
+    load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>,
+    today: &str,
+    members: &[Member],
+) -> Vec<TokenRow> {
+    use crate::app::ui::usage::Load;
+    let Load::Ready(summary) = load else {
         return Vec::new();
-    }
-    const SAMPLE: [u32; 4] = [360, 210, 90, 40];
+    };
+    let Some(day) = summary.days.iter().find(|d| d.day == today) else {
+        return Vec::new();
+    };
     let mut rows: Vec<TokenRow> = members
         .iter()
-        .enumerate()
-        .map(|(i, m)| TokenRow { member: m.clone(), k: SAMPLE[i % SAMPLE.len()] })
+        .filter_map(|m| {
+            let r = day.by_session.iter().find(|r| r.session_id == m.session_id && r.turns > 0)?;
+            Some(TokenRow { member: m.clone(), tokens: r.total_tokens })
+        })
         .collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.k));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.tokens));
     rows
 }
 
-/// The bar fill width in percent, relative to the biggest value; 0 when there is none.
-pub fn token_width_pct(k: u32, max: u32) -> f32 {
-    if max == 0 { 0.0 } else { (k.min(max) as f32 / max as f32) * 100.0 }
+/// What the token block says when [`token_rows`] is empty: still loading, failed, or no member
+/// reported tokens today.
+pub fn tokens_empty_text(load: &crate::app::ui::usage::Load<crate::core::api::UsageSummary>) -> &'static str {
+    use crate::app::ui::usage::{Load, FAILED, LOADING};
+    match load {
+        Load::Loading => LOADING,
+        Load::Failed(_) => FAILED,
+        Load::Ready(_) => TOKENS_EMPTY,
+    }
 }
 
-/// The text at the right of a token row.
-pub fn token_value_text(k: u32) -> String {
-    format!("{k}k")
+/// The caption over the token block: "today" is the UTC day, and the demo's figures are marked
+/// as samples.
+pub fn tokens_caption(demo: bool) -> String {
+    use crate::app::ui::usage::UTC_NOTE;
+    if demo {
+        format!("{TOKENS_CAPTION} ({UTC_NOTE} · 예시)")
+    } else {
+        format!("{TOKENS_CAPTION} ({UTC_NOTE})")
+    }
+}
+
+/// The bar fill width in percent, relative to the biggest value; 0 when there is none.
+pub fn token_width_pct(tokens: u64, max: u64) -> f32 {
+    if max == 0 { 0.0 } else { (tokens.min(max) as f64 / max as f64 * 100.0) as f32 }
+}
+
+/// The text at the right of a token row: "360.0K", "1.2M", or the plain count below 1000.
+pub fn token_value_text(tokens: u64) -> String {
+    crate::app::ui::usage::format_compact(tokens)
 }
 
 /// One computer row of the 컴퓨터 block.
@@ -3244,7 +3277,7 @@ mod tests {
     fn fr_l18_status_no_data_is_honest() {
         let ms = two_members();
         assert!(subagent_tree(&ms, &Default::default()).is_empty());
-        assert!(token_rows(false, &ms).is_empty());
+        assert!(token_rows(&Default::default(), "2026-11-06", &ms).is_empty());
         assert_eq!(TOKENS_EMPTY, "아직 없습니다");
         use crate::app::ui::usage::Load;
         assert_eq!(token_tile(&Load::Loading, "2026-11-06"), ("-".to_string(), "불러오는 중입니다".to_string()));
@@ -3256,8 +3289,12 @@ mod tests {
     #[test]
     fn fr_l18_status_demo_mode_shows_samples() {
         let ms = two_members();
-        assert!(!token_rows(true, &ms).is_empty());
         let now = crate::app::demo::now_ms();
+        let ids: Vec<(String, String)> = ms.iter().map(|m| (m.session_id.clone(), m.agent.clone())).collect();
+        let demo_day = crate::app::ui::usage::Load::Ready(crate::app::demo::project_day(now, &ids));
+        assert_eq!(token_rows(&demo_day, &crate::app::demo::day_string(now), &ms).len(), 2);
+        assert!(tokens_caption(true).contains("예시"));
+        assert!(!tokens_caption(false).contains("예시"));
         let mut sample = crate::app::demo::usage_summary(now);
         let today = crate::app::demo::day_string(now);
         sample.days.retain(|d| d.day == today);
@@ -3404,13 +3441,64 @@ mod tests {
         assert_eq!(vendor_accent("gemini"), StatusTone::Sky);
     }
 
+    fn day_with(day: &str, rows: &[(&str, u64)]) -> crate::app::ui::usage::Load<crate::core::api::UsageSummary> {
+        use crate::core::api::{SessionDayRow, UsageDayRow, UsageSummary};
+        let by_session: Vec<SessionDayRow> = rows
+            .iter()
+            .map(|(id, t)| SessionDayRow {
+                session_id: (*id).into(),
+                agent: "claude-code".into(),
+                total_tokens: *t,
+                turns: 1,
+                ..Default::default()
+            })
+            .collect();
+        crate::app::ui::usage::Load::Ready(UsageSummary {
+            days: vec![UsageDayRow {
+                day: day.into(),
+                total_tokens: rows.iter().map(|(_, t)| t).sum(),
+                turns: rows.len() as u64,
+                by_session,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
     #[test]
-    fn fr_l18_status_token_rows_sorted_descending() {
+    fn fr_u7_member_tokens_come_from_the_day_summary_biggest_first() {
         let mut ms = two_members();
         ms.push(member("c", LauncherStatus::Idle, false, 3));
-        let rows = token_rows(true, &ms);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.windows(2).all(|w| w[0].k >= w[1].k));
+        let load = day_with("2026-11-06", &[("a", 1_200), ("c", 360_000), ("b", 90_000)]);
+        let rows = token_rows(&load, "2026-11-06", &ms);
+        let ids: Vec<&str> = rows.iter().map(|r| r.member.session_id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+        assert_eq!(rows[0].tokens, 360_000);
+        assert_eq!(token_value_text(rows[0].tokens), "360.0K");
+        assert_eq!(token_value_text(rows[2].tokens), "1.2K");
+    }
+
+    #[test]
+    fn fr_u7_member_without_a_report_today_is_left_out_not_zero() {
+        let ms = two_members();
+        // Only "a" reported today; "x" is a session of another project.
+        let load = day_with("2026-11-06", &[("a", 500), ("x", 9_000)]);
+        let rows = token_rows(&load, "2026-11-06", &ms);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].member.session_id, "a");
+        assert_eq!(token_value_text(rows[0].tokens), "500");
+        // A summary of another day gives no row for today.
+        assert!(token_rows(&load, "2026-11-07", &ms).is_empty());
+    }
+
+    #[test]
+    fn fr_u7_member_tokens_empty_state_says_why() {
+        use crate::app::ui::usage::Load;
+        assert_eq!(tokens_empty_text(&Load::Loading), "불러오는 중입니다");
+        assert_eq!(tokens_empty_text(&Load::Failed("x".into())), "불러오지 못했습니다");
+        assert_eq!(tokens_empty_text(&day_with("2026-11-06", &[])), "아직 없습니다");
+        assert!(token_rows(&Load::Failed("x".into()), "2026-11-06", &two_members()).is_empty());
+        assert!(tokens_caption(false).contains("UTC 기준"));
     }
 
     #[test]
@@ -3418,12 +3506,16 @@ mod tests {
         assert_eq!(token_width_pct(50, 100), 50.0);
         assert_eq!(token_width_pct(100, 100), 100.0);
         assert_eq!(token_width_pct(5, 0), 0.0);
-        assert_eq!(token_value_text(360), "360k");
+        assert_eq!(token_value_text(360), "360");
     }
 
     #[test]
-    fn fr_l18_status_token_rows_empty_without_demo() {
-        assert!(token_rows(false, &two_members()).is_empty());
+    fn fr_u7_member_tokens_have_no_server_todo_or_demo_stand_in() {
+        let src = include_str!("session.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("TODO(server)", ": FR-U7")));
+        assert!(!production.contains("pub fn token_rows(demo: bool"));
+        assert!(production.contains("by_session"));
     }
 
     #[test]

@@ -3246,6 +3246,19 @@ pub struct AgentUsageRow {
     pub cost_usd: Option<f64>,
 }
 
+/// Tokens one session (a member) reported on one day. Missing fields decode as zero or `None`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SessionDayRow {
+    pub session_id: String,
+    pub agent: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub turns: u64,
+    pub cost_usd: Option<f64>,
+}
+
 /// One UTC day of a summary.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -3258,6 +3271,9 @@ pub struct UsageDayRow {
     pub cost_usd: Option<f64>,
     pub sessions: u64,
     pub by_agent: Vec<AgentUsageRow>,
+    /// Every session that reported usage that day, most tokens first; one that reported
+    /// nothing is absent.
+    pub by_session: Vec<SessionDayRow>,
 }
 
 /// `GET /api/usage/summary`. `cost_usd` is `null` today: the SPEC has no price table.
@@ -3520,6 +3536,26 @@ mod usage_summary_tests {
         assert_eq!(s.total_tokens, 15);
         assert_eq!(s.cost_usd, None);
         assert_eq!(s.cost_note.as_deref(), Some("no price table"));
+    }
+
+    #[test]
+    fn fr_u7_summary_decodes_tokens_per_session_of_a_day() {
+        let s: UsageSummary = serde_json::from_value(json!({
+            "days": [{"day": "2026-11-06", "total_tokens": 45, "turns": 3,
+                      "by_session": [
+                          {"session_id": "s1", "agent": "codex", "input_tokens": 20, "output_tokens": 10, "total_tokens": 30, "turns": 2, "cost_usd": null},
+                          {"session_id": "s2", "total_tokens": 15}
+                      ]}]
+        }))
+        .unwrap();
+        let rows = &s.days[0].by_session;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].session_id, "s1");
+        assert_eq!(rows[0].agent, "codex");
+        assert_eq!(rows[0].total_tokens, 30);
+        assert_eq!(rows[1].agent, "", "a missing field decodes as empty, not an error");
+        let older: UsageDayRow = serde_json::from_value(json!({"day": "2026-11-06"})).unwrap();
+        assert!(older.by_session.is_empty());
     }
 
     #[test]

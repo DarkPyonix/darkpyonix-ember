@@ -271,6 +271,26 @@ async fn answer_of_raw(task: tokio::task::JoinHandle<(StatusCode, Value)>) -> (S
 }
 
 #[tokio::test]
+async fn fr_s14a_a_live_session_override_does_not_change_a_sibling_conversation() {
+    let w = world("http://127.0.0.1:1");
+    let server = add(&w, json!({"name": "tool", "command": "mcp-tool"}));
+    let first = started(&w).await;
+    let second = started(&w).await;
+    let first_token = w.agents.token(&first);
+    let second_token = w.agents.token(&second);
+
+    set_access(&w, &server, json!({"scope": "session", "id": first, "mode": "deny"})).await;
+    assert_eq!(answer_of(ask(&w, &first_token, &server, "first", "read")).await,
+        json!({"decision": "deny", "code": "access"}));
+    assert_eq!(answer_of(ask(&w, &second_token, &server, "second", "read")).await,
+        json!({"decision": "allow"}));
+
+    set_access(&w, &server, json!({"scope": "session", "id": first, "mode": null})).await;
+    assert_eq!(answer_of(ask(&w, &first_token, &server, "reset", "read")).await,
+        json!({"decision": "allow"}));
+}
+
+#[tokio::test]
 async fn fr_s14_a_session_level_change_applies_to_the_running_agents_next_call() {
     let w = world("http://127.0.0.1:1");
     let server = add(&w, json!({"name": "files", "command": "files-mcp"}));

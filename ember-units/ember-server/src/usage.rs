@@ -9,6 +9,10 @@
 //! prices: a cost shown as a number would be an estimate presented as a fact. [`COST_NOTE`] says
 //! why, and the client shows it where it shows the cost tile.
 //!
+//! Per-member efficiency (SPEC FR-L23.2) is a query over the same table: each session's ended
+//! turns by outcome and its reported tokens over the last N days in the user's time zone
+//! ([`Store::member_usage`]).
+//!
 //! Not recorded yet: cache read and write tokens (the `Usage` event carries input and output
 //! only), and the account and model per turn beyond what the session record holds.
 
@@ -63,7 +67,17 @@ pub struct AgentUsage {
     pub tokens: Tokens,
 }
 
-/// One UTC day's totals, with the split by harness.
+/// One session's totals on one day: a member's tokens of the day.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionDayUsage {
+    pub session_id: String,
+    /// The session's harness (`claude-code`, `codex`, ...).
+    pub agent: String,
+    #[serde(flatten)]
+    pub tokens: Tokens,
+}
+
+/// One UTC day's totals, with the split by harness and by session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DayUsage {
     /// `YYYY-MM-DD`, UTC.
@@ -73,6 +87,9 @@ pub struct DayUsage {
     /// Sessions that reported usage on this day.
     pub sessions: u64,
     pub by_agent: Vec<AgentUsage>,
+    /// Every session that reported usage on this day, most tokens first. A session that
+    /// reported nothing that day is absent, never listed with zeros.
+    pub by_session: Vec<SessionDayUsage>,
 }
 
 /// Totals over a run of days.
@@ -86,6 +103,72 @@ pub struct UsageSummary {
     pub totals: Tokens,
     pub by_agent: Vec<AgentUsage>,
     pub cost_note: &'static str,
+}
+
+/// One session's (member's) ended turns and reported tokens over a window (FR-L23.2).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MemberUsage {
+    pub session_id: String,
+    /// The session's harness (`claude-code`, `codex`, ...).
+    pub agent: String,
+    /// Turns that ended with outcome `completed`: the tasks.
+    pub completed: u64,
+    /// Turns that ended with outcome `failed`.
+    pub failed: u64,
+    /// Turns that ended with outcome `interrupted`; they count as neither success nor failure.
+    pub interrupted: u64,
+    /// Tokens the harness reported in the window (`input + output`).
+    pub total_tokens: u64,
+    /// `false` when the harness reported no usage in the window: `total_tokens` is unknown, not 0.
+    pub reported: bool,
+}
+
+/// Every member that ended a turn in the window, most completed turns first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MembersUsage {
+    /// First local day of the window (`YYYY-MM-DD` in the requested zone).
+    pub from: String,
+    /// Last local day of the window: the day of `now` in the requested zone.
+    pub to: String,
+    pub members: Vec<MemberUsage>,
+}
+
+/// The last `days` local days ending at `now`, in one time zone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalWindow {
+    /// Unix ms of the first local day's start.
+    pub start_ms: i64,
+    /// Unix ms of `now`; the window includes it.
+    pub end_ms: i64,
+    pub from: String,
+    pub to: String,
+}
+
+/// The window of `days` local days (clamped to 1..=366) that ends at `now_ms` in the IANA zone
+/// `tz`. `Err` names the zone when it is not a known IANA name.
+pub fn local_window(now_ms: i64, days: i64, tz: &str) -> Result<LocalWindow, String> {
+    use chrono::{DateTime, Days, TimeZone};
+    let zone: chrono_tz::Tz = tz
+        .parse()
+        .map_err(|_| format!("unknown time zone {tz:?} (use an IANA name like \"Asia/Seoul\" or \"UTC\")"))?;
+    let days = days.clamp(1, 366);
+    let now = DateTime::from_timestamp_millis(now_ms).ok_or_else(|| format!("time {now_ms} is out of range"))?;
+    let today = now.with_timezone(&zone).date_naive();
+    let first = today
+        .checked_sub_days(Days::new((days - 1) as u64))
+        .ok_or_else(|| format!("{days} days before {today} is out of range"))?;
+    // A zone that skips midnight on a daylight-saving change starts that day at the first hour
+    // that exists.
+    let start = (0..24)
+        .filter_map(|h| first.and_hms_opt(h, 0, 0))
+        .find_map(|t| zone.from_local_datetime(&t).earliest())
+        .ok_or_else(|| format!("{first} has no start in {tz}"))?;
+    Ok(LocalWindow {
+        start_ms: start.timestamp_millis(),
+        end_ms: now_ms,
+        from: first.format("%Y-%m-%d").to_string(),
+        to: today.format("%Y-%m-%d").to_string(),
+    })
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -153,7 +236,7 @@ impl Store {
             let day = day_of(first + i * DAY_MS)?;
             by_day.insert(
                 day.clone(),
-                DayUsage { day, tokens: Tokens::default(), sessions: 0, by_agent: Vec::new() },
+                DayUsage { day, tokens: Tokens::default(), sessions: 0, by_agent: Vec::new(), by_session: Vec::new() },
             );
         }
         let mut stmt = conn.prepare(
@@ -190,6 +273,40 @@ impl Store {
             totals.add(input, output, turns);
             agents.entry(agent).or_default().add(input, output, turns);
         }
+        drop(stmt);
+        let mut stmt = conn.prepare(
+            "SELECT date(e.at / 1000, 'unixepoch') AS day, e.session_id, s.agent,
+                    SUM(json_extract(e.event, '$.input_tokens')),
+                    SUM(json_extract(e.event, '$.output_tokens')),
+                    COUNT(*)
+             FROM events e JOIN sessions s ON s.id = e.session_id
+             WHERE json_extract(e.event, '$.kind') = 'usage'
+               AND e.at >= ?1 AND e.at < ?2 AND (?3 IS NULL OR s.project = ?3)
+             GROUP BY day, e.session_id ORDER BY day, e.session_id",
+        )?;
+        let rows = stmt.query_map(params![first, today + DAY_MS, project], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u64,
+                r.get::<_, i64>(5)? as u64,
+            ))
+        })?;
+        for row in rows {
+            let (day, session_id, agent, input, output, turns) = row?;
+            let Some(d) = by_day.get_mut(&day) else { continue };
+            let mut t = Tokens::default();
+            t.add(input, output, turns);
+            d.by_session.push(SessionDayUsage { session_id, agent, tokens: t });
+        }
+        drop(stmt);
+        for d in by_day.values_mut() {
+            d.by_session.sort_by(|a, b| {
+                b.tokens.total_tokens.cmp(&a.tokens.total_tokens).then_with(|| a.session_id.cmp(&b.session_id))
+            });
+        }
         let days: Vec<DayUsage> = by_day.into_values().collect();
         Ok(UsageSummary {
             from: days.first().map(|d| d.day.clone()).unwrap_or_default(),
@@ -199,6 +316,54 @@ impl Store {
             by_agent: agents.into_iter().map(|(agent, tokens)| AgentUsage { agent, tokens }).collect(),
             cost_note: COST_NOTE,
         })
+    }
+}
+
+impl Store {
+    /// Each unarchived session that ended at least one turn in `window`: its turns by outcome and
+    /// the tokens its harness reported there. Ordered by completed turns, most first, then by id;
+    /// every such session is listed, so the success rate over all of them can be taken from the
+    /// same answer.
+    pub fn member_usage(&self, window: &LocalWindow) -> anyhow::Result<MembersUsage> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.agent,
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'turn_ended'
+                              AND json_extract(e.event, '$.outcome') = 'completed' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'turn_ended'
+                              AND json_extract(e.event, '$.outcome') = 'failed' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'turn_ended'
+                              AND json_extract(e.event, '$.outcome') = 'interrupted' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'usage'
+                             THEN COALESCE(json_extract(e.event, '$.input_tokens'), 0)
+                                + COALESCE(json_extract(e.event, '$.output_tokens'), 0)
+                             ELSE 0 END),
+                    SUM(CASE WHEN json_extract(e.event, '$.kind') = 'usage' THEN 1 ELSE 0 END)
+             FROM events e JOIN sessions s ON s.id = e.session_id
+             WHERE e.at >= ?1 AND e.at <= ?2 AND s.archived = 0
+               AND json_extract(e.event, '$.kind') IN ('turn_ended', 'usage')
+             GROUP BY s.id",
+        )?;
+        let rows = stmt.query_map(params![window.start_ms, window.end_ms], |r| {
+            Ok(MemberUsage {
+                session_id: r.get(0)?,
+                agent: r.get(1)?,
+                completed: r.get::<_, i64>(2)? as u64,
+                failed: r.get::<_, i64>(3)? as u64,
+                interrupted: r.get::<_, i64>(4)? as u64,
+                total_tokens: r.get::<_, i64>(5)? as u64,
+                reported: r.get::<_, i64>(6)? > 0,
+            })
+        })?;
+        let mut members = Vec::new();
+        for row in rows {
+            let m = row?;
+            if m.completed + m.failed + m.interrupted > 0 {
+                members.push(m);
+            }
+        }
+        members.sort_by(|a, b| b.completed.cmp(&a.completed).then_with(|| a.session_id.cmp(&b.session_id)));
+        Ok(MembersUsage { from: window.from.clone(), to: window.to.clone(), members })
     }
 }
 
@@ -239,6 +404,176 @@ mod tests {
         assert_eq!(s.totals.cost_usd, None);
         assert_eq!(store.day_start_ms("2026-11-05").unwrap(), Some(d5_start));
         assert_eq!(store.day_start_ms("2026-02-31").unwrap(), None);
+    }
+
+    #[test]
+    fn fr_u7_day_lists_each_session_that_reported_most_tokens_first() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "a").unwrap();
+        let b = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "b").unwrap();
+        let c = store.create_session("q", crate::agents::AgentKind::Scripted, "/", None, "c").unwrap();
+        let silent = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "s").unwrap();
+        let d4_noon = 1_793_793_600_000; // 2026-11-04 12:00 UTC
+        let d5_noon = d4_noon + DAY_MS;
+        store.append(&a.id, &usage(10, 5)).unwrap();
+        store.append(&a.id, &usage(1, 1)).unwrap();
+        store.append(&b.id, &usage(100, 50)).unwrap();
+        store.append(&c.id, &usage(7, 7)).unwrap();
+        set_at(&store, &a.id, 1, d4_noon);
+        set_at(&store, &a.id, 2, d5_noon);
+        set_at(&store, &b.id, 1, d5_noon);
+        set_at(&store, &c.id, 1, d5_noon);
+
+        let s = store.usage_summary(d5_noon, 2, Some("p")).unwrap();
+        let yesterday = &s.days[0];
+        assert_eq!(yesterday.by_session.len(), 1);
+        assert_eq!(yesterday.by_session[0].session_id, a.id);
+        assert_eq!(yesterday.by_session[0].tokens.total_tokens, 15);
+
+        let today = &s.days[1];
+        let ids: Vec<&str> = today.by_session.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, [b.id.as_str(), a.id.as_str()], "most tokens first; other projects and silent sessions absent");
+        assert!(!ids.contains(&silent.id.as_str()));
+        assert_eq!(today.by_session[0].agent, "scripted");
+        assert_eq!(today.by_session[0].tokens.input_tokens, 100);
+        assert_eq!(today.by_session[0].tokens.output_tokens, 50);
+        assert_eq!(today.by_session[1].tokens.total_tokens, 2);
+        assert_eq!(today.by_session[1].tokens.turns, 1);
+        // The members of a day add up to the day.
+        assert_eq!(today.by_session.iter().map(|r| r.tokens.total_tokens).sum::<u64>(), today.tokens.total_tokens);
+    }
+
+    fn ended(outcome: crate::events::TurnOutcome) -> crate::events::AgentEvent {
+        crate::events::AgentEvent::TurnEnded { outcome }
+    }
+
+    /// Append `event` to `session` and move it to `at` (Unix ms).
+    fn put(store: &Store, session: &str, event: &crate::events::AgentEvent, at: i64) {
+        let (stored, _) = store.append(session, event).unwrap();
+        set_at(store, session, stored.seq, at);
+    }
+
+    fn member<'a>(m: &'a MembersUsage, id: &str) -> Option<&'a MemberUsage> {
+        m.members.iter().find(|r| r.session_id == id)
+    }
+
+    #[test]
+    fn fr_l23_eff_window_is_seven_local_days_in_the_users_zone() {
+        use crate::events::TurnOutcome::{Completed, Failed, Interrupted};
+        let store = Store::open_in_memory().unwrap();
+        let kind = crate::agents::AgentKind::Scripted;
+        let a = store.create_session("p", kind, "/", None, "a").unwrap();
+        let b = store.create_session("p", kind, "/", None, "b").unwrap();
+        // 2026-11-03 00:00 UTC.
+        let base = 1_793_664_000_000;
+        let h = 3_600_000;
+        // 2026-11-10 06:00 UTC: 15:00 on the 10th in Seoul, 22:00 on the 9th in Los Angeles (PST).
+        let now = base + 7 * DAY_MS + 6 * h;
+        // Seoul's window starts 2026-11-04 00:00 KST = 2026-11-03 15:00 UTC; Los Angeles's
+        // starts 2026-11-03 00:00 PST = 2026-11-03 08:00 UTC.
+        put(&store, &a.id, &ended(Completed), base + 7 * h); // before both windows
+        put(&store, &a.id, &usage(30, 10), base + 10 * h); // Los Angeles only
+        put(&store, &a.id, &ended(Completed), base + 10 * h); // Los Angeles only
+        put(&store, &a.id, &ended(Interrupted), base + 12 * h); // Los Angeles only
+        put(&store, &a.id, &usage(100, 20), base + 20 * h); // both
+        put(&store, &a.id, &ended(Completed), base + 20 * h); // both
+        put(&store, &a.id, &ended(Failed), base + 2 * DAY_MS); // both
+        put(&store, &a.id, &ended(Completed), now + h); // after now: neither
+        put(&store, &b.id, &ended(Completed), base + 11 * h); // Los Angeles only
+
+        let seoul = local_window(now, 7, "Asia/Seoul").unwrap();
+        assert_eq!((seoul.from.as_str(), seoul.to.as_str()), ("2026-11-04", "2026-11-10"));
+        assert_eq!(seoul.start_ms, base + 15 * h);
+        let m = store.member_usage(&seoul).unwrap();
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("2026-11-04", "2026-11-10"));
+        let ra = member(&m, &a.id).unwrap();
+        assert_eq!((ra.completed, ra.failed, ra.interrupted), (1, 1, 0));
+        assert_eq!(ra.total_tokens, 120);
+        assert!(ra.reported);
+        assert_eq!(ra.agent, "scripted");
+        assert!(member(&m, &b.id).is_none(), "a session without an ended turn in the window is not a row");
+
+        let la = local_window(now, 7, "America/Los_Angeles").unwrap();
+        assert_eq!((la.from.as_str(), la.to.as_str()), ("2026-11-03", "2026-11-09"));
+        assert_eq!(la.start_ms, base + 8 * h);
+        let m = store.member_usage(&la).unwrap();
+        let ra = member(&m, &a.id).unwrap();
+        assert_eq!((ra.completed, ra.failed, ra.interrupted), (2, 1, 1));
+        assert_eq!(ra.total_tokens, 160);
+        let rb = member(&m, &b.id).unwrap();
+        assert_eq!((rb.completed, rb.failed, rb.interrupted), (1, 0, 0));
+        assert!(!rb.reported, "no usage in the window: unknown, not zero");
+        assert_eq!(m.members[0].session_id, a.id, "most completed turns first");
+    }
+
+    #[test]
+    fn fr_l23_eff_interrupted_only_session_has_neither_successes_nor_failures() {
+        use crate::events::TurnOutcome::Interrupted;
+        let store = Store::open_in_memory().unwrap();
+        let c = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "c").unwrap();
+        let now = 1_793_664_000_000 + 3 * DAY_MS;
+        put(&store, &c.id, &ended(Interrupted), now - DAY_MS);
+        put(&store, &c.id, &ended(Interrupted), now - 1_000);
+        let m = store.member_usage(&local_window(now, 7, "UTC").unwrap()).unwrap();
+        let rc = member(&m, &c.id).unwrap();
+        assert_eq!((rc.completed, rc.failed, rc.interrupted), (0, 0, 2));
+    }
+
+    #[test]
+    fn fr_l23_eff_archived_sessions_are_left_out() {
+        use crate::events::TurnOutcome::Completed;
+        let store = Store::open_in_memory().unwrap();
+        let kind = crate::agents::AgentKind::Scripted;
+        let kept = store.create_session("p", kind, "/", None, "kept").unwrap();
+        let gone = store.create_session("p", kind, "/", None, "gone").unwrap();
+        let now = 1_793_664_000_000 + 3 * DAY_MS;
+        put(&store, &kept.id, &ended(Completed), now - 1_000);
+        put(&store, &gone.id, &ended(Completed), now - 1_000);
+        put(&store, &gone.id, &ended(Completed), now - 2_000);
+        store
+            .update_session_meta(&gone.id, &crate::store::SessionPatch { archived: Some(true), ..Default::default() })
+            .unwrap();
+        let m = store.member_usage(&local_window(now, 7, "UTC").unwrap()).unwrap();
+        let ids: Vec<&str> = m.members.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, [kept.id.as_str()]);
+    }
+
+    #[test]
+    fn fr_l23_eff_members_are_ordered_by_completed_turns_and_all_listed() {
+        use crate::events::TurnOutcome::{Completed, Failed};
+        let store = Store::open_in_memory().unwrap();
+        let now = 1_793_664_000_000 + 3 * DAY_MS;
+        let mut ids = Vec::new();
+        // Eight members with 1..=8 completed turns, created in ascending order.
+        for n in 1..=8 {
+            let s = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "m").unwrap();
+            for i in 0..n {
+                put(&store, &s.id, &ended(Completed), now - 1_000 - i);
+            }
+            put(&store, &s.id, &ended(Failed), now - 10_000);
+            ids.push(s.id);
+        }
+        let m = store.member_usage(&local_window(now, 7, "UTC").unwrap()).unwrap();
+        // Every member is listed (the success rate over all of them needs each); the client
+        // shows the first six.
+        assert_eq!(m.members.len(), 8);
+        let got: Vec<u64> = m.members.iter().map(|r| r.completed).collect();
+        assert_eq!(got, [8, 7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(m.members[0].session_id, ids[7]);
+        assert!(m.members.iter().all(|r| r.failed == 1));
+    }
+
+    #[test]
+    fn fr_l23_eff_unknown_zone_is_refused_and_a_midnight_gap_still_has_a_start() {
+        let now = 1_793_664_000_000;
+        let e = local_window(now, 7, "Mars/Olympus").unwrap_err();
+        assert!(e.contains("Mars/Olympus"), "{e}");
+        assert!(local_window(now, 7, "").is_err());
+        // America/Santiago moves its clocks at midnight (2026-09-06 00:00 does not exist there).
+        let w = local_window(1_788_696_000_000, 1, "America/Santiago").unwrap();
+        assert_eq!(w.from, "2026-09-06");
+        // The day starts at 01:00 -03, the instant midnight -04 would have been.
+        assert_eq!(w.start_ms, 1_788_667_200_000);
     }
 
     #[test]

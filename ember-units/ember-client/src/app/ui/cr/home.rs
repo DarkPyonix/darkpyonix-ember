@@ -6,9 +6,9 @@
 //!
 //! The decisions (harnesses, models, modes, the selection rules, KPIs, counts, ring and bar
 //! arithmetic) are `ui::home`'s plain functions, used as they are. Only numbers the client
-//! holds are shown; computer load comes from `GET /api/computers/load` (FR-X7a); what the server
-//! cannot report yet (approval wait, per-member efficiency) is a tile that says "준비 중입니다",
-//! never an estimate.
+//! holds are shown; computer load comes from `GET /api/computers/load` (FR-X7a) and per-member
+//! efficiency from `GET /api/usage/members` (FR-L23.2); what the server cannot report yet
+//! (approval wait) is a tile that says "준비 중입니다", never an estimate.
 
 #![allow(non_snake_case)]
 
@@ -262,10 +262,10 @@ pub fn bar_heights(values: &[u64], max_h: f32) -> Vec<f32> {
 }
 
 /// The tone of a KPI's note: a waiting count is good news, failures and waiting-now are not
-/// when they are above zero.
-pub fn note_tone(index: usize, counts: &StatusCounts) -> PillTone {
+/// when they are above zero. `failed` is the failed turns of the 성공률 window (FR-L23.2).
+pub fn note_tone(index: usize, counts: &StatusCounts, failed: u64) -> PillTone {
     match index {
-        2 if counts.failed > 0 => PillTone::Red,
+        2 if failed > 0 => PillTone::Red,
         3 if counts.waiting > 0 => PillTone::Red,
         _ => PillTone::Green,
     }
@@ -2035,7 +2035,14 @@ fn Suggestions(c: &Composer, width_dp: f32) {
 fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on_close: impl FnMut() + 'static) {
     let week = services().client.read(|s| weekday_usage(s, now_ms()));
     let p = ember_theme().palette;
-    let k = kpis(&d.counts, d.online, d.computers);
+    // The 성공률 KPI and the 팀원별 효율 tile read one answer (FR-L23.2).
+    let _requested = remember(|| {
+        crate::app::bridge::request_members_usage();
+        0u8
+    });
+    let eff = ui.live.members_usage.get();
+    let k = kpis(&d.counts, d.online, d.computers, &eff);
+    let window_failed = crate::app::ui::home::window_turns(&eff).map(|(_, failed)| failed).unwrap_or(0);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             // On a phone the mark sits at the head's left (`.hm-sh{padding:14px 52px}`).
@@ -2054,7 +2061,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
                 DashClose(on_close);
             }
         }) };
-        KpiStrip(&k, &d.counts, l);
+        KpiStrip(&k, &d.counts, window_failed, l);
         let stacked = !l.wide;
         // The trend's chart is a fixed-width canvas: the card's inner width.
         let chart_w = if l.wide { content_w * 8.0 / 12.0 - GAP_CARD - 2.0 * PAD_CARD_H } else { content_w - 2.0 * PAD_CARD_H }.max(200.0);
@@ -2067,7 +2074,7 @@ fn Dashboard(d: &Dash, ui: &SharedUi, l: Layout, content_w: f32, phone: bool, on
             (7.0, Box::new(|| HarnessTile(&d.harness, &week, ui, usage_w))),
             (5.0, Box::new(|| CrewTile(&d.crew, d.online, d.computers, ui, content_w * 5.0 / 12.0))),
         ]);
-        Unavailable(ICON_ZAP, "팀원별 효율");
+        EffTile(&eff, ui, l);
         // Three small tiles: in a row when wide, success beside wait up to 900, else stacked.
         if l.wide {
             EqualRow(GAP_CARD, vec![
@@ -2112,13 +2119,13 @@ pub const KPI_SMALL: (Fs, Weight) = (Fs::Md, Weight::Medium);
 pub const KPI_SMALL_GAP: f32 = 2.0;
 
 /// `.hm-kpis`: label, the number with its unit and note pill; a 1 px rule between the columns.
-fn KpiStrip(k: &[Kpi; 4], counts: &StatusCounts, l: Layout) {
+fn KpiStrip(k: &[Kpi; 4], counts: &StatusCounts, failed: u64, l: Layout) {
     let cells: Vec<Part> = k
         .iter()
         .enumerate()
         .map(|(i, kpi)| -> Part {
             let first_in_line = i % l.kpi_cols == 0;
-            Box::new(move || KpiCell(kpi, note_tone(i, counts), !first_in_line))
+            Box::new(move || KpiCell(kpi, note_tone(i, counts, failed), !first_in_line))
         })
         .collect();
     Cols(l.kpi_cols, SP[4], cells);
@@ -2160,9 +2167,74 @@ fn KpiCell(kpi: &Kpi, tone: PillTone, rule: bool) {
 }
 
 /// A tile for what the server does not report yet: the title and "준비 중입니다".
-/// TODO(server, FR-U7): approval wait and per-member efficiency.
+/// TODO(server, FR-U7): approval wait.
 fn Unavailable(icon: &'static str, title: &str) {
     UnavailableFill(icon, title, false);
+}
+
+/// 팀원별 효율 (`.hm-eff`, `hmEff`, FR-L23.2): per member of the last 7 days in the device's
+/// zone, its character and name, its completed turns as a bar in its harness colour, its tokens
+/// per completed turn (토큰/작업) and a ring with its success rate; at most six, in three, two or
+/// one columns (`.hm-effg`). Every number is the server's; each row opens its conversation.
+fn EffTile(eff: &usage::Load<crate::core::api::MembersUsage>, ui: &SharedUi, l: Layout) {
+    use crate::app::ui::home::{eff_caption, eff_rows, eff_status_text, EFF_TITLE};
+    let p = ember_theme().palette;
+    let _ = ui.live.launcher.get();
+    let rows = match eff {
+        usage::Load::Ready(m) => services().client.read(|s| eff_rows(s, m)),
+        _ => Vec::new(),
+    };
+    let caption = eff_caption(services().demo.is_some());
+    Tile(|| {
+        CardHead(ICON_ZAP, EFF_TITLE, || {
+            Label(&caption, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+        });
+        if let Some(text) = eff_status_text(eff) {
+            Label(text, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+            if matches!(eff, usage::Load::Failed(_)) {
+                AppButton(usage::RETRY, None, ButtonKind::Default, true, true, false, crate::app::bridge::request_members_usage);
+            }
+        }
+        Cols(l.eff_cols, SP[2], rows.iter().map(|r| -> Part {
+            Box::new(move || EffRowView(r, ui))
+        }).collect());
+    });
+}
+
+/// One member of [`EffTile`] (`.hm-er`): the 30 dp character, the name with 토큰/작업 at the
+/// right, the bar with the completed count after it, and the 40 dp success ring.
+fn EffRowView(r: &crate::app::ui::home::EffRow, ui: &SharedUi) {
+    use crate::app::ui::home::{eff_ring_text, eff_tokens_text};
+    let p = ember_theme().palette;
+    let (u, id) = (ui.clone(), r.session_id.clone());
+    Clickable(Modifier::new().fill_max_width(), Alignment::CenterStart, move || u.open_conversation(&id), || {
+        { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(8.0), {
+            super::characters::Character(&r.agent, false, 30.0, &r.name, &r.project, super::characters::CharState::Idle, None);
+            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), {
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1))) };
+                    Label(&eff_tokens_text(&r.tokens_per_task), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+                // `.hm-ebar`: the bar as long as its share of the most completed, the count after it.
+                { use ::compose_rust::ui::Row; Row!(spacing = 8.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    if r.bar > 0.0 {
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(r.bar).height(10.0).background(paint(vendor_color(usage::Vendor::of(&r.agent), p))).shape_role(ShapeRole::Full)) };
+                    }
+                    Label(&r.completed.to_string(), Fs::Xs, Weight::Semibold, None, Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0 - r.bar + 0.001)) };
+                }) };
+            }) };
+            // `.mini-ring`: the success rate, with no value when the member neither completed nor
+            // failed a turn (interrupted turns count in neither).
+            { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(40.0, 40.0).label(&eff_ring_text(r.success)), {
+                let frac = r.success.map(|v| v as f32 / 100.0).unwrap_or(0.0);
+                ring_image(40.0, 5.0, &[(p.green.strong.to_argb(), frac)]);
+                if let Some(v) = r.success {
+                    Label(&v.to_string(), Fs::Sm, Weight::Semibold, None, Some(1));
+                }
+            }) };
+        }) };
+    });
 }
 
 /// `.hm-load` (FR-X7a): per computer its name with a status dot, the CPU and memory meters and
@@ -2966,11 +3038,37 @@ mod tests {
     #[test]
     fn fr_l23_kpi_notes_turn_red_only_for_failures_and_waiting() {
         let none = StatusCounts::default();
-        assert_eq!(note_tone(2, &none), PillTone::Green);
+        assert_eq!(note_tone(2, &none, 0), PillTone::Green);
         let bad = StatusCounts { failed: 1, waiting: 2, ..Default::default() };
-        assert_eq!(note_tone(0, &bad), PillTone::Green);
-        assert_eq!(note_tone(2, &bad), PillTone::Red);
-        assert_eq!(note_tone(3, &bad), PillTone::Red);
+        assert_eq!(note_tone(0, &bad, 1), PillTone::Green);
+        assert_eq!(note_tone(2, &bad, 1), PillTone::Red);
+        assert_eq!(note_tone(3, &bad, 0), PillTone::Red);
+        // The 성공률 note follows the window's failed turns (FR-L23.2), not failed sessions.
+        assert_eq!(note_tone(2, &bad, 0), PillTone::Green);
+    }
+
+    #[test]
+    fn fr_l23_eff_tile_replaces_the_unavailable_tile_and_its_server_marker() {
+        let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("Unavailable(ICON_ZAP, ", "\"팀원별 효율\")")), "no 준비 중 efficiency tile");
+        assert!(!production.contains(concat!("approval wait and per-member", " efficiency")), "no TODO(server) for efficiency");
+        assert!(!production.contains(concat!("(approval wait, per-member", " efficiency) is a tile")));
+        // One tile above the layout branches, so every layout (wide, mid, narrow) draws it.
+        let dash = production.split("fn Dashboard(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert_eq!(dash.matches("EffTile(&eff, ui, l);").count(), 1);
+        let branches = dash.split("EffTile(&eff, ui, l);").nth(1).unwrap();
+        assert!(branches.contains("if l.wide") && branches.contains("l.pair_mid"));
+        // The KPI and the tile read the same answer.
+        assert!(dash.contains("kpis(&d.counts, d.online, d.computers, &eff)"));
+        // The tile names the window and the 토큰/작업 slot, in the device's columns.
+        let tile = production.split("fn EffTile(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(tile.contains("eff_caption(") && tile.contains("Cols(l.eff_cols"));
+        let row = production.split("fn EffRowView(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(row.contains("eff_tokens_text(&r.tokens_per_task)"));
+        assert!(row.contains("vendor_color(usage::Vendor::of(&r.agent)"));
+        assert!(row.contains("open_conversation"));
+        assert!(crate::app::ui::home::eff_caption(false).contains("최근 7일"));
+        assert!(crate::app::ui::home::eff_tokens_text("1").starts_with("토큰/작업"));
     }
 
     fn texts(batch: &[Mutation<'_>]) -> Vec<String> {

@@ -270,6 +270,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/transfers/{id}/resume", Token),
     ("GET", "/api/transfers/{id}/resume-offset/{file}", Token),
     ("GET", "/api/usage", Token),
+    ("GET", "/api/usage/members", Token),
     ("GET", "/api/usage/summary", Token),
     ("GET", "/api/whoami", Token),
     ("GET", "/auth/callback", Exempt),

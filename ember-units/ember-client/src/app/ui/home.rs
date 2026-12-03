@@ -10,6 +10,8 @@
 //! client's state yet (FR-U7 has no endpoint), so those tiles say [`UNAVAILABLE`] and carry a
 //! TODO, never an estimate.
 
+use crate::app::ui::usage::Load;
+use crate::core::api::{MemberUsageRow, MembersUsage};
 use crate::core::wire::DailyUsage;
 use crate::core::state::{LauncherStatus, Reachability, State};
 
@@ -1098,10 +1100,14 @@ pub fn kpi_value_parts(kpi: &Kpi) -> (String, String) {
 }
 
 /// The four KPIs: running members, online computers, success rate, approval wait.
+/// The success rate is the 팀원별 효율 rule over every member of the window (FR-L23.2):
+/// completed turns over completed plus failed turns of the last 7 days, interrupted turns in
+/// neither ([`window_turns`]).
 /// Approval wait shows how many are waiting now (the client has that) but not the median
 /// (TODO(server): no approval timing in the client's state).
-pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] {
-    let success = success_percent(counts.done + counts.unread, counts.failed);
+pub fn kpis(counts: &StatusCounts, online: usize, computers: usize, eff: &Load<MembersUsage>) -> [Kpi; 4] {
+    let turns = window_turns(eff);
+    let success = turns.and_then(|(ok, failed)| success_percent(ok as usize, failed as usize).map(|p| (p, failed)));
     [
         Kpi {
             label: "실행 중 팀원",
@@ -1118,18 +1124,18 @@ pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] 
             available: true,
         },
         match success {
-            Some(p) => Kpi {
+            Some((p, failed)) => Kpi {
                 label: "성공률",
                 value: p.to_string(),
                 unit: "%",
-                note: Some(format!("실패 {}", counts.failed)),
+                note: Some(format!("{EFF_WINDOW} 실패 {failed}")),
                 available: true,
             },
             None => Kpi {
                 label: "성공률",
                 value: "집계 전".to_string(),
                 unit: "",
-                note: Some("끝난 세션이 없습니다".to_string()),
+                note: Some(eff_status_text(eff).unwrap_or(EFF_NO_OUTCOME).to_string()),
                 available: false,
             },
         },
@@ -1141,6 +1147,143 @@ pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] 
             available: false,
         },
     ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// 팀원별 효율 (FR-L23.2)
+// ---------------------------------------------------------------------------------------------
+
+/// The 팀원별 효율 tile's title (`hmEff`).
+pub const EFF_TITLE: &str = "팀원별 효율";
+/// The window, as the tile and the 성공률 KPI name it: the last 7 days in the user's zone.
+pub const EFF_WINDOW: &str = "최근 7일";
+/// Days in the window the client asks for.
+pub const EFF_DAYS: u32 = 7;
+/// The slot beside each member's name: its tokens per completed turn (no cost while FR-U7
+/// prices nothing).
+pub const EFF_TOKENS_LABEL: &str = "토큰/작업";
+/// Rows the tile shows at most.
+pub const EFF_MAX_ROWS: usize = 6;
+/// What the tile and the KPI say when no member ended a turn in the window.
+pub const EFF_NONE: &str = "최근 7일 끝난 작업이 없습니다";
+/// What the 성공률 KPI says when the window's turns were all interrupted: no success rate.
+pub const EFF_NO_OUTCOME: &str = "최근 7일 완료나 실패한 작업이 없습니다";
+
+/// One row of the 팀원별 효율 tile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffRow {
+    pub session_id: String,
+    /// The member's name (its session title), or its id when the client does not hold it.
+    pub name: String,
+    pub project: String,
+    /// The harness (`claude-code`, `codex`, ...): the character and the bar's colour.
+    pub agent: String,
+    /// Completed turns: the bar's number.
+    pub completed: u64,
+    /// The bar's length, completed turns over the most any shown row completed (0..=1).
+    pub bar: f32,
+    /// Tokens per completed turn in the FR-U7 compact format, or [`crate::app::ui::usage::UNKNOWN`]
+    /// when the harness reported no usage in the window.
+    pub tokens_per_task: String,
+    /// Completed over completed plus failed, in percent; `None` (no ring value) without either.
+    pub success: Option<u32>,
+}
+
+/// The tile's rows: the members of the window, most completed turns first, at most
+/// [`EFF_MAX_ROWS`]. Names come from the client's sessions; the counts only from the server.
+pub fn eff_rows(state: &State, m: &MembersUsage) -> Vec<EffRow> {
+    let mut members: Vec<&MemberUsageRow> = m.members.iter().collect();
+    members.sort_by(|a, b| b.completed.cmp(&a.completed).then_with(|| a.session_id.cmp(&b.session_id)));
+    members.truncate(EFF_MAX_ROWS);
+    let most = members.iter().map(|r| r.completed).max().unwrap_or(0);
+    members
+        .into_iter()
+        .map(|r| {
+            let session = state.session(&r.session_id);
+            let (name, project) = match &session {
+                Some(v) => (v.record.title.clone(), v.record.project.clone()),
+                None => (r.session_id.clone(), String::new()),
+            };
+            EffRow {
+                session_id: r.session_id.clone(),
+                name,
+                project,
+                agent: r.agent.clone(),
+                completed: r.completed,
+                bar: if most == 0 { 0.0 } else { r.completed as f32 / most as f32 },
+                tokens_per_task: tokens_per_task(r),
+                success: success_percent(r.completed as usize, r.failed as usize),
+            }
+        })
+        .collect()
+}
+
+/// A member's tokens per completed turn: [`crate::app::ui::usage::UNKNOWN`] when its harness
+/// reported no usage in the window, "0" when it completed no turn.
+pub fn tokens_per_task(r: &MemberUsageRow) -> String {
+    use crate::app::ui::usage::{format_compact, UNKNOWN};
+    if !r.reported {
+        return UNKNOWN.to_string();
+    }
+    if r.completed == 0 {
+        return "0".to_string();
+    }
+    format_compact((r.total_tokens as f64 / r.completed as f64).round() as u64)
+}
+
+/// Completed and failed turns of every member in the window; `None` until the server answered.
+pub fn window_turns(eff: &Load<MembersUsage>) -> Option<(u64, u64)> {
+    match eff {
+        Load::Ready(m) => Some(m.members.iter().fold((0, 0), |(ok, failed), r| (ok + r.completed, failed + r.failed))),
+        _ => None,
+    }
+}
+
+/// What the tile says instead of rows: loading, failed, or no member in the window. `None` when
+/// there are rows.
+pub fn eff_status_text(eff: &Load<MembersUsage>) -> Option<&'static str> {
+    use crate::app::ui::usage::{FAILED, LOADING};
+    match eff {
+        Load::Loading => Some(LOADING),
+        Load::Failed(_) => Some(FAILED),
+        Load::Ready(m) if m.members.is_empty() => Some(EFF_NONE),
+        Load::Ready(_) => None,
+    }
+}
+
+/// The tile's caption: the window and what the bar counts, marked 예시 in the demo.
+pub fn eff_caption(demo: bool) -> String {
+    if demo {
+        format!("{EFF_WINDOW} · 완료 작업 (예시)")
+    } else {
+        format!("{EFF_WINDOW} · 완료 작업")
+    }
+}
+
+/// The 토큰/작업 slot: the label and the member's tokens per completed turn.
+pub fn eff_tokens_text(tokens_per_task: &str) -> String {
+    format!("{EFF_TOKENS_LABEL} {tokens_per_task}")
+}
+
+/// The member's ring as text, for its accessible name and the number inside the ring.
+pub fn eff_ring_text(success: Option<u32>) -> String {
+    match success {
+        Some(p) => format!("성공률 {p}%"),
+        None => "성공률 집계 전".to_string(),
+    }
+}
+
+/// The device's IANA time zone, which the window is counted in. A device whose zone cannot be
+/// read, or names one the time zone database does not know, counts in UTC.
+pub fn local_time_zone() -> String {
+    zone_or_utc(iana_time_zone::get_timezone().ok())
+}
+
+/// `zone` when it is a known IANA name, otherwise `UTC`.
+pub fn zone_or_utc(zone: Option<String>) -> String {
+    zone.map(|z| z.trim().to_string())
+        .filter(|z| z.parse::<chrono_tz::Tz>().is_ok())
+        .unwrap_or_else(|| "UTC".to_string())
 }
 
 /// One bar of the usage-by-harness tile: sessions per harness. This is a session count, not
@@ -2290,6 +2433,27 @@ mod tests {
         assert_eq!(c.total(), 8);
     }
 
+    /// The window's answer with `(completed, failed, interrupted)` per member `m<i>`.
+    fn window(rows: &[(u64, u64, u64)]) -> Load<MembersUsage> {
+        Load::Ready(MembersUsage {
+            from: "2026-11-04".into(),
+            to: "2026-11-10".into(),
+            members: rows
+                .iter()
+                .enumerate()
+                .map(|(i, &(completed, failed, interrupted))| MemberUsageRow {
+                    session_id: format!("m{i}"),
+                    agent: "codex".into(),
+                    completed,
+                    failed,
+                    interrupted,
+                    total_tokens: completed * 1_000,
+                    reported: true,
+                })
+                .collect(),
+        })
+    }
+
     #[test]
     fn fr_l23_kpis_use_only_what_the_client_has() {
         let c = StatusCounts {
@@ -2299,7 +2463,7 @@ mod tests {
             failed: 1,
             ..Default::default()
         };
-        let k = kpis(&c, 2, 3);
+        let k = kpis(&c, 2, 3, &window(&[(3, 1, 0)]));
         assert_eq!((k[0].value.as_str(), k[0].unit), ("2", "명"));
         assert_eq!(k[0].note.as_deref(), Some("대기 1"));
         assert_eq!(k[1].value, "2/3");
@@ -2313,10 +2477,139 @@ mod tests {
 
     #[test]
     fn fr_l23_success_rate_with_nothing_ended_is_unavailable_not_zero() {
-        let k = kpis(&StatusCounts::default(), 0, 0);
+        let k = kpis(&StatusCounts::default(), 0, 0, &window(&[]));
         assert!(!k[2].available);
         assert_ne!(k[2].value, "0");
         assert_eq!(k[1].value, "0/0");
+        assert_eq!(k[2].note.as_deref(), Some(EFF_NONE));
+        // Before the answer the KPI says it is loading, not that nothing ended.
+        let k = kpis(&StatusCounts::default(), 0, 0, &Load::Loading);
+        assert!(!k[2].available);
+        assert_eq!(k[2].note.as_deref(), Some(crate::app::ui::usage::LOADING));
+    }
+
+    #[test]
+    fn fr_l23_eff_kpi_is_completed_over_completed_and_failed_of_every_member() {
+        // Session statuses no longer decide it: three failed sessions, but the window's turns
+        // are 20 completed and 5 failed over eight members, two of them beyond the tile's six.
+        let c = StatusCounts { failed: 3, ..Default::default() };
+        let rows = [(5, 1, 9), (4, 1, 0), (3, 0, 0), (3, 1, 0), (2, 0, 0), (1, 1, 0), (1, 0, 0), (1, 1, 4)];
+        let eff = window(&rows);
+        let k = kpis(&c, 0, 0, &eff);
+        assert_eq!(window_turns(&eff), Some((20, 5)));
+        assert_eq!((k[2].value.as_str(), k[2].unit), ("80", "%"));
+        assert_eq!(k[2].note.as_deref(), Some("최근 7일 실패 5"));
+        // Interrupted turns count in neither: only interrupted turns give no rate.
+        let k = kpis(&c, 0, 0, &window(&[(0, 0, 3)]));
+        assert!(!k[2].available);
+        assert_eq!(k[2].note.as_deref(), Some(EFF_NO_OUTCOME));
+    }
+
+    #[test]
+    fn fr_l23_eff_rows_are_most_completed_first_and_at_most_six() {
+        use crate::core::state::Input;
+        use crate::core::wire::{SessionRecord, SessionStatus};
+        let mut s = State::new();
+        s.apply(Input::SessionsLoaded(vec![SessionRecord {
+            id: "m7".into(),
+            project: "ember".into(),
+            agent: "claude-code".into(),
+            cwd: "/w".into(),
+            model: None,
+            native_id: None,
+            status: SessionStatus::Finished,
+            title: "리뷰어".into(),
+            created_at: 0,
+            updated_at: 0,
+            last_seq: 0,
+            account_id: None,
+            account_reason: None,
+            pinned: false,
+            archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
+        }]));
+        // m7 completed the most; the server's order is not trusted.
+        let Load::Ready(m) = window(&[(1, 0, 0), (2, 1, 0), (3, 0, 0), (4, 0, 0), (5, 0, 0), (6, 0, 0), (0, 0, 2), (8, 2, 0)]) else {
+            unreachable!()
+        };
+        let rows = eff_rows(&s, &m);
+        assert_eq!(rows.len(), EFF_MAX_ROWS);
+        let ids: Vec<&str> = rows.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, ["m7", "m5", "m4", "m3", "m2", "m1"]);
+        assert_eq!((rows[0].name.as_str(), rows[0].project.as_str()), ("리뷰어", "ember"));
+        assert_eq!(rows[1].name, "m5", "a member the client does not hold is named by its id");
+        assert_eq!(rows[0].completed, 8);
+        assert_eq!(rows[0].bar, 1.0);
+        assert_eq!(rows[5].bar, 2.0 / 8.0);
+        assert_eq!(rows[0].success, Some(80));
+        assert_eq!(rows[4].success, Some(100));
+        assert_eq!(rows[5].success, Some(67));
+        assert_eq!(rows[0].tokens_per_task, "1.0K");
+    }
+
+    #[test]
+    fn fr_l23_eff_member_with_only_interrupted_turns_has_no_ring_value() {
+        let Load::Ready(m) = window(&[(0, 0, 3)]) else { unreachable!() };
+        let rows = eff_rows(&State::new(), &m);
+        assert_eq!(rows[0].success, None);
+        assert_eq!(rows[0].bar, 0.0);
+        assert_eq!(eff_ring_text(rows[0].success), "성공률 집계 전");
+        assert_eq!(eff_ring_text(Some(93)), "성공률 93%");
+        // A member that only failed has a ring value of 0, not none.
+        assert_eq!(success_percent(0, 2), Some(0));
+    }
+
+    #[test]
+    fn fr_l23_eff_tokens_per_task_is_unknown_without_a_report() {
+        let mut r = MemberUsageRow { session_id: "a".into(), completed: 4, total_tokens: 164_000, reported: true, ..Default::default() };
+        assert_eq!(tokens_per_task(&r), "41.0K");
+        assert_eq!(eff_tokens_text(&tokens_per_task(&r)), "토큰/작업 41.0K");
+        r.reported = false;
+        assert_eq!(tokens_per_task(&r), crate::app::ui::usage::UNKNOWN);
+        assert_eq!(eff_tokens_text(&tokens_per_task(&r)), "토큰/작업 알 수 없음");
+        // No cost in the slot while FR-U7 prices nothing.
+        assert!(!eff_tokens_text(&tokens_per_task(&r)).contains('$'));
+    }
+
+    #[test]
+    fn fr_l23_eff_caption_names_the_window_and_marks_the_demo() {
+        assert_eq!(EFF_WINDOW, "최근 7일");
+        assert_eq!(EFF_DAYS, 7);
+        assert_eq!(EFF_TOKENS_LABEL, "토큰/작업");
+        assert!(eff_caption(false).starts_with("최근 7일"));
+        assert!(!eff_caption(false).contains("예시"));
+        assert!(eff_caption(true).contains("예시"));
+    }
+
+    #[test]
+    fn fr_l23_eff_states_say_why_there_are_no_rows() {
+        use crate::app::ui::usage::{FAILED, LOADING};
+        assert_eq!(eff_status_text(&Load::Loading), Some(LOADING));
+        assert_eq!(eff_status_text(&Load::Failed("x".into())), Some(FAILED));
+        assert_eq!(eff_status_text(&window(&[])), Some(EFF_NONE));
+        assert_eq!(eff_status_text(&window(&[(1, 0, 0)])), None);
+        assert_eq!(window_turns(&Load::Loading), None);
+    }
+
+    #[test]
+    fn fr_l23_eff_zone_is_the_devices_iana_name_or_utc() {
+        assert_eq!(zone_or_utc(Some("Asia/Seoul".into())), "Asia/Seoul");
+        assert_eq!(zone_or_utc(Some(" Europe/Berlin ".into())), "Europe/Berlin");
+        assert_eq!(zone_or_utc(Some("Mars/Olympus".into())), "UTC");
+        assert_eq!(zone_or_utc(None), "UTC");
+        assert!(local_time_zone().parse::<chrono_tz::Tz>().is_ok());
+    }
+
+    #[test]
+    fn fr_l23_eff_demo_figures_follow_the_mockup_and_are_marked() {
+        let sessions: Vec<(String, String)> =
+            (1..=7).map(|i| (format!("demo-s{i}"), "claude-code".to_string())).collect();
+        let m = crate::app::demo::members_usage(crate::app::demo::now_ms(), &sessions);
+        let tasks: Vec<u64> = m.members.iter().map(|r| r.completed).collect();
+        assert_eq!(tasks, [14, 11, 9, 8, 7, 5]);
+        let rows = eff_rows(&State::new(), &m);
+        assert_eq!(rows[5].tokens_per_task, crate::app::ui::usage::UNKNOWN);
+        assert!(eff_caption(true).contains("예시"));
     }
 
     #[test]
@@ -2453,7 +2746,7 @@ mod tests {
             }
         }
         let c = StatusCounts::default();
-        for k in kpis(&c, 0, 0) {
+        for k in kpis(&c, 0, 0, &Load::Loading).into_iter().chain(kpis(&c, 0, 0, &window(&[(0, 0, 1)]))) {
             strings.push(k.label.to_string());
             strings.push(k.value.clone());
             strings.extend(k.note.clone());

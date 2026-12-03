@@ -52,11 +52,10 @@ pub(crate) fn token(name: &str, dark: bool) -> Option<&'static str> {
         let block = &rest[at + open.len()..];
         let end = block.find('}')?;
         for declaration in block[..end].split(';') {
-            if let Some((key, value)) = declaration.split_once(':') {
-                if key.trim() == name {
+            if let Some((key, value)) = declaration.split_once(':')
+                && key.trim() == name {
                     return Some(value.trim());
                 }
-            }
         }
         rest = &block[end..];
     }

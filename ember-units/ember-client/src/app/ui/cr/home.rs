@@ -15,7 +15,7 @@
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Role};
-use compose_rust::{Alignment, Color, DrawList, Paint, IconRole, ShapeRole};
+use compose_rust::{Alignment, Color, DrawList, Paint, ShapeRole};
 
 pub use crate::app::ui::home::{
     apply_suggestion, can_send, computers_line, default_mode, filter_models,
@@ -483,7 +483,7 @@ pub fn HomeScreen() {
     let _ = ui.live.launcher.get();
 
     // The lists are modals; they sit beside the scroller so no parent's spacing counts them.
-    let composer = remember(|| Composer::new());
+    let composer = remember(Composer::new);
     let state = ui.dash.get();
     // At 560 dp and below there is no sidebar, so the mark sits at the top left of Home
     // (`.hm-plogo`) and the dashboard has no close button in its head (the phone menu is there).
@@ -559,7 +559,7 @@ fn DashEffects(ui: &SharedUi, state: DashPull, wheel_gen: &MutableState<u64>, fo
         });
     }
     let open = state.is_open();
-    let (take, pour) = (focus.clone(), poured.clone());
+    let (take, pour) = (focus.clone(), *poured);
     launched_effect(open, move || async move {
         if open {
             take.request();
@@ -589,7 +589,7 @@ fn HomePage(
 ) {
     use crate::app::ui::dash_pull::{pull_allowed, wheel_dp};
     let handler = {
-        let (u, page, gesture, wheel_gen) = (ui.clone(), page.clone(), gesture.clone(), wheel_gen.clone());
+        let (u, page, gesture, wheel_gen) = (ui.clone(), page.clone(), gesture.clone(), *wheel_gen);
         move |e: compose_rust::PointerEvent| {
             let now = now_ms().max(0) as u64;
             let offset = page.offset();
@@ -761,8 +761,8 @@ fn DashLayer(ui: &SharedUi, l: Layout, content_w: f32, pad: f32, phone: bool, fo
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(p.bg)), focus_handle = focus, on_key_down = Some(keys), {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &dash_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
             { use ::compose_rust::ui::Column; Column!(alignment = Alignment::Center, spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad).animated_offset(shift).animated_alpha(fade), {
-                Dashboard(&dash, ui, l, content_w, phone, close.clone());
-                DashFoot(close.clone());
+                Dashboard(&dash, ui, l, content_w, phone, close);
+                DashFoot(close);
             }) };
         }) };
     }) };
@@ -937,19 +937,18 @@ impl Composer {
             cwd,
         };
         let project_name = sel.project.clone();
-        let (ui, busy, attachments) = (ui.clone(), self.busy.clone(), self.attachments.clone());
-        let selection = self.selection.clone();
+        let (ui, busy, attachments) = (ui.clone(), self.busy, self.attachments);
+        let selection = self.selection;
         run_shared(
             async move {
                 let s = services();
                 let rec = s.create_session(&body).await?;
                 let mut note = None;
                 // The demo (#199) has one computer and no node to switch.
-                if let Some(cid) = computer_id.filter(|_| s.demo.is_none()) {
-                    if let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
+                if let Some(cid) = computer_id.filter(|_| s.demo.is_none())
+                    && let Err(e) = s.client.api().switch_computer(&rec.id, &cid).await {
                         note = Some(format!("메인 서버에서 시작했습니다. 컴퓨터를 바꾸지 못했습니다({e})"));
                     }
-                }
                 Ok::<_, String>((rec, note))
             },
             move |r| {
@@ -987,7 +986,7 @@ impl Composer {
         let sel = self.selection.get();
         let open = self.open.get();
         let close = {
-            let o = self.open.clone();
+            let o = self.open;
             move || o.set(None)
         };
         // Wider than 560 the project, model, mode and computer lists are popovers under the
@@ -1005,7 +1004,7 @@ impl Composer {
 
     /// Closing a chip's list: only the open one, so a late dismiss does not close another.
     fn close_pick(&self, pick: Pick) -> impl FnMut() + Clone + 'static {
-        let o = self.open.clone();
+        let o = self.open;
         move || {
             if o.get_untracked() == Some(pick) {
                 o.set(None);
@@ -1030,7 +1029,7 @@ impl Composer {
             .iter()
             .map(|p| PopRow { icon: Some(ICON_FOLDER), title: p.clone(), chosen: *p == sel.project, ..Default::default() })
             .collect();
-        let (selection, list) = (self.selection.clone(), options.clone());
+        let (selection, list) = (self.selection, options.clone());
         PopoverMenuWith(
             self.open.get() == Some(Pick::Project),
             PopMenu { name: super::a11y::PROJECT_PICKER, kind: PopKind::Mode, head: "", sub: None, rows: &rows, align: compose_rust::PopoverAlign::Start },
@@ -1061,7 +1060,7 @@ impl Composer {
             .enumerate()
             .map(|(i, n)| PopRow { icon: Some(ICON_PC), title: n.clone(), chosen: i == at, ..Default::default() })
             .collect();
-        let (selection, list) = (self.selection.clone(), computers.clone());
+        let (selection, list) = (self.selection, computers.clone());
         PopoverMenuWith(
             self.open.get() == Some(Pick::Computer),
             PopMenu { name: super::a11y::COMPUTER_PICKER, kind: PopKind::Mode, head: "", sub: None, rows: &rows, align: compose_rust::PopoverAlign::Start },
@@ -1079,7 +1078,7 @@ impl Composer {
 
     /// Closing the permission picker also withdraws a waiting bypass confirmation.
     fn dismiss_mode(&self) -> impl FnMut() + Clone + 'static {
-        let (o, pending) = (self.open.clone(), self.mode_pending.clone());
+        let (o, pending) = (self.open, self.mode_pending);
         move || {
             pending.set(None);
             if o.get_untracked() == Some(Pick::Mode) {
@@ -1145,7 +1144,7 @@ impl Composer {
     /// search and the default active row, as the mockup's `open()` does (the search field is
     /// new each time it opens).
     fn close_model(&self) -> impl FnMut() + Clone + 'static {
-        let (o, f, q, a) = (self.open.clone(), self.harness_filter.clone(), self.query.clone(), self.model_act.clone());
+        let (o, f, q, a) = (self.open, self.harness_filter, self.query, self.model_act);
         move || {
             f.set(None);
             q.set(String::new());
@@ -1285,13 +1284,11 @@ impl Composer {
             let body_h = if phone { model_sheet_height(window_h) } else { model_popover_height(window_h) - 2.0 };
             let viewport_h = (body_h - SP[1] - MODEL_SEARCH_H - SP[0]).max(0.0);
             compose_rust::runtime::launched_effect((shown, active), move || async move {
-                if shown {
-                    if let Some(idx) = active {
-                        if let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
+                if shown
+                    && let Some(idx) = active
+                        && let Some(target) = model_row_scroll_target(idx, SP[1], row_h, 0.0, scroll.offset(), viewport_h) {
                             scroll.scroll_to(target);
                         }
-                    }
-                }
             });
         }
         let blocks: Vec<Option<&'static str>> = rows.iter().map(|o| harness_block(o.harness, &agents, &limited)).collect();
@@ -1299,7 +1296,7 @@ impl Composer {
         // picker stays open.
         let pick = {
             let (rows, agents, limited) = (rows.clone(), agents.clone(), limited.clone());
-            let (selection, done) = (self.selection.clone(), close.clone());
+            let (selection, done) = (self.selection, close.clone());
             move |i: usize| match model_pick(&rows, i, |h| harness_block(h, &agents, &limited)) {
                 ModelEnter::Choose(o) => {
                     selection.set(selection.get_untracked().with_option(o));
@@ -1338,7 +1335,7 @@ impl Composer {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                             NavIcon(super::shell::ICON_SEARCH_SVG, p.muted.to_argb(), 18.0);
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
-                            let (q, act) = (self.query.clone(), self.model_act.clone());
+                            let (q, act) = (self.query, self.model_act);
                             let enter = {
                                 let pick = pick.clone();
                                 move |_: String| {
@@ -1348,7 +1345,7 @@ impl Composer {
                                 }
                             };
                             let keys = {
-                                let (pick, act) = (pick.clone(), self.model_act.clone());
+                                let (pick, act) = (pick.clone(), self.model_act);
                                 let (n, query_empty) = (rows.len(), query.trim().is_empty());
                                 move |k: compose_rust::KeyEvent| {
                                     let name = match k.key() {
@@ -1785,7 +1782,7 @@ fn ComposerCard(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(w), {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TOGGLE_INSET)) };
-            let selection = c.selection.clone();
+            let selection = c.selection;
             super::components::ChatToggle(sel.chat_mode, move || {
                 let now = selection.get_untracked();
                 selection.set(now.with_chat_mode(now.chat_mode.toggled()));
@@ -1802,7 +1799,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let sel = c.selection.get();
     let (_, computers) = c.live(ui);
     let message = c.typed.get().trim().to_string();
-    let sendable = can_send(&crate::app::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
+    let _sendable = can_send(&crate::app::ui::home::attachment_message(&message, &c.attachments.get()), c.busy.get());
     let placeholder = COMPOSER_PLACEHOLDER.to_string();
     let computer_text = crate::app::ui::home::computer_chip_text(sel.computer.as_deref(), &computers);
     let computer_text = if sel.computer.is_none() { c.local_name(ui) } else { computer_text };
@@ -1810,7 +1807,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
     let model_text = sel.option.chip_label();
     let mode_text = sel.mode.label().to_string();
     let chip = |text: &str, icon: &'static str, pick: Pick, width: ChipWidth| {
-        let open = c.open.clone();
+        let open = c.open;
         // The harness chip shows the harness's own glyph in its colour (`--v-claude` and so on),
         // at every width (design review B11; it was a generic terminal glyph).
         let (icon, tint) = composer_chip_icon(pick, icon, sel.option.harness);
@@ -1832,7 +1829,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
         ComposerChip(spec, move || open.set(Some(pick)));
     };
     let add = || {
-        let open = c.attachment_open.clone();
+        let open = c.attachment_open;
         // `.bigcomposer .attach`: the `plus` icon button named 첨부.
         super::components::IconButton(shell::ICON_PLUS_SVG, super::a11y::ATTACH, true, move || open.set(!open.get_untracked()));
     };
@@ -1852,7 +1849,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 .padding(if l.compact { SP[2] } else { COMPOSER_PAD }), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                 for item in c.attachments.get() {
-                    let attachments = c.attachments.clone();
+                    let attachments = c.attachments;
                     let path = item.path.clone();
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
                         Label(&item.name, Fs::Sm, Weight::Medium, Some(paint(p.text_2)), Some(1));
@@ -1865,7 +1862,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                 }
                 if c.attachment_open.get() {
                     Label(ATTACH_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
-                    let path = c.attachment_path.clone();
+                    let path = c.attachment_path;
                     let add = c.clone();
                     EmberField(FieldOptions {
                         fill_max_width: true,
@@ -1880,7 +1877,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                     let add = c.clone();
                     PickChip("첨부", None, false, false, move || add.add_attachment());
                 }
-                let (typed, ui2, c2) = (c.typed.clone(), ui.clone(), c.clone());
+                let (typed, ui2, c2) = (c.typed, ui.clone(), c.clone());
                 // The field is uncontrolled: it starts from what was typed, and a suggestion chip
                 // puts its text in it through the handle.
                 EmberField(FieldOptions {
@@ -1919,7 +1916,7 @@ fn ComposerBox(c: &Composer, ui: &SharedUi, w: f32, l: Layout) {
                                 }
                                 2 => {
                                     let close = {
-                                        let o = c.open.clone();
+                                        let o = c.open;
                                         move || o.set(None)
                                     };
                                     let one = || chip(text, harness_glyph(sel.option.harness), Pick::Model, width);
@@ -2015,7 +2012,7 @@ fn Suggestions(c: &Composer, width_dp: f32) {
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
                 for (i, text) in line.iter().enumerate() {
                     // `home.js`: the chip's text goes into the field, and the caret with it.
-                    let (typed, field, focus) = (c.typed.clone(), c.field.clone(), c.field_focus.clone());
+                    let (typed, field, focus) = (c.typed, c.field.clone(), c.field_focus.clone());
                     let t = apply_suggestion(&c.typed.get_untracked(), text);
                     SuggestionChip(text, suggestion_icon(row * n + i), move || {
                         field.set_text(&t);
@@ -2258,7 +2255,7 @@ fn TokenTrendTile(ui: &SharedUi, chart_w: f32) {
             }
             for n in [7usize, 14] {
                 RangeToggle(n, days.get() == n, {
-                    let d = days.clone();
+                    let d = days;
                     move || d.set(n)
                 });
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
@@ -2282,7 +2279,7 @@ fn TokenTrendTile(ui: &SharedUi, chart_w: f32) {
                 }) };
             }
         }) };
-        let pick = picked.clone();
+        let pick = picked;
         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(chart_w, H + 1.0), on_pointer = Some((TREND_POINTER_KINDS, move |e: ::compose_rust::PointerEvent| {
                 let day = match e.kind() {
                     compose_rust::PointerKind::Leave | compose_rust::PointerKind::Cancel => None,
@@ -2360,7 +2357,7 @@ fn trend_draw_list(values: &[u64], costs: &[Option<f64>], chart_w: f32, p: &Pale
 /// review 2026-11-14 H4, #849). The pill keeps the 42 dp width of #509.
 fn RangeToggle(n: usize, on: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    let (fill, edge, text) = range_toggle_colors(on, &p);
+    let (fill, edge, text) = range_toggle_colors(on, p);
     Clickable(
         Modifier::new().size(42.0, 28.0).background(paint(fill)).border(1.0, paint(edge)).shape_role(ShapeRole::Full),
         Alignment::Center,
@@ -2532,7 +2529,7 @@ fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f3
         for seg in &day.segs {
             let sh = h * seg.fraction;
             top -= sh;
-            list = list.rect(paint(vendor_color(seg.vendor, &p)), x, top, w, sh, 0.0);
+            list = list.rect(paint(vendor_color(seg.vendor, p)), x, top, w, sh, 0.0);
         }
     }
     if max > 0 {
@@ -2576,7 +2573,7 @@ fn HarnessTile(bars: &[HarnessBar], week: &[WeekDay], ui: &SharedUi, chart_w: f3
                     for &i in row {
                         let e = &model.legend[i];
                         { use ::compose_rust::ui::Row; Row!(spacing = SP[0], alignment = Alignment::CenterStart, {
-                            Dot(vendor_color(e.vendor, &p));
+                            Dot(vendor_color(e.vendor, p));
                             Label(&e.label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
                         }) };
                     }
@@ -2829,7 +2826,6 @@ mod tests {
 
     #[test]
     fn fr_l11_long_chips_leave_the_send_button_its_width() {
-        use compose_rust::schema::PropertyKind;
         let _guard = crate::app::services::test_guard();
         for width in [1440.0, 390.0] {
             let mut host = Host::new(move || Box::new(Recomposer::new(move || {
@@ -3122,7 +3118,7 @@ mod tests {
         // The rail is icon-only (review K3): three 36 dp buttons beside the send circle, none
         // of them a text.
         assert!(!tree.has(Harness::Codex.label()) && !tree.has(Harness::Gemini.label()), "rail entries are glyphs: {:?}", tree.sent);
-        assert!(tree.clickable_squares(MODEL_RAIL_BUTTON) >= Harness::ALL.len() + 1, "three rail buttons and the send circle");
+        assert!(tree.clickable_squares(MODEL_RAIL_BUTTON) > Harness::ALL.len(), "three rail buttons and the send circle");
         assert!(!tree.has("전체"), "the rail has no all entry (mockup v8)");
         assert!(tree.has("Opus 5.5 (높음)") && tree.has("Haiku 5.5 (낮음)"));
         assert!(!tree.has("GPT-5 (높음)"), "only the chosen harness is listed");
@@ -3699,7 +3695,7 @@ mod tests {
         let screen = body("pub fn HomeScreen(");
         assert!(!screen.contains("Dashboard("), "HomeScreen draws no dashboard of its own");
         assert!(screen.contains("if state.is_open() {\n            DashLayer("), "the layer only while open");
-        assert!(body("fn DashLayer(").contains("Dashboard(&dash, ui, l, content_w, phone, close.clone());"));
+        assert!(body("fn DashLayer(").contains("Dashboard(&dash, ui, l, content_w, phone, close);"));
         // The page hands the wheel and a finger to the pull model, and gives up a wheel it took.
         for kind in [compose_rust::PointerKind::Wheel, compose_rust::PointerKind::Down, compose_rust::PointerKind::Move, compose_rust::PointerKind::Up, compose_rust::PointerKind::Cancel] {
             assert!(PULL_POINTER_KINDS.contains(kind), "{kind:?}");
@@ -3855,12 +3851,12 @@ mod design_review_tests {
             let option = model_catalog().into_iter().find(|o| o.harness == harness).expect("harness option");
             let label = option.chip_label();
             let mut host = Host::new(move || {
-                let opt = option.clone();
+                let opt = option;
                 Box::new(Recomposer::new(move || {
                     let c = remember(|| {
                         let c = Composer::new();
                         let mut sel = c.selection.get_untracked();
-                        sel.option = opt.clone();
+                        sel.option = opt;
                         c.selection.set(sel);
                         c
                     });
@@ -3986,8 +3982,8 @@ mod design_review_tests {
     #[test]
     fn fr_l23_range_toggle_chosen_is_ink_and_the_other_outlined() {
         let p = ember_theme().palette;
-        assert_eq!(range_toggle_colors(true, &p), (p.ink, p.ink, p.ink_text));
-        assert_eq!(range_toggle_colors(false, &p), (p.surface, p.line, p.text_2));
+        assert_eq!(range_toggle_colors(true, p), (p.ink, p.ink, p.ink_text));
+        assert_eq!(range_toggle_colors(false, p), (p.surface, p.line, p.text_2));
     }
 
     #[test]

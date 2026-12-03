@@ -168,9 +168,7 @@ impl SearchResults {
 
     /// The line under the fields: how the search stands. `None` before any search.
     pub fn status_text(&self) -> Option<String> {
-        if self.request.is_none() {
-            return None;
-        }
+        self.request.as_ref()?;
         let (n, files) = (self.match_count(), self.file_count());
         let found = if n == 0 { "결과가 없습니다.".to_string() } else { format!("{files}개 파일에서 결과 {n}개를 찾았습니다.") };
         if self.running {

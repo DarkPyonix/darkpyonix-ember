@@ -108,11 +108,10 @@ impl SessionCore {
     /// is the decided answer (`acked`, `out`). A call that returns a value is also reported as a
     /// [`SessionUpdate::ProtocolGap`] (FR-E9).
     fn count_unimplemented(&mut self, r: &IncomingRequest) {
-        if let Some(p) = r.proxy {
-            if matches!(coverage::status(p, &r.method), Some(coverage::Status::Acked | coverage::Status::Out)) {
+        if let Some(p) = r.proxy
+            && matches!(coverage::status(p, &r.method), Some(coverage::Status::Acked | coverage::Status::Out)) {
                 return;
             }
-        }
         let proxy = r.proxy.map_or_else(|| format!("rpc{}", r.rpc_id), str::to_owned);
         let count = self.unimplemented.entry((proxy.clone(), r.method.clone())).or_insert(0);
         *count += 1;

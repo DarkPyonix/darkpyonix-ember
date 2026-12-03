@@ -76,7 +76,12 @@ pub(super) struct CallBody {
 
 pub(super) enum CallRefusal {
     Denied(&'static str),
-    Failed(Response),
+    /// Boxed: a `Response` is large, and the refusal travels in every `authorize` result.
+    Failed(Box<Response>),
+}
+
+fn failed(response: Response) -> CallRefusal {
+    CallRefusal::Failed(Box::new(response))
 }
 
 fn error(status: StatusCode, code: &'static str, msg: &'static str) -> Response {
@@ -112,27 +117,27 @@ async fn decide(State(c): State<Calls>, headers: HeaderMap, Json(body): Json<Cal
     match authorize(&c, &session, body).await {
         Ok(()) => allow(),
         Err(CallRefusal::Denied(code)) => deny(code),
-        Err(CallRefusal::Failed(response)) => response,
+        Err(CallRefusal::Failed(response)) => *response,
     }
 }
 
 pub(super) async fn authorize(c: &Calls, session: &str, body: CallBody) -> Result<(), CallRefusal> {
-    use CallRefusal::{Denied, Failed};
+    use CallRefusal::Denied;
 
     // Before the mode is read, so no change between the read and the wait is missed.
     let mut changes = c.registry.watch_access();
     if !valid_call_id(&body.call) || !valid_name(&body.server) || !valid_name(&body.tool) {
-        return Err(Failed(error(StatusCode::BAD_REQUEST, "bad_request", "Invalid MCP tool call")));
+        return Err(failed(error(StatusCode::BAD_REQUEST, "bad_request", "Invalid MCP tool call")));
     }
     let rec = match c.sessions.store().session(session) {
         Ok(Some(rec)) => rec,
         Ok(None) => return Err(Denied("unavailable")),
-        Err(e) => return Err(Failed(internal(e))),
+        Err(e) => return Err(failed(internal(e))),
     };
     let (entry, mode) = match c.registry.mode_for(&body.server, &rec) {
         Ok(Some(found)) => found,
         Ok(None) => return Err(Denied("unavailable")),
-        Err(e) => return Err(Failed(internal(e))),
+        Err(e) => return Err(failed(internal(e))),
     };
     match mode {
         AccessMode::Allow => return Ok(()),
@@ -150,9 +155,9 @@ pub(super) async fn authorize(c: &Calls, session: &str, body: CallBody) -> Resul
     });
     let mut prompt = match c.sessions.hold_approval(session, &body.call, tool, input, crate::session::HoldEnds::WithRun) {
         Ok(p) => p,
-        Err(HoldError::Taken(_)) => return Err(Failed(error(StatusCode::CONFLICT, "conflict", "This MCP tool call is already waiting"))),
+        Err(HoldError::Taken(_)) => return Err(failed(error(StatusCode::CONFLICT, "conflict", "This MCP tool call is already waiting"))),
         Err(HoldError::NoSession(_)) => return Err(Denied("unavailable")),
-        Err(HoldError::Other(e)) => return Err(Failed(internal(e))),
+        Err(HoldError::Other(e)) => return Err(failed(internal(e))),
     };
     // Held until answered, withdrawn, or the access no longer asks. Whenever the call ends
     // unanswered, `prompt` is dropped here, which withdraws the approval from the session (a
@@ -171,7 +176,7 @@ pub(super) async fn authorize(c: &Calls, session: &str, body: CallBody) -> Resul
         };
         let now = match c.registry.mode_for(&body.server, &rec) {
             Ok(found) => found.map(|(_, mode)| mode),
-            Err(e) => return Err(Failed(internal(e))),
+            Err(e) => return Err(failed(internal(e))),
         };
         return match (now, decision) {
             // The access changed while the call was held: deny answers it as denied, allow

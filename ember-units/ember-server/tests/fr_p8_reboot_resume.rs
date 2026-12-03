@@ -19,10 +19,13 @@ use ember_server::session::{Sessions, RELAUNCH_AT_ONCE};
 use ember_server::store::Store;
 use tokio::sync::mpsc;
 
-/// The scripted agent, recording every start: `(cwd, resume native id)`, in start order.
+/// Every start, `(cwd, resume native id)`, in start order.
+type Starts = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// The scripted agent, recording every start.
 #[derive(Default)]
 struct Recording {
-    starts: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    starts: Starts,
 }
 
 #[async_trait]

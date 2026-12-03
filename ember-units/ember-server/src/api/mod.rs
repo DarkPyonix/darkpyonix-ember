@@ -50,6 +50,7 @@ pub mod ide;
 pub mod ide_extensions;
 pub mod integrations;
 pub mod origin;
+pub mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;

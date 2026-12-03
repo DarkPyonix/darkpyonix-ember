@@ -30,6 +30,8 @@ use RouteClass::{Exempt, OtherDoor, Owner, Token};
 
 /// Every registered route. Sorted by path, then method.
 pub const ROUTES: &[(&str, &str, RouteClass)] = &[
+    ("POST", "/api/a2a/mcp/calls", Exempt),
+    ("DELETE", "/api/a2a/mcp/calls/{call}", Exempt),
     ("POST", "/api/a2a/messages", Exempt),
     ("GET", "/api/a2a/messages/{id}", Exempt),
     ("GET", "/api/a2a/schedules", Exempt),
@@ -241,6 +243,9 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/test-hooks/reap-idle", Token),
     ("POST", "/api/test-hooks/sessions/{id}/events", Token),
     ("GET", "/api/test-hooks/transport", Token),
+    ("GET", "/api/tools", Token),
+    ("POST", "/api/tools/clis", Owner),
+    ("PUT", "/api/tools/{kind}/{id}/access", Owner),
     ("GET", "/api/transfers", Token),
     ("DELETE", "/api/transfers/history", Token),
     ("GET", "/api/transfers/history", Token),

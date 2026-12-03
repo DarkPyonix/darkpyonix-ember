@@ -155,7 +155,7 @@ impl ClaudeCodeAdapter {
         // end of the arguments, never by a positional. It stays right before `--mcp-config=` (or
         // last). Measured on claude 2.1.319 (FR-T12): the call of an MCP tool is denied in `-p`
         // mode without the rule and passes with the exact tool name.
-        let allowed: Vec<&String> = req.allowed_tools.iter().filter(|t| allowed_tool_ok(t)).collect();
+        let allowed: Vec<&String> = req.allowed_tools.iter().filter(|t| allowed_tool_ok(t, &req.mcp_servers)).collect();
         if !allowed.is_empty() {
             args.push("--allowedTools".into());
             args.extend(allowed.into_iter().cloned());
@@ -172,13 +172,21 @@ impl ClaudeCodeAdapter {
     }
 }
 
-/// Whether `tool` may be passed as an `--allowedTools` rule: one exact MCP tool name. A wildcard,
+/// Whether `tool` may be passed as an `--allowedTools` rule: one exact MCP tool name, or
+/// `mcp__<server>__*` (every tool of one server, the form the permissions documentation gives:
+/// "Allow rules accept tool-name globs only after a literal `mcp__<server>__` prefix") for a server
+/// this request registers, which the MCP gateway puts in front of each registry server (FR-S14):
+/// Ember decides each of its calls, so Claude Code need not ask again. Any other wildcard,
 /// whitespace (which would split into several rules) or a non-MCP rule (`Bash`, ...) is refused,
 /// so this field can never widen what the agent may do unasked.
-fn allowed_tool_ok(tool: &str) -> bool {
+fn allowed_tool_ok(tool: &str, servers: &[super::McpServer]) -> bool {
+    let whole_server = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_suffix("__*"))
+        .is_some_and(|server| !server.contains('*') && servers.iter().any(|s| s.name == server));
     let ok = tool.starts_with("mcp__")
         && tool.len() > "mcp__".len()
-        && !tool.contains('*')
+        && (whole_server || !tool.contains('*'))
         && !tool.chars().any(char::is_whitespace);
     if !ok {
         tracing::warn!(len = tool.len(), "ignoring an allowed tool that is not one exact MCP tool name");
@@ -1772,6 +1780,39 @@ mod tests {
         let args = ClaudeCodeAdapter::args(&req);
         let i = args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(args[i..], ["--allowedTools", "mcp__ember-channels__channel_post"]);
+    }
+
+    /// FR-S14: every tool of a server this request registers (the MCP gateway decides its calls)
+    /// is one documented rule, `mcp__<server>__*`; for a server it does not register, or with a
+    /// glob in the server name, the rule never reaches the command line.
+    #[test]
+    fn fr_s14_a_registered_gateway_server_gets_its_whole_server_rule() {
+        let server = |name: &str| crate::agents::McpServer {
+            name: name.into(),
+            command: "/opt/ember/ember-a2a".into(),
+            args: vec!["mcp".into(), "gateway".into(), "id".into(), "--".into(), "gh-mcp".into()],
+            startup_timeout_secs: None,
+            always_load: false,
+            env: Vec::new(),
+        };
+        let req = StartRequest {
+            cwd: ".".into(),
+            mcp_servers: vec![server("github")],
+            allowed_tools: vec![
+                "mcp__github__*".into(),
+                "mcp__other__*".into(),
+                "mcp__git*__*".into(),
+                "mcp__*__*".into(),
+            ],
+            ..Default::default()
+        };
+        let args = ClaudeCodeAdapter::args(&req);
+        let i = args.iter().position(|a| a == "--allowedTools").expect("--allowedTools");
+        assert_eq!(args[i + 1], "mcp__github__*");
+        assert!(args[i + 2].starts_with("--mcp-config="), "{args:?}");
+        for refused in ["mcp__other__*", "mcp__git*__*", "mcp__*__*"] {
+            assert!(!args.iter().any(|a| a == refused), "{refused} reached argv: {args:?}");
+        }
     }
 
     #[cfg(unix)]

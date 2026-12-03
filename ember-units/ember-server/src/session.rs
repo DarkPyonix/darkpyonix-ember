@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, watch, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 
 use crate::agents::catalog::{self, AgentModels};
 use crate::agents::{AgentAdapter, AgentKind, AgentRun, Detected, Probe, StartRequest};
@@ -165,6 +165,56 @@ struct LiveRun {
 }
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The approval id prefix of an approval Ember itself raises and waits for (the MCP gateway's
+/// ask, FR-S14). No adapter knows such an id: [`Sessions::answer`] resolves it here.
+pub const HELD_APPROVAL_PREFIX: &str = "ember-held:";
+
+/// Why [`Sessions::hold_approval`] raised nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum HoldError {
+    #[error("session {0} not found")]
+    NoSession(String),
+    /// An approval with this key is already waiting.
+    #[error("approval {0} is already waiting")]
+    Taken(String),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+/// One held approval: its session and where the answer goes.
+struct HeldApproval {
+    session: String,
+    answer: oneshot::Sender<ApprovalDecision>,
+}
+
+/// A held approval raised by [`Sessions::hold_approval`]. Dropped unanswered (the caller went
+/// away), it is withdrawn from the session.
+pub struct HeldPrompt {
+    sessions: Arc<Sessions>,
+    session: String,
+    approval_id: String,
+    answer: oneshot::Receiver<ApprovalDecision>,
+}
+
+impl HeldPrompt {
+    pub fn approval_id(&self) -> &str {
+        &self.approval_id
+    }
+
+    /// The person's answer; `None` when the approval was withdrawn first (the agent cancelled the
+    /// call, or its run ended). "Allow always" arrives as [`ApprovalDecision::AllowOnce`]: a held
+    /// approval is for one use.
+    pub async fn decision(&mut self) -> Option<ApprovalDecision> {
+        (&mut self.answer).await.ok()
+    }
+}
+
+impl Drop for HeldPrompt {
+    fn drop(&mut self) {
+        self.sessions.withdraw_held(&self.session, &self.approval_id);
+    }
+}
 
 /// Contributes environment variables to an agent process when its session starts.
 pub type StartHook = Arc<dyn Fn(&SessionRecord) -> Vec<(String, String)> + Send + Sync>;
@@ -345,6 +395,8 @@ pub struct Sessions {
     /// Sessions whose interrupted turn is being drained from the agent that outlived the
     /// previous server (FR-S8). While a session is here no agent is started for it.
     draining: std::sync::Mutex<HashSet<String>>,
+    /// Approvals Ember raised itself and waits for, by approval id (FR-S14).
+    held: std::sync::Mutex<HashMap<String, HeldApproval>>,
 }
 
 impl Sessions {
@@ -374,6 +426,7 @@ impl Sessions {
             questions_taken: std::sync::Mutex::new(HashSet::new()),
             mem_limits: std::sync::Mutex::new(HashMap::new()),
             draining: std::sync::Mutex::new(HashSet::new()),
+            held: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -575,6 +628,18 @@ impl Sessions {
     /// Run the run-end hooks for `id`. Called with the `live` lock held (or the session marked
     /// as draining), so no new run of `id` starts meanwhile.
     fn run_ended(&self, id: &str) {
+        // The agent that made a held call is gone, and with it whoever waits for the answer.
+        let held: Vec<String> = self
+            .held
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, h)| h.session == id)
+            .map(|(approval_id, _)| approval_id.clone())
+            .collect();
+        for approval_id in held {
+            self.withdraw_held(id, &approval_id);
+        }
         let hooks: Vec<RunEndHook> = self.run_end_hooks.lock().unwrap().clone();
         for hook in hooks {
             hook(id);
@@ -884,8 +949,18 @@ impl Sessions {
             }
             None => adapter.start(req, tx.clone()).await?,
         };
-        // A rejoined agent may wait on a prompt the previous server stored (FR-S8).
-        let pending = self.pending_approvals(id)?;
+        // A rejoined agent may wait on a prompt the previous server stored (FR-S8). A held
+        // approval is not the agent's: whoever waited for it went with the previous run.
+        let (stale, pending): (Vec<_>, Vec<_>) =
+            self.pending_approvals(id)?.into_iter().partition(|(a, _, _, _)| a.starts_with(HELD_APPROVAL_PREFIX));
+        for (approval_id, _, _, _) in stale {
+            if !self.held.lock().unwrap().contains_key(&approval_id) {
+                // The agent already runs: a failed write must not leave it without its session.
+                if let Err(e) = self.record(id, &AgentEvent::PromptWithdrawn { prompt_id: approval_id }) {
+                    tracing::warn!(session = %id, "withdrawing a stale held approval failed: {e:#}");
+                }
+            }
+        }
         if !pending.is_empty() {
             run.restore_pending_approvals(pending).await;
         }
@@ -1128,6 +1203,9 @@ impl Sessions {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), SessionError> {
+        if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
+            return self.answer_held(id, approval_id, decision);
+        }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
@@ -1136,6 +1214,82 @@ impl Sessions {
             .await
             .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
         live.run.lock().await.answer(approval_id, decision).await?;
+        Ok(())
+    }
+
+    /// Raise an approval Ember itself waits for (the MCP gateway's ask, FR-S14): recorded as
+    /// [`AgentEvent::ApprovalRequested`] with id [`HELD_APPROVAL_PREFIX`]`<key>` and `needs_person`
+    /// (approve-everything never answers it), and answered through [`Sessions::answer`] like the
+    /// agents' own requests. It is recorded directly, not through the agent's event channel, so the
+    /// automatic modes of the event pump never see it, and its request, answer and withdrawal are
+    /// stored in the order they happen. A key already held is refused.
+    pub fn hold_approval(
+        self: &Arc<Self>,
+        id: &str,
+        key: &str,
+        tool: String,
+        input: serde_json::Value,
+    ) -> Result<HeldPrompt, HoldError> {
+        self.store.session(id)?.ok_or_else(|| HoldError::NoSession(id.into()))?;
+        let approval_id = format!("{HELD_APPROVAL_PREFIX}{key}");
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut held = self.held.lock().unwrap();
+            if held.contains_key(&approval_id) {
+                return Err(HoldError::Taken(approval_id));
+            }
+            held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx });
+        }
+        let prompt = HeldPrompt { sessions: self.clone(), session: id.to_string(), approval_id: approval_id.clone(), answer: rx };
+        let event = AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: true };
+        // On failure the prompt is dropped, which takes the entry out again.
+        self.record(id, &event)?;
+        Ok(prompt)
+    }
+
+    /// Withdraw the held approval `approval_id` of session `id` (the agent cancelled the call, the
+    /// waiter went away or the run ended). Whoever waits gets `None`. Returns whether it was held.
+    pub fn withdraw_held(&self, id: &str, approval_id: &str) -> bool {
+        let removed = {
+            let mut held = self.held.lock().unwrap();
+            match held.get(approval_id) {
+                Some(h) if h.session == id => held.remove(approval_id),
+                _ => None,
+            }
+        };
+        if removed.is_none() {
+            return false;
+        }
+        let event = AgentEvent::PromptWithdrawn { prompt_id: approval_id.to_string() };
+        if let Err(e) = self.record(id, &event) {
+            tracing::warn!(session = %id, "recording a withdrawn held approval failed: {e:#}");
+        }
+        true
+    }
+
+    /// [`Sessions::answer`] for a held approval. One that is no longer held (its waiter went with a
+    /// server restart) is withdrawn from the session and refused.
+    fn answer_held(&self, id: &str, approval_id: &str, decision: ApprovalDecision) -> Result<(), SessionError> {
+        let held = {
+            let mut held = self.held.lock().unwrap();
+            match held.get(approval_id) {
+                Some(h) if h.session == id => held.remove(approval_id),
+                _ => None,
+            }
+        };
+        let Some(held) = held else {
+            if self.pending_approvals(id)?.iter().any(|(a, _, _, _)| a == approval_id) {
+                self.record(id, &AgentEvent::PromptWithdrawn { prompt_id: approval_id.to_string() })?;
+            }
+            return Err(SessionError::Other(anyhow::anyhow!("approval {approval_id} is no longer waiting")));
+        };
+        let decision = match decision {
+            ApprovalDecision::AllowAlways => ApprovalDecision::AllowOnce,
+            other => other,
+        };
+        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
+        // The waiter may have gone just now; its drop finds nothing held and records nothing.
+        let _ = held.answer.send(decision);
         Ok(())
     }
 

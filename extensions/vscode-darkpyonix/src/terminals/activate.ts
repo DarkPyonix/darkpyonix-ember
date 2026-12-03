@@ -20,7 +20,7 @@ import {
   type KeeperInfo, type NewTerm,
 } from "./core";
 import { DEBUG_TAG, launchDebuggee, planDebugLaunch, planReattach, reattachConfig, type DebugConfig } from "./debug";
-import { TermCli, netKeeper } from "./keepers";
+import { TermCli, frameRelay, netKeeper } from "./keepers";
 
 const POLL_MS = 5000;
 const DISMISSED_KEY = "ember.terminals.dismissed";
@@ -43,8 +43,10 @@ export function activateTerminals(context: vscode.ExtensionContext): void {
   const dcfg = () => vscode.workspace.getConfiguration("ember.debug");
   const dpx = () => vscode.workspace.getConfiguration("darkpyonix");
   const cliPath = () => dpx().get<string>("cliPath") || "darkpyonix";
-  const cli = new TermCli(cliPath, () => cliEnv(process.env, dpx().get<string>("home") || undefined));
-  const connect = netKeeper;
+  const env = () => cliEnv(process.env, dpx().get<string>("home") || undefined);
+  const cli = new TermCli(cliPath, env);
+  // Windows: core checks the pipe server's account and relays the frames (PROTOCOL §3.2).
+  const connect = process.platform === "win32" ? frameRelay(cliPath, env) : netKeeper;
   // The current editor server's `code` hook: each attach hands it to the keeper, so `code` in a
   // terminal reaches this server even when the terminal is older than it (core FR-M11).
   const cliHook = process.env.VSCODE_IPC_HOOK_CLI || undefined;
@@ -133,7 +135,7 @@ export function activateTerminals(context: vscode.ExtensionContext): void {
   const debugOffered = new Set<string>(); // debug ids offered for re-attach (or started) in this window
 
   async function reattach(keeper: KeeperInfo): Promise<boolean> {
-    const text = await readKeeper(connect, keeper.control, { timeoutMs: 5000 }).catch(() => "");
+    const text = await readKeeper(connect, keeper, { timeoutMs: 5000 }).catch(() => "");
     const config = reattachConfig(keeper, text);
     if (!config) {
       void vscode.window.showWarningMessage(`DarkPyonix: could not find the debugger port of "${titleOf(keeper)}" in its terminal output.`);

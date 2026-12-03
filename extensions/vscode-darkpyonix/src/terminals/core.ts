@@ -184,14 +184,18 @@ export function cliEnv(env: Record<string, string | undefined>, home?: string): 
   return out;
 }
 
-/** A connection to a keeper's control socket or pipe (node:net in the extension host). */
+/**
+ * A connection to a keeper (keepers.ts: its socket through node:net on POSIX, the
+ * `darkpyonix term attach --frames` relay on Windows). `onClose` gets the reason when the
+ * connection was refused rather than lost (another account's keeper, an unknown id).
+ */
 export interface KeeperSocket {
   write(data: Uint8Array): void;
   end(): void;
   onData(cb: (data: Uint8Array) => void): void;
-  onClose(cb: () => void): void;
+  onClose(cb: (refused?: string) => void): void;
 }
-export type Connect = (control: string) => KeeperSocket;
+export type Connect = (keeper: Pick<KeeperInfo, "term_id" | "control">) => KeeperSocket;
 
 // ---------------------------------------------------------------------------------------------
 // One terminal tab <-> one keeper
@@ -325,7 +329,7 @@ export class KeeperPty {
     if (this.closed || this.fatal || !this.info) return;
     let sock: KeeperSocket;
     try {
-      sock = this.connectTo(this.info.control);
+      sock = this.connectTo(this.info);
     } catch (e) {
       this.writeError(`cannot reach the terminal keeper: ${(e as Error).message}`);
       this.fatal = true;
@@ -346,10 +350,15 @@ export class KeeperPty {
       }
       for (const f of frames) this.handleFrame(f);
     });
-    sock.onClose(() => {
+    sock.onClose((refused) => {
       if (this.sock !== sock) return;
       this.sock = null;
       if (this.closed || this.fatal) return;
+      if (refused) {
+        this.fatal = true;
+        this.writeError(`cannot reach the terminal keeper: ${refused}`);
+        return;
+      }
       const delay = RECONNECT_MS[Math.min(this.attempt, RECONNECT_MS.length - 1)];
       if (this.attempt === 2) this.writeNote("connection to the terminal keeper lost; reconnecting...");
       this.attempt++;
@@ -464,13 +473,13 @@ export function titleOf(info: KeeperInfo | null): string {
 // Reading a keeper's text (debuggee endpoints)
 
 /**
- * Attaches to `control`, reads the screen text and detaches. Resolves once `until(text)` holds,
+ * Attaches to `keeper`, reads the screen text and detaches. Resolves once `until(text)` holds,
  * or with the snapshot when no `until` is given; rejects when the program ends first (with the
  * last lines) or after `timeoutMs` (`Error` with `timeout: true`).
  */
 export function readKeeper(
   connect: Connect,
-  control: string,
+  keeper: Pick<KeeperInfo, "term_id" | "control">,
   { until, timeoutMs = 30000, setTimeout: st = setTimeout, clearTimeout: ct = clearTimeout }: {
     until?: (text: string) => boolean;
     timeoutMs?: number;
@@ -482,7 +491,7 @@ export function readKeeper(
     let text = "";
     let done = false;
     const decoder = new TextDecoder();
-    const sock = connect(control);
+    const sock = connect(keeper);
     const finish = (err: Error | null) => {
       if (done) return;
       done = true;
@@ -512,7 +521,7 @@ export function readKeeper(
         if ((f.kind === SNAPSHOT || f.kind === OUTPUT) && (!until || until(text))) return finish(null);
       }
     });
-    sock.onClose(() => finish(new Error("the terminal keeper closed the connection")));
+    sock.onClose((refused) => finish(new Error(refused || "the terminal keeper closed the connection")));
     sock.write(jsonFrame(HELLO, { proto: PROTO }));
   });
 }

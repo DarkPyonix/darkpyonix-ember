@@ -1,7 +1,8 @@
 // The Node half of the persistent terminals (SPEC FR-P9): `darkpyonix term` through
-// child_process and the keeper's control socket (unix) or named pipe (Windows) through node:net.
-// Runs in the workspace extension host, on the computer whose terminals these are.
-import { execFile } from "node:child_process";
+// child_process, and the keeper connection: its unix socket through node:net on POSIX, the core
+// `darkpyonix term attach --frames` relay on Windows. Runs in the workspace extension host, on
+// the computer whose terminals these are.
+import { execFile, spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { connect as netConnect } from "node:net";
 import { dirname } from "node:path";
@@ -48,13 +49,12 @@ export class TermCli implements KeeperCli {
 }
 
 /**
- * Why `control` is not a keeper socket of this user, or null (core PROTOCOL §3: a client checks
- * the server is its own account). On unix the socket and its folder must be this user's and the
- * folder closed to others, so an announce from another account cannot point us at its socket.
- * Windows names a pipe; its server's account cannot be read from Node, see `netKeeper`.
+ * Why `control` is not a keeper socket of this user, or null (core PROTOCOL §3.2: a client checks
+ * the keeper runs as its own account). The socket and its folder must be this user's and the
+ * folder closed to other users' writes, so an announce from another account cannot point us at
+ * its socket. POSIX only: on Windows `frameRelay` leaves the check to core.
  */
 export function foreignControl(control: string, uid = process.getuid ? process.getuid() : -1): string | null {
-  if (process.platform === "win32") return /^\\\\\.\\pipe\\darkpyonix-/.test(control) ? null : `not a darkpyonix pipe: ${control}`;
   try {
     const sock = lstatSync(control);
     const dir = lstatSync(dirname(control));
@@ -67,8 +67,8 @@ export function foreignControl(control: string, uid = process.getuid ? process.g
   }
 }
 
-/** A keeper connection over node:net (a unix socket path or a `\\.\pipe\...` name). */
-export const netKeeper: Connect = (control) => {
+/** A keeper connection over its unix socket, after `foreignControl` (POSIX). */
+export const netKeeper: Connect = ({ control }) => {
   const why = foreignControl(control);
   if (why) throw new Error(why);
   const s = netConnect(control);
@@ -82,3 +82,28 @@ export const netKeeper: Connect = (control) => {
     onClose: (cb) => void s.on("close", () => cb()),
   };
 };
+
+/**
+ * A keeper connection through `<cli> term attach --frames <id>` (Windows): core checks the pipe
+ * server's account (its SID) and relays the frames over the child's stdio. Node cannot read a
+ * pipe server's account itself. Exit code 1 is a refusal, reported with core's reason.
+ */
+export function frameRelay(cli: () => string, env: () => Record<string, string>): Connect {
+  return ({ term_id }) => {
+    const child = spawn(cli(), ["term", "attach", "--frames", term_id], { env: env(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr!.on("data", (d: Buffer) => void (stderr += d.toString("utf8")));
+    child.stdin!.on("error", () => {
+      /* `close` follows */
+    });
+    return {
+      write: (data) => void child.stdin!.write(data),
+      end: () => void child.stdin!.end(),
+      onData: (cb) => void child.stdout!.on("data", (d: Buffer) => cb(new Uint8Array(d.buffer, d.byteOffset, d.length))),
+      onClose: (cb) => {
+        child.on("error", (e) => cb(`cannot start ${cli()}: ${e.message}`));
+        child.on("close", (code) => cb(code === 1 ? stderr.trim() || "refused" : undefined));
+      },
+    };
+  };
+}

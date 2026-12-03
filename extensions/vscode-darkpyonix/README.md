@@ -46,7 +46,9 @@ The client id is generated once per machine (VS Code global state) and sent as
 The extension carries the persistent terminals (Ember SPEC FR-P5, FR-P6, FR-P9;
 `docs/design/TERMINALS.md` §3). Each one is a terminal keeper of the core darkpyonix package (core
 SPEC FR-M11, PROTOCOL §7) on the computer the workspace extension host runs on. An integrated
-terminal becomes a `Pseudoterminal` attached to the keeper's socket (a named pipe on Windows). The
+terminal becomes a `Pseudoterminal` attached to the keeper: its socket on macOS and Linux, and on
+Windows through `darkpyonix term attach --frames`, which checks the pipe server's account and
+relays the frames over stdio. The
 extension makes, lists, kills and removes keepers with `darkpyonix term` (`darkpyonix.cliPath`).
 The program keeps running when every window is closed and when the editor server restarts, and
 reappears with its scrollback in any window on any device.
@@ -63,7 +65,7 @@ reappears with its scrollback in any window on any device.
 so in VS Code Web (OSE, `code serve-web`) it runs in the remote Node extension host next to the
 keepers. Without `darkpyonix` the profile reports why it fails and debugging goes on as usual.
 Before attaching, the extension checks that the keeper's socket and its folder belong to this
-user (core PROTOCOL §3).
+user (core PROTOCOL §3.2); on Windows core does the check (the pipe server's SID).
 
 | Setting | Default | |
 |---|---|---|

@@ -151,6 +151,14 @@ describe("persistent terminals on core keepers", () => {
     assert.match(out.join(""), /another user/);
   });
 
+  it("fr_p9_a_refused_connection_is_reported_and_not_retried", async () => {
+    const t = setup({ info: keeper() });
+    await t.pty.open(undefined);
+    t.conns[0].drop("the pipe is served by another account");
+    assert.equal(t.timers.length, 0);
+    assert.match(t.out.join(""), /served by another account/);
+  });
+
   it("fr_p9_cli_arguments_and_environment", () => {
     assert.deepEqual(
       newArgs({ argv: ["/bin/sh", "-l"], cwd: "/p", project: "/p", size: { rows: 30, cols: 100 }, env: { A: "1=2" }, tags: { "vscode.profile": "1" } }),

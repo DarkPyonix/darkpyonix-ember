@@ -235,7 +235,7 @@ export async function launchDebuggee(
   show(keeper);
   let text: string;
   try {
-    text = await readKeeper(connect, keeper.control, { until: (t) => !!parseDebugEndpoint(plan.kind, t), timeoutMs });
+    text = await readKeeper(connect, keeper, { until: (t) => !!parseDebugEndpoint(plan.kind, t), timeoutMs });
   } catch (e) {
     if ((e as { timeout?: boolean }).timeout) {
       await cli.kill(keeper.term_id).catch(() => {});

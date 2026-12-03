@@ -12,7 +12,7 @@ export class FakeConn implements KeeperSocket {
   ended = false;
   private reader = new FrameReader();
   private data: ((d: Uint8Array) => void) | null = null;
-  private close: (() => void) | null = null;
+  private close: ((refused?: string) => void) | null = null;
   constructor(readonly control: string) {}
 
   write(d: Uint8Array): void {
@@ -24,7 +24,7 @@ export class FakeConn implements KeeperSocket {
   onData(cb: (d: Uint8Array) => void): void {
     this.data = cb;
   }
-  onClose(cb: () => void): void {
+  onClose(cb: (refused?: string) => void): void {
     this.close = cb;
   }
 
@@ -61,8 +61,8 @@ export class FakeConn implements KeeperSocket {
   exit(code: number | null, signal: number | null = null): void {
     this.emit(jsonFrame(EXIT, { code, signal }));
   }
-  drop(): void {
-    this.close!();
+  drop(refused?: string): void {
+    this.close!(refused);
   }
 }
 
@@ -71,8 +71,8 @@ export function fakeConnect(): { connect: Connect; conns: FakeConn[] } {
   const conns: FakeConn[] = [];
   return {
     conns,
-    connect: (control) => {
-      const c = new FakeConn(control);
+    connect: (k) => {
+      const c = new FakeConn(k.control);
       conns.push(c);
       return c;
     },

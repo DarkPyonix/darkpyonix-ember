@@ -41,6 +41,7 @@ fn fx() -> Fx {
             cwd: "/home/me/acme".into(),
             model: None,
             title: "t".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap()
         .id;

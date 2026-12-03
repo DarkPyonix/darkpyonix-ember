@@ -6,6 +6,16 @@
   "routes": [
     {
       "method": "POST",
+      "template": "/api/a2a/mcp/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/a2a/mcp/calls/{call}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
       "template": "/api/a2a/messages",
       "class": "exempt"
     },
@@ -27,6 +37,11 @@
     {
       "method": "DELETE",
       "template": "/api/a2a/schedules/{id}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/skills/calls",
       "class": "exempt"
     },
     {
@@ -756,6 +771,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/knowledge-agents",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/mcp",
       "class": "token"
     },
@@ -925,6 +945,16 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/sessions/{id}/agents",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/sessions/{id}/agents",
+      "class": "token"
+    },
+    {
       "method": "PUT",
       "template": "/api/sessions/{id}/a2a",
       "class": "token"
@@ -1058,6 +1088,21 @@
       "method": "GET",
       "template": "/api/test-hooks/transport",
       "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/tools/clis",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/tools/{kind}/{id}/access",
+      "class": "owner"
     },
     {
       "method": "GET",

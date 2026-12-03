@@ -319,6 +319,9 @@ pub const TOPBAR_H: f32 = 56.0;
 pub const TOPBAR_PAD_X: f32 = 20.0;
 pub const SIDE_W: f32 = 234.0;
 pub const RAIL_W: f32 = 72.0;
+/// The desktop-collapsed sidebar (1280 dp and wider, FR-L10.6): 66 dp, so the fixed icon column
+/// (x 24 to 42) sits on its center line. The automatic rail below 1280 dp keeps [`RAIL_W`].
+pub const COLLAPSED_W: f32 = 66.0;
 pub const TABBAR_H: f32 = 64.0;
 pub const TABBAR_BOTTOM_GAP: f32 = 10.0;
 pub const TABBAR_SIDE_GAP: f32 = 12.0;

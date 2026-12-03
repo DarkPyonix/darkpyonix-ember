@@ -10,8 +10,9 @@
 //!
 //! `McpEntry` is `{id, name, command, args, env_keys, enabled, scope, created_at, updated_at}`:
 //! environment values are write-only. `scope` is `all` (default) or `project:<name>`. Changes
-//! apply from each agent process's next start. Errors are `{error, code}` with `code` one of
-//! `not_found`, `bad_request`, `conflict`, `internal`.
+//! apply from each agent process's next start; a server switched off or out of a session's scope
+//! also has its next tool call refused by the MCP gateway (FR-S14, [`super::calls`]). Errors are
+//! `{error, code}` with `code` one of `not_found`, `bad_request`, `conflict`, `internal`.
 
 use std::sync::Arc;
 

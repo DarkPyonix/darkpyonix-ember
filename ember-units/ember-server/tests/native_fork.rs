@@ -35,6 +35,7 @@ async fn two_turns(s: &Arc<Sessions>) -> (String, Vec<i64>) {
             cwd: std::env::temp_dir(),
             model: None,
             title: "t".into(),
+            chat_mode: ember_server::store::ChatMode::Agent,
         })
         .unwrap()
         .id;

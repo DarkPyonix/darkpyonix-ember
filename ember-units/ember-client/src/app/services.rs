@@ -208,6 +208,25 @@ impl Services {
         Ok(rec)
     }
 
+    /// 에이전트 만들기 on a 지식 conversation (FR-S19 (3)). The demo has no server to keep the
+    /// agents, so it says so.
+    pub async fn make_agent(&self, session: &str, name: &str, instructions: &str) -> Result<crate::core::api::KnowledgeAgent, String> {
+        if self.demo.is_some() {
+            return Err("데모에서는 에이전트를 만들 수 없습니다".to_string());
+        }
+        self.client.api().make_agent(session, name, instructions).await.map_err(|e| e.to_string())
+    }
+
+    /// The made agents of `project`, or of every project (FR-S19 (3)).
+    pub async fn knowledge_agents(&self, project: Option<&str>) -> Result<Vec<crate::core::api::KnowledgeAgent>, String> {
+        self.client.api().knowledge_agents(project).await.map_err(|e| e.to_string())
+    }
+
+    /// The agents made from a 지식 conversation (FR-S19 (3)).
+    pub async fn conversation_agents(&self, session: &str) -> Result<Vec<crate::core::api::KnowledgeAgent>, String> {
+        self.client.api().conversation_agents(session).await.map_err(|e| e.to_string())
+    }
+
     /// Rename, pin or archive: on the server, or in the demo state (#199).
     pub async fn patch_session(&self, id: &str, patch: &crate::core::wire::SessionPatch) -> Result<(), String> {
         if let Some(d) = &self.demo {

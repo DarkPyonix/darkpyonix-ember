@@ -180,7 +180,7 @@ mod tests {
     fn rec(id: &str, archived: bool) -> SessionRecord {
         let mut r: SessionRecord = serde_json::from_value(serde_json::json!({
             "id": id, "project": "p", "agent": "claude-code", "cwd": format!("/r/{id}"),
-            "status": "idle", "title": "", "created_at": 0, "updated_at": 0, "last_seq": 0
+            "status": "idle", "title": "", "created_at": 0, "updated_at": 0, "chat_mode":"agent","last_seq":0
         }))
         .expect("record");
         r.archived = archived;

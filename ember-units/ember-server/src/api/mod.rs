@@ -50,6 +50,7 @@ pub mod ide;
 pub mod ide_extensions;
 pub mod integrations;
 pub mod origin;
+pub mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,6 +81,8 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .merge(agents::routes())
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).patch(patch_session))
+        .route("/api/sessions/{id}/agents", get(list_agents).post(make_agent))
+        .route("/api/knowledge-agents", get(list_knowledge_agents))
         .route("/api/sessions/{id}/export", get(export_session))
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
@@ -167,6 +170,11 @@ struct CreateBody {
     cwd: PathBuf,
     model: Option<String>,
     title: Option<String>,
+    /// 지식 or 에이전트 (FR-S19). Required: a conversation cannot start without one.
+    chat_mode: crate::store::ChatMode,
+    /// An agent made from a 지식 conversation (FR-S19 (3)); the session gets that conversation as
+    /// reference. It must be of this project and the session must be `agent`.
+    agent_profile: Option<String>,
     /// Account id (FR-U2); omitted = the router chooses.
     account: Option<String>,
     /// Permission mode (FR-L16a); omitted = the agent's stored mode, else `ask`.
@@ -194,6 +202,23 @@ async fn create_session(
             return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} takes no effort", agent.as_str())));
         }
     }
+    let made_agent = match b.agent_profile.as_deref() {
+        None => None,
+        Some(id) => {
+            let a = crate::knowledge_agents::get(s.store(), id)?
+                .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, format!("unknown agent {id}")))?;
+            if a.project != b.project {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "that agent belongs to another project".into()));
+            }
+            if b.chat_mode != crate::store::ChatMode::Agent {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "an agent runs in an 에이전트 conversation".into()));
+            }
+            if a.harness != agent.as_str() {
+                return Err(ApiError(StatusCode::BAD_REQUEST, format!("that agent runs on {}", a.harness)));
+            }
+            Some(a)
+        }
+    };
     let (rec, mode, effort) = s
         .create_with_mode(
             NewSession {
@@ -202,12 +227,16 @@ async fn create_session(
                 cwd: b.cwd,
                 model: b.model,
                 title: b.title.unwrap_or_else(|| "New conversation".into()),
+                chat_mode: b.chat_mode,
             },
             b.account.as_deref(),
             b.mode.as_deref(),
             b.effort.as_deref(),
         )
         .await?;
+    if let Some(a) = &made_agent {
+        crate::knowledge_agents::link_session(s.store(), &rec.id, &a.id)?;
+    }
     let mut body = serde_json::to_value(&rec).map_err(anyhow::Error::from)?;
     body["mode"] = json!(mode);
     body["effort"] = json!(effort);
@@ -232,7 +261,52 @@ async fn get_session(
         "mode": s.store().session_mode(&id)?.unwrap_or_else(|| "ask".to_string()),
         "effort": s.store().session_effort(&id)?,
         "usage": s.store().session_usage(&id)?,
+        "agents": crate::knowledge_agents::of_conversation(s.store(), &id)?,
     })))
+}
+
+/// FR-S19 (3): the agents made from a 지식 conversation.
+async fn list_agents(State(s): State<Arc<Sessions>>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    s.store().session(&id)?.ok_or_else(|| SessionError::NotFound(id.clone()))?;
+    Ok(Json(json!({ "agents": crate::knowledge_agents::of_conversation(s.store(), &id)? })))
+}
+
+#[derive(Deserialize)]
+struct KnowledgeAgentsQuery {
+    project: Option<String>,
+}
+
+/// FR-S19 (3): the agents made from 지식 conversations, of one project or of all, each with its
+/// source conversation: what the project screen and the Agents screen list.
+async fn list_knowledge_agents(
+    State(s): State<Arc<Sessions>>,
+    Query(q): Query<KnowledgeAgentsQuery>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(json!({ "agents": crate::knowledge_agents::listed(s.store(), q.project.as_deref())? })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MakeAgentBody {
+    name: String,
+    #[serde(default)]
+    instructions: String,
+}
+
+/// FR-S19 (3): 에이전트 만들기. Each call makes another agent.
+async fn make_agent(
+    State(s): State<Arc<Sessions>>,
+    Path(id): Path<String>,
+    Json(b): Json<MakeAgentBody>,
+) -> ApiResult<impl IntoResponse> {
+    use crate::knowledge_agents::MakeError;
+    let agent = crate::knowledge_agents::make(s.store(), &id, &b.name, &b.instructions).map_err(|e| match e {
+        MakeError::NotFound(_) => ApiError(StatusCode::NOT_FOUND, e.to_string()),
+        MakeError::NotKnowledge => ApiError(StatusCode::CONFLICT, e.to_string()),
+        MakeError::Invalid(_) => ApiError(StatusCode::BAD_REQUEST, e.to_string()),
+        MakeError::Other(e) => ApiError::from(e),
+    })?;
+    Ok((StatusCode::CREATED, Json(agent)))
 }
 
 /// FR-U7: tokens one session's harness reported.

@@ -1316,11 +1316,11 @@ pub fn model_chip_label(agent: &str, model: Option<&str>) -> String {
             .map(|o| o.name.to_string())
             .unwrap_or_else(|| m.to_string())
     });
+    // The model only, without the harness name (FR-L42).
     match (harness, name) {
-        (Some(h), Some(n)) => format!("{} \u{00b7} {}", h.label(), n),
-        (Some(h), None) => format!("{} \u{00b7} {}", h.label(), default_option(h).name),
-        (None, Some(n)) => format!("{agent} \u{00b7} {n}"),
-        (None, None) => format!("{agent} \u{00b7} 기본 모델"),
+        (_, Some(n)) => n,
+        (Some(h), None) => default_option(h).name.to_string(),
+        (None, None) => "기본 모델".to_string(),
     }
 }
 
@@ -2641,15 +2641,12 @@ mod tests {
     // ---- FR-L5, FR-L6, FR-L15, FR-L16: composer chips and the pane header -------------------
 
     #[test]
-    fn fr_l15_model_chip_reads_harness_and_model() {
-        assert_eq!(
-            model_chip_label("claude-code", Some("opus")),
-            "Claude Code · Opus 5.5"
-        );
-        assert_eq!(model_chip_label("codex", None), "Codex · GPT-5");
-        assert_eq!(model_chip_label("codex", Some("")), "Codex · GPT-5");
-        assert_eq!(model_chip_label("codex", Some("custom")), "Codex · custom");
-        assert_eq!(model_chip_label("omp", None), "omp · 기본 모델");
+    fn fr_l15_model_chip_reads_the_model_without_the_harness() {
+        assert_eq!(model_chip_label("claude-code", Some("opus")), "Opus 5.5");
+        assert_eq!(model_chip_label("codex", None), "GPT-5");
+        assert_eq!(model_chip_label("codex", Some("")), "GPT-5");
+        assert_eq!(model_chip_label("codex", Some("custom")), "custom");
+        assert_eq!(model_chip_label("omp", None), "기본 모델");
     }
 
     #[test]
@@ -2714,7 +2711,7 @@ mod tests {
         let rec: crate::core::wire::SessionRecord = serde_json::from_value(serde_json::json!({
             "id": "s1", "project": "ember", "agent": "codex", "cwd": "/w/ember",
             "model": "o3", "status": "idle", "title": "t",
-            "created_at": 1, "updated_at": 2, "last_seq": 3
+            "created_at": 1, "updated_at": 2, "chat_mode":"agent","last_seq":3
         }))
         .unwrap();
         let rows = environment_rows(&rec, Some("mac-mini"), true, Some("github.com/o/ember"), &SessionBranch::Ready("feat/x".into()));

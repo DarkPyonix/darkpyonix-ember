@@ -135,6 +135,7 @@ fn new_session(s: &Sessions) -> String {
         cwd: std::env::temp_dir(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     })
     .unwrap()
     .id
@@ -484,6 +485,7 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
         account_reason: None,
         pinned: false,
         archived: false,
+        chat_mode: ember_server::store::ChatMode::Agent,
     }
 }
 

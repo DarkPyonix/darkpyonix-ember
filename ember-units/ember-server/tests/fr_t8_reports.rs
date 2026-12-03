@@ -144,7 +144,7 @@ fn world() -> World {
 }
 
 fn new_session(s: &Sessions, title: &str) -> String {
-    s.create(NewSession { project: "acme".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: title.into() })
+    s.create(NewSession { project: "acme".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: title.into(), chat_mode: ember_server::store::ChatMode::Agent })
         .unwrap()
         .id
 }

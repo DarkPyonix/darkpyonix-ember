@@ -119,8 +119,19 @@ impl ClaudeCodeAdapter {
         .map(String::from)
         .collect();
         // FR-A11: deny its file tools on the agent sandbox's directories (none in tests).
-        if let Some(settings) = crate::sandbox::claude_settings(crate::sandbox::denied_dirs()) {
-            args.push(format!("--settings={settings}"));
+        let sandbox = crate::sandbox::claude_settings(crate::sandbox::denied_dirs());
+        match (&req.skill_gate, sandbox) {
+            (None, Some(settings)) => args.push(format!("--settings={settings}")),
+            (None, None) => {}
+            // FR-S18: the `Skill` tool's `PreToolUse` hook rides on the same `--settings`.
+            (Some(hook), sandbox) => {
+                let mut settings = sandbox.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+                settings["hooks"] = crate::skills::gate_settings(hook)["hooks"].clone();
+                args.push(format!("--settings={settings}"));
+            }
+        }
+        for dir in &req.plugin_dirs {
+            args.push(format!("--plugin-dir={}", dir.display()));
         }
         if let Some(model) = &req.model {
             args.push("--model".into());
@@ -155,7 +166,7 @@ impl ClaudeCodeAdapter {
         // end of the arguments, never by a positional. It stays right before `--mcp-config=` (or
         // last). Measured on claude 2.1.319 (FR-T12): the call of an MCP tool is denied in `-p`
         // mode without the rule and passes with the exact tool name.
-        let allowed: Vec<&String> = req.allowed_tools.iter().filter(|t| allowed_tool_ok(t)).collect();
+        let allowed: Vec<&String> = req.allowed_tools.iter().filter(|t| allowed_tool_ok(t, &req.mcp_servers)).collect();
         if !allowed.is_empty() {
             args.push("--allowedTools".into());
             args.extend(allowed.into_iter().cloned());
@@ -172,13 +183,21 @@ impl ClaudeCodeAdapter {
     }
 }
 
-/// Whether `tool` may be passed as an `--allowedTools` rule: one exact MCP tool name. A wildcard,
+/// Whether `tool` may be passed as an `--allowedTools` rule: one exact MCP tool name, or
+/// `mcp__<server>__*` (every tool of one server, the form the permissions documentation gives:
+/// "Allow rules accept tool-name globs only after a literal `mcp__<server>__` prefix") for a server
+/// this request registers, which the MCP gateway puts in front of each registry server (FR-S14):
+/// Ember decides each of its calls, so Claude Code need not ask again. Any other wildcard,
 /// whitespace (which would split into several rules) or a non-MCP rule (`Bash`, ...) is refused,
 /// so this field can never widen what the agent may do unasked.
-fn allowed_tool_ok(tool: &str) -> bool {
+fn allowed_tool_ok(tool: &str, servers: &[super::McpServer]) -> bool {
+    let whole_server = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_suffix("__*"))
+        .is_some_and(|server| !server.contains('*') && servers.iter().any(|s| s.name == server));
     let ok = tool.starts_with("mcp__")
         && tool.len() > "mcp__".len()
-        && !tool.contains('*')
+        && (whole_server || !tool.contains('*'))
         && !tool.chars().any(char::is_whitespace);
     if !ok {
         tracing::warn!(len = tool.len(), "ignoring an allowed tool that is not one exact MCP tool name");
@@ -1600,6 +1619,8 @@ mod tests {
             sandbox: None,
             plan: false,
             effort: None,
+            plugin_dirs: Vec::new(),
+            skill_gate: None,
         };
         let args = ClaudeCodeAdapter::args(&req);
         assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
@@ -1704,6 +1725,28 @@ mod tests {
         assert!(!path.exists(), "removed with the run");
     }
 
+    /// FR-S18: a staged skills directory is a `--plugin-dir`, and the `Skill` tool's gate rides on
+    /// `--settings` as a `PreToolUse` hook.
+    #[test]
+    fn fr_s18_plugin_dirs_and_the_skill_gate_are_arguments() {
+        let plain = StartRequest { cwd: ".".into(), ..StartRequest::default() };
+        let args = ClaudeCodeAdapter::args(&plain);
+        assert!(!args.iter().any(|a| a.starts_with("--plugin-dir")), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("PreToolUse")), "{args:?}");
+        let req = StartRequest {
+            cwd: ".".into(),
+            plugin_dirs: vec!["/run/skills/s1".into()],
+            skill_gate: Some("\"/bin/ember-a2a\" skill gate".into()),
+            ..StartRequest::default()
+        };
+        let args = ClaudeCodeAdapter::args(&req);
+        assert!(args.contains(&"--plugin-dir=/run/skills/s1".to_string()), "{args:?}");
+        let settings = args.iter().find_map(|a| a.strip_prefix("--settings=")).expect("--settings");
+        let v: serde_json::Value = serde_json::from_str(settings).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Skill");
+        assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "\"/bin/ember-a2a\" skill gate");
+    }
+
     /// FR-T12: without allowed tools there is no `--allowedTools` (byte-for-byte as before).
     #[test]
     fn fr_t12_no_allowed_tools_means_no_flag() {
@@ -1772,6 +1815,39 @@ mod tests {
         let args = ClaudeCodeAdapter::args(&req);
         let i = args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(args[i..], ["--allowedTools", "mcp__ember-channels__channel_post"]);
+    }
+
+    /// FR-S14: every tool of a server this request registers (the MCP gateway decides its calls)
+    /// is one documented rule, `mcp__<server>__*`; for a server it does not register, or with a
+    /// glob in the server name, the rule never reaches the command line.
+    #[test]
+    fn fr_s14_a_registered_gateway_server_gets_its_whole_server_rule() {
+        let server = |name: &str| crate::agents::McpServer {
+            name: name.into(),
+            command: "/opt/ember/ember-a2a".into(),
+            args: vec!["mcp".into(), "gateway".into(), "id".into(), "--".into(), "gh-mcp".into()],
+            startup_timeout_secs: None,
+            always_load: false,
+            env: Vec::new(),
+        };
+        let req = StartRequest {
+            cwd: ".".into(),
+            mcp_servers: vec![server("github")],
+            allowed_tools: vec![
+                "mcp__github__*".into(),
+                "mcp__other__*".into(),
+                "mcp__git*__*".into(),
+                "mcp__*__*".into(),
+            ],
+            ..Default::default()
+        };
+        let args = ClaudeCodeAdapter::args(&req);
+        let i = args.iter().position(|a| a == "--allowedTools").expect("--allowedTools");
+        assert_eq!(args[i + 1], "mcp__github__*");
+        assert!(args[i + 2].starts_with("--mcp-config="), "{args:?}");
+        for refused in ["mcp__other__*", "mcp__git*__*", "mcp__*__*"] {
+            assert!(!args.iter().any(|a| a == refused), "{refused} reached argv: {args:?}");
+        }
     }
 
     #[cfg(unix)]

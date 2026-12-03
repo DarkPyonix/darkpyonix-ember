@@ -15,7 +15,7 @@ name = "ember_platform"
 default = ["host"]
 # What ember-server and ember-node take: PTY and keeper, commands, environment, filesystem kind,
 # hashes, listening ports and the machine counters (`machine`).
-host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:sha2", "dep:sysinfo", "dep:tokio"]
+host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:sha2", "dep:sysinfo", "dep:tokio", "dep:windows-sys"]
 # A filesystem served from this process through FUSE (Linux, `fusermount3`); elsewhere
 # `fuse::mount` answers `Unsupported`. ember-server's `mount-fuse` turns it on.
 fuse = ["dep:fuser", "dep:tokio"]
@@ -59,6 +59,10 @@ fuser = { version = "0.18", optional = true }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 velopack = { version = "1.2.161", optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
+
+# The console of the `console` module on Windows (SPEC FR-X8). The version ember-node uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"], optional = true }
 
 [dev-dependencies]
 ember-platform = { path = ".", features = ["test-support"] }

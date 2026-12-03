@@ -14,12 +14,12 @@
 //!   address directory and relay (SPEC `FR-N2`).
 //! - The typed client of this API and its wire types are the network driver's
 //!   (`ember_network::node_proto`, SPEC `FR-D1`), shared with ember server.
-//! - [`term`]: persistent terminal sessions (SPEC §P), owned by the daemon, attachable by many
-//!   clients, with a terminal model for redraw on attach; the `ember-term` binary
-//!   (`src/bin/ember-term.rs`) attaches a local terminal (e.g. VS Code's) to one.
+//! - [`term`]: persistent terminal sessions (SPEC §P), each a client of a core darkpyonix
+//!   terminal keeper (FR-P9), attachable by many clients, with a terminal model for redraw on
+//!   attach.
 //!
 //! Known limits: jobs live in the daemon's memory and do not survive a daemon restart (terminal
-//! sessions do, best effort, through their PTY keepers; see [`term`]); the path
+//! sessions do, through their keepers; see [`term`]); the path
 //! policy confines file operations and working directories, not what a command does.
 //! - [`transfers`]: receiving files the owner sends through the server (SPEC `FR-F13`).
 //! - [`server_cli`]: shims that run the CLIs registered on the server there, with their I/O

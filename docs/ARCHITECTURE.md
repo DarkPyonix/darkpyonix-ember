@@ -91,8 +91,9 @@ A Python service in front of `code serve-web` (#1) carried the IDE window's wrap
 on 2026-11-29 ("2번 지워", #1184), and `FR-W2` is retired. The desktop VS Code target already had no
 proxy in its path (`INTENT.md` D55): the server relays the IDE window to the DarkPyonix manager's
 OSE, and `ember-ide-webview` injects tab detach itself. Existing transcripts are read by
-the Rust importers on the server. What serves `/__terms` for VS Code's persistent terminals is an
-open question with the owner (`docs/design/TERMINALS.md` section 0, #1184).
+the Rust importers on the server. VS Code's persistent terminals need no server route: they are
+terminal keepers of the core darkpyonix package, which `vscode-darkpyonix` reaches directly from the
+workspace extension host (`FR-P9`, `docs/design/TERMINALS.md` §3).
 
 ### 1.5 Connections on the transport (M5)
 
@@ -129,8 +130,8 @@ The main server must be reachable from each device. UDP hole punching and the re
 remain open (#229, #10); the current paths are TCP and relay. The legacy iroh backend and its
 hub-provided relay are removed (#1163).
 
-Both daemons keep their TCP listener for local use (`ember-term`, the VS Code companion,
-loopback admin). Bearer tokens (node API) are kept as a second factor on top of the peer
+Both daemons keep their TCP listener for local use (programs on the same computer, loopback
+admin). Bearer tokens (node API) are kept as a second factor on top of the peer
 allow-list for now. Peers find each other beyond address hints through the hub (`FR-N2`,
 `docs/design/HUB-INTEGRATION.md`): devices register under the user's GitHub account with the
 `ember_network::hub` module, and `ember_network::transport::HubDirectory` (an `AddressDirectory`) publishes and

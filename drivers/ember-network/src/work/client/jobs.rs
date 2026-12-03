@@ -40,10 +40,12 @@ impl WorkClient {
     }
 
     /// Follows the node's event log from the events with a `seq` greater than `after` (0 for
-    /// every event the node still holds). The subscription ends on [`NodeEventStream::cancel`]
-    /// or when the stream is dropped.
-    pub async fn node_events(&self, after: u64) -> Result<NodeEventStream> {
-        let stream = self.start(work::Kind::NodeEvents(wire::NodeEvents { after })).await?;
+    /// every event the node still holds). `boot_id` names the node run `after` counts in; when the
+    /// node runs under another one, it restarted and the stream starts at its first held event.
+    /// The subscription ends on [`NodeEventStream::cancel`] or when the stream is dropped.
+    pub async fn node_events(&self, boot_id: Option<&str>, after: u64) -> Result<NodeEventStream> {
+        let request = wire::NodeEvents { after, boot_id: boot_id.map(str::to_owned) };
+        let stream = self.start(work::Kind::NodeEvents(request)).await?;
         Ok(NodeEventStream { stream })
     }
 }

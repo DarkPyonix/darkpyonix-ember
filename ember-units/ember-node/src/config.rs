@@ -1,5 +1,5 @@
 //! Daemon configuration from the environment, and the local endpoint file through which
-//! programs on the same computer (`ember-term`, the VS Code companion extension) find the daemon.
+//! programs on the same computer find the daemon.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -19,14 +19,10 @@ pub struct NodeConfig {
     /// Paths inside the roots that the file API and command working directories refuse (see
     /// [`crate::policy::PathPolicy::with_denied`]). Default empty.
     pub denied: Vec<PathBuf>,
-    /// Where persistent terminal metadata (and the local endpoint file) live. `None`: terminal
-    /// sessions are kept in memory only and no keeper is started.
+    /// Where the node's state (the local endpoint file, received files, editor settings) lives.
     pub state_dir: Option<PathBuf>,
-    /// The `ember-node` binary, started as a PTY keeper per terminal session so sessions can
-    /// survive a node restart. `None` disables keepers.
-    pub pty_keeper: Option<PathBuf>,
-    /// The directory of the PTY keepers' unix sockets. `None`: the per-user socket directory
-    /// (SPEC FR-D3a). Tests give their own directory inside the repository.
+    /// The directory of the node's unix sockets. `None`: the per-user socket directory (SPEC
+    /// FR-D3a). Tests give their own directory inside the repository.
     pub socket_dir: Option<PathBuf>,
     /// Which destinations egress work may reach (FR-R1); default: enabled, everything allowed.
     pub egress: crate::egress::EgressPolicy,
@@ -60,7 +56,6 @@ impl NodeConfig {
             roots,
             denied: Vec::new(),
             state_dir: None,
-            pty_keeper: None,
             socket_dir: None,
             egress: Default::default(),
             received_dir: None,
@@ -82,8 +77,6 @@ impl NodeConfig {
     /// - `EMBER_NODE_DENY`: colon-separated paths the file API refuses (default none), see
     ///   [`parse_deny`].
     /// - `EMBER_NODE_STATE_DIR`: state directory (default `$HOME/.ember/node`).
-    /// - `EMBER_NODE_KEEP_PTY`: `0` disables PTY keepers (terminal sessions then end with the
-    ///   daemon).
     /// - `EMBER_NODE_RECEIVED_DIR`: received-files folder (default `<state dir>/received`,
     ///   `FR-F13`); `EMBER_NODE_RECEIVE`: `owner` (default), `ask` or `off` (`FR-F15`).
     /// - `EMBER_NODE_EGRESS`, `EMBER_NODE_EGRESS_DENY`: the browser egress policy
@@ -113,15 +106,11 @@ impl NodeConfig {
                     .ok_or_else(|| anyhow::anyhow!("neither EMBER_NODE_ROOTS nor HOME is set"))?,
             )],
         };
-        let pty_keeper = match std::env::var("EMBER_NODE_KEEP_PTY").as_deref() {
-            Ok("0") | Ok("false") | Ok("no") => None,
-            _ => std::env::current_exe().ok(),
-        };
         let egress = crate::egress::EgressPolicy::from_env()?;
         let denied = parse_deny(std::env::var_os("EMBER_NODE_DENY").as_deref());
         let received_dir = std::env::var_os("EMBER_NODE_RECEIVED_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
         let receive = crate::transfers::ReceivePolicy::parse(std::env::var("EMBER_NODE_RECEIVE").ok().as_deref())?;
-        Ok(Self { token, roots, denied, state_dir, pty_keeper, socket_dir: None, egress, received_dir, receive })
+        Ok(Self { token, roots, denied, state_dir, socket_dir: None, egress, received_dir, receive })
     }
 }
 
@@ -246,27 +235,6 @@ impl LocalEndpoint {
     pub fn read(state_dir: &Path) -> std::io::Result<Self> {
         let data = std::fs::read(state_dir.join(LOCAL_ENDPOINT_FILE))?;
         serde_json::from_slice(&data).map_err(std::io::Error::other)
-    }
-
-    /// How a local client finds the daemon: `EMBER_NODE_URL` + `EMBER_NODE_TOKEN` if both are
-    /// set, else the endpoint file in [`default_state_dir`].
-    pub fn discover() -> anyhow::Result<Self> {
-        let url = std::env::var("EMBER_NODE_URL").ok().filter(|s| !s.is_empty());
-        let token = std::env::var("EMBER_NODE_TOKEN").ok().filter(|s| !s.is_empty());
-        if let (Some(url), Some(token)) = (url.clone(), token.clone()) {
-            return Ok(Self { url, token, pid: 0 });
-        }
-        let dir = default_state_dir().ok_or_else(|| anyhow::anyhow!("no state dir (set HOME or EMBER_NODE_STATE_DIR)"))?;
-        let mut ep = Self::read(&dir).map_err(|e| {
-            anyhow::anyhow!("ember node not found ({}: {e}); is it running?", dir.join(LOCAL_ENDPOINT_FILE).display())
-        })?;
-        if let Some(url) = url {
-            ep.url = url;
-        }
-        if let Some(token) = token {
-            ep.token = token;
-        }
-        Ok(ep)
     }
 }
 

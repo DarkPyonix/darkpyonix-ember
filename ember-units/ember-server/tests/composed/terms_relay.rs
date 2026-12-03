@@ -1,16 +1,17 @@
-//! FR-P3 / FR-P6: the node's persistent terminal routes relayed under
-//! `/api/computers/{id}/terms`, against a real `ember_node` registered by its peer id and reached
-//! over the in-memory transport (FR-X9h), and a real server listener.
+//! FR-P3 / FR-P6 / FR-X9b: the node's persistent terminals relayed under
+//! `/api/computers/{id}/terms` as terminal work, against a real `ember_node` registered by its peer
+//! id and reached over the in-memory transport (FR-X9h), and a real server listener.
 //! A session outlives the server connection and a server restart (a new server instance on the
 //! same store); the node, not the server, owns it.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_node::api::{self, Node};
-use ember_network::node_proto::client::NodeClient;
+use ember_network::work::client::WorkClient;
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::wire::*;
+use ember_platform::test_support::CoreKeepers;
+use ember_server::computers::terms::body::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Registry};
@@ -35,23 +36,24 @@ struct NodeFx {
     mem: MemNet,
     /// The node's peer id, what the server registers.
     peer: String,
-    /// The node's own TCP listener, used only by the test to look at the node directly.
-    direct: NodeClient,
+    /// The node's work in memory, used only by the test to look at the node directly.
+    direct: WorkClient,
     root: std::path::PathBuf,
     _dir: tempfile::TempDir,
+    /// The node's terminals (FR-P9); dropped last, ending every keeper the test made.
+    _keepers: CoreKeepers,
 }
 
 async fn start_node() -> NodeFx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(api::serve(listener, node.clone()));
+    let keepers = CoreKeepers::new();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
+    let direct = WorkClient::in_process(ember_node::work::handler(node.clone()));
     let mem = MemNet::new();
     let peer = mem.serve(node).addr.peer.to_string();
-    NodeFx { direct: NodeClient::new(&url, TOKEN).unwrap(), mem, peer, root, _dir: dir }
+    NodeFx { direct, mem, peer, root, _dir: dir, _keepers: keepers }
 }
 
 /// One server instance over `store`, listening on loopback, on `mem` (a restarted server keeps its
@@ -134,7 +136,7 @@ async fn event(ws: &mut Ws) -> Option<TermEvent> {
 async fn wait_no_clients(node: &NodeFx, tid: &str) {
     step(&format!("node reports 0 clients for {tid}"), async {
         loop {
-            if node.direct.term(tid).await.unwrap().clients.is_empty() {
+            if node.direct.term_get(tid).await.unwrap().clients.is_empty() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -289,13 +291,13 @@ async fn fr_p6_the_session_keeps_running_when_the_server_connection_drops() {
         drop(ws);
         // The node sees the client leave, and the session is still running.
         for _ in 0..100 {
-            if node.direct.term(&tid).await.unwrap().clients.is_empty() {
+            if node.direct.term_get(&tid).await.unwrap().clients.is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let t = node.direct.term(&tid).await.unwrap();
-        assert_eq!(t.state, TermState::Running);
+        let t = node.direct.term_get(&tid).await.unwrap();
+        assert_eq!(t.state(), ember_network::work::TermState::Running);
         assert!(t.clients.is_empty(), "the node attachment is released: {:?}", t.clients);
 
         // A new attach shows what was typed.
@@ -404,6 +406,55 @@ async fn fr_p3_errors_keep_the_nodes_status_and_unreachable_nodes_are_502() {
         let down = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
         let r = c.get(http(&s, &format!("/api/computers/{down}/terms"))).send().await.unwrap();
         assert_eq!(r.status(), 502);
+    })
+    .await;
+}
+
+/// FR-X9b: kill and remove reach the node as `TermKill` and `TermRemove` work. A running session
+/// is not removed (409 `conflict`); a finished one is, and is then unknown (404).
+#[tokio::test]
+async fn fr_x9b_the_relay_removes_a_finished_session_and_refuses_a_running_one() {
+    within(async {
+        let node = start_node().await;
+        let s = start_server(Arc::new(Store::open_in_memory().unwrap()), &node.mem).await;
+        let cid = register(&s, &node).await;
+        let c = reqwest::Client::new();
+        let created: TermCreateResponse = c
+            .post(http(&s, &format!("/api/computers/{cid}/terms")))
+            .json(&create_body(&node.root, "k-remove"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tid = created.term.id;
+        let one = http(&s, &format!("/api/computers/{cid}/terms/{tid}"));
+
+        let r = c.delete(&one).send().await.unwrap();
+        assert_eq!(r.status(), 409);
+        assert_eq!(r.json::<Value>().await.unwrap()["code"], "conflict");
+
+        let r = c.post(http(&s, &format!("/api/computers/{cid}/terms/{tid}/kill"))).json(&json!({ "signal": 9 })).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+        step("the session finishes", async {
+            loop {
+                let t: TermInfo = c.get(&one).send().await.unwrap().json().await.unwrap();
+                if t.state == TermState::Exited {
+                    assert_eq!(t.signal, Some(9));
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+
+        let r = c.delete(&one).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+        let r = c.get(&one).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        let r = c.delete(&one).send().await.unwrap();
+        assert_eq!(r.status(), 404);
     })
     .await;
 }

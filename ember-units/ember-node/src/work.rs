@@ -2,9 +2,10 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec, files, Git, listening-port queries, background jobs and the node's event log
-//! run on this service. Terminals still have an HTTP route until their callers move
-//! (`docs/design/NODE-WORK.md`).
+//! frames. Exec, terminals, files, Git, file transfers to the receiver (`FR-X9d`),
+//! listening-port queries, the node's description with its environment (`FR-X9n`), background
+//! jobs and the node's event log (`FR-X9m`) run on this service; the node has no HTTP route for
+//! any of them (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -26,6 +27,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::api::Node;
+use crate::jobs::Removal;
 use ember_platform::exec::{self, kill_group};
 use ember_platform::types::{ListeningPort, PortOwner, PortOwnerKind, PortScope};
 use crate::policy::PolicyError;
@@ -34,9 +36,11 @@ mod git;
 mod files;
 mod jobs;
 mod ose;
+mod transfers;
 
-/// The node's JSON model of exec and terminals, which the work wire is converted from and to.
+/// The node's own model of exec and terminals, which the work wire is converted from and to.
 mod proto {
+    pub use crate::term::model::*;
     pub use ember_network::node_proto::*;
     pub use ember_platform::types::*;
 }
@@ -221,6 +225,14 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
             };
             let _ = out.send(&answer).await;
         }
+        // A transfer write takes its bytes first, then runs once per work id (FR-X9d).
+        work::Kind::TransferWrite(write) => {
+            let answer = match files::receive(&work::Kind::TransferWrite(write.clone()), &mut inputs).await {
+                Ok(data) => once(&works, id, transfers::write(&node, write, data)).await,
+                Err(refusal) => refusal,
+            };
+            let _ = out.send(&answer).await;
+        }
         unary => {
             let answer = once(&works, id, unary_work(&node, unary)).await;
             let _ = out.send(&answer).await;
@@ -354,13 +366,19 @@ fn no_term(id: &str) -> wire::Output {
 /// The kinds that get one answer.
 async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
     match kind {
-        work::Kind::Describe(_) => out(output::Kind::Description(wire::NodeDescription {
+        work::Kind::Describe(describe) => out(output::Kind::Description(wire::NodeDescription {
             versions: vec![wire::VERSION.into()],
             kinds: vec![wire::NodeKind::CommonAgent as i32],
             node_version: env!("CARGO_PKG_VERSION").into(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
             encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
+            environment: if describe.environment {
+                let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
+                Some(wire::environment::encode(&env))
+            } else {
+                None
+            },
         })),
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
         work::Kind::EditorSettingsGet(_) => {
@@ -442,6 +460,20 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 no_term(&kill.id)
             }
         }
+        work::Kind::TermRemove(remove) => {
+            let terms = node.terms().clone();
+            let id = remove.id.clone();
+            // Removing asks the keeper to go, through the DarkPyonix CLI: keep it off the async
+            // workers.
+            match tokio::task::spawn_blocking(move || terms.remove(&id)).await {
+                Ok(Removal::Removed) => out(output::Kind::Done(wire::Done {})),
+                Ok(Removal::StillRunning) => {
+                    wire::refused(RefusalCode::Conflict, format!("terminal session {} is still running", remove.id))
+                }
+                Ok(Removal::Unknown) => no_term(&remove.id),
+                Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
+            }
+        }
         file @ (work::Kind::FsStat(_)
         | work::Kind::FsLstat(_)
         | work::Kind::FsList(_)
@@ -458,6 +490,12 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         work::Kind::JobGet(get) => jobs::get(node, get),
         work::Kind::JobKill(kill) => jobs::kill(node, kill),
         work::Kind::JobRemove(remove) => jobs::remove(node, remove),
+        transfer @ (work::Kind::TransferState(_)
+        | work::Kind::TransferOffer(_)
+        | work::Kind::TransferAnswer(_)
+        | work::Kind::TransferResumeOffset(_)
+        | work::Kind::TransferControl(_)
+        | work::Kind::TransferHistoryClear(_)) => transfers::unary(node, transfer).await,
         work::Kind::Exec(_)
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
@@ -467,7 +505,8 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::FsWrite(_)
         | work::Kind::FsPwrite(_)
         | work::Kind::FsWatch(_)
-        | work::Kind::NodeEvents(_) => unreachable!("streaming kinds are handled apart"),
+        | work::Kind::NodeEvents(_)
+        | work::Kind::TransferWrite(_) => unreachable!("streaming kinds are handled apart"),
         // A server CLI call goes from the node to the server (FR-X8), never the other way.
         work::Kind::ServerCli(_) => {
             wire::refused(RefusalCode::WrongDirection, "the node does not carry out server_cli work".to_string())
@@ -1260,7 +1299,6 @@ fn term_info(info: &proto::TermInfo) -> wire::TermInfo {
         state: (match info.state {
             proto::TermState::Running => wire::TermState::Running,
             proto::TermState::Exited => wire::TermState::Exited,
-            proto::TermState::Lost => wire::TermState::Lost,
         }) as i32,
         exit: (info.exit_code.is_some() || info.signal.is_some()).then(|| exit_status(info.exit_code, info.signal)),
         size: Some(wire_size(info.size)),

@@ -1,14 +1,15 @@
-// Routing debuggees into persistent sessions (FR-P5, #1184): which launch configurations are
-// rewritten, the session they create, the endpoint parsing, the attach configuration, and the
-// re-attach plan. Ported from the former companion's node --test suite, same cases.
+// Routing debuggees into persistent terminals (FR-P5, FR-P9): which launch configurations are
+// rewritten, the keeper they create, the endpoint parsing, the attach configuration, and the
+// re-attach plan.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { describe, it } from "vitest";
-import type { TermInfo } from "../../src/terminals/core";
+import type { KeeperInfo } from "../../src/terminals/core";
 import {
   DEBUG_TAG as T, attachFor, launchDebuggee, loginShellArgv, parseDebugEndpoint, planDebugLaunch, planReattach,
-  reattachConfig, shQuote, type DebugConfig, type DebugPlan, type LaunchApi,
+  reattachConfig, shQuote, type DebugConfig, type DebugPlan,
 } from "../../src/terminals/debug";
+import { fakeCli, fakeConnect, keeper } from "./keeperFakes";
 
 const ctx = { project: "/p", device: "laptop", debugId: "d1" };
 
@@ -38,7 +39,7 @@ describe("persistent debuggees", () => {
     assert.equal(argv[4], "node 'my app.js'");
   });
 
-  it("node launch in the integrated terminal becomes a session + attach", () => {
+  it("node launch in the integrated terminal becomes a keeper + attach", () => {
     const plan = planned(planDebugLaunch(
       {
         type: "pwa-node", request: "launch", name: "server", console: "integratedTerminal",
@@ -49,13 +50,11 @@ describe("persistent debuggees", () => {
     ));
     assert.equal(plan.kind, "node-inspect");
     const c = plan.create;
-    assert.equal(c.origin, "ide-vscode");
     assert.equal(c.project, "/p");
     assert.equal(c.cwd, "/p");
-    assert.equal(c.title, "server");
-    assert.equal(c.key, "vscode:debug:d1");
+    assert.equal(c.tags["vscode.title"], "server");
     assert.deepEqual(c.env, { A: "1", B: "2", EMBER_PROJECT: "/p" });
-    assert.equal(c.program.argv.at(-1), "node --inspect-brk=127.0.0.1:0 --enable-source-maps /p/server.js --port 3000");
+    assert.equal(c.argv.at(-1), "node --inspect-brk=127.0.0.1:0 --enable-source-maps /p/server.js --port 3000");
     assert.equal(c.tags[T.id], "d1");
     assert.equal(c.tags[T.kind], "node-inspect");
     assert.equal(c.tags[T.type], "pwa-node");
@@ -71,16 +70,16 @@ describe("persistent debuggees", () => {
     assert.equal(brk.attach.continueOnAttach, false);
     assert.equal(brk.attach.type, "node");
     assert.equal(brk.create.cwd, "/p/sub");
-    assert.match(brk.create.program.argv.at(-1)!, /^\/opt\/node\/bin\/node --inspect-brk/);
+    assert.match(brk.create.argv.at(-1)!, /^\/opt\/node\/bin\/node --inspect-brk/);
   });
 
-  it("debugpy launch becomes a session running the bootstrap + attach", () => {
+  it("debugpy launch becomes a keeper running the bootstrap + attach", () => {
     const plan = planned(planDebugLaunch(
       { type: "debugpy", request: "launch", name: "app", console: "integratedTerminal", program: "/p/app.py", args: ["-v"], python: "/p/.venv/bin/python", justMyCode: false },
       Object.assign({ debugpyPath: "/ext/bundled/libs" }, ctx),
     ));
     assert.equal(plan.kind, "debugpy");
-    const cmd = plan.create.program.argv.at(-1)!;
+    const cmd = plan.create.argv.at(-1)!;
     assert.match(cmd, /^\/p\/\.venv\/bin\/python -c '/);
     assert.match(cmd, /debugpy\.listen\(\(\\?'127\.0\.0\.1\\?', 0\)\)|debugpy\.listen/);
     assert.ok(cmd.endsWith(" -f /p/app.py -v"));
@@ -88,13 +87,13 @@ describe("persistent debuggees", () => {
     assert.deepEqual(plan.attach, { type: "debugpy", request: "attach", name: "app", justMyCode: false });
 
     const mod = planned(planDebugLaunch({ type: "python", request: "launch", console: "integratedTerminal", module: "pkg.main", python: ["/usr/bin/python3", "-X", "dev"] }, ctx));
-    assert.match(mod.create.program.argv.at(-1)!, /^\/usr\/bin\/python3 -X dev -c '.*' -m pkg\.main$/s);
+    assert.match(mod.create.argv.at(-1)!, /^\/usr\/bin\/python3 -X dev -c '.*' -m pkg\.main$/s);
     assert.equal((mod.create.env as Record<string, string>).EMBER_DEBUGPY_PATH, undefined);
   });
 
   it.skipIf(!hasPython())("the debugpy bootstrap is valid Python", () => {
     const plan = planned(planDebugLaunch({ type: "debugpy", request: "launch", console: "integratedTerminal", program: "x.py" }, ctx));
-    const argv = plan.create.program.argv;
+    const argv = plan.create.argv;
     // Recover the -c argument through a real shell, then compile it without running it.
     const code = execFileSync("/bin/sh", ["-c", `eval "set -- $1"; printf %s "$3"`, "sh", argv[4]]).toString();
     execFileSync("python3", ["-c", 'import sys; compile(sys.stdin.read(), "boot", "exec")'], { input: code });
@@ -139,102 +138,78 @@ describe("persistent debuggees", () => {
     });
   });
 
-  const session = (over: Partial<TermInfo> = {}): TermInfo =>
-    Object.assign(
+  const debuggee = (over: Partial<KeeperInfo> = {}): KeeperInfo =>
+    keeper(Object.assign(
       {
-        id: "s1", title: "server", origin: "ide-vscode", project: "/p", state: "running",
+        term_id: "s1", title: "sh", project: "/p", state: "running",
         tags: { [T.id]: "d1", [T.kind]: "node-inspect", [T.name]: "server", [T.attach]: JSON.stringify({ type: "pwa-node", request: "attach", name: "server", continueOnAttach: true }) },
       },
       over,
-    );
+    ));
 
   it("re-attach plan and configuration", () => {
-    const sessions = [
-      session(),
-      session({ id: "s2", tags: Object.assign({}, session().tags, { [T.id]: "attached" }) }),
-      session({ id: "s3", tags: Object.assign({}, session().tags, { [T.id]: "offered" }) }),
-      session({ id: "s4", state: "exited" }),
-      session({ id: "s5", project: "/q" }),
-      session({ id: "s6", tags: {} }),
-      session({ id: "s7", origin: "agent" }),
+    const keepers = [
+      debuggee(),
+      debuggee({ term_id: "s2", tags: Object.assign({}, debuggee().tags, { [T.id]: "attached" }) }),
+      debuggee({ term_id: "s3", tags: Object.assign({}, debuggee().tags, { [T.id]: "offered" }) }),
+      debuggee({ term_id: "s4", state: "exited" }),
+      debuggee({ term_id: "s5", project: "/q" }),
+      debuggee({ term_id: "s6", tags: {} }),
     ];
-    const plan = planReattach(sessions, { project: "/p", attached: new Set(["attached"]), offered: new Set(["offered"]) });
-    assert.deepEqual(plan.map((s) => s.id), ["s1"]);
+    const plan = planReattach(keepers, { project: "/p", attached: new Set(["attached"]), offered: new Set(["offered"]) });
+    assert.deepEqual(plan.map((s) => s.term_id), ["s1"]);
 
-    const cfg = reattachConfig(session(), "Debugger listening on ws://127.0.0.1:41234/x\nlots of output\n");
+    const cfg = reattachConfig(debuggee(), "Debugger listening on ws://127.0.0.1:41234/x\nlots of output\n");
     assert.deepEqual(cfg, { type: "pwa-node", request: "attach", name: "server", address: "127.0.0.1", port: 41234, __emberDebugId: "d1", __emberTermId: "s1" });
-    assert.equal(reattachConfig(session(), "scrolled away"), null);
-    assert.equal(reattachConfig(session({ tags: {} }), "Debugger listening on ws://127.0.0.1:1/x"), null);
+    assert.equal(reattachConfig(debuggee(), "scrolled away"), null);
+    assert.equal(reattachConfig(debuggee({ tags: {} }), "Debugger listening on ws://127.0.0.1:1/x"), null);
   });
 
-  // A fake TermApi: the session prints its endpoint after `readyAfter` snapshots, or exits.
-  function fakeApi({ readyAfter = 2, text = "Debugger listening on ws://127.0.0.1:41234/x", exitAfter = Infinity, createError }: {
-    readyAfter?: number; text?: string; exitAfter?: number; createError?: Error;
-  } = {}) {
-    const calls: [string, unknown][] = [];
-    let snaps = 0;
-    const api = {
-      async create(body: Record<string, unknown>) {
-        calls.push(["create", body]);
-        if (createError) throw createError;
-        return { created: true, term: { id: "t1", title: body.title, tags: body.tags } };
-      },
-      async request(method: string, path: string) {
-        calls.push([method, path]);
-        snaps++;
-        if (snaps === 1) throw Object.assign(new Error("no screen"), { status: 409 });
-        return { text: snaps > readyAfter ? text : "$ " };
-      },
-      async get(id: string) {
-        calls.push(["get", id]);
-        return { id, state: snaps >= exitAfter ? "exited" : "running" };
-      },
-      async kill(id: string) {
-        calls.push(["kill", id]);
-      },
-    };
-    return { api: api as unknown as LaunchApi, calls };
-  }
-
-  it("launchDebuggee: creates, shows, waits for the endpoint, returns the attach configuration", async () => {
+  it("launchDebuggee: creates, shows, reads the endpoint from the keeper, returns the attach configuration", async () => {
     const plan = planned(planDebugLaunch({ type: "pwa-node", request: "launch", name: "server", console: "integratedTerminal", program: "a.js" }, ctx));
-    const { api, calls } = fakeApi();
+    const { cli, calls } = fakeCli({ term_id: "t1", control: "/run/t1.sock" });
+    const { connect, conns } = fakeConnect();
     const shown: string[] = [];
-    const cfg = await launchDebuggee(plan, { api, debugId: "d1", show: (t) => shown.push(t.id), sleep: async () => {} });
+    const done = launchDebuggee(plan, { cli, connect, debugId: "d1", show: (k) => shown.push(k.term_id) });
+    await new Promise((r) => setTimeout(r, 0));
+    const c = conns[0];
+    assert.equal(c.control, "/run/t1.sock");
+    assert.deepEqual(c.json(0x01), [{ proto: 1 }]);
+    c.attached(keeper({ term_id: "t1" }));
+    c.snapshot("$ ");
+    c.output(2, "Debugger listening on ws://127.0.0.1:41234/x\r\n");
+    const cfg = await done;
     assert.deepEqual(shown, ["t1"]);
     assert.equal(cfg.request, "attach");
     assert.equal(cfg.port, 41234);
     assert.equal(cfg.__emberTermId, "t1");
     assert.equal(cfg.__emberDebugId, "d1");
+    assert.ok(c.ended, "the reader detaches");
     assert.equal((calls[0][1] as { tags: Record<string, string> }).tags[T.id], "d1");
-    assert.ok(!calls.some((c) => c[0] === "kill"));
+    assert.ok(!calls.some((x) => x[0] === "kill"));
   });
 
   it("launchDebuggee: the debuggee ends first, or never reports a port", async () => {
     const plan = planned(planDebugLaunch({ type: "debugpy", request: "launch", name: "app", console: "integratedTerminal", program: "a.py" }, ctx));
-    await assert.rejects(
-      launchDebuggee(plan, { api: fakeApi({ readyAfter: 99, exitAfter: 2, text: "" }).api, debugId: "d", sleep: async () => {} }),
-      /ended before the debugger could attach/,
-    );
+    const ended = fakeConnect();
+    const first = launchDebuggee(plan, { cli: fakeCli().cli, connect: ended.connect, debugId: "d" });
+    await new Promise((r) => setTimeout(r, 0));
+    ended.conns[0].snapshot("Traceback: no module named debugpy\n");
+    ended.conns[0].exit(1);
+    await assert.rejects(first, /ended before the debugger could attach.*debugpy/);
 
-    let t = 0;
-    const slow = fakeApi({ readyAfter: Infinity });
+    const slow = fakeCli();
     await assert.rejects(
-      launchDebuggee(plan, { api: slow.api, debugId: "d", sleep: async (ms) => (t += ms), now: () => t, timeoutMs: 1000 }),
+      launchDebuggee(plan, { cli: slow.cli, connect: fakeConnect().connect, debugId: "d", timeoutMs: 10 }),
       /did not report a debugger port/,
     );
-    assert.deepEqual(slow.calls.at(-1), ["kill", "t1"]);
+    assert.deepEqual(slow.calls.at(-1), ["kill", "t_1"]);
 
-    // No node: the error reaches the caller before anything was shown (it falls back to a plain launch).
+    // No `darkpyonix`: the error reaches the caller before anything was shown (it falls back to a plain launch).
     const shown: unknown[] = [];
     await assert.rejects(
-      launchDebuggee(plan, {
-        api: fakeApi({ createError: Object.assign(new Error("ember node is not running"), { status: 503 }) }).api,
-        debugId: "d",
-        show: (x) => shown.push(x),
-        sleep: async () => {},
-      }),
-      /not running/,
+      launchDebuggee(plan, { cli: fakeCli({}, new Error("spawn darkpyonix ENOENT")).cli, connect: fakeConnect().connect, debugId: "d", show: (x) => shown.push(x) }),
+      /ENOENT/,
     );
     assert.deepEqual(shown, []);
   });

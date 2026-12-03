@@ -3,23 +3,22 @@
 //! Both tests are `#[ignore]` because they take about 15 s and are sensitive to machine load.
 //! Run on demand: `cargo test --locked --test term_nfr -- --ignored --nocapture --test-threads=1`.
 //!
-//! Scope: **loopback only.** The 500 ms bound is asserted for a client on `127.0.0.1`; a LAN is
-//! not measured here and the result must not be reported as a LAN result. Memory is the RSS
-//! growth of this test process, which holds the node in-process; the shells and keepers are
-//! separate processes and are not counted ("beyond the shell itself").
+//! Scope: **in-memory transport only.** The 500 ms bound is asserted for the server's work client
+//! on the in-memory transport (terminal work, SPEC FR-X9b); a LAN is not measured here and the
+//! result must not be reported as a LAN result. Memory is the RSS
+//! growth of this test process, which holds the node in-process; the shells and their core
+//! keepers (FR-P9) are separate processes and are not counted ("beyond the shell itself").
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ember_network::node_proto::client::NodeClient;
+use ember_network::work::client::WorkClient;
+use ember_network::work::{term_create, term_event, Argv, PtySize, TermAttach, TermCreate, TermOrigin};
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::*;
-use ember_platform::test_support::ScratchSocketDir;
-use ember_platform::types::{Program, PtySize};
 
 #[path = "common/term_server.rs"]
 mod term_server;
-use term_server::TermServer;
+use term_server::{CoreKeepers, TermServer};
 
 const TOKEN: &str = "test-token";
 const SESSIONS: usize = 50;
@@ -29,12 +28,12 @@ const ATTACH_LIMIT: Duration = Duration::from_millis(500);
 const IDLE_WAIT: Duration = Duration::from_secs(15);
 
 struct Fixture {
-    client: NodeClient,
+    client: WorkClient,
     root: PathBuf,
     _node: TermServer,
     _dir: tempfile::TempDir,
-    /// The keepers' sockets, inside the repository (FR-D3a); dropped after the node.
-    _sockets: ScratchSocketDir,
+    /// The core keepers (FR-P9); dropped after the node, which kills them.
+    _keepers: CoreKeepers,
 }
 
 async fn start() -> Fixture {
@@ -43,44 +42,34 @@ async fn start() -> Fixture {
     let root = base.join("root");
     let state = base.join("s");
     std::fs::create_dir_all(&root).unwrap();
-    let sockets = ScratchSocketDir::new();
-    let cfg = NodeConfig {
-        state_dir: Some(state),
-        pty_keeper: Some(PathBuf::from(env!("CARGO_BIN_EXE_ember-node"))),
-        socket_dir: Some(sockets.path().to_path_buf()),
-        ..NodeConfig::new(TOKEN, vec![root.clone()])
-    };
-    let (client, node) = TermServer::start(cfg, TOKEN).await;
-    Fixture { client, root, _node: node, _dir: dir, _sockets: sockets }
+    let keepers = CoreKeepers::new();
+    let cfg = NodeConfig { state_dir: Some(state), ..NodeConfig::new(TOKEN, vec![root.clone()]) };
+    let (client, node) = TermServer::start(cfg, &keepers).await;
+    Fixture { client, root, _node: node, _dir: dir, _keepers: keepers }
 }
 
-fn req(root: &Path) -> TermCreateRequest {
-    let mut env = std::collections::BTreeMap::new();
+fn req(root: &Path) -> TermCreate {
+    let mut env = std::collections::HashMap::new();
     env.insert("PS1".to_string(), "$ ".to_string());
-    TermCreateRequest {
-        program: Some(Program::Argv(vec!["/bin/sh".to_string()])),
-        cwd: root.to_path_buf(),
+    TermCreate {
+        program: Some(term_create::Program::Argv(Argv { args: vec!["/bin/sh".to_string()] })),
+        cwd: root.display().to_string(),
         env,
-        env_clear: false,
         size: Some(PtySize { rows: 24, cols: 80 }),
-        origin: TermOrigin::IdeVscode,
+        origin: TermOrigin::IdeVscode as i32,
         project: Some(root.display().to_string()),
-        title: None,
-        key: None,
-        tags: Default::default(),
-        session: None,
+        ..Default::default()
     }
 }
 
-fn hello() -> TermHello {
-    TermHello {
+fn hello(id: &str) -> TermAttach {
+    TermAttach {
+        id: id.into(),
         device: "nfr".into(),
         kind: Some("test".into()),
-        pid: None,
         size: Some(PtySize { rows: 24, cols: 80 }),
         active: true,
-        read_only: false,
-        snapshot: true,
+        ..Default::default()
     }
 }
 
@@ -99,12 +88,12 @@ fn rss_bytes() -> u64 {
 async fn fifty_idle_sessions_cost_under_2_mb_each() {
     let f = start().await;
     // Warm up allocators, the thread pool and the first shell so the delta is per session.
-    f.client.term_create(&req(&f.root)).await.unwrap();
+    f.client.term_create(req(&f.root)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let before = rss_bytes();
 
     for _ in 0..SESSIONS {
-        f.client.term_create(&req(&f.root)).await.unwrap();
+        f.client.term_create(req(&f.root)).await.unwrap();
     }
     // Let every shell print its prompt, then go idle so `Screen::compact` runs.
     tokio::time::sleep(IDLE_WAIT).await;
@@ -117,39 +106,38 @@ async fn fifty_idle_sessions_cost_under_2_mb_each() {
 }
 
 #[tokio::test]
-#[ignore = "measurement; run with --ignored --test-threads=1 (loopback only)"]
-async fn attach_to_snapshot_is_under_500_ms_on_loopback() {
+#[ignore = "measurement; run with --ignored --test-threads=1 (in-memory transport only)"]
+async fn attach_to_snapshot_is_under_500_ms_on_the_in_memory_transport() {
     let f = start().await;
-    let t = f.client.term_create(&req(&f.root)).await.unwrap().term;
+    let t = f.client.term_create(req(&f.root)).await.unwrap().term.unwrap();
     // A screen with something on it, so the snapshot is not trivially empty.
-    let mut a = f.client.term_attach(&t.id, &hello()).await.unwrap();
-    a.tx.input("echo nfr-ready\n").await.unwrap();
+    let mut a = f.client.term_attach(hello(&t.id)).await.unwrap();
+    a.sender().input(b"echo nfr-ready\n").await.unwrap();
     let mut out = String::new();
     while !out.contains("nfr-ready") {
         match a.recv().await.unwrap() {
-            Some(TermEvent::Output { data }) | Some(TermEvent::Snapshot { data, .. }) => {
-                out.push_str(&String::from_utf8_lossy(&data))
-            }
+            Some(term_event::Kind::Output(output)) => out.push_str(&String::from_utf8_lossy(&output.data)),
+            Some(term_event::Kind::Snapshot(snapshot)) => out.push_str(&String::from_utf8_lossy(&snapshot.data)),
             Some(_) => {}
             None => panic!("closed before output"),
         }
     }
-    a.tx.detach().await.unwrap();
+    a.sender().detach().await.unwrap();
 
     let mut worst = Duration::ZERO;
     for _ in 0..10 {
         let start = Instant::now();
-        let mut b = f.client.term_attach(&t.id, &hello()).await.unwrap();
+        let mut b = f.client.term_attach(hello(&t.id)).await.unwrap();
         loop {
             match tokio::time::timeout(Duration::from_secs(5), b.recv()).await.expect("no snapshot in 5 s").unwrap() {
-                Some(TermEvent::Snapshot { .. }) => break,
+                Some(term_event::Kind::Snapshot(_)) => break,
                 Some(_) => {}
                 None => panic!("closed before snapshot"),
             }
         }
         worst = worst.max(start.elapsed());
-        b.tx.detach().await.unwrap();
+        b.sender().detach().await.unwrap();
     }
-    println!("NFR-P1 attach (loopback only, not a LAN figure): worst of 10 = {worst:?} (limit {ATTACH_LIMIT:?})");
-    assert!(worst <= ATTACH_LIMIT, "attach to snapshot took {worst:?} on loopback");
+    println!("NFR-P1 attach (in-memory transport, not a LAN figure): worst of 10 = {worst:?} (limit {ATTACH_LIMIT:?})");
+    assert!(worst <= ATTACH_LIMIT, "attach to snapshot took {worst:?} on the in-memory transport");
 }

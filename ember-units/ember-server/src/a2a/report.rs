@@ -324,6 +324,9 @@ impl A2a {
                 reports.push(m.id.clone());
                 continue;
             }
+            if m.is_job_report() {
+                continue; // a job is not a delegator (FR-X4)
+            }
             let from = m.from_session.as_str();
             let teammate_to_its_leader = self.leader_of(from).as_deref() == Some(target);
             if m.reply_to.is_some() || from == target || from.starts_with(CHANNEL_SENDER_PREFIX) || teammate_to_its_leader {

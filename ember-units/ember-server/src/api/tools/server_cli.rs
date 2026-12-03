@@ -89,8 +89,9 @@ impl Approvals for Arc<crate::session::Sessions> {
     }
 }
 
-/// The project folder of a call on this server (`FR-X8`): the node's folder at the same path,
-/// served by the project mount over the node's file work.
+/// The project folder of a call on this server (`FR-X8`): the node's folder served by the
+/// project mount over the node's file work, at the same path (macOS, Linux) or in a directory of
+/// the mount's own (Windows).
 #[async_trait::async_trait]
 pub trait ProjectFiles: Send + Sync {
     /// Make `root` on computer `node` readable and writable here for the call `call`, and return
@@ -102,8 +103,8 @@ pub trait ProjectFiles: Send + Sync {
 
 /// [`ProjectFiles`] through the server's project mounts
 /// ([`crate::computers::mount::ProjectMounts`]): NFS on a macOS server (feature `mount-nfs`),
-/// FUSE on a Linux server (feature `mount-fuse`). A Windows server has no mount provider, so a
-/// call there is refused with `NO_PROJECT_FILES`.
+/// FUSE on a Linux server (feature `mount-fuse`), a ProjFS projection on a Windows server
+/// (feature `mount-projfs`). A server built without one refuses a call with `NO_PROJECT_FILES`.
 pub struct MountedProjects {
     computers: Arc<crate::computers::Computers>,
 }
@@ -118,7 +119,7 @@ impl MountedProjects {
 impl ProjectFiles for MountedProjects {
     async fn open(&self, call: &str, node: &str, root: &Path) -> Result<PathBuf, String> {
         let Some(mounts) = self.computers.mounts() else {
-            return Err("this server has no project mount (mount-nfs on macOS, mount-fuse on Linux; none on Windows), so a server CLI cannot see the project's files".into());
+            return Err("this server has no project mount (mount-nfs on macOS, mount-fuse on Linux, mount-projfs on Windows), so a server CLI cannot see the project's files".into());
         };
         let computer = self
             .computers
@@ -127,9 +128,8 @@ impl ProjectFiles for MountedProjects {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("computer {node} is not registered"))?;
         let user = format!("{}{call}", crate::computers::mount::CALL_USER_PREFIX);
-        mounts.acquire(&user, &computer, root).await.map_err(|e| e.to_string())?;
-        // The mount serves the node's folder at the same absolute path.
-        Ok(root.to_path_buf())
+        // The node's folder at the same path, or where the mount placed it (Windows).
+        mounts.acquire(&user, &computer, root).await.map_err(|e| e.to_string())
     }
 
     async fn close(&self, call: &str) {

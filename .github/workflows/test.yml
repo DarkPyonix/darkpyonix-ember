@@ -28,8 +28,10 @@
 #                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
-#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
-#                        owner presence tests run against the named-pipe door (FR-S12, #815)
+#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the server
+#                        with its ProjFS project mount (`mount-projfs`, FR-X8, #1234), the owner
+#                        presence tests run against the named-pipe door (FR-S12, #815), and the
+#                        ProjFS provider runs a real projection with ProjFS turned on
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -272,8 +274,25 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: 891037c897295a81a8a25eb9e259510d531a08ca
     steps:
       - uses: actions/checkout@v5
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
+      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -281,17 +300,26 @@ jobs:
             ember-units/ember-node
             ember-units/ember-server
             ember-units/ember-client
+            drivers/ember-platform
       - name: cargo build (ember-node bins)
         run: cargo build --locked --manifest-path ember-units/ember-node/Cargo.toml --bins
-      # The client test drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
-      - name: cargo build (ember-server bins)
+      # With the Windows project mount (FR-X8, #1234); the feature only adds code. The client test
+      # drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
+      - name: cargo build (ember-server bins, mount-projfs)
         shell: bash
         run: |
-          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins
+          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins --features mount-projfs
           bin="$PWD/ember-units/ember-server/target/debug/ember-server.exe"
           test -f "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           # A Windows path: the test spawns it directly, and `/d/a/...` is only bash's spelling.
           echo "EMBER_SERVER_BIN=$(cygpath -w "$bin")" >> "$GITHUB_ENV"
+      # The ProjFS provider against a fake filesystem, then real projections (listing, reading,
+      # writing, renaming, deleting through std::fs). ProjFS is a Windows optional feature.
+      - name: Turn on ProjFS
+        shell: pwsh
+        run: Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS -NoRestart
+      - name: cargo test (ProjFS provider, platform)
+        run: cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --features projfs --lib projfs
       # FR-S12 on Windows (#815): the claim door is a named pipe there. The door tests are the
       # unix ones run against the pipe, plus the Windows twins (access list, a taken name, the
       # process snapshot); the client test claims a key over the real pipe.
@@ -325,6 +353,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
+      # The core commit whose terminal keepers the tests run (FR-P9). Bump it on purpose.
+      CORE_REF: 891037c897295a81a8a25eb9e259510d531a08ca
     steps:
       - uses: actions/checkout@v5
       - id: present
@@ -332,6 +362,23 @@ jobs:
         run: |
           if [ -f "${{ matrix.dir }}/Cargo.toml" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
           else echo "${{ matrix.dir }}/Cargo.toml not present on this ref; skipping"; echo "yes=false" >> "$GITHUB_OUTPUT"; fi
+      # Terminals are keepers of the core darkpyonix package (SPEC FR-P9): the node, server and
+      # client tests run real ones from this checkout (ember_platform::test_support::CoreKeepers).
+      - uses: actions/checkout@v5
+        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
+        with:
+          repository: DarkPyonix/darkpyonix
+          ref: ${{ env.CORE_REF }}
+          path: .scratch/core
+      - name: Core checkout for the terminal keepers
+        if: steps.present.outputs.yes == 'true' && contains(fromJSON('["server", "node", "client"]'), matrix.crate)
+        shell: bash
+        run: |
+          test -f .scratch/core/darkpyonix/kernel/_term.py || { echo "core $CORE_REF has no terminal keeper" >&2; exit 1; }
+          core="$PWD/.scratch/core"
+          # A Windows path on Windows: the tests read it natively, and `/d/a/...` is only bash's spelling.
+          if command -v cygpath >/dev/null; then core="$(cygpath -w "$core")"; fi
+          echo "DARKPYONIX_CORE=$core" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:
@@ -394,6 +441,12 @@ jobs:
         run: |
           if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
+      # The ProjFS provider logic (FR-X8, #1234) is plain Rust and tested here too; its Windows
+      # backend runs in the Windows job.
+      - name: cargo test (projfs feature)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
+        run: cargo test --locked --features projfs --lib projfs
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints

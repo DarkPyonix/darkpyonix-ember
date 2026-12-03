@@ -24,7 +24,7 @@
 //!   mounted here at the same path before the agent starts (when a mount mechanism is enabled,
 //!   `EMBER_MOUNT`; otherwise they stay local).
 //!
-//! Switching (FR-X3) records the new computer, describes it with its `/env`, and releases the
+//! Switching (FR-X3) records the new computer, describes it with its environment, and releases the
 //! session's agent process; the next message starts (natively resumes) it with the new computer.
 //! The description is contributed through the session's instructions hooks
 //! ([`Sessions::add_instructions_hook`]), which are evaluated at every start, so a switch
@@ -80,7 +80,7 @@ pub const LOCAL_NAME: &str = "this server";
 
 /// How long a reachability probe (`/health`) may take.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long `/env` may take (it probes toolchain versions).
+/// How long a node's environment description may take (it probes toolchain versions).
 pub const ENV_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---------------------------------------------------------------------------------------------
@@ -292,7 +292,7 @@ impl NodeAbout {
 #[derive(Debug, Clone)]
 pub struct SessionComputer {
     pub computer_id: String,
-    /// The computer's `/env` at the time of the switch.
+    /// The computer's environment at the time of the switch.
     pub env: Option<EnvInfo>,
     /// Notice still to be delivered with the next message (FR-S7 v0).
     pub notice: Option<String>,
@@ -680,8 +680,8 @@ pub trait NodeApi: Send + Sync {
     }
 }
 
-/// A registered computer's node over the transport: health and environment through its node
-/// client, file hashes as file work (FR-X9j).
+/// A registered computer's node over the transport: health through its node client, its
+/// environment as `Describe` work (FR-X9n), file hashes as file work (FR-X9j).
 pub struct RemoteNode {
     pub node: NodeClient,
     pub work: WorkClient,
@@ -694,7 +694,9 @@ impl NodeApi for RemoteNode {
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
-        Ok(self.node.env().await?)
+        let description = self.work.environment().await?;
+        ember_network::work::environment::decode(description)
+            .ok_or_else(|| anyhow::anyhow!("node described no environment"))
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
@@ -756,8 +758,6 @@ pub trait LocalComputer: Send + Sync {
     fn node_client(&self) -> anyhow::Result<NodeClient>;
     /// The node's work, handed over in memory ([`WorkClient::in_process`]).
     fn work(&self) -> WorkClient;
-    /// Graceful stop: the node saves each running terminal's screen (FR-P6).
-    fn shutdown(&self);
 }
 
 /// Starts this machine's node; see [`Computers::set_local_start`].
@@ -945,7 +945,8 @@ pub struct Computers {
     /// Codex exec-server relays, by computer id.
     relays: Mutex<HashMap<String, relay::ExecServerRelay>>,
     /// Project mounts for Claude Code's file tools, when enabled ([`Computers::enable_mounts`]).
-    mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, mount::CtlSocket)>,
+    /// The project mounts and the `ember-exec` shim's control socket (none on Windows).
+    mounts: std::sync::OnceLock<(Arc<mount::ProjectMounts>, Option<mount::CtlSocket>)>,
     /// The server's transport dialer, through which every computer is reached (`None`: no
     /// transport, so no computer is reachable).
     dialer: Option<Dialer>,
@@ -966,7 +967,7 @@ pub struct Computers {
     move_listeners: Mutex<Vec<MoveListener>>,
     /// Called after a computer is registered (FR-W7a).
     register_listeners: Mutex<Vec<RegisterListener>>,
-    /// This machine's in-process node, started on first use of the local computer's terminals
+    /// This machine's in-process node, started on first use of the local computer
     /// (FR-W4, #455). Dropping it closes the loopback port.
     /// Starts this machine's node, as the composing binary hands it (SPEC FR-D1); `None`: this
     /// server runs without one, and the local computer's node routes answer that.
@@ -1068,10 +1069,6 @@ impl Computers {
         if let Some(m) = self.mounts() {
             m.shutdown().await;
         }
-        // Save the local terminals' screens for the next server's local node (FR-P6).
-        if let Some(n) = self.local.lock().unwrap().as_ref() {
-            n.shutdown();
-        }
     }
 
     /// Mount (or release) the session's project directory for its next agent start: a Claude
@@ -1089,7 +1086,7 @@ impl Computers {
             None => None,
         };
         match computer {
-            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await?),
+            Some(c) => Ok(mounts.acquire(&rec.id, &c, std::path::Path::new(&rec.cwd)).await.map(drop)?),
             None => {
                 mounts.release(&rec.id).await;
                 Ok(())
@@ -1334,7 +1331,7 @@ impl Computers {
         }
     }
 
-    /// Probe one computer: `/health`, and `/env` when `with_env`.
+    /// Probe one computer: `/health`, and its environment when `with_env`.
     async fn probe(&self, c: Option<&Computer>, with_env: bool) -> ComputerStatus {
         let view = c.map(ComputerView::of).unwrap_or_else(ComputerView::local);
         let api = match (self.connector)(c) {
@@ -1714,7 +1711,7 @@ impl Computers {
         match rec.agent {
             AgentKind::ClaudeCode => {
                 req.env.extend(self.claude_env(&rec.id, &c, sc.env.as_ref())?);
-                if let Some((_, ctl)) = self.mounts.get() {
+                if let Some((_, Some(ctl))) = self.mounts.get() {
                     req.env.push((mount::ENV_CTL.into(), ctl.path.to_string_lossy().into_owned()));
                 }
             }

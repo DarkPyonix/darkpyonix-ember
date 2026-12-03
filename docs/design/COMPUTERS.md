@@ -12,14 +12,14 @@
 | Piece | Where | What it does |
 |-|-|-|
 | Registry | `ember-units/ember-server/src/computers/mod.rs` (`Registry`) | Tables `computers(id, name, token, created_at, peer_json, peer_id)` (a computer is its peer id plus optional transport addresses, FR-X9h; the `url` column was dropped by `schema::URL_DROP_MIGRATION`, which deleted every computer registered by URL alone) and `session_computer(session_id, computer_id, env_json, notice, switched_at)` in `ember.db`, created by store migration 3 (`computers/schema.rs`) and read through the main `Store` connection, like `accounts`. |
-| Service | `computers::Computers` | Register / list / probe (`/health`, `/env`) / remove; a session's current computer; `switch`. Installs three hooks on `Sessions`: an instructions hook (environment block), a start-config hook (Codex remote executor / Claude Code shell shim), and a message hook (the FR-S7 notice). |
+| Service | `computers::Computers` | Register / list / probe (`/health`, and the environment as `Describe { environment: true }` work, FR-X9n) / remove; a session's current computer; `switch`. Installs three hooks on `Sessions`: an instructions hook (environment block), a start-config hook (Codex remote executor / Claude Code shell shim), and a message hook (the FR-S7 notice). |
 | HTTP API | `ember-units/ember-server/src/computers/api.rs` | `GET/POST /api/computers`, `GET/DELETE /api/computers/{id}`, `GET/PUT /api/sessions/{id}/computer`. `POST /api/computers {name, peer, addrs?, token}` registers by peer id; `addrs` are `host:port` of the node's letify listener (UDP), dialed as `PeerAddr::direct` on a LAN or without a hub. A body without `peer` is 400 `peer_id_missing`; a `url` field is refused. |
 | Codex relay | `ember-units/ember-server/src/computers/relay.rs` | Loopback WebSocket (`ws://127.0.0.1:<port>/<secret>`) that codex app-server connects to; re-frames to the node's raw `/exec-server` stream, opened over the transport. |
 | Node bridge | `ember-units/ember-node/src/exec_server.rs` | `GET /exec-server` (bearer auth) runs `codex exec-server --listen stdio` per connection and relays bytes; `ember-node exec-server` runs the same command on its own stdio. |
 | Browser egress | `ember-units/ember-server/src/computers/egress.rs`, `ember-units/ember-node/src/egress.rs` | Per computer, a loopback SOCKS5 listener (`socks5://127.0.0.1:<port>`) that a project's browser uses as `--proxy-server`; each connection becomes one node `/egress` stream where the node runs SOCKS5 (FR-R1, see `REMOTE-BROWSER.md`). A computer that is some project's browser egress cannot be removed (409). |
 | Claude shim | `ember-units/ember-server/src/computers/shim.rs`, `ember-units/ember-server/src/bin/ember-exec.rs` | `CLAUDE_CODE_SHELL_PREFIX` target; runs Bash-tool commands on the node as work frames (FR-X9b) through the server's exec bridge and carries the cwd back. |
 | Exec bridge | `ember-units/ember-server/src/computers/bridge.rs` | The shim's only channel to nodes (FR-X9i): a Unix domain socket with mode 0600 in a 0700 folder of the runtime dir, or a named pipe with an owner-only security descriptor on Windows. Each connection sends a per-launch secret first; a wrong secret is closed before any frame is read; a matching one becomes one stream to the node's `ember-work` service over the server's transport. |
-| Mount | `ember-units/ember-server/src/computers/mount.rs` (+ `mount/`) | Mounts a Claude Code session's cwd from its node at the same path: `remote_fs.rs` (node-backed filesystem with caches), `nfs.rs` (loopback NFSv3, feature `mount-nfs`), `fuse.rs` (Linux FUSE, feature `mount-fuse`), `cmd.rs` (mount commands, mount point checks). **Written, not compiled or run**; see § Project mount. |
+| Mount | `ember-units/ember-server/src/computers/mount.rs` (+ `mount/`) | Mounts a Claude Code session's cwd from its node at the same path: `remote_fs.rs` (node-backed filesystem with caches), `nfs.rs` (loopback NFSv3, feature `mount-nfs`), `served.rs` (`RemoteFs` as the platform driver's `ember_platform::vfs::Filesystem`, which the driver serves through FUSE on Linux, feature `mount-fuse`, and projects with ProjFS on a Windows server, feature `mount-projfs`, in a new directory under `EMBER_MOUNT_DIR` rather than at the node's path; SPEC `FR-X8`, #1234), `cmd.rs` (mount commands, mount point checks). **Written, not compiled or run**; see § Project mount. |
 
 The local server is the implicit computer `local`. A session with no `session_computer` row
 behaves exactly as before this change: no environment block, nothing redirected.
@@ -37,12 +37,12 @@ bearer check (FR-X9h); the peer id on the node's allow-list is what admits the s
 `PUT /api/sessions/{id}/computer {computer_id}`:
 
 1. Refused with 409 while the session is mid-turn (`running` or `waiting_for_approval`), 404 for
-   an unknown computer or session, 502 when the target fails `/health` or `/env`.
-2. Records the computer and its `/env` snapshot.
+   an unknown computer or session, 502 when the target fails `/health` or its environment description.
+2. Records the computer and a snapshot of its environment description (`NodeEnvironment`).
 3. If the session's agent has already run (it has a native id), queues a notice: the computer
    changed and earlier file contents, listings and command output must be re-read / re-run.
 4. Releases the agent process. The next message starts it again (native resume) with:
-   - the **environment block** built from `/env` as system-level instructions: Claude Code
+   - the **environment block** built from that description as system-level instructions: Claude Code
      `--append-system-prompt=…`, Codex `developerInstructions` on `thread/start`/`thread/resume`.
      It is contributed by an instructions hook (`Sessions::add_instructions_hook`), joined with
      the other hooks' instructions (A2A, …). Because hooks run at every process start, a switch

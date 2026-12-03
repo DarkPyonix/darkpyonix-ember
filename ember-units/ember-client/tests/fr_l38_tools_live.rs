@@ -40,6 +40,8 @@ async fn fr_l38_the_tools_screen_reads_and_edits_every_scope_on_the_server() {
             account: None,
             mode: None,
             effort: None,
+            chat_mode: ember_client::core::wire::ChatMode::Agent,
+            agent_profile: None,
         })
         .await
         .unwrap();

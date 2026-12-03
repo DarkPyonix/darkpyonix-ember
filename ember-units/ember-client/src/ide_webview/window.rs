@@ -12,7 +12,7 @@ use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 use crate::ide_webview::cli::{
     classify_navigation, window_title_for_page, ChromeMode, Config, NavigationDecision,
-    DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    USER_CLOSED_EXIT_CODE, DARKPYONIX_BG_RGBA, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 };
 use crate::ide_webview::opener::{
@@ -346,8 +346,10 @@ pub fn run(config: Config) -> Result<(), String> {
                         );
                     }
                 }
+                // The user closed the last window: its own exit code, so the app forgets the
+                // window (FR-P8 (3)); a quit or the parent's end exits with 0 and is kept.
                 if registry.is_empty() {
-                    *control_flow = ControlFlow::Exit;
+                    *control_flow = ControlFlow::ExitWithCode(USER_CLOSED_EXIT_CODE);
                 }
             }
             _ => {}

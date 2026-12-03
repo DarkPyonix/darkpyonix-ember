@@ -25,9 +25,13 @@ pub struct EditorTarget {
     /// The server's relay route to the OSE (`/api/computers/{id}/ide/relay/{launch}`, FR-W4),
     /// dialed instead of `endpoint` when set (FR-N9.1). Empty when unknown.
     pub relay: String,
-    /// The session whose VS Code launch the fallback asks for (`POST /api/sessions/{id}/ide/vscode`,
-    /// FR-W4c (1c), `crate::app::ide::VsCodeFallback`). Empty when VS Code was not offered.
-    pub vscode_session: String,
+    /// The session the editor was opened from (`IdeLaunch.session`): the window record names it
+    /// to open the window again at the next start (FR-P8 (3)), and the VS Code fallback asks for
+    /// its launch (`POST /api/sessions/{id}/ide/vscode`, FR-W4c (1c)). Empty when unknown.
+    pub session: String,
+    /// The server offers VS Code for [`Self::session`], so the fallback has a button
+    /// (`crate::app::ide::VsCodeFallback`).
+    pub vscode: bool,
 }
 
 impl std::fmt::Debug for EditorTarget {
@@ -42,7 +46,8 @@ impl std::fmt::Debug for EditorTarget {
             .field("server_url", &self.server_url)
             .field("computer", &self.computer)
             .field("relay", &self.relay)
-            .field("vscode_session", &self.vscode_session)
+            .field("session", &self.session)
+            .field("vscode", &self.vscode)
             .finish()
     }
 }
@@ -2847,7 +2852,8 @@ mod tests {
             server_url: "http://srv:1".into(),
             computer: "node-a".into(),
             relay: "/api/computers/node-a/ide/relay/l1".into(),
-            vscode_session: "s1".into(),
+            session: "s1".into(),
+            vscode: true,
         };
         let text = format!("{target:?}");
         assert!(text.contains("/api/computers/node-a/ide/relay/l1"), "{text}");

@@ -16,5 +16,7 @@ listening ports of owned processes (`ports`), the OS name, process energy and GP
 (`machine`), and the value types these take and return (`types`).
 
 Other features: `fuse` (a filesystem served through FUSE, Linux), `keychain` (the OS keychain),
-`self-update` (Velopack) and `webview` (the IDE window's native parts). ember-client takes
-`keychain` and `self-update` without `host`, and `webview` with its `ide-webview` feature.
+`login-item` (starting the app at login: a LaunchAgent, the registry's `Run` value or an XDG
+autostart entry, FR-P8), `self-update` (Velopack) and `webview` (the IDE window's native parts).
+ember-client takes `keychain`, `login-item` and `self-update` without `host`, and `webview` with
+its `ide-webview` feature.

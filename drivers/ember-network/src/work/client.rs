@@ -235,7 +235,7 @@ impl WorkClient {
         if let Some(description) = kept {
             return Ok(description);
         }
-        let work = Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() };
+        let work = Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() };
         let mut stream = self.open(work, Compression::None).await?;
         let description = match stream.read().await? {
             output::Kind::Description(description) => description,
@@ -243,6 +243,17 @@ impl WorkClient {
         };
         *self.description.lock().unwrap() = Some(description.clone());
         Ok(description)
+    }
+
+    /// The node's description with its environment (`Describe { environment: true }`, SPEC
+    /// `FR-X9n`), asked anew on every call and never kept: the node probes its toolchains for it.
+    pub async fn environment(&self) -> Result<NodeDescription> {
+        let work = Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Default::default() };
+        let mut stream = self.open(work, Compression::None).await?;
+        match stream.read().await? {
+            output::Kind::Description(description) if description.environment.is_some() => Ok(description),
+            other => Err(WorkError::Protocol(format!("expected a description with the environment, got {other:?}"))),
+        }
     }
 
     /// The encoding for the frames after a `Work`: zstd when both sides speak it.

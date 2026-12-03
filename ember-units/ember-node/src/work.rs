@@ -2,7 +2,8 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec, files, Git and listening-port queries run on this service. Terminals still
+//! frames. Exec, files, Git, listening-port queries and the node's description with its
+//! environment (`FR-X9n`) run on this service. Terminals still
 //! have an HTTP route until their callers move (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
@@ -350,13 +351,19 @@ fn no_term(id: &str) -> wire::Output {
 /// The kinds that get one answer.
 async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
     match kind {
-        work::Kind::Describe(_) => out(output::Kind::Description(wire::NodeDescription {
+        work::Kind::Describe(describe) => out(output::Kind::Description(wire::NodeDescription {
             versions: vec![wire::VERSION.into()],
             kinds: vec![wire::NodeKind::CommonAgent as i32],
             node_version: env!("CARGO_PKG_VERSION").into(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
             encodings: wire::ENCODINGS.iter().map(|encoding| *encoding as i32).collect(),
+            environment: if describe.environment {
+                let env = ember_platform::envinfo::describe(node.policy().roots().to_vec()).await;
+                Some(wire::environment::encode(&env))
+            } else {
+                None
+            },
         })),
         work::Kind::ListPorts(_) => out(output::Kind::PortList(list_ports(node).await)),
         work::Kind::EditorSettingsGet(_) => {

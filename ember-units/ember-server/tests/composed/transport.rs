@@ -172,7 +172,7 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "peer_id_missing", "{body}");
 
-    // Health + env through the registry's probe.
+    // Health, and the environment as Describe work (FR-X9n), through the registry's probe.
     let (st, status) = within(call(&app, Method::GET, &format!("/api/computers/{gpu_id}"), None)).await;
     assert_eq!(st, StatusCode::OK, "{status}");
     assert_eq!(status["reachable"], true, "{status}");
@@ -219,10 +219,8 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
 
     // Claude Code on a peer node: the shim gets the server bridge's address and a secret, and
     // runs its command through the bridge (FR-X9i criteria 1 and 4).
-    s.computers
-        .registry()
-        .set_session_computer("s-claude", &gpu_id, Some(&client.env().await.unwrap()), None)
-        .unwrap();
+    let env = ember_network::work::environment::decode(within(work.environment()).await.unwrap()).unwrap();
+    s.computers.registry().set_session_computer("s-claude", &gpu_id, Some(&env), None).unwrap();
     let mut req = StartRequest::default();
     s.computers.configure_start(&record("s-claude", AgentKind::ClaudeCode), &mut req).unwrap();
     let env: BTreeMap<_, _> = req.env.iter().cloned().collect();
@@ -307,7 +305,7 @@ async fn fr_x9i_bridge_socket_is_private_and_refuses_a_wrong_secret() {
     let mut describe = Vec::new();
     {
         let work = ember_network::work::Work {
-            kind: Some(ember_network::work::work::Kind::Describe(ember_network::work::Describe {})),
+            kind: Some(ember_network::work::work::Kind::Describe(ember_network::work::Describe::default())),
             ..Default::default()
         };
         ember_network::work::write_frame(&mut describe, &work).await.unwrap();

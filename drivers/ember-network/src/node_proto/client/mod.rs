@@ -21,8 +21,8 @@
 //! # async fn demo() -> Result<(), ember_network::node_proto::client::ClientError> {
 //! use ember_network::node_proto::client::NodeClient;
 //! let node = NodeClient::new("http://127.0.0.1:8741", "secret")?;
-//! let env = node.env().await?;
-//! println!("{} on {}", env.hostname, env.os);
+//! let health = node.health().await?;
+//! println!("node {}", health.version);
 //! # Ok(()) }
 //! ```
 
@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::transport::{Dialer, PeerAddr};
-use ember_platform::types::{CommandSpec, EnvInfo, Program};
+use ember_platform::types::{CommandSpec, Program};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use http::{header, Method, StatusCode};
@@ -408,10 +408,6 @@ impl NodeClient {
     pub async fn health(&self) -> Result<Health> {
         let raw = self.send(Method::GET, "/health", None, false).await?;
         serde_json::from_slice(&raw.body).map_err(|e| ClientError::Protocol(e.to_string()))
-    }
-
-    pub async fn env(&self) -> Result<EnvInfo> {
-        self.get("/env").await
     }
 
     /// One metrics sample (FR-X7); `top` limits the process list.

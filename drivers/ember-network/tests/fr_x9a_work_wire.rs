@@ -54,7 +54,7 @@ fn snapshot() -> TermSnapshot {
 /// [`work_name`] until it has a sample here.
 fn works() -> Vec<work::Kind> {
     vec![
-        work::Kind::Describe(Describe {}),
+        work::Kind::Describe(Describe::default()),
         work::Kind::Exec(ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: vec!["cargo".into(), "test".into()] })),
             cwd: "/work/app".into(),
@@ -196,6 +196,7 @@ fn outputs() -> Vec<output::Kind> {
             os: "macos".into(),
             arch: "aarch64".into(),
             encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
+            environment: None,
         }),
         exec(exec_event::Kind::Started(321)),
         exec(exec_event::Kind::Stdout(ExecOutput { offset: 0, data: b"ok\n".to_vec() })),
@@ -294,6 +295,36 @@ async fn fr_x9a_every_message_kind_round_trips() {
     for kind in outputs() {
         round_trip(Output { kind: Some(kind) }).await;
     }
+}
+
+#[tokio::test]
+async fn fr_x9n_environment_round_trips() {
+    round_trip(Work { kind: Some(work::Kind::Describe(Describe { environment: true })), ..Work::default() }).await;
+    let environment = NodeEnvironment {
+        os_version: Some("macOS 26.5".into()),
+        kernel: Some("25.5.0".into()),
+        hostname: "gpu-box".into(),
+        user: Some("dev".into()),
+        home: Some("/Users/dev".into()),
+        shell: Some("/bin/zsh".into()),
+        roots: vec!["/work".into(), "/data".into()],
+        toolchains: HashMap::from([
+            ("git".into(), Toolchain { path: "/usr/bin/git".into(), version: Some("git version 2.50.1".into()) }),
+            ("cargo".into(), Toolchain { path: "/opt/cargo/bin/cargo".into(), version: None }),
+        ]),
+    };
+    round_trip(Output {
+        kind: Some(output::Kind::Description(NodeDescription {
+            versions: vec![VERSION.into()],
+            kinds: vec![NodeKind::CommonAgent as i32],
+            node_version: "0.1.0".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            encodings: ENCODINGS.iter().map(|e| *e as i32).collect(),
+            environment: Some(environment),
+        })),
+    })
+    .await;
 }
 
 #[tokio::test]

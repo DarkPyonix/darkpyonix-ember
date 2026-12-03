@@ -42,6 +42,10 @@ pub mod socks5;
 /// Converts persistent editor settings and reports to and from work frames.
 pub mod editor_settings;
 
+/// Converts the node's environment description to and from its work frame (SPEC `FR-X9n`).
+#[cfg(feature = "node-proto")]
+pub mod environment;
+
 /// The node's side as values, and the framed adapter that carries it over a stream.
 pub mod handler;
 

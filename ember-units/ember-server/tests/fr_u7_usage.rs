@@ -14,7 +14,7 @@ use ember_server::events::{ApprovalDecision, SessionStatus};
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn sessions() -> Arc<Sessions> {
@@ -144,4 +144,12 @@ async fn fr_u7_cost_is_null_with_a_reason_not_an_estimate() {
     let (_, v) = get(&app, &format!("/api/sessions/{}/usage", a.id)).await;
     assert!(v["cost_usd"].is_null());
     assert!(v["cost_note"].is_string());
+}
+
+#[tokio::test]
+async fn fr_l23_approval_wait_route_reports_null_median_without_samples() {
+    let app = ember_server::api::router(sessions());
+    let (status, body) = get(&app, "/api/usage/approval-wait").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"median_ms": null, "buckets": [0, 0, 0, 0, 0]}));
 }

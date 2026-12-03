@@ -1211,6 +1211,11 @@
     },
     {
       "method": "GET",
+      "template": "/api/usage/approval-wait",
+      "class": "token"
+    },
+    {
+      "method": "GET",
       "template": "/api/whoami",
       "class": "token"
     },

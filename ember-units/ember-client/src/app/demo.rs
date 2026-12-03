@@ -295,6 +295,24 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
     }
 }
 
+/// How long the demo's answered approvals waited (FR-L23): the ones in the demo transcripts,
+/// `demo-approval-0`, `demo-approval-d1` and `demo-approval-d2`.
+const APPROVAL_WAITS_MS: [(&str, u64); 3] =
+    [("demo-approval-0", 42_000), ("demo-approval-d1", 130_000), ("demo-approval-d2", 25_000)];
+
+/// The approval-wait rollup of the demo approvals, bucketed as the server does: under 1 minute,
+/// 1 to 3, 3 to 10, 10 to 30, 30 and more.
+pub fn approval_wait() -> crate::core::api::ApprovalWait {
+    const LIMITS_MS: [u64; 4] = [60_000, 180_000, 600_000, 1_800_000];
+    let mut waits: Vec<u64> = APPROVAL_WAITS_MS.iter().map(|(_, ms)| *ms).collect();
+    waits.sort_unstable();
+    let mut buckets = [0; 5];
+    for ms in &waits {
+        buckets[LIMITS_MS.partition_point(|limit| ms >= limit)] += 1;
+    }
+    crate::core::api::ApprovalWait { median_ms: waits.get(waits.len() / 2).copied(), buckets }
+}
+
 pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
     use crate::core::api::{AgentUsageRow, UsageDayRow, UsageSummary};
     let row = |agent: &str, input: u64, output: u64, turns: u64| AgentUsageRow {
@@ -2500,6 +2518,22 @@ fn demo_pr_details(now: i64) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn fr_l23_demo_approval_wait_tile_shows_values_for_the_demo_approvals() {
+        let wait = approval_wait();
+        assert_eq!(wait.median_ms, Some(42_000));
+        assert_eq!(wait.buckets, [2, 1, 0, 0, 0]);
+        let kpis = crate::app::ui::home::kpis(&Default::default(), 0, 0, wait.median_ms);
+        assert_eq!((kpis[3].value.as_str(), kpis[3].unit), ("0.7", "분"));
+        assert!(kpis[3].available);
+        // Every demo approval of the table exists in the demo transcripts.
+        let d = DemoSource::new(0, std::env::temp_dir().join("ember-demo-test"));
+        let all = d.sessions(0).iter().flat_map(|r| d.events_for(&r.id)).map(|e| format!("{:?}", e.event)).collect::<String>();
+        for (id, _) in APPROVAL_WAITS_MS {
+            assert!(all.contains(id), "{id}");
+        }
+    }
 
     #[test]
     fn fr_l28_demo_long_member_names_are_only_for_captures() {

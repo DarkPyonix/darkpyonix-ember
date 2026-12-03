@@ -6,9 +6,8 @@
 //! The decisions are plain functions and types in the first half of this file, unit-tested
 //! without a renderer. The components in the second half only hand them to dioxus-compose.
 //!
-//! Only numbers the client holds are shown. Tokens, cost and approval wait are not in the
-//! client's state yet (FR-U7 has no endpoint), so those tiles say [`UNAVAILABLE`] and carry a
-//! TODO, never an estimate.
+//! Only numbers the client or the server reports are shown, never an estimate. A tile whose
+//! figure the server does not report says [`UNAVAILABLE`].
 
 use crate::core::wire::DailyUsage;
 use crate::core::state::{LauncherStatus, Reachability, State};
@@ -1098,9 +1097,12 @@ pub fn kpi_value_parts(kpi: &Kpi) -> (String, String) {
 }
 
 /// The four KPIs: running members, online computers, success rate, approval wait.
-/// Approval wait shows how many are waiting now (the client has that) but not the median
-/// (TODO(server): no approval timing in the client's state).
-pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] {
+pub fn kpis(
+    counts: &StatusCounts,
+    online: usize,
+    computers: usize,
+    median_wait_ms: Option<u64>,
+) -> [Kpi; 4] {
     let success = success_percent(counts.done + counts.unread, counts.failed);
     [
         Kpi {
@@ -1135,16 +1137,42 @@ pub fn kpis(counts: &StatusCounts, online: usize, computers: usize) -> [Kpi; 4] 
         },
         Kpi {
             label: "승인 대기 중앙값",
-            value: UNAVAILABLE.to_string(),
-            unit: "",
+            value: median_wait_ms.map_or_else(|| "집계 전".into(), approval_wait_minutes),
+            unit: if median_wait_ms.is_some() { "분" } else { "" },
             note: Some(format!("지금 {}건 대기", counts.waiting)),
-            available: false,
+            available: median_wait_ms.is_some(),
         },
     ]
 }
 
-/// One bar of the usage-by-harness tile: sessions per harness. This is a session count, not
-/// token usage; tokens are not in the client yet.
+/// Minutes with one decimal, for the median approval wait (FR-L23).
+pub fn approval_wait_minutes(ms: u64) -> String {
+    format!("{:.1}", ms as f64 / 60_000.0)
+}
+
+/// The 승인 대기 시간 histogram's columns, in the order of `buckets` in
+/// `GET /api/usage/approval-wait`. The last two are the slow ones, drawn orange as the mockup's
+/// `.hm-hcol i.slow`.
+pub const APPROVAL_WAIT_BUCKETS: [&str; 5] = ["1분 미만", "1~3분", "3~10분", "10~30분", "30분 이상"];
+
+/// Said when the window holds no answered approval, so an empty week does not read as a failed
+/// request.
+pub const APPROVAL_WAIT_EMPTY: &str = "기록된 승인 응답이 없습니다";
+
+/// What the 승인 대기 시간 tile shows in place of the median and histogram: the loading line,
+/// the failed request's message, or [`APPROVAL_WAIT_EMPTY`]. `None` when there is a median to
+/// draw.
+pub fn approval_wait_message(load: &crate::app::ui::usage::Load<crate::core::api::ApprovalWait>) -> Option<&str> {
+    use crate::app::ui::usage::{Load, LOADING};
+    match load {
+        Load::Loading => Some(LOADING),
+        Load::Failed(message) => Some(message.as_str()),
+        Load::Ready(summary) if summary.median_ms.is_none() => Some(APPROVAL_WAIT_EMPTY),
+        Load::Ready(_) => None,
+    }
+}
+
+/// One bar of session counts per harness. The token chart reads the server usage report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessBar {
     pub label: String,
@@ -2299,21 +2327,44 @@ mod tests {
             failed: 1,
             ..Default::default()
         };
-        let k = kpis(&c, 2, 3);
+        let k = kpis(&c, 2, 3, None);
         assert_eq!((k[0].value.as_str(), k[0].unit), ("2", "명"));
         assert_eq!(k[0].note.as_deref(), Some("대기 1"));
         assert_eq!(k[1].value, "2/3");
         assert_eq!((k[2].value.as_str(), k[2].unit), ("75", "%"));
         assert!(k.iter().take(3).all(|x| x.available));
-        // The median approval wait is not in the client: no number, a note and the state.
-        assert_eq!(k[3].value, UNAVAILABLE);
+        assert_eq!(k[3].value, "집계 전");
         assert!(!k[3].available);
         assert_eq!(k[3].note.as_deref(), Some("지금 1건 대기"));
     }
 
     #[test]
+    fn fr_l23_approval_wait_kpi_shows_the_reported_median_and_pending_count() {
+        let counts = StatusCounts { waiting: 2, ..Default::default() };
+        let k = kpis(&counts, 0, 0, Some(252_000));
+        assert_eq!((k[3].value.as_str(), k[3].unit), ("4.2", "분"));
+        assert_eq!(k[3].note.as_deref(), Some("지금 2건 대기"));
+        assert!(k[3].available);
+    }
+
+    #[test]
+    fn fr_l23_approval_wait_tile_tells_an_empty_window_from_a_failed_request() {
+        use crate::app::ui::usage::{Load, LOADING};
+        use crate::core::api::ApprovalWait;
+        let empty = Load::Ready(ApprovalWait { median_ms: None, buckets: [0; 5] });
+        let failed: Load<ApprovalWait> = Load::Failed("승인 대기 시간을 불러오지 못했습니다".into());
+        assert_eq!(approval_wait_message(&empty), Some(APPROVAL_WAIT_EMPTY));
+        assert_eq!(approval_wait_message(&failed), Some("승인 대기 시간을 불러오지 못했습니다"));
+        assert_ne!(approval_wait_message(&empty), approval_wait_message(&failed));
+        assert_eq!(approval_wait_message(&Load::Loading), Some(LOADING));
+        let ready = Load::Ready(ApprovalWait { median_ms: Some(42_000), buckets: [2, 1, 0, 0, 0] });
+        assert_eq!(approval_wait_message(&ready), None);
+        assert_eq!(APPROVAL_WAIT_BUCKETS, ["1분 미만", "1~3분", "3~10분", "10~30분", "30분 이상"]);
+    }
+
+    #[test]
     fn fr_l23_success_rate_with_nothing_ended_is_unavailable_not_zero() {
-        let k = kpis(&StatusCounts::default(), 0, 0);
+        let k = kpis(&StatusCounts::default(), 0, 0, None);
         assert!(!k[2].available);
         assert_ne!(k[2].value, "0");
         assert_eq!(k[1].value, "0/0");
@@ -2453,7 +2504,7 @@ mod tests {
             }
         }
         let c = StatusCounts::default();
-        for k in kpis(&c, 0, 0) {
+        for k in kpis(&c, 0, 0, None) {
             strings.push(k.label.to_string());
             strings.push(k.value.clone());
             strings.extend(k.note.clone());

@@ -3316,7 +3316,17 @@ fn usage_summary_path(period: &UsagePeriod, project: Option<&str>) -> String {
     format!("/usage/summary?{q}")
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ApprovalWait {
+    pub median_ms: Option<u64>,
+    pub buckets: [u64; 5],
+}
+
 impl Api {
+    pub async fn approval_wait(&self) -> ApiResult<ApprovalWait> {
+        self.get("/usage/approval-wait").await
+    }
+
     /// Tokens per UTC day and per harness (FR-U7), for the last N days or one day, optionally
     /// of one project. Cost is `None` until a price table is specified.
     pub async fn usage_summary(&self, period: &UsagePeriod, project: Option<&str>) -> ApiResult<UsageSummary> {

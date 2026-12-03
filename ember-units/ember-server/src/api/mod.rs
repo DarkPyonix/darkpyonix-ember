@@ -30,6 +30,7 @@
 //! | Method | Path | Response |
 //! | ------ | ---- | -------- |
 //! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
+//! | GET    | `/api/usage/approval-wait` | `{median_ms, buckets:[<1m, 1-3m, 3-10m, 10-30m, >=30m]}` over the last seven days (FR-L23) |
 //! | GET    | `/api/sessions/activity?project=` | `[{session_id, kind, text, at}]` (FR-S17) |
 //! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
@@ -88,6 +89,7 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
         .route("/api/usage/summary", get(usage_summary))
+        .route("/api/usage/approval-wait", get(approval_wait))
         .route("/api/sessions/{id}/subagents", get(subagents))
         .route("/api/sessions/activity", get(activities))
         .route("/api/sessions/{id}/usage", get(session_usage))
@@ -343,6 +345,13 @@ async fn usage_summary(
         None => (now_ms(), q.days.unwrap_or(7)),
     };
     Ok(Json(s.store().usage_summary(now, days, q.project.as_deref())?))
+}
+
+/// FR-L23: the seven-day approval-wait median and histogram.
+async fn approval_wait(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
+    let summary = tokio::task::spawn_blocking(move || s.store().approval_wait(now_ms()))
+        .await.map_err(anyhow::Error::from)??;
+    Ok(Json(summary))
 }
 
 #[derive(Deserialize)]

@@ -2251,6 +2251,13 @@ mod tests {
         let left: Vec<String> = load(&path).windows.iter().map(|e| e.project.clone()).collect();
         assert_eq!(left, ["beta"], "only the closed window is forgotten");
         eprintln!("{P8_CLOSED}");
+        // The composition goes before the process ends, as the window loop's does when it
+        // returns: `process::exit` on this (non-main) thread runs its thread-local destructors on
+        // macOS, and the Dioxus trees still held here would reach thread-locals already gone.
+        // Tearing the windows down is not a user close, so the record keeps `beta`.
+        drop(host);
+        compose_rust::window::reset_window_size();
+        assert_eq!(load(&path).windows.len(), 1, "tearing the windows down forgets nothing");
         std::process::exit(crate::app::shutdown());
     }
 

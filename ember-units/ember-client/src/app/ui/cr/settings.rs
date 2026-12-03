@@ -561,9 +561,11 @@ mod tests {
         assert!(!all.iter().any(|t| t == "꺼짐"), "both switches are on: {all:?}");
 
         let (node, handler) = clickable_for_label(&batch, START_AT_LOGIN);
-        host.dispatch(pointer_up_event(node, handler)).expect("click the switch");
+        // The click's own batch carries the recomposition; a frame after it has the rest.
+        let (clicked, _) = host.dispatch(pointer_up_event(node, handler)).expect("click the switch");
+        let mut next = texts(&decode_batch(clicked).expect("decode"));
         assert!(!ui.prefs.get_untracked().start_at_login);
-        let next = texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode"));
+        next.extend(texts(&decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode")));
         assert!(next.iter().any(|t| t == "꺼짐"), "the switch reads 꺼짐: {next:?}");
 
         ui.update_prefs(|p| p.start_at_login = true);

@@ -264,19 +264,19 @@ fn record_path() -> Option<PathBuf> {
 
 /// Records a window that opened. Nothing in the demo, on a phone, or without a data folder.
 pub fn record(entry: WindowEntry) {
-    if let Some(path) = record_path() {
-        if let Err(e) = record_in(&path, entry) {
-            tracing::warn!("could not record the open window in {}: {e}", path.display());
-        }
+    if let Some(path) = record_path()
+        && let Err(e) = record_in(&path, entry)
+    {
+        tracing::warn!("could not record the open window in {}: {e}", path.display());
     }
 }
 
 /// Forgets a window the user closed.
 pub fn forget(key: &WindowKey) {
-    if let Some(path) = record_path() {
-        if let Err(e) = forget_in(&path, key) {
-            tracing::warn!("could not update the window record {}: {e}", path.display());
-        }
+    if let Some(path) = record_path()
+        && let Err(e) = forget_in(&path, key)
+    {
+        tracing::warn!("could not update the window record {}: {e}", path.display());
     }
 }
 
@@ -442,7 +442,7 @@ async fn launch(s: &'static crate::app::services::Services, entry: &WindowEntry)
         WindowKind::Ember => {
             let listing = api.ide_targets(&entry.session, computer).await.map_err(|e| LaunchError::of_api(&e))?;
             let c = crate::app::ide::editor_connection(Some(&Ok(listing)));
-            if c.endpoint.as_deref().map_or(true, str::is_empty) && c.relay.as_deref().map_or(true, str::is_empty) {
+            if c.endpoint.as_deref().is_none_or(str::is_empty) && c.relay.as_deref().is_none_or(str::is_empty) {
                 return Err(LaunchError::Refused("서버가 OSE 런타임을 시작하지 못했습니다".to_owned()));
             }
             // An editor already open on it is brought forward (`OpenEditor::shows`).
@@ -536,9 +536,8 @@ async fn reopen(s: &'static crate::app::services::Services, path: PathBuf, conte
             }
         }
         // A probe or a connection change moves the revision; look again at least every few seconds.
-        match tokio::time::timeout(RECHECK, revision.changed()).await {
-            Ok(Err(_)) => return,
-            Ok(Ok(())) | Err(_) => {}
+        if let Ok(Err(_)) = tokio::time::timeout(RECHECK, revision.changed()).await {
+            return;
         }
     }
 }
@@ -625,10 +624,10 @@ pub fn try_lock(dir: &Path, pid: u32, now: SystemTime) -> std::io::Result<LockOu
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    if let Some(other) = read_pid(&path).filter(|p| *p != pid) {
-        if crate::app::editor_backup::marker_is_live(&path, now) {
-            return Ok(LockOutcome::HeldBy(other));
-        }
+    if let Some(other) = read_pid(&path).filter(|p| *p != pid)
+        && crate::app::editor_backup::marker_is_live(&path, now)
+    {
+        return Ok(LockOutcome::HeldBy(other));
     }
     crate::app::atomic_file::write_atomic(&path, pid.to_string().as_bytes())?;
     // Two apps that both found it stale: the last write wins, and the other sees its pid.

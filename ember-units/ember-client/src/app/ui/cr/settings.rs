@@ -79,7 +79,7 @@ pub fn SettingsContent() {
     let current_keymap = prefs.keymap;
     let show_archived = ui.show_archived.get();
     let start_at_login = prefs.start_at_login;
-    let desktop = try_services().map_or(true, |s| s.config.platform == crate::app::config::AppPlatform::Desktop);
+    let desktop = try_services().is_none_or(|s| s.config.platform == crate::app::config::AppPlatform::Desktop);
     let shortcuts_open = remember(|| mutable_state_of(false));
 
     let (server_url, data_dir) = match try_services() {

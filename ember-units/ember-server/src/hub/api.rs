@@ -11,7 +11,7 @@
 //! | ------ | ---- | --------------- |
 //! | GET    | `/api/hub` | → `HubStatus` (503 when the hub is off) |
 //! | GET    | `/api/hub/devices` | → `[HubDeviceView]` (the account's devices) |
-//! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?}` → 201 `Computer` |
+//! | POST   | `/api/hub/devices/{endpoint_id}/computer` | `{name?}` → 201 `Computer`; 404 when the device is not in the account; 400 with the `code` of `POST /api/computers` (`peer_already_registered`, `name_taken`) |
 //! | *admin* | | |
 //! | POST   | `/api/hub/link` | `{name?}` → 202 `PendingView` (user code + verification URL); 409 if registered. A removed server may link again once the owner re-admitted it on darkpyonix.dev (else 409 with that advice) |
 //! | DELETE | `/api/hub/link` | → 204 (stop waiting) |
@@ -97,7 +97,14 @@ impl IntoResponse for ApiError {
         // FR-L18 (#519): a transport error may quote a URL with a user name and password. The
         // query stays: hub errors name the `/link?code=` page the user must open.
         let error = crate::computers::strip_userinfo_in_text(&format!("{:#}", self.0));
-        (code, Json(json!({ "error": error }))).into_response()
+        // Adding a device as a computer refuses with the same typed codes as `POST /api/computers`.
+        match &self.0 {
+            HubApiError::Computer(e) => match crate::computers::register_refusal_code(e) {
+                Some(typed) => (code, Json(json!({ "error": error, "code": typed }))).into_response(),
+                None => (code, Json(json!({ "error": error }))).into_response(),
+            },
+            _ => (code, Json(json!({ "error": error }))).into_response(),
+        }
     }
 }
 

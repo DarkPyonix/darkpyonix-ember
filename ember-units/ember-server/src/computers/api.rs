@@ -4,7 +4,7 @@
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
 //! | GET    | `/api/computers?probe=<bool>` | → `[ComputerStatus]` (`local` first; probe default true) |
-//! | POST   | `/api/computers` | `{name, peer, addrs?}` → 201 `Computer`; 400 `peer_id_missing` without `peer` |
+//! | POST   | `/api/computers` | `{name, peer, addrs?}` → 201 `Computer`; 400 with `code` `peer_id_missing` (no `peer`), `peer_already_registered`, `name_taken` or `transport_off`; 422 for a `peer` that is not a device key or an unknown field |
 //! | GET    | `/api/computers/{id}` | → `ComputerStatus` with `env` |
 //! | DELETE | `/api/computers/{id}` | → 204 (409 while a session is on it or a browser egresses through it); its project assignments are removed |
 //! | GET    | `/api/computers/placements` | → `{default: "local", sessions: {<session id>: <computer id>}}` (FR-X7b) |
@@ -64,11 +64,11 @@ impl IntoResponse for ApiError {
         };
         // FR-L18 (#519): an error may quote a URL it failed on.
         let error = super::strip_urls_in_text(&format!("{:#}", self.0));
-        match self.0 {
-            ComputerError::MissingPeerId => {
-                (code, Json(json!({ "error": error, "code": "peer_id_missing" }))).into_response()
-            }
-            _ => (code, Json(json!({ "error": error }))).into_response(),
+        // A registration refusal carries its typed code (FR-C2, FR-X9h), so the client's add
+        // sheet names the reason without reading this text.
+        match super::register_refusal_code(&self.0) {
+            Some(typed) => (code, Json(json!({ "error": error, "code": typed }))).into_response(),
+            None => (code, Json(json!({ "error": error }))).into_response(),
         }
     }
 }

@@ -1,9 +1,13 @@
-//! The add-computer sheet of the Project screen (FR-C1 / FR-C2, D39, #490). It lists the
-//! account's hub devices read-only and adds a new computer with a one-time enrol code: a name,
-//! the code and the server's command, the poll while the other machine redeems it, the confirm
-//! card (the node's reported name and the observed address as plain text, with warnings), and
-//! the outcome. The decisions are in `ui::add_computer` and `ui::enrol_flow`. The code lives in
-//! this sheet's state only until it closes: it is never logged or saved.
+//! The add-computer sheet of the Project screen (FR-C1 / FR-C2, FR-X9h, D39, #490, #1290). It adds
+//! a computer in three ways. With a one-time enrol code: a name, the code and the server's
+//! command, the poll while the other machine redeems it, the confirm card (the node's reported
+//! name and the observed address as plain text, with warnings), and the outcome. By peer id: a
+//! name, the node's peer id and optional transport addresses, sent to `POST /api/computers`. From
+//! the darkpyonix.dev account: the account's hub devices, each that can be added with a
+//! 컴퓨터로 추가 button and an optional name, sent to `POST /api/hub/devices/{id}/computer`. Each
+//! ends with the computer list fetched again. The decisions are in `ui::add_computer` and
+//! `ui::enrol_flow`. The code lives in this sheet's state only until it closes: it is never
+//! logged or saved.
 
 #![allow(non_snake_case)]
 
@@ -65,6 +69,13 @@ pub struct AddUi {
     armed_at: MutableState<i64>,
     /// Ticks once a second while a view counts down.
     tick: MutableState<i64>,
+    /// The step of a peer-id or hub add; `None` shows the list or the code flow.
+    direct: MutableState<Option<DirectView>>,
+    /// The peer-id form's peer id and addresses (the name is `name`).
+    peer: MutableState<String>,
+    addrs: MutableState<String>,
+    /// Counts the peer-id and hub adds; an answer for an older one changes no view.
+    attempt: MutableState<u64>,
     /// A debug review capture: sample state, nothing calls the server.
     review: bool,
 }
@@ -88,11 +99,15 @@ impl AddUi {
             detached_confirms: mutable_state_of(Vec::new()),
             armed_at: mutable_state_of(0),
             tick: mutable_state_of(0),
+            direct: mutable_state_of(None),
+            peer: mutable_state_of(String::new()),
+            addrs: mutable_state_of(String::new()),
+            attempt: mutable_state_of(0),
             review: false,
         }
     }
 
-    /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
+    /// The debug review hook (`EMBER_CR_PROJECT_SHEET=add-computer|add-peer|add-hub|enrol-name|enrol-waiting|enrol-confirm|enrol-confirm-peer|enrol-joined`).
     pub fn for_review() -> AddUi {
         let sheet = std::env::var("EMBER_CR_PROJECT_SHEET").ok();
         let debug = cfg!(debug_assertions);
@@ -105,6 +120,11 @@ impl AddUi {
         ui.review = true;
         ui.open.set(true);
         ui.devices.set(DevicesState::Ready(demo_devices()));
+        match mode {
+            ReviewMode::Peer => ui.direct.set(Some(DirectView::PeerEntry)),
+            ReviewMode::HubPick => ui.direct.set(Some(demo_hub_pick())),
+            ReviewMode::List | ReviewMode::Off => {}
+        }
         if let Some(stage) = stage {
             ui.show_demo(stage);
         }
@@ -156,6 +176,47 @@ impl AddUi {
         self.confirmed.set(false);
         self.confirm_in_flight.set(false);
         self.confirm_unknown.set(false);
+        self.direct.set(None);
+        self.peer.set(String::new());
+        self.addrs.set(String::new());
+        self.attempt.set(self.attempt.get_untracked().wrapping_add(1));
+    }
+
+    /// Starts a peer-id or hub add: the busy state, and the attempt its answer must match.
+    fn begin_add(&self) -> u64 {
+        self.busy.set(true);
+        self.failure.set(None);
+        let n = self.attempt.get_untracked().wrapping_add(1);
+        self.attempt.set(n);
+        n
+    }
+
+    /// Puts an add's answer on screen. A success always fetches the list again (and the hub
+    /// devices, whose pill changes); after the sheet closed or started over it is told as a
+    /// notice and changes no view.
+    fn add_answered(&self, attempt: u64, fallback: &str, r: Result<crate::core::api::AddedComputer, crate::core::api::AddComputerError>) {
+        let current = self.attempt.get_untracked() == attempt;
+        // An owner refusal opens the owner claim through the notice, as the other owner calls do.
+        if let Some(t) = r.as_ref().err().and_then(add_owner_notice) {
+            notice::post(t);
+        }
+        if r.is_ok() {
+            refresh_computers();
+            if !self.review && services().demo.is_none() {
+                load_devices(self.devices.clone());
+            }
+            if !current {
+                notice::post(flow::ADDED_NOTICE.to_string());
+            }
+        }
+        if !current {
+            return;
+        }
+        self.busy.set(false);
+        match add_answer(&r, fallback) {
+            Ok(v) => self.direct.set(Some(v)),
+            Err(m) => self.failure.set(Some(m.to_string())),
+        }
     }
 
     fn with_guard<R>(&self, f: impl FnOnce(&mut RunGuard) -> R) -> R {
@@ -272,6 +333,36 @@ fn mint(ui: AddUi, name: String) {
             }
         }
     });
+}
+
+/// Registers a computer by the peer id the owner typed; the demo shows the outcome and calls
+/// nothing.
+fn add_by_peer(ui: AddUi, req: PeerRequest) {
+    if ui.sample() {
+        ui.direct.set(Some(DirectView::Added { name: req.name }));
+        return;
+    }
+    let attempt = ui.begin_add();
+    let fallback = req.name.clone();
+    run_shared(
+        async move { services().client.api().add_computer(&req.name, &req.peer, &req.addrs).await },
+        move |r| ui.add_answered(attempt, &fallback, r),
+    );
+}
+
+/// Registers the hub device `endpoint_id` as a computer, under `name` or the hub's name; the
+/// demo shows the outcome and calls nothing.
+fn add_from_hub(ui: AddUi, endpoint_id: String, hub_name: String, name: Option<String>) {
+    let shown = name.clone().unwrap_or(hub_name);
+    if ui.sample() {
+        ui.direct.set(Some(DirectView::Added { name: shown }));
+        return;
+    }
+    let attempt = ui.begin_add();
+    run_shared(
+        async move { services().client.api().add_hub_computer(&endpoint_id, name.as_deref()).await },
+        move |r| ui.add_answered(attempt, &shown, r),
+    );
 }
 
 /// One status poll, on the runtime (the HTTP client needs it).
@@ -435,15 +526,19 @@ fn AddBody(ui: &AddUi, sample: bool) {
         if sample {
             Label(flow::DEMO_LINE, Fs::Xs, Weight::Regular, muted, None);
         }
-        match ui.view.get() {
-            None => ListBody(ui, sample),
-            Some(EnrolView::Naming) => NamingBody(ui),
-            Some(EnrolView::WaitingForNode { code, expires_ms }) => WaitingBody(ui, &code, expires_ms, sample),
-            Some(EnrolView::AwaitingConfirm { rows }) => ConfirmBody(ui, &rows),
-            Some(EnrolView::Joined) => Outcome(ui, flow::JOINED_LINE, false),
-            Some(EnrolView::Denied) => Outcome(ui, flow::DENIED_LINE, false),
-            Some(EnrolView::Expired) => Outcome(ui, flow::EXPIRED_LINE, true),
-            Some(EnrolView::Failed(m)) => Outcome(ui, &m, true),
+        // A peer-id or hub add in progress takes the body; else the list or the code flow.
+        match (ui.direct.get(), ui.view.get()) {
+            (Some(DirectView::PeerEntry), _) => PeerBody(ui),
+            (Some(DirectView::HubPick { endpoint_id, hub_name }), _) => HubPickBody(ui, &endpoint_id, &hub_name),
+            (Some(DirectView::Added { name }), _) => AddedBody(ui, &name),
+            (None, None) => ListBody(ui, sample),
+            (None, Some(EnrolView::Naming)) => NamingBody(ui),
+            (None, Some(EnrolView::WaitingForNode { code, expires_ms })) => WaitingBody(ui, &code, expires_ms, sample),
+            (None, Some(EnrolView::AwaitingConfirm { rows })) => ConfirmBody(ui, &rows),
+            (None, Some(EnrolView::Joined)) => Outcome(ui, flow::JOINED_LINE, false),
+            (None, Some(EnrolView::Denied)) => Outcome(ui, flow::DENIED_LINE, false),
+            (None, Some(EnrolView::Expired)) => Outcome(ui, flow::EXPIRED_LINE, true),
+            (None, Some(EnrolView::Failed(m))) => Outcome(ui, &m, true),
         }
     }) };
 }
@@ -451,11 +546,19 @@ fn AddBody(ui: &AddUi, sample: bool) {
 fn ListBody(ui: &AddUi, sample: bool) {
     let p = ember_theme().palette;
     let muted = Some(paint(p.muted));
-    let u = ui.clone();
-    AppButton(flow::NEW_COMPUTER, None, ButtonKind::Primary, true, true, false, move || {
-        u.failure.set(None);
-        u.view.set(Some(EnrolView::Naming));
-    });
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton(flow::NEW_COMPUTER, None, ButtonKind::Primary, true, true, false, move || {
+            u.failure.set(None);
+            u.view.set(Some(EnrolView::Naming));
+        });
+        let u = ui.clone();
+        AppButton(NEW_BY_PEER, None, ButtonKind::Default, true, true, false, move || {
+            u.failure.set(None);
+            u.direct.set(Some(DirectView::PeerEntry));
+        });
+    }) };
+    Label(HUB_SECTION, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
     match ui.devices.get() {
         DevicesState::Loading => Label("기기를 불러오는 중입니다", Fs::Md, Weight::Regular, muted, None),
         DevicesState::HubOff => Label(HUB_OFF, Fs::Md, Weight::Regular, muted, None),
@@ -463,7 +566,7 @@ fn ListBody(ui: &AddUi, sample: bool) {
         DevicesState::Ready(list) if list.is_empty() => Label(NO_DEVICES, Fs::Md, Weight::Regular, muted, None),
         DevicesState::Ready(list) => {
             for r in device_rows(&list, sample) {
-                DeviceRowView(&r);
+                DeviceRowView(ui, &r);
             }
         }
     }
@@ -503,6 +606,126 @@ fn NamingBody(ui: &AddUi) {
             }
         });
     }) };
+}
+
+/// The peer-id form: name, the node's peer id, optional transport addresses.
+fn PeerBody(ui: &AddUi) {
+    let p = ember_theme().palette;
+    let muted = Some(paint(p.muted));
+    let red = Some(paint(p.red.strong));
+    Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (n, f) = (ui.name.clone(), ui.failure.clone());
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: "예: 연구실 컴퓨터".to_string(),
+        text: Some(ui.name.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            n.set(v)
+        })),
+        ..Default::default()
+    });
+    let typed_name = ui.name.get();
+    if let (Err(e), false) = (flow::validate_name(&typed_name), typed_name.trim().is_empty()) {
+        Label(e, Fs::Xs, Weight::Regular, red, None);
+    }
+    Label(PEER_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (t, f) = (ui.peer.clone(), ui.failure.clone());
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: PEER_PLACEHOLDER.to_string(),
+        text: Some(ui.peer.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            t.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(PEER_HELP, Fs::Xs, Weight::Regular, muted, Some(3));
+    let typed_peer = ui.peer.get();
+    if let (Err(e), false) = (validate_peer_id(&typed_peer), typed_peer.trim().is_empty()) {
+        Label(e, Fs::Xs, Weight::Regular, red, None);
+    }
+    Label(ADDRS_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (a, f) = (ui.addrs.clone(), ui.failure.clone());
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: ADDRS_PLACEHOLDER.to_string(),
+        text: Some(ui.addrs.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            a.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(ADDRS_HELP, Fs::Xs, Weight::Regular, muted, Some(3));
+    let typed_addrs = ui.addrs.get();
+    if let Err(e) = parse_addrs(&typed_addrs) {
+        Label(e, Fs::Xs, Weight::Regular, red, None);
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    let request = peer_request(&typed_name, &typed_peer, &typed_addrs);
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, move || u.reset_flow());
+        let (u, req) = (ui.clone(), request.clone());
+        AppButton(if busy { ADDING_LABEL } else { ADD_LABEL }, None, ButtonKind::Primary, true, request.is_ok() && !busy, false, move || {
+            if let Ok(r) = &req {
+                add_by_peer(u.clone(), r.clone());
+            }
+        });
+    }) };
+}
+
+/// A hub device the owner picked: its name and id, and an optional name for the computer.
+fn HubPickBody(ui: &AddUi, endpoint_id: &str, hub_name: &str) {
+    let p = ember_theme().palette;
+    let muted = Some(paint(p.muted));
+    Label(HUB_PICK_LINE, Fs::Sm, Weight::Medium, None, Some(3));
+    KV("허브 이름", hub_name);
+    KV("peer id", endpoint_id);
+    Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
+    let (n, f) = (ui.name.clone(), ui.failure.clone());
+    EmberField(FieldOptions {
+        fill_max_width: true,
+        placeholder: hub_name.to_string(),
+        text: Some(ui.name.get_untracked()),
+        on_value_change: Some(Box::new(move |v| {
+            f.set(None);
+            n.set(v)
+        })),
+        ..Default::default()
+    });
+    Label(HUB_NAME_HELP, Fs::Xs, Weight::Regular, muted, Some(2));
+    let name = hub_pick_name(&ui.name.get());
+    if let Err(e) = &name {
+        Label(e, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+    }
+    FailureLine(ui);
+    let busy = ui.busy.get();
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
+        let u = ui.clone();
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, move || u.reset_flow());
+        let (u, id, hub, picked) = (ui.clone(), endpoint_id.to_string(), hub_name.to_string(), name.clone());
+        AppButton(if busy { ADDING_LABEL } else { ADD_LABEL }, None, ButtonKind::Primary, true, name.is_ok() && !busy, false, move || {
+            if let Ok(n) = &picked {
+                add_from_hub(u.clone(), id.clone(), hub.clone(), n.clone());
+            }
+        });
+    }) };
+}
+
+/// The end of a peer-id or hub add: the computer is in the list.
+fn AddedBody(ui: &AddUi, name: &str) {
+    let p = ember_theme().palette;
+    Label(ADDED_LINE, Fs::Md, Weight::Medium, None, Some(4));
+    if !name.trim().is_empty() {
+        Label(name, Fs::Lg, Weight::Semibold, None, Some(1));
+    }
+    Label(ADDED_NEXT, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3));
+    let u = ui.clone();
+    AppButton("다른 컴퓨터 추가", None, ButtonKind::Default, true, true, false, move || u.reset_flow());
 }
 
 fn FailureLine(ui: &AddUi) {
@@ -684,7 +907,7 @@ fn KV(k: &str, v: &str) {
     }) };
 }
 
-fn DeviceRowView(r: &DeviceRow) {
+fn DeviceRowView(ui: &AddUi, r: &DeviceRow) {
     let p = ember_theme().palette;
     let m = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_MD);
     { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = m.padding(SP[3]), {
@@ -699,6 +922,14 @@ fn DeviceRowView(r: &DeviceRow) {
             Pill(r.pill.0, r.pill.1.into(), true);
             Pill(r.online.0, r.online.1.into(), true);
         }) };
+        if r.registrable {
+            let (u, pick) = (ui.clone(), hub_pick(r));
+            AppButton(HUB_ADD, None, ButtonKind::Default, true, true, false, move || {
+                u.failure.set(None);
+                u.name.set(String::new());
+                u.direct.set(Some(pick.clone()));
+            });
+        }
     }) };
 }
 

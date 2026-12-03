@@ -3720,6 +3720,179 @@ mod hub_device_tests {
     }
 }
 
+// ---- adding a computer by peer id or from the hub (FR-C2, FR-X9h, #1290) -------------------
+
+/// What both add routes answer with 201: the server's `Computer`. Its peer record is not read:
+/// the computer list is fetched again after an add.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AddedComputer {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// An add call failed. The kind decides the sentence on screen; the server's text never reaches
+/// it.
+#[derive(Debug)]
+pub enum AddComputerError {
+    /// 503: the hub is off on this server (hub pick only).
+    HubOff,
+    /// 400 `transport_off`: the server runs without the transport, so it reaches no computer.
+    TransportOff,
+    /// 400 `peer_already_registered`: a computer with this peer id is already in the list.
+    AlreadyRegistered,
+    /// 400 `name_taken`: another computer has this name.
+    NameTaken,
+    /// 422, or 400 `peer_id_missing`: the server could not read the peer id (or an address) as
+    /// a device key.
+    BadPeer,
+    /// 404 on the hub route: the device is not in the server's hub account.
+    UnknownDevice,
+    /// 409 or 410 on the hub route: the server is not linked to a hub account, or the hub
+    /// removed it.
+    HubNotLinked,
+    /// 502 on the hub route: the hub could not be reached.
+    HubUnreachable,
+    Api(ApiError),
+}
+
+impl AddComputerError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            AddComputerError::HubOff => Some(503),
+            AddComputerError::TransportOff | AddComputerError::AlreadyRegistered | AddComputerError::NameTaken => Some(400),
+            AddComputerError::BadPeer => Some(422),
+            AddComputerError::UnknownDevice => Some(404),
+            AddComputerError::HubNotLinked => Some(409),
+            AddComputerError::HubUnreachable => Some(502),
+            AddComputerError::Api(e) => e.status(),
+        }
+    }
+}
+
+impl From<ApiError> for AddComputerError {
+    fn from(e: ApiError) -> Self {
+        let code = e.code().map(str::to_string);
+        match (e.status(), code.as_deref()) {
+            (Some(503), _) => AddComputerError::HubOff,
+            (Some(400), Some("transport_off")) => AddComputerError::TransportOff,
+            (Some(400), Some("peer_already_registered")) => AddComputerError::AlreadyRegistered,
+            (Some(400), Some("name_taken")) => AddComputerError::NameTaken,
+            (Some(400), Some("peer_id_missing")) | (Some(422), _) => AddComputerError::BadPeer,
+            (Some(404), _) => AddComputerError::UnknownDevice,
+            (Some(409 | 410), _) => AddComputerError::HubNotLinked,
+            (Some(502), _) => AddComputerError::HubUnreachable,
+            _ => AddComputerError::Api(e),
+        }
+    }
+}
+
+/// `/computers`, below `/api`.
+pub(crate) fn computers_path() -> &'static str {
+    "/computers"
+}
+
+/// `POST /computers` body: `{name, peer}` and `addrs` only when given. The server refuses
+/// unknown fields, so nothing else is sent (no `url`, no `token`).
+pub(crate) fn add_computer_body(name: &str, peer: &str, addrs: &[String]) -> serde_json::Value {
+    if addrs.is_empty() {
+        json!({ "name": name, "peer": peer })
+    } else {
+        json!({ "name": name, "peer": peer, "addrs": addrs })
+    }
+}
+
+/// `/hub/devices/{endpoint_id}/computer`, below `/api`. The id is one path segment.
+pub(crate) fn hub_device_computer_path(endpoint_id: &str) -> String {
+    format!("{}/{}/computer", hub_devices_path(), seg(endpoint_id))
+}
+
+/// `POST /hub/devices/{id}/computer` body: `{name}` when the owner typed one, else `{}` (the
+/// server takes the hub's name).
+pub(crate) fn hub_device_computer_body(name: Option<&str>) -> serde_json::Value {
+    match name {
+        Some(n) => json!({ "name": n }),
+        None => json!({}),
+    }
+}
+
+impl Api {
+    /// Registers a computer by the peer id the owner typed (an owner route), with the optional
+    /// `host:port` addresses of the node's transport listener.
+    pub async fn add_computer(&self, name: &str, peer: &str, addrs: &[String]) -> Result<AddedComputer, AddComputerError> {
+        Ok(Self::decode(self.post(computers_path(), add_computer_body(name, peer, addrs)).await?)?)
+    }
+
+    /// Registers one of the hub account's devices as a computer (an owner route). The server
+    /// finds its address through the hub; `name` `None` keeps the hub's name.
+    pub async fn add_hub_computer(&self, endpoint_id: &str, name: Option<&str>) -> Result<AddedComputer, AddComputerError> {
+        Ok(Self::decode(self.post(&hub_device_computer_path(endpoint_id), hub_device_computer_body(name)).await?)?)
+    }
+}
+
+#[cfg(test)]
+mod add_computer_tests {
+    use super::*;
+
+    const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn refusal(status: StatusCode, body: &'static str) -> AddComputerError {
+        Api::check(Raw { status, body: Bytes::from_static(body.as_bytes()) }).unwrap_err().into()
+    }
+
+    #[test]
+    fn fr_c2_owner_adds_a_computer_by_peer_id() {
+        assert_eq!(computers_path(), "/computers");
+        assert_eq!(add_computer_body("lab", PEER, &[]), json!({"name": "lab", "peer": PEER}));
+        let addrs = vec!["192.168.0.20:7000".to_string(), "[fe80::1]:7000".to_string()];
+        let body = add_computer_body("lab", PEER, &addrs);
+        assert_eq!(body, json!({"name": "lab", "peer": PEER, "addrs": ["192.168.0.20:7000", "[fe80::1]:7000"]}));
+        assert!(body.get("url").is_none() && body.get("token").is_none());
+        // The 201 answer is the server's Computer, with its peer record.
+        let c: AddedComputer = serde_json::from_value(json!({
+            "id": "c1", "name": "lab", "peer": {"peer": PEER, "relays": [], "direct": []}, "created_at": 5
+        }))
+        .unwrap();
+        assert_eq!(c, AddedComputer { id: "c1".into(), name: "lab".into() });
+        // POST /api/computers is an owner route: the owner key goes with it over HTTP.
+        assert!(crate::core::owner::owner_route(&Method::POST, "/api/computers"));
+    }
+
+    #[test]
+    fn fr_c2_owner_registers_a_hub_device() {
+        assert_eq!(hub_device_computer_path(PEER), format!("/hub/devices/{PEER}/computer"));
+        assert!(!hub_device_computer_path("a/b").contains("a/b"));
+        assert_eq!(hub_device_computer_body(None), json!({}));
+        assert_eq!(hub_device_computer_body(Some("gpu box")), json!({"name": "gpu box"}));
+        assert!(crate::core::owner::owner_route(&Method::POST, &format!("/api{}", hub_device_computer_path(PEER))));
+    }
+
+    #[test]
+    fn fr_c2_add_computer_refusals_are_typed_by_status_and_code() {
+        let bad = StatusCode::BAD_REQUEST;
+        assert!(matches!(
+            refusal(bad, r#"{"error":"a computer with this peer id is already registered","code":"peer_already_registered"}"#),
+            AddComputerError::AlreadyRegistered
+        ));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"name_taken"}"#), AddComputerError::NameTaken));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"transport_off"}"#), AddComputerError::TransportOff));
+        assert!(matches!(refusal(bad, r#"{"error":"x","code":"peer_id_missing"}"#), AddComputerError::BadPeer));
+        // axum's JSON rejection: a peer id that is not a device key, as plain text.
+        assert!(matches!(refusal(StatusCode::UNPROCESSABLE_ENTITY, "Failed to deserialize"), AddComputerError::BadPeer));
+        assert!(matches!(refusal(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"the hub is off"}"#), AddComputerError::HubOff));
+        assert!(matches!(refusal(StatusCode::NOT_FOUND, r#"{"error":"device x is not in this hub account"}"#), AddComputerError::UnknownDevice));
+        assert!(matches!(refusal(StatusCode::CONFLICT, r#"{"error":"not registered"}"#), AddComputerError::HubNotLinked));
+        assert!(matches!(refusal(StatusCode::GONE, r#"{"error":"revoked"}"#), AddComputerError::HubNotLinked));
+        assert!(matches!(refusal(StatusCode::BAD_GATEWAY, r#"{"error":"hub down"}"#), AddComputerError::HubUnreachable));
+        // A 400 with no known code stays the plain error, with its status.
+        let e = refusal(bad, r#"{"error":"invalid computer name"}"#);
+        assert!(matches!(e, AddComputerError::Api(_)));
+        assert_eq!(e.status(), Some(400));
+        let e = refusal(StatusCode::FORBIDDEN, r#"{"error":"x","code":"owner_required"}"#);
+        assert!(matches!(&e, AddComputerError::Api(a) if a.is_owner_required()));
+    }
+}
+
 // ---- Enrol code flow (FR-C1, FR-C2, FR-C2c, FR-C2g, D39) ----
 
 /// The answer to minting a one-time enrol code. The code and the command hold the secret, so

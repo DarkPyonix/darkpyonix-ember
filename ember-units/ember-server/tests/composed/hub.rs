@@ -178,6 +178,11 @@ async fn register_then_add_a_computer_from_the_hub_device_list() {
     assert_eq!(st, StatusCode::OK, "{status}");
     assert_eq!(status["reachable"], true, "{status}");
 
+    // FR-C2 (#1290): adding it again is refused with the typed code the client's sheet reads.
+    let (st, body) = call(&f.app, Method::POST, &format!("/api/hub/devices/{node_id}/computer"), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "peer_already_registered", "{body}");
+
     // The list now shows the computer; this server itself and unknown devices are refused.
     let (_, list) = call(&f.app, Method::GET, "/api/hub/devices", None).await;
     assert_eq!(list.as_array().unwrap().iter().find(|d| d["name"] == "gpu box").unwrap()["computer_id"], cid);

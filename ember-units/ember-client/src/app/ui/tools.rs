@@ -823,7 +823,10 @@ mod tests {
                     status_path: Some("/api/integrations/github".into()),
                     ..entry("github", "GitHub", Ask, &[("ember", Allow), ("site", Deny)], &[("codex", Ask)], &[("s1", Deny)])
                 },
-                entry("slack", "Slack", Deny, &[], &[], &[]),
+                ToolEntry {
+                    status_path: Some("/api/tools/integrations/slack/metrics".into()),
+                    ..entry("slack", "Slack", Deny, &[], &[], &[])
+                },
             ],
             mcp_servers: vec![entry("playwright", "Playwright", Ask, &[("ember", Allow)], &[], &[])],
             clis: vec![entry("gh", "gh", Allow, &[], &[("claude-code", Ask)], &[("s2", Deny)])],

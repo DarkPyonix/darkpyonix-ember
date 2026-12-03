@@ -756,8 +756,6 @@ pub trait LocalComputer: Send + Sync {
     fn node_client(&self) -> anyhow::Result<NodeClient>;
     /// The node's work, handed over in memory ([`WorkClient::in_process`]).
     fn work(&self) -> WorkClient;
-    /// Graceful stop: the node saves each running terminal's screen (FR-P6).
-    fn shutdown(&self);
 }
 
 /// Starts this machine's node; see [`Computers::set_local_start`].
@@ -967,7 +965,7 @@ pub struct Computers {
     move_listeners: Mutex<Vec<MoveListener>>,
     /// Called after a computer is registered (FR-W7a).
     register_listeners: Mutex<Vec<RegisterListener>>,
-    /// This machine's in-process node, started on first use of the local computer's terminals
+    /// This machine's in-process node, started on first use of the local computer
     /// (FR-W4, #455). Dropping it closes the loopback port.
     /// Starts this machine's node, as the composing binary hands it (SPEC FR-D1); `None`: this
     /// server runs without one, and the local computer's node routes answer that.
@@ -1068,10 +1066,6 @@ impl Computers {
     pub async fn shutdown(&self) {
         if let Some(m) = self.mounts() {
             m.shutdown().await;
-        }
-        // Save the local terminals' screens for the next server's local node (FR-P6).
-        if let Some(n) = self.local.lock().unwrap().as_ref() {
-            n.shutdown();
         }
     }
 

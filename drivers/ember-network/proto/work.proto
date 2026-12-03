@@ -25,6 +25,7 @@ message Work {
     TermAttach term_attach = 24;
     TermControl term_control = 25;
     TermKill term_kill = 26;
+    TermRemove term_remove = 27;
     // Files (SPEC FR-X9j). The data kinds (read, write, pwrite) open bulk streams.
     FsStat fs_stat = 40;
     FsLstat fs_lstat = 41;
@@ -120,7 +121,7 @@ message Output {
     TermInfo term = 22;
     TermSnapshot term_snapshot = 23;
     TermEvent term_event = 24;
-    // A unary kind that has nothing to return (control, kill) succeeded.
+    // A unary kind that has nothing to return (control, kill, remove) succeeded.
     Done done = 25;
     // Files (SPEC FR-X9j).
     FileStat file_stat = 40;
@@ -327,7 +328,10 @@ enum TermState {
   TERM_STATE_UNSPECIFIED = 0;
   RUNNING = 1;
   EXITED = 2;
-  LOST = 3;
+  // 3 was LOST (a session of a previous node run that could not be re-adopted); terminals
+  // are core keepers now and are always re-attached.
+  reserved 3;
+  reserved "LOST";
 }
 
 enum TermRefusal {
@@ -524,6 +528,12 @@ message TermKill {
   string id = 1;
   // 0 is SIGHUP, escalating to SIGKILL after a grace period.
   int32 signal = 2;
+}
+
+// Forgets a finished session; a running one is refused with CONFLICT. Answered with Done.
+// Replaces DELETE /terms/{id}.
+message TermRemove {
+  string id = 1;
 }
 
 // ------------------------------------------------------------------------------------------

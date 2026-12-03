@@ -27,6 +27,12 @@ pub fn composed(c: Arc<Computers>, opts: LocalNodeOptions) -> Arc<Computers> {
     composed_with(c, opts, |config| ember_node::api::Node::new(config))
 }
 
+/// [`composed`] whose node makes its terminals with `keepers` (SPEC FR-P9).
+pub fn composed_with_keepers(c: Arc<Computers>, opts: LocalNodeOptions, keepers: &ember_platform::test_support::CoreKeepers) -> Arc<Computers> {
+    let bin = keepers.bin().to_path_buf();
+    composed_with(c, opts, move |config| Ok(ember_node::api::Node::new(config)?.with_darkpyonix_bin(bin.clone())))
+}
+
 /// [`composed`] with the node built by `make` (for example with a fixed DarkPyonix manager).
 pub fn composed_with(
     c: Arc<Computers>,
@@ -47,10 +53,4 @@ pub fn composed_with(
 /// Where `c`'s local node listens; `None` while it has not started.
 pub fn local_addr(c: &Computers) -> Option<SocketAddr> {
     addrs().lock().unwrap().get(&key(c)).copied()
-}
-
-/// What the binary does at start: starts the local node at once when `opts` holds records of a
-/// previous run. Returns whether it started.
-pub fn resume(c: &Computers, opts: &LocalNodeOptions) -> bool {
-    opts.has_records() && c.start_local().is_ok()
 }

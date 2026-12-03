@@ -33,6 +33,38 @@ impl std::fmt::Debug for OseLaunched {
     }
 }
 
+/// A terminal's environment values never reach a log through `{:?}`, only its keys (FR-S13).
+impl std::fmt::Debug for TermCreate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut env_keys: Vec<&String> = self.env.keys().collect();
+        env_keys.sort();
+        f.debug_struct("TermCreate")
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &env_keys)
+            .field("env_clear", &self.env_clear)
+            .field("size", &self.size)
+            .field("origin", &self.origin)
+            .field("project", &self.project)
+            .field("title", &self.title)
+            .field("key", &self.key)
+            .field("tags", &self.tags)
+            .field("session", &self.session)
+            .field("server_clis", &self.server_clis)
+            .finish()
+    }
+}
+
+/// `skip_debug` on `TermCreate` reaches its `program` oneof too; the program is not secret.
+impl std::fmt::Debug for term_create::Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            term_create::Program::Argv(argv) => f.debug_tuple("Argv").field(argv).finish(),
+            term_create::Program::Shell(shell) => f.debug_tuple("Shell").field(shell).finish(),
+        }
+    }
+}
+
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 pub mod git;
@@ -210,6 +242,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
         | work::Kind::TermKill(_)
+        | work::Kind::TermRemove(_)
         | work::Kind::OseLaunch(_)
         | work::Kind::OseExtensionInstall(_)
         | work::Kind::OseExtensionRemove(_)
@@ -426,6 +459,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::TermRemove(_) => "term_remove",
         work::Kind::FsStat(_) => "fs_stat",
         work::Kind::FsLstat(_) => "fs_lstat",
         work::Kind::FsList(_) => "fs_list",
@@ -455,4 +489,23 @@ pub fn work_name(work: &work::Kind) -> &'static str {
 /// `data` cut into payloads of at most [`MAX_CHUNK`] bytes; nothing for empty data.
 pub fn chunks(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     data.chunks(MAX_CHUNK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FR-S13: a terminal's environment values never reach a log through `{:?}`, only its keys.
+    #[test]
+    fn fr_s13_debug_never_prints_term_create_env() {
+        let secret = "sk-term-0123456789";
+        let r = TermCreate {
+            cwd: "/w".into(),
+            env: [("API_KEY".to_string(), secret.to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        let text = format!("{r:?}");
+        assert!(!text.contains(secret), "{text}");
+        assert!(text.contains("API_KEY"), "{text}");
+    }
 }

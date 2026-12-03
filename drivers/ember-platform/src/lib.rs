@@ -11,7 +11,6 @@
 //! - [`vfs`]: a filesystem this process serves to the OS (the project mount, SPEC `FR-X2`, `FR-X8`).
 //!
 //! Feature `host` (default; ember-server and ember-node):
-//! - [`pty`]: the PTY of a persistent terminal session and its keeper process ([`pty::keeper_main`]).
 //! - [`console`]: the terminal a process runs in: size, raw mode, resizes (SPEC `FR-X8`).
 //! - [`exec`]: starting commands with pipes or under a PTY, and signalling their process group.
 //! - [`envinfo`]: the description of the computer (OS, host, toolchains on `PATH`).
@@ -48,8 +47,6 @@ pub mod fs_kind;
 pub mod machine;
 #[cfg(feature = "host")]
 pub mod ports;
-#[cfg(feature = "host")]
-pub mod pty;
 #[cfg(all(unix, feature = "host"))]
 pub mod socket;
 #[cfg(feature = "test-support")]

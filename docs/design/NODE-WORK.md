@@ -194,12 +194,13 @@ message ExecEvent {
 
 ### Terminals (first group)
 
-Replaces `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`. `TermCreate`,
-`TermList`, `TermGet`, `TermSnapshotGet`, `TermControl` and `TermKill` are unary. `TermAttach`
+Replaced `/terms`, `/terms/{id}` and `/terms/{id}/{snapshot,attach,control,kill}`, which are gone
+(`FR-X9b`). `TermCreate`, `TermList`, `TermGet`, `TermSnapshotGet`, `TermControl`, `TermKill` and
+`TermRemove` are unary; `TermRemove` answers `Done`, or `CONFLICT` while the session runs. `TermAttach`
 streams: it carries what `TermHello` carries, its inputs are `TermInput` (input, resize, take
 or release control, kill, detach) and its events are `TermEvent` (attached, snapshot, output,
-resized, control, refused, clients, title, exit, error). The fields are the ones in
-`ember/node/src/proto.rs`; `TermOrigin` and `TermState` become enums.
+resized, control, refused, clients, title, exit, error). The messages are in
+`drivers/ember-network/proto/work.proto`; `TermOrigin` and `TermState` are enums.
 
 ### Files (FR-X9j)
 
@@ -260,8 +261,8 @@ exec and terminal and serves the local socket.
 The node serves both the HTTP router and `ember-work` while callers move, one group per pull
 request. Each group's HTTP routes are removed in the pull request that moves its last caller.
 
-1. Exec and terminals: `computers/terms.rs`, the `ember-exec` shim and its loopback bridge, the
-   ACP adapter's terminal calls.
+1. Exec and terminals: `computers/terms.rs` (moved, the node's `/terms` routes are removed), the
+   `ember-exec` shim and its loopback bridge, the ACP adapter's terminal calls.
 2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
@@ -269,7 +270,8 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
    ember-node. The repository check of FR-X9 criterion 1 is added.
 
-`ember-term` (a local user's terminal client) and `ember/proxy` call the node's HTTP today. How
-a local client reaches terminals without a node HTTP listener is open; the candidates are
-going through ember-server like every other client (FR-D1), or a work stream over a local
-socket that only the node's user can open.
+Local terminal clients do not need the node's HTTP: a local user's terminals are core terminal
+keepers, which `darkpyonix term` and the VS Code extension reach directly (`FR-P9`). How other
+local programs reach the node without a node HTTP listener is open; the candidates are going
+through ember-server like every other client (FR-D1), or a work stream over a local socket that
+only the node's user can open.

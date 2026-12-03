@@ -2,8 +2,8 @@
 //!
 //! The server opens one transport stream per unit of work on service [`ember_network::work::SERVICE`].
 //! The first frame names the work. The node checks it, carries it out, and answers with `Output`
-//! frames. Exec, files, Git and listening-port queries run on this service. Terminals still
-//! have an HTTP route until their callers move (`docs/design/NODE-WORK.md`).
+//! frames. Exec, terminals, files, Git and listening-port queries run on this service; the node
+//! has no HTTP route for any of them (`docs/design/NODE-WORK.md`).
 //!
 //! Only peers the gate admits reach this: the server this node is enrolled to (`FR-N3`).
 //!
@@ -25,6 +25,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::api::Node;
+use crate::jobs::Removal;
 use ember_platform::exec::{self, kill_group};
 use ember_platform::types::{ListeningPort, PortOwner, PortOwnerKind, PortScope};
 use crate::policy::PolicyError;
@@ -33,8 +34,9 @@ mod git;
 mod files;
 mod ose;
 
-/// The node's JSON model of exec and terminals, which the work wire is converted from and to.
+/// The node's own model of exec and terminals, which the work wire is converted from and to.
 mod proto {
+    pub use crate::term::model::*;
     pub use ember_network::node_proto::*;
     pub use ember_platform::types::*;
 }
@@ -436,6 +438,20 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
                 out(output::Kind::Done(wire::Done {}))
             } else {
                 no_term(&kill.id)
+            }
+        }
+        work::Kind::TermRemove(remove) => {
+            let terms = node.terms().clone();
+            let id = remove.id.clone();
+            // Removing asks the keeper to go, through the DarkPyonix CLI: keep it off the async
+            // workers.
+            match tokio::task::spawn_blocking(move || terms.remove(&id)).await {
+                Ok(Removal::Removed) => out(output::Kind::Done(wire::Done {})),
+                Ok(Removal::StillRunning) => {
+                    wire::refused(RefusalCode::Conflict, format!("terminal session {} is still running", remove.id))
+                }
+                Ok(Removal::Unknown) => no_term(&remove.id),
+                Err(error) => wire::refused(RefusalCode::Internal, error.to_string()),
             }
         }
         file @ (work::Kind::FsStat(_)
@@ -1250,7 +1266,6 @@ fn term_info(info: &proto::TermInfo) -> wire::TermInfo {
         state: (match info.state {
             proto::TermState::Running => wire::TermState::Running,
             proto::TermState::Exited => wire::TermState::Exited,
-            proto::TermState::Lost => wire::TermState::Lost,
         }) as i32,
         exit: (info.exit_code.is_some() || info.signal.is_some()).then(|| exit_status(info.exit_code, info.signal)),
         size: Some(wire_size(info.size)),

@@ -2,7 +2,7 @@
 name = "ember-platform"
 version = "0.1.0"
 edition = "2021"
-description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, PTY and keeper, the console, commands, filesystem kind and hashes, environment, listening ports, machine counters, the served filesystem with its FUSE and ProjFS front ends, keychain, self-update, IDE window"
+description = "Ember platform driver: the OS abstraction each unit takes (SPEC FR-D3): the OS a build runs on, URL handler, non-blocking open, the console, commands (piped or under a PTY), filesystem kind and hashes, environment, listening ports, machine counters, the served filesystem with its FUSE and ProjFS front ends, keychain, self-update, IDE window"
 license = "Apache-2.0"
 
 [lib]
@@ -13,7 +13,7 @@ name = "ember_platform"
 # the server's PTY and process crates, and the server does not link the client's keychain or webview.
 [features]
 default = ["host"]
-# What ember-server and ember-node take: PTY and keeper, the console, commands, environment,
+# What ember-server and ember-node take: the console, commands (piped or under a PTY), environment,
 # filesystem kind, hashes, listening ports and the machine counters (`machine`).
 host = ["dep:anyhow", "dep:base64", "dep:futures", "dep:hex", "dep:portable-pty", "dep:serde", "dep:sha2", "dep:sysinfo", "dep:tokio", "dep:windows-sys"]
 # A `vfs::Filesystem` served from this process through FUSE (Linux, `fusermount3`); elsewhere

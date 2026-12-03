@@ -94,6 +94,7 @@ fn works() -> Vec<work::Kind> {
         }),
         work::Kind::TermControl(TermControl { id: "t1".into(), client: 7, take: true }),
         work::Kind::TermKill(TermKill { id: "t1".into(), signal: 9 }),
+        work::Kind::TermRemove(TermRemove { id: "t1".into() }),
         work::Kind::FsStat(FsStat { path: "/work/app/main.rs".into() }),
         work::Kind::FsLstat(FsLstat { path: "/work/app/link".into() }),
         work::Kind::FsList(FsList { path: "/work/app".into() }),

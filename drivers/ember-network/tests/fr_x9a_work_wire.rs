@@ -62,6 +62,22 @@ fn works() -> Vec<work::Kind> {
             env_clear: false,
             pty: size(),
             server_clis: Some(ServerClis { commands: vec!["gh".into()], project_root: "/work/app".into() }),
+            sandbox: Some(Sandbox {
+                read_all: true,
+                paths: vec![
+                    SandboxPath { target: Some(sandbox_path::Target::Path("/work/app".into())), access: SandboxAccess::Write as i32 },
+                    SandboxPath { target: Some(sandbox_path::Target::Special(SpecialPath::Tmpdir as i32)), access: SandboxAccess::Write as i32 },
+                ],
+                network: false,
+                deny_read_globs: vec!["**/.env".into()],
+            }),
+            env_policy: Some(EnvPolicy {
+                inherit: EnvInherit::Core as i32,
+                ignore_default_excludes: false,
+                exclude: vec!["AWS_*".into()],
+                include_only: Vec::new(),
+                set: HashMap::from([("CI".into(), "1".into())]),
+            }),
         }),
         work::Kind::TermCreate(TermCreate {
             program: Some(term_create::Program::Shell("make watch".into())),
@@ -283,6 +299,7 @@ async fn fr_x9a_every_message_kind_round_trips() {
                 session: "s1".into(),
                 deadline_ms: Some(1_800_000_000_000),
                 resume_offset: Some(12),
+                scope: Some(Sandbox { read_all: false, paths: Vec::new(), network: false, deny_read_globs: Vec::new() }),
             }),
             encoding: Encoding::Zstd as i32,
         })

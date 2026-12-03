@@ -94,7 +94,7 @@ someone kills it. Attaching and detaching never start or stop it.
 | Kill | SIGHUP to the terminal's foreground process group and the shell's group (what closing a terminal does), SIGKILL after 3 s; or an explicit signal. |
 | Finished | `exit` is the last event to every client. The record stays listed (100 most recent finished); the 20 most recent keep their screen, so attaching to a finished task shows its output then `exit` (FR-P5). |
 | Metadata | `<state>/terms/<id>.json` (atomic writes, dir `0700`): id, key, origin, project, argv, cwd, tags, pid, state, exit status, size, times, keeper socket. State dir: `EMBER_NODE_STATE_DIR`, default `~/.ember/node`. |
-| Events | `term_started` / `term_finished` (with the full `TermInfo`) on `/events`, next to the job events, so ember server keeps a per-computer list without polling. |
+| Events | `term_started` / `term_finished` (with the full `TermInfo`) on the node's `NodeEvents` work (SPEC `FR-X9m`), next to the job events, so ember server keeps a per-computer list without polling. |
 
 ### Surviving restarts (FR-P6): best effort
 

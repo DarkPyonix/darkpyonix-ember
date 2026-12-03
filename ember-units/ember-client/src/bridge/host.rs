@@ -6,7 +6,7 @@
 //! origin (same project, same computer). The source webview closes its own tab once the
 //! post succeeds (detach.js); dirty tabs are never detached.
 
-use crate::bridge::bridge::{BridgeError, WebviewBridge};
+use crate::bridge::webview_bridge::{BridgeError, WebviewBridge};
 use crate::bridge::messages::{decode, BridgeMessage, Inbound, OpenWindow, SiblingWindowClosed};
 
 /// Opens a new IDE window. Implemented by the platform shell.
@@ -108,7 +108,7 @@ pub fn notify_sibling_closed<B: WebviewBridge + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::bridge::LoopbackBridge;
+    use crate::bridge::webview_bridge::LoopbackBridge;
     use crate::bridge::messages::{encode, Position, TabDetach, Workspace};
 
     #[derive(Default)]

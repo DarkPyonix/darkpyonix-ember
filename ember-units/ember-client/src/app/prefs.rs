@@ -727,8 +727,10 @@ mod tests {
 
     #[test]
     fn fr_l26_rename_moves_last_project() {
-        let mut p = Prefs::default();
-        p.last_project = Some("old".into());
+        let mut p = Prefs {
+            last_project: Some("old".into()),
+            ..Default::default()
+        };
         p.rename_project_keys("old", "new");
         assert_eq!(p.last_project.as_deref(), Some("new"));
     }

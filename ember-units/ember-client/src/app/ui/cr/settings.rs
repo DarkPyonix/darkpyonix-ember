@@ -7,7 +7,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{mutable_state_of, remember};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole, TypeRole};
 
@@ -60,8 +59,8 @@ pub fn SettingsSheet(open: bool, on_dismiss: impl FnMut() + Clone + 'static) {
     EmberSheet("설정", open, on_dismiss, None, move || {
         SettingsContent();
         SheetFooter(move || {
-            let mut dismiss = close_footer.clone();
-            AppButton("닫기", None, ButtonKind::Default, true, true, false, move || dismiss());
+            let dismiss = close_footer.clone();
+            AppButton("닫기", None, ButtonKind::Default, true, true, false, dismiss);
         });
     });
 }
@@ -128,7 +127,7 @@ pub fn SettingsContent() {
                                 }
                             });
                         }) };
-                        let toggle = shortcuts_open.clone();
+                        let toggle = shortcuts_open;
                         let is_open = shortcuts_open.get();
                         AppButton(
                             if is_open { "단축키 표 접기" } else { "단축키 표 보기" },

@@ -330,7 +330,7 @@ async fn index_files(lister: crate::editor::DirLister, root: String, shared: Arc
         if capped {
             break;
         }
-        if visited % INDEX_PUBLISH_EVERY == 0 {
+        if visited.is_multiple_of(INDEX_PUBLISH_EVERY) {
             let mut state = shared.lock().unwrap();
             if state.index_generation != generation {
                 return;

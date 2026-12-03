@@ -9,7 +9,6 @@
 use std::path::PathBuf;
 
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::TypeRole;
 
@@ -71,7 +70,7 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
             let busy = matches!(step.get(), Step::Busy | Step::Waiting(_));
             match &current {
                 None => {
-                    let (dir, st, e, r) = (data_dir.clone(), step.clone(), error.clone(), reg.clone());
+                    let (dir, st, e, r) = (data_dir.clone(), step, error, reg);
                     AppButton(REGISTER_LABEL, None, ButtonKind::Default, true, live && !busy, false, move || {
                         let Some(dir) = dir.clone() else {
                             e.set(Some(NO_DATA_DIR));
@@ -79,8 +78,8 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
                         };
                         e.set(None);
                         st.set(Step::Busy);
-                        let shown = st.clone();
-                        let (st, e, r) = (st.clone(), e.clone(), r.clone());
+                        let shown = st;
+                        let (st, e, r) = (st, e, r);
                         run_shared(
                             register(dir, shown),
                             move |res| {
@@ -100,13 +99,13 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
                     let line = format!("{REGISTERED}: {}", registration.endpoint_id().fmt_short());
                     Label(&line, Fs::Xs, Weight::Medium, Some(paint(p.text)), Some(1));
                     let (dir, registration) = (data_dir.clone(), registration.clone());
-                    let (st, e, r) = (step.clone(), error.clone(), reg.clone());
+                    let (st, e, r) = (step, error, reg);
                     AppButton(LIST_LABEL, None, ButtonKind::Default, true, live && !busy, false, move || {
                         e.set(None);
                         st.set(Step::Busy);
                         let (dir, registration) = (dir.clone(), registration.clone());
                         let file = dir.as_deref().map(hub_pairing::registration_file);
-                        let (st, e, r) = (st.clone(), e.clone(), r.clone());
+                        let (st, e, r) = (st, e, r);
                         run_shared(
                             async move {
                                 hub_pairing::main_servers(&registration, file.as_ref()).await
@@ -148,14 +147,14 @@ pub fn HubPairingSection(typed_peer: MutableState<String>, typed_relay: MutableS
                         live,
                         {
                             let (dir, registration, peer) = (data_dir.clone(), registration.clone(), server.peer);
-                            let (e, r, done) = (error.clone(), reg.clone(), paired.clone());
-                            let (tp, tr, s) = (typed_peer.clone(), typed_relay.clone(), saved.clone());
+                            let (e, r, done) = (error, reg, paired);
+                            let (tp, tr, s) = (typed_peer, typed_relay, saved);
                             move || {
                                 e.set(None);
                                 let (dir, registration) = (dir.clone(), registration.clone());
                                 let file = dir.as_deref().map(hub_pairing::registration_file);
-                                let (e, r, done) = (e.clone(), r.clone(), done.clone());
-                                let (tp, tr, s) = (tp.clone(), tr.clone(), s.clone());
+                                let (e, r, done) = (e, r, done);
+                                let (tp, tr, s) = (tp, tr, s);
                                 run_shared(
                                     async move {
                                         hub_pairing::pair(&registration, file.as_ref(), &peer).await

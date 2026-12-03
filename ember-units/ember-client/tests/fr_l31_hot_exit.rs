@@ -425,7 +425,7 @@ fn fr_l31_hot_exit_old_backups_of_other_projects_are_pruned_too() {
     write_atomic(&fresh, &encode(&file(vec![entry("/w/a.rs", "1\n", "0\n")], None, NOW - DAY_MS))).unwrap();
     std::fs::write(&broken, b"{").unwrap();
     std::fs::write(&other, b"old").unwrap();
-    assert_eq!(prune_dir(dir.path(), NOW, 30), [old.clone()]);
+    assert_eq!(prune_dir(dir.path(), NOW, 30), std::slice::from_ref(&old));
     assert!(!old.exists() && fresh.exists() && broken.exists() && other.exists());
     // A folder that is not there is nothing to prune.
     assert!(prune_dir(&dir.path().join("none"), NOW, 30).is_empty());

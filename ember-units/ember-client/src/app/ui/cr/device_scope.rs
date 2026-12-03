@@ -5,7 +5,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{launched_effect, mutable_state_of, remember, MutableState};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, TypeRole};
 
@@ -77,15 +76,15 @@ pub fn DeviceScopeSection() {
     // The self row comes from whoami (FR-N8a): local door none, transport door its peer id.
     let self_row = self_peer(who.get().as_ref());
     let own_line = own_scope_line(who.get().as_ref());
-    let w = who.clone();
+    let w = who;
     launched_effect(("who",), move || {
-        let w = w.clone();
+        let w = w;
         async move { load_who(w) }
     });
 
-    let st = state.clone();
+    let st = state;
     launched_effect((), move || {
-        let st = st.clone();
+        let st = st;
         async move { load(st) }
     });
 
@@ -112,13 +111,13 @@ pub fn DeviceScopeSection() {
                             Txt(&row.short_peer, TypeRole::Mono, Some(paint(p.muted)), Some(1), None, None, None);
                         }) };
                         for chip in &row.chips {
-                            let (st, er, pe) = (state.clone(), error.clone(), pending.clone());
+                            let (st, er, pe) = (state, error, pending);
                             let (peer, from, to) = (row.peer_id.clone(), row.scope, chip.scope);
                             let me = self_row.clone();
                             FilterChip(chip.label, chip.selected, move || {
                                 match pick_action(&peer, me.as_deref(), from, to) {
                                     PickAction::Nothing => {}
-                                    PickAction::Set => set(st.clone(), er.clone(), peer.clone(), to),
+                                    PickAction::Set => set(st, er, peer.clone(), to),
                                     PickAction::Confirm => pe.set(Some(Pending { peer_id: peer.clone(), scope: to })),
                                 }
                             });
@@ -127,14 +126,14 @@ pub fn DeviceScopeSection() {
                     if pending.get().is_some_and(|q| q.peer_id == row.peer_id) {
                         Label(CONFIRM_SELF, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(3));
                         { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
-                            let (st, er, pe) = (state.clone(), error.clone(), pending.clone());
+                            let (st, er, pe) = (state, error, pending);
                             AppButton("권한 좁히기", None, ButtonKind::Destructive, true, true, false, move || {
                                 if let Some(q) = pe.get_untracked() {
                                     pe.set(None);
-                                    set(st.clone(), er.clone(), q.peer_id, q.scope);
+                                    set(st, er, q.peer_id, q.scope);
                                 }
                             });
-                            let pe = pending.clone();
+                            let pe = pending;
                             AppButton("취소", None, ButtonKind::Default, true, true, false, move || pe.set(None));
                         }) };
                     }

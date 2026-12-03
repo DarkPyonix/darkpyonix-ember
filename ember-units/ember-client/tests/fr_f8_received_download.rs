@@ -33,7 +33,7 @@ async fn serve_http(app: axum::Router) -> Api {
 
 #[tokio::test]
 async fn received_download_over_http_lands_in_the_cache_with_progress() {
-    let data = tempfile::tempdir().unwrap();
+    let _data = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let bytes: Vec<u8> = (0..300_001u32).map(|i| (i % 253) as u8).collect();
     let Some((server, api)) = over_http(server_bin::Options::default()).await else { return };

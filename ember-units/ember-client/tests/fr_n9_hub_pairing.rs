@@ -33,11 +33,10 @@ async fn main_server(hub: &FakeHub) -> (Transport, String) {
     let client = hub.client().with_token(&token);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Ok(rec) = client.addresses(&key.peer_id()).await {
-            if !rec.letify_relays().is_empty() {
+        if let Ok(rec) = client.addresses(&key.peer_id()).await
+            && !rec.letify_relays().is_empty() {
                 break;
             }
-        }
         assert!(Instant::now() < deadline, "the server's record never named its relay on the hub");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

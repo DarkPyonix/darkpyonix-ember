@@ -9,7 +9,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{mutable_state_of, remember_with_key};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ButtonVariant, SpaceRole};
 
@@ -142,10 +141,10 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             ];
             let expanded = menu_open.get();
             let (dismiss, toggle, rename_open, title_state) = (
-                menu_open.clone(),
-                menu_open.clone(),
-                renaming.clone(),
-                new_title.clone(),
+                menu_open,
+                menu_open,
+                renaming,
+                new_title,
             );
             let (id, title) = (row.id.clone(), row.title.clone());
             PopoverMenu(
@@ -188,10 +187,10 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
 
     // FR-L9 rename, on the main server: pre-filled with the session's current title so the user
     // edits it directly; an empty entry leaves the title as it is.
-    let dismiss = renaming.clone();
+    let dismiss = renaming;
     EmberSheet("세션 이름 변경", renaming.get(), move || dismiss.set(false), None, || {
         { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
-            let (title, submit_open, id) = (new_title.clone(), renaming.clone(), row.id.clone());
+            let (title, submit_open, id) = (new_title, renaming, row.id.clone());
             EmberField(FieldOptions {
                 fill_max_width: true,
                 placeholder: row.title.clone(),
@@ -205,9 +204,9 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             });
         }) };
         SheetFooter(|| {
-            let cancel = renaming.clone();
+            let cancel = renaming;
             AppButton("취소", None, ButtonKind::Default, true, true, false, move || cancel.set(false));
-            let (done, title, id) = (renaming.clone(), new_title.clone(), row.id.clone());
+            let (done, title, id) = (renaming, new_title, row.id.clone());
             AppButton("변경", None, ButtonKind::Primary, true, true, false, move || {
                 rename(id.clone(), title.get_untracked());
                 done.set(false);

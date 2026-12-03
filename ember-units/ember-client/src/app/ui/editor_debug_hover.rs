@@ -70,7 +70,7 @@ pub(crate) enum RestStep {
     Language,
     /// The debug hover asks for the value; the language hover is hidden meanwhile
     /// (`preventDefaultEditorHover`).
-    Debug(DebugRequest),
+    Debug(Box<DebugRequest>),
     /// The same expression is shown or asked for already (`ShowDebugHoverResult.NOT_CHANGED`).
     Keep,
 }
@@ -187,7 +187,7 @@ impl DebugHover {
             expression: target.expression.clone(),
         };
         self.pending = Some((id, target));
-        RestStep::Debug(request)
+        RestStep::Debug(Box::new(request))
     }
 
     /// The answer to a hover request: the value, or why there is none.
@@ -484,12 +484,10 @@ pub(crate) mod view {
     // TODO(compose-rust#1090): Code-OSS's translucent `editor.hoverHighlightBackground`.
     const HIGHLIGHT: ColorRole = ColorRole::PrimaryContainer;
 
-    thread_local! {
-        static HOVER: RefCell<DebugHover> = RefCell::new(DebugHover::default());
-        /// The card's anchor (document key, line, start) the editor was asked to place.
-        static ASKED: RefCell<Option<(String, u32, u32)>> = const { RefCell::new(None) };
-        static RECT: Cell<Option<compose_rust::code::CodeRect>> = const { Cell::new(None) };
-    }
+    static HOVER: crate::app::open_editors::PerWindow<RefCell<DebugHover>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(DebugHover::default()));
+    /// The card's anchor (document key, line, start) the editor was asked to place.
+    static ASKED: crate::app::open_editors::PerWindow<RefCell<Option<(String, u32, u32)>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    static RECT: crate::app::open_editors::PerWindow<Cell<Option<compose_rust::code::CodeRect>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
 
     fn redraw(s: &Shared) {
         let mut revision = s.revision;
@@ -521,8 +519,7 @@ pub(crate) mod view {
             let revision = s.revision;
             crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(HIDING_DELAY + std::time::Duration::from_millis(20)).await;
-                let mut revision = revision;
-                *revision.write() += 1;
+                crate::app::editor_host::redraw(revision);
             });
             return false;
         }
@@ -542,7 +539,7 @@ pub(crate) mod view {
             RestStep::Debug(request) => {
                 // `preventDefaultEditorHover`: the language hover goes while the value is asked for.
                 language(s, uri, decoration, pos, HoverPhase::Leave);
-                send(s, request);
+                send(s, *request);
                 true
             }
         }
@@ -658,8 +655,7 @@ pub(crate) mod view {
                     let revision = leave_s.revision;
                     crate::app::services::services().rt.spawn(async move {
                         tokio::time::sleep(HIDING_DELAY + std::time::Duration::from_millis(20)).await;
-                        let mut revision = revision;
-                        *revision.write() += 1;
+                        crate::app::editor_host::redraw(revision);
                     });
                 },
             }

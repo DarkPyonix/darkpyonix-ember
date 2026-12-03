@@ -146,10 +146,9 @@ curl http://127.0.0.1:8740/api/health   <span class="c"># {"ok":true}</span></co
         <thead><tr><th scope="col">Message</th><th scope="col">What to do</th></tr></thead>
         <tbody>
           <tr><td><code>session &hellip; is mid-turn; switch computers when the turn is over</code></td><td>Answer the pending approval or press Stop, then switch.</td></tr>
-          <tr><td><code>computer &hellip; is unreachable: &hellip;</code></td><td>The node did not answer its health check. Check it runs, that <code>EMBER_NODE_LISTEN</code> is reachable from the main server (or the transport is on), and that the token matches.</td></tr>
-          <tr><td><code>computer &hellip; is reached over the transport, but this server has none (set EMBER_TRANSPORT=1)</code></td><td>The computer was added by peer address; restart the server with <code>EMBER_TRANSPORT=1</code>.</td></tr>
+          <tr><td><code>computer &hellip; is unreachable: &hellip;</code></td><td>The node did not answer its health check. Check it runs, that the server's peer id is in the node's <code>allowed-peers</code>, and that the server can find the node (through the hub, or the <code>addrs</code> given at registration).</td></tr>
+          <tr><td><code>computer &hellip; is reached over the transport, but this server has none (set EMBER_TRANSPORT=1)</code></td><td>Every computer is reached over the transport; restart the server with <code>EMBER_TRANSPORT=1</code>.</td></tr>
           <tr><td><code>no allowed peers: every transport connection will be refused</code> (node log)</td><td>Add the server's peer id to <code>~/.ember/node/allowed-peers</code> or <code>EMBER_NODE_ALLOWED_PEERS</code>, then send the node <code>SIGHUP</code>.</td></tr>
-          <tr><td><code>EMBER_NODE_TOKEN must be set to a non-empty secret</code></td><td>The node needs its token in the environment before it starts.</td></tr>
           <tr><td><code>path is outside the allowed roots: &hellip;</code></td><td>The session's folder is outside <code>EMBER_NODE_ROOTS</code> on that computer. Widen the roots or use a folder inside them.</td></tr>
           <tr><td><code>the ember-exec shim was not found; set EMBER_EXEC_BIN to run Claude Code on &hellip;</code></td><td>Keep <code>ember-exec</code> next to <code>ember-server</code> (the build puts them together), or set <code>EMBER_EXEC_BIN</code>.</td></tr>
           <tr><td><code>Antigravity sessions cannot run on another computer yet</code></td><td>Keep Antigravity sessions on the main server.</td></tr>

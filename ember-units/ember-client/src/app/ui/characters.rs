@@ -6,10 +6,11 @@
 //! string itself). Everything here except [`Character`] and [`StylePicker`] is a pure function,
 //! tested without a renderer. The port follows the mockup's `chars.js`.
 //!
-//! #166 workarounds: the toolkit has no animation, so a state shows as a static pose (eyes, mouth
-//! and a small mark), not as motion. TODO(animation): breathe, blink and wave when it lands.
+//! The drawing shows a state as a pose (eyes, mouth and a small mark). Motion is the component's:
+//! `ui::cr::characters` moves a running or waiting character with the toolkit's graphics layer
+//! (`char_anim_for`) and keeps it still under reduced motion.
 //!
-//! TODO(server): the project's style is kept per device in prefs until the server stores it.
+//! The project's style is the project record's `character_style` on the server (FR-L26.3).
 
 use std::fmt::Write as _;
 
@@ -265,7 +266,7 @@ fn traits(name: &str, fam: Family) -> Traits {
     let w = 0.86 + r.next() * 0.24;
     let h = 0.84 + r.next() * 0.22;
     let wob = 0.04 + r.next() * 0.07;
-    let rot = r.next() * 6.28;
+    let rot = r.next() * std::f32::consts::TAU;
     let r2 = [r.next(), r.next(), r.next()];
     let eye_w = 4.2 + r.next() * 2.6;
     let eye_h = 8.5 + r.next() * 6.0;
@@ -378,7 +379,7 @@ fn blob_path(t: &Traits, cx: f32, cy: f32, rad: f32) -> String {
     let boxy = if t.shape == 2 { 0.4 } else { 1.0 };
     let pts: Vec<(f32, f32)> = (0..n)
         .map(|i| {
-            let a = i as f32 / n as f32 * 6.2832 - 1.5708;
+            let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
             let k = radius(t, a) * (1.0 + (t.j[i % 12] - 0.5) * t.wob * boxy);
             (cx + a.cos() * rad * t.w * k, cy + a.sin() * rad * t.h * k)
         })
@@ -1009,7 +1010,7 @@ pub fn with_topic(word: &str) -> String {
         .chars()
         .last()
         .filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c))
-        .is_some_and(|c| (c as u32 - 0xAC00) % 28 != 0);
+        .is_some_and(|c| !(c as u32 - 0xAC00).is_multiple_of(28));
     format!("{word}{}", if batchim { "은" } else { "는" })
 }
 
@@ -1018,16 +1019,12 @@ pub fn style_apply_needed(current: CharStyle, chosen: CharStyle) -> bool {
     current != chosen
 }
 
-/// Effective per-member character overrides for a project: the server's map when non-empty, else
-/// this device's saved map, else empty (FR-L22, #489).
+/// The per-member character overrides of a project: the project record's map, empty when the
+/// project is unknown (FR-L22, FR-L26.3). The device keeps no copy.
 pub fn effective_character_overrides(
     server: Option<&std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>>,
-    device: Option<&std::collections::BTreeMap<String, crate::core::wire::CharacterOverride>>,
 ) -> std::collections::BTreeMap<String, crate::core::wire::CharacterOverride> {
-    if let Some(m) = server.filter(|m| !m.is_empty()) {
-        return m.clone();
-    }
-    device.cloned().unwrap_or_default()
+    server.cloned().unwrap_or_default()
 }
 
 /// Apply a saved [`crate::core::wire::CharacterOverride`] to a base [`CharSpec`] (FR-L22, #489).
@@ -1679,17 +1676,15 @@ mod tests {
 
     #[test]
     fn fr_l22_override_maps_prefer_server_and_track_save_or_reset() {
-        let mut device = std::collections::BTreeMap::new();
         let dev_ov = build_character_override(0, 0, Some(CharStyle::Crew), CharState::Idle, None, CharStyle::Mongle);
-        device.insert("ember-리더".to_string(), dev_ov.clone());
         let empty = std::collections::BTreeMap::new();
-        assert_eq!(effective_character_overrides(None, Some(&device)), device);
-        assert_eq!(effective_character_overrides(Some(&empty), Some(&device)), device);
+        assert_eq!(effective_character_overrides(None), empty);
+        assert_eq!(effective_character_overrides(Some(&empty)), empty);
 
         let mut server = std::collections::BTreeMap::new();
         let srv_ov = build_character_override(2, 3, Some(CharStyle::Malang), CharState::Wait, Some(4), CharStyle::Mongle);
         server.insert("ember-리더".to_string(), srv_ov.clone());
-        assert_eq!(effective_character_overrides(Some(&server), Some(&device)), server);
+        assert_eq!(effective_character_overrides(Some(&server)), server);
 
         assert!(!editor_save_needed("ember-리더", &srv_ov, &server));
         assert!(editor_save_needed("ember-리더", &dev_ov, &server));

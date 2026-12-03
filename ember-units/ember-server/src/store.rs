@@ -14,6 +14,40 @@ use serde::Serialize;
 use crate::agents::AgentKind;
 use crate::events::{AgentEvent, SessionStatus};
 
+/// What a project conversation is (FR-S19, INTENT D59): `knowledge` (지식) or `agent` (에이전트).
+/// Chosen when the conversation is created and stored with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMode {
+    Knowledge,
+    Agent,
+}
+
+/// Where a new session is placed: the account it runs under, as `(account id, reason)` (FR-U2),
+/// and its chat mode (FR-S19).
+#[derive(Debug, Clone, Copy)]
+pub struct SessionPlacement<'a> {
+    pub account: Option<(&'a str, &'a str)>,
+    pub chat_mode: ChatMode,
+}
+
+impl ChatMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChatMode::Knowledge => "knowledge",
+            ChatMode::Agent => "agent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ChatMode> {
+        match s {
+            "knowledge" => Some(ChatMode::Knowledge),
+            "agent" => Some(ChatMode::Agent),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionRecord {
     pub id: String,
@@ -37,6 +71,8 @@ pub struct SessionRecord {
     pub pinned: bool,
     /// Out of the way in its project's list, still searchable (FR-L9).
     pub archived: bool,
+    /// 지식 or 에이전트, fixed at creation (FR-S19).
+    pub chat_mode: ChatMode,
 }
 
 /// A change to a session's user-editable metadata (FR-L9); `None` leaves a field alone.
@@ -118,6 +154,16 @@ CREATE TABLE IF NOT EXISTS shim_offsets (
 
 /// Per-harness settings stored on the main server (FR-L20, FR-S8, #311). One row per harness and
 /// key; the only key today is `mem_limit_mb` (decimal MiB). No row means unset.
+/// FR-P8: the sessions whose agent is live. A row is written when an agent starts and removed
+/// only when it is stopped on purpose (`Sessions::release`), so a reboot or a crash leaves it,
+/// and the next start relaunches that agent. Rows of deleted sessions are ignored on read.
+const LIVE_AGENTS_MIGRATION: &str = "
+CREATE TABLE IF NOT EXISTS live_agents (
+    session_id TEXT PRIMARY KEY,
+    started_ms INTEGER NOT NULL
+);
+";
+
 const HARNESS_SETTINGS_MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS harness_settings (
     harness    TEXT NOT NULL,
@@ -131,6 +177,15 @@ CREATE TABLE IF NOT EXISTS harness_settings (
 /// The permission mode each session was created in (FR-L16a): `ask`, `edits`, `plan` or
 /// `bypass`, and its effort (`Low`, `Medium`, `High`, `NULL` for the agent's own). A session
 /// from before the table has no row and reads as `ask` with the agent's own effort.
+/// FR-S19 (#1244): the chat mode of a conversation. Sessions that exist before this migration
+/// are list-agent conversations, so the one on-read migration sets them to `agent`. Removal date
+/// 2026-12-31 (recorded in the SPEC row FR-S19): after it this backfill goes and the column is
+/// written by creation only.
+pub(crate) const CHAT_MODE_MIGRATION: &str = "
+ALTER TABLE sessions ADD COLUMN chat_mode TEXT CHECK (chat_mode IN ('knowledge', 'agent'));
+UPDATE sessions SET chat_mode = 'agent';
+";
+
 pub(crate) const SESSION_MODES_MIGRATION: &str = "
 CREATE TABLE IF NOT EXISTS session_modes (
     session_id TEXT PRIMARY KEY,
@@ -211,6 +266,13 @@ const MIGRATIONS: &[&str] = &[
     SESSION_MODES_MIGRATION,
     crate::accounts::profiles::MIGRATION,
     crate::accounts::schema::USAGE_MIGRATION,
+    crate::computers::schema::URL_DROP_MIGRATION,
+    crate::computers::schema::TOKEN_DROP_MIGRATION,
+    LIVE_AGENTS_MIGRATION,
+    crate::api::tools::MIGRATION,
+    crate::api::tools::access::MIGRATION,
+    CHAT_MODE_MIGRATION,
+    crate::knowledge_agents::MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -254,7 +316,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived";
+const SESSION_COLUMNS: &str = "id, project, agent, cwd, model, native_id, status, title, created_at, updated_at, last_seq, account_id, account_reason, pinned, archived, chat_mode";
 
 /// Current Unix time in milliseconds.
 pub fn now_ms() -> i64 {
@@ -421,10 +483,11 @@ impl Store {
         model: Option<&str>,
         title: &str,
     ) -> anyhow::Result<SessionRecord> {
-        self.create_session_with_account(project, agent, cwd, model, title, None)
+        self.create_session_with_account(project, agent, cwd, model, title, SessionPlacement { account: None, chat_mode: ChatMode::Agent })
     }
 
-    /// Create a session under `account` = `(account id, reason)` (FR-U2).
+    /// Create a session under `placement.account` = `(account id, reason)` (FR-U2) in
+    /// `placement.chat_mode` (FR-S19).
     pub fn create_session_with_account(
         &self,
         project: &str,
@@ -432,8 +495,9 @@ impl Store {
         cwd: &str,
         model: Option<&str>,
         title: &str,
-        account: Option<(&str, &str)>,
+        placement: SessionPlacement<'_>,
     ) -> anyhow::Result<SessionRecord> {
+        let SessionPlacement { account, chat_mode } = placement;
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
         let (account_id, reason) = account.unzip();
@@ -446,9 +510,9 @@ impl Store {
                 params![project, now],
             )?;
             tx.execute(
-                "INSERT INTO sessions (id, project, agent, cwd, model, status, title, created_at, updated_at, account_id, account_reason)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
-                params![id, project, agent.as_str(), cwd, model, status_str(SessionStatus::Idle), title, now, account_id, reason],
+                "INSERT INTO sessions (id, project, agent, cwd, model, status, title, created_at, updated_at, account_id, account_reason, chat_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11)",
+                params![id, project, agent.as_str(), cwd, model, status_str(SessionStatus::Idle), title, now, account_id, reason, chat_mode.as_str()],
             )?;
             tx.commit()?;
         }
@@ -641,6 +705,54 @@ impl Store {
         self.reset_live_statuses_except(&[])
     }
 
+    /// FR-P8: note that the agent of `id` is live.
+    pub fn set_agent_live(&self, id: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO live_agents (session_id, started_ms) VALUES (?1, ?2)
+             ON CONFLICT(session_id) DO UPDATE SET started_ms = excluded.started_ms",
+            params![id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// FR-P8: the agent of `id` was stopped on purpose; the next start does not relaunch it.
+    pub fn clear_agent_live(&self, id: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute("DELETE FROM live_agents WHERE session_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// FR-P8: the sessions whose agent was live when the previous server stopped, in relaunch
+    /// order: the mid-turn and approval-waiting ones first, then the rest, each group oldest
+    /// start first. Read before [`Store::reset_live_statuses_except`], which changes the status.
+    pub fn live_agent_sessions(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT l.session_id FROM live_agents l JOIN sessions s ON s.id = l.session_id
+             ORDER BY CASE WHEN s.status IN ('running', 'waiting_for_approval') THEN 0 ELSE 1 END,
+                      l.started_ms, l.session_id",
+        )?;
+        let ids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Mark each of `ids` idle, whatever its status (FR-P8: after its cut-off turn is stored).
+    pub fn mark_idle(&self, ids: &[String]) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        for id in ids {
+            conn.execute("UPDATE sessions SET status = 'idle' WHERE id = ?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    /// The sessions that are mid-turn (running or waiting for an approval).
+    pub fn mid_turn_sessions(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT id FROM sessions WHERE status IN ('running', 'waiting_for_approval') ORDER BY id")?;
+        let ids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
     /// [`Store::reset_live_statuses`] for every mid-turn session but `keep` (FR-S8): the sessions
     /// whose agent outlived the previous server and was rejoined are still mid-turn.
     pub fn reset_live_statuses_except(&self, keep: &[String]) -> anyhow::Result<usize> {
@@ -710,6 +822,16 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         account_reason: r.get(12)?,
         pinned: r.get(13)?,
         archived: r.get(14)?,
+        chat_mode: {
+            let stored: String = r.get(15)?;
+            ChatMode::parse(&stored).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    15,
+                    rusqlite::types::Type::Text,
+                    format!("unknown chat mode {stored:?}").into(),
+                )
+            })?
+        },
     })
 }
 
@@ -778,7 +900,7 @@ mod tests {
         assert_eq!(old.native_id.as_deref(), Some("thr-1"));
         assert_eq!(old.account_id, None, "existing sessions keep the server's own login");
         let new = store
-            .create_session_with_account("p", AgentKind::Codex, "/tmp", None, "t", Some(("a1", "chosen")))
+            .create_session_with_account("p", AgentKind::Codex, "/tmp", None, "t", SessionPlacement { account: Some(("a1", "chosen")), chat_mode: ChatMode::Agent })
             .unwrap();
         assert_eq!(new.account_id.as_deref(), Some("a1"));
         drop(store);
@@ -1214,6 +1336,33 @@ mod tests {
             "AFTER_FIX: prompt_events_rows_read={} lookup_us={} append_question_answered_us={}",
             rows_read, lookup_us, append_q_us
         );
+    }
+
+    /// FR-S19 (#1244): a database from before `CHAT_MODE_MIGRATION` has its sessions read as
+    /// `agent` conversations; new ones keep the mode they were created with.
+    #[test]
+    fn fr_s19_existing_sessions_migrate_to_agent_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let before = migration_position(CHAT_MODE_MIGRATION).unwrap();
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_up_to(&mut conn, before).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects (name, created_at) VALUES ('p', 1);
+                 INSERT INTO sessions (id, project, agent, cwd, status, title, created_at, updated_at, last_seq)
+                 VALUES ('old', 'p', 'claude-code', '/tmp', 'idle', 'T', 1, 1, 0);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        assert_eq!(store.session("old").unwrap().unwrap().chat_mode, ChatMode::Agent);
+        let k = store
+            .create_session_with_account("p", AgentKind::Scripted, "/tmp", None, "k", SessionPlacement { account: None, chat_mode: ChatMode::Knowledge })
+            .unwrap();
+        assert_eq!(store.session(&k.id).unwrap().unwrap().chat_mode, ChatMode::Knowledge);
+        assert_eq!(store.sessions(Some("p")).unwrap().len(), 2);
     }
 
     /// FR-A5 (#909): an existing database from before `PROMPT_EVENTS_INDEX_MIGRATION` gains

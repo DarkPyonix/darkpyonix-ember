@@ -17,7 +17,6 @@
 //! - the status donut would need `Canvas` arcs, which are unverified here: a disc with the member
 //!   count, tinted by the most urgent status.
 
-use dioxus_compose::prelude::WindowSizeClass;
 
 use crate::core::state::Reachability;
 use std::collections::BTreeMap;
@@ -57,17 +56,6 @@ pub fn display_name(id: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------------------------
-
-/// Project box columns per size class: 3 wide, 2 medium, 1 on a phone.
-/// TODO(GAPS: 창 폭 레이아웃): the design breaks at 1279 and 900; the toolkit reports its three
-/// classes only.
-pub fn grid_columns(class: WindowSizeClass) -> usize {
-    match class {
-        WindowSizeClass::Compact => 1,
-        WindowSizeClass::Medium => 2,
-        WindowSizeClass::Expanded => 3,
-    }
-}
 
 /// Members shown in a box before the rest fold into the deck.
 pub const MAX_TILES: usize = 5;
@@ -143,7 +131,7 @@ pub fn strip_arrow_enabled(offset: f32, max_offset: f32, dir: f32) -> bool {
 
 /// Cells that fill the last row of a grid so every card keeps the same width.
 pub fn row_padding(items: usize, columns: usize) -> usize {
-    if columns == 0 || items % columns == 0 {
+    if columns == 0 || items.is_multiple_of(columns) {
         0
     } else {
         columns - items % columns
@@ -436,16 +424,18 @@ pub fn project_boxes_with_archived(state: &State, show_archived: bool) -> Vec<Pr
 // ---------------------------------------------------------------------------------------------
 
 /// One chip of the computer strip.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComputerChip {
     pub id: String,
     pub name: String,
     pub reachability: Reachability,
-    /// Running members in the projects assigned to this computer. TODO(FR-X7): the client does
-    /// not know which computer a session runs on; this counts the assigned projects' running
-    /// sessions, an upper bound.
+    /// Running members whose session runs on this computer (FR-X7b).
     pub running: usize,
     pub projects: Vec<String>,
+    /// The OS its node announced ("macOS 15.2"), `None` until it says (FR-X10a).
+    pub os: Option<String>,
+    /// The FR-X10 kinds of work its node takes.
+    pub kinds: Vec<String>,
 }
 
 pub fn reach_pill(r: Reachability) -> (&'static str, PillTone) {
@@ -456,17 +446,22 @@ pub fn reach_pill(r: Reachability) -> (&'static str, PillTone) {
     }
 }
 
-/// The chip's second line: status, and the running count when there is one. TODO(FR-X7): the OS
-/// name joins it once ember node reports it.
+/// The chip's second line: status, the OS its node announced (FR-X10a) and the running count,
+/// each when there is one.
 pub fn chip_line(c: &ComputerChip) -> String {
     let (status, _) = reach_pill(c.reachability);
-    if c.running > 0 {
-        format!("{status} \u{00b7} 실행 {}", c.running)
-    } else {
-        status.to_string()
+    let mut s = status.to_string();
+    if let Some(os) = &c.os {
+        s.push_str(&format!(" \u{00b7} {os}"));
     }
+    if c.running > 0 {
+        s.push_str(&format!(" \u{00b7} 실행 {}", c.running));
+    }
+    s
 }
 
+/// The computer strip: each computer with the running members whose session runs on it
+/// (FR-X7b), counted over every listed project.
 pub fn computer_chips(state: &State, boxes: &[ProjectBox]) -> Vec<ComputerChip> {
     state
         .computers()
@@ -477,12 +472,62 @@ pub fn computer_chips(state: &State, boxes: &[ProjectBox]) -> Vec<ComputerChip> 
             reachability: c.reachability,
             running: boxes
                 .iter()
-                .filter(|b| c.projects.contains(&b.id))
-                .map(|b| b.running)
-                .sum(),
+                .flat_map(|b| b.members.iter())
+                .filter(|m| m.status == LauncherStatus::Running && state.session_computer(&m.session_id) == c.id)
+                .count(),
             projects: c.projects.clone(),
+            os: c.os.clone(),
+            kinds: c.kinds.clone(),
         })
         .collect()
+}
+
+/// No activity yet (the mockup's `activity()` fallback).
+pub const NO_ACTIVITY: &str = "아직 활동 없음";
+
+/// A member row's activity line (FR-S17, the mockup's `.act`): the text (an open approval as
+/// `승인 요청: <line>`, else the last message) and its time relative to `now_ms` ("방금", "5분"),
+/// or [`NO_ACTIVITY`] and no time.
+pub fn activity_line(a: Option<&crate::core::wire::SessionActivity>, now_ms: i64) -> (String, String) {
+    match a {
+        None => (NO_ACTIVITY.to_string(), String::new()),
+        Some(a) => {
+            let text = if a.kind == "approval" { format!("승인 요청: {}", a.text) } else { a.text.clone() };
+            (text, crate::app::model::relative_time(now_ms, a.at))
+        }
+    }
+}
+
+/// The icon of a computer in the settings' computer list (`.ps-ic`, FR-X10a): the main server's
+/// own computer is the server, a node that takes only Browser Use work a globe, any other node a
+/// PC (Common Agent, Computer Use).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputerIcon {
+    Server,
+    Pc,
+    Globe,
+}
+
+pub fn computer_icon(c: &ComputerChip) -> ComputerIcon {
+    if c.id == crate::core::state::LOCAL_COMPUTER {
+        ComputerIcon::Server
+    } else if !c.kinds.is_empty() && c.kinds.iter().all(|k| k == "browser_use") {
+        ComputerIcon::Globe
+    } else {
+        ComputerIcon::Pc
+    }
+}
+
+/// The name of the computer `session_id` runs on (FR-X7b), as the computer list names it; the id
+/// when the list does not hold it yet.
+pub fn session_computer_name(state: &State, session_id: &str) -> String {
+    let id = state.session_computer(session_id);
+    state
+        .computers()
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| crate::app::ui::files::computer_display_name(&c.id, &c.name))
+        .unwrap_or_else(|| id.to_string())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -846,10 +891,10 @@ pub fn follow_rename(selected: Option<&str>, old: &str, new: &str) -> Option<Str
     selected.map(|s| if s == old { new.to_string() } else { s.to_string() })
 }
 
-/// The character style to show: the server's value when it is a known id, else the one this
-/// device remembers, else the default (FR-L26). One source of truth is the server.
-pub fn effective_style(server: Option<&str>, device: Option<CharStyle>) -> CharStyle {
-    server.and_then(CharStyle::from_id).or(device).unwrap_or_default()
+/// The character style to show: the project's `character_style` when it is a known id, else
+/// the default, 몽글 (FR-L26.3). The server is the only source; the device keeps no copy.
+pub fn effective_style(server: Option<&str>) -> CharStyle {
+    server.and_then(CharStyle::from_id).unwrap_or_default()
 }
 
 /// Why the link to the character screen is disabled: the draft is dirty (FR-L22).
@@ -953,7 +998,7 @@ pub fn member_default_model_choices() -> Vec<MemberDefaultModelChoice> {
         out.push(MemberDefaultModelChoice {
             agent: kind,
             model: opt.model,
-            label: opt.chip_label(),
+            label: opt.full_label(),
             description: None,
         });
     }
@@ -1581,14 +1626,6 @@ mod tests {
         assert!(!member_name(None, "demo-project", "", "").ends_with('-'));
     }
 
-    // FR-L1: 3, 2 or 1 columns by size class.
-    #[test]
-    fn grid_columns_per_size_class() {
-        assert_eq!(grid_columns(WindowSizeClass::Expanded), 3);
-        assert_eq!(grid_columns(WindowSizeClass::Medium), 2);
-        assert_eq!(grid_columns(WindowSizeClass::Compact), 1);
-    }
-
     #[test]
     fn last_grid_row_is_padded_to_the_column_count() {
         assert_eq!(row_padding(4, 3), 2);
@@ -1786,6 +1823,64 @@ mod tests {
         assert_eq!(MemberFilter::ALL.len(), 6);
     }
 
+    /// FR-X7b: a chip counts the running members whose session runs on it, not the running
+    /// members of the projects assigned to it.
+    #[test]
+    fn fr_x7b_a_chip_counts_only_the_sessions_placed_on_it() {
+        use crate::core::state::{Computer, Input};
+        use crate::core::wire::{SessionRecord, SessionStatus};
+        let rec = |id: &str| SessionRecord {
+            chat_mode: crate::core::wire::ChatMode::Agent,
+            id: id.into(),
+            project: "ember".into(),
+            title: format!("task {id}"),
+            agent: "claude-code".into(),
+            cwd: "/work".into(),
+            model: None,
+            native_id: None,
+            status: SessionStatus::Running,
+            created_at: 10,
+            updated_at: 20,
+            last_seq: 1,
+            account_id: None,
+            account_reason: None,
+            pinned: false,
+            archived: false,
+        };
+        let mut state = State::default();
+        state.apply(Input::SessionsLoaded(vec![rec("s1"), rec("s2"), rec("s3")]));
+        let pc = |id: &str| Computer { id: id.into(), name: id.into(), reachability: Reachability::Online, projects: vec!["ember".into()], ..Default::default() };
+        state.apply(Input::ComputersLoaded(vec![pc("local"), pc("pi")]));
+        state.apply(Input::PlacementsLoaded {
+            default: "local".into(),
+            sessions: std::collections::HashMap::from([("s3".to_string(), "pi".to_string())]),
+        });
+        let chips = computer_chips(&state, &project_boxes(&state));
+        let running: Vec<(&str, usize)> = chips.iter().map(|c| (c.id.as_str(), c.running)).collect();
+        assert_eq!(running, [("local", 2), ("pi", 1)]);
+        assert_eq!(session_computer_name(&state, "s3"), "pi");
+    }
+
+    #[test]
+    fn fr_s17_the_activity_line_names_an_approval_and_its_time() {
+        use crate::core::wire::SessionActivity;
+        let now = 10_000_000_000;
+        assert_eq!(activity_line(None, now), (NO_ACTIVITY.to_string(), String::new()));
+        let a = SessionActivity { session_id: "s".into(), kind: "approval".into(), text: "cargo test".into(), at: now - 5 * 60_000 };
+        assert_eq!(activity_line(Some(&a), now), ("승인 요청: cargo test".to_string(), "5분".to_string()));
+        let m = SessionActivity { kind: "agent_message".into(), text: "done".into(), at: now - 1000, ..a };
+        assert_eq!(activity_line(Some(&m), now), ("done".to_string(), "방금".to_string()));
+    }
+
+    #[test]
+    fn fr_x10a_the_computer_icon_follows_the_server_and_the_announced_kinds() {
+        let chip = |id: &str, kinds: &[&str]| ComputerChip { id: id.into(), kinds: kinds.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+        assert_eq!(computer_icon(&chip("local", &["common_agent"])), ComputerIcon::Server);
+        assert_eq!(computer_icon(&chip("pi", &["common_agent"])), ComputerIcon::Pc);
+        assert_eq!(computer_icon(&chip("pi", &[])), ComputerIcon::Pc, "a node that said nothing is a computer");
+        assert_eq!(computer_icon(&chip("b", &["browser_use"])), ComputerIcon::Globe);
+    }
+
     // FR-L3: the chip line shows status and the running count.
     #[test]
     fn computer_chip_line() {
@@ -1795,10 +1890,14 @@ mod tests {
             reachability: Reachability::Online,
             running: 0,
             projects: vec![],
+            ..Default::default()
         };
         assert_eq!(chip_line(&c), "온라인");
         c.running = 2;
         assert_eq!(chip_line(&c), "온라인 \u{00b7} 실행 2");
+        // FR-X10a: the OS the node announced joins the line, and nothing when it did not say.
+        c.os = Some("macOS 15.2".into());
+        assert_eq!(chip_line(&c), "온라인 \u{00b7} macOS 15.2 \u{00b7} 실행 2");
         c.reachability = Reachability::Offline;
         assert_eq!(reach_pill(c.reachability).0, "오프라인");
     }
@@ -1901,7 +2000,7 @@ mod tests {
         }
         assert!(!part_supported(SettingsPart::Links));
         assert_eq!(SOON, "준비 중입니다");
-        assert!(SETTINGS_SAVE_AVAILABLE);
+        const { assert!(SETTINGS_SAVE_AVAILABLE) };
     }
 
     fn server_project() -> Project {
@@ -2117,12 +2216,19 @@ mod tests {
     }
 
     #[test]
-    fn fr_l26_style_prefers_server_value() {
-        assert_eq!(effective_style(Some("crew"), Some(CharStyle::Cream)), CharStyle::Crew);
-        assert_eq!(effective_style(None, Some(CharStyle::Cream)), CharStyle::Cream);
-        assert_eq!(effective_style(Some(""), Some(CharStyle::Cream)), CharStyle::Cream);
-        assert_eq!(effective_style(Some("neon"), Some(CharStyle::Cream)), CharStyle::Cream);
-        assert_eq!(effective_style(Some("neon"), None), CharStyle::default());
+    fn fr_l26_3_style_comes_from_the_server_only() {
+        assert_eq!(effective_style(Some("crew")), CharStyle::Crew);
+        assert_eq!(effective_style(None), CharStyle::Mongle);
+        assert_eq!(effective_style(Some("")), CharStyle::Mongle);
+        assert_eq!(effective_style(Some("neon")), CharStyle::Mongle);
+        // No screen reads the device's prefs for the style (FR-L26.3).
+        for src in [
+            include_str!("cr/project.rs"),
+            include_str!("cr/characters.rs"),
+            include_str!("cr/characters_screen.rs"),
+        ] {
+            assert!(!src.contains("character_styles"));
+        }
     }
 
     #[test]
@@ -2380,6 +2486,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         };
         let mut state = State::default();
         state.apply(Input::SessionsLoaded(vec![

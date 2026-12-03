@@ -28,18 +28,17 @@ pub use crate::app::ui::project::{
     create_error_message, NewProjectDraft, NewProjectOutcome, ProjectBox, SettingsDraft, SettingsPart, MAX_TILES, NOT_YET, SETTINGS_SAVE_AVAILABLE, SOON,
 };
 use super::characters::{CharState, Character, StylePicker};
-use crate::app::ui::characters::CharStyle;
 use super::components::{
     AppButton, ButtonKind, Clickable, NamedClickable, EmberField, EmberSheet, FieldOptions, FilterChip,
-    IconButton, InkIconButton, Label, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu, SearchField, SearchFieldFocus, Select, SheetFooter,
+    IconButton, InkIconButton, Label, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu, SearchField, SearchFieldFocus, SearchFieldKbd, Select, SheetFooter,
 };
 use super::home::{content_width, fit_label, ring_image, text_px, Cols, Part};
 use super::notice;
 use super::shell::{self, NavIcon};
 use super::theme::*;
 use crate::app::model::status_rank;
-use crate::app::ide::{open_external, plan, IdeAction, IdeKind};
-use crate::app::server::IdeLaunch;
+use crate::app::ide::{plan, IdeAction, IdeKind};
+use crate::core::api::IdeLaunch;
 use crate::app::services::{run_shared, services};
 use crate::app::ui::project::{
     archive_patch, danger_hint, danger_rows_for, delete_armed, delete_error_message, delete_step, full_after_removal,
@@ -112,7 +111,7 @@ pub fn grouped(members: &[Member]) -> Vec<(LauncherStatus, Vec<Member>)> {
             None => groups.push((m.status, vec![m.clone()])),
         }
     }
-    groups.sort_by(|a, b| status_rank(b.0).cmp(&status_rank(a.0)));
+    groups.sort_by_key(|g| std::cmp::Reverse(status_rank(g.0)));
     groups
 }
 
@@ -148,15 +147,12 @@ pub fn stat_width(n: usize, label: &str) -> f32 {
     8.0 + 4.0 + text_px(&n.to_string(), Fs::Md.size()) + 4.0 + text_px(label, Fs::Md.size())
 }
 
-/// The computer chip's second line: the status and the running members (`온라인 · 실행 2`). The
-/// project count is left out because the 180 px line cut it (#490); the monitor sheet lists the
-/// projects. TODO(FR-X7): the OS joins when ember node reports it.
+/// The computer chip's second line: the status, the OS its node announced and the running
+/// members (`온라인 · macOS 15.2 · 실행 2`, FR-X10a, FR-X7b), the same line as the pure model's
+/// [`crate::app::ui::project::chip_line`]. The project count is left out because the 180 px
+/// line cut it (#490); the monitor sheet lists the projects.
 pub fn chip_sub(c: &ComputerChip) -> String {
-    let mut s = reach_pill(c.reachability).0.to_string();
-    if c.running > 0 {
-        s.push_str(&format!(" \u{b7} 실행 {}", c.running));
-    }
-    s
+    crate::app::ui::project::chip_line(c)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -384,16 +380,15 @@ pub fn search_icon_visible(w: f32) -> bool {
 /// search is the 검색 row of the sidebar tools (FR-L10).
 fn ListActions(st: &Ui, ui: &SharedUi, w: f32) {
     if w > 900.0 {
-        let q = st.query.clone();
-        // v0.0.7: #376 and #374 fixed (the field takes the node's frame); workaround kept until
-        // checked on a display (the "/" key hint beside the field is not drawn yet).
+        let q = st.query;
+        // The header's `.searchbox` with its `/` key hint (`core.js`).
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(240.0), {
-            SearchField("팀원 검색", H_BTN, move |v| q.set(v));
+            SearchFieldKbd("팀원 검색", H_BTN, "/", move |v| q.set(v));
         }) };
     }
     if search_icon_visible(w) {
-        let o = st.search_open.clone();
-        let q = st.query.clone();
+        let o = st.search_open;
+        let q = st.query;
         // The app's own search glyph in the 40 px ring (`.icon-btn`), named 팀원 검색 열기, and
         // it says whether the search row it opens is open (compose-rust#428, #429). It was the
         // toolkit glyph with no name and no state.
@@ -415,13 +410,14 @@ fn ListActions(st: &Ui, ui: &SharedUi, w: f32) {
             move || NavIcon(shell::ICON_SEARCH_SVG, p.text_2.to_argb(), SEARCH_GLYPH),
         );
     }
-    let n = st.new_project.clone();
+    let n = st.new_project;
     // FR-L26: 새 프로젝트 opens the creation sheet in live mode as well as demo mode.
     let open_new = move || n.set(true);
     if w > 900.0 {
         AppButton("새 프로젝트", Some(IconRole::Library), ButtonKind::Default, false, true, false, open_new);
     } else {
-        IconButton(IconRole::Library, false, open_new);
+        // `project.js`: the `folder` icon button named 새 프로젝트.
+        IconButton(super::session::ICON_FOLDER_SVG, "새 프로젝트", false, open_new);
     }
     ThemeButton(ui);
     NewMemberButton(ui, None, w);
@@ -446,7 +442,7 @@ fn Grid(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w:
         // The row is drawn only while the search icon has it open, so composing it is the
         // opening: the field takes the focus then (compose-rust#410). The request runs as an
         // effect, after the batch that creates the field's node; one made earlier is dropped.
-        let q = st.query.clone();
+        let q = st.query;
         let focus = cu::use_focus_handle();
         let field = focus.clone();
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = move || {
@@ -491,11 +487,11 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
         }
         { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, modifier = Modifier::new().weight(1.0).height(64.0), {
             for c in chips {
-                let (open, id) = (st.computer.clone(), c.id.clone());
+                let (open, id) = (st.computer, c.id.clone());
                 ComputerChipView(c, move || open.set(Some(id.clone())));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             }
-            // The hub's devices, registered with the node's token (FR-X7, #490).
+            // The hub's devices, registered by their peer id (FR-C2, FR-X9h, #490).
             let add = add_computer_chip_frame(p);
             let ui = st.add.clone();
             Clickable(add, Alignment::CenterStart, move || ui.show(), || {
@@ -517,7 +513,7 @@ fn ComputerStrip(chips: &[ComputerChip], st: &Ui) {
 /// border (`border-style:dashed`), drawn with `Modifier::border_dashed` since compose-rust
 /// v0.0.12 (#817). A browser dashes a 1 px border in 3 px dashes and 3 px gaps.
 pub(crate) fn add_computer_chip_frame(p: &Palette) -> Modifier {
-    Modifier::new().height(56.0).border_dashed(1.0, paint(p.line), ADD_CHIP_DASH, ADD_CHIP_DASH).corner_radius(CORNER_MD)
+    Modifier::new().height(56.0).border_dashed(1.0, paint(p.line), ADD_CHIP_DASH, ADD_CHIP_DASH).squircle(CORNER_MD)
 }
 
 /// The dash and the gap of the add chip's border, in dp.
@@ -565,12 +561,12 @@ fn ComputerChipView(c: &ComputerChip, on_open: impl FnMut() + 'static) {
     let (_, tone) = reach_pill(c.reachability);
     let dot = super::components::pill_colors(tone.into(), p).0;
     let offline = !matches!(c.reachability, crate::core::state::Reachability::Online);
-    let m = Modifier::new().size(COMPUTER_CHIP.0, COMPUTER_CHIP.1).background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_MD);
+    let m = Modifier::new().size(COMPUTER_CHIP.0, COMPUTER_CHIP.1).background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_MD);
     Clickable(if offline { m.alpha(0.6) } else { m }, Alignment::CenterStart, on_open, || {
         { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(1.0)) };
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(38.0, 38.0), {
-                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(38.0, 38.0).background(paint(p.surface_2)).corner_radius(CORNER_SM), content = || NavIcon(shell::ICON_CPU_SVG, p.text_2.to_argb(), 18.0)) };
+                { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(38.0, 38.0).background(paint(p.surface_2)).squircle(CORNER_SM), content = || NavIcon(shell::ICON_CPU_SVG, p.text_2.to_argb(), 18.0)) };
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::BottomEnd, modifier = Modifier::new().size(38.0, 38.0), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().size(10.0, 10.0).background(paint(dot)).border(2.0, paint(p.surface)).shape_role(ShapeRole::Full)) };
                 }) };
@@ -613,7 +609,7 @@ fn ProjectBoxView(b: &ProjectBox, st: &Ui, ui: &SharedUi, w: f32, inner: f32) {
     let total = b.members.len();
     let shown = visible_tiles(total, expanded);
     let deck = deck_count(total, expanded);
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_XL), {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_XL), {
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                     // `.pbox-act`: version control, settings, and the primary "세션 열기".
@@ -624,7 +620,7 @@ fn ProjectBoxView(b: &ProjectBox, st: &Ui, ui: &SharedUi, w: f32, inner: f32) {
                                 u.set_selected_project(Some(id.clone()));
                                 shell::choose(&u, NavMenu::VersionControl);
                             });
-                            let (settings, id) = (st.settings.clone(), b.id.clone());
+                            let (settings, id) = (st.settings, b.id.clone());
                             IconAction(shell::ICON_GEAR_SVG, super::a11y::PROJECT_SETTINGS, move || settings.set(Some(id.clone())));
                             OpenSessionButton(b, ui, true);
                         }) };
@@ -632,7 +628,7 @@ fn ProjectBoxView(b: &ProjectBox, st: &Ui, ui: &SharedUi, w: f32, inner: f32) {
                     let below = box_actions_below(w);
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                         TeamDonut(&b.members, 60.0);
-                        let (full, id) = (st.full.clone(), b.id.clone());
+                        let (full, id) = (st.full, b.id.clone());
                         // The name opens the full view (the container's `on_click`, compose-rust#372).
                         Clickable(Modifier::new().weight(1.0), Alignment::CenterStart, move || full.set(Some(id.clone())), || {
                             { use ::compose_rust::ui::Column; Column!({
@@ -659,7 +655,7 @@ fn ProjectBoxView(b: &ProjectBox, st: &Ui, ui: &SharedUi, w: f32, inner: f32) {
                     }
                 }) };
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).corner_radii([0.0, 0.0, CORNER_XL, CORNER_XL]).padding(SP[3]), {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface_2)).squircle_radii([0.0, 0.0, CORNER_XL, CORNER_XL]).padding(SP[3]), {
                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             if total == 0 {
                                 Label("아직 팀원이 없습니다", Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1));
@@ -673,14 +669,14 @@ fn ProjectBoxView(b: &ProjectBox, st: &Ui, ui: &SharedUi, w: f32, inner: f32) {
                             Cols(team_cols(w), SP[1], tiles);
                             if deck > 0 {
                                 let rest = &b.members[shown..];
-                                let (e, id) = (st.expanded.clone(), b.id.clone());
+                                let (e, id) = (st.expanded, b.id.clone());
                                 DeckCard(rest, &b.id, deck, move || {
                                     let mut v = e.get_untracked();
                                     v.push(id.clone());
                                     e.set(v);
                                 });
                             } else if total > MAX_TILES {
-                                let e = st.expanded.clone();
+                                let e = st.expanded;
                                 let id = b.id.clone();
                                 AppButton("접기", None, ButtonKind::Default, true, true, true, move || {
                                     let mut v = e.get_untracked();
@@ -711,7 +707,7 @@ fn DeckCard(rest: &[Member], project_id: &str, count: usize, on_click: impl FnMu
     const AV: f32 = 26.0;
     const STEP: f32 = 16.0;
     Clickable(
-        Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_MD).padding(10.0),
+        Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_MD).padding(10.0),
         Alignment::CenterStart,
         on_click,
         || {
@@ -819,7 +815,7 @@ fn MemberTile(m: &Member, project_id: &str, ui: &SharedUi) {
     };
     let (u, id) = (ui.clone(), m.session_id.clone());
     Clickable(
-        Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(border)).corner_radius(CORNER_MD).padding(10.0),
+        Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(border)).squircle(CORNER_MD).padding(10.0),
         Alignment::CenterStart,
         move || u.open_conversation(&id),
         || {
@@ -845,7 +841,7 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
     // The top bar: back at the left; version control, settings and "세션 열기" at the right
     // (round icon buttons on a phone, leaving room for the menu button).
     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        let full = st.full.clone();
+        let full = st.full;
         AppButton("프로젝트", Some(IconRole::Back), ButtonKind::Default, true, true, false, move || full.set(None));
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         let (u, id) = (ui.clone(), b.id.clone());
@@ -853,7 +849,7 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
             u.set_selected_project(Some(id.clone()));
             shell::choose(&u, NavMenu::VersionControl);
         };
-        let (settings, id) = (st.settings.clone(), b.id.clone());
+        let (settings, id) = (st.settings, b.id.clone());
         let open_settings = move || settings.set(Some(id.clone()));
         if compact {
             IconAction(super::session::ICON_GIT_SVG, super::a11y::VERSION_CONTROL, vcs);
@@ -893,11 +889,11 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
         })
     });
     if services().demo.is_none() {
-        let (slot, id) = (routines.clone(), b.id.clone());
+        let (slot, id) = (routines, b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(async move { crate::app::ui::project::load_project_tile(services().client.api(), &id).await }, move |l| slot.set(l));
         });
-        let (slot, id) = (channels.clone(), b.id.clone());
+        let (slot, id) = (channels, b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(
                 async move { crate::app::ui::project::load_project_channels(services().client.api(), &id).await },
@@ -908,8 +904,14 @@ fn FullProject(b: &ProjectBox, chips: &[ComputerChip], st: &Ui, ui: &SharedUi, w
     let routine_lines = project_routine_tile(&routines.get(), &b.id, super::routines::now_local()).lines();
     let channel_lines = project_channel_tile(&channels.get(), &b.id).lines();
     let members = || MembersCard(b, st, ui);
+    let know = {
+        services().client.read(|s| crate::app::model::knowledge_rows(s, &b.id))
+    };
     let side = || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
+            // FR-L42: the 지식 card is at the top of the right column.
+            KnowledgeCard(&know, ui);
+            super::knowledge::MadeAgentsCard(&b.id, Some(b.id.clone()), ui);
             for (icon, title, menu, lines) in [
                 (shell::ICON_GAUGE_SVG, "루틴", NavMenu::Routines, &routine_lines),
                 (shell::ICON_HASH_SVG, "채널", NavMenu::Channels, &channel_lines),
@@ -989,7 +991,7 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
         }
         IdeAction::OpenUrl(url) => run_shared(
             async move {
-                tokio::task::spawn_blocking(move || open_external(&url))
+                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| e.to_string()))
@@ -1000,9 +1002,9 @@ fn launch_ide(ui: &SharedUi, kind: IdeKind, launch: Option<Result<IdeLaunch, Str
             },
         ),
         IdeAction::EmberPlaceholder => {
-            let c = IdeLaunch::editor_connection(launch.as_ref());
+            let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).
-            if c.endpoint.as_deref().map_or(true, str::is_empty) && c.relay.as_deref().map_or(true, str::is_empty) {
+            if c.endpoint.as_deref().is_none_or(str::is_empty) && c.relay.as_deref().is_none_or(str::is_empty) {
                 notice::post("Ember 에디터: 서버가 OSE 런타임을 시작하지 못했습니다");
                 return;
             }
@@ -1025,7 +1027,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     let started = remember_with_key(key, || mutable_state_of(false));
     if let (Some(sid), false) = (session.clone(), started.get_untracked()) {
         started.set(true);
-        crate::app::ui::cr::session::load_session_computer(sid.clone(), computer.clone());
+        crate::app::ui::cr::session::load_session_computer(sid.clone(), computer);
         if services().demo.is_some() {
             let (project, cwd) = services()
                 .client
@@ -1033,9 +1035,8 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
                 .unwrap_or_default();
             ide.set(Some(Ok(crate::app::demo::ide_launch(&sid, &project, &cwd))));
         } else {
-            let ide = ide.clone();
             run_shared(
-                async move { services().server.ide_targets(&sid, None).await.map_err(|e| e.to_string()) },
+                async move { services().client.api().ide_targets(&sid, None).await.map_err(|e| e.to_string()) },
                 move |r| ide.set(Some(r)),
             );
         }
@@ -1053,7 +1054,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
     let ide_sub = crate::app::ui::session::ide_menu_subtitle(crate::app::ui::session::ide_menu_computer(ide.get().as_ref(), computer.get().as_deref()).as_deref(), &cwd);
     let rows = crate::app::ui::cr::session::ide_pop_rows(&choices, remembered);
     let rows = crate::app::ui::cr::session::with_ember_notice(rows, &choices, ide.get().as_ref());
-    let (close, ui2, ide2) = (open.clone(), ui.clone(), ide.clone());
+    let (close, ui2, ide2) = (open, ui.clone(), ide);
     // The chooser hangs from the IDE button, lined up with its end (FR-L10.4, #888, review P10).
     PopoverMenu(
         open.get(),
@@ -1074,7 +1075,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
         },
         || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, spacing = 4.0, {
-                let (o, ui_btn, ide_btn) = (open.clone(), ui.clone(), ide.clone());
+                let (o, ui_btn, ide_btn) = (open, ui.clone(), ide);
                 AppButton(if compact { "IDE" } else { "IDE 열기" }, Some(IconRole::Forward), ButtonKind::Default, false, true, false, move || {
                     if !has_session {
                         notice::post("세션이 없어 IDE를 열 수 없습니다");
@@ -1085,7 +1086,7 @@ fn IdeMenu(b: &ProjectBox, ui: &SharedUi, compact: bool) {
                     }
                 });
                 if has_session {
-                    crate::app::ui::cr::session::IdeChevronSized(open.clone(), false, H_BTN);
+                    crate::app::ui::cr::session::IdeChevronSized(open, false, H_BTN);
                 }
             }) };
         },
@@ -1103,7 +1104,7 @@ fn KpiStrip(b: &ProjectBox, ui: &SharedUi, w: f32) {
         ("이번 주 토큰", SOON.to_string()),
     ];
     let pinned: Vec<&Member> = services().client.read(|s| {
-        b.members.iter().filter(|m| s.session(&m.session_id).map_or(false, |v| v.record.pinned)).collect::<Vec<_>>()
+        b.members.iter().filter(|m| s.session(&m.session_id).is_some_and(|v| v.record.pinned)).collect::<Vec<_>>()
     });
     let kpis = || {
         let cells: Vec<Part> = items
@@ -1148,7 +1149,7 @@ fn KpiStrip(b: &ProjectBox, ui: &SharedUi, w: f32) {
             }
         }) };
     };
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).corner_radius(CORNER_LG).padding(SP[3]), {
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().background(paint(p.surface)).border(1.0, paint(p.line)).squircle(CORNER_LG).padding(SP[3]), {
             if w > 1279.0 && !pinned.is_empty() {
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[5], modifier = Modifier::new().fill_max_width(), {
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(4.0), content = kpis) };
@@ -1173,11 +1174,11 @@ fn MembersCard(b: &ProjectBox, st: &Ui, ui: &SharedUi) {
             super::home::CardHead(shell::ICON_USERS_SVG, "멤버", || {
                 Pill(&format!("{}명", b.members.len()), PillTone::Grey, false);
             });
-            let q = st.member_query.clone();
+            let q = st.member_query;
             SearchField("멤버 검색", H_CTL, move |v| q.set(v));
             { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width().height(H_CTL + SP[0]), {
                 for f in MemberFilter::ALL {
-                    let s = st.filter.clone();
+                    let s = st.filter;
                     FilterChip(f.label(), f == filter, move || s.set(f));
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                 }
@@ -1199,6 +1200,31 @@ fn MembersCard(b: &ProjectBox, st: &Ui, ui: &SharedUi) {
     });
 }
 
+/// The project's 지식 conversations (FR-L42, mockup `knowCard`): a count pill, and a row each with
+/// the title and the last message; empty text when there are none.
+fn KnowledgeCard(rows: &[crate::app::model::KnowledgeRow], ui: &SharedUi) {
+    let p = ember_theme().palette;
+    super::home::Tile(|| {
+        super::home::CardHead(shell::ICON_DATABASE_SVG, "지식", || {
+            Pill(&format!("{}", rows.len()), PillTone::Grey, false);
+        });
+        if rows.is_empty() {
+            Label(crate::app::model::KNOWLEDGE_EMPTY, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3));
+        }
+        for r in rows {
+            let (u, id) = (ui.clone(), r.id.clone());
+            Clickable(Modifier::new().fill_max_width(), Alignment::CenterStart, move || u.open_conversation(&id), || {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
+                    Label(&r.title, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
+                    if !r.last.is_empty() {
+                        Label(&r.last, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                }) };
+            });
+        }
+    });
+}
+
 /// `.member`: a 36 px character, the name with its status pill, and the task line; the
 /// container's `on_click` (compose-rust#372).
 fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
@@ -1208,8 +1234,19 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
     if rule {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
     }
-    // TODO(FR-X7): the computer the member runs on and the pending approval's request line need
-    // the server (the client knows neither).
+    // The task line names the computer the member's session runs on (FR-X7b), as the mockup's
+    // `title · agent · computer`; under it the `.act` line: the open approval's request or the
+    // last message, with its time (FR-S17), kept live by the event pushes.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let (computer, (act, act_time)) = services().client.read(|s| {
+        (
+            crate::app::ui::project::session_computer_name(s, &m.session_id),
+            crate::app::ui::project::activity_line(s.activity(&m.session_id), now),
+        )
+    });
     Clickable(Modifier::new().fill_max_width().padding(SP[0]), Alignment::CenterStart, move || u.open_conversation(&id), || {
         { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             Character(&m.agent, m.leader, 36.0, &m.name, project_id, CharState::from_status(m.status), None);
@@ -1218,8 +1255,14 @@ fn MemberRow(m: &Member, project_id: &str, ui: &SharedUi, rule: bool) {
                     Label(&fit_label(&m.accessible_name(), 220.0, Fs::Md.size()), Fs::Md, Weight::Medium, None, Some(1));
                     Pill(label, tone.into(), true);
                 }) };
-                let line = format!("{} \u{b7} {}", m.task, m.agent);
+                let line = format!("{} \u{b7} {} \u{b7} {computer}", m.task, m.agent);
                 Label(&fit_label(&line, 520.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    Label(&fit_label(&act, 460.0, Fs::Xs.size()), Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(1));
+                    if !act_time.is_empty() {
+                        Label(&act_time, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }
+                }) };
             }) };
         }) };
     });
@@ -1241,7 +1284,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
         // 취소, X and the backdrop: nothing while saving, a question when something was typed.
         let guard = SettingsGuard::new(saving, d.is_blank());
         let leave = {
-            let (n, dr, f) = (st.new_project.clone(), st.new_draft.clone(), st.new_failure.clone());
+            let (n, dr, f) = (st.new_project, st.new_draft, st.new_failure);
             move || {
                 n.set(false);
                 dr.set(NewProjectDraft::default());
@@ -1249,11 +1292,11 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
             }
         };
         let request_close = {
-            let (confirm, leave) = (st.new_confirm.clone(), leave.clone());
+            let (confirm, leave) = (st.new_confirm, leave);
             move || match guard.on_close() {
                 CloseAction::Ignore => {}
                 CloseAction::Confirm => confirm.set(true),
-                CloseAction::Close => leave.clone()(),
+                CloseAction::Close => leave(),
             }
         };
         let p = ember_theme().palette;
@@ -1279,20 +1322,20 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
         // `.sheet-acts`: 취소 and 만들기 (small) before the close button, 4 apart, as the project
         // settings sheet's 취소/저장.
         let mut new_actions = {
-            let close = request_close.clone();
+            let close = request_close;
             let (dr, saving_s, failure, leave) =
-                (st.new_draft.clone(), st.new_saving.clone(), st.new_failure.clone(), leave.clone());
+                (st.new_draft, st.new_saving, st.new_failure, leave);
             move || {
-                AppButton("취소", None, ButtonKind::Default, true, true, false, close.clone());
+                AppButton("취소", None, ButtonKind::Default, true, true, false, close);
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
-                let (dr, saving_s, failure, leave) = (dr.clone(), saving_s.clone(), failure.clone(), leave.clone());
+                let (dr, saving_s, failure, leave) = (dr, saving_s, failure, leave);
                 AppButton(if saving { "만드는 중" } else { "만들기" }, None, ButtonKind::Primary, true, can_create, false, move || {
-                    create_project(dr.get_untracked(), saving_s.clone(), failure.clone(), leave.clone())
+                    create_project(dr.get_untracked(), saving_s, failure, leave)
                 });
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             }
         };
-        EmberSheet("새 프로젝트", st.new_project.get(), request_close.clone(), Some(&mut new_actions), || {
+        EmberSheet("새 프로젝트", st.new_project.get(), request_close, Some(&mut new_actions), || {
             if review_end {
                 ScrollToEnd(new_scroll.clone());
             }
@@ -1300,19 +1343,19 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                 // `.ps-form`: the 기본 and 팀 캐릭터 sections (`psSection`), each with its title
                 // and hint, as the project settings sheet draws them.
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
-                    // v0.0.7: #374 fixed (`TextField::text`); workaround kept until checked on a
-                    // display (a controlled value must not move the caret while typing), so the
-                    // fields are uncontrolled.
-                    let (d1, d2, d3) = (st.new_draft.clone(), st.new_draft.clone(), st.new_draft.clone());
-                    let (f1, f2, f3) = (st.new_failure.clone(), st.new_failure.clone(), st.new_failure.clone());
+                    // The fields are uncontrolled (the toolkit's `TextField`): each starts from the
+                    // draft, so a field drawn again (the grid restacks at 560 px) keeps what was typed.
+                    let NewProjectDraft { name: start_name, repo: start_repo, branch: start_branch, .. } = st.new_draft.get_untracked();
+                    let (d1, d2, d3) = (st.new_draft, st.new_draft, st.new_draft);
+                    let (f1, f2, f3) = (st.new_failure, st.new_failure, st.new_failure);
                     let submit = {
                         let (dr, saving_s, failure, leave) =
-                            (st.new_draft.clone(), st.new_saving.clone(), st.new_failure.clone(), leave.clone());
+                            (st.new_draft, st.new_saving, st.new_failure, leave);
                         let existing = existing.clone();
                         move |_: String| {
                             let d = dr.get_untracked();
                             if d.validate(&existing).is_empty() && !saving_s.get_untracked() {
-                                create_project(d, saving_s.clone(), failure.clone(), leave.clone());
+                                create_project(d, saving_s, failure, leave);
                             }
                         }
                     };
@@ -1325,6 +1368,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                                 EmberField(FieldOptions {
                                     fill_max_width: true,
                                     placeholder: NEW_NAME_HINT.to_string(),
+                                    text: Some(start_name.clone()),
                                     on_value_change: Some(Box::new(move |v| {
                                         f1.set(None);
                                         d1.update(|s| s.name = v)
@@ -1338,6 +1382,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                                     EmberField(FieldOptions {
                                         fill_max_width: true,
                                         placeholder: "github.com/...".to_string(),
+                                        text: Some(start_repo.clone()),
                                         on_value_change: Some(Box::new(move |v| {
                                             f2.set(None);
                                             d2.update(|s| s.repo = v)
@@ -1352,6 +1397,7 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                                     EmberField(FieldOptions {
                                         fill_max_width: true,
                                         placeholder: "develop".to_string(),
+                                        text: Some(start_branch.clone()),
                                         on_value_change: Some(Box::new(move |v| {
                                             f3.set(None);
                                             d3.update(|s| s.branch = v)
@@ -1376,8 +1422,8 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
                         }) };
                     });
                     Section(NEW_SEC_STYLE.0, NEW_SEC_STYLE.1, false, None, || {
-                        let dr = st.new_draft.clone();
-                        let shown = effective_style(if d.style.is_empty() { None } else { Some(&d.style) }, None);
+                        let dr = st.new_draft;
+                        let shown = effective_style(Some(&d.style));
                         StylePicker(&d.name, shown, move |c| dr.update(|s| s.style = c.id().to_string()));
                     });
                     // Errors only once something was typed, so an empty sheet is not red.
@@ -1395,19 +1441,19 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
         });
         // The unsaved-changes question, as the settings sheet asks it.
         let keep = {
-            let c = st.new_confirm.clone();
+            let c = st.new_confirm;
             move || c.set(false)
         };
-        EmberSheet("변경 사항", st.new_confirm.get(), keep.clone(), None, || {
+        EmberSheet("변경 사항", st.new_confirm.get(), keep, None, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
             SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep.clone());
-                let (c, leave) = (st.new_confirm.clone(), leave.clone());
+                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+                let (c, leave) = (st.new_confirm, leave);
                 AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || {
                     c.set(false);
-                    leave.clone()();
+                    leave();
                 });
             });
         });
@@ -1415,14 +1461,14 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
     super::add_computer::AddComputerSheet(&st.add);
     // A computer's monitor.
     if let Some(id) = st.computer.get() {
-        let c = st.computer.clone();
+        let c = st.computer;
         super::monitor::MonitorSheet(chips.iter().find(|x| x.id == id), boxes, move || c.set(None));
     }
     // The project's settings.
     if let Some(id) = st.settings.get() {
         if let Some(b) = boxes.iter().find(|b| b.id == id) {
-            let s = st.settings.clone();
-            SettingsSheet(b, chips, st.settings.clone(), st.full.clone(), move || s.set(None));
+            let s = st.settings;
+            SettingsSheet(b, chips, st.settings, st.full, move || s.set(None));
         }
         let _ = ui;
     }
@@ -1430,32 +1476,27 @@ pub(super) fn Sheets(boxes: &[ProjectBox], chips: &[ComputerChip], st: &Ui, ui: 
 
 // --- review captures: the settings sheet body ------------------------------------------------
 
-/// Estimated heights (dp) of the settings sections, top to bottom, for `EMBER_CR_SHEET_SCROLL`.
-const EST_SEC_BASIC: f32 = 330.0;
-const EST_SEC_COMPUTERS: f32 = 170.0;
-const EST_SEC_DEFAULTS: f32 = 330.0;
-const EST_SEC_STYLE: f32 = 500.0;
-const EST_SEC_LEADER: f32 = 110.0;
-const EST_SEC_PROFILE: f32 = 120.0;
-const EST_SEC_TOOLS: f32 = 900.0;
-const EST_SEC_LINKS: f32 = 100.0;
-const EST_SEC_DANGER: f32 = 150.0;
+/// About how far down the settings body 도구 접근 starts (the sections above it: 기본 330,
+/// 컴퓨터 170, 기본값 330, 프로필 120, 팀 캐릭터 500, 리더 110), for the `tools` review start.
+pub const TOOLS_SECTION_OFFSET: f32 = 1560.0;
 
-/// How many dp of the settings sheet body to leave out, from `EMBER_CR_SHEET_SCROLL=<dp|end>`
-/// (`end` shows leader, connections and the danger zone). Same idea as
-/// `EMBER_CR_SCROLL` in home.rs and files.rs: the toolkit cannot scroll a column from code
-/// before v0.0.5 (v0.0.7: #385 fixed with `ScrollState::scroll_to`; workaround kept until checked
-/// on a display, because the capture script relies on it), so the sections that would have
-/// scrolled out are left out.
-pub fn sheet_scroll_dp(value: Option<&str>) -> f32 {
-    match value {
-        Some("end") => EST_SEC_BASIC + EST_SEC_COMPUTERS + EST_SEC_DEFAULTS + EST_SEC_PROFILE + EST_SEC_STYLE,
-        // 도구 접근 at the top (`EMBER_CR_PROJECT_SHEET=tools`, FR-L38).
-        Some("tools") => {
-            EST_SEC_BASIC + EST_SEC_COMPUTERS + EST_SEC_DEFAULTS + EST_SEC_PROFILE + EST_SEC_STYLE + EST_SEC_LEADER
-        }
-        Some(n) => n.parse::<f32>().unwrap_or(0.0).max(0.0),
-        None => 0.0,
+/// Where `EMBER_CR_SHEET_SCROLL=<dp|end>` starts the settings sheet body for review captures:
+/// a number scrolls the body that many dp down with the toolkit's scroll state
+/// (`ScrollState::scroll_to`, compose-rust#385), `end` keeps it at its end ([`ScrollToEnd`]), and
+/// `tools` puts 도구 접근 at the top (`EMBER_CR_PROJECT_SHEET=tools`, FR-L38).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SheetScroll {
+    To(f32),
+    End,
+}
+
+/// The settings sheet's review start from `EMBER_CR_SHEET_SCROLL`, if it names one.
+pub fn sheet_scroll(value: Option<&str>) -> Option<SheetScroll> {
+    match value.map(str::trim) {
+        Some("end") => Some(SheetScroll::End),
+        Some("tools") => Some(SheetScroll::To(TOOLS_SECTION_OFFSET)),
+        Some(n) => n.parse::<f32>().ok().filter(|dp| *dp > 0.0).map(SheetScroll::To),
+        None => None,
     }
 }
 
@@ -1501,7 +1542,7 @@ fn new_sheet_review_end() -> bool {
 /// Keeps `scroll` at its end once the content is measured (review captures, FR-L32.1). It draws
 /// nothing; it is a composable of its own so reading the distance runs only this function again.
 #[compose_rust::runtime::Composable]
-fn ScrollToEnd(scroll: cu::ScrollState) {
+pub(super) fn ScrollToEnd(scroll: cu::ScrollState) {
     // Only the distance is read, so the user can still scroll back up after the jump.
     let max = scroll.max_offset();
     if max > 0.0 {
@@ -1509,48 +1550,25 @@ fn ScrollToEnd(scroll: cu::ScrollState) {
     }
 }
 
-struct SheetSkip(std::cell::Cell<f32>);
-
-impl SheetSkip {
-    /// Review captures only: release builds ignore `EMBER_CR_SHEET_SCROLL`.
-    fn from_env() -> SheetSkip {
-        let value = if cfg!(debug_assertions) {
-            sheet_scroll_value(
-                std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
-                std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
-            )
-        } else {
-            None
-        };
-        SheetSkip(std::cell::Cell::new(sheet_scroll_dp(value.as_deref())))
-    }
-
-    /// Whether a section of about `est` dp is still in view.
-    fn show(&self, est: f32) -> bool {
-        let left = self.0.get();
-        if left >= est {
-            self.0.set(left - est);
-            false
-        } else {
-            self.0.set(0.0);
-            true
-        }
-    }
+/// Scrolls `scroll` to `dp` when it enters the composition, and again only when `dp` changes
+/// (review captures: a start the capture names, compose-rust#385). It draws nothing. The
+/// Renderer clamps the target to the scrollable distance.
+#[compose_rust::runtime::Composable]
+pub(super) fn ScrollToOnce(scroll: cu::ScrollState, dp: f32) {
+    compose_rust::runtime::launched_effect(dp.to_bits(), move || async move { scroll.scroll_to(dp) });
 }
 
-/// [`Section`], left out when `EMBER_CR_SHEET_SCROLL` scrolled it away.
-fn SkipSection(
-    skip: &SheetSkip,
-    est: f32,
-    title: &str,
-    hint: &str,
-    first: bool,
-    title_color: Option<compose_rust::Paint>,
-    content: impl FnOnce(),
-) {
-    if skip.show(est) {
-        Section(title, hint, first, title_color, content);
-    }
+/// The settings sheet's review start, read in debug builds only.
+fn settings_sheet_review_scroll() -> Option<SheetScroll> {
+    let value = if cfg!(debug_assertions) {
+        sheet_scroll_value(
+            std::env::var("EMBER_CR_SHEET_SCROLL").ok().as_deref(),
+            std::env::var("EMBER_CR_PROJECT_SHEET").ok().as_deref(),
+        )
+    } else {
+        None
+    };
+    sheet_scroll(value.as_deref())
 }
 
 /// A settings section: a rule above (except the first), the 16 px title, its hint, the content.
@@ -1591,9 +1609,6 @@ fn create_project(
     failure.set(None);
     let patch = draft.followup_patch();
     let name = draft.trimmed_name();
-    let style = CharStyle::from_id(&draft.style);
-    let ui = shared_ui().clone();
-    let name_for_prefs = name.clone();
     run_shared(
         async move {
             let s = services();
@@ -1623,11 +1638,6 @@ fn create_project(
             match r {
                 Ok(followup_failed) => {
                     let outcome = NewProjectOutcome::after_followup(followup_failed);
-                    if !followup_failed {
-                        if let Some(st) = style {
-                            ui.update_prefs(|pr| pr.set_character_style(&name_for_prefs, st));
-                        }
-                    }
                     if let Some(m) = outcome.notice {
                         notice::post(m.to_string());
                     }
@@ -1641,13 +1651,12 @@ fn create_project(
 
 /// Sends the patch and shows the honest result: close on success, a fixed Korean sentence on
 /// failure (FR-L26). After a rename the selected project and the open project view follow the new
-/// name, and this device's remembered style moves with it. The character style is also kept in
-/// this device's prefs, but only as the fallback the tiles read when the server has none.
+/// name, and this device's per-project prefs move with it. The character style is saved on the
+/// server only (FR-L26.3).
 /// The 보관 and 보관 해제 buttons send their one-field patch through here too (#327).
 fn save_settings(
     project: String,
     patch: crate::core::wire::ProjectPatch,
-    style: Option<CharStyle>,
     closed: MutableState<Option<String>>,
     full: MutableState<Option<String>>,
     saving: MutableState<bool>,
@@ -1656,7 +1665,6 @@ fn save_settings(
     saving.set(true);
     failure.set(None);
     let ui = shared_ui().clone();
-    let style_changed = patch.character_style.is_some();
     let renamed = patch.name.clone();
     let sent = patch.clone();
     let saved_as = renamed.clone().unwrap_or_else(|| project.clone());
@@ -1672,9 +1680,6 @@ fn save_settings(
                         let open = follow_rename(full.get_untracked().as_deref(), &old, new);
                         full.set(open);
                         ui.update_prefs(|pr| pr.rename_project_keys(&old, new));
-                    }
-                    if let (true, Some(st)) = (style_changed, style) {
-                        ui.update_prefs(|pr| pr.set_character_style(&saved_as, st));
                     }
                     // An archived project leaves the list, so its open view closes with it (#327).
                     if sent.archived == Some(true) && !ui.show_archived.get_untracked() {
@@ -1737,7 +1742,8 @@ pub(super) fn SettingsSheet(
     });
     let saving = remember_with_key(b.id.clone(), || mutable_state_of(false));
     let failure = remember_with_key(b.id.clone(), || mutable_state_of(None::<String>));
-    let sheet_skip = SheetSkip::from_env();
+    let sheet_start = settings_sheet_review_scroll();
+    let sheet_scroll_state = cu::remember_scroll_state();
     // 도구 접근 (FR-L38, owner 2026-11-29): only the owner changes tool access.
     let tools_editable = super::tools::may_edit();
     let confirm = remember_with_key(b.id.clone(), || mutable_state_of(false));
@@ -1753,7 +1759,7 @@ pub(super) fn SettingsSheet(
         })
     });
     if services().demo.is_none() {
-        let (slot, id) = (links.clone(), b.id.clone());
+        let (slot, id) = (links, b.id.clone());
         launched_effect(b.id.clone(), move || async move {
             run_shared(
                 async move { crate::app::ui::project::load_project_links(services().client.api(), &id).await },
@@ -1771,7 +1777,7 @@ pub(super) fn SettingsSheet(
     // 취소, X and the backdrop: nothing while saving, a question when the draft has changes.
     let guard = SettingsGuard::new(saving.get(), patch.is_empty());
     let request_close = {
-        let (confirm, on_close) = (confirm.clone(), on_close.clone());
+        let (confirm, on_close) = (confirm, on_close.clone());
         move || match guard.on_close() {
             CloseAction::Ignore => {}
             CloseAction::Confirm => confirm.set(true),
@@ -1780,26 +1786,30 @@ pub(super) fn SettingsSheet(
     };
     let mut actions = {
         let close = request_close.clone();
-        let (patch, project, closed, saving, failure) = (patch.clone(), b.id.clone(), closed.clone(), saving.clone(), failure.clone());
-        let (full, saving_now) = (full.clone(), saving.get());
-        let style = CharStyle::from_id(d.style.as_str());
+        let (patch, project, closed, saving, failure) = (patch.clone(), b.id.clone(), closed, saving, failure);
+        let (full, saving_now) = (full, saving.get());
         move || {
             AppButton("취소", None, ButtonKind::Default, true, true, false, close.clone());
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
-            let (patch, project, closed, saving, failure) = (patch.clone(), project.clone(), closed.clone(), saving.clone(), failure.clone());
-            let full = full.clone();
+            let (patch, project, closed, saving, failure) = (patch.clone(), project.clone(), closed, saving, failure);
+            let full = full;
             AppButton(if saving_now { "저장 중" } else { "저장" }, None, ButtonKind::Primary, true, can_save, false, move || {
-                save_settings(project.clone(), patch.clone(), style, closed.clone(), full.clone(), saving.clone(), failure.clone())
+                save_settings(project.clone(), patch.clone(), closed, full, saving, failure)
             });
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }
     };
     EmberSheet(&format!("{} 설정", b.name), true, request_close, Some(&mut actions), || {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().height(body_height), {
+        match sheet_start {
+            Some(SheetScroll::End) => ScrollToEnd(sheet_scroll_state.clone()),
+            Some(SheetScroll::To(dp)) => ScrollToOnce(sheet_scroll_state.clone(), dp),
+            None => {}
+        }
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &sheet_scroll_state, modifier = Modifier::new().fill_max_width().height(body_height), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
-                SkipSection(&sheet_skip, EST_SEC_BASIC, "기본", "프로젝트 이름과 저장소입니다. 비워서 저장하면 저장소와 브랜치 설정이 지워집니다", true, None, || {
+                Section("기본", "프로젝트 이름과 저장소입니다. 비워서 저장하면 저장소와 브랜치 설정이 지워집니다", true, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                        let (d1, d2, d3) = (draft.clone(), draft.clone(), draft.clone());
+                        let (d1, d2, d3) = (draft, draft, draft);
                         FieldRow("이름", || {
                             EmberField(FieldOptions {
                                 fill_max_width: true,
@@ -1844,13 +1854,13 @@ pub(super) fn SettingsSheet(
                         }
                     }) };
                 });
-                SkipSection(&sheet_skip, EST_SEC_COMPUTERS, "컴퓨터", "이 프로젝트의 팀원이 일할 수 있는 컴퓨터입니다", false, None, || {
+                Section("컴퓨터", "이 프로젝트의 팀원이 일할 수 있는 컴퓨터입니다", false, None, || {
                     if chips.is_empty() {
                         Label("등록된 컴퓨터가 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
                     }
                     // `.ps-chips` of `.ps-check`: a check box, the computer's icon, its name and
-                    // the status dot, wrapping. Ticking assigns at once (FR-L4), as before.
-                    // TODO(FR-X7): one icon for every kind, because node does not report the kind.
+                    // the status dot, wrapping. Ticking assigns at once (FR-L4), as before. The
+                    // icon is the server, a PC or a globe by what the node announced (FR-X10a).
                     // The toolkit's `FlowRow` breaks the lines at each chip's real width, 8 apart
                     // along a line and between lines (compose-rust#521); they were cut by an
                     // estimated width.
@@ -1860,7 +1870,7 @@ pub(super) fn SettingsSheet(
                         }
                     }) };
                 });
-                SkipSection(&sheet_skip, EST_SEC_DEFAULTS, "새 팀원 기본값", "하네스, 모델, 권한 모드는 새 팀원에게만 적용됩니다", false, None, || {
+                Section("새 팀원 기본값", "하네스, 모델, 권한 모드는 새 팀원에게만 적용됩니다", false, None, || {
                     let model_open = remember_with_key(b.id.clone(), || mutable_state_of(false));
                     let mode_open = remember_with_key(b.id.clone(), || mutable_state_of(false));
                     let model_choices = member_default_model_choices();
@@ -1892,10 +1902,10 @@ pub(super) fn SettingsSheet(
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             let close_model = {
-                                let o = model_open.clone();
+                                let o = model_open;
                                 move || o.set(false)
                             };
-                            let (dr_model, choices_for_pick, mo_anchor) = (draft.clone(), model_choices.clone(), model_open.clone());
+                            let (dr_model, choices_for_pick, mo_anchor) = (draft, model_choices.clone(), model_open);
                             PopoverMenu(
                                 model_is_open,
                                 PopMenu {
@@ -1927,10 +1937,10 @@ pub(super) fn SettingsSheet(
                                 None,
                             );
                             let close_mode = {
-                                let o = mode_open.clone();
+                                let o = mode_open;
                                 move || o.set(false)
                             };
-                            let (dr_mode, modes_for_pick, md_anchor) = (draft.clone(), mode_choices.clone(), mode_open.clone());
+                            let (dr_mode, modes_for_pick, md_anchor) = (draft, mode_choices.clone(), mode_open);
                             let mode_warn = d.mode.trim() == "bypass";
                             PopoverMenu(
                                 mode_is_open,
@@ -1963,7 +1973,7 @@ pub(super) fn SettingsSheet(
                         Label("계정은 하네스의 프로필을 따릅니다.", Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                     }) };
                 });
-                SkipSection(&sheet_skip, EST_SEC_PROFILE, "프로필 덮어쓰기", "이 프로젝트에서만 하네스에 고정할 계정입니다. 팀원 정의에 고정 계정이 없을 때 새 세션에 쓰입니다", false, None, || {
+                Section("프로필 덮어쓰기", "이 프로젝트에서만 하네스에 고정할 계정입니다. 팀원 정의에 고정 계정이 없을 때 새 세션에 쓰입니다", false, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         let accounts: Vec<(String, String, String)> = crate::app::services::try_services()
                             .map(|s| s.ui.live.accounts.get().iter().map(|a| (a.id.clone(), a.agent.clone(), a.label.clone())).collect())
@@ -1974,7 +1984,7 @@ pub(super) fn SettingsSheet(
                             let at = d.overrides.get(kind).and_then(|id| opts.iter().position(|(i, _)| i == id)).unwrap_or(0);
                             let shown = override_label(&server, &d, kind, &accounts, AccountsState::of(&accounts));
                             FieldRow(name, || {
-                                let (dr, opts, sv) = (draft.clone(), opts.clone(), server.clone());
+                                let (dr, opts, sv) = (draft, opts.clone(), server.clone());
                                 Select(&shown, &labels, at, 260.0, move |i| {
                                     if let Some((id, _)) = opts.get(i) {
                                         dr.update(|s| pick_override(&sv, s, kind, id));
@@ -1984,14 +1994,13 @@ pub(super) fn SettingsSheet(
                         }
                     }) };
                 });
-                SkipSection(&sheet_skip, EST_SEC_STYLE, "팀 캐릭터", "팀원이 모두 고른 모양으로 보입니다. 저장하면 서버에 기록됩니다", false, None, || {
-                    let dr = draft.clone();
-                    let device = shared_ui().prefs.get().saved_character_style(&b.id);
-                    let shown = if d.style.is_empty() { effective_style(None, device) } else { effective_style(Some(&d.style), device) };
+                Section("팀 캐릭터", "팀원이 모두 고른 모양으로 보입니다. 저장하면 서버에 기록됩니다", false, None, || {
+                    let dr = draft;
+                    let shown = effective_style(Some(&d.style));
                     StylePicker(&b.name, shown, move |st| dr.update(|s| s.style = st.id().to_string()));
                     // The team character screen is no sidebar entry (D26, #503): this link is the way in.
                     // It leaves the sheet, so it waits for a clean draft instead of dropping edits.
-                    let (u, closed, id) = (shared_ui().clone(), closed.clone(), b.id.clone());
+                    let (u, closed, id) = (shared_ui().clone(), closed, b.id.clone());
                     AppButton("캐릭터 전체 보기", None, ButtonKind::Default, true, patch.is_empty() && !saving.get(), false, move || {
                         closed.set(None);
                         u.open_characters(&id);
@@ -2002,7 +2011,7 @@ pub(super) fn SettingsSheet(
                 });
                 if leader_choice_visible(&b.id) {
                     // `.ps-leads`: one radio per member, clicking toggles `draft.leader_session`.
-                    SkipSection(&sheet_skip, EST_SEC_LEADER, "리더 (오케스트레이터)", "프로젝트의 기존 세션 중에서 리더를 고릅니다. 다시 누르면 해제됩니다.", false, None, || {
+                    Section("리더 (오케스트레이터)", "프로젝트의 기존 세션 중에서 리더를 고릅니다. 다시 누르면 해제됩니다.", false, None, || {
                         if b.members.is_empty() {
                             Label("팀원이 없습니다", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                         }
@@ -2015,7 +2024,7 @@ pub(super) fn SettingsSheet(
                                         let mut m = m.clone();
                                         m.leader = d.leader_session.as_deref() == Some(m.session_id.as_str());
                                         m.leader = review_leader(review.as_deref(), &b.members, &m);
-                                        let (dr, sid) = (draft.clone(), m.session_id.clone());
+                                        let (dr, sid) = (draft, m.session_id.clone());
                                         let on_toggle = move || {
                                             dr.update(|s| {
                                                 if s.leader_session.as_deref() == Some(sid.as_str()) {
@@ -2035,35 +2044,35 @@ pub(super) fn SettingsSheet(
                         }) };
                     });
                 } else {
-                    SkipSection(&sheet_skip, EST_SEC_LEADER, "리더 (오케스트레이터)", "기본 프로젝트는 리더를 두지 않습니다", false, None, || {
+                    Section("리더 (오케스트레이터)", "기본 프로젝트는 리더를 두지 않습니다", false, None, || {
                         Label("리더가 필요하면 프로젝트를 새로 만들어 옮기세요.", Fs::Md, Weight::Regular, Some(paint(p.text_2)), Some(1));
                     });
                 }
                 // 도구 접근 (FR-L38, FR-S14): this project's level for every tool, applied at once
                 // (it is not part of 저장); the agent and session levels are on the Tools screen.
                 let tools_scope = crate::app::ui::tools::Scope::Project(b.id.clone());
-                SkipSection(&sheet_skip, EST_SEC_TOOLS, crate::app::ui::tools::SCOPE_TITLE, crate::app::ui::tools::PROJECT_SCOPE_HINT, false, None, || {
+                Section(crate::app::ui::tools::SCOPE_TITLE, crate::app::ui::tools::PROJECT_SCOPE_HINT, false, None, || {
                     super::tools::ScopeAccessList(&tools_scope, tools_editable);
                 });
-                SkipSection(&sheet_skip, EST_SEC_LINKS, "연결", "이 프로젝트에 묶인 루틴, 채널, 버전 관리로 바로 이동합니다", false, None, || {
+                Section("연결", "이 프로젝트에 묶인 루틴, 채널, 버전 관리로 바로 이동합니다", false, None, || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         let nav_enabled = patch.is_empty() && !saving.get();
                         { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                             let routine_label = links_now.routine_button_label();
                             let channel_label = links_now.channel_button_label();
-                            let (u, closed_r, id) = (shared_ui().clone(), closed.clone(), b.id.clone());
+                            let (u, closed_r, id) = (shared_ui().clone(), closed, b.id.clone());
                             AppButton(&routine_label, None, ButtonKind::Default, true, nav_enabled, false, move || {
                                 closed_r.set(None);
                                 u.set_selected_project(Some(id.clone()));
                                 shell::choose(&u, NavMenu::Routines);
                             });
-                            let (u, closed_c, id) = (shared_ui().clone(), closed.clone(), b.id.clone());
+                            let (u, closed_c, id) = (shared_ui().clone(), closed, b.id.clone());
                             AppButton(&channel_label, None, ButtonKind::Default, true, nav_enabled, false, move || {
                                 closed_c.set(None);
                                 u.set_selected_project(Some(id.clone()));
                                 shell::choose(&u, NavMenu::Channels);
                             });
-                            let (u, closed_v, id) = (shared_ui().clone(), closed.clone(), b.id.clone());
+                            let (u, closed_v, id) = (shared_ui().clone(), closed, b.id.clone());
                             AppButton("버전 관리", Some(IconRole::History), ButtonKind::Default, true, nav_enabled, false, move || {
                                 closed_v.set(None);
                                 u.set_selected_project(Some(id.clone()));
@@ -2076,17 +2085,17 @@ pub(super) fn SettingsSheet(
                         }
                     }) };
                 });
-                SkipSection(&sheet_skip, EST_SEC_DANGER, "위험 영역", danger_hint(&b.id), false, Some(paint(p.red.strong)), || {
+                Section("위험 영역", danger_hint(&b.id), false, Some(paint(p.red.strong)), || {
                     { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                         // 보관 is one tap (it can be undone); 삭제 asks twice (`delete_step`).
                         let armed = remember_with_key(b.id.clone(), || mutable_state_of(None::<i64>));
                         let (archived, now) = (server.archived, crate::app::demo::now_ms());
                         for row in danger_rows_for(&b.id, b.members.len(), archived, delete_armed(armed.get(), now)) {
-                            let (project, closed, full, saving, failure, armed) = (b.id.clone(), closed.clone(), full.clone(), saving.clone(), failure.clone(), armed.clone());
+                            let (project, closed, full, saving, failure, armed) = (b.id.clone(), closed, full, saving, failure, armed);
                             let part = row.part;
                             DangerRowView(&row, row.enabled && !saving.get(), move || {
                                 if part == SettingsPart::Archive {
-                                    save_settings(project.clone(), archive_patch(archived), None, closed.clone(), full.clone(), saving.clone(), failure.clone());
+                                    save_settings(project.clone(), archive_patch(archived), closed, full, saving, failure);
                                     return;
                                 }
                                 let now = crate::app::demo::now_ms();
@@ -2095,7 +2104,7 @@ pub(super) fn SettingsSheet(
                                     DeleteStep::Wait => {}
                                     DeleteStep::Delete => {
                                         armed.set(None);
-                                        delete_project_now(project.clone(), closed.clone(), full.clone(), saving.clone(), failure.clone());
+                                        delete_project_now(project.clone(), closed, full, saving, failure);
                                     }
                                 }
                             });
@@ -2108,16 +2117,16 @@ pub(super) fn SettingsSheet(
     // The unsaved-changes question (FR-L26): 닫기 leaves, 계속 편집 goes back to the form.
     {
         let keep = {
-            let c = confirm.clone();
+            let c = confirm;
             move || c.set(false)
         };
-        EmberSheet("변경 사항", confirm.get(), keep.clone(), None, || {
+        EmberSheet("변경 사항", confirm.get(), keep, None, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
             SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep.clone());
-                let (c, mut leave) = (confirm.clone(), on_close.clone());
+                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+                let (c, mut leave) = (confirm, on_close.clone());
                 AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || {
                     c.set(false);
                     leave();
@@ -2129,16 +2138,26 @@ pub(super) fn SettingsSheet(
 
 /// `.ps-check`: a check box, the computer icon, the name and the status dot, ticked when the
 /// computer is assigned. Ticking assigns or unassigns at once (FR-L4).
+/// The `.ps-ic` icons of the settings' computer list (FR-X10a).
+const ICON_SERVER_SVG: &str = include_str!("../../../../assets/nav/server.svg");
+const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
+const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
+
 fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
     let p = ember_theme().palette;
     let (_, tone) = reach_pill(c.reachability);
     let dot = super::components::pill_colors(tone.into(), p).0;
     let (bg, edge) = if on { (p.sel, p.ink) } else { (p.surface, p.line) };
-    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).corner_radius(CORNER_SM), {
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().height(H_CTL).background(paint(bg)).border(1.0, paint(edge)).squircle(CORNER_SM), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             let id = c.id.clone();
             { use ::compose_rust::ui::Checkbox; Checkbox!(on, move |v| set_assignment(project.clone(), id.clone(), v), modifier = Modifier::new().size(16.0, 16.0)) };
-            NavIcon(shell::ICON_CPU_SVG, p.text_2.to_argb(), 16.0);
+            let icon = match crate::app::ui::project::computer_icon(c) {
+                crate::app::ui::project::ComputerIcon::Server => ICON_SERVER_SVG,
+                crate::app::ui::project::ComputerIcon::Pc => ICON_PC_SVG,
+                crate::app::ui::project::ComputerIcon::Globe => ICON_GLOBE_SVG,
+            };
+            NavIcon(icon, p.text_2.to_argb(), 16.0);
             Label(&c.name, Fs::Sm, Weight::Regular, None, Some(1));
             super::home::Dot(dot);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
@@ -2151,7 +2170,7 @@ fn ComputerCheck(c: &ComputerChip, on: bool, project: String) {
 fn review_leader(value: Option<&str>, members: &[Member], m: &Member) -> bool {
     match value {
         None | Some("") => m.leader,
-        Some("first") => members.first().map_or(false, |f| f.session_id == m.session_id),
+        Some("first") => members.first().is_some_and(|f| f.session_id == m.session_id),
         Some(name) => m.name == name,
     }
 }
@@ -2169,11 +2188,11 @@ pub fn LeaderMark(selected: bool, name: &str, mut on_toggle: impl FnMut() + 'sta
 fn LeaderOption(m: &Member, project_id: &str, on_toggle: impl FnMut() + Clone + 'static) {
     let p = ember_theme().palette;
     // `.ps-lead:has(input:checked)`: the chosen card is on `sel` with an `ink` border.
-    let card = Modifier::new().fill_max_width().padding(10.0).border(1.0, paint(if m.leader { p.ink } else { p.line })).corner_radius(CORNER_MD);
+    let card = Modifier::new().fill_max_width().padding(10.0).border(1.0, paint(if m.leader { p.ink } else { p.line })).squircle(CORNER_MD);
     let card = if m.leader { card.background(paint(p.sel)) } else { card };
-    let mut card_toggle = on_toggle.clone();
+    let card_toggle = on_toggle.clone();
     let mark_toggle = on_toggle;
-    Clickable(Modifier::new().fill_max_width().corner_radius(CORNER_MD), Alignment::CenterStart, move || card_toggle(), || {
+    Clickable(Modifier::new().fill_max_width().squircle(CORNER_MD), Alignment::CenterStart, card_toggle, || {
         { use ::compose_rust::ui::Row; Row!(spacing = 10.0, alignment = Alignment::CenterStart, modifier = card, {
                 LeaderMark(m.leader, &m.name, mark_toggle);
                 // The member's character, 30 dp, between the mark and the name (review st F).
@@ -2242,7 +2261,7 @@ pub fn danger_card_border(p: &Palette) -> compose_rust::Color {
 /// `.ps-danger`: the title and what it does at the left, the destructive button at the right.
 fn DangerRowView(row: &crate::app::ui::project::DangerRow, enabled: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[2]).border(1.0, paint(danger_card_border(p))).corner_radius(CORNER_MD), {
+    { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[2]).border(1.0, paint(danger_card_border(p))).squircle(CORNER_MD), {
             { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), {
                 Label(row.title, Fs::Sm, Weight::Semibold, None, Some(1));
                 Label(&row.note, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
@@ -2275,12 +2294,45 @@ mod tests {
         assert!(ide.contains("PopoverMenu(") && ide.contains("PopKind::Drop") && ide.contains("PopoverAlign::End"));
         assert!(ide.contains("IDE_MENU_HEAD") && ide.contains("ide_pop_rows(&choices, remembered)"));
         // The chevron stands as high as the 40 dp button, so the menu hangs 6 below both.
-        assert!(ide.contains("IdeChevronSized(open.clone(), false, H_BTN)"));
+        assert!(ide.contains("IdeChevronSized(open, false, H_BTN)"));
         assert_eq!(H_BTN, 40.0);
         assert!(!src.contains("OptionSheet("), "no centred option sheet is left on the project screen");
     }
     use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
     use compose_rust::{Host, Recomposer};
+
+    /// FR-S17: in demo mode the member rows show the demo's activity: an open approval's
+    /// request line, a last message with its time, and a just-added member with none.
+    #[test]
+    fn fr_s17_demo_member_rows_show_their_activity() {
+        let _guard = crate::app::services::test_guard();
+        let s = crate::app::services::test_services();
+        let now = crate::app::demo::now_ms();
+        let data = tempfile::tempdir().unwrap();
+        crate::app::demo::DemoSource::new(now, data.path().to_path_buf()).reset(&s.client, now);
+        let members: Vec<Member> = s.client.read(|st| {
+            crate::app::ui::project::project_boxes(st)
+                .into_iter()
+                .find(|b| b.id == "second-project")
+                .expect("second project")
+                .members
+        });
+        let row = |id: &str| -> String {
+            let m = members.iter().find(|m| m.session_id == id).cloned().expect(id);
+            let mut host = Host::new(move || {
+                let m = m.clone();
+                Box::new(Recomposer::new(move || MemberRow(&m, "second-project", &services().ui, false)))
+            });
+            let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+            batch.iter().map(|x| format!("{x:?}")).collect()
+        };
+        let waiting = row("demo-s6");
+        assert!(waiting.contains("승인 요청: git status"), "{waiting}");
+        let running = row("demo-s3");
+        assert!(running.contains("스크립트를 확인하고 있습니다."), "{running}");
+        let added = row("demo-s9");
+        assert!(added.contains(crate::app::ui::project::NO_ACTIVITY), "{added}");
+    }
 
     #[test]
     fn fr_c2_add_computer_chip_sub_is_short_enough_to_show_whole() {
@@ -2290,6 +2342,7 @@ mod tests {
             reachability: crate::core::state::Reachability::Online,
             running: 2,
             projects: vec!["p".into(); 3],
+            ..Default::default()
         };
         assert_eq!(chip_sub(&c), "온라인 \u{b7} 실행 2");
         assert!(text_px(&chip_sub(&c), Fs::Xs.size()) <= 180.0);
@@ -2427,7 +2480,7 @@ mod tests {
                 let chosen = remember(|| mutable_state_of(None::<String>));
                 let mut m = member("s1", LauncherStatus::Running);
                 m.leader = chosen.get().as_deref() == Some("s1");
-                let c = chosen.clone();
+                let c = chosen;
                 LeaderOption(&m, "p", move || {
                     c.update(|cur| {
                         if cur.as_deref() == Some("s1") {
@@ -2519,7 +2572,7 @@ mod tests {
         // compose-rust#392 (#673): per-corner radii, `[top_start, top_end, bottom_end, bottom_start]`.
         let production = include_str!("project.rs").split("#[cfg(test)]").next().unwrap();
         let view = production.split("fn ProjectBoxView(").nth(1).unwrap().split("\nfn ").next().unwrap();
-        assert!(view.contains(".background(paint(p.surface_2)).corner_radii([0.0, 0.0, CORNER_XL, CORNER_XL]).padding(SP[3])"));
+        assert!(view.contains(".background(paint(p.surface_2)).squircle_radii([0.0, 0.0, CORNER_XL, CORNER_XL]).padding(SP[3])"));
         assert!(!view.contains(".background(paint(p.surface_2)).corner_radius(CORNER_XL)"));
         assert_eq!(CORNER_XL, 24.0);
     }
@@ -2682,6 +2735,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         };
         let mut archived = active.clone();
         archived.id = "s-archived".into();
@@ -2787,10 +2841,24 @@ mod tests {
 
     #[test]
     fn fr_l26_sheet_scroll_hook_reads_dp_or_end() {
-        assert_eq!(sheet_scroll_dp(None), 0.0);
-        assert_eq!(sheet_scroll_dp(Some("120")), 120.0);
-        assert_eq!(sheet_scroll_dp(Some("junk")), 0.0);
-        assert_eq!(sheet_scroll_dp(Some("end")), 1450.0);
+        assert_eq!(sheet_scroll(None), None);
+        assert_eq!(sheet_scroll(Some("120")), Some(SheetScroll::To(120.0)));
+        assert_eq!(sheet_scroll(Some("junk")), None);
+        assert_eq!(sheet_scroll(Some("0")), None);
+        assert_eq!(sheet_scroll(Some("end")), Some(SheetScroll::End));
+    }
+
+    #[test]
+    fn fr_l26_the_settings_sheet_scrolls_instead_of_leaving_sections_out() {
+        // compose-rust#385: the review start scrolls the body with the toolkit's scroll state;
+        // every section is composed, none is left out by an estimated height.
+        let src = include_str!("project.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains(concat!("Sheet", "Skip")));
+        assert!(!production.contains(concat!("EST_", "SEC_")));
+        assert!(production.contains("ScrollColumn!(scroll_state = &sheet_scroll_state, modifier = Modifier::new().fill_max_width().height(body_height),"));
+        assert!(production.contains("Some(SheetScroll::End) => ScrollToEnd(sheet_scroll_state.clone()),"));
+        assert!(production.contains("Some(SheetScroll::To(dp)) => ScrollToOnce(sheet_scroll_state.clone(), dp),"));
     }
 
     #[test]
@@ -2802,7 +2870,7 @@ mod tests {
         assert_eq!(sheet_scroll_value(None, Some("tools")).as_deref(), Some("tools"));
         assert_eq!(sheet_scroll_value(Some("end"), Some("tools")).as_deref(), Some("end"));
         assert_eq!(sheet_scroll_value(None, Some("settings")), None);
-        assert_eq!(sheet_scroll_dp(Some("tools")), 1560.0);
+        assert_eq!(sheet_scroll(Some("tools")), Some(SheetScroll::To(TOOLS_SECTION_OFFSET)));
     }
 
     /// The new-project sheet's body, from its `EmberSheet` call to the unsaved-changes question.
@@ -2828,7 +2896,7 @@ mod tests {
         assert!(!production.contains(concat!("TODO(compose-rust#", "778")));
         assert!(!production.contains(&["new_project_body", "_estimate"].concat()));
         let body = new_project_sheet_source();
-        assert!(body.starts_with("EmberSheet(\"새 프로젝트\", st.new_project.get(), request_close.clone(), Some(&mut new_actions),"), "{body}");
+        assert!(body.starts_with("EmberSheet(\"새 프로젝트\", st.new_project.get(), request_close, Some(&mut new_actions),"), "{body}");
         assert!(!body.contains("SheetFooter("), "{body}");
         assert!(body.contains("ScrollColumn!(scroll_state = &new_scroll, modifier = Modifier::new().fill_max_width().max_height(new_body_height),"));
 
@@ -2870,8 +2938,11 @@ mod tests {
         assert!(style < style_hint, "{texts:?}");
     }
 
+    /// Each node's widget and parent, and each text's node.
+    type SheetTree = (std::collections::HashMap<u32, (String, Option<u32>)>, Vec<(String, u32)>);
+
     /// The new-project sheet at a window size: each node's widget and parent, and each text's node.
-    fn new_project_tree(size: Option<(f32, f32)>) -> (std::collections::HashMap<u32, (String, Option<u32>)>, Vec<(String, u32)>) {
+    fn new_project_tree(size: Option<(f32, f32)>) -> SheetTree {
         crate::app::ui::window_size::set_opened_for_test(size);
         let mut host = Host::new(|| Box::new(Recomposer::new(new_project_sheet_open)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
@@ -2912,7 +2983,7 @@ mod tests {
         nodes[shared].0.clone()
     }
 
-    fn project_grid_tree(size: (f32, f32)) -> (std::collections::HashMap<u32, (String, Option<u32>)>, Vec<(String, u32)>) {
+    fn project_grid_tree(size: (f32, f32)) -> SheetTree {
         crate::app::ui::window_size::set_opened_for_test(Some(size));
         let mut host = Host::new(|| Box::new(Recomposer::new(ProjectScreen)));
         let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");

@@ -38,9 +38,7 @@ struct Panel {
     renaming: Option<(String, String)>,
 }
 
-thread_local! {
-    static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
-}
+static PANEL: crate::app::open_editors::PerWindow<RefCell<Option<Panel>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
 
 fn lock(remote: &Mutex<Remote>) -> std::sync::MutexGuard<'_, Remote> {
     remote.lock().unwrap_or_else(|e| e.into_inner())
@@ -229,12 +227,10 @@ pub fn rename_text(text: String) {
 /// Enter commits the name, Escape (`commit == false`) drops it.
 pub fn end_rename(commit: bool) {
     PANEL.with(|p| {
-        if let Some(panel) = p.borrow_mut().as_mut() {
-            if let Some((id, text)) = panel.renaming.take() {
-                if commit {
+        if let Some(panel) = p.borrow_mut().as_mut()
+            && let Some((id, text)) = panel.renaming.take()
+                && commit {
                     lock(&panel.remote).tabs.rename(&id, &text);
                 }
-            }
-        }
     });
 }

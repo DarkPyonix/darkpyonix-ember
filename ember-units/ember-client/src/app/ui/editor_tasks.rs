@@ -45,7 +45,7 @@ pub enum Quoting {
     Weak,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TaskDef {
     pub label: String,
     pub kind: TaskKind,
@@ -63,6 +63,24 @@ pub struct TaskDef {
     pub problem_matcher: Option<Value>,
     /// Why this task cannot run here yet, in Korean.
     pub unsupported: Option<String>,
+}
+
+impl std::fmt::Debug for TaskDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskDef")
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("group", &self.group)
+            .field("is_default", &self.is_default)
+            .field("is_background", &self.is_background)
+            .field("problem_matcher", &self.problem_matcher)
+            .field("unsupported", &self.unsupported)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,12 +261,12 @@ pub fn parse_tasks_json(text: &str) -> Result<Vec<TaskDef>, String> {
             ),
             _ => (None, false),
         };
-        let depends = t.get("dependsOn").is_some_and(|d| !d.is_null() && d.as_array().map_or(true, |a| !a.is_empty()));
+        let depends = t.get("dependsOn").is_some_and(|d| !d.is_null() && d.as_array().is_none_or(|a| !a.is_empty()));
         let unsupported = if kind.is_none() {
             Some(format!("{kind_name} 형식의 작업은 확장 작업 제공자가 필요해 아직 실행할 수 없습니다."))
         } else if depends {
             Some("dependsOn이 있는 작업은 아직 실행할 수 없습니다.".to_string())
-        } else if command.as_ref().map_or(true, |c| c.value.trim().is_empty()) {
+        } else if command.as_ref().is_none_or(|c| c.value.trim().is_empty()) {
             Some("command가 없는 작업입니다.".to_string())
         } else {
             None
@@ -367,12 +385,23 @@ pub enum TaskProgram {
     Argv(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TaskLaunch {
     pub title: String,
     pub program: TaskProgram,
     pub cwd: String,
     pub env: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for TaskLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskLaunch")
+            .field("title", &self.title)
+            .field("program", &self.program)
+            .field("cwd", &self.cwd)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// The program, folder and environment for running `task`, or why it cannot run.
@@ -432,11 +461,10 @@ pub fn term_launch(l: TaskLaunch) -> crate::app::terminal_stream::TermLaunch {
 /// The task the top bar's 실행 runs: the chosen one, else the default build task, else the only one.
 pub fn pick_task<'a>(tasks: &'a [TaskDef], chosen: Option<&str>) -> Option<&'a TaskDef> {
     let runnable = || tasks.iter().filter(|t| t.unsupported.is_none());
-    if let Some(label) = chosen {
-        if let Some(t) = runnable().find(|t| t.label == label) {
+    if let Some(label) = chosen
+        && let Some(t) = runnable().find(|t| t.label == label) {
             return Some(t);
         }
-    }
     runnable()
         .find(|t| t.is_default && t.group.as_deref() == Some("build"))
         .or_else(|| if runnable().count() == 1 { runnable().next() } else { None })
@@ -467,15 +495,13 @@ pub mod view {
     use crate::app::ui::editor_workbench::page::{icon, icon_tone, key_name, terminal_input};
     use crate::app::ui::editor_workbench::Shared;
 
-    thread_local! {
-        /// The last task run: its label and terminal. A new run starts a new terminal.
-        static RUN: RefCell<Option<(String, TerminalHandle)>> = const { RefCell::new(None) };
-        /// The task chosen in the 실행 window, for the top bar's 실행.
-        static CHOSEN: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// The task output element, to read its laid-out size (FR-L31.20).
-        static TASK_MOUNT: RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { RefCell::new(None) };
-        static TASK_FIT: RefCell<crate::app::ui::term_fit::PanelFit> = RefCell::new(Default::default());
-    }
+    /// The last task run: its label and terminal. A new run starts a new terminal.
+    static RUN: crate::app::open_editors::PerWindow<RefCell<Option<(String, TerminalHandle)>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The task chosen in the 실행 window, for the top bar's 실행.
+    static CHOSEN: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The task output element, to read its laid-out size (FR-L31.20).
+    static TASK_MOUNT: crate::app::open_editors::PerWindow<RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    static TASK_FIT: crate::app::open_editors::PerWindow<RefCell<crate::app::ui::term_fit::PanelFit>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(Default::default()));
 
     /// Fits the task's PTY to its output area on every render, as the terminal panel does
     /// (FR-L31.20): the area's size from the last layout, debounced, to [`TerminalHandle::resize`].
@@ -494,8 +520,7 @@ pub mod view {
             let revision = s.revision;
             crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(after).await;
-                let mut revision = revision;
-                *revision.write() += 1;
+                crate::app::editor_host::redraw(revision);
             });
         }
     }

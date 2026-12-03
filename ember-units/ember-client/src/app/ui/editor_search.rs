@@ -168,9 +168,7 @@ impl SearchResults {
 
     /// The line under the fields: how the search stands. `None` before any search.
     pub fn status_text(&self) -> Option<String> {
-        if self.request.is_none() {
-            return None;
-        }
+        self.request.as_ref()?;
         let (n, files) = (self.match_count(), self.file_count());
         let found = if n == 0 { "결과가 없습니다.".to_string() } else { format!("{files}개 파일에서 결과 {n}개를 찾았습니다.") };
         if self.running {
@@ -352,11 +350,9 @@ pub mod view {
         reveal: Signal<Option<(String, Match)>>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-        /// The file of the pending reveal was already active on the last render (its editor is mounted).
-        static REVEAL_SEEN: Cell<bool> = const { Cell::new(false) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The file of the pending reveal was already active on the last render (its editor is mounted).
+    static REVEAL_SEEN: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
 
     fn ui() -> Ui {
         UI.with(|cell| {

@@ -107,7 +107,7 @@ impl GuestDoorState {
 
 /// Answer of `POST /api/channels/{id}/invites`. `token` and `link` exist only here: the server
 /// keeps just a hash. `expires_at` is Unix ms.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatedInvite {
     pub id: String,
     pub token: String,
@@ -119,6 +119,19 @@ pub struct CreatedInvite {
     pub link_warning: bool,
     #[serde(default)]
     pub guest_door: Option<GuestDoorState>,
+}
+
+impl std::fmt::Debug for CreatedInvite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedInvite")
+            .field("id", &self.id)
+            .field("token", &"<redacted>")
+            .field("link", &self.link.split('#').next().unwrap_or(""))
+            .field("expires_at", &self.expires_at)
+            .field("link_warning", &self.link_warning)
+            .field("guest_door", &self.guest_door)
+            .finish()
+    }
 }
 
 /// One entry of `GET /api/channels/{id}/invites`: no token and no link. Times are Unix ms.

@@ -8,12 +8,12 @@
 //! The data comes from the server's `/api/projects/{name}/git/{op}` routes (FR-G4) through
 //! `crate::core::Api::git_*`: [`fetch_snapshot`] reads it, [`build_snapshot`] maps status and
 //! unified diffs into [`FileDiff`]s, and [`plan_staging`] and [`build_patch`] turn the line
-//! staging into server calls. The data views say [`SOON`] when the server is unreachable or a
-//! section is not built. A project that is not a repository shows "이 프로젝트의 경로는 git
-//! 저장소가 아닙니다". Sections beyond changes and branches still wait for their endpoints (#168).
+//! staging into server calls. Every section has its endpoint (#168), so while the snapshot is
+//! missing the screen says why ([`Load::note`], FR-L19.3): loading, not a repository ("이
+//! 프로젝트의 경로는 git 저장소가 아닙니다"), the server out of reach ([`UNREACHABLE_NOTE`]) or the
+//! node's failure line.
 //!
 //! What the pinned toolkit cannot do yet, with the workaround used (`GAPS-WORKLIST.md`):
-//! - no clickable Row or Column: a text Button is the hit target of a row or a diff line (v0.0.7: #372 fixed, container `on_click`; workaround kept until checked on a display, with the VCS screen's own migration under #673);
 //! - no SVG graph: the history is a list first (TODO(compose-rust#308): draw the graph on a `Canvas`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,8 +30,11 @@ use crate::app::demo::GitError;
 use crate::app::services::services;
 use crate::app::ui::project::{is_default_project, ProjectBox};
 
-/// What a view shows while the server does not provide its data.
-pub const SOON: &str = "준비 중입니다";
+/// The line under the bar when the server cannot be reached (FR-L19.3).
+pub const UNREACHABLE_NOTE: &str = "서버에 닿지 않아 저장소 정보를 읽을 수 없습니다";
+
+/// The line of a section card while the snapshot is missing; the reason is the bar's note above.
+pub const NO_SNAPSHOT_NOTE: &str = "저장소 정보를 읽은 뒤에 보입니다";
 
 // ---------------------------------------------------------------------------------------------
 // Sections and layout
@@ -256,16 +259,6 @@ pub fn upstream_text(upstream: Option<&str>) -> String {
     }
 }
 
-/// "<what>은 준비 중입니다", with the topic particle that fits the last syllable of `what`.
-pub fn soon_line(what: &str) -> String {
-    let has_final = what
-        .chars()
-        .last()
-        .map(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) && (c as u32 - 0xac00) % 28 != 0)
-        .unwrap_or(false);
-    format!("{what}{} {SOON}", if has_final { "은" } else { "는" })
-}
-
 // ---------------------------------------------------------------------------------------------
 // Pull requests: the merge gate
 // ---------------------------------------------------------------------------------------------
@@ -483,19 +476,17 @@ fn path_field(s: &str) -> String {
 /// The new-side path of a `diff --git <a> <b>` header (the text after `diff --git `). Handles
 /// quoted names on either side, and unquoted names with spaces.
 fn git_header_path(rest: &str) -> String {
-    if rest.starts_with('"') {
-        if let Some((_, tail)) = unquote_c(rest) {
+    if rest.starts_with('"')
+        && let Some((_, tail)) = unquote_c(rest) {
             let tail = tail.trim_start();
             return strip_side(&path_field(tail)).to_string();
         }
-    }
-    if let Some(i) = rest.rfind(" \"") {
-        if let Some((b, _)) = unquote_c(&rest[i + 1..]) {
+    if let Some(i) = rest.rfind(" \"")
+        && let Some((b, _)) = unquote_c(&rest[i + 1..]) {
             return strip_side(&b).to_string();
         }
-    }
     // Same name on both sides: `a/P b/P` is 2L + 5 bytes long.
-    if rest.starts_with("a/") && rest.len() >= 5 && (rest.len() - 5) % 2 == 0 {
+    if rest.starts_with("a/") && rest.len() >= 5 && (rest.len() - 5).is_multiple_of(2) {
         let l = (rest.len() - 5) / 2;
         if rest.is_char_boundary(2 + l) && rest[2 + l..].starts_with(" b/") && rest[2..2 + l] == rest[2 + l + 3..] {
             return rest[2 + l + 3..].to_string();
@@ -609,26 +600,24 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
         } else if let Some(p) = line.strip_prefix("--- ") {
             // A header only when no hunk is open (checked above), so a new file starts when the
             // current one already has hunks.
-            if open.is_some() || cur.as_ref().map_or(true, |f| !f.hunks.is_empty()) {
+            if open.is_some() || cur.as_ref().is_none_or(|f| !f.hunks.is_empty()) {
                 close(&mut cur, &mut open);
                 files.extend(cur.take());
                 cur = Some(blank(""));
             }
-            if let Some(f) = cur.as_mut() {
-                if p != "/dev/null" {
+            if let Some(f) = cur.as_mut()
+                && p != "/dev/null" {
                     let old = path_field(p);
                     f.old_path = Some(strip_side(&old).to_string());
                     if f.path.is_empty() {
                         f.path = strip_side(&old).to_string();
                     }
                 }
-            }
         } else if let Some(p) = line.strip_prefix("+++ ") {
-            if let Some(f) = cur.as_mut() {
-                if p != "/dev/null" {
+            if let Some(f) = cur.as_mut()
+                && p != "/dev/null" {
                     f.path = strip_side(&path_field(p)).to_string();
                 }
-            }
         } else if let Some(f) = cur.as_mut() {
             if let Some(m) = line.strip_prefix("new file mode ") {
                 f.status = FileStatus::Added;
@@ -1019,14 +1008,14 @@ impl Load {
             Load::Ready(_) => None,
             Load::Loading => Some("저장소 정보를 불러오는 중입니다".to_string()),
             Load::NotRepo => Some("이 프로젝트의 경로는 git 저장소가 아닙니다".to_string()),
-            Load::Unavailable(_) => Some(soon_line("저장소 정보")),
+            Load::Unavailable(_) => Some(UNREACHABLE_NOTE.to_string()),
             Load::Failed(text) => Some(text.clone()),
         }
     }
 }
 
-/// A server answer as a view state: 404 means not a repository, an unreachable server means the
-/// data is unavailable (준비 중입니다), and any other answer is a failure that shows the node's
+/// A server answer as a view state: 404 means not a repository, an unreachable server says so
+/// ([`UNREACHABLE_NOTE`]), and any other answer is a failure that shows the node's
 /// message. The node's `not_a_repo` code does not reach [`ApiError`] (only its message does), so
 /// every 404 of a git route reads as "not a repository".
 pub fn load_from(result: Result<RepoSnapshot, ApiError>) -> Load {
@@ -1139,6 +1128,17 @@ pub async fn git_call<T: DeserializeOwned>(project: &str, op: &str, body: Value)
     let v = match &svc.demo {
         Some(demo) => return git_result(demo.git(project, op, &body)),
         None => svc.client.api().git_raw(project, op, body).await?,
+    };
+    serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
+}
+
+/// [`git_call`] in the folder of one session of the project (FR-L18.3). The demo answers as for
+/// the project, since its sessions share one sample repository.
+pub async fn git_call_in<T: DeserializeOwned>(project: &str, session: &str, op: &str, body: Value) -> Result<T, ApiError> {
+    let svc = services();
+    let v = match &svc.demo {
+        Some(demo) => return git_result(demo.git(project, op, &body)),
+        None => svc.client.api().git_raw_in(project, session, op, body).await?,
     };
     serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string()))
 }
@@ -1492,7 +1492,7 @@ pub struct CommitDetailView {
 pub enum CommitDetailLoad {
     Idle,
     Loading,
-    Ready(CommitDetailView),
+    Ready(Box<CommitDetailView>),
     Failed(String),
 }
 
@@ -1586,7 +1586,7 @@ pub async fn fetch_commit_detail(project: &str, sha: &str) -> Result<GitCommitDe
 /// The detail as a view state. A failure keeps the node's Korean line, else a Korean one.
 pub fn commit_detail_from(result: Result<GitCommitDetail, ApiError>, now: i64) -> CommitDetailLoad {
     match result {
-        Ok(d) => CommitDetailLoad::Ready(commit_detail_view(&d, now)),
+        Ok(d) => CommitDetailLoad::Ready(Box::new(commit_detail_view(&d, now))),
         Err(e) => CommitDetailLoad::Failed(commit_failure("커밋 확인", &e)),
     }
 }
@@ -1684,12 +1684,6 @@ impl CommitAction {
         }
     }
 
-    fn done_text(self) -> &'static str {
-        match self {
-            CommitAction::Revert => "되돌렸습니다",
-            CommitAction::CherryPick => "가져왔습니다",
-        }
-    }
 }
 
 /// Why an action cannot start, before any call. A merge commit cannot be cherry-picked (it has
@@ -2029,7 +2023,7 @@ pub struct PrDetailView {
 pub enum PrDetailLoad {
     Idle,
     Loading,
-    Ready(PrDetailView),
+    Ready(Box<PrDetailView>),
     Failed(String),
 }
 
@@ -2122,7 +2116,7 @@ pub fn pr_detail_view(d: &GitPrDetail) -> PrDetailView {
 /// The detail as a view state. A failure keeps the node's Korean line, else a Korean one.
 pub fn pr_detail_from(result: Result<GitPrDetail, ApiError>) -> PrDetailLoad {
     match result {
-        Ok(d) => PrDetailLoad::Ready(pr_detail_view(&d)),
+        Ok(d) => PrDetailLoad::Ready(Box::new(pr_detail_view(&d))),
         Err(e) => PrDetailLoad::Failed(korean_failure("풀 리퀘스트를 확인", &e)),
     }
 }
@@ -2448,7 +2442,7 @@ pub const BRANCH_CREATE_NOTE: &str = "만들고 전환할 때 커밋하지 않�
 pub const STASH_NOW_NOTE: &str = "스태시는 추적하지 않는 파일을 포함하지 않습니다.";
 
 pub fn branch_switch_allowed(busy: bool, last: Option<i64>, now: i64) -> bool {
-    !busy && last.map_or(true, |time| now.saturating_sub(time) >= 600)
+    !busy && last.is_none_or(|time| now.saturating_sub(time) >= 600)
 }
 
 pub fn branch_matches(name: &str, query: &str) -> bool {
@@ -2555,7 +2549,7 @@ pub fn branches_from(result: Result<GitBranches, ApiError>, now: i64) -> BranchL
 /// The 기본 브랜치 row (the first default one) and the 작업 브랜치 rows (all others, in order).
 pub fn split_branches(list: &[BranchEntry]) -> (Option<&BranchEntry>, Vec<&BranchEntry>) {
     let default = list.iter().find(|b| b.default);
-    let rest = list.iter().filter(|b| default.map_or(true, |d| !std::ptr::eq(*b, d))).collect();
+    let rest = list.iter().filter(|b| default.is_none_or(|d| !std::ptr::eq(*b, d))).collect();
     (default, rest)
 }
 
@@ -3259,12 +3253,11 @@ pub fn apply_team_row_snapshot_and_mode(rows: &mut [TeamRow], snap: Option<&Repo
         if is_demo {
             r.computer = Some("mac-mini".to_string());
         }
-        if r.current {
-            if let Some(d) = snap_dirty {
+        if r.current
+            && let Some(d) = snap_dirty {
                 r.dirty_count = Some(d);
                 r.conflict = snap_conflict;
             }
-        }
     }
 }
 
@@ -4164,14 +4157,6 @@ rename to new.txt
     }
 
     #[test]
-    fn the_soon_line_picks_the_topic_particle() {
-        assert_eq!(soon_line("브랜치"), "브랜치는 준비 중입니다");
-        assert_eq!(soon_line("브랜치 목록"), "브랜치 목록은 준비 중입니다");
-        assert_eq!(soon_line("커밋"), "커밋은 준비 중입니다");
-        assert_eq!(soon_line("저장소 정보"), "저장소 정보는 준비 중입니다");
-    }
-
-    #[test]
     fn check_glyphs_differ() {
         let g = [Check::Off, Check::Partial, Check::On].map(check_glyph);
         assert!(g[0] != g[1] && g[1] != g[2] && g[0] != g[2]);
@@ -4294,7 +4279,6 @@ rename to new.txt
         assert_eq!(section_count(Section::Branches, Some(&snap)), Some(2));
         assert_eq!(section_count(Section::Stash, Some(&snap)), None, "no stash read yet");
         assert_eq!(section_count_with_stash(Section::Stash, Some(&snap), Some(2)), Some(2));
-        assert_eq!(SOON, "준비 중입니다");
     }
 
     // ---- NFR-L4 ----
@@ -4352,19 +4336,27 @@ rename to new.txt
         assert_eq!(load_from(Err(not_repo)), Load::NotRepo);
         let down = ApiError::Peer("refused".into());
         assert!(matches!(load_from(Err(down)), Load::Unavailable(_)));
-        // Any other answer of the node is a failure with its message, not "준비 중입니다".
+        // Any other answer of the node is a failure with its message.
         let boom = ApiError::Status { status: 500, message: "boom".into(), code: None };
         let failed = load_from(Err(boom));
         assert!(matches!(&failed, Load::Failed(t) if t.contains("boom")), "{failed:?}");
-        assert_ne!(failed.note(), Some(soon_line("저장소 정보")));
+        assert_ne!(failed.note().as_deref(), Some(UNREACHABLE_NOTE));
         let busy = ApiError::Status { status: 409, message: "병합 중이라 차이를 읽지 못했습니다: x".into(), code: None };
         assert_eq!(load_from(Err(busy)), Load::Failed("병합 중이라 차이를 읽지 못했습니다: x".into()));
         assert!(matches!(load_from(Err(ApiError::Decode("bad".into()))), Load::Failed(_)));
         assert!(Load::Loading.snapshot().is_none());
-        assert_eq!(Load::Unavailable("x".into()).note(), Some(soon_line("저장소 정보")));
         assert!(Load::NotRepo.note().unwrap().contains("저장소가 아닙니다"));
         assert_eq!(Load::Ready(RepoSnapshot::default()).note(), None);
-        assert_eq!(SOON, "준비 중입니다");
+    }
+
+    #[test]
+    fn fr_l19_3_unreachable_server_says_so() {
+        let note = load_from(Err(ApiError::Peer("refused".into()))).note().unwrap();
+        assert_eq!(note, UNREACHABLE_NOTE);
+        for load in [Load::Loading, Load::NotRepo, Load::Unavailable("x".into()), Load::Failed("오류입니다".into())] {
+            let n = load.note().unwrap();
+            assert!(!n.contains("준비 중"), "{load:?} says {n}");
+        }
     }
 
     #[test]
@@ -5622,12 +5614,14 @@ rename to new.txt
     #[test]
     fn fr_l19_team_real_mode_snapshot_and_pr_fallback_rules() {
         let b = branches_of(&[("feat/x", false, Some("/w/x")), ("main", true, Some("/r"))]);
-        let mut snap = RepoSnapshot::default();
-        snap.changes = vec![
-            FileDiff { path: "a.rs".into(), old_path: None, status: FileStatus::Modified, binary: false, mode: None, hunks: vec![] },
-            FileDiff { path: "b.rs".into(), old_path: None, status: FileStatus::Added, binary: false, mode: None, hunks: vec![] },
-        ];
-        snap.conflicts = vec!["a.rs".into()];
+        let snap = RepoSnapshot {
+            changes: vec![
+                FileDiff { path: "a.rs".into(), old_path: None, status: FileStatus::Modified, binary: false, mode: None, hunks: vec![] },
+                FileDiff { path: "b.rs".into(), old_path: None, status: FileStatus::Added, binary: false, mode: None, hunks: vec![] },
+            ],
+            conflicts: vec!["a.rs".into()],
+            ..Default::default()
+        };
 
         // 1. Real mode (is_demo == false) with loaded snapshot and shared PR fallback while team_pr_load is Loading:
         //    - current worktree ("main") gets dirty_count = Some(2), conflict = true, computer = None ("알 수 없음")

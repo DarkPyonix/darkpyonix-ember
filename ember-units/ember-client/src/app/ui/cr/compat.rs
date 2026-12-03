@@ -9,9 +9,6 @@
 
 #![allow(non_snake_case)]
 
-#![allow(non_snake_case)]
-
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, TextOverflow, TypeRole};
 use crate::core::LauncherStatus;
@@ -89,15 +86,15 @@ pub fn StatusIndicator(status: LauncherStatus) {
     { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Xs, alignment = Alignment::CenterStart, content = || match status {
         LauncherStatus::Running => {
             Spinner(12.0);
-            Txt(&label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
+            Txt(label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
         }
-        LauncherStatus::WaitingForApproval => Badge(&label, Tone::Warning),
+        LauncherStatus::WaitingForApproval => Badge(label, Tone::Warning),
         LauncherStatus::FinishedUnread => {
             Dot(Tone::Accent);
-            Txt(&label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
+            Txt(label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
         }
-        LauncherStatus::Failed => Badge(&label, Tone::Error),
-        _ => Txt(&label, TypeRole::Caption, Some(Paint::Role(ColorRole::OnSurfaceVariant)), None, None, None, None),
+        LauncherStatus::Failed => Badge(label, Tone::Error),
+        _ => Txt(label, TypeRole::Caption, Some(Paint::Role(ColorRole::OnSurfaceVariant)), None, None, None, None),
     }) };
 }
 
@@ -234,12 +231,11 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
     };
 
     for line in text.lines() {
-        if let Some(ref mut state) = fence {
-            if !is_closing_fence(line, state.ch, state.len) {
+        if let Some(ref mut state) = fence
+            && !is_closing_fence(line, state.ch, state.len) {
                 state.lines.push(line);
                 continue;
             }
-        }
         if let Some(done) = fence.take() {
             blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n") });
             continue;
@@ -293,7 +289,8 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
 /// Conversation text rendered as structured Markdown blocks (FR-L5).
 ///
 /// The text sits in a `SelectionContainer` so it can be selected and copied (compose-rust#5).
-/// Inline formatting and syntax highlighting remain future work.
+/// Blocks are paragraphs, headings, list items and fenced code; a code block is [`CodeText`]
+/// under its language label, in the mono face and not coloured, as the mockup draws it (FR-L5).
 pub fn MessageText(text: &str, ink: Option<ColorRole>) {
     let blocks = parse_markdown_blocks(text);
     let paint_ink = ink.map(Paint::Role);
@@ -356,15 +353,14 @@ pub fn MessageText(text: &str, ink: Option<ColorRole>) {
     }) };
 }
 
-/// Code or tool output in a monospace face.
-///
-/// TODO(markdown): syntax highlighting. TODO(FR-38): read-only editor view for large outputs.
+/// Code or tool output in a monospace face, scrolled sideways when a line is wider than the
+/// card; `max_lines` cuts a long output, which the tool card expands (FR-L5).
 pub fn CodeText(text: &str, max_lines: Option<u32>, error: bool) {
     let theme = ember_theme();
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(theme.palette.surface_2))
-                .corner_radius(CORNER_SM)
+                .squircle(CORNER_SM)
                 .padding(PAD_ROW_V), {
             // `.inset` pads 12 16; the uniform 12 above plus this 4 makes the left edge 16.
             { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().fill_max_width(), {
@@ -389,7 +385,7 @@ pub fn Banner(text: &str, tone: Tone) {
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(fill))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[2]), {
             Txt(text, TypeRole::Label, Some(paint(ink)), None, None, None, None);
         }) };
@@ -425,7 +421,7 @@ mod tests {
                 matches!(m, Mutation::SetProp { value: PropertyValue::String(t), .. } if *t == s)
             })
         };
-        assert!(has(&want) && has("cargo test") && has("hi"), "{batch:?}");
+        assert!(has(want) && has("cargo test") && has("hi"), "{batch:?}");
     }
 
     #[test]

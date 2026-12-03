@@ -14,7 +14,10 @@ use std::sync::Arc;
 
 use ember_node::fs;
 use ember_node::policy::PathPolicy;
-use ember_node::proto::*;
+use ember_node::fs::{
+    FileKind, GlobRequest, GrepRequest, MkdirRequest, PwriteRequest, ReadRequest, RemoveRequest, RenameRequest, SymlinkRequest,
+    WriteRequest,
+};
 
 const ROUNDS: usize = 3000;
 
@@ -79,7 +82,7 @@ fn fr_x1_read_never_returns_a_file_outside_the_root_while_a_symlink_is_swapped()
         let req = ReadRequest { path: r.root.join("d/f"), offset: 0, len: None, hash: true };
         if let Ok(resp) = fs::read(&p, &req) {
             assert_eq!(resp.data, b"inside", "a read escaped the root");
-            assert_eq!(resp.sha256.as_deref(), Some(fs::sha256_bytes(b"inside").as_str()), "the hash escaped the root");
+            assert_eq!(resp.sha256.as_deref(), Some(ember_platform::fs::sha256_bytes(b"inside").as_str()), "the hash escaped the root");
             assert!(resp.path.starts_with(&r.root), "{:?}", resp.path);
             ok += 1;
         }

@@ -9,7 +9,6 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{mutable_state_of, remember_with_key};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ButtonVariant, SpaceRole};
 
@@ -44,7 +43,7 @@ pub fn ConnectionBannerView(text: &str, tone: Tone) {
                 .fill_max_width()
                 .height(48.0)
                 .background(paint(fill))
-                .corner_radius(CORNER_MD), {
+                .squircle(CORNER_MD), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[3])) };
             super::shell::NavIcon(super::shell::ICON_INFO_SVG, ink.to_argb(), 18.0);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
@@ -142,10 +141,10 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             ];
             let expanded = menu_open.get();
             let (dismiss, toggle, rename_open, title_state) = (
-                menu_open.clone(),
-                menu_open.clone(),
-                renaming.clone(),
-                new_title.clone(),
+                menu_open,
+                menu_open,
+                renaming,
+                new_title,
             );
             let (id, title) = (row.id.clone(), row.title.clone());
             PopoverMenu(
@@ -188,10 +187,10 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
 
     // FR-L9 rename, on the main server: pre-filled with the session's current title so the user
     // edits it directly; an empty entry leaves the title as it is.
-    let dismiss = renaming.clone();
+    let dismiss = renaming;
     EmberSheet("세션 이름 변경", renaming.get(), move || dismiss.set(false), None, || {
         { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
-            let (title, submit_open, id) = (new_title.clone(), renaming.clone(), row.id.clone());
+            let (title, submit_open, id) = (new_title, renaming, row.id.clone());
             EmberField(FieldOptions {
                 fill_max_width: true,
                 placeholder: row.title.clone(),
@@ -205,9 +204,9 @@ pub fn SessionRowWith(row: &SessionRow, menu_start_open: bool) {
             });
         }) };
         SheetFooter(|| {
-            let cancel = renaming.clone();
+            let cancel = renaming;
             AppButton("취소", None, ButtonKind::Default, true, true, false, move || cancel.set(false));
-            let (done, title, id) = (renaming.clone(), new_title.clone(), row.id.clone());
+            let (done, title, id) = (renaming, new_title, row.id.clone());
             AppButton("변경", None, ButtonKind::Primary, true, true, false, move || {
                 rename(id.clone(), title.get_untracked());
                 done.set(false);
@@ -414,7 +413,19 @@ mod tests {
             status: LauncherStatus::Running,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         }
+    }
+
+    /// FR-L42: the session list holds 에이전트 conversations only, so its rows carry no badge
+    /// (the badge is in the conversation's top bar).
+    #[test]
+    fn fr_l42_the_list_row_has_no_chat_mode_badge() {
+        let prod = include_str!("launcher.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!prod.contains("ChatBadge"));
+        assert!(meta_line(&row()).starts_with("claude-code"));
+        assert_eq!(crate::core::wire::ChatMode::Knowledge.label(), "지식");
+        assert_eq!(crate::core::wire::ChatMode::Agent.label(), "에이전트");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::core::transcript::{Transcript, TranscriptItem};
 use crate::core::wire::{ForkInfo, ForkOrigin, MentionCandidate, TurnOutcome, SearchHit, SessionStatus, TaskStatus, TeamRole, TeamTask, TeamView};
 use crate::core::LauncherStatus;
 
-use crate::app::server::{Account, ChatGptAccount, ComputerStatus};
+use crate::core::api::{Account, ChatGptAccount, ComputerStatus};
 
 // ---- status ------------------------------------------------------------------------------------
 
@@ -237,6 +237,8 @@ pub struct SessionRow {
     pub status: LauncherStatus,
     pub pinned: bool,
     pub archived: bool,
+    /// 지식 or 에이전트 (FR-S19); the list shows it (FR-L42).
+    pub chat_mode: crate::core::wire::ChatMode,
 }
 
 /// Labels for account ids (`label (agent)`), from `GET /accounts`.
@@ -259,6 +261,9 @@ pub fn chatgpt_usage_line(a: &ChatGptAccount) -> String {
     }
     parts.join(" | ")
 }
+
+/// The strip under the top bar of a 지식 conversation (FR-L42, mockup `kstrip`).
+pub const KNOWLEDGE_STRIP: &str = "지식 대화: 프로젝트의 지식으로 쌓이고, 프로젝트 검색이 RAG처럼 찾아 줍니다.";
 
 /// What a session row needs from the outside world besides [`State`].
 pub struct RowContext<'a> {
@@ -287,8 +292,33 @@ pub fn session_row(state: &State, id: &str, cx: &RowContext<'_>) -> Option<Sessi
         status: v.status,
         pinned: r.pinned,
         archived: r.archived,
+        chat_mode: r.chat_mode,
     })
 }
+
+/// One row of the project screen's 지식 card (FR-L42): the conversation and its last message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeRow {
+    pub id: String,
+    pub title: String,
+    pub last: String,
+}
+
+/// The 지식 conversations of `project`, newest first, each with its last message.
+pub fn knowledge_rows(state: &State, project: &str) -> Vec<KnowledgeRow> {
+    state
+        .knowledge(project)
+        .into_iter()
+        .map(|r| KnowledgeRow {
+            id: r.id.clone(),
+            title: r.title.clone(),
+            last: state.transcript(&r.id).and_then(preview).unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The 지식 card's empty text (mockup `projKnowledge`).
+pub const KNOWLEDGE_EMPTY: &str = "아직 지식 대화가 없습니다. 홈에서 지식으로 시작하면 여기에 쌓입니다.";
 
 /// All active (non-archived) projects, most recently active first, with their status summary.
 /// Archived sessions do not count toward a project's badges.
@@ -417,11 +447,16 @@ pub fn merge_computers(previous: &[Computer], fresh: &[ComputerStatus]) -> Vec<C
                 Some(false) => Reachability::Offline,
                 None => old.map(|o| o.reachability).unwrap_or(Reachability::Unknown),
             };
+            // A probe that answered carries what the node announced (FR-X10a); otherwise the
+            // last answer stays.
+            let probed = c.reachable == Some(true);
             Computer {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 reachability,
                 projects: old.map(|o| o.projects.clone()).unwrap_or_default(),
+                os: if probed { c.os_text() } else { old.and_then(|o| o.os.clone()) },
+                kinds: if probed { c.kinds.clone() } else { old.map(|o| o.kinds.clone()).unwrap_or_default() },
             }
         })
         .collect()
@@ -711,6 +746,23 @@ pub fn task_line(t: &TeamTask) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-L42: the project's 지식 card rows are its 지식 conversations, newest first, none of
+    /// the 에이전트 ones.
+    #[test]
+    fn fr_l42_knowledge_rows_are_the_projects_knowledge_conversations() {
+        use crate::core::wire::ChatMode;
+        let mut k = rec("k1", "p", SessionStatus::Idle, 7);
+        k.chat_mode = ChatMode::Knowledge;
+        k.title = "릴리스 노트".into();
+        let mut state = State::new();
+        state.apply(Input::SessionsLoaded(vec![rec("a1", "p", SessionStatus::Idle, 9), k]));
+        let rows = knowledge_rows(&state, "p");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id.as_str(), rows[0].title.as_str()), ("k1", "릴리스 노트"));
+        assert!(knowledge_rows(&state, "other").is_empty());
+        assert_eq!(KNOWLEDGE_EMPTY, "아직 지식 대화가 없습니다. 홈에서 지식으로 시작하면 여기에 쌓입니다.");
+    }
     use crate::core::state::Input;
     use crate::core::wire::{AgentEvent, Project, Push, SessionRecord, SessionStatus, StoredEvent, TurnOutcome};
     use serde_json::json;
@@ -732,6 +784,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            chat_mode: crate::core::wire::ChatMode::Agent,
         }
     }
 
@@ -769,7 +822,7 @@ mod tests {
 
     #[test]
     fn fr_u4_usage_line_shows_the_weekly_cap() {
-        use crate::app::server::WeeklyCap;
+        use crate::core::api::WeeklyCap;
         let mut a = ChatGptAccount {
             id: "g".into(),
             label: "me".into(),
@@ -892,6 +945,7 @@ mod tests {
         s.apply(Input::Push(Push::Event {
             status: SessionStatus::Finished,
             event: StoredEvent { session_id: "a".into(), seq: 1, at: 1, event: AgentEvent::TurnEnded { outcome: TurnOutcome::Completed } },
+            activity: None,
         }));
         let al = HashMap::new();
         assert_eq!(project_cards(&s)[0].summary.unread, 1);
@@ -905,11 +959,14 @@ mod tests {
         let fresh = |r: Option<bool>| ComputerStatus {
             id: "c1".into(),
             name: "studio".into(),
-            url: String::new(),
             local: false,
             peer: None,
             reachable: r,
             error: None,
+            os: None,
+            os_name: None,
+            os_version: None,
+            kinds: Vec::new(),
         };
         let first = merge_computers(&[], &[fresh(None)]);
         assert_eq!(first[0].reachability, Reachability::Unknown);
@@ -917,6 +974,25 @@ mod tests {
         assert_eq!(probed[0].reachability, Reachability::Offline);
         let unprobed = merge_computers(&probed, &[fresh(None)]);
         assert_eq!(unprobed[0].reachability, Reachability::Offline, "an offline computer keeps its last-known state");
+    }
+
+    #[test]
+    fn fr_x10a_a_probe_brings_the_os_and_kinds_and_an_unanswered_one_keeps_them() {
+        let status = |reachable: Option<bool>, name: Option<&str>| -> ComputerStatus {
+            serde_json::from_value(serde_json::json!({
+                "id": "c1", "name": "pi", "url": "", "local": false, "reachable": reachable,
+                "os": "linux", "os_name": name, "os_version": "24.04", "kinds": ["common_agent"]
+            }))
+            .unwrap()
+        };
+        let up = merge_computers(&[], &[status(Some(true), Some("Ubuntu"))]);
+        assert_eq!(up[0].os.as_deref(), Some("Ubuntu 24.04"));
+        assert_eq!(up[0].kinds, vec!["common_agent".to_string()]);
+        let quiet: ComputerStatus =
+            serde_json::from_value(serde_json::json!({"id": "c1", "name": "pi", "url": "", "local": false, "reachable": null})).unwrap();
+        let kept = merge_computers(&up, &[quiet]);
+        assert_eq!(kept[0].os.as_deref(), Some("Ubuntu 24.04"), "an unprobed list keeps the last answer");
+        assert_eq!(status(Some(true), None).os_text().as_deref(), Some("linux"));
     }
 
     #[test]

@@ -929,6 +929,7 @@ impl A2a {
             cwd: leader.cwd.clone().into(),
             model: None,
             title,
+            chat_mode: crate::store::ChatMode::Agent,
         })
         .map_err(|e| match e {
             crate::members::CreateMemberError::Member(e) => A2aError::BadRequest(e.to_string()),

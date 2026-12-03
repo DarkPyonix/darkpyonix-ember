@@ -67,11 +67,10 @@ pub enum SaveTrigger {
 /// file changed on disk (the person chooses first, as Code-OSS's save conflict) or was deleted (an
 /// auto-save does not bring a deleted file back) is left alone.
 pub fn should_auto_save(mode: AutoSave, trigger: SaveTrigger, dirty: bool, external: Option<ExternalChange>) -> bool {
-    let wanted = match (mode, trigger) {
-        (AutoSave::AfterDelay, SaveTrigger::Delay) => true,
-        (AutoSave::OnFocusChange, SaveTrigger::FocusChange) => true,
-        _ => false,
-    };
+    let wanted = matches!(
+        (mode, trigger),
+        (AutoSave::AfterDelay, SaveTrigger::Delay) | (AutoSave::OnFocusChange, SaveTrigger::FocusChange)
+    );
     wanted && dirty && external.is_none()
 }
 
@@ -454,14 +453,12 @@ pub mod view {
         compare: Signal<Option<CompareView>>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-        static TIMER: RefCell<AutoSaveTimer> = RefCell::new(AutoSaveTimer::default());
-        /// The tab that was current on the last render, for onFocusChange.
-        static LAST_CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// The host's reconnect count the window has already acted on.
-        static RECONNECTS_SEEN: Cell<u64> = const { Cell::new(0) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    static TIMER: crate::app::open_editors::PerWindow<RefCell<AutoSaveTimer>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(AutoSaveTimer::default()));
+    /// The tab that was current on the last render, for onFocusChange.
+    static LAST_CURRENT: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The host's reconnect count the window has already acted on.
+    static RECONNECTS_SEEN: crate::app::open_editors::PerWindow<Cell<u64>> = crate::app::open_editors::PerWindow::new(|| Cell::new(0));
 
     fn ui() -> Ui {
         UI.with(|cell| {
@@ -527,11 +524,11 @@ pub mod view {
             return;
         }
         let seq = TIMER.with(|t| t.borrow_mut().edited(path));
-        let (state, mut revision, path) = (s.host.state.clone(), s.revision, path.to_owned());
+        let (state, revision, path) = (s.host.state.clone(), s.revision, path.to_owned());
         crate::app::services::services().rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(AUTO_SAVE_DELAY_MS)).await;
             state.lock().unwrap().autosave_due.push((path, seq));
-            *revision.write() += 1;
+            crate::app::editor_host::redraw(revision);
         });
     }
 
@@ -569,22 +566,18 @@ pub mod view {
             if !TIMER.with(|t| t.borrow_mut().fire(&path, seq)) || connection_lost(s) {
                 continue;
             }
-            if let Some((_, _, dirty, external)) = doc_state(s, &path) {
-                if should_auto_save(mode, SaveTrigger::Delay, dirty, external) {
+            if let Some((_, _, dirty, external)) = doc_state(s, &path)
+                && should_auto_save(mode, SaveTrigger::Delay, dirty, external) {
                     send_save(s, &path);
                 }
-            }
         }
         let previous = LAST_CURRENT.with(|l| l.replace(current.map(str::to_owned)));
-        if let Some(previous) = previous.filter(|p| Some(p.as_str()) != current) {
-            if !connection_lost(s) {
-                if let Some((_, _, dirty, external)) = doc_state(s, &previous) {
-                    if should_auto_save(mode, SaveTrigger::FocusChange, dirty, external) {
+        if let Some(previous) = previous.filter(|p| Some(p.as_str()) != current)
+            && !connection_lost(s)
+                && let Some((_, _, dirty, external)) = doc_state(s, &previous)
+                    && should_auto_save(mode, SaveTrigger::FocusChange, dirty, external) {
                         send_save(s, &previous);
                     }
-                }
-            }
-        }
         if let Some((path, result)) = compare {
             let mut sig = ui().compare;
             let waiting = matches!(sig.read().as_ref(), Some(CompareView::Loading { path: p }) if *p == path);

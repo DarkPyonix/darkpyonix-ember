@@ -5,7 +5,11 @@
 //! project browser (FR-R3, `crate::browser::agent`), so Claude Code receives it in
 //! `--mcp-config`, Codex as `-c mcp_servers.<name>.…` overrides and Antigravity in its session
 //! root's `mcp_config.json`. A server applies to every project (`scope: "all"`) or to one
-//! (`"project:<name>"`), and can be switched off without deleting it.
+//! (`"project:<name>"`), and can be switched off without deleting it. Within its scope, a session
+//! gets it behind the Ember MCP gateway ([`gateway`], `ember-a2a mcp gateway`), whatever its
+//! Tools access (FR-S14, `crate::api::tools::access`): the gateway asks the server ([`calls`])
+//! before each tool call, which reads the access for the session's project, agent kind and
+//! session at that moment, so any access change reaches a running agent's next call.
 //!
 //! # Secrets
 //!
@@ -13,13 +17,16 @@
 //! value is treated as a secret:
 //! - sealed at rest with the server key (`accounts::secrets::SecretBox`), bound to the row;
 //! - never returned: [`McpEntry`] carries the variable names only (`env_keys`);
-//! - never on an agent's command line: Claude Code reads it from a private `0600` config file,
+//! - never on an agent's command line: the gateway gets it in its environment and passes it to the
+//!   server it starts; Claude Code reads it from a private `0600` config file,
 //!   Codex from its process environment through `env_vars`, Antigravity from a private `0600`
 //!   `mcp_config.json` in its `0700` session root (see the adapters);
 //! - never logged (`McpServer`'s `Debug` prints names only) and never an event, so it cannot
 //!   reach a transcript or the push channel.
 
 pub mod api;
+pub mod calls;
+pub mod gateway;
 pub mod schema;
 
 use std::collections::BTreeMap;
@@ -168,15 +175,36 @@ pub fn validate_name(name: &str) -> Result<(), McpError> {
     Ok(())
 }
 
-/// A portable environment variable name. The error never contains a value.
+/// A portable environment variable name, and not one the gateway owns
+/// ([`gateway::GATEWAY_ENV`]). The error never contains a value.
 pub fn validate_env_key(key: &str) -> Result<(), McpError> {
     let mut chars = key.chars();
     let ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(McpError::BadRequest(format!("environment variable name {key:?} is not valid")))
+    if !ok {
+        return Err(McpError::BadRequest(format!("environment variable name {key:?} is not valid")));
+    }
+    if gateway::GATEWAY_ENV.contains(&key) {
+        return Err(McpError::BadRequest(format!("environment variable name {key:?} is reserved for Ember")));
+    }
+    Ok(())
+}
+
+/// What a session's agent needs to run the gateway, from its start request's environment: the
+/// `ember-a2a` binary, the server's URL and the session's runtime token (made by the A2A start
+/// hook, `crate::a2a`). No `Debug`: the token is a secret.
+pub struct GatewayEnv {
+    pub cli: String,
+    pub url: String,
+    pub token: String,
+}
+
+impl GatewayEnv {
+    /// `EMBER_A2A_BIN`, `EMBER_URL` and `EMBER_RUNTIME_TOKEN` of `env` (the last non-empty value
+    /// of each), or `None` when one is missing.
+    pub fn from_start_env(env: &[(String, String)]) -> Option<GatewayEnv> {
+        let value = |name: &str| env.iter().rev().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.clone());
+        Some(GatewayEnv { cli: value("EMBER_A2A_BIN")?, url: value("EMBER_URL")?, token: value("EMBER_RUNTIME_TOKEN")? })
     }
 }
 
@@ -195,6 +223,10 @@ fn aad(id: &str) -> Vec<u8> {
 pub struct McpRegistry {
     store: Arc<Store>,
     secrets: SecretBox,
+    /// Bumped on every change that can change a server's mode for a session (its Tools access,
+    /// its switch, its scope, its removal): a call held for approval reads the mode again
+    /// ([`calls`], FR-S14).
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at";
@@ -226,7 +258,18 @@ impl McpRegistry {
     }
 
     pub fn with_secrets(store: Arc<Store>, secrets: SecretBox) -> Arc<McpRegistry> {
-        Arc::new(McpRegistry { store, secrets })
+        Arc::new(McpRegistry { store, secrets, changes: tokio::sync::watch::channel(0).0 })
+    }
+
+    /// Something that can change a server's mode for a session changed: the Tools access of an
+    /// MCP server (`crate::api::tools`), or this registry's switch, scope or entries.
+    pub fn access_changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Wakes on each [`McpRegistry::access_changed`] after this call.
+    pub fn watch_access(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Give every agent process this registry's servers (a start-config hook).
@@ -384,6 +427,7 @@ impl McpRegistry {
              WHERE id = ?1",
             params![id, name, patch.command, conn_args, patch.enabled, scope, now],
         )?;
+        self.access_changed();
         self.get(id)
     }
 
@@ -392,19 +436,45 @@ impl McpRegistry {
         if n == 0 {
             return Err(McpError::NotFound(id.to_string()));
         }
+        self.access_changed();
         Ok(())
     }
 
-    /// The enabled servers that apply to `project`, with their environment, as the adapters
-    /// take them. A server whose environment cannot be decrypted is left out (logged by name).
-    pub fn servers_for(&self, project: &str) -> anyhow::Result<Vec<McpServer>> {
+    /// The enabled registry entry `id` and its effective mode for the session `rec`, when its
+    /// `scope` covers the session's project; `None` when it is gone, off or out of scope. Read at
+    /// each start and at each tool call (FR-S14), so a change applies to the next one.
+    pub(crate) fn mode_for(
+        &self,
+        id: &str,
+        rec: &SessionRecord,
+    ) -> anyhow::Result<Option<(McpEntry, crate::api::tools::access::AccessMode)>> {
+        use crate::api::tools::access::{self, ToolKind};
+
+        let entry = match self.get(id) {
+            Ok(e) => e,
+            Err(McpError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(anyhow::anyhow!("{e:#}")),
+        };
+        let applies = McpScope::parse(&entry.scope).map(|s| s.applies_to(&rec.project)).unwrap_or(false);
+        if !entry.enabled || !applies {
+            return Ok(None);
+        }
+        let policy = access::read(&self.store.conn(), ToolKind::Mcp, &entry.id)?;
+        let mode = policy.effective(&rec.project, rec.agent.as_str(), &rec.id);
+        Ok(Some((entry, mode)))
+    }
+
+    /// The servers a session starts with, as the adapters take them: each enabled server whose
+    /// `scope` covers the session's project, behind the gateway
+    /// (`<ember-a2a> mcp gateway <id> -- <command> <args...>`) under the server's own name, with
+    /// the server's environment and the gateway's `EMBER_URL` and `EMBER_RUNTIME_TOKEN`. Its Tools
+    /// access (FR-S14) is not read here: deny included, the gateway applies it at each call, so a
+    /// change from deny to allow reaches the running agent too. A server whose environment cannot
+    /// be decrypted is left out (logged by name).
+    pub fn servers_for(&self, rec: &SessionRecord, gateway: &GatewayEnv) -> anyhow::Result<Vec<McpServer>> {
         let mut out = Vec::new();
         for e in self.list()? {
-            if !e.enabled {
-                continue;
-            }
-            let applies = McpScope::parse(&e.scope).map(|s| s.applies_to(project)).unwrap_or(false);
-            if !applies {
+            if self.mode_for(&e.id, rec)?.is_none() {
                 continue;
             }
             let env = match self.env_of(&e.id) {
@@ -414,25 +484,45 @@ impl McpRegistry {
                     continue;
                 }
             };
+            let mut env: Vec<(String, String)> = env.into_iter().collect();
+            env.push(("EMBER_URL".to_string(), gateway.url.clone()));
+            env.push(("EMBER_RUNTIME_TOKEN".to_string(), gateway.token.clone()));
+            let mut args = vec!["mcp".to_string(), gateway::SUBCOMMAND.to_string(), e.id.clone(), "--".to_string(), e.command];
+            args.extend(e.args);
             out.push(McpServer {
                 name: e.name,
-                command: e.command,
-                args: e.args,
+                command: gateway.cli.clone(),
+                args,
                 startup_timeout_secs: None,
                 always_load: false,
-                env: env.into_iter().collect(),
+                env,
             });
         }
         Ok(out)
     }
 
-    /// Add the registry's servers for the session's project to `req`, after whatever earlier
-    /// hooks added (the project browser). A name already present is not added twice.
+    /// Add the registry's servers for the session (`servers_for`) to `req`, after whatever
+    /// earlier hooks added (the project browser). A name already present is not added twice.
+    /// Each added server gets the allow rule `mcp__<name>__*`: Ember decides every call of it, so
+    /// a harness that asks for MCP tools by itself (Claude Code's `--allowedTools`) does not ask
+    /// a second time.
+    /// Without the gateway's environment (no `ember-a2a`, no runtime token) nothing is added: a
+    /// server attached without the gateway would escape the session's Tools access.
     pub fn configure_start(&self, rec: &SessionRecord, req: &mut StartRequest) -> anyhow::Result<()> {
-        for server in self.servers_for(&rec.project)? {
+        let Some(gateway) = GatewayEnv::from_start_env(&req.env) else {
+            if !self.list()?.is_empty() {
+                tracing::warn!(session = %rec.id, "registry MCP servers not attached: the MCP gateway needs ember-a2a and a runtime token for this session");
+            }
+            return Ok(());
+        };
+        for server in self.servers_for(rec, &gateway)? {
             if req.mcp_servers.iter().any(|s| s.name == server.name) {
                 tracing::warn!(mcp = %server.name, session = %rec.id, "MCP server name already in use for this session; registry entry skipped");
                 continue;
+            }
+            let rule = format!("mcp__{}__*", server.name);
+            if !req.allowed_tools.contains(&rule) {
+                req.allowed_tools.push(rule);
             }
             req.mcp_servers.push(server);
         }
@@ -529,11 +619,41 @@ mod tests {
         let rec = store.create_session("acme", AgentKind::ClaudeCode, "/tmp", None, "t").unwrap();
         let mut req = StartRequest::default();
         req.mcp_servers.push(McpServer { name: "ember-browser".into(), command: "npx".into(), ..Default::default() });
+        // No gateway environment: nothing from the registry is attached.
+        reg.start_config_hook()(&rec, &mut req).unwrap();
+        assert_eq!(req.mcp_servers.len(), 1);
+
+        req.env = vec![
+            ("EMBER_A2A_BIN".into(), "/opt/ember/ember-a2a".into()),
+            ("EMBER_URL".into(), "http://127.0.0.1:8740".into()),
+            ("EMBER_RUNTIME_TOKEN".into(), "rt-1".into()),
+        ];
         reg.start_config_hook()(&rec, &mut req).unwrap();
         let names: Vec<&str> = req.mcp_servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["ember-browser", "acme-only", "everywhere"]);
         let every = req.mcp_servers.iter().find(|s| s.name == "everywhere").unwrap();
-        assert_eq!(every.env, [("TOKEN".to_string(), "t-1".to_string())]);
+        let id = reg.list().unwrap().into_iter().find(|e| e.name == "everywhere").unwrap().id;
+        assert_eq!(every.command, "/opt/ember/ember-a2a");
+        assert_eq!(every.args, ["mcp", "gateway", id.as_str(), "--", "/usr/local/bin/mcp", "--stdio"]);
+        assert_eq!(
+            every.env,
+            [
+                ("TOKEN".to_string(), "t-1".to_string()),
+                ("EMBER_URL".to_string(), "http://127.0.0.1:8740".to_string()),
+                ("EMBER_RUNTIME_TOKEN".to_string(), "rt-1".to_string()),
+            ]
+        );
         assert!(!format!("{req:?}").contains("t-1"), "Debug never prints values");
+        // Ember decides every call of these servers: the harness gets one allow rule per server.
+        assert_eq!(req.allowed_tools, ["mcp__acme-only__*", "mcp__everywhere__*"]);
+    }
+
+    #[test]
+    fn fr_s14_the_gateway_variables_are_reserved() {
+        let (_, reg) = registry();
+        for key in crate::mcp::gateway::GATEWAY_ENV {
+            let err = reg.add(new("x", "all", &[(key, "v")])).err().unwrap();
+            assert!(matches!(err, McpError::BadRequest(_)), "{key}");
+        }
     }
 }

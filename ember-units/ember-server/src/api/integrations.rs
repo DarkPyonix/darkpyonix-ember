@@ -2,7 +2,7 @@
 //!
 //! The server lists the projects, takes each project's repository (the working directory of its
 //! newest unarchived session, the way the git relay does; a project without one is skipped), asks
-//! that session's computer for `POST /git/github` once per distinct (computer, directory), and
+//! that session's computer for GitHub work once per distinct (computer, directory), and
 //! aggregates:
 //!
 //! ```text
@@ -36,7 +36,7 @@ use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::git::{local_call, new_local};
+use ember_network::work::git::{GitOperation, Request};
 use crate::computers::{Computers, LOCAL};
 use crate::session::Sessions;
 
@@ -59,7 +59,6 @@ const NO_REPO: &str = "저장소가 있는 프로젝트가 없습니다";
 struct State_ {
     sessions: Arc<Sessions>,
     computers: Arc<Computers>,
-    local: Arc<std::sync::Mutex<Option<Router>>>,
     ttl: Duration,
     fail_ttl: Duration,
     deadline: Duration,
@@ -86,7 +85,6 @@ pub fn router_with_limits(sessions: Arc<Sessions>, computers: Arc<Computers>, tt
     Router::new().route("/api/integrations/github", get(github)).with_state(State_ {
         sessions,
         computers,
-        local: new_local(),
         ttl,
         fail_ttl,
         deadline,
@@ -260,31 +258,24 @@ async fn refresh(s: &State_) -> anyhow::Result<(Value, bool)> {
 }
 
 async fn call_node(s: &State_, computer_id: &str, cwd: &str) -> Outcome {
-    let body = json!({ "repo": cwd });
-    let path = "/git/github";
-    let result: Result<(u16, Vec<u8>), String> = if computer_id == LOCAL {
-        local_call(&s.local, path, &body).await.map_err(|e| format!("{e:#}"))
-    } else {
-        match s.computers.client(computer_id) {
-            Ok(c) => c.post_raw(path, &body).await.map_err(|e| format!("computer {computer_id}: {e}")),
-            Err(e) => Err(format!("{e:#}")),
-        }
-    };
+    let result = async {
+        let request = Request::new(GitOperation::Github, cwd.into(), json!({}))
+            .map_err(|e| e.to_string())?;
+        let client = s.computers.work(computer_id).map_err(|e| format!("{e:#}"))?;
+        client.git(request).await.map_err(|e| format!("computer {computer_id}: {e}"))
+    }.await;
     match result {
-        Ok((200, bytes)) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) => Outcome::Summary(v),
-            Err(e) => Outcome::Failed(format!("노드의 응답을 읽지 못했습니다: {e}")),
-        },
-        Ok((409, bytes)) => {
-            let text = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_default();
+        Ok((200, value)) => Outcome::Summary(value),
+        Ok((409, value)) => {
+            let text = value["error"].as_str().unwrap_or_default();
             if text.contains("gh") && text.contains("설치") {
                 Outcome::NotInstalled
             } else {
                 Outcome::Failed(text.chars().take(200).collect())
             }
         }
-        Ok((status, bytes)) => {
-            let text = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| format!("노드가 {status}로 답했습니다"));
+        Ok((status, value)) => {
+            let text = value["error"].as_str().map(String::from).unwrap_or_else(|| format!("노드가 {status}로 답했습니다"));
             Outcome::Failed(text.chars().take(200).collect())
         }
         Err(text) => Outcome::Failed(text.chars().take(200).collect()),

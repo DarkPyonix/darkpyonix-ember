@@ -27,12 +27,12 @@ use crate::app::ui::monitor::{
     empty_text, health_score, power_text, process_footer, score_tone, seed_demo_feed,
     sparkline_svg, status_badges, table_layout, temperature_readings, title_os,
     CORE_BARS_GAP, CORE_BARS_H, CORE_BAR_ALPHA, CORE_BAR_RADIUS, GRAPH_HEIGHT,
-    score_word, status_line, storage_line, CardView, FanMode, FeedStatus, TableLayout,
-    FAN_MODE_AVAILABLE, FAN_MODE_REASON, POLL_SECS, TOP_PROCESSES,
+    score_word, status_line, storage_line, CardView, FeedStatus, TableLayout,
+    fan_view, FanView, FANS_NONE, POLL_SECS, TOP_PROCESSES,
 };
 use super::characters::{Character, CharState};
 use super::components::{
-    Choice, ChoiceButton, EmberCard, EmberSheetSized, Label, Pill, PillTone, SheetTitle, SHEET_WIDTH_MONITOR,
+    EmberCard, EmberSheetSized, Label, Pill, PillTone, SheetTitle, SHEET_WIDTH_MONITOR,
 };
 use super::theme::*;
 use crate::app::ui::coexist::shared_ui;
@@ -231,7 +231,7 @@ fn OfflineBanner(title: &str) {
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::TopStart, space_role = SpaceRole::Sm, modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(p.red.soft))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[2]), {
             // The glyph's circle fills 18 of 24 units, so 24 px draws the mockup's 20 px mark.
             super::shell::NavIcon(super::shell::ICON_INFO_SVG, p.red.strong.to_argb(), 24.0);
@@ -251,7 +251,7 @@ fn OfflineBanner(title: &str) {
 /// A red soft notice for a failed request; the cards keep the last values.
 fn FailureNotice(detail: &str) {
     let p = ember_theme().palette;
-    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width().background(paint(p.red.soft)).corner_radius(CORNER_MD).padding(SP[2]), {
+    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().fill_max_width().background(paint(p.red.soft)).squircle(CORNER_MD).padding(SP[2]), {
             Label("지표를 읽지 못했습니다", Fs::Md, Weight::Semibold, Some(paint(p.red.strong)), Some(1));
             Label(detail, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(2));
         }) };
@@ -280,7 +280,7 @@ fn Grid(columns: usize, c: &ComputerChip, feed: &MonitorFeed, online: bool) {
                     }
                     match card {
                         Card::Status => StatusCard(c, feed, online, fill),
-                        Card::Metric(Metric::Fans) => FanCard(feed, fill),
+                        Card::Metric(Metric::Fans) => FanCard(feed, online, fill),
                         Card::Metric(Metric::Temperature) => TemperatureCard(feed, online, fill),
                         Card::Metric(m) => {
                             let badge = feed.latest().and_then(|s| metric_badge(m, s));
@@ -411,27 +411,33 @@ fn StatusCard(c: &ComputerChip, feed: &MonitorFeed, online: bool, fill: bool) {
     });
 }
 
-/// The fan card: the speed stays 준비 중입니다 and the mode control (자동, 냉각, 최대) is shown
-/// disabled with the reason, because the node neither reports fans nor sets a mode
-/// (FR-X7, TODO(#389)). The mode buttons are radio buttons to assistive technology, with 자동
-/// checked (`Choice::Radio`, compose-rust#473, v0.0.9). `Row::radio_group` (#545) moves focus
-/// between toolkit `RadioButton`s only, so the row does not claim it for pill buttons.
-fn FanCard(feed: &MonitorFeed, fill: bool) {
+/// The fan card (FR-X7c): the fastest fan's RPM with its label, the other fans below, or why
+/// there is none. No mode control: the node runs as the user and cannot set a fan mode.
+fn FanCard(feed: &MonitorFeed, online: bool, fill: bool) {
     let p = ember_theme().palette;
     let badge = feed.latest().and_then(|s| metric_badge(Metric::Fans, s));
     let header_badge: Vec<(&str, PillTone)> = badge.iter().map(|(text, tone)| (text.as_str(), PillTone::from(*tone))).collect();
     MonCard(metric_icon(Metric::Fans), Metric::Fans.title(), &header_badge, fill, || {
-        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::BottomStart, space_role = SpaceRole::Xs, {
-            Label("-", Fs::Xl4, Weight::Semibold, Some(paint(p.muted)), Some(1));
-            Label("RPM", Fs::Lg, Weight::Medium, Some(paint(p.muted)), Some(1));
-            Label(empty_text(Metric::Fans, true, FeedStatus::Live), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
-        }) };
-        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Xs, modifier = Modifier::new().fill_max_width(), {
-            for mode in FanMode::ALL {
-                ChoiceButton(mode.label(), Choice::Radio, mode == FanMode::Auto, true, FAN_MODE_AVAILABLE, || {});
+        let Some(s) = feed.latest() else {
+            Label(empty_text(Metric::Fans, online, feed.status()), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(3));
+            return;
+        };
+        match fan_view(s) {
+            FanView::None => {
+                HeroValue("-", false);
+                Label(FANS_NONE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
             }
-        }) };
-        Label(FAN_MODE_REASON, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
+            FanView::Fans { fastest_rpm, fastest_label, others } => {
+                { use ::compose_rust::ui::Row; Row!(alignment = Alignment::BottomStart, space_role = SpaceRole::Xs, {
+                    Label(&fastest_rpm.to_string(), Fs::Xl4, Weight::Semibold, None, Some(1));
+                    Label("RPM", Fs::Lg, Weight::Medium, Some(paint(p.muted)), Some(1));
+                    Label(&fastest_label, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }) };
+                for line in &others {
+                    Label(line, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                }
+            }
+        }
     });
 }
 
@@ -682,7 +688,7 @@ fn ProcessRowViewWith(row: &ProcessRow, layout: TableLayout, max_cpu: f32, mut o
                     Label(row.process.as_deref().unwrap_or(row.agent.as_str()), Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
                 } else {
                     // `.mon-pi`: 22 x 22 rounded icon tile aligned with the 22 dp member avatar.
-                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(22.0, 22.0).background(paint(p.surface_2)).corner_radius(CORNER_XS).border(1.0, paint(p.line)), {
+                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(22.0, 22.0).background(paint(p.surface_2)).squircle(CORNER_XS).border(1.0, paint(p.line)), {
                         super::shell::NavIcon(super::shell::ICON_CPU_SVG, p.muted.to_argb(), 14.0);
                     }) };
                     Label(&row.name, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
@@ -750,7 +756,6 @@ mod tests {
     use super::*;
     use compose_rust::{Host, Recomposer};
     use crate::core::state::Reachability;
-    use crate::app::ui::project::SOON;
 
     fn chip() -> ComputerChip {
         ComputerChip {
@@ -759,6 +764,7 @@ mod tests {
             reachability: Reachability::Offline,
             running: 2,
             projects: vec!["ember".into()],
+            ..Default::default()
         }
     }
 
@@ -771,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l21_the_monitor_sheet_composes_the_computer_and_says_metrics_are_not_ready() {
+    fn fr_l21_the_monitor_sheet_composes_the_computer_and_says_why_metrics_are_missing() {
         let _guard = crate::app::services::test_guard();
         let c = chip();
         let mut host = Host::new(move || {
@@ -780,7 +786,7 @@ mod tests {
         });
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         let text: String = batch.iter().map(|m| format!("{m:?}")).collect();
-        for want in ["맥미니", "오프라인", "연결이 끊겼습니다", "이름 (0)", SOON, "상태"] {
+        for want in ["맥미니", "오프라인", "연결이 끊겼습니다", "이름 (0)", "연결이 끊겨 값을 읽을 수 없습니다", "상태"] {
             assert!(text.contains(want), "missing {want}");
         }
     }
@@ -919,7 +925,7 @@ mod tests {
     }
 
     fn composed_text(f: fn()) -> String {
-        let mut host = Host::new(move || Box::new(Recomposer::new(move || f())));
+        let mut host = Host::new(move || Box::new(Recomposer::new(f)));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         batch.iter().map(|m| format!("{m:?}")).collect()
     }
@@ -933,7 +939,7 @@ mod tests {
         let text = composed_text(ui);
         // The big value is split into the number and its unit, a percent as a whole number
         // (`hero_parts`, review M1), so each is its own quoted text.
-        for want in ["\"25\"", "\"50\"", "스왑 1.0 GB / 4.0 GB", "\"40\"", "\"여유\"", "60 B 사용 \u{00B7} 60%", "\"2.0\"", "KB/s", "GPU를 읽을 수 없습니다", "프로세스 321개 실행 중입니다", "준비 중입니다", "부하 25%"] {
+        for want in ["\"25\"", "\"50\"", "스왑 1.0 GB / 4.0 GB", "\"40\"", "\"여유\"", "60 B 사용 \u{00B7} 60%", "\"2.0\"", "KB/s", "GPU를 읽을 수 없습니다", "프로세스 321개 실행 중입니다", FANS_NONE, "부하 25%"] {
             assert!(text.contains(want), "missing {want}");
         }
     }
@@ -962,19 +968,17 @@ mod tests {
         use compose_rust::PropertyKind;
         let mut target_nodes = Vec::new();
         for m in batch {
-            if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m {
-                if s.starts_with(prefix) {
+            if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m
+                && s.starts_with(prefix) {
                     target_nodes.push(*node_id);
                 }
-            }
         }
         for node_id in target_nodes {
             for m in batch {
-                if let Mutation::SetProp { node_id: nid, property: PropertyKind::MaxLines, value: PropertyValue::Integer(n) } = m {
-                    if *nid == node_id && *n == 1 {
+                if let Mutation::SetProp { node_id: nid, property: PropertyKind::MaxLines, value: PropertyValue::Integer(n) } = m
+                    && *nid == node_id && *n == 1 {
                         return true;
                     }
-                }
             }
         }
         false
@@ -1134,44 +1138,27 @@ mod tests {
     }
 
     #[test]
-    fn fr_l21_fan_mode_buttons_are_named_and_disabled_with_the_reason() {
-        use compose_rust::protocol::{Mutation, PropertyValue};
-        use compose_rust::PropertyKind;
+    fn fr_x7c_the_fan_card_draws_the_rpm_or_the_reason_and_no_mode_control() {
         let _guard = crate::app::services::test_guard();
-        let mut host = Host::new(|| Box::new(Recomposer::new(|| FanCard(&MonitorFeed::default(), false))));
-        let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
-        let text: String = batch.iter().map(|m| format!("{m:?}")).collect();
-        assert!(text.contains(FAN_MODE_REASON));
-        assert!(text.contains("준비 중입니다"));
-        assert!(text.contains("RPM"));
-        for mode in FanMode::ALL {
-            let node = batch
-                .iter()
-                .find_map(|m| match m {
-                    Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } if *s == mode.label() => {
-                        Some(*node_id)
-                    }
-                    Mutation::SetText { node_id, text, .. } if *text == mode.label() => Some(*node_id),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("no button named {}", mode.label()));
-            // The choice is Ember's pill (review r5): a disabled one has no click handler on its
-            // label or any node above it.
-            let parent = |id: u32| {
-                batch.iter().find_map(|m| match m {
-                    Mutation::Insert { parent_id, node_id, .. } if *node_id == id => Some(*parent_id),
-                    _ => None,
-                })
-            };
-            let clickable = |id: u32| {
-                batch.iter().any(|m| matches!(m, Mutation::SetProp { node_id, property: PropertyKind::OnClick, .. } if *node_id == id))
-            };
-            let mut at = Some(node);
-            while let Some(id) = at {
-                assert!(!clickable(id), "{} must be disabled", mode.label());
-                at = parent(id);
-            }
+        fn with_fans() {
+            let s: crate::core::api::MetricsSample =
+                serde_json::from_value(serde_json::json!({"at_ms": 1, "fans": [{"label": "CPU Fan", "rpm": 1180}, {"label": "Case", "rpm": 900}]})).unwrap();
+            let mut f = MonitorFeed::default();
+            f.push(s);
+            FanCard(&f, true, false);
         }
+        fn without_fans() {
+            let mut f = MonitorFeed::default();
+            f.push(serde_json::from_value(serde_json::json!({"at_ms": 1, "fan_reason": "none"})).unwrap());
+            FanCard(&f, true, false);
+        }
+        let text = composed_text(with_fans);
+        assert!(text.contains("1180") && text.contains("RPM") && text.contains("CPU Fan"), "{text}");
+        assert!(text.contains("Case \u{00B7} 900 RPM"), "{text}");
+        for gone in ["자동", "냉각", "최대", "준비 중입니다"] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+        assert!(composed_text(without_fans).contains(FANS_NONE));
     }
 
     // ---- #389: chip and OS badges, member rows and power ----
@@ -1316,7 +1303,7 @@ mod tests {
     fn fr_l21_fan_card_shows_load_chip_when_feed_has_sample() {
         let _guard = crate::app::services::test_guard();
         fn ui() {
-            FanCard(&live_feed(), false);
+            FanCard(&live_feed(), true, false);
         }
         let text = composed_text(ui);
         assert!(text.contains("\"부하 25%\""), "fan card must display CPU load chip: {text}");

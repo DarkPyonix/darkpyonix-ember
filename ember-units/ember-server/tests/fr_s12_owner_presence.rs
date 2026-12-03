@@ -78,11 +78,12 @@ struct Fx {
     app: Router,
     token: String,
     owner: Arc<Owner>,
-    dir: tempfile::TempDir,
+    /// The data dir, which holds the owner door socket: inside the repository (FR-D3a).
+    dir: ember_platform::test_support::ScratchSocketDir,
 }
 
 fn fx_with(presence: Presence) -> Fx {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ember_platform::test_support::ScratchSocketDir::new();
     let a = ServerAuth::with_token_file(dir.path(), LISTEN.parse().unwrap(), []).unwrap();
     let token = std::fs::read_to_string(auth::token_path(dir.path())).unwrap().trim().to_string();
     let owner = Owner::new(presence);
@@ -195,7 +196,7 @@ async fn fr_s12_non_owner_routes_keep_working_with_the_token() {
     }
     let cwd = f.dir.path().display().to_string();
     let got =
-        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "cwd": cwd })))
+        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": cwd })))
             .await;
     assert_eq!(got.0, StatusCode::CREATED, "{got:?}");
     let id = got.1["id"].as_str().unwrap().to_string();
@@ -219,7 +220,7 @@ async fn fr_s12_voiding_a_key_stops_future_authority_only() {
     let f = fx();
     let cwd = f.dir.path().display().to_string();
     let got =
-        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "cwd": cwd })))
+        call_with(&f.app, "POST", "/api/sessions", Some(&f.token), None, Some(json!({ "project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": cwd })))
             .await;
     assert_eq!(got.0, StatusCode::CREATED, "{got:?}");
     let id = got.1["id"].as_str().unwrap().to_string();
@@ -415,6 +416,7 @@ fn constant_path(expr: &str) -> Option<&'static str> {
         "super::oauth::CALLBACK_PATH" => Some(ember_server::chatgpt::oauth::CALLBACK_PATH),
         "JOIN_ROUTE.1" => Some(ember_server::guest_door::JOIN_ROUTE.1),
         "ENROL_REDEEM_PATH" => Some(ember_server::enrol_door::ENROL_REDEEM_PATH),
+        "CALLS_PATH" => Some(ember_server::skills::CALLS_PATH),
         _ => None,
     }
 }
@@ -1149,6 +1151,26 @@ mod door {
         let second = OwnerDoor::bind(f.dir.path(), f.owner.clone(), cfg);
         assert!(second.is_err(), "a second server on the same folder must not take the socket");
         drop(door);
+    }
+
+    /// FR-D3a: a data dir too deep for `sun_path` fails the bind with an error naming the path
+    /// and the limit, before anything is created.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_owner_door_in_a_too_deep_data_dir_names_the_limit() {
+        let f = fx();
+        let max = ember_platform::socket::max_path_len();
+        let deep = f.dir.path().join("d".repeat(max));
+        let (cfg, _) = config(Confirm::Strict, vec![], 1);
+        let err = match OwnerDoor::bind(&deep, f.owner.clone(), cfg) {
+            Ok(_) => panic!("an over-long socket path cannot bind"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let text = err.to_string();
+        assert!(text.contains(&socket_path(&deep).display().to_string()), "{text}");
+        assert!(text.contains(&format!("limit of {max} bytes")), "{text}");
+        assert!(!deep.exists());
     }
 
     /// #924: only a refused connection shows that no server listens on a socket file. A probe

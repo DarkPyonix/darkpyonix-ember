@@ -3,11 +3,11 @@
 //! Velopack installs and updates the desktop app. Three parts:
 //!
 //! - [`startup`]: Velopack's startup hook, the first thing the desktop `main` runs, so the
-//!   install, update and uninstall hooks exit before any window (also in the `--editor`
-//!   process). A downloaded update is not applied at start on its own: applying is the user's
+//!   install, update and uninstall hooks exit before any window. A downloaded update is not applied at start on its own: applying is the user's
 //!   choice (NFR-R2 (5)).
 //! - [`Updater`]: a small state machine over an [`UpdateBackend`]. The real backend is
-//!   Velopack's `UpdateManager` (desktop only); the tests use a fake one. Every call on it
+//!   Velopack's `UpdateManager` in the platform driver ([`ember_platform::self_update`],
+//!   desktop only); the tests use a fake one. Every call on it
 //!   blocks, so the app runs it on the runtime's blocking pool ([`request_check`]).
 //! - [`state_text`] and the button rules the 설정 section reads (`ui::cr::self_update`).
 //!
@@ -262,29 +262,45 @@ pub fn current() -> Option<Arc<Updater>> {
 
 /// Velopack's startup hook (NFR-R2 (1)): the first thing the desktop `main` runs. On an
 /// install, update or uninstall hook it exits the process; otherwise it returns at once, also
-/// for a build Velopack did not install.
+/// for a build Velopack did not install. The platform driver runs it
+/// ([`ember_platform::self_update::startup`]; nothing on Android and iOS).
 pub fn startup() {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    velopack::VelopackApp::build().set_auto_apply_on_startup(false).run();
+    ember_platform::self_update::startup();
 }
 
 /// The real backend for `feed`, or `None` for a build Velopack did not install (and on
 /// Android and iOS). Another error opening it is logged and also reads as `None`.
 pub fn open_backend(feed: &Feed) -> Option<Arc<dyn UpdateBackend>> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        match velopack_backend::VelopackBackend::open(feed) {
-            Ok(b) => Some(Arc::new(b)),
-            Err(e) => {
-                tracing::info!("self-update off: {e}");
-                None
-            }
+    let source = match feed {
+        Feed::Url(url) => ember_platform::self_update::Source::Url(url.clone()),
+        Feed::Dir(dir) => ember_platform::self_update::Source::Dir(dir.clone()),
+    };
+    match ember_platform::self_update::Installer::open(&source) {
+        Ok(b) => Some(Arc::new(b)),
+        Err(e) => {
+            tracing::info!("self-update off: {e}");
+            None
         }
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = feed;
-        None
+}
+
+/// [`UpdateBackend`] over the platform driver's Velopack installer.
+impl UpdateBackend for ember_platform::self_update::Installer {
+    fn check(&self) -> Result<Found, String> {
+        use ember_platform::self_update::Check;
+        Ok(match ember_platform::self_update::Installer::check(self)? {
+            Check::UpToDate(v) => Found::UpToDate(v),
+            Check::Available(v) => Found::Available(v),
+            Check::Pending(v) => Found::Pending(v),
+        })
+    }
+
+    fn download(&self) -> Result<(), String> {
+        ember_platform::self_update::Installer::download(self)
+    }
+
+    fn apply_and_restart(&self) -> Result<(), String> {
+        ember_platform::self_update::Installer::apply_and_restart(self)
     }
 }
 
@@ -321,81 +337,6 @@ pub fn request_apply(before: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         updater.apply(before);
     });
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod velopack_backend {
-    //! [`UpdateBackend`] over Velopack's `UpdateManager` (velopack 1.2.161). Its calls are
-    //! blocking (ureq); the app runs them off the UI thread.
-
-    use std::sync::Mutex;
-
-    use velopack::{sources, UpdateCheck, UpdateInfo, UpdateManager, VelopackAsset};
-
-    use super::{Feed, Found, UpdateBackend};
-
-    pub struct VelopackBackend {
-        um: UpdateManager,
-        /// What the last check found, for the download.
-        found: Mutex<Option<UpdateInfo>>,
-        /// The downloaded (or already pending) release, for the apply.
-        ready: Mutex<Option<VelopackAsset>>,
-    }
-
-    impl VelopackBackend {
-        /// `Err` with Velopack's words when the app is not installed by Velopack
-        /// (`Error::NotInstalled`) or the manager cannot start.
-        pub fn open(feed: &Feed) -> Result<Self, String> {
-            let um = match feed {
-                Feed::Url(url) => UpdateManager::new(sources::HttpSource::new(url), None, None),
-                Feed::Dir(dir) => UpdateManager::new(sources::FileSource::new(dir), None, None),
-            }
-            .map_err(|e| e.to_string())?;
-            Ok(VelopackBackend { um, found: Mutex::new(None), ready: Mutex::new(None) })
-        }
-    }
-
-    impl UpdateBackend for VelopackBackend {
-        fn check(&self) -> Result<Found, String> {
-            if let Some(asset) = self.um.get_update_pending_restart() {
-                let v = asset.Version.clone();
-                *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(asset);
-                return Ok(Found::Pending(v));
-            }
-            match self.um.check_for_updates().map_err(|e| e.to_string())? {
-                UpdateCheck::RemoteIsEmpty | UpdateCheck::NoUpdateAvailable => {
-                    Ok(Found::UpToDate(self.um.get_current_version_as_string()))
-                }
-                UpdateCheck::UpdateAvailable(info) => {
-                    let v = info.TargetFullRelease.Version.clone();
-                    *self.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(*info);
-                    Ok(Found::Available(v))
-                }
-            }
-        }
-
-        fn download(&self) -> Result<(), String> {
-            let info = self
-                .found
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .ok_or_else(|| "내려받을 새 버전이 없습니다".to_string())?;
-            self.um.download_updates(&info, None).map_err(|e| e.to_string())?;
-            *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.TargetFullRelease);
-            Ok(())
-        }
-
-        fn apply_and_restart(&self) -> Result<(), String> {
-            let asset = self
-                .ready
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .ok_or_else(|| "적용할 새 버전이 없습니다".to_string())?;
-            self.um.apply_updates_and_restart(&asset).map_err(|e| e.to_string())
-        }
-    }
 }
 
 #[cfg(test)]

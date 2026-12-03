@@ -265,8 +265,9 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="api">For client authors</h2>
     <p>
-      Every client uses the same node API, authenticated with the node token. VS Code's terminals
-      use the same routes under <code>/__terms</code>; what serves that prefix is being decided
+      Every client uses the same node API: on this computer with the token in <code>local.json</code>,
+      and from the main server over the transport, where the server's peer id is its identity. VS Code's
+      terminals use the same routes under <code>/__terms</code>; what serves that prefix is being decided
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>
     <div class="tablewrap">

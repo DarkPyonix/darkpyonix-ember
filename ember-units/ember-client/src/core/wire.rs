@@ -158,6 +158,8 @@ mod ide_launch_tests {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
     NativeSession { native_id: String },
+    /// The server relaunched the agent at its start (SPEC FR-P8): shown as resumed.
+    Resumed {},
     UserMessage { text: String },
     AssistantDelta { text: String },
     AssistantMessage { text: String },
@@ -256,6 +258,33 @@ pub enum SessionStatus {
     Unknown,
 }
 
+/// What a project conversation is (FR-S19, FR-L42): 지식 (`knowledge`) or 에이전트 (`agent`),
+/// chosen when it starts and fixed after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMode {
+    Knowledge,
+    Agent,
+}
+
+impl ChatMode {
+    /// The other mode: the one press of the toggle (FR-L42).
+    pub fn toggled(self) -> ChatMode {
+        match self {
+            ChatMode::Knowledge => ChatMode::Agent,
+            ChatMode::Agent => ChatMode::Knowledge,
+        }
+    }
+
+    /// The mode the way people see it: 지식 or 에이전트.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatMode::Knowledge => "지식",
+            ChatMode::Agent => "에이전트",
+        }
+    }
+}
+
 /// A session as the server lists it (server `SessionRecord`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -284,6 +313,8 @@ pub struct SessionRecord {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
+    /// 지식 or 에이전트 (FR-S19), set when the conversation was created.
+    pub chat_mode: ChatMode,
 }
 
 impl SessionRecord {
@@ -558,13 +589,75 @@ pub struct NewSession {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 지식 or 에이전트; the server refuses a conversation without one (FR-S19).
+    pub chat_mode: ChatMode,
+    /// An agent made from a 지식 conversation (FR-S19 (3)); the session gets that conversation
+    /// as reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
+    /// The account (FR-U2); `None` lets the server's router choose (FR-U3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The permission mode (`ask`, `edits`, `plan`, `bypass`, FR-L16a); the server acts on it.
+    /// `None` takes the agent's stored mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The effort (`Low`, `Medium`, `High`, FR-L16a), only for an agent that takes one; `None`
+    /// takes the agent's stored effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[cfg(test)]
+mod new_session_tests {
+    use super::*;
+
+    #[test]
+    fn create_body_omits_unset_fields() {
+        let b = NewSession {
+            project: "p".into(),
+            agent: "codex".into(),
+            cwd: "/w".into(),
+            model: None,
+            title: None,
+            chat_mode: ChatMode::Knowledge,
+            agent_profile: None,
+            account: Some("a1".into()),
+            mode: None,
+            effort: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&b).unwrap(),
+            serde_json::json!({ "project": "p", "agent": "codex", "cwd": "/w", "chat_mode": "knowledge", "account": "a1" })
+        );
+        let with_mode = NewSession { mode: Some("bypass".into()), ..b };
+        assert_eq!(serde_json::to_value(&with_mode).unwrap()["mode"], "bypass", "FR-L16a: the mode goes to the server");
+        let with_effort = NewSession { effort: Some("High".into()), ..with_mode };
+        assert_eq!(serde_json::to_value(&with_effort).unwrap()["effort"], "High", "FR-L16a: the effort goes to the server");
+        assert_eq!(crate::core::api::seg("a b/c"), "a%20b%2Fc");
+    }
+}
+
+/// A session's latest activity (FR-S17): the open approval's request line, else a preview of the
+/// last message. `kind` is `approval`, `user_message` or `agent_message`; an unknown kind from a
+/// newer server is shown as a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionActivity {
+    pub session_id: String,
+    pub kind: String,
+    pub text: String,
+    /// Unix milliseconds of its event.
+    pub at: i64,
 }
 
 /// A decoded push message (server `Push`, plus the `lagged` notice the push loop sends itself).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Push {
     SessionCreated { session: SessionRecord },
-    Event { status: SessionStatus, event: StoredEvent },
+    /// One stored event, with the session's latest activity after it when the event changed it
+    /// (FR-S17).
+    Event { status: SessionStatus, event: StoredEvent, activity: Option<SessionActivity> },
     /// The server dropped `missed` messages for this client; it must resync from the store.
     Lagged { missed: u64 },
     /// A session's title, pin or archive mark changed (FR-L9). Only those fields are taken
@@ -591,6 +684,8 @@ pub enum Push {
     /// A registered computer's reachability changed (FR-L3): the server's background probe
     /// (every 30 s while a push client is connected). `reachable: None` is not known.
     ComputerStatus { computer_id: String, reachable: Option<bool> },
+    /// A session's current computer changed (FR-X7b).
+    SessionComputer { session_id: String, computer_id: String },
     /// A transfer was offered, moved or ended (FR-L27.8, throttled to 4 a second per transfer):
     /// only its id; the files screen reads the snapshot again.
     TransferUpdated { id: String },
@@ -933,5 +1028,55 @@ mod question_wire_tests {
         let shown = format!("{a:?}");
         assert!(!shown.contains("hunter2") && !shown.contains("\"x\""), "{shown}");
         assert!(shown.contains("***"));
+    }
+}
+
+#[cfg(test)]
+mod chat_mode_tests {
+    use super::*;
+
+    /// FR-S19: the wire names are `knowledge` and `agent`; the labels are 지식 and 에이전트.
+    #[test]
+    fn fr_s19_chat_mode_wire_names_and_labels() {
+        assert_eq!(serde_json::to_value(ChatMode::Knowledge).unwrap(), "knowledge");
+        assert_eq!(serde_json::to_value(ChatMode::Agent).unwrap(), "agent");
+        assert_eq!(serde_json::from_str::<ChatMode>("\"knowledge\"").unwrap(), ChatMode::Knowledge);
+        assert!(serde_json::from_str::<ChatMode>("\"chat\"").is_err());
+        assert_eq!(ChatMode::Knowledge.toggled(), ChatMode::Agent);
+        assert_eq!(ChatMode::Agent.toggled(), ChatMode::Knowledge);
+        assert_eq!(ChatMode::Knowledge.label(), "지식");
+        assert_eq!(ChatMode::Agent.label(), "에이전트");
+    }
+
+    /// FR-S19: a session record carries its mode; a record without one is refused.
+    #[test]
+    fn fr_s19_session_record_carries_the_chat_mode() {
+        let base = |extra: &str| {
+            format!(
+                r#"{{"id":"s","project":"p","agent":"codex","cwd":"/w","status":"idle","title":"t",
+                "created_at":1,"updated_at":1,"last_seq":0{extra}}}"#
+            )
+        };
+        let k: SessionRecord = serde_json::from_str(&base(r#","chat_mode":"knowledge""#)).unwrap();
+        assert_eq!(k.chat_mode, ChatMode::Knowledge);
+        assert!(serde_json::from_str::<SessionRecord>(&base("")).is_err());
+    }
+
+    /// FR-S19: `POST /sessions` always sends the mode.
+    #[test]
+    fn fr_s19_new_session_body_carries_the_chat_mode() {
+        let n = NewSession {
+            project: "p".into(),
+            agent: "codex".into(),
+            cwd: "/w".into(),
+            model: None,
+            title: None,
+            chat_mode: ChatMode::Knowledge,
+            agent_profile: None,
+            account: None,
+            mode: None,
+            effort: None,
+        };
+        assert_eq!(serde_json::to_value(&n).unwrap()["chat_mode"], "knowledge");
     }
 }

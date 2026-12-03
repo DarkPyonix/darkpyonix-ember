@@ -193,13 +193,12 @@ pub fn rooms_from(list: &[crate::core::channels::Channel], old: &[Room]) -> Vec<
     list.iter()
         .map(|c| {
             let mut r = room_from(c);
-            if let Some(o) = old.iter().find(|o| o.id == r.id) {
-                if o.messages.len() > r.messages.len() {
+            if let Some(o) = old.iter().find(|o| o.id == r.id)
+                && o.messages.len() > r.messages.len() {
                     let incoming = std::mem::take(&mut r.messages);
                     r.messages = o.messages.clone();
                     merge_messages(&mut r.messages, incoming);
                 }
-            }
             r
         })
         .collect()
@@ -249,11 +248,10 @@ impl Section {
 /// Whether a room passes the filter: the project, then the query against the room name and the
 /// last message (case-insensitive).
 pub fn matches(room: &Room, f: &ListFilter) -> bool {
-    if let Some(p) = &f.project {
-        if &room.project != p {
+    if let Some(p) = &f.project
+        && &room.project != p {
             return false;
         }
-    }
     let q = f.query.trim().to_lowercase();
     if q.is_empty() {
         return true;
@@ -282,7 +280,7 @@ pub fn group_rooms(rooms: &[Room], project_order: &[String], f: &ListFilter) -> 
             if mine.is_empty() {
                 return None;
             }
-            mine.sort_by(|a, b| b.last_at().cmp(&a.last_at()));
+            mine.sort_by_key(|r| std::cmp::Reverse(r.last_at()));
             let rooms = mine
                 .into_iter()
                 .map(|r| RoomRow {
@@ -395,16 +393,18 @@ pub fn time_label(at: i64, tz: i64) -> String {
 }
 
 /// The feed of a room, oldest first: a divider before the first message of every day, and a run
-/// of messages from one sender in one minute shares a single picture and name.
-pub fn feed(room: &Room, me: &str, tz: i64) -> Vec<FeedItem> {
+/// of messages from one sender in one minute shares a single picture and name. `tz` gives the
+/// zone's offset (seconds east of UTC) at a unix time, so a message on either side of a daylight
+/// saving change shows its own local time.
+pub fn feed(room: &Room, me: &str, tz: &dyn Fn(i64) -> i64) -> Vec<FeedItem> {
     let mut msgs: Vec<&Message> = room.messages.iter().collect();
     msgs.sort_by_key(|m| (m.at, seq_of(m)));
     let mut out = Vec::new();
     let mut prev: Option<&Message> = None;
     for m in msgs {
-        let new_day = prev.is_none_or(|p| day_of(p.at, tz) != day_of(m.at, tz));
+        let new_day = prev.is_none_or(|p| day_of(p.at, tz(p.at)) != day_of(m.at, tz(m.at)));
         if new_day {
-            out.push(FeedItem::Divider(date_label(day_of(m.at, tz))));
+            out.push(FeedItem::Divider(date_label(day_of(m.at, tz(m.at)))));
         }
         let side = bubble_side(&m.from, me);
         let continues = !new_day
@@ -424,7 +424,7 @@ pub fn feed(room: &Room, me: &str, tz: i64) -> Vec<FeedItem> {
             is_agent: member.is_some_and(|x| x.is_agent),
             guest: guest_name.is_some(),
             text: m.text.clone(),
-            time: time_label(m.at, tz),
+            time: time_label(m.at, tz(m.at)),
             unread: (m.unread > 0).then_some(m.unread),
         }));
         prev = Some(m);
@@ -915,6 +915,22 @@ mod tests {
         assert_eq!(bubble_side("bot", ME), Side::Left);
     }
 
+    /// FR-L12: each message is placed with the zone's offset at its own instant, so a daylight
+    /// saving change between two messages moves only the later one.
+    #[test]
+    fn fr_l12_the_feed_reads_the_offset_at_each_message() {
+        let r = room("a", "ember", 0, vec![msg("1", "kim", "a", NOON, 0), msg("2", "kim", "b", NOON + 7_200, 0)]);
+        let summer = |at: i64| if at < NOON + 3_600 { 3_600 } else { 0 };
+        let times: Vec<String> = feed(&r, ME, &summer)
+            .into_iter()
+            .filter_map(|i| match i {
+                FeedItem::Bubble(b) => Some(b.time),
+                FeedItem::Divider(_) => None,
+            })
+            .collect();
+        assert_eq!(times, vec!["오후 1:00".to_string(), "오후 2:00".to_string()]);
+    }
+
     #[test]
     fn fr_l12_a_divider_comes_before_the_first_message_of_each_day() {
         let r = room(
@@ -927,7 +943,7 @@ mod tests {
                 msg("3", "kim", "c", NOON + 86_400, 0),
             ],
         );
-        let items = feed(&r, ME, 0);
+        let items = feed(&r, ME, &|_| 0);
         let kinds: Vec<_> = items
             .iter()
             .map(|i| matches!(i, FeedItem::Divider(_)))
@@ -967,7 +983,7 @@ mod tests {
                 msg("5", "me", "e", NOON + 130, 1),
             ],
         );
-        let b: Vec<BubbleView> = feed(&r, ME, 0)
+        let b: Vec<BubbleView> = feed(&r, ME, &|_| 0)
             .into_iter()
             .filter_map(|i| match i {
                 FeedItem::Bubble(b) => Some(b),
@@ -997,7 +1013,7 @@ mod tests {
         let mut nameless = msg("m2", "guest:g8", "저도요", 4000, 0);
         nameless.author_kind = "guest".into();
         let r = room("c", "ember", 0, vec![m, nameless]);
-        let items = feed(&r, USER_ID, 0);
+        let items = feed(&r, USER_ID, &|_| 0);
         let bubbles: Vec<&BubbleView> = items.iter().filter_map(|i| if let FeedItem::Bubble(b) = i { Some(b) } else { None }).collect();
         assert_eq!(bubbles[0].name.as_deref(), Some("민수"));
         assert_eq!(bubbles[1].name.as_deref(), Some("게스트"));
@@ -1114,7 +1130,7 @@ mod layout_tests {
         assert!(r.member("s1").unwrap().is_agent);
         assert_eq!(r.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["1", "2"]);
         assert_eq!(me_id(&r), "user");
-        let items = feed(&r, me_id(&r), 0);
+        let items = feed(&r, me_id(&r), &|_| 0);
         assert!(items.iter().any(|i| matches!(i, FeedItem::Bubble(b) if b.side == Side::Right && b.from == "user")));
     }
 
@@ -1327,7 +1343,7 @@ mod layout_tests {
         let mk = |id: &str, project: &str, title: &str, archived: bool| -> crate::core::wire::SessionRecord {
             serde_json::from_value(serde_json::json!({
                 "id": id, "project": project, "agent": "codex", "cwd": "/", "status": "idle",
-                "title": title, "created_at": 0, "updated_at": 0, "last_seq": 0, "archived": archived
+                "title": title, "created_at": 0, "updated_at": 0, "chat_mode":"agent","last_seq":0, "archived": archived
             })).unwrap()
         };
         let list = vec![mk("a", "core", "작업", false), mk("b", "core", "", false), mk("c", "core", "x", true), mk("d", "other", "y", false)];

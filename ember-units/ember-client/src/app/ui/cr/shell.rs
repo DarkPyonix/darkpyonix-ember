@@ -16,10 +16,9 @@ use std::collections::HashMap;
 
 use compose_rust::runtime::{Composable, mutable_state_of, remember};
 use compose_rust::schema::Window;
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, AssetKind, DesignSystem, Paint, SpaceRole, Theme,
+    Alignment, AssetKind, Paint, SpaceRole,
 };
 
 pub use crate::app::ui::shell::{
@@ -36,6 +35,7 @@ pub const ICON_HASH_SVG: &str = include_str!("../../../../assets/nav/hash.svg");
 pub const ICON_USERS_SVG: &str = include_str!("../../../../assets/nav/users.svg");
 pub const ICON_SMILE_SVG: &str = include_str!("../../../../assets/nav/smile.svg");
 pub const ICON_PLUS_SVG: &str = include_str!("../../../../assets/nav/plus.svg");
+pub const ICON_DATABASE_SVG: &str = include_str!("../../../../assets/nav/database.svg");
 pub const ICON_CPU_SVG: &str = include_str!("../../../../assets/nav/cpu.svg");
 pub const ICON_GPU_SVG: &str = include_str!("../../../../assets/nav/gpu.svg");
 pub const ICON_MEMORY_SVG: &str = include_str!("../../../../assets/nav/memory.svg");
@@ -117,10 +117,13 @@ pub fn open_search(ui: &SharedUi) {
 // Pieces
 // ---------------------------------------------------------------------------------------------
 
+/// Leaked tinted icon bytes keyed by (icon, size, colour).
+type IconCache = HashMap<(usize, i32, u32), &'static [u8]>;
+
 thread_local! {
     /// Tinted icon documents by (icon, size, colour). The toolkit takes `'static` bytes, so each
     /// distinct icon is leaked once and then reused.
-    static ICONS: RefCell<HashMap<(usize, i32, u32), &'static [u8]>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
 /// A generated document (a ring, a mark) as `'static` bytes, leaked once per distinct text.
@@ -177,12 +180,54 @@ pub fn RedBadge(n: usize) {
         }) };
 }
 
+/// Whether the rail is the automatic one: the window is 1279 dp wide or less, so the width alone
+/// decided it. FR-L10.6's width-only collapse (icons keep their place) applies to the desktop
+/// collapse at 1280 dp and wider only; the automatic rail below keeps its centred layout.
+pub fn auto_rail() -> bool {
+    crate::app::ui::window_size::current_window_size().width_dp <= crate::app::ui::shell::RAIL_MAX_DP
+}
+
+/// The sidebar's side padding, the same expanded and collapsed (mockup `.side` 12, FR-L10.6).
+pub const SIDE_PAD: f32 = SP[2];
+/// The left padding inside a nav row, tool row and the user row, in both widths.
+pub const ROW_PAD: f32 = SP[2];
+/// The user row's own padding (mockup `.me`, 8 dp).
+pub const ME_PAD: f32 = SP[1];
+
+/// Where the icon of a nav row, a tool row or the avatar starts, from the sidebar's left edge.
+/// It does not depend on `rail`: collapsing changes only the width and hides the labels, so no
+/// icon moves (FR-L10.6, mockup `.app.collapsed`).
+pub fn sidebar_icon_x(row: SideRow, _rail: bool) -> f32 {
+    match row {
+        SideRow::Nav | SideRow::Tool => SIDE_PAD + ROW_PAD,
+        SideRow::Me => SIDE_PAD + ME_PAD,
+        SideRow::Brand => SIDE_PAD + 6.0,
+    }
+}
+
+/// The kinds of row the sidebar stacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideRow {
+    Brand,
+    Nav,
+    Tool,
+    Me,
+}
+
 /// One sidebar row: 38 px pill, icon, label, then a muted count or a red badge at the right.
-pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnMut() + 'static) {
+/// Collapsed (`rail`) the row keeps its padding and icon; the label and count are hidden and
+/// the red badge sits on the icon (`top 2, left 30`).
+pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, rail: bool, on_click: impl FnMut() + 'static) {
+    if rail && auto_rail() {
+        RailItem(menu, active, badge, on_click);
+        return;
+    }
     let p = ember_theme().palette;
     let fg = if active { p.ink_text } else { p.text_2 };
     let bg = if active { paint(p.ink) } else { transparent() };
-    Clickable(
+    let tip = menu.label().to_string();
+    NamedClickable(
+        menu.label(),
         Modifier::new()
             .fill_max_width()
             .height(H_NAV_ITEM)
@@ -190,22 +235,37 @@ pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnMut
             .corner_radius(H_NAV_ITEM / 2.0),
         Alignment::CenterStart,
         on_click,
-        || {
+        move || {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = move || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ROW_PAD)) };
                 NavIcon(menu.svg(), fg.to_argb(), 18.0);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                Label(menu.label(), Fs::Md, Weight::Medium, Some(paint(fg)), Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                match badge {
-                    NavBadge::None => {}
-                    NavBadge::Count(n) => {
-                        let ink = if active { p.ink_text } else { p.muted };
-                        Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(ink)), None);
+                if !rail {
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                    Label(menu.label(), Fs::Md, Weight::Medium, Some(paint(fg)), Some(1));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    match badge {
+                        NavBadge::None => {}
+                        NavBadge::Count(n) => {
+                            let ink = if active { p.ink_text } else { p.muted };
+                            Label(&n.to_string(), Fs::Xs, Weight::Regular, Some(paint(ink)), None);
+                        }
+                        NavBadge::Alert(n) => RedBadge(n),
                     }
-                    NavBadge::Alert(n) => RedBadge(n),
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 }
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+            }) };
+            if rail
+                && let NavBadge::Alert(n) = badge {
+                    // `.app.collapsed .nav .redbadge`: top 2, left 30, on the icon.
+                    { use ::compose_rust::ui::Column; Column!({
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
+                        { use ::compose_rust::ui::Row; Row!({
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(30.0)) };
+                            RedBadge(n);
+                        }) };
+                    }) };
+                }
             }) };
         },
     );
@@ -221,7 +281,7 @@ pub fn RailItem(menu: NavMenu, active: bool, badge: NavBadge, on_click: impl FnM
     let tip = menu.label().to_string();
     NamedClickable(
         menu.label(),
-        Modifier::new().size(44.0, 44.0).background(bg).corner_radius(12.0),
+        Modifier::new().size(44.0, 44.0).background(bg).squircle(12.0),
         Alignment::Center,
         on_click,
         move || {
@@ -258,12 +318,12 @@ pub fn rail_tool_label(label: &str) -> &'static str {
 /// `.tool`: 34 px high (44 x 40 in the rail), 12 px side padding and gap, 13 px medium `--muted`.
 pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
-    if rail {
+    if rail && auto_rail() {
         let a11y = rail_tool_label(label);
         let tip = a11y.to_string();
         NamedClickable(
             a11y,
-            Modifier::new().size(44.0, 40.0).corner_radius(CORNER_SM),
+            Modifier::new().size(44.0, 40.0).squircle(CORNER_SM),
             Alignment::Center,
             on_click,
             move || {
@@ -274,16 +334,24 @@ pub fn ToolRow(svg: &'static str, label: &str, rail: bool, on_click: impl FnMut(
         );
         return;
     }
-    Clickable(
-        Modifier::new().fill_max_width().height(34.0).corner_radius(CORNER_SM),
+    let a11y = rail_tool_label(label);
+    let tip = a11y.to_string();
+    // The same row collapsed and expanded: only the label goes (FR-L10.6).
+    NamedClickable(
+        a11y,
+        Modifier::new().fill_max_width().height(34.0).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
-        || {
+        move || {
+            { use ::compose_rust::ui::Tooltip; Tooltip!(tip, content = move || {
             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ROW_PAD)) };
                 NavIcon(svg, p.muted.to_argb(), 18.0);
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                Label(label, Fs::Sm, Weight::Medium, Some(paint(p.muted)), Some(1));
+                if !rail {
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
+                    Label(label, Fs::Sm, Weight::Medium, Some(paint(p.muted)), Some(1));
+                }
+            }) };
             }) };
         },
     );
@@ -311,7 +379,8 @@ pub fn press_logo(ui: &SharedUi) {
 /// The brand block (FR-L40, FR-L39): the simplified mark, which opens the Home dashboard
 /// (`.logobtn`, `data-act="dash"`, [`press_logo`]), "Ember" 15 px semibold over the org line
 /// 12 px muted, and the fold control (`.sidetoggle`, 30 px, `sidebar-close`) at the row's end.
-/// In the rail the mark sits over the fold control (`sidebar-open`). Until #1179 the whole
+/// In the automatic rail the mark sits over the fold control (`sidebar-open`); desktop-collapsed
+/// the fold control takes the mark's place (FR-L10.6). Until #1179 the whole
 /// block folded the sidebar; the mockup gives the mark to the dashboard and folding its own
 /// control, so both keep working. Below 1280 dp the width decides the rail and the fold control
 /// changes nothing, as the mark did before (`toggled_collapse`, #218).
@@ -323,13 +392,24 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
     let mark_size = 28.0;
     let mark = leak_doc(crate::app::ui::shell::brand_mark_doc(ember_theme().scheme == Scheme::Dark));
     if compact {
-        { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopCenter, {
-            LogoButton(mark, size, mark_size, on_dash);
+        if auto_rail() {
+            // The automatic rail (below 1280 dp) keeps its centred layout.
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = Alignment::TopCenter, {
+                LogoButton(mark, size, mark_size, on_dash);
+                FoldButton(true, on_fold);
+            }) };
+            return;
+        }
+        // The desktop collapse: the expand control takes the mark's place, at the same x
+        // (`sidebar_icon_x(Brand)`) in a row of the expanded height, so nothing below moves.
+        // The mark is not shown: the toolkit has no hover state to reveal it.
+        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(BRAND_ROW_H), {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
             FoldButton(true, on_fold);
         }) };
         return;
     }
-    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(BRAND_ROW_H), {
         // 6 side padding, the 32 px mark, then the 10 px gap.
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
         LogoButton(mark, size, mark_size, on_dash);
@@ -341,6 +421,10 @@ pub fn Brand(compact: bool, on_dash: impl FnMut() + 'static, on_fold: impl FnMut
         FoldButton(false, on_fold);
     }) };
 }
+
+/// The brand row's height, expanded and desktop-collapsed alike: "Ember" over the org line with
+/// their 6 dp gap, so collapsing moves no row vertically (FR-L10.6).
+pub const BRAND_ROW_H: f32 = Fs::Lg.line_height() + 6.0 + Fs::Xs.line_height();
 
 /// `.logobtn`: the mark as a 32 px button named "대시보드 열기" (FR-L39).
 fn LogoButton(mark: &'static [u8], slot: f32, size: f32, on_dash: impl FnMut() + 'static) {
@@ -386,16 +470,48 @@ fn BrandMark(mark: &'static [u8], slot: f32, size: f32) {
     }) };
 }
 
-/// The user row at the foot of the sidebar: blue round avatar, name, handle. In the rail only
-/// the avatar stays (`.me div { display: none }`). `.me`: 12 8 padding, 12 gap.
+/// The text of the footer's server line and whether it is lit: `<server> · 연결됨`, from the
+/// app's connection state (FR-L10.6). `host` is the server's address; the off states say what
+/// they are rather than "연결됨".
+pub fn server_line(host: &str, state: &crate::core::state::ConnectionState) -> (String, bool) {
+    use crate::core::state::ConnectionState as C;
+    let status = match state {
+        C::Connected => return (format!("{host} \u{b7} 연결됨"), true),
+        C::Offline => "연결 안 됨",
+        C::Connecting { .. } => "연결 중",
+        C::Reconnecting { .. } => "다시 연결 중",
+        C::Unauthorized { .. } => "인증 필요",
+    };
+    (format!("{host} \u{b7} {status}"), false)
+}
+
+/// The main server's name as the footer shows it: its host, without the scheme.
+fn server_host() -> String {
+    match crate::app::services::try_services() {
+        Some(s) if s.demo.is_none() => crate::core::api::host_port(s.client.api().base_url()),
+        _ => "demo".to_string(),
+    }
+}
+
+/// The user row at the foot of the sidebar: blue round avatar, name, and the server line (a dot
+/// and `<server> · 연결됨`). Collapsed only the avatar stays, at the same position
+/// (`.me div { opacity: 0 }`). `.me`: 8 padding, 12 gap; the two text lines at 1.25.
 pub fn UserRow(rail: bool) {
     let p = ember_theme().palette;
-    let (name, handle) = DEMO_USER;
+    let (name, _) = DEMO_USER;
+    let (line, lit) = match crate::app::services::try_services() {
+        Some(s) => {
+            let (host, state) = (server_host(), s.client.read(|st| st.connection().clone()));
+            server_line(&host, &state)
+        }
+        None => server_line("demo", &crate::core::state::ConnectionState::Offline),
+    };
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-            if rail {
+            let centred = rail && auto_rail();
+            if centred {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             } else {
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
+                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(ME_PAD)) };
             }
             { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                         .size(28.0, 28.0)
@@ -409,13 +525,18 @@ pub fn UserRow(rail: bool) {
                         None,
                     );
                 }) };
-            if rail {
+            if centred {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            } else {
+            } else if !rail {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                { use ::compose_rust::ui::Column; Column!(spacing = 4.0, {
+                { use ::compose_rust::ui::Column; Column!({
                     Label(name, Fs::Sm, Weight::Semibold, None, Some(1));
-                    Label(handle, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, {
+                        let dot = if lit { p.green.strong } else { p.muted };
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().size(6.0, 6.0).background(paint(dot)).corner_radius(3.0), {}) };
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(5.0)) };
+                        Label(&line, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                    }) };
                 }) };
             }
         }) };
@@ -426,21 +547,34 @@ pub fn show_demo_tools() -> bool {
     crate::app::demo::active_from_env()
 }
 
+/// The sidebar's width: [`SIDE_W`] expanded, [`COLLAPSED_W`] desktop-collapsed (1280 dp and
+/// wider), [`RAIL_W`] for the automatic rail below 1280 dp (FR-L10.6).
+pub fn sidebar_width(rail: bool, auto: bool) -> f32 {
+    match (rail, auto) {
+        (false, _) => SIDE_W,
+        (true, false) => COLLAPSED_W,
+        (true, true) => RAIL_W,
+    }
+}
+
 /// The sidebar, or the rail when `rail`. `.side`: 20 12 padding (16 0 in the rail), 2 gap.
 pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl FnMut() + 'static, on_settings: impl FnMut() + 'static) {
     let ui = shared_ui().clone();
     let theme = ember_theme();
     let p = theme.palette;
     let pref = ui.theme_pref.get();
-    let width = if rail { RAIL_W } else { SIDE_W };
+    let width = sidebar_width(rail, auto_rail());
     let theme_svg = if theme.scheme == Scheme::Dark { ICON_MOON_SVG } else { ICON_SUN_SVG };
-    let side = if rail { 0.0 } else { SP[2] };
+    // The automatic rail (below 1280 dp) keeps its old centred layout (FR-L10.6).
+    let legacy = rail && auto_rail();
+    let side = if legacy { 0.0 } else { SIDE_PAD };
     // Spacers include the column's 2 px gap on either side.
-    let top = if rail { 14.0 } else { SP[4] };
+    let top = if legacy { 14.0 } else { SP[4] };
     // macOS: the traffic lights float over the sidebar's top-left, so the first row starts below them.
     let top = top + crate::app::ui::safe_area::sidebar_top_inset(crate::app::ui::safe_area::safe_area());
-    let below_brand = if rail { 10.0 } else { 20.0 };
-    let bottom = if rail { 26.0 } else { 30.0 };
+    let below_brand = if legacy { 10.0 } else { 20.0 };
+    // `.side` bottom padding 8 dp (was 20); the column's 2 dp gap is part of it.
+    let bottom = if legacy { 26.0 } else { SP[1] - 2.0 };
     let demo_tools = show_demo_tools();
     let plat_ios = remember(|| mutable_state_of(false));
     let plat_label = if plat_ios.get() { "플랫폼: iOS" } else { "플랫폼: 기타" };
@@ -448,7 +582,7 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(width - 1.0).fill_max_height().background(paint(p.bg)), {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
-                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if rail { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
+                    { use ::compose_rust::ui::Column; Column!(spacing = 2.0, alignment = if legacy { Alignment::TopCenter } else { Alignment::TopStart }, modifier = Modifier::new().weight(1.0).fill_max_height(), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(top)) };
                             let ud = ui.clone();
                             Brand(rail, move || press_logo(&ud), on_collapse);
@@ -456,18 +590,14 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             for menu in NavMenu::ALL {
                                 let u = ui.clone();
                                 let badge = nav_badge(menu, &counts);
-                                if rail {
-                                    RailItem(menu, menu == active, badge, move || choose(&u, menu));
-                                } else {
-                                    NavRow(menu, menu == active, badge, move || choose(&u, menu));
-                                }
+                                NavRow(menu, menu == active, badge, rail, move || choose(&u, menu));
                             }
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
                             // `.sidetools`: 8 margin, a 1 px `--line` border, 8 padding.
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
                             // In the rail the border spans the 44 px tool width only.
                             let divider = Modifier::new().height(1.0).background(paint(p.line));
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if rail { divider.width(44.0) } else { divider.fill_max_width() }) };
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = if legacy { divider.width(44.0) } else { divider.fill_max_width() }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(4.0)) };
                             let u = ui.clone();
                             ToolRow(theme_svg, &format!("테마: {}", pref.label()), rail, move || {
@@ -477,21 +607,23 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             ToolRow(ICON_SEARCH_SVG, "검색", rail, move || open_search(&us));
                             ToolRow(ICON_GEAR_SVG, "설정", rail, on_settings);
                             if demo_tools {
-                                let pl = plat_ios.clone();
+                                let pl = plat_ios;
                                 ToolRow(ICON_CPU_SVG, plat_label, rail, move || {
                                     pl.set(!pl.get_untracked());
                                 });
                                 ToolRow(NavMenu::Routines.svg(), "데모 초기화", rail, || {
-                                    if let Some(s) = crate::app::services::try_services() {
-                                        if s.reset_demo() {
+                                    if let Some(s) = crate::app::services::try_services()
+                                        && s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
-                                    }
                                 });
                             }
-                            // `.me`: 8 margin and 12 padding above the avatar.
-                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(16.0)) };
+                            // `.me`: 8 margin and 8 padding above the avatar.
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(if legacy { 16.0 } else { ME_PAD + ME_PAD })) };
                             UserRow(rail);
+                            if !legacy {
+                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(ME_PAD)) };
+                            }
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(bottom)) };
                         }) };
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(side)) };
@@ -501,9 +633,13 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
     }) };
 }
 
-/// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges.
-/// TODO(compose-rust#300): backdrop blur (Liquid Glass on iOS) and the safe-area inset; only the
-/// 10 px gap is added.
+/// The floating bottom bar: five equal-width tabs, icon above an 11 px label, red badges. It
+/// floats [`TABBAR_BOTTOM_GAP`] above the window's bottom safe area (`.side{bottom:calc(
+/// var(--tabbar-gap) + env(safe-area-inset-bottom))}`), which the toolkit reports in
+/// `WindowSize::safe_area` (compose-rust#300, #311). On iOS the bar is Liquid Glass (D25,
+/// FR-L28; `:root[data-platform=ios] .side`): `surface` at 52 % over a 24 px blur at 1.9
+/// saturation (`Modifier::backdrop`, which paints the tint opaque where the Renderer cannot blur
+/// or the reader asked for reduced transparency). Everywhere else it is opaque `surface`.
 pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(BottomTab) + Clone + 'static) {
     let theme = ember_theme();
     let p = theme.palette;
@@ -511,10 +647,14 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
-            { use ::compose_rust::ui::Box; Box!(modifier = with_shadows(Modifier::new(), theme.shadow_md())
-                        .weight(1.0)
-                        .height(TABBAR_H)
-                        .background(paint(p.surface))
+            let bar = with_shadows(Modifier::new(), theme.shadow_md()).weight(1.0).height(TABBAR_H);
+            let platform = crate::app::services::try_services().map(|s| s.config.platform).unwrap_or_default();
+            let bar = if tabbar_is_glass(platform) {
+                bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))
+            } else {
+                bar.background(paint(p.surface))
+            };
+            { use ::compose_rust::ui::Box; Box!(modifier = bar
                         .border(1.0, paint(p.line))
                         .corner_radius(TABBAR_RADIUS), alignment = Alignment::Center, {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -557,8 +697,30 @@ pub fn BottomBar(active: NavMenu, counts: NavCounts, on_choose: impl FnMut(Botto
                 }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(TABBAR_SIDE_GAP)) };
         }) };
-        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(TABBAR_BOTTOM_GAP)) };
+        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(tabbar_bottom_room(compose_rust::runtime::current_window_size().safe_area.bottom))) };
     }) };
+}
+
+/// `backdrop-filter: blur(24px) saturate(1.9)` on the iOS bar.
+pub const TABBAR_GLASS_BLUR: f32 = 24.0;
+pub const TABBAR_GLASS_SATURATION: f32 = 1.9;
+
+/// Whether the floating bar is Liquid Glass: on iOS only (D25, FR-L28). The platform is the one
+/// the entry point put in the app config (`AppConfig::platform`).
+pub fn tabbar_is_glass(platform: crate::app::config::AppPlatform) -> bool {
+    platform == crate::app::config::AppPlatform::Ios
+}
+
+/// `color-mix(in srgb, var(--surface) 52%, transparent)`: the colour at 52 % opacity.
+pub fn glass_tint(surface: compose_rust::Color) -> compose_rust::Color {
+    let alpha = (0.52_f32 * 255.0).round() as u32;
+    compose_rust::Color::argb((alpha << 24) | (surface.to_argb() & 0x00ff_ffff))
+}
+
+/// The room under the floating bar: its 10 px gap above the bottom safe area (the home
+/// indicator or gesture bar), never less than the gap.
+pub fn tabbar_bottom_room(safe_area_bottom: f32) -> f32 {
+    TABBAR_BOTTOM_GAP + safe_area_bottom.max(0.0)
 }
 
 /// Whether the phone layout draws its floating bottom bar. A detail view (an open conversation
@@ -582,7 +744,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopEnd, {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-            let o = open.clone();
+            let o = open;
             NamedClickable(
                 super::a11y::MENU,
                 with_shadows(Modifier::new(), theme.shadow_sm())
@@ -600,38 +762,37 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .width(168.0)
                             .background(paint(p.surface))
                             .border(1.0, paint(p.line))
-                            .corner_radius(CORNER_MD)
+                            .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
-                            let (u, o) = (ui.clone(), open.clone());
+                            let (u, o) = (ui.clone(), open);
                             menu_item(theme_svg, "테마 전환", move || {
                                 u.set_theme_pref(u.theme_pref.get_untracked().next());
                                 o.set(false);
                             });
-                            let (u, o) = (ui.clone(), open.clone());
+                            let (u, o) = (ui.clone(), open);
                             menu_item(ICON_SEARCH_SVG, "검색", move || {
                                 o.set(false);
                                 open_search(&u);
                             });
-                            let (o, mut s) = (open.clone(), on_settings.clone());
+                            let (o, mut s) = (open, on_settings.clone());
                             menu_item(ICON_GEAR_SVG, "설정", move || {
                                 o.set(false);
                                 s();
                             });
                             if demo_tools {
-                                let (pl, o) = (plat_ios.clone(), open.clone());
+                                let (pl, o) = (plat_ios, open);
                                 menu_item(ICON_CPU_SVG, plat_label, move || {
                                     pl.set(!pl.get_untracked());
                                     o.set(false);
                                 });
-                                let o = open.clone();
+                                let o = open;
                                 menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
                                     o.set(false);
-                                    if let Some(s) = crate::app::services::try_services() {
-                                        if s.reset_demo() {
+                                    if let Some(s) = crate::app::services::try_services()
+                                        && s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
-                                    }
                                 });
                             }
                         }) };
@@ -646,7 +807,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
 fn menu_item(svg: &'static str, label: &str, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     Clickable(
-        Modifier::new().fill_max_width().height(38.0).corner_radius(CORNER_SM),
+        Modifier::new().fill_max_width().height(38.0).squircle(CORNER_SM),
         Alignment::CenterStart,
         on_click,
         || {
@@ -676,7 +837,7 @@ pub fn current_mode(collapsed: bool) -> ShellMode {
 #[Composable]
 pub fn shell() {
     let ui = shared_ui().clone();
-    super::notice::NoticeHost();
+    super::notice::NoticeHost(super::notice::SHELL_WINDOW);
     let theme = ember_theme();
     let collapsed = remember(|| mutable_state_of(false));
     let more_open = remember(|| mutable_state_of(false));
@@ -733,29 +894,32 @@ pub fn shell() {
         }) };
     };
 
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(theme.palette.bg)), {
+    // The app's back (FR-L36): an open sheet hears it first, then this root takes one step.
+    let back_ui = ui.clone();
+    let on_back = move |event: compose_rust::BackRequested| crate::app::ui::back::on_back_requested(&back_ui, &event);
+    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(theme.palette.bg)), on_back_requested = Some(on_back), {
             if mode == ShellMode::BottomTabs {
                 let detail = ui.detail_open.get();
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                     content();
                     if bottom_bar_shown(detail) {
                         let u = ui.clone();
-                        let more = more_open.clone();
+                        let more = more_open;
                         BottomBar(active, counts, move |tab: BottomTab| match tab {
                             BottomTab::NavMenu(m) => choose(&u, m),
                             BottomTab::More => more.set(true),
                         });
                     }
                 }) };
-                let s = settings_open.clone();
+                let s = settings_open;
                 // The mockup hides the menu while a detail view (an open room) is shown.
                 if !detail {
-                    PhoneMenu(phone_menu.clone(), move || s.set(true));
+                    PhoneMenu(phone_menu, move || s.set(true));
                 }
             } else {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-                    let c = collapsed.clone();
-                    let s = settings_open.clone();
+                    let c = collapsed;
+                    let s = settings_open;
                     Sidebar(
                         mode == ShellMode::Rail,
                         active,
@@ -767,12 +931,12 @@ pub fn shell() {
                 }) };
             }
 
-            let close = more_open.clone();
+            let close = more_open;
             EmberSheet("더보기", more_open.get(), move || close.set(false), None, || {
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_role(SpaceRole::Md), space_role = SpaceRole::Sm, {
                     for menu in MORE_MENUS {
-                        let (u, more) = (ui.clone(), more_open.clone());
-                        NavRow(menu, menu == active, NavBadge::None, move || {
+                        let (u, more) = (ui.clone(), more_open);
+                        NavRow(menu, menu == active, NavBadge::None, false, move || {
                             more.set(false);
                             choose(&u, menu);
                         });
@@ -783,19 +947,19 @@ pub fn shell() {
                     ToolRow(svg, &format!("테마: {}", ui.theme_pref.get().label()), false, move || {
                         u.set_theme_pref(u.theme_pref.get_untracked().next());
                     });
-                    let (more, u) = (more_open.clone(), ui.clone());
+                    let (more, u) = (more_open, ui.clone());
                     ToolRow(ICON_SEARCH_SVG, "검색", false, move || {
                         more.set(false);
                         open_search(&u);
                     });
-                    let (more, settings) = (more_open.clone(), settings_open.clone());
+                    let (more, settings) = (more_open, settings_open);
                     ToolRow(ICON_GEAR_SVG, "설정", false, move || {
                         more.set(false);
                         settings.set(true);
                     });
                 }) };
             });
-            let close = settings_open.clone();
+            let close = settings_open;
             super::settings::SettingsSheet(settings_open.get(), move || close.set(false));
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
@@ -840,22 +1004,26 @@ pub fn window_chrome(window: Window) -> Window {
     }
 }
 
-/// Opens the compose-rust shell instead of the app and returns when it is closed.
+/// Opens the compose-rust shell and returns when its last window is closed.
 /// `services` must be installed.
 pub fn launch(pref: ThemePref) {
-    let (builder, content) = launch_parts(pref);
-    builder.launch(content);
+    let (builder, root) = launch_parts(pref);
+    builder.launch_runtime(dioxus_compose::composition_runtime(root));
 }
 
+/// What the main window shows: the shell, or a preview root `EMBER_CR_ROUTE` asked for.
+static SCREEN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 /// The builder and the root every entry point opens the shell with, so the Android entry
-/// (FR-L36) draws what the desktop binary draws.
+/// (FR-L36) draws what the desktop binary draws. The root is a composition holding Dioxus trees
+/// (the editor windows), so it is launched with `dioxus_compose::composition_runtime`.
 pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
     shared_ui().theme_pref.set(pref);
     let scheme = pref.color_scheme();
     let (w, h) = requested_size();
     // Until the renderer reports the window's size, a desktop window lays out at this size, not
     // at the phone layout (FR-L10.3). Android's window is the screen, so it records nothing.
-    if !cfg!(target_os = "android") {
+    if ember_platform::os::current() != ember_platform::os::Os::Android {
         crate::app::ui::window_size::record_opened(f32::from(w), f32::from(h));
     }
     // `EMBER_CR_ROUTE` opens a screen directly, for review captures.
@@ -924,16 +1092,241 @@ pub fn launch_parts(pref: ThemePref) -> (compose_rust::LaunchBuilder, fn()) {
         }
         _ => shell,
     };
+    let _ = SCREEN.set(content);
     let builder = compose_rust::LaunchBuilder::new()
         .with_theme(crate::app::ui::fonts::app_theme(scheme))
         .with_window(crate::app::ui::cr::shell::window_chrome(Window::new().with_title("Ember").with_size(w, h)));
-    (builder, content)
+    // The editors are windows of this process beside the shell's (FR-L31). Android has one
+    // window, the screen, and shows an open editor in it instead.
+    let builder = if MULTI_WINDOW {
+        // The process ends with its last window on every system, macOS included, so the exit
+        // path (prefs, cache, the editors' backups) runs as it did with one window.
+        builder.windows().on_last_window_closed(compose_rust::schema::LastWindowClosed::Exit)
+    } else {
+        builder
+    };
+    (builder, ShellRoot)
+}
+
+/// Whether the app runs several platform windows: every desktop. Android has the one window.
+pub const MULTI_WINDOW: bool = !matches!(ember_platform::os::CURRENT, ember_platform::os::Os::Android);
+
+/// The main window's screen chosen at launch, the shell when nothing was chosen (tests).
+fn screen() {
+    (SCREEN.get().copied().unwrap_or(shell as fn()))();
+}
+
+/// The application's root: on a desktop the shell's window and one window per open editor, all
+/// in this process (FR-L31); on Android the shell, or the newest editor in its place.
+#[Composable]
+pub fn ShellRoot() {
+    let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
+    if MULTI_WINDOW {
+        ShellWindows(screen, editor);
+    } else {
+        SingleWindowRoot(screen, editor);
+    }
+}
+
+/// The desktop windows: the shell's, while it is open, and each editor's, holding `editor_app`
+/// (the editor's root; a test gives a smaller one).
+///
+/// Closing the shell's window leaves the editors open, as it did when each editor was a process
+/// of its own; the process ends with the last window.
+#[Composable]
+pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
+    use compose_rust::ui::Window;
+    let shell_open = remember(|| mutable_state_of(true));
+    let editors = shared_ui().editors.get();
+    if shell_open.get() {
+        let (w, h) = requested_size();
+        let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
+        let close = shell_open;
+        Window!(
+            move || close.set(false),
+            title = "Ember",
+            size = (f32::from(w), f32::from(h)),
+            report_size = true,
+            chrome = chrome,
+            {
+                main_screen();
+            }
+        );
+    }
+    for editor in editors {
+        compose_rust::runtime::key(editor.key, || EditorWindow(editor.clone(), editor_app));
+    }
+}
+
+/// The opening size of an editor window: `EMBER_CR_SIZE=1100x400` opens a check window of that
+/// size beside the owner's, else 1280 x 820.
+pub fn editor_size() -> (f32, f32) {
+    let (w, h): (u16, u16) = std::env::var("EMBER_CR_SIZE")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+        })
+        .unwrap_or((1280, 820));
+    (f32::from(w), f32::from(h))
+}
+
+/// The title of an editor's window.
+pub fn editor_title(editor: &crate::app::open_editors::OpenEditor) -> String {
+    format!("{} - Ember", editor.target.project)
+}
+
+/// One editor's window (FR-L31): the editor's theme over the app's, the chrome every Ember window
+/// takes, and the editor's Dioxus tree inside. Its close button closes this editor only.
+#[Composable]
+pub fn EditorWindow(editor: crate::app::open_editors::OpenEditor, editor_app: fn() -> dioxus_compose::Element) {
+    use compose_rust::ui::Window;
+    let key = editor.key;
+    let title = editor_title(&editor);
+    let (w, h) = editor_size();
+    let scheme = shared_ui().theme_pref.get().color_scheme();
+    let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
+    Window!(
+        move || shared_ui().close_editor_key(key),
+        title = title.as_str(),
+        size = (w, h),
+        report_size = true,
+        chrome = chrome,
+        theme = crate::app::ui::fonts::editor_theme(scheme),
+        {
+            EditorPane(editor.clone(), (w, h), editor_app);
+        }
+    );
+}
+
+/// The editor inside a window (or Android's one window): the window is registered with its
+/// editor before the editor's tree is built, so the page finds its target, and forgotten with
+/// everything kept for it when the window goes. Notices the editor posts show here.
+#[Composable]
+pub fn EditorPane(editor: crate::app::open_editors::OpenEditor, opened: (f32, f32), editor_app: fn() -> dioxus_compose::Element) {
+    use crate::app::open_editors;
+    let handle = compose_rust::windows::current_window();
+    let window = handle.map_or(0, |w| w.id());
+    let registered = editor.clone();
+    let _ = remember(move || {
+        open_editors::register(window, registered);
+        // The opened size stands in for a size the renderer has not reported yet (FR-L10.3,
+        // FR-L31.41).
+        if MULTI_WINDOW {
+            crate::app::ui::window_size::record_opened_in(window, opened.0, opened.1);
+        }
+        window
+    });
+    compose_rust::runtime::disposable_effect(window, move || {
+        compose_rust::runtime::on_dispose(move || {
+            open_editors::unregister(window);
+            crate::app::ui::window_size::forget_window(window);
+            shared_ui().editor_notices.update(|notices| {
+                notices.remove(&window);
+            });
+        })
+    });
+    // Opening the same editor again brings its window to the front.
+    let focus = editor.focus;
+    compose_rust::runtime::disposable_effect(focus, move || {
+        if focus > 0 {
+            if let Some(handle) = handle {
+                handle.focus();
+            }
+        }
+        compose_rust::runtime::on_dispose(|| {})
+    });
+    super::notice::NoticeHost(window);
+    dioxus_compose::DioxusView(editor_app, Modifier::new().fill_max_width().fill_max_height());
+}
+
+/// Android's one window: the newest open editor fills it; closing it shows the shell again.
+#[Composable]
+pub fn SingleWindowRoot(main_screen: fn(), editor_app: fn() -> dioxus_compose::Element) {
+    let editors = shared_ui().editors.get();
+    match editors.last() {
+        Some(editor) => {
+            let editor = editor.clone();
+            compose_rust::runtime::key(editor.key, || EditorPane(editor.clone(), (0.0, 0.0), editor_app));
+        }
+        None => main_screen(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    /// FR-L10.6: collapsing changes only the width. Every icon (nav rows, tool rows, the
+    /// avatar, the brand mark) starts at the same x collapsed and expanded, and the two share
+    /// the one row layout: the rows have no rail-only branch for the icon.
+    #[test]
+    fn fr_l10_6_icons_do_not_move_when_the_sidebar_collapses() {
+        for row in [SideRow::Brand, SideRow::Nav, SideRow::Tool, SideRow::Me] {
+            assert_eq!(sidebar_icon_x(row, true), sidebar_icon_x(row, false), "{row:?}");
+        }
+        // The desktop-collapsed rail is 66 dp and the icon column (24 to 42) sits on its center.
+        assert_eq!(COLLAPSED_W, 66.0);
+        assert_eq!(sidebar_width(true, false), COLLAPSED_W);
+        assert_eq!((sidebar_width(true, true), sidebar_width(false, false)), (RAIL_W, SIDE_W));
+        let x = sidebar_icon_x(SideRow::Nav, true);
+        assert_eq!((x, x + 18.0), (24.0, 42.0));
+        assert_eq!(x + 9.0, COLLAPSED_W / 2.0);
+        assert_eq!(sidebar_icon_x(SideRow::Brand, true), 6.0 + SIDE_PAD, "the expand control sits at the mark's x");
+        let brand = prod_src().split("pub fn Brand(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let desk = brand.split("The desktop collapse").nth(1).unwrap().split("return;").next().unwrap();
+        assert!(desk.contains("height(BRAND_ROW_H)") && desk.contains("width(6.0)") && desk.contains("FoldButton(true"), "{desk}");
+        assert!(!desk.contains("LogoButton") && !desk.contains("Column!"), "the control takes the mark's place, no stack");
+        let side = prod_src().split("pub fn Sidebar(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(side.contains("let top = if legacy {") && side.contains("let below_brand = if legacy {"), "no vertical change on the desktop collapse");
+        let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        let row = prod.split("pub fn NavRow(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let legacy_end = row.find("return;").unwrap();
+        let icon = row.find("NavIcon(menu.svg()").unwrap();
+        assert!(row[..legacy_end].contains("rail && auto_rail()"), "only the automatic rail is the old layout");
+        assert!(row[legacy_end..icon].contains("ROW_PAD") && !row[legacy_end..icon].contains("if rail"), "the icon's x ignores `rail`");
+    }
+
+    /// FR-L10.6: the footer is tight and the server line is real: green and `<server> · 연결됨`
+    /// when connected, and its own words when not.
+    #[test]
+    fn fr_l10_6_the_footer_server_line_follows_the_connection() {
+        use crate::core::state::ConnectionState as C;
+        assert_eq!(server_line("mac-mini", &C::Connected), ("mac-mini \u{b7} 연결됨".to_string(), true));
+        let (t, lit) = server_line("mac-mini", &C::Reconnecting { attempt: 1, retry_in_ms: 500, error: String::new() });
+        assert!(!lit && t.ends_with("다시 연결 중"), "{t}");
+        assert!(!server_line("h", &C::Offline).1 && server_line("h", &C::Offline).0.ends_with("연결 안 됨"));
+        assert!(server_line("h", &C::Unauthorized { error: String::new(), looked_in: vec![] }).0.ends_with("인증 필요"));
+        assert_eq!((SIDE_PAD, ROW_PAD, ME_PAD), (12.0, 12.0, 8.0), "padding unchanged, `.me` 8 dp");
+        let prod = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("SP[1] - 2.0 };"), "bottom padding 8 dp");
+        assert!(prod.contains("pub fn auto_rail"), "the automatic rail below 1280 dp keeps its layout");
+    }
+
     use super::*;
     use crate::app::ui::cr::a11y;
+
+    fn prod_src() -> &'static str {
+        include_str!("shell.rs").split("#[cfg(test)]").next().unwrap()
+    }
+
+    #[test]
+    fn fr_l28_the_floating_bar_sits_above_the_safe_area_and_is_glass_on_ios_only() {
+        use crate::app::config::AppPlatform as Platform;
+        // `.side{bottom:calc(var(--tabbar-gap) + env(safe-area-inset-bottom))}`.
+        assert_eq!(tabbar_bottom_room(0.0), TABBAR_BOTTOM_GAP);
+        assert_eq!(tabbar_bottom_room(34.0), TABBAR_BOTTOM_GAP + 34.0);
+        assert_eq!(tabbar_bottom_room(-1.0), TABBAR_BOTTOM_GAP);
+        assert!(tabbar_is_glass(Platform::Ios));
+        for other in [Platform::Desktop, Platform::Android] {
+            assert!(!tabbar_is_glass(other), "{other:?}");
+        }
+        // 52 % of `surface`, the colour itself unchanged.
+        let tint = glass_tint(compose_rust::Color::argb(0xff_fbfaf7));
+        assert_eq!(tint.to_argb(), 0x85_fbfaf7);
+        let production = include_str!("shell.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("bar.backdrop(TABBAR_GLASS_BLUR, TABBAR_GLASS_SATURATION, paint(glass_tint(p.surface)))"));
+        assert!(!production.contains(concat!("TODO(compose-rust#", "300)")));
+        assert!(!production.contains("storage::Platform"), "no hidden toolkit API");
+    }
 
     #[test]
     fn fr_l10_choosing_a_menu_changes_the_menu_and_leaves_a_conversation() {
@@ -1633,5 +2026,139 @@ mod tests {
             trigger_mods.iter().any(|s| s.starts_with("Semantics") && s.contains("Button")),
             "phone menu trigger carries Role::Button: {trigger_mods:?}"
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The editor windows (FR-L31): one composition, one Window node and one Dioxus tree each.
+    // -----------------------------------------------------------------------------------------
+
+    /// The main window's screen in these tests: nothing in it.
+    fn blank_screen() {}
+
+    /// An editor's Dioxus tree in these tests: one text naming the window it is in.
+    fn window_probe() -> dioxus_compose::Element {
+        use dioxus_compose::prelude::*;
+        let window = crate::app::open_editors::current();
+        let project = crate::app::open_editors::editor_in(window).map(|e| e.target.project).unwrap_or_default();
+        rsx! { Text { text: "editor {project} in {window}" } }
+    }
+
+    /// The desktop root with the test's screen and editor.
+    fn windows_root() {
+        ShellWindows(blank_screen, window_probe);
+    }
+
+    /// The `Window` nodes a batch creates.
+    fn created_windows(batch: &[compose_rust::protocol::Mutation<'_>]) -> Vec<u32> {
+        use compose_rust::protocol::Mutation;
+        batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::Create { node_id, widget: compose_rust::schema::WidgetKind::Window } => Some(*node_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The texts a batch sets.
+    fn batch_texts(batch: &[compose_rust::protocol::Mutation<'_>]) -> String {
+        batch.iter().map(|m| format!("{m:?}")).collect()
+    }
+
+    /// Two open editors are two `Window` nodes of the shell's composition, each holding its own
+    /// Dioxus tree that knows its window; closing one removes only its window and forgets it
+    /// (FR-L31).
+    #[test]
+    fn fr_l31_two_editors_are_two_windows_with_a_tree_each() {
+        use compose_rust::protocol::{decode_batch, Mutation};
+        // No renderer is installed: the probe tree is a Text, which the Host never measures.
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let ui = shared_ui();
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        assert_eq!(created_windows(&first).len(), 1, "the shell's window alone at start");
+
+        let a = ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "alpha".into(), folder: "/a".into(), ..Default::default() });
+        let b = ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "beta".into(), folder: "/b".into(), ..Default::default() });
+        let opened = decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode");
+        let windows = created_windows(&opened);
+        assert_eq!(windows.len(), 2, "one window per editor: {opened:?}");
+        let (wa, wb) = (
+            crate::app::open_editors::window_of(a).expect("the first editor's window is registered"),
+            crate::app::open_editors::window_of(b).expect("the second editor's window is registered"),
+        );
+        assert_ne!(wa, wb);
+        assert!(windows.contains(&wa) && windows.contains(&wb));
+        // Each window holds a Dioxus tree of its own, and the tree reads its own window.
+        let text = batch_texts(&opened);
+        assert!(text.contains(&format!("editor alpha in {wa}")), "{text}");
+        assert!(text.contains(&format!("editor beta in {wb}")), "{text}");
+        let tree_roots = opened
+            .iter()
+            .filter(|m| matches!(m, Mutation::Insert { node_id, .. } if (0x2000_0000..0x4000_0000).contains(node_id)))
+            .count();
+        assert_eq!(tree_roots, 2, "two trees hung in the batch: {opened:?}");
+
+        // Opening the first again opens nothing new.
+        ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "alpha".into(), folder: "/a".into(), ..Default::default() });
+        let again = decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode");
+        assert!(created_windows(&again).is_empty(), "no second window for the same editor");
+
+        // Closing the first removes its window only.
+        ui.close_editor(wa);
+        let closed = decode_batch(host.render_frame(48_000_000).expect("render")).expect("decode");
+        assert!(closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == wa)), "{closed:?}");
+        assert!(!closed.iter().any(|m| matches!(m, Mutation::Remove { node_id } if *node_id == wb)), "{closed:?}");
+        assert_eq!(crate::app::open_editors::window_of(a), None, "the closed window is forgotten");
+        assert_eq!(crate::app::open_editors::window_of(b), Some(wb));
+        ui.close_editor_key(b);
+        let _ = host.render_frame(64_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(b), None);
+        compose_rust::window::reset_window_size();
+    }
+    /// Closing the shell's window while an editor is open closes the shell's window only: the
+    /// editor's window stays, as it did when each editor was a process of its own. The process
+    /// then ends with whichever window closes last (`LastWindowClosed::Exit`, which runs the
+    /// FR-L31.1 shutdown; `fr_l31_1_closing_an_editor_keeps_the_app_and_the_last_window_runs_shutdown`).
+    #[test]
+    fn fr_l31_1_closing_the_shell_window_keeps_open_editors() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::schema::{EventPayload, PropertyKind};
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let ui = shared_ui();
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let first = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+        let shell = created_windows(&first)[0];
+        let close_shell = first
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnWindowCloseRequested, value: PropertyValue::Integer(h) }
+                    if *node_id == shell => Some(*h as u64),
+                _ => None,
+            })
+            .expect("the shell's window takes close requests");
+
+        let a = ui.open_editor_target(crate::app::ui::editor::EditorTarget { project: "alpha".into(), folder: "/a".into(), ..Default::default() });
+        let _ = host.render_frame(16_000_000).expect("render");
+        let editor = crate::app::open_editors::window_of(a).expect("the editor's window is registered");
+
+        // The close request's own batch carries the recomposition; a frame after it has the rest.
+        let (batch, _) = host.dispatch(HostEvent::new(shell, close_shell, EventPayload::WindowCloseRequested)).expect("close request");
+        let mut closed: Vec<String> = decode_batch(batch).expect("decode").iter().map(|m| format!("{m:?}")).collect();
+        closed.extend(decode_batch(host.render_frame(32_000_000).expect("render")).expect("decode").iter().map(|m| format!("{m:?}")));
+        let removed = |id: u32| closed.iter().any(|m| *m == format!("{:?}", Mutation::Remove { node_id: id }));
+        assert!(removed(shell), "the shell's window did not close: {closed:?}");
+        assert!(!removed(editor), "the editor closed with the shell: {closed:?}");
+        assert_eq!(crate::app::open_editors::window_of(a), Some(editor), "the editor is still open");
+        assert_eq!(ui.editors.get_untracked().len(), 1);
+
+        ui.close_editor_key(a);
+        let _ = host.render_frame(48_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(a), None);
+        compose_rust::window::reset_window_size();
     }
 }

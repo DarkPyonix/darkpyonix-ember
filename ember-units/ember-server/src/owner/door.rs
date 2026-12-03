@@ -61,7 +61,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{Claimant, Confirm, Owner, OwnerEvent, SOCKET_FILE};
 
 #[cfg(windows)]
-mod pipe;
+pub(crate) mod pipe;
 #[cfg(windows)]
 pub use pipe::{current_user_sid, pipe_dacl, pipe_exists, sid_is_current_user, snapshot_table, OwnerDoor};
 
@@ -298,12 +298,15 @@ pub struct OwnerDoor {
 
 #[cfg(unix)]
 impl OwnerDoor {
-    /// Binds `<data_dir>/owner.sock` (mode 0600) and starts accepting claims. A socket file left
+    /// Binds `<data_dir>/owner.sock` (mode 0600, length-checked first) and starts accepting claims. A socket file left
     /// by a server that was killed (a connection to it is refused) is replaced; one a live server
     /// answers on, or one whose probe fails for any other reason, is an error.
     /// Must be called inside a tokio runtime.
     pub fn bind(data_dir: &Path, owner: Arc<Owner>, cfg: DoorConfig) -> io::Result<OwnerDoor> {
         let path = socket_path(data_dir);
+        // A data dir too deep for `sun_path` fails with an error naming the path and the limit
+        // (FR-D3a). The door stays in the data dir because clients find it from there (FR-S12).
+        ember_platform::socket::check_len(&path)?;
         if std::fs::symlink_metadata(&path).is_ok() {
             match std::os::unix::net::UnixStream::connect(&path) {
                 Ok(_) => {

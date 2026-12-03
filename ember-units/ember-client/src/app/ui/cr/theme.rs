@@ -319,6 +319,9 @@ pub const TOPBAR_H: f32 = 56.0;
 pub const TOPBAR_PAD_X: f32 = 20.0;
 pub const SIDE_W: f32 = 234.0;
 pub const RAIL_W: f32 = 72.0;
+/// The desktop-collapsed sidebar (1280 dp and wider, FR-L10.6): 66 dp, so the fixed icon column
+/// (x 24 to 42) sits on its center line. The automatic rail below 1280 dp keeps [`RAIL_W`].
+pub const COLLAPSED_W: f32 = 66.0;
 pub const TABBAR_H: f32 = 64.0;
 pub const TABBAR_BOTTOM_GAP: f32 = 10.0;
 pub const TABBAR_SIDE_GAP: f32 = 12.0;
@@ -336,15 +339,39 @@ pub const CORNER_TAIL: f32 = 6.0;
 /// Pills are `ShapeRole::Full` in the toolkit; this is the token's value for tests.
 pub const PILL: f32 = 999.0;
 
-/// Squircle smoothing (Figma's corner smoothing).
-/// v0.0.7: #294 fixed (`Modifier::corner_curve(smoothing)`); workaround kept until checked on a
-/// display (each card, sheet and pill must be compared with the mockup before this value goes
-/// onto them). Until then corners are plain arcs of the same radius; layout is the same.
+/// Squircle smoothing (Figma's corner smoothing), `docs/DESIGN.md` section 3: every rounded
+/// rectangle keeps its token radius and curves its corners at 0.6 (compose-rust#294,
+/// `Modifier::corner_curve`). Circles and full pills stay plain round, because a curve on a
+/// corner of half the side makes the toolkit shrink the radius and the circle turns into a
+/// rounded square.
 pub const SQUIRCLE_SMOOTHING: f32 = 0.6;
 
-/// Press: scale 0.975 in 180 ms, held at least 120 ms, back in 200 ms with no overshoot.
-/// TODO(GAPS: 누름 피드백): the scale needs `PointerKinds::DOWN/UP`, which the pinned rev lacks
-/// on Box, Row and Column. Buttons get the toolkit's own press feedback until then.
+/// The squircle corner on a [`Modifier`] (`docs/DESIGN.md` section 3). Every rounded rectangle
+/// takes its corner through this, so the radius and the curve always travel together and the
+/// fill, border, shadow and clip follow the same outline.
+pub trait Squircle {
+    /// A rounded rectangle with every corner at `radius` dp, curved at [`SQUIRCLE_SMOOTHING`].
+    fn squircle(self, radius: f32) -> Self;
+    /// [`Squircle::squircle`] with a radius per corner (top start, top end, bottom end, bottom
+    /// start), as a sheet's top corners or a pane's one rounded side.
+    fn squircle_radii(self, radii: [f32; 4]) -> Self;
+}
+
+impl Squircle for Modifier {
+    fn squircle(self, radius: f32) -> Self {
+        self.corner_radius(radius).corner_curve(SQUIRCLE_SMOOTHING)
+    }
+
+    fn squircle_radii(self, radii: [f32; 4]) -> Self {
+        self.corner_radii(radii).corner_curve(SQUIRCLE_SMOOTHING)
+    }
+}
+
+/// Press: scale 0.975 in 180 ms, held at least 120 ms, back in 200 ms with no overshoot
+/// (FR-L28). Every pressable node draws it through the toolkit's press feedback
+/// (`Modifier::press_feedback` with [`PRESS_SCALE`], see `components::pressable`); the toolkit's
+/// press runs these timings (`ModifierChain.kt` `PRESS_IN_MILLIS`, `PRESS_MIN_MILLIS`,
+/// `PRESS_OUT_MILLIS`), and the test below keeps Ember's numbers equal to the mockup's.
 pub const PRESS_SCALE: f32 = 0.975;
 pub const PRESS_IN_MS: u32 = 180;
 pub const PRESS_HOLD_MS: u32 = 120;

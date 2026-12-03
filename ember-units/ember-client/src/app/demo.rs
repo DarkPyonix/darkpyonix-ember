@@ -26,7 +26,8 @@ use crate::core::wire::{
     SessionRecord, SessionStatus, StoredEvent, TurnOutcome,
 };
 
-use crate::app::server::{Account, ChatGptAccount, CreateSession};
+use crate::core::api::{Account, ChatGptAccount};
+use crate::core::wire::NewSession;
 
 /// The switch the demo launch sets (the server and the editor read the same one).
 pub const DEMO_ENV: &str = "EMBER_DEMO_DATA";
@@ -51,7 +52,7 @@ pub fn unavailable(demo_active: bool) -> Option<&'static str> {
 
 /// The IDE list the demo serves itself (#218): Ember 에디터 opens the session's folder, the
 /// other two say they are not available. Pure, for tests.
-pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::app::server::IdeLaunch {
+pub fn ide_launch(session: &str, project: &str, cwd: &str) -> crate::core::api::IdeLaunch {
     ide_launch_with(session, project, cwd, demo_ose_from_env())
 }
 
@@ -78,8 +79,8 @@ pub fn ide_launch_with(
     project: &str,
     cwd: &str,
     ose: Option<crate::core::wire::EmberOseConnection>,
-) -> crate::app::server::IdeLaunch {
-    use crate::app::server::{IdeComputer, IdeLaunch, IdeTarget};
+) -> crate::core::api::IdeLaunch {
+    use crate::core::api::{EditorDefaultIde, IdeComputer, IdeLaunch, IdeTarget};
     let target = |kind: &str, available: bool| IdeTarget {
         kind: kind.to_string(),
         available,
@@ -110,8 +111,9 @@ pub fn ide_launch_with(
             target("vscode", false),
             target("gateway", false),
         ],
-        // The demo has no editor settings record: the chooser opens until a pick (FR-W7b).
-        default_ide: None,
+        // The demo has no editor settings record, so its computer has a fresh server's
+        // `default_ide`, as the server sends it then (FR-W7b).
+        default_ide: EditorDefaultIde::Ember,
     }
 }
 
@@ -238,6 +240,13 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         status_path: None,
         state: Some(state.into()),
         detail: Some(detail.into()),
+        kind_detail: None,
+        version: None,
+    };
+    let skill = |id: &str, name: &str, detail: &str, def: ToolMode, projects: Lv, sessions: Lv| ToolEntry {
+        kind_detail: Some("skill".into()),
+        version: Some("1.0.0".into()),
+        ..tool(id, name, "on", detail, def, projects, &[], sessions)
     };
     const P1: &str = "demo-project";
     const P2: &str = "second-project";
@@ -267,6 +276,8 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
             tool("docker", "docker", "on", "27.3.1 · /usr/local/bin/docker · 서버의 Docker 엔진", Ask, &[(P1, Allow), (P2, Allow)], &[(CX, Ask)], &[("demo-s6", Allow)]),
             tool("kubectl", "kubectl", "warn", "1.31.2 · /opt/homebrew/bin/kubectl · 서버 컨텍스트 dev-cluster", Deny, &[(P2, Ask)], &[], &[]),
             tool("uv", "uv", "on", "0.5.4 · ~/.local/bin/uv · 인증 필요 없음", Allow, &[], &[], &[]),
+            skill("pdf", "pdf", "스킬 · ~/.claude/skills/pdf", Allow, &[(P1, Allow)], &[]),
+            skill("gh-pr", "gh-pr", "스킬 · ~/.claude/skills/gh-pr", Ask, &[(P2, Deny)], &[("demo-s4", Allow)]),
         ],
     }
 }
@@ -414,6 +425,7 @@ pub fn demo_routines() -> Vec<crate::app::ui::routines::Entry> {
                 option: default_option(Harness::ClaudeCode),
                 mode: default_mode(Harness::ClaudeCode),
                 computer: Some("local".into()),
+                chat_mode: crate::core::wire::ChatMode::Agent,
             },
             continue_session: None,
         },
@@ -508,6 +520,9 @@ pub fn metrics_sample(now_ms: u64) -> crate::core::api::MetricsSample {
         power_reason: None,
         // The `claude` process is the first demo member's agent.
         sessions: vec![SessionProcess { pid: pid(1), session: "demo-s1".into() }],
+        // A Mac: the node reads no fans there (FR-X7c).
+        fans: Vec::new(),
+        fan_reason: Some("fan speed is not collected: this OS offers no fan reading to an unprivileged process through a public interface".into()),
     }
 }
 
@@ -524,14 +539,97 @@ pub fn computers() -> Vec<Computer> {
             name: "이 컴퓨터".into(),
             reachability: Reachability::Online,
             projects: vec!["demo-project".into(), "second-project".into()],
+            os: Some("macOS 15.2".into()),
+            kinds: vec!["common_agent".into()],
         },
         Computer {
             id: "studio".into(),
             name: "스튜디오 PC".into(),
             reachability: Reachability::Offline,
             projects: Vec::new(),
+            ..Default::default()
         },
     ]
+}
+
+/// The demo's computer load (FR-X7a): the local computer's CPU and memory from the demo
+/// sample; the studio PC is offline.
+pub fn computer_load(now_ms: u64) -> Vec<crate::core::api::ComputerLoad> {
+    let s = metrics_sample(now_ms);
+    let memory_percent = s.memory.as_ref().map(|m| (m.used_bytes as f64 / m.total_bytes as f64 * 100.0) as f32);
+    vec![
+        crate::core::api::ComputerLoad {
+            computer_id: "local".into(),
+            reachable: true,
+            cpu_percent: s.cpu.total_percent,
+            memory_percent,
+            error: None,
+        },
+        crate::core::api::ComputerLoad {
+            computer_id: "studio".into(),
+            reachable: false,
+            error: Some("연결이 끊겼습니다".into()),
+            ..Default::default()
+        },
+    ]
+}
+
+/// The demo's latest activity per session (FR-S17), as `GET /api/sessions/activity` would give
+/// it for the demo transcripts: the two members waiting on an approval show its request line,
+/// the others their last message, and `demo-s9` (just added, no message) has none.
+pub fn activities(now: i64) -> Vec<crate::core::wire::SessionActivity> {
+    let act = |id: &str, kind: &str, text: &str, ago: i64| crate::core::wire::SessionActivity {
+        session_id: id.into(),
+        kind: kind.into(),
+        text: text.into(),
+        at: now - ago,
+    };
+    vec![
+        act("demo-s1", "approval", "cargo test --locked", 0),
+        act("demo-s2", "agent_message", "README.md 에 실행 방법을 추가했습니다.", 600_000),
+        act("demo-s3", "agent_message", "스크립트를 확인하고 있습니다.", 60_000),
+        act("demo-s4", "agent_message", "초안을 작성했습니다.", 900_000),
+        act("demo-s5", "agent_message", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
+        act("demo-s6", "approval", "git status", 120_000),
+        act("demo-s7", "agent_message", "의존성을 갱신했습니다.", 1_800_000),
+        act("demo-s8", "agent_message", "캐시 키를 살펴보고 있습니다.", 240_000),
+    ]
+}
+
+/// The activity a demo event sets, as the server's push carries it (FR-S17): a message or an
+/// approval request; other events leave the line as it is.
+fn demo_activity(ev: &StoredEvent) -> Option<crate::core::wire::SessionActivity> {
+    let (kind, text) = match &ev.event {
+        AgentEvent::UserMessage { text } => ("user_message", text.clone()),
+        AgentEvent::AssistantMessage { text } => ("agent_message", text.clone()),
+        AgentEvent::ApprovalRequested { tool, input, .. } => {
+            ("approval", input.get("command").and_then(|c| c.as_str()).map(str::to_string).unwrap_or_else(|| tool.clone()))
+        }
+        _ => return None,
+    };
+    Some(crate::core::wire::SessionActivity { session_id: ev.session_id.clone(), kind: kind.into(), text, at: ev.at })
+}
+
+/// The demo's sub-agent threads (FR-S16): two threads under `demo-s1` (Claude Code), none
+/// elsewhere. A Codex member is not `supported`.
+pub fn subagents(session_id: &str) -> crate::core::api::SubAgents {
+    use crate::core::api::{SubAgentThread, SubAgents};
+    let claude = !matches!(session_id, "demo-s3" | "demo-s5" | "demo-s7" | "demo-s9");
+    let thread = |id: &str, kind: &str, what: &str, status: &str| SubAgentThread {
+        task_id: id.into(),
+        call_id: None,
+        agent_type: Some(kind.into()),
+        description: Some(what.into()),
+        status: status.into(),
+        started_at: 0,
+        updated_at: 0,
+    };
+    let threads = if session_id == "demo-s1" {
+        vec![thread("t1", "Explore", "proxy router", "completed"), thread("t2", "general-purpose", "단위 테스트", "running")]
+    } else {
+        Vec::new()
+    };
+    SubAgents { session_id: session_id.into(), supported: claude, threads }
 }
 
 /// The listening ports of the demo computer (FR-P7): two LAN ports and one loopback port, so the
@@ -550,8 +648,8 @@ pub fn ports() -> crate::core::api::Ports {
 pub const DEMO_HOST: &str = "192.168.0.10";
 
 /// The demo's model list, in the shape of `GET /api/agents/models` (FR-L20e). Demo data only.
-pub fn agent_models() -> Vec<crate::app::server::AgentModels> {
-    use crate::app::server::{AgentModelInfo, AgentModels};
+pub fn agent_models() -> Vec<crate::core::api::AgentModels> {
+    use crate::core::api::{AgentModelInfo, AgentModels};
     let m = |id: &str, name: &str, efforts: &[&str], d: Option<&str>| AgentModelInfo {
         id: id.into(),
         name: name.into(),
@@ -645,16 +743,19 @@ pub fn chatgpt_accounts(now: i64) -> Vec<ChatGptAccount> {
     }]
 }
 
-fn record(
-    data_dir: &Path,
-    id: &str,
-    project: &str,
-    agent: &str,
-    title: &str,
+/// The fields one demo session varies; the rest of its [`SessionRecord`] is fixed.
+struct DemoRecord<'a> {
+    id: &'a str,
+    project: &'a str,
+    agent: &'a str,
+    title: &'a str,
     status: SessionStatus,
     now: i64,
     last_seq: i64,
-) -> SessionRecord {
+}
+
+fn record(data_dir: &Path, r: DemoRecord<'_>) -> SessionRecord {
+    let DemoRecord { id, project, agent, title, status, now, last_seq } = r;
     SessionRecord {
         id: id.into(),
         project: project.into(),
@@ -675,6 +776,7 @@ fn record(
         account_reason: None,
         pinned: false,
         archived: false,
+        chat_mode: crate::core::wire::ChatMode::Agent,
     }
 }
 
@@ -871,14 +973,14 @@ fn seed_events(now: i64) -> HashMap<String, Vec<StoredEvent>> {
     let mut events = HashMap::new();
     events.insert("demo-s1".to_string(), script_waiting(now));
     events.insert("demo-s2".to_string(), script_done(now - 600_000));
-    let brief: [(&str, SessionStatus, &str, &str, i64); 7] = [
+    // demo-s9 was just added and has no transcript yet.
+    let brief: [(&str, SessionStatus, &str, &str, i64); 6] = [
         ("demo-s3", SessionStatus::Running, "빌드 스크립트가 맞는지 점검해 줘", "스크립트를 확인하고 있습니다.", 60_000),
         ("demo-s4", SessionStatus::Finished, "릴리스 노트 초안을 써 줘", "초안을 작성했습니다.", 900_000),
         ("demo-s5", SessionStatus::Failed, "플레이크가 나는 테스트를 조사해 줘", "테스트를 반복 실행해 보겠습니다.", 1_200_000),
         ("demo-s6", SessionStatus::WaitingForApproval, "문서 링크를 정리해 줘", "링크 상태를 확인하겠습니다.", 120_000),
         ("demo-s7", SessionStatus::Finished, "의존성을 업데이트해 줘", "의존성을 갱신했습니다.", 1_800_000),
         ("demo-s8", SessionStatus::Running, "CI 캐시를 정리해 줘", "캐시 키를 살펴보고 있습니다.", 240_000),
-        ("demo-s9", SessionStatus::Finished, "로그 형식을 통일해 줘", "로그 형식을 맞췄습니다.", 2_400_000),
     ];
     for (id, status, prompt, reply, ago) in brief {
         events.insert(id.to_string(), script_brief(id, status, prompt, reply, now - ago));
@@ -938,23 +1040,27 @@ impl DemoSource {
         let sessions = vec![
             record(
                 &self.data_dir,
-                "demo-s1",
-                "demo-project",
-                "claude-code",
-                "포트 설정 추가",
-                SessionStatus::WaitingForApproval,
-                now,
-                n("demo-s1"),
+                DemoRecord {
+                    id: "demo-s1",
+                    project: "demo-project",
+                    agent: "claude-code",
+                    title: "포트 설정 추가",
+                    status: SessionStatus::WaitingForApproval,
+                    now,
+                    last_seq: n("demo-s1"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s2",
-                "demo-project",
-                "codex",
-                "README 정리",
-                SessionStatus::Finished,
-                now - 600_000,
-                n("demo-s2"),
+                DemoRecord {
+                    id: "demo-s2",
+                    project: "demo-project",
+                    agent: "codex",
+                    title: "README 정리",
+                    status: SessionStatus::Finished,
+                    now: now - 600_000,
+                    last_seq: n("demo-s2"),
+                },
             ),
             // A fuller team in the second project, so the box's "외 N명" deck, the pinned chips
             // and every status group show in review captures (no transcripts).
@@ -962,74 +1068,89 @@ impl DemoSource {
                 pinned: true,
                 ..record(
                     &self.data_dir,
-                    "demo-s3",
-                    "second-project",
-                    "codex",
-                    "빌드 스크립트 점검",
-                    SessionStatus::Running,
-                    now - 60_000,
-                    n("demo-s3"),
+                    DemoRecord {
+                        id: "demo-s3",
+                        project: "second-project",
+                        agent: "codex",
+                        title: "빌드 스크립트 점검",
+                        status: SessionStatus::Running,
+                        now: now - 60_000,
+                        last_seq: n("demo-s3"),
+                    },
                 )
             },
             record(
                 &self.data_dir,
-                "demo-s4",
-                "second-project",
-                "claude-code",
-                "릴리스 노트 초안",
-                SessionStatus::Finished,
-                now - 900_000,
-                n("demo-s4"),
+                DemoRecord {
+                    id: "demo-s4",
+                    project: "second-project",
+                    agent: "claude-code",
+                    title: "릴리스 노트 초안",
+                    status: SessionStatus::Finished,
+                    now: now - 900_000,
+                    last_seq: n("demo-s4"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s5",
-                "second-project",
-                "codex",
-                "테스트 플레이크 조사",
-                SessionStatus::Failed,
-                now - 1_200_000,
-                n("demo-s5"),
+                DemoRecord {
+                    id: "demo-s5",
+                    project: "second-project",
+                    agent: "codex",
+                    title: "테스트 플레이크 조사",
+                    status: SessionStatus::Failed,
+                    now: now - 1_200_000,
+                    last_seq: n("demo-s5"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s6",
-                "second-project",
-                "claude-code",
-                "문서 링크 정리",
-                SessionStatus::WaitingForApproval,
-                now - 120_000,
-                n("demo-s6"),
+                DemoRecord {
+                    id: "demo-s6",
+                    project: "second-project",
+                    agent: "claude-code",
+                    title: "문서 링크 정리",
+                    status: SessionStatus::WaitingForApproval,
+                    now: now - 120_000,
+                    last_seq: n("demo-s6"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s7",
-                "second-project",
-                "codex",
-                "의존성 업데이트",
-                SessionStatus::Finished,
-                now - 1_800_000,
-                n("demo-s7"),
+                DemoRecord {
+                    id: "demo-s7",
+                    project: "second-project",
+                    agent: "codex",
+                    title: "의존성 업데이트",
+                    status: SessionStatus::Finished,
+                    now: now - 1_800_000,
+                    last_seq: n("demo-s7"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s8",
-                "second-project",
-                "claude-code",
-                "CI 캐시 정리",
-                SessionStatus::Running,
-                now - 240_000,
-                n("demo-s8"),
+                DemoRecord {
+                    id: "demo-s8",
+                    project: "second-project",
+                    agent: "claude-code",
+                    title: "CI 캐시 정리",
+                    status: SessionStatus::Running,
+                    now: now - 240_000,
+                    last_seq: n("demo-s8"),
+                },
             ),
             record(
                 &self.data_dir,
-                "demo-s9",
-                "second-project",
-                "codex",
-                "로그 형식 통일",
-                SessionStatus::Finished,
-                now - 2_400_000,
-                n("demo-s9"),
+                DemoRecord {
+                    id: "demo-s9",
+                    project: "second-project",
+                    agent: "codex",
+                    title: "로그 형식 통일",
+                    // Just added: no message yet, so its row shows no activity (FR-S17).
+                    status: SessionStatus::Idle,
+                    now: now - 2_400_000,
+                    last_seq: n("demo-s9"),
+                },
             ),
         ];
         sessions
@@ -1041,6 +1162,7 @@ impl DemoSource {
             Input::SessionsLoaded(self.sessions(now)),
             Input::ProjectsLoaded(projects()),
             Input::ComputersLoaded(computers()),
+            Input::ActivitiesLoaded(activities(now)),
             Input::TeamLoaded { session_id: "demo-s3".into(), team: Some(second_team()) },
             Input::Connection(ConnectionState::Connected),
         ]
@@ -1080,7 +1202,8 @@ impl DemoSource {
             .entry(id.to_string())
             .or_default()
             .push(ev.clone());
-        client.apply(Input::Push(Push::Event { status, event: ev }));
+        let activity = demo_activity(&ev);
+        client.apply(Input::Push(Push::Event { status, event: ev, activity }));
     }
 
     /// A message the user sent: the demo answers with a fixed line.
@@ -1162,7 +1285,7 @@ impl DemoSource {
     }
 
     /// A new session, kept in this run only.
-    pub fn create_session(&self, client: &Client, body: &CreateSession) -> SessionRecord {
+    pub fn create_session(&self, client: &Client, body: &NewSession) -> SessionRecord {
         let n = {
             let mut c = self.created.lock().unwrap();
             *c += 1;
@@ -1171,18 +1294,21 @@ impl DemoSource {
         let title = body.title.clone().unwrap_or_else(|| "새 세션".to_string());
         let mut rec = record(
             &self.data_dir,
-            &format!("demo-new-{n}"),
-            &body.project,
-            &body.agent,
-            &title,
-            SessionStatus::Idle,
-            now_ms(),
-            0,
+            DemoRecord {
+                id: &format!("demo-new-{n}"),
+                project: &body.project,
+                agent: &body.agent,
+                title: &title,
+                status: SessionStatus::Idle,
+                now: now_ms(),
+                last_seq: 0,
+            },
         );
         if !body.cwd.is_empty() {
             rec.cwd = body.cwd.clone();
         }
         rec.model = body.model.clone();
+        rec.chat_mode = body.chat_mode;
         client.apply(Input::SessionLoaded(rec.clone()));
         // As the server does for a bypass session (FR-L16a).
         if body.mode.as_deref() == Some("bypass") {
@@ -1608,11 +1734,10 @@ fn split_patch(patch: &str) -> (Option<String>, Vec<String>) {
             last.push('\n');
         } else if let Some(p) = line.strip_prefix("+++ b/") {
             path = Some(p.to_string());
-        } else if path.is_none() {
-            if let Some(p) = line.strip_prefix("--- a/") {
+        } else if path.is_none()
+            && let Some(p) = line.strip_prefix("--- a/") {
                 path = Some(p.to_string());
             }
-        }
     }
     (path, hunks)
 }
@@ -2069,11 +2194,10 @@ impl GitState {
                 if self.branches.iter().any(|b| b.name == name) {
                     return Err(GitError::conflict(&format!("a branch named '{name}' already exists")));
                 }
-                if let Some(from) = str_of(body, "from") {
-                    if !self.branches.iter().any(|b| b.name == from) && self.find_commit(from).is_none() {
+                if let Some(from) = str_of(body, "from")
+                    && !self.branches.iter().any(|b| b.name == from) && self.find_commit(from).is_none() {
                         return Err(GitError::bad(&format!("not a valid object name: '{from}'")));
                     }
-                }
                 self.branches.push(DemoBranch { name: name.into(), upstream: None, ahead: 0, behind: 0 });
                 self.current = name.to_string();
                 Ok(Value::Null)
@@ -2290,7 +2414,7 @@ const PR_DETAIL_KEYS: &[&str] = &["body", "check_runs", "reviews", "comments", "
 
 /// The fixed fake head commit of a demo pull request: 40 hex characters.
 fn demo_head_sha(number: u64) -> String {
-    format!("{:040x}", 0xdec0de00_0000_0000u64 + number)
+    format!("{:040x}", 0xdec0_de00_0000_0000_u64 + number)
 }
 
 /// The merge gate of FR-L19 with the node's Korean texts (`ember-units/ember-node/src/git_prs.rs`).
@@ -2430,7 +2554,7 @@ mod tests {
             ose_commit: None,
         };
         let l = ide_launch_with("s", "p", "/w", Some(ose));
-        let c = crate::app::server::IdeLaunch::editor_connection(Some(&Ok(l)));
+        let c = crate::app::ide::editor_connection(Some(&Ok(l)));
         assert_eq!(c.endpoint.as_deref(), Some("127.0.0.1:18765"));
         assert_eq!(c.computer, None, "the demo has no computer id, so the editor must not try a terminal relay");
         let none = ide_launch_with("s", "p", "/w", None);
@@ -2539,7 +2663,7 @@ mod tests {
             l.target("gateway").unwrap().reason.as_deref(),
             Some(UNAVAILABLE)
         );
-        let (p, f) = crate::app::server::IdeLaunch::editor_target(Some(&Ok(l)));
+        let (p, f) = crate::app::ide::editor_target(Some(&Ok(l)));
         assert_eq!(
             (p.as_str(), f.as_str()),
             ("demo-project", "C:/demo/demo-project")
@@ -3257,6 +3381,36 @@ mod tests {
     }
 
     #[test]
+    fn fr_s17_demo_activity_matches_the_demo_sessions() {
+        let now = 1_788_000_000_000;
+        let data = tempfile::tempdir().unwrap();
+        let demo = DemoSource::new(now, data.path().to_path_buf());
+        let mut st = State::new();
+        for i in demo.inputs(now) {
+            st.apply(i);
+        }
+        // The members waiting on an approval show its request; demo-s9 was just added.
+        for id in ["demo-s1", "demo-s6"] {
+            assert_eq!(st.activity(id).unwrap().kind, "approval", "{id}");
+            assert_eq!(st.session(id).unwrap().record.status, SessionStatus::WaitingForApproval);
+        }
+        assert!(st.activity("demo-s9").is_none());
+        assert!(demo.events_for("demo-s9").is_empty(), "no message, so no activity");
+        assert_eq!(st.activity("demo-s3").unwrap().kind, "agent_message");
+        // Each line is what the demo transcript ends with.
+        for a in activities(now) {
+            let ev = demo.events_for(&a.session_id);
+            let last = ev.iter().rev().find_map(|e| match &e.event {
+                AgentEvent::UserMessage { text } | AgentEvent::AssistantMessage { text } => Some(text.clone()),
+                _ => None,
+            });
+            if a.kind != "approval" {
+                assert_eq!(last.as_deref(), Some(a.text.as_str()), "{}", a.session_id);
+            }
+        }
+    }
+
+    #[test]
     fn the_seed_gives_sessions_with_a_pending_approval() {
         let data = tempfile::tempdir().unwrap();
         let demo = DemoSource::new(1_788_000_000_000, data.path().to_path_buf());
@@ -3343,7 +3497,8 @@ mod tests {
         let demo = DemoSource::new(now, std::env::temp_dir());
         for s in demo.sessions(now) {
             let ev = demo.events_for(&s.id);
-            assert!(!ev.is_empty(), "{} has a transcript", s.id);
+            // demo-s9 is the just-added member with no message yet (FR-S17).
+            assert_eq!(ev.is_empty(), s.id == "demo-s9", "{} transcript presence", s.id);
             assert_eq!(ev.len() as i64, s.last_seq, "{}", s.id);
         }
     }

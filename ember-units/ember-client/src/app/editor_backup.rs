@@ -7,7 +7,13 @@
 //!   ([`Tracker::observe`]), says what to put back ([`Tracker::take_restore_plan`]) and writes the
 //!   file when something changed ([`Tracker::flush`]).
 //! - [`view`] is the small part the window calls: it feeds the tracker, sends the restore commands
-//!   and starts the debounced write. [`flush_on_exit`] is called on the exit path of `FR-L31.1`.
+//!   and starts the debounced write. [`flush_window`] runs when an editor window is closed, and
+//!   [`flush_on_exit`] on the exit path of `FR-L31.1` for every editor window still open.
+//!
+//! Every editor window of the shell process keeps its own tracker, keyed by its window id
+//! (FR-L31). Two windows on one computer, project and folder would write one file (the file name
+//! carries the process id, and they share it); the shell never opens that editor twice, it brings
+//! the open window forward instead.
 //!
 //! As in Code-OSS, the backup is written while the window is open, not only on close: the toolkit
 //! gives the editor's single window no close-request event (the `Window` element has one, but the
@@ -190,8 +196,9 @@ fn backup_stem(key: &BackupKey) -> String {
     format!("{}-{:016x}", crate::app::config::safe_file_stem(&key.project), fnv1a64(id.as_bytes()))
 }
 
-/// The file name of one editor process's backup. Two windows on the same folder are two processes
+/// The file name of one process's backup of a folder. Two apps on the same folder are two processes
 /// and must not write one file: the one that quit last would leave only its own buffers behind.
+/// Within one process the shell keeps one editor window per folder, so the name needs no window.
 pub fn window_file_name(key: &BackupKey, pid: u32) -> String {
     format!("{}.{pid}.json", backup_stem(key))
 }
@@ -327,7 +334,7 @@ pub struct Collected {
 /// Puts several backups of one folder into one, the newest first: its tab is the current one, and a
 /// path that is in more than one keeps the newest file's text.
 pub fn merge_backups(mut files: Vec<BackupFile>) -> Option<BackupFile> {
-    files.sort_by(|a, b| b.written_at_ms.cmp(&a.written_at_ms));
+    files.sort_by_key(|f| std::cmp::Reverse(f.written_at_ms));
     let mut files = files.into_iter();
     let mut merged = files.next()?;
     for next in files {
@@ -538,11 +545,10 @@ impl Tracker {
             r.conflict = !r.equals_disk && r.entry.base.as_ref().is_some_and(|base| *base != BaseMark::of(disk_text));
         }
         // After a reconnect the disk already has the buffer's text: the document stays clean.
-        if let Some(t) = self.tracked.iter_mut().find(|t| t.path == path) {
-            if t.text == disk_text {
+        if let Some(t) = self.tracked.iter_mut().find(|t| t.path == path)
+            && t.text == disk_text {
                 t.reopening = false;
             }
-        }
     }
 
     /// The session reconnected and the window puts its buffers back (`FR-L31.6`): each document shows
@@ -733,12 +739,12 @@ struct Live {
     pid: u32,
 }
 
-/// The tracker of this process's editor window. Global, not window state: the exit path of
-/// `FR-L31.1` runs after the window's own state may be gone, and the debounced write runs on the
-/// app runtime.
-static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+/// The tracker of each editor window, by window id. Global, not window state: the exit path of
+/// `FR-L31.1` runs after the windows' own state may be gone, and the debounced write runs on the
+/// app runtime, which no window is current on.
+static LIVE: std::sync::LazyLock<Mutex<HashMap<u32, Live>>> = std::sync::LazyLock::new(Default::default);
 
-fn live() -> std::sync::MutexGuard<'static, Option<Live>> {
+fn live() -> std::sync::MutexGuard<'static, HashMap<u32, Live>> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -749,9 +755,9 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn flush_live(only_seq: Option<u64>) {
+fn flush_live(window: u32, only_seq: Option<u64>) {
     let mut guard = live();
-    let Some(live) = guard.as_mut() else { return };
+    let Some(live) = guard.get_mut(&window) else { return };
     if only_seq.is_some_and(|seq| seq != live.tracker.seq()) {
         // A newer change started its own wait.
         return;
@@ -762,25 +768,34 @@ fn flush_live(only_seq: Option<u64>) {
             tracing::debug!(?done, "editor backup");
             // The buffers of the finished windows are in this window's own file now (or were all dealt with).
             for source in std::mem::take(&mut live.sources) {
-                if let Err(error) = std::fs::remove_file(&source) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
+                if let Err(error) = std::fs::remove_file(&source)
+                    && error.kind() != std::io::ErrorKind::NotFound {
                         tracing::warn!("could not remove the editor backup {}: {error}", source.display());
                     }
-                }
             }
         }
         Err(error) => tracing::warn!("could not write the editor backup in {}: {error}", live.dir.display()),
     }
 }
 
-/// Writes the backup now if it is behind. Called on the exit path of `FR-L31.1` (`shutdown`): the
-/// 에디터 닫기 menu item and the return of the window loop. Nothing in a process without an editor
-/// window.
-pub fn flush_on_exit() {
-    flush_live(None);
-    // This window is finished: its file is no longer a running window's.
-    if let Some(live) = live().as_ref() {
+/// Writes the backup of the editor window `window` now if it is behind, and ends its tracker: the
+/// window is finished, so its file is no longer a running window's. Called when the window is
+/// closed (FR-L31.1); nothing for a window without a tracker.
+pub fn flush_window(window: u32) {
+    flush_live(window, None);
+    let finished = live().remove(&window);
+    if let Some(live) = finished {
         let _ = std::fs::remove_file(live.dir.join(live_marker_name(live.tracker.key(), live.pid)));
+    }
+    view::forget_schedule(window);
+}
+
+/// Writes the backup of every editor window still open. Called on the exit path of `FR-L31.1`
+/// (`shutdown`), after the last window closed. Nothing in a process without an editor window.
+pub fn flush_on_exit() {
+    let windows: Vec<u32> = live().keys().copied().collect();
+    for window in windows {
+        flush_window(window);
     }
 }
 
@@ -788,8 +803,11 @@ pub mod view {
     //! The window's side: three calls from the workbench page.
 
     use std::cell::Cell;
+    use std::collections::HashMap;
 
     use dioxus_compose::html::prelude::dioxus_signals::{ReadableExt, WritableExt};
+
+    use crate::app::open_editors::PerWindow;
 
     use super::{backup_dir, collect_for_key, live, live_marker_name, marker_is_live, prune_dir, restore_failed_notice, touch_marker, unix_ms, unreadable_notice, window_file_name, BackupKey, DocView, Live, Tracker, WriteSchedule, HEARTBEAT_MS};
     use crate::app::editor_host::HostCommand;
@@ -797,15 +815,24 @@ pub mod view {
     use crate::app::ui::editor_states::Reopen;
     use crate::app::ui::editor_workbench::Shared;
 
-    /// When the next write is due; the waiting task runs on the app runtime.
-    static SCHEDULE: std::sync::Mutex<WriteSchedule> = std::sync::Mutex::new(WriteSchedule { first: None, last: 0, running: false });
+    /// When each window's next write is due, by window id; the waiting task runs on the app
+    /// runtime.
+    static SCHEDULE: std::sync::LazyLock<std::sync::Mutex<HashMap<u32, WriteSchedule>>> = std::sync::LazyLock::new(Default::default);
 
-    thread_local! {
-        /// The backup of this window was looked for (once per process: one editor window each).
-        static STARTED: Cell<bool> = const { Cell::new(false) };
-        /// The host's reconnect count the tracker was already told about.
-        static RECONNECTS_SEEN: Cell<u64> = const { Cell::new(0) };
+    fn with_schedule<R>(window: u32, f: impl FnOnce(&mut WriteSchedule) -> R) -> R {
+        let mut all = SCHEDULE.lock().unwrap_or_else(|e| e.into_inner());
+        f(all.entry(window).or_default())
     }
+
+    /// Drops the schedule of a closed window; a write still waiting for it finds nothing to do.
+    pub(super) fn forget_schedule(window: u32) {
+        SCHEDULE.lock().unwrap_or_else(|e| e.into_inner()).remove(&window);
+    }
+
+    /// The backup of the window was looked for (once per window).
+    static STARTED: PerWindow<Cell<bool>> = PerWindow::new(|| Cell::new(false));
+    /// The host's reconnect count the window's tracker was already told about.
+    static RECONNECTS_SEEN: PerWindow<Cell<u64>> = PerWindow::new(|| Cell::new(0));
 
     fn notice(text: impl Into<String>) {
         crate::app::ui::cr::notice::post(text);
@@ -817,6 +844,7 @@ pub mod view {
         if STARTED.with(|started| started.replace(true)) {
             return;
         }
+        let window = crate::app::open_editors::current();
         let services = crate::app::services::services();
         let Some(dir) = services.config.data_dir.as_deref().map(backup_dir) else { return };
         let days = services.ui.prefs.get_untracked().hot_exit_backup_days;
@@ -836,6 +864,10 @@ pub mod view {
         rt.spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(HEARTBEAT_MS)).await;
+                // The window was closed: its marker is gone and stays gone.
+                if !live().get(&window).is_some_and(|live| live.tracker.key() == &heartbeat.1) {
+                    break;
+                }
                 let _ = touch_marker(&heartbeat.0, &heartbeat.1, pid);
             }
         });
@@ -845,13 +877,17 @@ pub mod view {
             tracing::warn!("ignoring an editor backup of {}: {reason}", key.folder);
             notice(unreadable_notice(kept_as.as_deref()));
         }
+        let own = dir.join(window_file_name(&key, pid));
         let mut tracker = Tracker::new(key.clone(), collected.merged).with_file_name(window_file_name(&key, pid));
         if !collected.sources.is_empty() {
             // Own the taken-over buffers in this window's file before the files they came from go.
             tracker.mark_changed();
         }
-        *live() = Some(Live { tracker, dir, sources: collected.sources, pid });
-        super::flush_live(None);
+        // An editor closed earlier in this process left its buffers in this process's own file,
+        // which this window now writes: it is read, never removed as a source.
+        let sources = collected.sources.into_iter().filter(|source| *source != own).collect();
+        live().insert(window, Live { tracker, dir, sources, pid });
+        super::flush_live(window, None);
     }
 
     /// One session update, before the window applies it: an open tells whether a restored buffer's
@@ -860,13 +896,13 @@ pub mod view {
         match update {
             crate::editor::SessionUpdate::Opened { uri, text, .. } => {
                 start(s);
-                if let Some(live) = live().as_mut() {
+                if let Some(live) = live().get_mut(&crate::app::open_editors::current()) {
                     live.tracker.opened(&uri.path, text);
                 }
             }
             crate::editor::SessionUpdate::OpenFailed { uri, error } => {
                 start(s);
-                let first = live().as_mut().is_some_and(|live| live.tracker.open_failed(&uri.path));
+                let first = live().get_mut(&crate::app::open_editors::current()).is_some_and(|live| live.tracker.open_failed(&uri.path));
                 if first {
                     notice(restore_failed_notice(&display_name(base_name(&uri.path)), file_failure_reason(error)));
                 }
@@ -880,12 +916,13 @@ pub mod view {
     /// file changed, and start the debounced write when something changed.
     pub fn after_updates(s: &Shared) {
         start(s);
+        let window = crate::app::open_editors::current();
         let (connected, reconnects) = {
             let state = s.host.state.lock().unwrap();
             (state.connected, state.reconnects)
         };
         let reconnected = RECONNECTS_SEEN.with(|c| c.replace(reconnects)) != reconnects;
-        let plan = match live().as_mut() {
+        let plan = match live().get_mut(&window) {
             Some(live) => {
                 if reconnected {
                     live.tracker.reconnected();
@@ -929,7 +966,7 @@ pub mod view {
                 })
                 .collect();
             let mut guard = live();
-            let Some(live) = guard.as_mut() else { return };
+            let Some(live) = guard.get_mut(&window) else { return };
             live.tracker.observe(&docs, current.as_deref())
         };
         for path in &observed.conflicts {
@@ -940,15 +977,20 @@ pub mod view {
                 let _ = s.bridge.borrow_mut().apply(crate::editor::SessionUpdate::ExternalChange { uri, change: crate::editor::ExternalChange::ChangedWhileDirty });
             }
         }
-        if observed.changed && SCHEDULE.lock().unwrap_or_else(|e| e.into_inner()).note_change(unix_ms()) {
+        // The task runs on a worker, which is in no window: it carries the window it writes for.
+        if observed.changed && with_schedule(window, |schedule| schedule.note_change(unix_ms())) {
             crate::app::services::services().rt.spawn(async move {
                 loop {
-                    let wait = SCHEDULE.lock().unwrap_or_else(|e| e.into_inner()).due_in(unix_ms());
+                    let wait = {
+                        let mut all = SCHEDULE.lock().unwrap_or_else(|e| e.into_inner());
+                        // A closed window's schedule is gone: nothing is left to write.
+                        all.get_mut(&window).and_then(|schedule| schedule.due_in(unix_ms()))
+                    };
                     match wait {
                         None => break,
                         Some(0) => {
-                            SCHEDULE.lock().unwrap_or_else(|e| e.into_inner()).written();
-                            super::flush_live(None);
+                            with_schedule(window, WriteSchedule::written);
+                            super::flush_live(window, None);
                         }
                         Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
                     }

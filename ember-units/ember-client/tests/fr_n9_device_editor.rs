@@ -1,11 +1,15 @@
 //! SPEC FR-N9.1 (#879): the editor window's byte stream to the OSE through the server's relay
 //! route (`GET /api/computers/{computer}/ide/relay/{launch_id}`, `FR-W4`). The app's own dial
-//! (`ember_client::app::editor_reach`) against an in-process server whose OSE launch is a fake OSE that
-//! records what it receives and echoes it: over the transport (an allowed device's
-//! [`TermReach::Peer`]) and over plain HTTP with the server token. The editor server sits behind
-//! the DarkPyonix manager with no connection token (`FR-W4c` (1), INTENT D55): the relay carries
-//! the bytes unchanged, the upgrade goes below the manager's path with the ticket cookie, and the
-//! `auth` message carries the "no token" value.
+//! (`ember_client::app::editor_reach`) against the real ember-server binary (FR-D1 test hooks),
+//! whose composed local node has a fake DARKPYONIX manager (`DARKPYONIX_MANAGER_URL`,
+//! `DARKPYONIX_TOKEN`) that answers the launch and records and echoes every relay connection:
+//! over the transport (an allowed device's [`TermReach::Peer`]) and over plain HTTP with the server
+//! token. The editor server sits behind the DarkPyonix manager with no connection token (`FR-W4c`
+//! (1), INTENT D55): the relay carries the bytes unchanged, the upgrade goes below the manager's
+//! path with the ticket cookie, and the `auth` message carries the "no token" value.
+
+#[path = "server_bin/mod.rs"]
+mod server_bin;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -15,16 +19,6 @@ use ember_client::app::device_link::{DeviceLink, NOT_ALLOWED, UNREACHABLE};
 use ember_client::app::editor_reach::{self, RelayStream};
 use ember_client::app::terminal_stream::TermReach;
 use ember_client::app::ui::device_scope::SCOPE_DENIED;
-use ember_server::agents::scripted::ScriptedAdapter;
-use ember_server::agents::AgentAdapter;
-use ember_server::api::ide::{self, IdeConfig};
-use ember_server::auth::{self, ServerAuth};
-use ember_server::devices::{Devices, Scope};
-use ember_node::editor_manager::{EditorRelays, ManagerEndpoint, ManagerSource};
-use ember_server::session::Sessions;
-use ember_server::store::Store;
-use ember_network::transport::mem::MemNetwork;
-use ember_network::transport::{PeerAddr, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -37,8 +31,13 @@ const TICKET: &str = "tk-fr-n9";
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// A fake OSE: every connection's bytes are appended to the returned log and echoed back.
-async fn start_recording_ose() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+/// The start of the manager's launch request (`POST /api/editor/{runtime}/launch`).
+const LAUNCH_REQUEST: &[u8] = b"POST /api/editor/";
+
+/// A fake DARKPYONIX manager: a connection that starts with the launch request gets a launch
+/// with [`TICKET`] at `/ide/ose/`; every other connection (a relay) has its bytes appended to the
+/// returned log and echoed back.
+async fn start_recording_manager() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -48,10 +47,22 @@ async fn start_recording_ose() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
             let log = log_bg.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 32 * 1024];
+                let mut first = true;
                 loop {
                     match s.read(&mut buf).await {
                         Ok(0) | Err(_) => break,
+                        Ok(n) if first && buf[..n].starts_with(LAUNCH_REQUEST) => {
+                            let body = format!("{{\"ticket\":\"{TICKET}\",\"path\":\"/ide/ose/\"}}");
+                            let answer = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = s.write_all(answer.as_bytes()).await;
+                            let _ = s.shutdown().await;
+                            break;
+                        }
                         Ok(n) => {
+                            first = false;
                             log.lock().unwrap().extend_from_slice(&buf[..n]);
                             if s.write_all(&buf[..n]).await.is_err() {
                                 break;
@@ -65,31 +76,41 @@ async fn start_recording_ose() -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     (addr, log)
 }
 
-/// A launch on the local computer whose manager is a fresh fake (it records and echoes): the IDE
-/// router, the launch's relay path, and the fake's log.
+/// The binary with its local node's manager a fresh fake, and one launch on the local computer
+/// made through its IDE route: the server, the launch's relay path and the fake's log.
 struct Launch {
-    app: axum::Router,
+    server: server_bin::Server,
     relay: String,
     log: Arc<Mutex<Vec<u8>>>,
-    store: Arc<Store>,
-    dir: tempfile::TempDir,
 }
 
-async fn launch() -> Launch {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open_in_memory().unwrap());
-    let editor = Arc::new(EditorRelays::new(ManagerSource::none()));
-    let (manager_addr, log) = start_recording_ose().await;
-    let launch_id = editor
-        .register_launch_for_test(ManagerEndpoint { url: format!("http://{manager_addr}"), token: REAL_TOKEN.into() });
-    let relay = format!("/api/computers/local/ide/relay/{launch_id}");
-    let sessions = || Sessions::new(store.clone(), vec![Arc::new(ScriptedAdapter) as Arc<dyn AgentAdapter>]);
-    let app = ember_server::api::router(sessions()).merge(ide::router_with_editor(
-        sessions(),
-        Arc::new(IdeConfig::default()),
-        editor,
-    ));
-    Launch { app, relay, log, store, dir }
+async fn launch() -> Option<Launch> {
+    let (manager_addr, log) = start_recording_manager().await;
+    let mut opts = server_bin::transport_options();
+    opts.env.extend([
+        ("DARKPYONIX_MANAGER_URL".to_string(), format!("http://{manager_addr}")),
+        ("DARKPYONIX_TOKEN".to_string(), REAL_TOKEN.to_string()),
+    ]);
+    let server = server_bin::start(opts).await?;
+    let folder = server.home().join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let r = server
+        .request(reqwest::Method::POST, "/api/sessions")
+        .json(&serde_json::json!({ "project": "acme", "agent": "scripted", "cwd": folder, "title": "ide", "chat_mode": "agent" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 201);
+    let id = r.json::<serde_json::Value>().await.unwrap()["id"].as_str().unwrap().to_string();
+    let r = server.request(reqwest::Method::POST, &format!("/api/sessions/{id}/ide/vscode")).send().await.unwrap();
+    let status = r.status();
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert!(status.is_success(), "the launch: {status} {v}");
+    assert_eq!(v["ose"]["ticket"], serde_json::json!(TICKET), "{v}");
+    let relay = v["ose"]["relay"].as_str().expect("a relay path").to_string();
+    assert!(relay.starts_with("/api/computers/local/ide/relay/"), "{relay}");
+    assert!(log.lock().unwrap().is_empty(), "the launch request is not a relay");
+    Some(Launch { server, relay, log })
 }
 
 /// What the editor's first socket writes: its upgrade request below the manager's path with the
@@ -135,16 +156,13 @@ async fn ends_cleanly(mut stream: RelayStream) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n9_a_device_editor_stream_reaches_the_ose_through_the_relay_over_the_transport() {
-    let l = launch().await;
-    let net = MemNetwork::new();
-    let (server_t, device_t, stranger_t, narrow_t): (Transport, Transport, Transport, Transport) =
-        (net.transport(), net.transport(), net.transport(), net.transport());
-    let devices = Devices::open(l.store.clone()).unwrap();
-    tokio::spawn(ember_server::transport::serve_scoped(&server_t, l.app.clone(), devices.clone()).unwrap());
-    devices.add(device_t.peer_id(), "phone").unwrap();
-    devices.add(narrow_t.peer_id(), "tablet").unwrap();
-    devices.set_scope(&narrow_t.peer_id(), Scope::ChatOnly).unwrap();
-    let server = PeerAddr::new(server_t.peer_id());
+    let Some(l) = launch().await else { return };
+    let server = l.server.transport_info().await.addr;
+    let (device_t, stranger_t, narrow_t) =
+        (server_bin::letify_device().await, server_bin::letify_device().await, server_bin::letify_device().await);
+    l.server.add_device(&device_t.peer_id(), "phone").await;
+    l.server.add_device(&narrow_t.peer_id(), "tablet").await;
+    l.server.set_device_scope(&narrow_t.peer_id(), "chat_only").await;
 
     // The app's reach for a device: the `Api` over the transport.
     let api = DeviceLink::new(device_t.clone(), server.clone()).api();
@@ -181,15 +199,9 @@ async fn fr_n9_a_device_editor_stream_reaches_the_ose_through_the_relay_over_the
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_n9_the_editor_stream_reaches_the_ose_through_the_relay_over_http_with_the_server_token() {
-    let l = launch().await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let token = auth::load_or_create_token(l.dir.path()).unwrap();
-    let app = auth::protect(l.app.clone(), ServerAuth::new(token.clone(), addr, []));
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let base = format!("http://{addr}");
+    let Some(l) = launch().await else { return };
+    let (addr, token) = (l.server.addr, l.server.token.clone());
+    let base = l.server.url.clone();
     assert_eq!(editor_reach::relay_url(&base, &l.relay).unwrap(), format!("ws://{addr}{}", l.relay));
 
     // Without the token the protected listener refuses the upgrade.
@@ -215,13 +227,11 @@ async fn fr_n9_the_editor_stream_reaches_the_ose_through_the_relay_over_http_wit
 /// without the token is refused before any relay is opened.
 #[tokio::test(flavor = "multi_thread")]
 async fn fr_l7_vscode_window_works_on_a_peer_server() {
-    let l = launch().await;
-    let net = MemNetwork::new();
-    let (server_t, device_t): (Transport, Transport) = (net.transport(), net.transport());
-    let devices = Devices::open(l.store.clone()).unwrap();
-    tokio::spawn(ember_server::transport::serve_scoped(&server_t, l.app.clone(), devices.clone()).unwrap());
-    devices.add(device_t.peer_id(), "laptop").unwrap();
-    let api = DeviceLink::new(device_t.clone(), PeerAddr::new(server_t.peer_id())).api();
+    let Some(l) = launch().await else { return };
+    let server = l.server.transport_info().await.addr;
+    let device_t = server_bin::letify_device().await;
+    l.server.add_device(&device_t.peer_id(), "laptop").await;
+    let api = DeviceLink::new(device_t.clone(), server).api();
 
     // The helper's reach for a `peer:` server is the app's `Api` over the transport.
     assert!(api.base_url().starts_with("peer:"), "{}", api.base_url());

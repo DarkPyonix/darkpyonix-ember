@@ -52,12 +52,23 @@ pub fn set_app_data_dir(dir: &Path) {
 /// 4. then `<app data dir>/server-token` (see [`set_app_data_dir`]).
 ///
 /// A file that is missing, refused by the file checks (`read_token_file`) or blank is skipped.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct TokenLookup {
     pub env_token: Option<String>,
     pub data_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub app_data_dir: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for TokenLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenLookup")
+            .field("env_token", &self.env_token.is_some())
+            .field("data_dir", &self.data_dir)
+            .field("home", &self.home)
+            .field("app_data_dir", &self.app_data_dir)
+            .finish()
+    }
 }
 
 impl TokenLookup {
@@ -128,40 +139,6 @@ fn read_token_file(path: &Path) -> Option<String> {
     read_token_file_hooks(path, || {}, || {})
 }
 
-/// `O_NONBLOCK` for the platforms the client runs on, so opening a FIFO at the token path returns
-/// at once instead of waiting for a writer (the kind is refused right after). `ember-client` has no
-/// `libc` dependency, so the value is spelled here (#430). It is checked twice so no platform gets
-/// a wrong flag silently: a unix target not listed here fails to COMPILE (below), and the test
-/// `fr_s11_o_nonblock_matches_libc` compares the value with `libc::O_NONBLOCK` (a dev-dependency).
-#[cfg(unix)]
-const O_NONBLOCK: i32 = if cfg!(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-)) {
-    0x0004
-} else {
-    0x0800
-};
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android"
-    ))
-))]
-compile_error!("ember-client: O_NONBLOCK is not known for this unix target; add it in token.rs");
-
 /// [`read_token_file`] with `between` run after the open and before the path is checked, so a test
 /// can swap the path in that window (FR-S11).
 #[cfg(test)]
@@ -188,14 +165,9 @@ fn read_token_file_hooks(path: &Path, before_open: impl FnOnce(), between: impl 
         Err(_) => return None,
     }
     before_open();
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(O_NONBLOCK);
-    }
-    let mut file = options.open(path).ok()?;
+    // Non-blocking on unix (the platform driver), so a FIFO swapped in after the kind check does
+    // not wait for a writer; its kind is refused below.
+    let mut file = ember_platform::file::open_read_nonblocking(path).ok()?;
     between();
     let handle = file.metadata().ok()?;
     let refuse = |why: &str| {
@@ -326,6 +298,25 @@ pub fn bearer_header(token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-S13: the token from the environment never reaches a log through `{:?}`.
+    #[test]
+    fn fr_s13_debug_never_prints_token_lookup_env_token() {
+        let secret = "tok-env-0123456789";
+        let l = TokenLookup { env_token: Some(secret.into()), ..TokenLookup::default() };
+        let text = format!("{l:?}");
+        assert!(!text.contains(secret), "{text}");
+        let i = crate::core::channels::CreatedInvite {
+            id: "inv1".into(),
+            token: secret.into(),
+            link: format!("https://example.test/join#{secret}"),
+            expires_at: 0,
+            link_warning: false,
+            guest_door: None,
+        };
+        let text = format!("{i:?}");
+        assert!(!text.contains(secret), "{text}");
+    }
 
     /// Writes a token file the way the server does, mode 0600.
     fn write_token(path: &Path, text: &str) {
@@ -618,12 +609,6 @@ mod tests {
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the read of a FIFO must not block");
         assert_eq!(got, None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fr_s11_o_nonblock_matches_libc() {
-        assert_eq!(O_NONBLOCK, libc::O_NONBLOCK);
     }
 
     /// #430: the path passes the kind check as a regular file and is replaced by a FIFO before the

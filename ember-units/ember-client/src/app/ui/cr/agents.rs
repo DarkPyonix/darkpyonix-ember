@@ -17,7 +17,6 @@ use std::sync::Mutex;
 
 use compose_rust::drawing::DrawList;
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, Color, IconRole, ShapeRole};
 use crate::core::state::Reachability;
@@ -37,7 +36,7 @@ use super::components::{
     InsetPanelSized, Label, NameThenPillLines, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
 };
 use super::theme::*;
-use crate::app::server::{Account, ChatGptAccount};
+use crate::core::api::{Account, ChatGptAccount};
 use crate::app::ui::home::UNAVAILABLE;
 use crate::app::ui::usage::{self, Load};
 use crate::core::api::UsageSummary;
@@ -47,8 +46,6 @@ const ICON_GLOBE_SVG: &str = include_str!("../../../../assets/nav/globe.svg");
 const ICON_CHART_SVG: &str = include_str!("../../../../assets/nav/chart.svg");
 const ICON_REPEAT_SVG: &str = include_str!("../../../../assets/nav/repeat.svg");
 const ICON_ARROW_UP_RIGHT_SVG: &str = include_str!("../../../../assets/nav/arrow-up-right.svg");
-const ICON_CODE_SVG: &str = include_str!("../../../../assets/nav/code.svg");
-const ICON_SHIELD_SVG: &str = include_str!("../../../../assets/nav/shield.svg");
 const ICON_PC_SVG: &str = include_str!("../../../../assets/nav/pc.svg");
 const ICON_SPARK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z"/></svg>"#;
 
@@ -81,9 +78,9 @@ fn mirror_save(store: AgentStore) {
 /// mounted `AgentsScreen` (FR-L20, FR-L20c, FR-L20d, #481, #670). The per-harness settings go
 /// first: the new-member defaults then name the default harness's model.
 pub fn sync_from_server(
-    defaults: Option<&crate::app::server::AgentDefaults>,
-    settings: Option<&crate::app::server::AgentSettingsResponse>,
-    profiles: Option<&[crate::app::server::ServerProfile]>,
+    defaults: Option<&crate::core::api::AgentDefaults>,
+    settings: Option<&crate::core::api::AgentSettingsResponse>,
+    profiles: Option<&[crate::core::api::ServerProfile]>,
 ) {
     let mut cur = mirror_load();
     let before = cur.clone();
@@ -105,7 +102,7 @@ pub fn sync_from_server(
 }
 
 /// Persist the current default harness, model, effort and mode to `PUT /api/agents/defaults`.
-fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
+fn save_server_defaults(defaults: crate::core::api::AgentDefaults) {
     if crate::app::services::try_services().is_none() || SAMPLE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -115,7 +112,7 @@ fn save_server_defaults(defaults: crate::app::server::AgentDefaults) {
             if s.demo.is_some() {
                 return None;
             }
-            match s.server.put_agent_defaults(&defaults).await {
+            match s.client.api().put_agent_defaults(&defaults).await {
                 Ok(saved) => {
                     s.ui.live.agent_defaults.set(saved);
                     None
@@ -153,7 +150,7 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
     if put.iter().any(|p| crate::app::ui::agents::profile_to_server(p).is_none()) {
         post_notice("이 하네스의 프로필은 서버에 저장할 수 없습니다");
     }
-    let put: Vec<crate::app::server::ServerProfile> =
+    let put: Vec<crate::core::api::ServerProfile> =
         put.iter().filter_map(crate::app::ui::agents::profile_to_server).collect();
     if patches.is_empty() && put.is_empty() && delete.is_empty() {
         return;
@@ -166,17 +163,17 @@ fn push_changes(before: &AgentStore, after: &AgentStore) {
             }
             let mut failed = None;
             for (agent, patch) in patches {
-                if let Err(e) = s.server.put_agent_settings(&agent, patch).await {
+                if let Err(e) = s.client.api().put_agent_settings(&agent, patch).await {
                     failed = Some(crate::app::ui::agents::server_error_status(&e));
                 }
             }
             for p in &put {
-                if let Err(e) = s.server.put_agent_profile(p).await {
+                if let Err(e) = s.client.api().put_agent_profile(p).await {
                     failed = Some(crate::app::ui::agents::server_error_status(&e));
                 }
             }
             for id in &delete {
-                if let Err(e) = s.server.delete_agent_profile(id).await {
+                if let Err(e) = s.client.api().delete_agent_profile(id).await {
                     failed = Some(crate::app::ui::agents::server_error_status(&e));
                 }
             }
@@ -317,7 +314,7 @@ pub fn AgentsScreen() {
                 .map(|c| (c.name.clone(), c.reachability))
                 .collect()
         });
-        let bars = s.client.read(|st| crate::app::ui::home::harness_usage(st));
+        let bars = s.client.read(crate::app::ui::home::harness_usage);
         let week = s.ui.live.usage_summary.get();
         (live, computers, bars, week)
     } else {
@@ -363,13 +360,12 @@ pub fn AgentsScreenWith(
         }
     }
     let window = crate::app::ui::window_size::current_window_size();
-    let compact = window.is_compact() || window.width_dp <= 900.0;
+    let compact = nav_shape(window.width_dp) == NavShape::Pills;
     let pad = if compact { SP[3] } else { SP[6] };
     let cur_sec = section.get();
     let ui = crate::app::services::try_services().map(|s| s.ui.clone());
 
     let nav_pick = {
-        let section = section.clone();
         move |s: Section| section.set(s)
     };
 
@@ -415,6 +411,9 @@ pub fn AgentsScreenWith(
                                     Section::Network => NetworkSection(&computers, live.sample, compact),
                                     Section::Usage => UsageSection(&live, &bars, &usage_load, compact),
                                 }
+                                if let (Section::Harness, Some(ui)) = (cur_sec, ui.as_ref()) {
+                                    super::knowledge::MadeAgentsCard("agents", None, ui);
+                                }
                             }) };
                     } else {
                         // Desktop: navigation on the left and the remaining width for the body
@@ -429,6 +428,9 @@ pub fn AgentsScreenWith(
                                             Section::Profiles => ProfilesSection(&store, &live, compact),
                                             Section::Network => NetworkSection(&computers, live.sample, compact),
                                             Section::Usage => UsageSection(&live, &bars, &usage_load, compact),
+                                        }
+                                        if let (Section::Harness, Some(ui)) = (cur_sec, ui.as_ref()) {
+                                            super::knowledge::MadeAgentsCard("agents", None, ui);
                                         }
                                     }) };
                             }) };
@@ -478,7 +480,7 @@ fn SectionNav(current: Section, shape: NavShape, on_pick: impl FnMut(Section) + 
                             .width(200.0)
                             .height(H_BTN)
                             .background(paint(bg))
-                            .corner_radius(CORNER_SM),
+                            .squircle(CORNER_SM),
                         Alignment::CenterStart,
                         move || on_pick(x),
                         move || {
@@ -554,7 +556,7 @@ fn switch_track(checked: bool, enabled: bool, p: &Palette) -> Color {
 }
 
 /// A 20x20 radio button for model selection matching the mockup.
-fn ModelRadio(label: &str, selected: bool, mut on_click: impl FnMut() + 'static) {
+fn ModelRadio(label: &str, selected: bool, on_click: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let mut list = DrawList::builder()
         .circle(paint(p.surface), 10.0, 10.0, 9.0, 0.0);
@@ -571,7 +573,7 @@ fn ModelRadio(label: &str, selected: bool, mut on_click: impl FnMut() + 'static)
         label,
         Modifier::new().size(20.0, 20.0),
         Alignment::Center,
-        move || on_click(),
+        on_click,
         move || {
             { use ::compose_rust::ui::Canvas; Canvas!(draw, modifier = Modifier::new().size(20.0, 20.0)) };
         },
@@ -640,7 +642,7 @@ fn MenuPickerPill(text: &str, svg: Option<&'static str>, expanded: Option<bool>,
 fn SegGroup<T: Copy + PartialEq + 'static>(
     options: &'static [(T, &'static str)],
     current: T,
-    mut on_pick: impl FnMut(T) + Clone + 'static,
+    on_pick: impl FnMut(T) + Clone + 'static,
 ) {
     // `.seg`: 8 px apart and wrapping, each a 32 px `.seg button` with the 13/500 label (#878:
     // the toolkit label drew about 18 px). As wide as its choices: it sits at the end of a
@@ -747,8 +749,11 @@ fn KpiItem(label: &str, value: &str, pill: Option<(&str, PillTone)>, phone: bool
     }) };
 }
 
+/// One KPI: label, value and an optional pill (text, tone).
+type Kpi<'a, 'b> = (&'a str, String, Option<(&'b str, PillTone)>);
+
 /// The KPI strip as the `.kpis` grid for this width; a short last row keeps the cell width.
-fn KpiGrid(items: &[(&str, String, Option<(&str, PillTone)>)], width_dp: f32) {
+fn KpiGrid(items: &[Kpi<'_, '_>], width_dp: f32) {
     let (cols, gap) = kpi_grid(width_dp);
     let phone = width_dp <= 560.0;
     FixedGrid(items, cols, gap, |(label, value, pill)| KpiItem(label, value, *pill, phone));
@@ -799,7 +804,7 @@ fn CardHeaderIcon(svg: &'static str) {
                 .size(30.0, 30.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_SM), alignment = Alignment::Center, {
+                .squircle(CORNER_SM), alignment = Alignment::Center, {
             super::shell::NavIcon(svg, p.text_2.to_argb(), 18.0);
         }) };
 }
@@ -874,20 +879,6 @@ fn FormulaFlow(steps: &[(Option<&'static str>, &str, bool)], ops: &[&str], op_fs
                 }) };
             }
         }) };
-}
-
-/// A card with a title row (name on the left, pills on the right) and its rows.
-fn Block(title: &str, pills: impl FnOnce(), content: impl FnOnce()) {
-    EmberCard(false, true, None, None, None, || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                Label(title, Fs::Lg, Weight::Semibold, None, Some(1));
-                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-                pills();
-            }) };
-            content();
-        }) };
-    });
 }
 
 /// Whether a setting row puts its control under its title and hint: below 560 px the mockup's
@@ -1350,7 +1341,7 @@ fn HarnessCard(
                 }
 
                 // Row 3: 기본 프로필 (프로필)
-                let store_pf = store.clone();
+                let store_pf = *store;
                 let options_pf = options.clone();
                 let current_pf = current.clone();
                 SettingRow(
@@ -1380,7 +1371,7 @@ fn HarnessCard(
                     } else {
                         "기본으로 꺼져 있습니다. 승인 훅이 모든 도구 호출을 확인합니다."
                     };
-                    let store_sb = store.clone();
+                    let store_sb = *store;
                     SettingRow(
                         "샌드박스 (--sandbox)",
                         hint,
@@ -1398,7 +1389,7 @@ fn HarnessCard(
                 }
 
                 // Row 6: 상주 shim
-                let store_shim = store.clone();
+                let store_shim = *store;
                 SettingRow(
                     "상주 shim",
                     harness_shim_desc(h),
@@ -1415,7 +1406,7 @@ fn HarnessCard(
                 );
 
                 // Row 7: 세션당 메모리 한도
-                let store_mem = store.clone();
+                let store_mem = *store;
                 let cur_mb = settings.mem_limit_mb.unwrap_or(4096);
                 let cur_gb = (cur_mb / 1024).clamp(1, 16) as f32;
                 SettingRow(
@@ -1459,7 +1450,7 @@ fn set_default_account(id: String) {
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            match s.server.set_default_account(&id).await {
+            match s.client.api().set_default_account(&id).await {
                 Ok(_) => {
                     reload_accounts().await;
                     None
@@ -1477,7 +1468,7 @@ fn set_default_account(id: String) {
 
 async fn reload_accounts() {
     let s = crate::app::services::services();
-    if let Ok(a) = s.server.accounts().await {
+    if let Ok(a) = s.client.api().accounts().await {
         s.ui.live.accounts.set(a);
     }
 }
@@ -1542,11 +1533,11 @@ fn ModelsSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: b
                         })
                         .collect();
                     let close = {
-                        let o = pick_open.clone();
+                        let o = pick_open;
                         move || o.set(false)
                     };
-                    let (st, list) = (store.clone(), rows.clone());
-                    let po = pick_open.clone();
+                    let (st, list) = (*store, rows.clone());
+                    let po = pick_open;
                     let pick_is_open = pick_open.get();
                     PopoverMenu(
                         pick_is_open,
@@ -1586,13 +1577,13 @@ fn ModelsSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact: b
                         })
                         .collect();
                     let close = {
-                        let o = acct_open.clone();
+                        let o = acct_open;
                         move || o.set(false)
                     };
                     let list = options.clone();
                     let labels: Vec<String> = live.accounts.iter().map(|a| a.label.clone()).collect();
-                    let picked = local_account.clone();
-                    let ao = acct_open.clone();
+                    let picked = local_account;
+                    let ao = acct_open;
                     let acct_is_open = acct_open.get();
                     PopoverMenu(
                         acct_is_open,
@@ -1661,12 +1652,11 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
     let p = theme.palette;
     let cur = add.get();
     let close = {
-        let a = add.clone();
+        let a = *add;
         move || a.set(AddAccount::closed())
     };
     let busy = cur.phase == AddPhase::Busy;
     let dismiss = {
-        let close = close.clone();
         move || {
             if !busy {
                 close();
@@ -1677,7 +1667,7 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
                 .width(420.0)
                 .background(paint(p.surface))
                 .border(1.0, paint(p.line))
-                .corner_radius(CORNER_MD)
+                .squircle(CORNER_MD)
                 .padding(SP[3]), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
                 Label("계정 추가", Fs::Lg, Weight::Semibold, None, Some(1));
@@ -1701,18 +1691,18 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
                         Label(line, Fs::Sm, Weight::Medium, None, None);
                     }
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], {
-                        let a = add.clone();
+                        let a = *add;
                         let id = c.id.clone();
                         AppButton("로그인 확인", None, ButtonKind::Primary, true, !c.checking && !id.is_empty() && !example, false, move || {
                             check_login(&a, id.clone());
                         });
-                        AppButton("닫기", None, ButtonKind::Default, true, true, false, close.clone());
+                        AppButton("닫기", None, ButtonKind::Default, true, true, false, close);
                     }) };
                 } else {
                     Label("하네스", Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                     for k in add_account_kinds() {
                         { use ::compose_rust::ui::Column; Column!({
-                            let a = add.clone();
+                            let a = *add;
                             let kind = if cur.kind == Some(k.kind) { ButtonKind::Primary } else { ButtonKind::Default };
                             AppButton(k.label, None, kind, true, k.enabled() && !busy, false, move || {
                                 let mut n = a.get_untracked();
@@ -1726,7 +1716,7 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
                         }) };
                     }
                     Label("이름", Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-                    let a = add.clone();
+                    let a = *add;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "예: 회사 계정".to_string(),
@@ -1744,9 +1734,9 @@ pub(super) fn AddAccountSheet(add: &MutableState<crate::app::ui::agents::AddAcco
                         _ => {}
                     }
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], {
-                        let a = add.clone();
+                        let a = *add;
                         AppButton("만들기", None, ButtonKind::Primary, true, cur.can_create(), false, move || create_account(&a, example));
-                        AppButton("닫기", None, ButtonKind::Default, true, !busy, false, close.clone());
+                        AppButton("닫기", None, ButtonKind::Default, true, !busy, false, close);
                     }) };
                 }
             }) };
@@ -1766,11 +1756,11 @@ fn create_account(add: &MutableState<crate::app::ui::agents::AddAccount>, exampl
     next.phase = AddPhase::Busy;
     add.set(next);
     let label = cur.label.trim().to_string();
-    let st = add.clone();
+    let st = *add;
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            let r = s.server.create_account(kind, &label).await.map_err(|e| crate::app::ui::agents::server_error_status(&e));
+            let r = s.client.api().create_account(kind, &label).await.map_err(|e| crate::app::ui::agents::server_error_status(&e));
             if r.is_ok() {
                 reload_accounts().await;
             }
@@ -1800,11 +1790,11 @@ fn check_login(add: &MutableState<crate::app::ui::agents::AddAccount>, id: Strin
         add.set(n);
     }
     set(add, true, None);
-    let st = add.clone();
+    let st = *add;
     crate::app::services::run_shared(
         async move {
             let s = crate::app::services::services();
-            let r = s.server.check_account(&id).await.map(|a| a.account.status).map_err(|e| crate::app::ui::agents::server_error_status(&e));
+            let r = s.client.api().check_account(&id).await.map(|a| a.account.status).map_err(|e| crate::app::ui::agents::server_error_status(&e));
             if r.is_ok() {
                 reload_accounts().await;
             }
@@ -1843,14 +1833,14 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                     "새 팀원을 만들 때 처음 고른 값입니다.",
                     || {
                         {
-                            const EFFORT_OPTIONS: [(&'static str, &'static str); 3] = [
+                            const EFFORT_OPTIONS: [(&str, &str); 3] = [
                                 ("Low", "낮음"),
                                 ("Medium", "보통"),
                                 ("High", "높음"),
                             ];
                             let cur_effort_owned = settings.effort.clone().unwrap_or_else(|| "Medium".to_string());
                             let cur_effort: &'static str = EFFORT_OPTIONS.iter().find(|(k, _)| *k == cur_effort_owned.as_str()).map(|(k, _)| *k).unwrap_or("Medium");
-                            let store_eff = store.clone();
+                            let store_eff = *store;
                             SegGroup(
                                 &EFFORT_OPTIONS,
                                 cur_effort,
@@ -1862,11 +1852,10 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                                             payload = Some(s.to_server_defaults());
                                         }
                                     });
-                                    if let Some(d) = payload {
-                                        if !example {
+                                    if let Some(d) = payload
+                                        && !example {
                                             save_server_defaults(d);
                                         }
-                                    }
                                 },
                             );
                         }
@@ -1875,7 +1864,7 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                 }
 
                 // Row 2: 기본 권한 모드
-                let store_mode = store.clone();
+                let store_mode = *store;
                 SettingRow(
                     "기본 권한 모드",
                     "새 팀원이 도구를 쓸 때 확인하는 방식입니다. 바이패스는 모든 명령을 묻지 않고 실행합니다.",
@@ -1887,7 +1876,7 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                             .to_vec();
                         let cur_mode = settings.mode;
                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], {
-                            let st = store_mode.clone();
+                            let st = store_mode;
                             ModelPickerPill(cur_mode.label(), Some(super::shell::ICON_GEAR_SVG), move || {
                                 let next = cycle(&modes, Some(&cur_mode)).unwrap_or(crate::app::ui::home::PermMode::Ask);
                                 let mut payload = None;
@@ -1897,11 +1886,10 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                                         payload = Some(s.to_server_defaults());
                                     }
                                 });
-                                if let Some(d) = payload {
-                                    if !example {
+                                if let Some(d) = payload
+                                    && !example {
                                         save_server_defaults(d);
                                     }
-                                }
                             });
                             if settings.mode.is_bypass() {
                                 Pill("주의", PillTone::Orange, true);
@@ -1920,7 +1908,7 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                 for m in models {
                     let is_def = settings.model.as_deref() == Some(m.model);
                     let m_id = m.model.to_string();
-                    let store_m = store.clone();
+                    let store_m = *store;
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[1]), {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(28.0), {
                             let m_id = m_id.clone();
@@ -1934,11 +1922,10 @@ fn ModelCard(h: AgentHarness, store: &MutableState<AgentStore>, _compact: bool, 
                                         payload = Some(s.to_server_defaults());
                                     }
                                 });
-                                if let Some(d) = payload {
-                                    if !example {
+                                if let Some(d) = payload
+                                    && !example {
                                         save_server_defaults(d);
                                     }
-                                }
                                 post_notice("기본 모델을 바꿨습니다");
                             });
                         }) };
@@ -2080,7 +2067,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
             CardHeaderIcon(ICON_USER_SVG);
             Label("계정", Fs::Lg, Weight::Semibold, None, Some(1));
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-            let open_add = add.clone();
+            let open_add = add;
             AppButton("계정 추가", Some(IconRole::Add), ButtonKind::Default, true, true, false, move || {
                 open_add.set(crate::app::ui::agents::AddAccount { open: true, ..crate::app::ui::agents::AddAccount::closed() });
             });
@@ -2134,7 +2121,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
         Label(&format!("프로필 {}개", profiles.len()), Fs::Lg, Weight::Semibold, None, Some(1));
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-        let store = store.clone();
+        let store = *store;
         let first = first.clone();
         let for_new = for_new.clone();
         AppButton(
@@ -2167,7 +2154,7 @@ fn ProfilesSection(store: &MutableState<AgentStore>, live: &AgentsLive, compact:
                 for p in chunk {
                     let can_delete = can_delete_profile(&p.id, &defaults);
                     let live_c = live.clone();
-                    let store_c = store.clone();
+                    let store_c = *store;
                     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = move || {
                         ProfileCard(p, can_delete, &live_c, &store_c, compact);
                     }) };
@@ -2201,21 +2188,21 @@ fn ProfileCard(
     let pick = pick_account(&p, &live.accounts);
     let label_of = |aid: &str| account_label(&live.accounts, aid);
     let preview = preview_text(&pick, &label_of);
-    let fails = fail_options(p.mode);
+    let _fails = fail_options(p.mode);
     let proxy_hint = p
         .proxy
         .clone()
         .unwrap_or_else(|| "http://localhost:8080".to_string());
 
     let ed = ProfileEditor {
-        store: store.clone(),
+        store: *store,
         id,
     };
 
     // The header owns copies of what it shows: the rows below move parts of the profile into
     // their handlers.
     let (head_name, head_harness, head_fixed, head_id) = (p.name.clone(), p.harness, p.mode == AccountMode::Fixed, p.id.clone());
-    let head_store = store.clone();
+    let head_store = *store;
     HeadedCard(
         move || {
             VendorDot(head_harness);
@@ -2287,7 +2274,7 @@ fn ProfileCard(
                 );
 
                 // Account Mode
-                const MODE_OPTIONS: [(AccountMode, &'static str); 2] = [
+                const MODE_OPTIONS: [(AccountMode, &str); 2] = [
                     (AccountMode::Fixed, "고정"),
                     (AccountMode::Auto, "자동 전환"),
                 ];
@@ -2388,7 +2375,7 @@ fn ProfileCard(
                     );
 
                     // Routing policy
-                    const ROUTING_OPTIONS: [(Routing, &'static str); 2] = [
+                    const ROUTING_OPTIONS: [(Routing, &str); 2] = [
                         (Routing::Order, "순서대로"),
                         (Routing::MostLeft, "많이 남은 계정"),
                     ];
@@ -2625,8 +2612,8 @@ fn UsageSection(
     let window = remember(|| mutable_state_of(14u32));
 
     // Period Seg: 7일 / 14일
-    const PERIOD_OPTIONS: [(u32, &'static str); 2] = [(7, "7일"), (14, "14일")];
-    let pick = window.clone();
+    const PERIOD_OPTIONS: [(u32, &str); 2] = [(7, "7일"), (14, "14일")];
+    let pick = window;
     SegGroup(&PERIOD_OPTIONS, window.get(), move |v| pick.set(v));
     let m = usage::section_model(load, &crate::app::ui::home::today_utc(), window.get() as usize);
     // Cards follow 16 apart: the section column's gap, no spacer on top (review AG9).
@@ -3673,9 +3660,13 @@ mod tests {
     }
 
     #[test]
-    fn fr_l20_nav_is_pills_on_compact_and_a_side_column_otherwise() {
-        assert_eq!(nav_shape(true), NavShape::Pills);
-        assert_eq!(nav_shape(false), NavShape::Side);
+    fn fr_l20_nav_is_pills_up_to_900_dp_and_a_side_column_above() {
+        for w in [0.0, 390.0, 600.0, 840.0, 900.0] {
+            assert_eq!(nav_shape(w), NavShape::Pills, "{w}");
+        }
+        for w in [901.0, 1024.0, 1280.0, 1440.0] {
+            assert_eq!(nav_shape(w), NavShape::Side, "{w}");
+        }
     }
 
     // ---- harness defaults ----------------------------------------------------------------

@@ -16,7 +16,7 @@ pub struct EditorTarget {
     /// (1), INTENT D55). Empty means the root (the demo's direct OSE).
     pub ose_path: String,
     /// The manager's ticket (`ose.ticket`), sent as `Cookie: dpx-editor=<ticket>`. A credential:
-    /// it travels in the editor process's environment and never reaches a log.
+    /// it stays in this process's memory and never reaches a log.
     pub ticket: String,
     /// The ember server's base URL, for the node terminal relay. Empty when unknown.
     pub server_url: String,
@@ -311,14 +311,13 @@ pub fn markdown_spans(text: &str) -> Vec<MdSpan> {
                 continue;
             }
         }
-        if (c == '*' || c == '_') && i + 1 < chars.len() && chars[i + 1] == c {
-            if let Some(end) = find(i + 2, &[c, c]).filter(|&e| e > i + 2) {
+        if (c == '*' || c == '_') && i + 1 < chars.len() && chars[i + 1] == c
+            && let Some(end) = find(i + 2, &[c, c]).filter(|&e| e > i + 2) {
                 push_plain(&mut spans, &mut plain);
                 spans.push(MdSpan::Strong(spans_text(&markdown_spans(&chars[i + 2..end].iter().collect::<String>()))));
                 i = end + 2;
                 continue;
             }
-        }
         // `_` only opens emphasis at a word boundary, so snake_case names stay as they are.
         let boundary = c == '*' || i == 0 || !chars[i - 1].is_alphanumeric();
         if (c == '*' || c == '_') && boundary && i + 1 < chars.len() && !chars[i + 1].is_whitespace() {
@@ -332,9 +331,9 @@ pub fn markdown_spans(text: &str) -> Vec<MdSpan> {
                 continue;
             }
         }
-        if c == '[' {
-            if let Some(mid) = find(i + 1, &[']', '(']) {
-                if let Some(close) = (mid + 2..chars.len()).find(|&j| chars[j] == ')') {
+        if c == '['
+            && let Some(mid) = find(i + 1, &[']', '('])
+                && let Some(close) = (mid + 2..chars.len()).find(|&j| chars[j] == ')') {
                     push_plain(&mut spans, &mut plain);
                     let label: String = chars[i + 1..mid].iter().collect();
                     let href: String = chars[mid + 2..close].iter().collect();
@@ -343,8 +342,6 @@ pub fn markdown_spans(text: &str) -> Vec<MdSpan> {
                     i = close + 1;
                     continue;
                 }
-            }
-        }
         plain.push(c);
         i += 1;
     }
@@ -1163,7 +1160,7 @@ pub fn editor_grid_style(has_left: bool, has_bottom: bool) -> String {
         style.push_str("grid-template-columns:var(--stw) 0 minmax(0,1fr) var(--stw); ");
     }
     if !has_bottom {
-        style.push_str("grid-template-rows:52px minmax(0,1fr) 0 var(--sbh); ");
+        style.push_str("grid-template-rows:var(--toph) minmax(0,1fr) 0 var(--sbh); ");
     }
     style
 }
@@ -1202,7 +1199,7 @@ pub fn editor_strip_padding(leading: f32, trailing: f32) -> String {
 /// The page grid while the bottom tool window is maximized (the mockup's `.ed.max`): the editor row
 /// is 0 high and the bottom window takes its row and the one below.
 pub fn editor_grid_style_maximized() -> String {
-    "grid-template-rows:52px 0 minmax(0,1fr) var(--sbh);".to_string()
+    "grid-template-rows:var(--toph) 0 minmax(0,1fr) var(--sbh);".to_string()
 }
 
 /// The label of the find pill in the top bar (`editor.js:74`), the same in both keymaps; the hover
@@ -1428,8 +1425,11 @@ pub fn prune_redundant_selection(items: &[(String, bool)]) -> Vec<(String, bool)
         .collect()
 }
 
+/// A selected tree row: its path and whether it is a directory.
+pub type TreePick = (String, bool);
+
 /// Selects every visible row in the explorer tree (FR-L31.4), returning `(multi_selection, primary_selection)`.
-pub fn select_all_tree_rows(rows: &[TreeRow]) -> (Vec<(String, bool)>, Option<(String, bool)>) {
+pub fn select_all_tree_rows(rows: &[TreeRow]) -> (Vec<TreePick>, Option<TreePick>) {
     let all: Vec<(String, bool)> = rows.iter().map(|r| (r.path.clone(), r.is_dir)).collect();
     let last = all.last().cloned();
     (all, last)
@@ -1582,7 +1582,7 @@ pub fn push_workbench_log(logs: &mut Vec<String>, line: String) {
 }
 
 /// Return visible problems slice and overflow count.
-pub fn paginate_problems<'a, T>(items: &'a [T], limit: usize) -> (&'a [T], usize) {
+pub fn paginate_problems<T>(items: &[T], limit: usize) -> (&[T], usize) {
     let cap = limit.min(items.len());
     (&items[..cap], items.len().saturating_sub(cap))
 }
@@ -2076,26 +2076,6 @@ impl ToolWindow {
             .into_iter()
             .find(|w| w.action() == Some(action))
     }
-
-    /// The nearest glyph the pinned toolkit has. TODO(#166: 임의 아이콘 세트): terminal, play,
-    /// branch and bell glyphs once `Icon` takes an SVG asset.
-    pub fn icon(self) -> IconRole {
-        match self {
-            ToolWindow::Project => IconRole::Library,
-            ToolWindow::Search => IconRole::Search,
-            ToolWindow::Commit => IconRole::Check,
-            ToolWindow::Git => IconRole::History,
-            ToolWindow::Extensions => IconRole::Library,
-            ToolWindow::Agent => IconRole::Compose,
-            ToolWindow::Notifications => IconRole::Inbox,
-            ToolWindow::Terminal => IconRole::Menu,
-            ToolWindow::Run => IconRole::Forward,
-            ToolWindow::Problems => IconRole::Close,
-            ToolWindow::Output => IconRole::Menu,
-            ToolWindow::Debug => IconRole::Forward,
-            ToolWindow::DebugConsole => IconRole::Menu,
-        }
-    }
 }
 
 /// Which tool window each stripe shows. Selecting the selected one hides it.
@@ -2245,7 +2225,8 @@ pub fn apply_action(action: Action, tabs: &mut EditorTabs, stripes: &mut Stripes
 
 #[component]
 pub fn EditorScreen(target: EditorTarget) -> Element {
-    // The editor runs as its own HTML-mode window (`editor_workbench::page::app`); this screen
+    // The editor runs in a window of its own (`editor_workbench::page::app` in the shell's
+    // `EditorWindow`, FR-L31); this screen
     // is only reached when a Compose root asks for it, and draws nothing.
     let _ = target;
     rsx! {}
@@ -2776,9 +2757,10 @@ mod tests {
     fn fr_l31_41_the_window_opens_its_stripes_for_its_width() {
         let page = include_str!("editor_workbench.rs");
         assert!(page.contains("Stripes::opening(crate::app::ui::window_size::window_size_untracked().width_dp)"));
-        let lib = include_str!("../mod.rs");
-        let editor = &lib[lib.find("Separate IDE window (FR-L31)").unwrap()..lib.find("ui::cr::gallery::requested()").unwrap()];
-        assert!(editor.contains("ui::window_size::record_opened(f32::from(w), f32::from(h));"));
+        // The editor window records the size it opens at, under its own window id (FR-L31).
+        let shell = include_str!("cr/shell.rs");
+        let pane = &shell[shell.find("pub fn EditorPane(").unwrap()..];
+        assert!(pane.contains("window_size::record_opened_in(window, opened.0, opened.1);"));
     }
 
     #[test]

@@ -44,9 +44,8 @@ pub fn item_key(item: &TranscriptItem) -> String {
     crate::app::ui::conversation::item_key(item)
 }
 
-use crate::app::ide::IdeKind;
 use crate::app::model::{self, Tone};
-use crate::app::server::{CurrentComputer, IdeLaunch};
+use crate::core::api::{CurrentComputer, IdeLaunch};
 use crate::app::services::{run_shared, services};
 use crate::app::ui::coexist::{SharedUi, shared_ui};
 use crate::app::ui::question::{self as qv, QuestionDraft};
@@ -55,7 +54,7 @@ use crate::app::ui::Route;
 
 use super::compat::{Badge, Banner, CodeText, MessageText, Spinner, StatusIndicator};
 use super::components::{
-    AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions, IconButton,
+    AppButton, BackButton, ButtonKind, Clickable, EmberCard, EmberField, FieldOptions,
     Label, NameThenPill, NamedClickable, Pill, PillTone, PopKind, PopMenu, PopRow, PopoverMenu,
     Txt,
 };
@@ -120,8 +119,6 @@ pub const CMD_ROW_GAP: f32 = 10.0;
 pub const OUT_INSET: f32 = 28.0;
 /// The padding above and below those lines.
 pub const OUT_PAD_V: f32 = 8.0;
-/// The height one mono line of a file change is counted at when the transcript is measured.
-const DIFF_LINE_H: f32 = 17.0;
 
 /// The pending approval card's padding (`.approve{padding:14px var(--sp4)}`; in a pane
 /// `.pane-b .approve{padding:10px 12px}`): above and below, then at the sides.
@@ -169,17 +166,6 @@ fn DiffLines(d: &tool_card::FileDiff, cap: usize) {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(OUT_PAD_V)) };
         }) };
     }) };
-}
-
-/// The height the transcript counts for a file-change card: its summary row, and, unless it is
-/// folded, the changed lines (at most [`tool_card::MAX_DIFF_LINES`], then one "N줄 더" line)
-/// with their padding.
-pub fn file_change_height(changed: usize, folded: bool) -> f32 {
-    if folded || changed == 0 {
-        return CMD_ROW_H;
-    }
-    let lines = changed.min(tool_card::MAX_DIFF_LINES) + usize::from(changed > tool_card::MAX_DIFF_LINES);
-    CMD_ROW_H + 2.0 * OUT_PAD_V + DIFF_LINE_H * lines as f32
 }
 
 /// A file change in the transcript (#535, mockup `session.js` `m.k==="edit"`): no card frame, a
@@ -289,125 +275,6 @@ fn ApprovalButton(text: &'static str, primary: bool, danger: bool, on_click: imp
             }) };
         },
     );
-}
-
-/// Estimate the rendered height (dp) of a single transcript item so constrained viewports
-/// can anchor to the latest messages at the bottom. v0.0.7: #385 fixed (`ScrollState::scroll_to`
-/// and `animate_scroll_to`); workaround kept until checked on a display (scrolling to the end
-/// needs the column's `max_offset` after layout, which must be tried on screen).
-pub fn estimate_item_height(item: &TranscriptItem, open: bool) -> f32 {
-    match item {
-        TranscriptItem::User { .. } => 48.0,
-        TranscriptItem::Assistant { .. } => 40.0,
-        TranscriptItem::ToolCall { name, input, result, .. } => {
-            let out = result.as_ref().map(|r| r.output.as_str()).unwrap_or("");
-            if let Some(d) = tool_card::file_diff(name, input, out) {
-                // For a file change the set holds the cards the person folded.
-                return file_change_height(tool_card::changed_lines(&d).len(), open);
-            }
-            if open {
-                180.0
-            } else if result.as_ref().is_some_and(|r| !r.output.trim().is_empty()) {
-                104.0
-            } else {
-                54.0
-            }
-        }
-        TranscriptItem::Approval { state, .. } => match state {
-            ApprovalState::Pending => 188.0,
-            ApprovalState::Resolved(_) => CMD_ROW_H,
-            _ => 120.0,
-        },
-        TranscriptItem::Question { questions, state, .. } => {
-            qv::estimate_height(questions, matches!(state, QuestionState::Pending))
-        }
-        _ => 34.0,
-    }
-}
-
-/// Return the starting index of `items` so the tail slice fits within `avail_h` dp.
-pub fn tail_start_index(
-    items: &[TranscriptItem],
-    expanded: &HashSet<String>,
-    avail_h: f32,
-) -> usize {
-    if items.len() <= 1 || avail_h <= 0.0 {
-        return 0;
-    }
-    let budget = (avail_h - 16.0).max(160.0);
-    let mut used = 0.0;
-    let mut start = items.len();
-    for (idx, item) in items.iter().enumerate().rev() {
-        let open = match item {
-            TranscriptItem::ToolCall { call_id, .. } => expanded.contains(call_id),
-            _ => false,
-        };
-        let h = estimate_item_height(item, open) + 8.0;
-        if used + h > budget && start < items.len() {
-            break;
-        }
-        used += h;
-        start = idx;
-    }
-    start
-}
-
-/// Estimate the rendered height (dp) of a [`ConversationDisplayItem`] (FR-L5, #1075).
-pub fn estimate_display_item_height(
-    item: &ConversationDisplayItem,
-    expanded: &HashSet<String>,
-) -> f32 {
-    match item {
-        ConversationDisplayItem::Single(inner) => {
-            let open = match inner {
-                TranscriptItem::ToolCall { call_id, .. } => expanded.contains(call_id),
-                _ => false,
-            };
-            estimate_item_height(inner, open)
-        }
-        ConversationDisplayItem::ShellGroup(calls) => {
-            let key = shell_group_key(calls);
-            if !expanded.contains(&key) {
-                CMD_ROW_H
-            } else {
-                let inner_h: f32 = calls
-                    .iter()
-                    .map(|c| {
-                        let open = match c {
-                            TranscriptItem::ToolCall { call_id, .. } => expanded.contains(call_id),
-                            _ => false,
-                        };
-                        estimate_item_height(c, open) + SP[1]
-                    })
-                    .sum();
-                CMD_ROW_H + SP[0] + inner_h
-            }
-        }
-    }
-}
-
-/// Return the starting index of grouped `items` so the tail slice fits within `avail_h` dp
-/// (FR-L5, #1075).
-pub fn tail_display_start_index(
-    items: &[ConversationDisplayItem],
-    expanded: &HashSet<String>,
-    avail_h: f32,
-) -> usize {
-    if items.len() <= 1 || avail_h <= 0.0 {
-        return 0;
-    }
-    let budget = (avail_h - 16.0).max(160.0);
-    let mut used = 0.0;
-    let mut start = items.len();
-    for (idx, item) in items.iter().enumerate().rev() {
-        let h = estimate_display_item_height(item, expanded) + 8.0;
-        if used + h > budget && start < items.len() {
-            break;
-        }
-        used += h;
-        start = idx;
-    }
-    start
 }
 
 fn demo_blocked_cr() -> bool {
@@ -570,7 +437,8 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .session_computer(&a)
                         .await
                         .map_err(|e| e.to_string())
@@ -635,7 +503,8 @@ pub fn SessionComputerMenu(id: &str, compact_trigger: bool) {
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .switch_computer(&s_id, &cid)
                         .await
                         .map_err(|e| e.to_string())
@@ -731,13 +600,12 @@ pub fn ConversationView(id: &str, embedded: bool) {
 
     let load_candidates = {
         let sid = sid.clone();
-        let candidates = candidates.clone();
         move || {
             if services().demo.is_some() {
                 return;
             }
             let s_id = sid.clone();
-            let c_state = candidates.clone();
+            let c_state = candidates;
             run_shared(
                 async move {
                     services()
@@ -759,8 +627,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
 
     let load = {
         let sid = sid.clone();
-        let computer = computer.clone();
-        let ide = ide.clone();
         let load_candidates = load_candidates.clone();
         move || {
             load_candidates();
@@ -823,11 +689,12 @@ pub fn ConversationView(id: &str, embedded: bool) {
                 return;
             }
             let a = sid.clone();
-            let comp = computer.clone();
+            let comp = computer;
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .session_computer(&a)
                         .await
                         .map_err(|e| e.to_string())
@@ -838,11 +705,12 @@ pub fn ConversationView(id: &str, embedded: bool) {
                 },
             );
             let b = sid.clone();
-            let ide_state = ide.clone();
+            let ide_state = ide;
             run_shared(
                 async move {
                     services()
-                        .server
+                        .client
+                        .api()
                         .ide_targets(&b, None)
                         .await
                         .map_err(|e| e.to_string())
@@ -864,16 +732,20 @@ pub fn ConversationView(id: &str, embedded: bool) {
     let picks = remember_with_key(sid.clone(), || {
         mutable_state_of(Vec::<(String, String)>::new())
     });
-    let composer_generation = remember_with_key(sid.clone(), || mutable_state_of(0_u64));
+    // The composer field is uncontrolled; a send clears it through this handle, on the same node
+    // (compose-rust#1075).
+    let composer_field = remember_with_key(sid.clone(), cu::TextFieldHandle::new);
     let expanded = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
     let answering = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
     let ide_menu = remember_with_key(sid.clone(), || mutable_state_of(false));
+    // The whole transcript is in the column; it opens at the newest message and follows new
+    // ones unless the reader scrolled up (compose-rust#385, as a session pane does).
+    let transcript_scroll = cu::remember_scroll_state();
+    super::session::FollowNewest(transcript_scroll.clone(), sid.clone());
 
     let send = {
         let sid = sid.clone();
-        let draft = draft.clone();
-        let picks = picks.clone();
-        let composer_generation = composer_generation.clone();
+        let composer_field = composer_field.clone();
         move |text: String| {
             let text = text.trim().to_string();
             if text.is_empty() {
@@ -886,7 +758,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
             s.drive_outbox(&sid);
             draft.set(String::new());
             picks.set(Vec::new());
-            composer_generation.update(|g| *g += 1);
+            composer_field.set_text("");
         }
     };
 
@@ -934,6 +806,8 @@ pub fn ConversationView(id: &str, embedded: bool) {
         &model::account_labels(&ui.live.accounts.get()),
     );
     let busy = model::is_busy(status);
+    let chat_mode = record.chat_mode;
+    let record_cwd = record.cwd.clone();
     let mut meta = vec![record.project.clone(), record.agent.clone()];
     meta.push(account.unwrap_or_else(|| "서버 로그인".into()));
     if let Some(m) = &record.model {
@@ -1055,7 +929,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
     let typed_raw = typed.map(|t| t.raw).unwrap_or_default();
     let picked: Vec<String> = cur_picks.iter().map(|(_, token)| token.clone()).collect();
     let on_draft = {
-        let draft = draft.clone();
         let load_candidates = load_candidates.clone();
         move |v: String| {
             if model::typed_mention(&v).is_some_and(|t| t.query.is_empty())
@@ -1099,9 +972,16 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                             Some(1),
                                         );
                                     }) };
+                                // FR-L42: 지식 or 에이전트 in the top bar.
+                                super::components::ChatBadge(chat_mode);
                                 StatusIndicator(status);
                                 ConversationActionsMenu(&sid);
                             }) };
+                    }
+
+                    // FR-L42, FR-S19 (3): a 지식 conversation says what it is and makes agents.
+                    if chat_mode == crate::core::wire::ChatMode::Knowledge {
+                        super::knowledge::KnowledgeStrip(&sid, &title, &record_cwd);
                     }
 
                     if let Some(text) = ko::approve_all_banner(approve_all) {
@@ -1224,24 +1104,14 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         );
                                     }) };
                             } else {
-                                let avail_h = window.height_dp
-                                    - (if embedded {
-                                        60.0 + 52.0 + 110.0
-                                    } else {
-                                        150.0 + 90.0
-                                    })
-                                    - (if window.width_dp <= 560.0 { 112.0 } else { 0.0 });
-                                let exp_set = expanded.get();
-                                let display_items = group_shell_calls(&items);
-                                let start_idx = tail_display_start_index(&display_items, &exp_set, avail_h);
-                                let items_row = display_items[start_idx..].to_vec();
+                                let items_row = group_shell_calls(&items);
                                 let sid_row = sid.clone();
                                 let agent_row = agent.clone();
-                                let exp_row = expanded.clone();
-                                let ans_row = answering.clone();
+                                let exp_row = expanded;
+                                let ans_row = answering;
                                 let computer_row: Option<String> =
                                     computer.get().map(|c| c.computer.name.clone());
-                                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
+                                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &transcript_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
                                         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new()
                                                     .fill_max_width()
                                                     .padding(SP[1]), content = move || {
@@ -1327,7 +1197,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     );
                                     for (c, token) in suggestions.iter().cloned() {
                                         let raw = typed_raw.clone();
-                                        let picks_c = picks.clone();
+                                        let picks_c = picks;
                                         AppButton(
                                             &format!(
                                                 "{} \u{00b7} {} \u{00b7} {}",
@@ -1359,7 +1229,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                         Some(1),
                                     );
                                 }) };
-                                let picks_clear = picks.clone();
+                                let picks_clear = picks;
                                 AppButton(
                                     "지우기",
                                     None,
@@ -1373,7 +1243,6 @@ pub fn ConversationView(id: &str, embedded: bool) {
                     }
 
                     // ---- composer --------------------------------------------------------------
-                    let _gen = composer_generation.get();
                     if embedded {
                         let nav_w = if window.width_dp >= 1280.0 {
                             SIDE_W
@@ -1404,7 +1273,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                             .width(comp_w)
                                             .background(paint(p.surface))
                                             .border(1.0, paint(p.line))
-                                            .corner_radius(CORNER_XL)
+                                            .squircle(CORNER_XL)
                                             .padding(SP[2]), {
                                         let send_sub = send.clone();
                                         EmberField(FieldOptions {
@@ -1415,6 +1284,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                             fill_max_width: true,
                                             multiline: false,
                                             height: Some(36.0),
+                                            text_handle: Some(composer_field.clone()),
                                             placeholder: if busy {
                                                 "다음 턴에 보낼 메시지를 입력하세요".to_string()
                                             } else if is_phone {
@@ -1424,7 +1294,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                     .to_string()
                                             },
                                             on_value_change: Some(Box::new(on_draft.clone())),
-                                            on_submit: Some(Box::new(move |v| send_sub(v))),
+                                            on_submit: Some(Box::new(send_sub)),
                                             ..Default::default()
                                         });
                                         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 6.0, modifier = Modifier::new().fill_max_width(), {
@@ -1443,6 +1313,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                         )
                                                     },
                                                 );
+                                                // FR-L42: the project and device are fixed for the
+                                                // session, so they are read-only chips (icons only on a phone).
+                                                super::session::FixedChips(&sid, is_phone);
                                                 // The chips share what the row leaves after the
                                                 // attach and send buttons and shorten their labels
                                                 // (ellipsis) in it, so the send or stop button keeps
@@ -1475,7 +1348,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                                     });
                                                 }
                                                 let send_btn = send.clone();
-                                                let draft_btn = draft.clone();
+                                                let draft_btn = draft;
                                                 super::session::SendCircleButton(
                                                     32.0,
                                                     move || {
@@ -1490,7 +1363,7 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     .fill_max_width()
                                     .background(paint(p.surface))
                                     .border(1.0, paint(p.line))
-                                    .corner_radius(CORNER_XL)
+                                    .squircle(CORNER_XL)
                                     .padding(SP[1]), {
                                 let send_sub = send.clone();
                                 EmberField(FieldOptions {
@@ -1498,13 +1371,14 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     inset: Some((8.0, 8.0)),
                                     weight: Some(1.0),
                                     multiline: true,
+                                    text_handle: Some(composer_field.clone()),
                                     placeholder: if busy {
                                         "다음 턴에 보낼 메시지를 입력하세요".to_string()
                                     } else {
                                         "메시지를 입력하세요 (@@로 세션 멘션)".to_string()
                                     },
                                     on_value_change: Some(Box::new(on_draft.clone())),
-                                    on_submit: Some(Box::new(move |v| send_sub(v))),
+                                    on_submit: Some(Box::new(send_sub)),
                                     ..Default::default()
                                 });
                                 if busy {
@@ -1541,8 +1415,9 @@ pub fn ConversationView(id: &str, embedded: bool) {
                                     );
                                 }
                                 let send_btn = send.clone();
-                                let draft_btn = draft.clone();
-                                IconButton(IconRole::Send, true, move || {
+                                let draft_btn = draft;
+                                // `.sendround`, as the other composer's.
+                                super::session::SendCircleButton(32.0, move || {
                                     send_btn(draft_btn.get_untracked());
                                 });
                             }) };
@@ -1569,7 +1444,7 @@ fn OptionRow(label: &str, description: Option<&str>, chosen: bool, multi: bool, 
             .padding(6.0)
             .background(paint(if chosen { p.sel } else { p.surface }))
             .border(1.0, paint(p.line))
-            .corner_radius(CORNER_SM),
+            .squircle(CORNER_SM),
         Alignment::CenterStart,
         move || {
             if enabled {
@@ -1639,7 +1514,7 @@ pub fn QuestionCard(
     let confirming = skip_step.get() == qv::SkipStep::Confirm;
     {
         // The first tap on 건너뛰기 is forgotten after a few seconds.
-        let step = skip_step.clone();
+        let step = skip_step;
         launched_effect(confirming, move || async move {
             if confirming {
                 delay(Duration::from_secs(qv::SKIP_CONFIRM_SECS)).await;
@@ -1659,8 +1534,8 @@ pub fn QuestionCard(
         let sid = session.to_string();
         let qid = question_id.clone();
         let questions = questions.clone();
-        let answering = answering.clone();
-        let (draft, sent, failed) = (draft.clone(), sent.clone(), failed.clone());
+        let answering = *answering;
+        let (draft, sent, failed) = (draft, sent, failed);
         move |skip: bool| {
             if answering.get_untracked().contains(&flight_key) || sent.get_untracked() {
                 return;
@@ -1683,8 +1558,8 @@ pub fn QuestionCard(
             });
             failed.set(None);
             let (s_id, q_id) = (sid.clone(), qid.clone());
-            let (done_key, answering_done) = (flight_key.clone(), answering.clone());
-            let (draft, sent, failed) = (draft.clone(), sent.clone(), failed.clone());
+            let (done_key, answering_done) = (flight_key.clone(), answering);
+            let (draft, sent, failed) = (draft, sent, failed);
             run_shared(
                 async move { services().answer_question(&s_id, &q_id, &reply).await },
                 move |r: Result<(), QuestionCallError>| {
@@ -1704,7 +1579,7 @@ pub fn QuestionCard(
     };
     let (send_ok, send_skip) = (send.clone(), send);
     let tap_skip = {
-        let step = skip_step.clone();
+        let step = skip_step;
         move || {
             let (next, go) = step.get_untracked().tap();
             step.set(next);
@@ -1731,8 +1606,8 @@ pub fn QuestionCard(
                 match state {
                     QuestionState::Pending => {
                         for q in questions.iter().cloned() {
-                            let d = draft.clone();
-                            let ss = skip_step.clone();
+                            let d = draft;
+                            let ss = skip_step;
                             { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), content = move || {
                                     if let Some(h) = q.header.as_deref().map(qv::shown_header).filter(|h| !h.is_empty()) {
                                         Label(&h, Fs::Xs, Weight::Semibold, Some(paint(p.muted)), Some(1));
@@ -1744,8 +1619,8 @@ pub fn QuestionCard(
                                         return;
                                     }
                                     for o in q.options.iter() {
-                                        let (d2, q2, label) = (d.clone(), q.clone(), o.label.clone());
-                                        let step2 = ss.clone();
+                                        let (d2, q2, label) = (d, q.clone(), o.label.clone());
+                                        let step2 = ss;
                                         let desc = o.description.as_deref().map(qv::shown).filter(|s| !s.is_empty());
                                         OptionRow(
                                             &qv::shown(&o.label),
@@ -1760,8 +1635,8 @@ pub fn QuestionCard(
                                         );
                                     }
                                     if q.allow_other {
-                                        let (d2, q2) = (d.clone(), q.clone());
-                                        let step2 = ss.clone();
+                                        let (d2, q2) = (d, q.clone());
+                                        let step2 = ss;
                                         EmberField(FieldOptions {
                                             fill_max_width: true,
                                             placeholder: qv::OTHER_PLACEHOLDER.to_string(),
@@ -1837,13 +1712,13 @@ pub fn ShellGroupRow(
     let any_error = calls.iter().any(|c| {
         matches!(c, TranscriptItem::ToolCall { result: Some(r), .. } if r.is_error)
     });
-    let exp_toggle = expanded.clone();
+    let exp_toggle = *expanded;
     let key_toggle = group_key.clone();
     let calls_owned = calls.to_vec();
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let exp_children = expanded.clone();
-    let ans_children = answering.clone();
+    let exp_children = *expanded;
+    let ans_children = *answering;
     let computer_owned = computer.map(str::to_string);
 
     { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), content = move || {
@@ -1986,7 +1861,7 @@ pub fn TranscriptRow(
         } => {
             let open = expanded.get().contains(&call_id);
             let summary = model::json_summary(&input, 100);
-            let exp_toggle = expanded.clone();
+            let exp_toggle = *expanded;
             let cid_toggle = call_id.clone();
             let (state_text, tone) = match &result {
                 None => ("실행 중", Tone::Accent),
@@ -2102,7 +1977,7 @@ pub fn TranscriptRow(
             let answer = {
                 let sid = sid.clone();
                 let aid = approval_id.clone();
-                let ans = answering.clone();
+                let ans = *answering;
                 move |decision: ApprovalDecision| {
                     ans.update(|set| {
                         set.insert(aid.clone());
@@ -2110,7 +1985,7 @@ pub fn TranscriptRow(
                     let s_id = sid.clone();
                     let a_id = aid.clone();
                     let done = aid.clone();
-                    let ans_done = ans.clone();
+                    let ans_done = ans;
                     run_shared(
                         async move { services().answer(&s_id, &a_id, decision).await },
                         move |r: Result<(), String>| {
@@ -2137,7 +2012,7 @@ pub fn TranscriptRow(
                         .fill_max_width()
                         .background(paint(p.surface))
                         .border(1.0, paint(p.line))
-                        .corner_radius(CORNER_MD)
+                        .squircle(CORNER_MD)
                         .padding(pad_v), content = move || {
                     { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), content = move || {
                         // No asymmetric padding in the toolkit: spacers raise the sides.
@@ -2347,7 +2222,7 @@ pub fn TeamPanel(session: &str) {
                                 Some(1),
                             );
                         }) };
-                        let exp = expanded.clone();
+                        let exp = expanded;
                         AppButton(
                             if is_open { "접기" } else { "펼치기" },
                             Some(if is_open {
@@ -2496,7 +2371,31 @@ pub(crate) fn empty_transcript_text(status: LauncherStatus, last_seq: i64) -> &'
 
 #[cfg(test)]
 mod tests {
+    /// FR-L42: in a conversation the project and device chips are read-only (no press, no
+    /// chevron) and sit before the model and mode chips; on a phone they are icons only.
+    #[test]
+    fn fr_l42_the_conversation_composer_has_read_only_project_and_device_chips() {
+        let src = include_str!("conversation.rs").split("mod tests {").next().unwrap();
+        let fixed = src.find("super::session::FixedChips(&sid, is_phone)").expect("fixed chips in the row");
+        assert!(fixed < src.find("super::session::ModeChip(&sid, is_phone)").unwrap());
+        let chips = include_str!("session.rs").split("mod tests {").next().unwrap();
+        let ro = chips.split("fn ReadOnlyChip(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(!ro.contains("Clickable") && !ro.contains("CHEVRON"), "read-only: no press, no chevron");
+        assert!(ro.contains("icon_only"), "icons only at 390");
+        assert!(chips.contains("FixedChips(session: &str, icon_only: bool)"));
+    }
+
     use super::*;
+
+    /// FR-L42: the conversation's top bar names its mode, 지식 or 에이전트.
+    #[test]
+    fn fr_l42_the_conversation_top_bar_shows_the_chat_mode() {
+        let prod = include_str!("conversation.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains("super::components::ChatBadge(chat_mode);"));
+        // The strip, its button, the sheet and the list are `cr/knowledge.rs` (FR-S19 (3)).
+        assert!(prod.contains("super::knowledge::KnowledgeStrip(&sid, &title, &record_cwd);"));
+    }
+
     use compose_rust::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
     use compose_rust::{
         EventPayload, Host, Recomposer, WindowHeightClass, WindowSizeClass, Composable,
@@ -2730,9 +2629,6 @@ mod tests {
         let lines_row = ancestors(&nodes, line).into_iter().find(|n| n.widget == "Row").expect("the lines row");
         let inset = nodes.iter().find(|n| n.parent == Some(lines_row.id) && n.mods.iter().any(|m| m == "Width(28.0)"));
         assert!(inset.is_some(), "the lines start 28 in");
-        assert_eq!(file_change_height(2, false), 30.0 + 16.0 + 2.0 * 17.0);
-        assert_eq!(file_change_height(2, true), 30.0);
-        assert_eq!(file_change_height(45, false), 30.0 + 16.0 + 41.0 * 17.0);
     }
 
     fn approval_item(state: ApprovalState) -> TranscriptItem {
@@ -2769,20 +2665,35 @@ mod tests {
         assert!(!has_text(&nodes, tool_card::ALLOW_ONCE));
         let row = ancestors(&nodes, text_of(&nodes, "허용함")).into_iter().find(|n| n.widget == "Row" && n.mods.iter().any(|m| m == "Height(30.0)"));
         assert!(row.is_some(), "one 30 dp row");
-        assert_eq!(estimate_item_height(&approval_item(ApprovalState::Resolved(ApprovalDecision::Deny)), false), 30.0);
+    }
+
+    #[test]
+    fn fr_l5_the_whole_transcript_scrolls_and_follows_the_newest() {
+        // compose-rust#385: the transcript is no longer cut to an estimated tail that fits the
+        // window (earlier messages could not be reached); the column holds every item, opens at
+        // the newest and follows new ones, in the conversation view and in a session pane.
+        for (name, src) in [("conversation.rs", include_str!("conversation.rs")), ("session.rs", include_str!("session.rs"))] {
+            let production = src.split("#[cfg(test)]").next().unwrap();
+            assert!(!production.contains(concat!("tail_display_", "start_index")), "{name}");
+            assert!(!production.contains(concat!("estimate_item_", "height")), "{name}");
+        }
+        let conv = include_str!("conversation.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(conv.contains("super::session::FollowNewest(transcript_scroll.clone(), sid.clone());"));
+        assert!(conv.contains("ScrollColumn!(scroll_state = &transcript_scroll,"));
+        let session = include_str!("session.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(session.contains("let items_c = crate::app::ui::conversation::group_shell_calls(&items);"));
     }
 
     #[test]
     fn fr_l5_the_resolved_pill_follows_the_command() {
         // Review st B: the mockup (`conv-multi-approved-1440`) puts the pill right after the
         // command; the app pushed it to the row's end. The command is now the name of
-        // `NameThenPill`: a measuring copy and the visible text, both in the mono face, and the
-        // pill in the measured box after it.
+        // `NameThenPill` in the mono face, with the pill right after it.
         let _guard = crate::app::services::test_guard();
         let nodes = emitted(resolved_row);
         let want = format!("Text=String({:?})", "cargo test --locked");
         let copies: Vec<&Emitted> = nodes.iter().filter(|n| n.props.contains(&want)).collect();
-        assert_eq!(copies.len(), 2, "the measuring copy and the visible command");
+        assert_eq!(copies.len(), 1, "the command, drawn once");
         // The prop the mono face adds to a text, read from a mono and a plain reference text.
         // Caption is the same 12/400 step in the body face, so the props differ by the face only.
         let plain = emitted(|| Txt("ref", TypeRole::Caption, Some(Paint::Literal(compose_rust::Color::argb(0))), Some(1), None, None, None));
@@ -2796,11 +2707,11 @@ mod tests {
                 assert!(c.props.contains(f), "mono face {f} on {:?}", c.props);
             }
         }
+        // The command's box takes an unfilled weight (compose-rust#981), so the pill sits right
+        // after the command and both share one row.
         let pill = text_of(&nodes, "허용함");
-        assert!(
-            ancestors(&nodes, pill).iter().any(|n| n.mods.iter().any(|m| m.starts_with("ObserveSize"))),
-            "the pill is measured by NameThenPill"
-        );
+        let command_box = ancestors(&nodes, copies[0]).into_iter().find(|n| n.mods.iter().any(|m| m == "WeightUnfilled(1.0)")).expect("the command's unfilled weight");
+        assert!(ancestors(&nodes, pill).iter().any(|n| Some(n.id) == command_box.parent), "the pill is in the command's row");
     }
 
     #[test]

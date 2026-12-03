@@ -9,14 +9,14 @@
 
 #![allow(non_snake_case)]
 
-use compose_rust::runtime::{key, launched_effect, mutable_state_of, remember_with_key, MutableState};
+use compose_rust::runtime::{launched_effect, mutable_state_of, remember_with_key, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, SpaceRole};
 use crate::core::channels::{CreatedInvite, Guest, GuestDoorState, Invite};
 
 use super::components::{
-    AppButton, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheet, FieldOptions, Label, Pill, PillTone, SheetFooter, COPY_LABEL,
+    AppButton, ApplyFieldReset, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheet, FieldOptions, FieldReset, Label, Pill, PillTone, SheetFooter, COPY_LABEL,
 };
 use super::notice;
 use super::theme::*;
@@ -46,14 +46,10 @@ pub struct OwnerState {
     /// The hours the next allowance gets: a preset, or the valid custom value.
     hours: MutableState<u32>,
     custom: MutableState<String>,
-    /// The custom field's identity. compose-rust's `TextField` is uncontrolled up to the pinned
-    /// rev (e52fbd3): the Renderer reads `Text` once per node (`HostTextField.kt`
-    /// `remember(nodeId)`), and an empty text is not written at all, so clearing `custom` alone
-    /// leaves the typed value on screen. Bumping this draws a fresh field that starts from
-    /// `custom`, the way the toolkit says to show other text (`TextFieldScope::text`).
-    /// TODO(compose-rust#1075): drop this and the `key` around the field once a live field takes
-    /// a new `text` (and `""`) from composition.
-    custom_gen: MutableState<u64>,
+    /// Clears the custom field in place (compose-rust#1075). The field is uncontrolled (it
+    /// starts from `custom`); a reset can come from a server answer off the UI thread, so it goes
+    /// through a [`FieldReset`] that the sheet hands to the field's handle.
+    custom_reset: FieldReset,
     /// An action is in flight: the buttons wait, so one tap is one request.
     busy: MutableState<bool>,
     /// The last action's outcome sentence (a fixed text, never the server's).
@@ -173,7 +169,7 @@ impl OwnerState {
             load: mutable_state_of(if sample.is_some() { OwnerLoad::Ready } else { OwnerLoad::Idle }),
             hours: mutable_state_of(DEFAULT_TTL_HOURS),
             custom: mutable_state_of(String::new()),
-            custom_gen: mutable_state_of(0),
+            custom_reset: FieldReset::new(),
             busy: mutable_state_of(false),
             confirm: mutable_state_of(Confirm::None),
             armed_at: mutable_state_of(0),
@@ -191,7 +187,7 @@ impl OwnerState {
     }
 
     /// Drops what must not outlive the sheet: the link, the confirm, the armed create, the
-    /// custom hours text (the field is drawn again, empty).
+    /// custom hours text (the field is cleared).
     fn reset(&self) {
         if self.sample {
             return;
@@ -202,7 +198,7 @@ impl OwnerState {
         self.armed_at.set(0);
         self.create_armed.set(false);
         self.custom.set(String::new());
-        self.custom_gen.set(self.custom_gen.get_untracked().wrapping_add(1));
+        self.custom_reset.set("");
     }
 
     /// Reads invites and guests; a failure keeps what is shown and says so.
@@ -418,7 +414,7 @@ fn InviteSection(channel: &str, st: &OwnerState) {
     Heading("초대 만들기");
     Label("링크는 한 번만 보이며, 한 사람이 한 번만 쓸 수 있습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
     let current = st.ttl.get();
-    let ttl = st.ttl.clone();
+    let ttl = st.ttl;
     let st_c = st.clone();
     HourChips(&TTL_CHOICES, current, move |h| {
         st_c.confirm.set(Confirm::None);
@@ -529,31 +525,33 @@ fn GuestList(channel: &str, st: &OwnerState) {
     // Hours the allowance gets: presets, or a custom whole number within the range.
     Label("허용 시간 (이 시간 동안 게스트의 멘션이 에이전트에 닿습니다)", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
     let current = st.hours.get();
-    let hours = st.hours.clone();
+    let hours = st.hours;
     let st_c = st.clone();
+    let custom_field = cu::use_text_field_handle();
+    ApplyFieldReset(&st.custom_reset, &custom_field);
+    let preset_field = custom_field.clone();
     HourChips(&ALLOW_PRESETS, current, move |h| {
-        // A preset replaces a typed value: `custom` is cleared and the field drawn again from it.
+        // A preset replaces a typed value: `custom` and the field are cleared.
         st_c.confirm.set(Confirm::None);
         st_c.custom.set(String::new());
-        st_c.custom_gen.set(st_c.custom_gen.get_untracked().wrapping_add(1));
+        preset_field.set_text("");
         hours.set(h)
     });
     let custom = st.custom.get();
     { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        let (text, hours) = (st.custom.clone(), st.hours.clone());
-        key(st.custom_gen.get(), || {
-            EmberField(FieldOptions {
-                weight: Some(1.0),
-                text: Some(custom.clone()),
-                placeholder: format!("직접 입력 ({MIN_HOURS}~{MAX_HOURS}시간)"),
-                on_value_change: Some(Box::new(move |v| {
-                    if let Some((h, _)) = clamp_hours(&v) {
-                        hours.set(h);
-                    }
-                    text.set(v);
-                })),
-                ..Default::default()
-            })
+        let (text, hours) = (st.custom, st.hours);
+        EmberField(FieldOptions {
+            weight: Some(1.0),
+            text: Some(custom.clone()),
+            text_handle: Some(custom_field.clone()),
+            placeholder: format!("직접 입력 ({MIN_HOURS}~{MAX_HOURS}시간)"),
+            on_value_change: Some(Box::new(move |v| {
+                if let Some((h, _)) = clamp_hours(&v) {
+                    hours.set(h);
+                }
+                text.set(v);
+            })),
+            ..Default::default()
         });
     }) };
     match clamp_hours(&custom) {
@@ -708,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_t14_custom_hours_field_emits_controlled_text() {
+    fn fr_t14_custom_hours_field_starts_from_custom_and_a_preset_clears_it() {
         use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
         use compose_rust::runtime::remember;
         use compose_rust::{EventPayload, PropertyKind, WidgetKind};
@@ -744,9 +742,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(field_texts, vec!["12"], "custom-hours TextField must emit controlled PropertyKind::Text");
+        assert_eq!(field_texts, vec!["12"], "the custom-hours TextField starts from `custom`");
 
-        // Picking a preset clears the field: the field is drawn again from the emptied `custom`.
+        // Picking a preset clears the same field through its handle (compose-rust#1075): one
+        // `SetText` with the empty text, no fresh field and nothing taken away.
         let (preset_node, preset_handler) = batch
             .iter()
             .find_map(|m| match m {
@@ -760,31 +759,18 @@ mod tests {
             .dispatch(HostEvent::new(preset_node, preset_handler, EventPayload::Clicked))
             .expect("dispatch preset click");
         let after = decode_batch(bytes).expect("decode after click");
-        // The Renderer applies `Text` only when a field node is created (compose-rust e52fbd3
-        // `HostTextField.kt`), so clearing means a fresh field node whose text is empty (an
-        // empty text is not written), with the old one taken away.
-        let fresh: Vec<u32> = after
+        let cleared: Vec<(u32, &str)> = after
             .iter()
             .filter_map(|m| match m {
-                Mutation::Create { node_id, widget: WidgetKind::TextField } => Some(*node_id),
+                Mutation::SetText { node_id, text, .. } => Some((*node_id, *text)),
                 _ => None,
             })
             .collect();
-        assert_eq!(fresh.len(), 1, "preset click must draw the custom-hours TextField again: {after:?}");
-        assert_ne!(fresh[0], field_id, "the cleared field is a new node, not the one showing 12");
-        let fresh_texts: Vec<&str> = after
-            .iter()
-            .filter_map(|m| match m {
-                Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) }
-                    if *node_id == fresh[0] =>
-                {
-                    Some(*s)
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(fresh_texts.iter().all(|s| s.is_empty()), "preset click must clear the controlled custom-hours TextField: {fresh_texts:?}");
-        assert!(after.iter().any(|m| matches!(m, Mutation::Remove { .. })), "the field showing 12 is taken away: {after:?}");
+        assert_eq!(cleared, vec![(field_id, "")], "preset click clears the field showing 12 in place: {after:?}");
+        assert!(
+            !after.iter().any(|m| matches!(m, Mutation::Create { widget: WidgetKind::TextField, .. })),
+            "no fresh custom-hours TextField is drawn: {after:?}"
+        );
     }
 }
 

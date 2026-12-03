@@ -30,6 +30,9 @@
 //! | Method | Path | Response |
 //! | ------ | ---- | -------- |
 //! | GET    | `/api/usage/summary?days=7&project=` or `?day=YYYY-MM-DD` | `{from, to, days:[{day, input_tokens, output_tokens, total_tokens, turns, cost_usd, sessions, by_agent:[{agent, ...}]}], input_tokens, output_tokens, total_tokens, turns, cost_usd, by_agent, cost_note}` |
+//! | GET    | `/api/usage/approval-wait` | `{median_ms, buckets:[<1m, 1-3m, 3-10m, 10-30m, >=30m]}` over the last seven days (FR-L23) |
+//! | GET    | `/api/sessions/activity?project=` | `[{session_id, kind, text, at}]` (FR-S17) |
+//! | GET    | `/api/sessions/{id}/subagents` | `{session_id, supported, threads:[{task_id, call_id, agent_type, description, status, started_at, updated_at}]}` (FR-S16) |
 //! | GET    | `/api/sessions/{id}/usage` | `{session_id, input_tokens, output_tokens, total_tokens, turns, cost_usd, reported, cost_note}`; also `usage` in `GET /sessions/{id}` |
 //!
 //! (`GET /api/usage` is per account, in `crate::accounts::api`.)
@@ -48,6 +51,7 @@ pub mod ide;
 pub mod ide_extensions;
 pub mod integrations;
 pub mod origin;
+pub mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -78,11 +82,15 @@ pub fn router(sessions: Arc<Sessions>) -> Router {
         .merge(agents::routes())
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).patch(patch_session))
+        .route("/api/sessions/{id}/agents", get(list_agents).post(make_agent))
+        .route("/api/knowledge-agents", get(list_knowledge_agents))
         .route("/api/sessions/{id}/export", get(export_session))
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/search", get(search))
         .route("/api/usage/summary", get(usage_summary))
         .route("/api/usage/approval-wait", get(approval_wait))
+        .route("/api/sessions/{id}/subagents", get(subagents))
+        .route("/api/sessions/activity", get(activities))
         .route("/api/sessions/{id}/usage", get(session_usage))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{name}", get(get_project).patch(patch_project).delete(delete_project))
@@ -164,6 +172,11 @@ struct CreateBody {
     cwd: PathBuf,
     model: Option<String>,
     title: Option<String>,
+    /// 지식 or 에이전트 (FR-S19). Required: a conversation cannot start without one.
+    chat_mode: crate::store::ChatMode,
+    /// An agent made from a 지식 conversation (FR-S19 (3)); the session gets that conversation as
+    /// reference. It must be of this project and the session must be `agent`.
+    agent_profile: Option<String>,
     /// Account id (FR-U2); omitted = the router chooses.
     account: Option<String>,
     /// Permission mode (FR-L16a); omitted = the agent's stored mode, else `ask`.
@@ -191,6 +204,23 @@ async fn create_session(
             return Err(ApiError(StatusCode::BAD_REQUEST, format!("{} takes no effort", agent.as_str())));
         }
     }
+    let made_agent = match b.agent_profile.as_deref() {
+        None => None,
+        Some(id) => {
+            let a = crate::knowledge_agents::get(s.store(), id)?
+                .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, format!("unknown agent {id}")))?;
+            if a.project != b.project {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "that agent belongs to another project".into()));
+            }
+            if b.chat_mode != crate::store::ChatMode::Agent {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "an agent runs in an 에이전트 conversation".into()));
+            }
+            if a.harness != agent.as_str() {
+                return Err(ApiError(StatusCode::BAD_REQUEST, format!("that agent runs on {}", a.harness)));
+            }
+            Some(a)
+        }
+    };
     let (rec, mode, effort) = s
         .create_with_mode(
             NewSession {
@@ -199,12 +229,16 @@ async fn create_session(
                 cwd: b.cwd,
                 model: b.model,
                 title: b.title.unwrap_or_else(|| "New conversation".into()),
+                chat_mode: b.chat_mode,
             },
             b.account.as_deref(),
             b.mode.as_deref(),
             b.effort.as_deref(),
         )
         .await?;
+    if let Some(a) = &made_agent {
+        crate::knowledge_agents::link_session(s.store(), &rec.id, &a.id)?;
+    }
     let mut body = serde_json::to_value(&rec).map_err(anyhow::Error::from)?;
     body["mode"] = json!(mode);
     body["effort"] = json!(effort);
@@ -229,7 +263,52 @@ async fn get_session(
         "mode": s.store().session_mode(&id)?.unwrap_or_else(|| "ask".to_string()),
         "effort": s.store().session_effort(&id)?,
         "usage": s.store().session_usage(&id)?,
+        "agents": crate::knowledge_agents::of_conversation(s.store(), &id)?,
     })))
+}
+
+/// FR-S19 (3): the agents made from a 지식 conversation.
+async fn list_agents(State(s): State<Arc<Sessions>>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    s.store().session(&id)?.ok_or_else(|| SessionError::NotFound(id.clone()))?;
+    Ok(Json(json!({ "agents": crate::knowledge_agents::of_conversation(s.store(), &id)? })))
+}
+
+#[derive(Deserialize)]
+struct KnowledgeAgentsQuery {
+    project: Option<String>,
+}
+
+/// FR-S19 (3): the agents made from 지식 conversations, of one project or of all, each with its
+/// source conversation: what the project screen and the Agents screen list.
+async fn list_knowledge_agents(
+    State(s): State<Arc<Sessions>>,
+    Query(q): Query<KnowledgeAgentsQuery>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(json!({ "agents": crate::knowledge_agents::listed(s.store(), q.project.as_deref())? })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MakeAgentBody {
+    name: String,
+    #[serde(default)]
+    instructions: String,
+}
+
+/// FR-S19 (3): 에이전트 만들기. Each call makes another agent.
+async fn make_agent(
+    State(s): State<Arc<Sessions>>,
+    Path(id): Path<String>,
+    Json(b): Json<MakeAgentBody>,
+) -> ApiResult<impl IntoResponse> {
+    use crate::knowledge_agents::MakeError;
+    let agent = crate::knowledge_agents::make(s.store(), &id, &b.name, &b.instructions).map_err(|e| match e {
+        MakeError::NotFound(_) => ApiError(StatusCode::NOT_FOUND, e.to_string()),
+        MakeError::NotKnowledge => ApiError(StatusCode::CONFLICT, e.to_string()),
+        MakeError::Invalid(_) => ApiError(StatusCode::BAD_REQUEST, e.to_string()),
+        MakeError::Other(e) => ApiError::from(e),
+    })?;
+    Ok((StatusCode::CREATED, Json(agent)))
 }
 
 /// FR-U7: tokens one session's harness reported.
@@ -267,10 +346,27 @@ async fn usage_summary(
     Ok(Json(s.store().usage_summary(now, days, q.project.as_deref())?))
 }
 
+/// FR-L23: the seven-day approval-wait median and histogram.
 async fn approval_wait(State(s): State<Arc<Sessions>>) -> ApiResult<impl IntoResponse> {
     let summary = tokio::task::spawn_blocking(move || s.store().approval_wait(now_ms()))
         .await.map_err(anyhow::Error::from)??;
     Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    project: Option<String>,
+}
+
+/// FR-S17: every session's latest activity.
+async fn activities(State(s): State<Arc<Sessions>>, Query(q): Query<ActivityQuery>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(s.store().activities(q.project.as_deref())?))
+}
+
+/// FR-S16: a session's sub-agent threads.
+async fn subagents(State(s): State<Arc<Sessions>>, Path(id): Path<String>) -> ApiResult<impl IntoResponse> {
+    let threads = s.store().subagents(&id)?.ok_or_else(|| SessionError::NotFound(id.clone()))?;
+    Ok(Json(threads))
 }
 
 /// FR-L9: rename, pin, archive.

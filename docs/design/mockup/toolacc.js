@@ -13,13 +13,13 @@
 if(!D.tools) D.tools=JSON.parse(JSON.stringify(window.EMBER_DEMO.tools));
 if(!D.integrations) D.integrations=JSON.parse(JSON.stringify(window.EMBER_DEMO.integrations));
 /* saved state from before 2026-11-29 kept "agents" keyed by session id and CLI node lookups: take the new demo block */
-(function(){var A=D.tools.access||{}, old=Object.keys(A).some(function(k){return !A[k].sessions})||D.tools.clis.some(function(c){return c.nodes});
+(function(){var A=D.tools.access||{}, old=Object.keys(A).some(function(k){return !A[k].sessions})||D.tools.clis.some(function(c){return c.nodes})||!D.tools.clis.some(function(c){return c.kind==="skill"});
  if(old){D.tools=JSON.parse(JSON.stringify(window.EMBER_DEMO.tools)); save()}})();
 
 var TL_ST={allow:["허용","green"],ask:["요청 시 확인","orange"],deny:["차단","red"]};
 var TL_SHORT={allow:"허용",ask:"확인",deny:"차단"};
 var TL_RANK={allow:0,ask:1,deny:2};
-var TL_KIND={int:["연동","globe"],mcp:["MCP 서버","server-stack"],cli:["서버 CLI","cmd"]};
+var TL_KIND={int:["연동","globe"],mcp:["MCP 서버","server-stack"],cli:["CLI & Skill","cmd"]};
 var TL_LVL={project:"프로젝트",agent:"에이전트",session:"세션",def:"기본값"};
 var TL_STATE={on:["사용 가능","green"],warn:["확인 필요","orange"],off:["꺼짐",""],busy:["연결 중","blue"]};
 var INT_ST={on:["연결됨","green"],warn:["재인증 필요","orange"],off:["연결 안 됨",""],busy:["연결 중","blue"]};
@@ -48,7 +48,7 @@ function intGet(id){return D.integrations.list.filter(function(x){return x.id===
 function tlTool(key){var k=key.split(":"), id=k[1];
  if(k[0]==="int"){var g=intGet(id); return g&&{key:key,kind:"int",id:id,name:g.name,icon:tlGlyph(g.glyph),sub:g.state==="off"?"연결 안 됨":g.account,state:g.state}}
  if(k[0]==="mcp"){var m=D.tools.mcp.filter(function(x){return x.id===id})[0]; return m&&{key:key,kind:"mcp",id:id,name:m.name,icon:I("server-stack"),sub:m.transport+" · 도구 "+m.tools+"개",state:m.state}}
- if(k[0]==="cli"){var c=D.tools.clis.filter(function(x){return x.id===id})[0]; return c&&{key:key,kind:"cli",id:id,name:c.name,icon:I("cmd"),sub:c.ver+" · 서버에서 실행",state:c.state}}
+ if(k[0]==="cli"){var c=D.tools.clis.filter(function(x){return x.id===id})[0]; return c&&{key:key,kind:"cli",skill:c.kind==="skill",id:id,name:c.name,icon:I(c.kind==="skill"?"spark":"cmd"),sub:(c.kind==="skill"?"Skill · "+c.ver:c.ver+" · 서버에서 실행"),state:c.state}}
  return null}
 /* set or clear (same value again) one level, then save */
 function tlSetLevel(key,lvl,id,v){var a=tlAcc(key), map=lvl==="project"?a.projects:lvl==="agent"?a.agents:a.sessions; if(map[id]===v) delete map[id]; else map[id]=v; save()}

@@ -229,11 +229,11 @@ fn every_tool_window_has_a_name_and_every_action_a_label() {
 // FR-L31 (#186): the session view IDE menu opens the editor on the launch project and folder.
 #[test]
 fn fr_l31_editor_target_is_empty_until_the_launch_arrives() {
-    use ember_client::app::server::IdeLaunch;
+    use ember_client::app::ide::editor_target;
     let none = (String::new(), String::new());
-    assert_eq!(IdeLaunch::editor_target(None), none);
+    assert_eq!(editor_target(None), none);
     let err = Err("down".to_string());
-    assert_eq!(IdeLaunch::editor_target(Some(&err)), none);
+    assert_eq!(editor_target(Some(&err)), none);
 }
 
 // FR-L30: JetBrains' search everywhere is Shift pressed twice, so two Shift presses close together make
@@ -321,7 +321,7 @@ mod tree {
 }
 
 mod selection {
-    use super::*;
+    
     use ember_client::app::ui::editor::{prune_redundant_selection, update_tree_selection, TreeRow};
 
     fn make_rows() -> Vec<TreeRow> {
@@ -445,7 +445,7 @@ mod grid {
     #[test]
     fn fr_l31_closed_bottom_row_is_zero_high() {
         let g = editor_grid_style(true, false);
-        assert!(g.contains("grid-template-rows:52px minmax(0,1fr) 0 var(--sbh)"), "{g}");
+        assert!(g.contains("grid-template-rows:var(--toph) minmax(0,1fr) 0 var(--sbh)"), "{g}");
     }
 
     #[test]
@@ -466,7 +466,7 @@ mod grid {
 #[test]
 fn fr_l31_maximized_bottom_window_collapses_the_editor_row() {
     let g = ember_client::app::ui::editor::editor_grid_style_maximized();
-    assert!(g.contains("grid-template-rows:52px 0 minmax(0,1fr) var(--sbh)"), "{g}");
+    assert!(g.contains("grid-template-rows:var(--toph) 0 minmax(0,1fr) var(--sbh)"), "{g}");
     assert!(!g.contains("grid-template-columns"), "{g}");
 }
 
@@ -508,7 +508,7 @@ mod title_strip {
         assert!(!compact.contains("100vh-76px"), "a stylesheet still takes 76px out of the viewport height");
         assert!(!compact.contains("var(--sbh)+76px"), "a stylesheet still adds 76px above the status bar");
         // The mockup's own rule places the overlaid left tool window down to the status bar.
-        assert!(compact.contains("top:52px;bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
+        assert!(compact.contains("top:var(--toph);bottom:var(--sbh);"), "the left tool window overlay does not end at the status bar");
     }
 
     // #301: the error message clears the title strip the window reports, not a fixed height.
@@ -1364,10 +1364,10 @@ fn fr_l31_2_stage_unstage_and_commit_against_the_demo_repository() {
 
     // A rename staged, then unstaged with its old path.
     let renamed = g.changes.iter().find(|e| e.old_path.is_some()).unwrap().clone();
-    d.git("demo-project", "stage", &json!({ "paths": op_paths(&[renamed.clone()]) })).unwrap();
+    d.git("demo-project", "stage", &json!({ "paths": op_paths(std::slice::from_ref(&renamed)) })).unwrap();
     let g = groups(&status(&d));
     let staged_rename = g.staged.iter().find(|e| e.path == renamed.path).unwrap().clone();
-    assert_eq!(op_paths(&[staged_rename.clone()]).len(), 2);
+    assert_eq!(op_paths(std::slice::from_ref(&staged_rename)).len(), 2);
     d.git("demo-project", "unstage", &json!({ "paths": op_paths(&[staged_rename]) })).unwrap();
     assert!(groups(&status(&d)).changes.iter().any(|e| e.path == renamed.path));
 
@@ -1392,7 +1392,7 @@ fn fr_l31_2_diff_gutter_and_scm_helpers() {
         side_by_side_rows, ScmLoad,
     };
     use ember_client::app::ui::vcs::{
-        parse_unified, ConflictChoice, ConflictFile, ConflictSegment, DeleteTap, FileDiff, LineKind,
+        parse_unified, ConflictChoice, ConflictFile, ConflictSegment, DeleteTap, LineKind,
     };
     use ember_client::core::api::{GitFile, GitStatus};
 

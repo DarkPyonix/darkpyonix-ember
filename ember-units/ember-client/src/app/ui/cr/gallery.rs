@@ -6,7 +6,6 @@
 
 use compose_rust::runtime::{Composable, mutable_state_of, remember};
 use compose_rust::schema::Window;
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, IconRole, TypeRole};
 
@@ -56,7 +55,7 @@ pub fn gallery() {
                     };
                     ui.theme_pref.set(next);
                 });
-                let open = sheet_open.clone();
+                let open = sheet_open;
                 AppButton("시트 열기", None, ButtonKind::Primary, true, true, false, move || open.set(true));
             }) };
             section("Buttons", || {
@@ -64,8 +63,8 @@ pub fn gallery() {
                 AppButton("취소", None, ButtonKind::Default, false, true, false, || {});
                 AppButton("삭제", None, ButtonKind::Destructive, false, true, false, || {});
                 AppButton("작게", Some(IconRole::Close), ButtonKind::Default, true, true, false, || {});
-                IconButton(IconRole::Close, false, || {});
-                IconButton(IconRole::Close, true, || {});
+                IconButton(super::shell::ICON_CLOSE_SVG, super::a11y::CLOSE, false, || {});
+                IconButton(super::shell::ICON_CLOSE_SVG, super::a11y::CLOSE, true, || {});
             });
             section("Pick chips", || {
                 PickChip("프로젝트", Some(IconRole::Close), false, false, || {});
@@ -124,7 +123,7 @@ pub fn gallery() {
                     });
                 }) };
             });
-            let close = sheet_open.clone();
+            let close = sheet_open;
             EmberSheet("시트 제목", sheet_open.get(), move || close.set(false), None, || {
                 Label("시트 내용", Fs::Md, Weight::Regular, None, None);
             });

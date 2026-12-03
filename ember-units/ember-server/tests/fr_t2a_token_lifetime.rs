@@ -22,6 +22,7 @@ use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
 use ember_server::events::{AgentEvent, ApprovalDecision, SessionStatus};
 use ember_server::session::{NewSession, Sessions};
+use ember_platform::test_support::ScratchSocketDir;
 use ember_server::store::{SessionRecord, Store};
 use http_body_util::BodyExt;
 use tokio::sync::mpsc;
@@ -91,6 +92,7 @@ fn new_session(s: &Sessions, title: &str) -> String {
         cwd: std::env::temp_dir(),
         model: None,
         title: title.into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     })
     .unwrap()
     .id
@@ -301,10 +303,12 @@ fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn shim_runtime(dir: &Path, store: &Arc<Store>) -> ember_server::agents::proc::ShimRuntime {
+/// `sockets` is the test's socket directory inside the repository (FR-D3a).
+fn shim_runtime(dir: &Path, sockets: &Path, store: &Arc<Store>) -> ember_server::agents::proc::ShimRuntime {
     ember_server::agents::proc::ShimRuntime {
         bin: PathBuf::from(env!("CARGO_BIN_EXE_ember-shim")),
         dir: dir.to_path_buf(),
+        sockets: Some(sockets.to_path_buf()),
         store: store.clone(),
     }
 }
@@ -353,12 +357,13 @@ async fn fr_t2a_a_reattached_agent_keeps_a_working_token_after_a_server_restart(
     let _g = LOCK.lock().await;
     std::env::remove_var("EMBER_SESSION_SHIM");
     let shims = tempfile::tempdir().unwrap();
+    let sockets = ScratchSocketDir::new();
     let _guard = shim_guard::ShimGuard::new(&[shims.path()]);
     let work = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let db = data.path().join("ember.db");
     let store = Arc::new(Store::open(&db).unwrap());
-    install_runtime(shim_runtime(shims.path(), &store));
+    install_runtime(shim_runtime(shims.path(), sockets.path(), &store));
     let bin = crate_dir().join("tests/fixtures/claude/fake-claude-approval.sh");
     let id = store.create_session("p", AgentKind::ClaudeCode, work.path().to_str().unwrap(), None, "t").unwrap().id;
 
@@ -387,7 +392,7 @@ async fn fr_t2a_a_reattached_agent_keeps_a_working_token_after_a_server_restart(
 
     // Server 2: the agent still runs under its shim and holds `old` in its environment.
     let (sessions, a2a, seen) = claude_server(&store, &db, &bin);
-    let recovery = sessions.recover_after_restart(Some(&shim_runtime(shims.path(), &store))).await.unwrap();
+    let recovery = sessions.recover_after_restart(Some(&shim_runtime(shims.path(), sockets.path(), &store))).await.unwrap();
     assert_eq!(recovery.rejoined, vec![id.clone()]);
     a2a.settle_tokens_after_restart(&recovery);
     assert_eq!(a2a.authenticate(&old).unwrap(), id, "the rejoined agent's token still works");

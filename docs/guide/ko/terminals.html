@@ -262,7 +262,8 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="api">클라이언트 개발자용</h2>
     <p>
-      모든 클라이언트는 node 토큰으로 인증하는 같은 node API를 씁니다. VS Code의 터미널은 같은
+      모든 클라이언트는 같은 node API를 씁니다. 이 컴퓨터에서는 <code>local.json</code> 의 토큰으로,
+      메인 서버에서는 전송으로 들어오며 서버의 피어 id가 곧 신원입니다. VS Code의 터미널은 같은
       경로를 <code>/__terms</code> 아래에서 쓰며, 이 경로를 무엇이 제공할지는 정하는 중입니다
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>

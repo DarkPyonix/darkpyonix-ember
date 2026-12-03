@@ -1,11 +1,11 @@
 //! Remote editor workbench.
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use dioxus_compose::html::prelude::dioxus_elements::{MountedData, ScrollBehavior};
 use dioxus_compose::prelude::*;
 use crate::editor::{BridgeAction, WidgetBridge, WidgetEvent, WidgetPos, WidgetRange};
 use crate::editor::widget::HoverPhase as EditorHoverPhase;
 use crate::app::editor_host::{EditorHost, HostCommand};
-use super::{editor::{EditorTarget, EditorTabs, Stripes, base_name, position_text}, keymap::Keymap, workbench};
+use super::{editor::{EditorTarget, EditorTabs, Stripes, base_name, position_text}, keymap::Keymap};
 
 /// The find bar's state: whether it is open, what is typed, the options, which match the reader is on,
 /// and the command the editor pane carries out next (a selection to show, or replacements to make).
@@ -146,7 +146,7 @@ pub struct Shared {
 
 // WidgetView accepts a function without props and owns a separate tree. Share signals between
 // the trees until WidgetView supports props and flex stretch sizing (dioxus-compose #160).
-thread_local! { static DOUBLE_SHIFT: RefCell<super::editor::DoubleShift> = RefCell::new(super::editor::DoubleShift::default()); }
+static DOUBLE_SHIFT: crate::app::open_editors::PerWindow<RefCell<super::editor::DoubleShift>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(super::editor::DoubleShift::default()));
 
 /// Milliseconds on a clock that only moves forward, for telling two Shift presses apart.
 pub(crate) fn now_ms() -> u64 {
@@ -155,17 +155,17 @@ pub(crate) fn now_ms() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
-thread_local! { static ICON_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-thread_local! { static MODIFIER_CLICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+static ICON_DARK: crate::app::open_editors::PerWindow<std::cell::Cell<bool>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(false));
+static MODIFIER_CLICK: crate::app::open_editors::PerWindow<std::cell::Cell<bool>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(false));
+/// A mounted code editor: (view, document key, generation).
+type MountedKey = (&'static str, String, u64);
 /// The hover card's anchor (SPEC FR-E3, #32 phase A step 7): the hover it was asked for (document
 /// generation, line, column) and the rectangle the editor answered for that position, in the
 /// window's dp. Asked once per hover; the card is drawn only while the answer matches the hover.
-thread_local! {
-    /// The code editor last drawn, as (view, document key, generation): a draw of any other editor is a mount.
-    /// The view tells the tab's pane from the compare view's editable side: both key their editor by the
-    /// document's generation, but each is its own widget with its own version count.
-    static MOUNTED: RefCell<Option<(&'static str, String, u64)>> = const { RefCell::new(None) };
-}
+/// The code editor last drawn, as (view, document key, generation): a draw of any other editor is a mount.
+/// The view tells the tab's pane from the compare view's editable side: both key their editor by the
+/// document's generation, but each is its own widget with its own version count.
+static MOUNTED: crate::app::open_editors::PerWindow<RefCell<Option<MountedKey>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
 /// The editor pane's name in `MOUNTED`.
 const PANE_VIEW: &str = "pane";
 /// The pane drew the code editor of `uri` with node key `generation`. Tells the bridge once per mount:
@@ -204,15 +204,17 @@ pub(crate) struct MountGuard(pub(crate) &'static str);
 impl Drop for MountGuard {
     fn drop(&mut self) { forget_view_mount(self.0); }
 }
-thread_local! { static HOVER_ASKED: std::cell::Cell<Option<(u64, u32, u32)>> = const { std::cell::Cell::new(None) }; }
-thread_local! { static HOVER_RECT: std::cell::Cell<Option<((u64, u32, u32), compose_rust::code::CodeRect)>> = const { std::cell::Cell::new(None) }; }
+static HOVER_ASKED: crate::app::open_editors::PerWindow<std::cell::Cell<Option<(u64, u32, u32)>>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(None));
+/// A hover request key (generation, line, column) and the rect it was shown for.
+type HoverRect = ((u64, u32, u32), compose_rust::code::CodeRect);
+static HOVER_RECT: crate::app::open_editors::PerWindow<std::cell::Cell<Option<HoverRect>>> = crate::app::open_editors::PerWindow::new(|| std::cell::Cell::new(None));
 
 /// Record where the editor draws the hovered position (the answer to `query_position_rect`).
 pub(crate) fn set_hover_rect(key: (u64, u32, u32), rect: Option<compose_rust::code::CodeRect>) {
     HOVER_RECT.with(|cell| cell.set(rect.map(|r| (key, r))));
 }
 
-thread_local! { static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) }; }
+static SHARED: crate::app::open_editors::PerWindow<RefCell<Option<Shared>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
 pub(crate) fn shared() -> Shared { SHARED.with(|s| s.borrow().as_ref().expect("workbench initialized").clone()) }
 
 /// Sets up the shared state for the page. Called first by the root page.
@@ -277,7 +279,7 @@ fn init(target: EditorTarget) {
     let term_paste_confirm = use_hook(|| Signal::new_in_scope(crate::app::terminal_input::PendingPaste::default(), root));
     let keymap = use_hook(|| Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().keymap, root));
     // The saved zoom (Code-OSS's window.zoomLevel) applies when the window opens (FR-L31.15).
-    use_hook(|| compose_rust::zoom::set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level));
+    use_hook(|| dioxus_compose::current_window().set_zoom_level(crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level));
     let bridge = use_hook(|| Rc::new(RefCell::new(WidgetBridge::new())));
     let uris = use_hook(|| Rc::new(RefCell::new(HashMap::new())));
     let open_errors = use_hook(|| Rc::new(RefCell::new(HashMap::new())));
@@ -424,8 +426,7 @@ fn editor_pane() -> Element {
             let revision = s.revision;
             handle.query_position_rect(compose_rust::code::Position::new(key.1, key.2), move |rect| {
                 set_hover_rect(key, rect);
-                let mut revision = revision;
-                *revision.write() += 1;
+                crate::app::editor_host::redraw(revision);
             });
         }
     } else {
@@ -454,8 +455,8 @@ fn editor_pane() -> Element {
             }
         }
     }
-    if let Some(goto) = s.pending_goto.read().clone() {
-        if goto.path == doc.uri.path {
+    if let Some(goto) = s.pending_goto.read().clone()
+        && goto.path == doc.uri.path {
             let mut last_goto = s.last_goto_id.borrow_mut();
             if *last_goto != goto.id {
                 *last_goto = goto.id;
@@ -467,7 +468,6 @@ fn editor_pane() -> Element {
                 pos_sig.set((goto.line as usize + 1, goto.col as usize + 1));
             }
         }
-    }
     // #895: a completion or code actions list asked for with the caret scrolled away has the
     // editor reveal the caret first (Code-OSS's `revealPosition`), then opens at its new rectangle.
     if crate::app::ui::editor_language::view::take_caret_reveal() {
@@ -570,14 +570,14 @@ pub mod page {
     use crate::app::ui::editor_terminals as terms;
     use super::{
         base_name, editor_pane, is_webview_tab, join_path, now_ms, position_text, send, shared,
-        webview_handle_from_tab, webview_pane_for_tab, webview_tab_path, workbench, BridgeAction,
+        webview_handle_from_tab, webview_pane_for_tab, webview_tab_path, BridgeAction,
         HostCommand, PendingGoto, Shared, DOUBLE_SHIFT,
     };
     use crate::app::ui::editor::{
         action_for_key, agent_status_text, apply_action, tooltip_text, Side, Stripes, ToolWindow,
     };
     use crate::app::ui::keymap::{Action, Chord, Keymap, Os};
-    use crate::app::ui::editor::DoubleShift;
+    
     use crate::app::ui::project::{project_boxes, status_pill, SOON};
 
     /// The mockup's tokens and editor screen styles.
@@ -595,8 +595,11 @@ pub mod page {
         }
     }
 
+    /// The page of the editor window it runs in: the shell registered the window with its editor
+    /// before building this tree (FR-L31).
     pub fn app() -> Element {
-        let target = crate::app::services::services().ui.editor.get_untracked().expect("editor target");
+        let window = crate::app::open_editors::current();
+        let target = crate::app::open_editors::editor_in(window).map(|e| e.target).expect("the shell registers an editor window before its tree is built");
         super::init(target);
         workbench_page()
     }
@@ -733,7 +736,7 @@ pub mod page {
         }
         let saved_zoom = crate::app::services::services().ui.prefs.get_untracked().editor_zoom_level;
         if let Some(level) = crate::app::ui::editor_actions::zoom_level_after(action, saved_zoom) {
-            compose_rust::zoom::set_zoom_level(level);
+            dioxus_compose::current_window().set_zoom_level(level);
             crate::app::services::services().ui.update_prefs(|p| p.editor_zoom_level = level);
             return;
         }
@@ -746,7 +749,7 @@ pub mod page {
             let mut bottom_max = s.bottom_max;
             let max = *bottom_max.read();
             let mut stripes = s.stripes;
-            let next = crate::app::ui::editor_actions::toggle_maximized_panel(&mut *stripes.write(), max);
+            let next = crate::app::ui::editor_actions::toggle_maximized_panel(&mut stripes.write(), max);
             bottom_max.set(next);
             return;
         }
@@ -1049,7 +1052,7 @@ pub mod page {
                 crate::app::services::services().ui.update_prefs(|p| p.keymap = k);
             }
             MenuCommand::AutoSave(mode) => crate::app::ui::editor_states::view::set_auto_save(mode),
-            MenuCommand::CloseEditor => crate::app::services::services().ui.close_editor(),
+            MenuCommand::CloseEditor => crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
         }
     }
 
@@ -1114,9 +1117,9 @@ pub mod page {
     fn palette_sheet(s: &Shared, keymap: Keymap) -> Element {
         use crate::app::ui::palette::{
             apply_line_suffix, effective_mode, goto_line_item, highlight_segments, items_for_workbench,
-            move_selection, parse_path_line_suffix, placeholder, rank, Payload,
+            move_selection, parse_path_line_suffix, placeholder, rank,
         };
-        let (mut open, mut query, mut sel) = (s.palette_open, s.palette_query, s.palette_sel);
+        let (_open, mut query, mut sel) = (s.palette_open, s.palette_query, s.palette_sel);
         let base_mode = *s.palette_mode.read();
         let raw_text = query.read().clone();
         let (mode, effective_query) = effective_mode(base_mode, &raw_text);
@@ -1304,9 +1307,8 @@ pub mod page {
             })
         } else {
             let full_text = text.unwrap_or_default();
-            crate::app::ui::find::find_nav_match(&full_text, &s.find.query.read(), find_options(s), &matches, truncated, from, forward).map(|m| {
+            crate::app::ui::find::find_nav_match(&full_text, &s.find.query.read(), find_options(s), &matches, truncated, from, forward).inspect(|&m| {
                 current.set(matches.iter().position(|x| *x == m));
-                m
             })
         };
         if let Some(target) = target {
@@ -1844,11 +1846,10 @@ pub mod page {
                             now_ms(),
                         )
                     });
-                    if double {
-                        if let Some(action) = keymap.action_for(&Chord::DoubleShift, Os::current()) {
+                    if double
+                        && let Some(action) = keymap.action_for(&Chord::DoubleShift, Os::current()) {
                             run_action(&key_s, action);
                         }
-                    }
                     match page_key_resolution(&key_s, keymap, &name, m) {
                         crate::app::ui::editor_settings::KeyResolution::Default
                         | crate::app::ui::editor_settings::KeyResolution::Unbound => {}
@@ -1878,10 +1879,10 @@ pub mod page {
                                 "{fallback_button}"
                             }
                         }
-                        button { onclick: move |_| crate::app::services::services().ui.close_editor(), "닫기" }
+                        button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" }
                     }
                 } else if let Some(error) = error {
-                    div { style: "{error_style}", "{error}" button { onclick: move |_| crate::app::services::services().ui.close_editor(), "닫기" } }
+                    div { style: "{error_style}", "{error}" button { onclick: move |_| crate::app::services::services().ui.close_editor(crate::app::open_editors::current()), "닫기" } }
                 } else {
                     {top_bar(&s, &branch, keymap, safe)}
                     div { class: "ed-rail",
@@ -2190,7 +2191,7 @@ pub mod page {
                         T::FindInFile => run_action(&s, Action::FindInFile),
                         T::ReopenClosed => run_action(&s, Action::ReopenClosed),
                         T::Settings => run_action(&s, Action::Settings),
-                        T::CloseEditor => crate::app::services::services().ui.close_editor(),
+                        T::CloseEditor => crate::app::services::services().ui.close_editor(crate::app::open_editors::current()),
                     }
                 },
                     span { class: "spacer", "{label}" }
@@ -3296,7 +3297,7 @@ pub mod page {
         rsx! { div { class: "ed-crumbs", role: "navigation", "aria-label": "경로",
             for (i, seg) in segments.iter().enumerate() {
                 if i > 0 { {icon_tone("chev", 11, "muted")} }
-                span { key: "{i}", class: if i == last { "cur" } else { "" }, "{seg}" }
+                span { class: if i == last { "cur" } else { "" }, "{seg}" }
             }
             {crate::app::ui::editor_language::view::symbol_crumbs(s, path)}
         } }
@@ -3305,34 +3306,30 @@ pub mod page {
     /// Mounted elements by name, kept to move keyboard focus to one.
     type Mounts = std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<dioxus_elements::MountedData>>>;
 
-    thread_local! {
-        /// The project tree's rows, by path: focus follows the arrow keys' selection (#302).
-        static ROW_MOUNTS: Mounts = std::cell::RefCell::new(Default::default());
-        /// The tab strip's tabs, by position in the strip.
-        static TAB_MOUNTS: Mounts = std::cell::RefCell::new(Default::default());
-    }
+    /// The project tree's rows, by path: focus follows the arrow keys' selection (#302).
+    static ROW_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+    /// The tab strip's tabs, by position in the strip.
+    static TAB_MOUNTS: crate::app::open_editors::PerWindow<Mounts> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
 
     /// An element's `onmounted`: kept under `name` for [`focus_mount`].
-    fn remember_mount(mounts: &'static std::thread::LocalKey<Mounts>, name: String, data: std::rc::Rc<dioxus_elements::MountedData>) {
+    fn remember_mount(mounts: &'static crate::app::open_editors::PerWindow<Mounts>, name: String, data: std::rc::Rc<dioxus_elements::MountedData>) {
         mounts.with(|m| { m.borrow_mut().insert(name, data); });
     }
 
     /// Asks for keyboard focus on the element kept under `name`. The request is applied after the
     /// next render, which the selection change that goes with it asks for.
-    fn focus_mount(mounts: &'static std::thread::LocalKey<Mounts>, name: &str) {
+    fn focus_mount(mounts: &'static crate::app::open_editors::PerWindow<Mounts>, name: &str) {
         use futures_util::FutureExt;
         if let Some(data) = mounts.with(|m| m.borrow().get(name).cloned()) {
             let _ = data.set_focus(true).now_or_never();
         }
     }
 
-    thread_local! {
-        /// The terminal panel element, to read its laid-out size (FR-L31.20).
-        static TERM_MOUNT: std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { std::cell::RefCell::new(None) };
-        static TERM_FIT: std::cell::RefCell<crate::app::ui::term_fit::PanelFit> = std::cell::RefCell::new(Default::default());
-        /// IME composition state of the terminal panel (FR-L31.21): only committed text is sent.
-        static TERMINAL_IME: std::cell::RefCell<crate::app::terminal_input::ImeInput> = std::cell::RefCell::new(crate::app::terminal_input::ImeInput::default());
-    }
+    /// The terminal panel element, to read its laid-out size (FR-L31.20).
+    static TERM_MOUNT: crate::app::open_editors::PerWindow<std::cell::RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(None));
+    static TERM_FIT: crate::app::open_editors::PerWindow<std::cell::RefCell<crate::app::ui::term_fit::PanelFit>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(Default::default()));
+    /// IME composition state of the terminal panel (FR-L31.21): only committed text is sent.
+    static TERMINAL_IME: crate::app::open_editors::PerWindow<std::cell::RefCell<crate::app::terminal_input::ImeInput>> = crate::app::open_editors::PerWindow::new(|| std::cell::RefCell::new(crate::app::terminal_input::ImeInput::default()));
 
     /// Fits the PTY to the panel on every render (FR-L31.20, #334): the panel's size from the last
     /// layout, debounced, to [`TerminalHandle::resize`]. A held-back size asks for one more render.
@@ -3353,8 +3350,7 @@ pub mod page {
             let revision = s.revision;
             crate::app::services::services().rt.spawn(async move {
                 tokio::time::sleep(after).await;
-                let mut revision = revision;
-                *revision.write() += 1;
+                crate::app::editor_host::redraw(revision);
             });
         }
     }
@@ -3584,11 +3580,10 @@ pub mod page {
                     }
                     event.stop_propagation();
                     event.prevent_default();
-                    if let Some(bytes) = bytes {
-                        if sends_input(&key_handle.snapshot()) {
+                    if let Some(bytes) = bytes
+                        && sends_input(&key_handle.snapshot()) {
                             key_handle.send_input(&bytes);
                         }
-                    }
                 },
                 // TODO(dioxus-compose#205): the live renderer does not route paste and IME composition
                 // events yet; these handlers run in `HtmlDom` tests but not yet on screen.
@@ -3624,20 +3619,18 @@ pub mod page {
                                 button { class: "ed-pj", style: "background:var(--c-orange); color:var(--ink-text); height:24px;",
                                     onclick: move |_| {
                                         let snap = paste_h.snapshot();
-                                        if let Some(bytes) = confirm_paste.write().decide(crate::app::terminal_input::PasteChoice::Paste, snap.bracketed_paste) {
-                                            if sends_input(&snap) {
+                                        if let Some(bytes) = confirm_paste.write().decide(crate::app::terminal_input::PasteChoice::Paste, snap.bracketed_paste)
+                                            && sends_input(&snap) {
                                                 paste_h.send_input(&bytes);
                                             }
-                                        }
                                     }, "{crate::app::terminal_input::WARN_PASTE}" }
                                 button { class: "ed-pj", style: "border:1px solid var(--line); height:24px;",
                                     onclick: move |_| {
                                         let snap = single_h.snapshot();
-                                        if let Some(bytes) = confirm_single.write().decide(crate::app::terminal_input::PasteChoice::SingleLine, snap.bracketed_paste) {
-                                            if sends_input(&snap) {
+                                        if let Some(bytes) = confirm_single.write().decide(crate::app::terminal_input::PasteChoice::SingleLine, snap.bracketed_paste)
+                                            && sends_input(&snap) {
                                                 single_h.send_input(&bytes);
                                             }
-                                        }
                                     }, "{crate::app::terminal_input::WARN_SINGLE_LINE}" }
                                 button { class: "ed-pj", style: "border:1px solid var(--line); height:24px;",
                                     onclick: move |_| {

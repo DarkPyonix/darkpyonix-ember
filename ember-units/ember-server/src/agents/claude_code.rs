@@ -119,8 +119,19 @@ impl ClaudeCodeAdapter {
         .map(String::from)
         .collect();
         // FR-A11: deny its file tools on the agent sandbox's directories (none in tests).
-        if let Some(settings) = crate::sandbox::claude_settings(crate::sandbox::denied_dirs()) {
-            args.push(format!("--settings={settings}"));
+        let sandbox = crate::sandbox::claude_settings(crate::sandbox::denied_dirs());
+        match (&req.skill_gate, sandbox) {
+            (None, Some(settings)) => args.push(format!("--settings={settings}")),
+            (None, None) => {}
+            // FR-S18: the `Skill` tool's `PreToolUse` hook rides on the same `--settings`.
+            (Some(hook), sandbox) => {
+                let mut settings = sandbox.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+                settings["hooks"] = crate::skills::gate_settings(hook)["hooks"].clone();
+                args.push(format!("--settings={settings}"));
+            }
+        }
+        for dir in &req.plugin_dirs {
+            args.push(format!("--plugin-dir={}", dir.display()));
         }
         if let Some(model) = &req.model {
             args.push("--model".into());
@@ -155,7 +166,7 @@ impl ClaudeCodeAdapter {
         // end of the arguments, never by a positional. It stays right before `--mcp-config=` (or
         // last). Measured on claude 2.1.319 (FR-T12): the call of an MCP tool is denied in `-p`
         // mode without the rule and passes with the exact tool name.
-        let allowed: Vec<&String> = req.allowed_tools.iter().filter(|t| allowed_tool_ok(t)).collect();
+        let allowed: Vec<&String> = req.allowed_tools.iter().filter(|t| allowed_tool_ok(t, &req.mcp_servers)).collect();
         if !allowed.is_empty() {
             args.push("--allowedTools".into());
             args.extend(allowed.into_iter().cloned());
@@ -172,13 +183,21 @@ impl ClaudeCodeAdapter {
     }
 }
 
-/// Whether `tool` may be passed as an `--allowedTools` rule: one exact MCP tool name. A wildcard,
+/// Whether `tool` may be passed as an `--allowedTools` rule: one exact MCP tool name, or
+/// `mcp__<server>__*` (every tool of one server, the form the permissions documentation gives:
+/// "Allow rules accept tool-name globs only after a literal `mcp__<server>__` prefix") for a server
+/// this request registers, which the MCP gateway puts in front of each registry server (FR-S14):
+/// Ember decides each of its calls, so Claude Code need not ask again. Any other wildcard,
 /// whitespace (which would split into several rules) or a non-MCP rule (`Bash`, ...) is refused,
 /// so this field can never widen what the agent may do unasked.
-fn allowed_tool_ok(tool: &str) -> bool {
+fn allowed_tool_ok(tool: &str, servers: &[super::McpServer]) -> bool {
+    let whole_server = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_suffix("__*"))
+        .is_some_and(|server| !server.contains('*') && servers.iter().any(|s| s.name == server));
     let ok = tool.starts_with("mcp__")
         && tool.len() > "mcp__".len()
-        && !tool.contains('*')
+        && (whole_server || !tool.contains('*'))
         && !tool.chars().any(char::is_whitespace);
     if !ok {
         tracing::warn!(len = tool.len(), "ignoring an allowed tool that is not one exact MCP tool name");
@@ -933,6 +952,8 @@ pub enum Parsed {
 #[derive(Debug, Default)]
 pub struct LineParser {
     native_id: Option<String>,
+    /// Task ids started as sub-agents (FR-S16): only their updates are sub-agent events.
+    sub_agents: std::collections::HashSet<String>,
 }
 
 impl LineParser {
@@ -945,6 +966,35 @@ impl LineParser {
         };
         let mut out = Vec::new();
         match v["type"].as_str().unwrap_or_default() {
+            // FR-S16: sub-agent threads, recorded from 2.1.332. `task_started` names the thread
+            // (only one with `subagent_type` is a sub-agent; a background command has none),
+            // `task_updated` and `task_notification` change its status. The `Agent` tool's own
+            // result comes back at once and says nothing about the thread's end.
+            "system" if v["subtype"] == "task_started" => {
+                if let (Some(task_id), Some(agent_type)) = (v["task_id"].as_str(), v["subagent_type"].as_str()) {
+                    self.sub_agents.insert(task_id.to_string());
+                    out.push(Parsed::Event(AgentEvent::SubAgent {
+                        task_id: task_id.to_string(),
+                        call_id: v["tool_use_id"].as_str().map(str::to_string),
+                        agent_type: Some(agent_type.to_string()),
+                        description: v["description"].as_str().map(str::to_string),
+                        status: "running".into(),
+                    }));
+                }
+            }
+            "system" if v["subtype"] == "task_updated" || v["subtype"] == "task_notification" => {
+                let status = if v["subtype"] == "task_updated" { &v["patch"]["status"] } else { &v["status"] };
+                let task_id = v["task_id"].as_str().filter(|t| self.sub_agents.contains(*t));
+                if let (Some(task_id), Some(status)) = (task_id, status.as_str()) {
+                    out.push(Parsed::Event(AgentEvent::SubAgent {
+                        task_id: task_id.to_string(),
+                        call_id: v["tool_use_id"].as_str().map(str::to_string),
+                        agent_type: None,
+                        description: None,
+                        status: status.to_string(),
+                    }));
+                }
+            }
             "system" if v["subtype"] == "init" => {
                 if let Some(id) = v["session_id"].as_str() {
                     if self.native_id.as_deref() != Some(id) {
@@ -1202,6 +1252,59 @@ mod tests {
             input_tokens: 18 + 12378 + 38098,
             output_tokens: 297,
         })));
+    }
+
+    /// Claude Code 2.1.332 running one `Agent` sub-agent in the background (FR-S16).
+    const AGENT_TASK: &str = include_str!("../../tests/fixtures/claude/agent_task_2.1.332.jsonl");
+
+    #[test]
+    fn fr_s16_recorded_sub_agent_becomes_running_then_completed() {
+        let subs: Vec<AgentEvent> = parse_all(AGENT_TASK)
+            .into_iter()
+            .filter_map(|p| match p {
+                Parsed::Event(e @ AgentEvent::SubAgent { .. }) => Some(e),
+                _ => None,
+            })
+            .collect();
+        let task = "ad6ae729860590bfc";
+        assert_eq!(
+            subs,
+            [
+                AgentEvent::SubAgent {
+                    task_id: task.into(),
+                    call_id: Some("toolu_01QAfTXToA3emvsbXa3ioPeV".into()),
+                    agent_type: Some("general-purpose".into()),
+                    description: Some("Say hello".into()),
+                    status: "running".into(),
+                },
+                AgentEvent::SubAgent {
+                    task_id: task.into(),
+                    call_id: None,
+                    agent_type: None,
+                    description: None,
+                    status: "completed".into(),
+                },
+                AgentEvent::SubAgent {
+                    task_id: task.into(),
+                    call_id: Some("toolu_01QAfTXToA3emvsbXa3ioPeV".into()),
+                    agent_type: None,
+                    description: None,
+                    status: "completed".into(),
+                },
+            ]
+        );
+        // The tool call itself is the `Agent` tool, and its result comes back at once.
+        let out = parse_all(AGENT_TASK);
+        assert!(out.iter().any(|p| matches!(p, Parsed::Event(AgentEvent::ToolCall { name, .. }) if name == "Agent")));
+    }
+
+    #[test]
+    fn fr_s16_a_task_without_a_sub_agent_type_is_not_a_sub_agent() {
+        let mut p = LineParser::default();
+        let started = r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"t1","description":"npm test","task_type":"local_bash"}"#;
+        let updated = r#"{"type":"system","subtype":"task_updated","task_id":"b1","patch":{"status":"completed"}}"#;
+        assert!(p.parse(started).is_empty());
+        assert!(p.parse(updated).is_empty());
     }
 
     const QUESTION_ANSWERED: &str = include_str!("../../tests/fixtures/claude/question_answered_2.1.319.jsonl");
@@ -1516,6 +1619,8 @@ mod tests {
             sandbox: None,
             plan: false,
             effort: None,
+            plugin_dirs: Vec::new(),
+            skill_gate: None,
         };
         let args = ClaudeCodeAdapter::args(&req);
         assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
@@ -1620,6 +1725,28 @@ mod tests {
         assert!(!path.exists(), "removed with the run");
     }
 
+    /// FR-S18: a staged skills directory is a `--plugin-dir`, and the `Skill` tool's gate rides on
+    /// `--settings` as a `PreToolUse` hook.
+    #[test]
+    fn fr_s18_plugin_dirs_and_the_skill_gate_are_arguments() {
+        let plain = StartRequest { cwd: ".".into(), ..StartRequest::default() };
+        let args = ClaudeCodeAdapter::args(&plain);
+        assert!(!args.iter().any(|a| a.starts_with("--plugin-dir")), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("PreToolUse")), "{args:?}");
+        let req = StartRequest {
+            cwd: ".".into(),
+            plugin_dirs: vec!["/run/skills/s1".into()],
+            skill_gate: Some("\"/bin/ember-a2a\" skill gate".into()),
+            ..StartRequest::default()
+        };
+        let args = ClaudeCodeAdapter::args(&req);
+        assert!(args.contains(&"--plugin-dir=/run/skills/s1".to_string()), "{args:?}");
+        let settings = args.iter().find_map(|a| a.strip_prefix("--settings=")).expect("--settings");
+        let v: serde_json::Value = serde_json::from_str(settings).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Skill");
+        assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "\"/bin/ember-a2a\" skill gate");
+    }
+
     /// FR-T12: without allowed tools there is no `--allowedTools` (byte-for-byte as before).
     #[test]
     fn fr_t12_no_allowed_tools_means_no_flag() {
@@ -1688,6 +1815,39 @@ mod tests {
         let args = ClaudeCodeAdapter::args(&req);
         let i = args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(args[i..], ["--allowedTools", "mcp__ember-channels__channel_post"]);
+    }
+
+    /// FR-S14: every tool of a server this request registers (the MCP gateway decides its calls)
+    /// is one documented rule, `mcp__<server>__*`; for a server it does not register, or with a
+    /// glob in the server name, the rule never reaches the command line.
+    #[test]
+    fn fr_s14_a_registered_gateway_server_gets_its_whole_server_rule() {
+        let server = |name: &str| crate::agents::McpServer {
+            name: name.into(),
+            command: "/opt/ember/ember-a2a".into(),
+            args: vec!["mcp".into(), "gateway".into(), "id".into(), "--".into(), "gh-mcp".into()],
+            startup_timeout_secs: None,
+            always_load: false,
+            env: Vec::new(),
+        };
+        let req = StartRequest {
+            cwd: ".".into(),
+            mcp_servers: vec![server("github")],
+            allowed_tools: vec![
+                "mcp__github__*".into(),
+                "mcp__other__*".into(),
+                "mcp__git*__*".into(),
+                "mcp__*__*".into(),
+            ],
+            ..Default::default()
+        };
+        let args = ClaudeCodeAdapter::args(&req);
+        let i = args.iter().position(|a| a == "--allowedTools").expect("--allowedTools");
+        assert_eq!(args[i + 1], "mcp__github__*");
+        assert!(args[i + 2].starts_with("--mcp-config="), "{args:?}");
+        for refused in ["mcp__other__*", "mcp__git*__*", "mcp__*__*"] {
+            assert!(!args.iter().any(|a| a == refused), "{refused} reached argv: {args:?}");
+        }
     }
 
     #[cfg(unix)]

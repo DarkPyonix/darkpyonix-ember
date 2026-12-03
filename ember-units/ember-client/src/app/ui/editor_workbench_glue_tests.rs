@@ -569,7 +569,7 @@ fn fr_e8_extension_webview_panel_lifecycle_and_messaging() {
     assert_eq!(page.attr(tab, "aria-selected").as_deref(), Some("true"));
 
     // Check that webview pane placeholder renders with title and WAITING_TEXT
-    let region = page.find_where("the webview region", |id| {
+    let _region = page.find_where("the webview region", |id| {
         page.attr(id, "role").as_deref() == Some("region") && page.attr(id, "aria-label").as_deref() == Some("Markdown Preview")
     }).expect("webview region rendered in editor pane");
     assert!(page.text().contains("Markdown Preview"));
@@ -719,9 +719,12 @@ fn fr_l31_40_the_code_editor_box_is_the_pane_under_the_breadcrumb() {
     }
 }
 
+/// A laid-out box as `(x, y, width, height)`.
+type LayoutBox = (f32, f32, f32, f32);
+
 /// The page grid's and the status bar's boxes, as `(x, y, width, height)`, with the page laid out
 /// in a `width` by `height` viewport.
-fn page_and_bar_boxes(page: &mut Page, ed: NodeId, bar: NodeId, width: f32, height: f32) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+fn page_and_bar_boxes(page: &mut Page, ed: NodeId, bar: NodeId, width: f32, height: f32) -> (LayoutBox, LayoutBox) {
     let _ = page.dom.layout(width, height, 1.0);
     let list = page.dom.display_list().expect("laid out");
     let e = list.get(ed).expect("the page draws its background").rect;
@@ -991,7 +994,7 @@ fn fr_l31_34_tool_window_notices_are_prose_not_terminal_text() {
 #[test]
 fn fr_l31_35_output_channels_are_30px_pills() {
     let css = include_str!("../../../assets/editor/editor.css");
-    assert!(css.contains(".ed-btabs button{height:30px;padding:0 var(--sp3);border:0;border-radius:var(--pill);background:none;"));
+    assert!(css.contains(".ed-btabs button{height:30px;padding:0 10px;border:0;border-radius:var(--pill);background:none;"));
     assert!(css.contains(".ed-btabs button.on{background:var(--ink);color:var(--ink-text)}"));
 
     let _guard = crate::app::services::test_guard();
@@ -2051,4 +2054,58 @@ fn fr_l31_7_language_picker_shows_every_row_and_moves_the_highlight() {
     page.dom.key_down(input, Key::ArrowUp, Code::ArrowUp, Modifiers::empty());
     page.dom.render();
     assert!(selected_text(&page).starts_with("Rust"));
+}
+
+// FR-L31 (owner, 2026-11-30): the editor's chrome is tight and even. Each stripe button sits 5 px
+// from the window edge and 5 px from the tool window beside it (the grid gap used to add 8 px to
+// the inner side only, 5 px outside and 13 px inside; the owner asked for the gaps to shrink), the top bar is 36 high with its controls centred in
+// it (Code-OSS's title bar is 35), and a bottom tab pill's side padding is a third of its height
+// rather than more than the space above and below its label.
+#[test]
+fn fr_l31_editor_chrome_is_evenly_spaced() {
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open_styled();
+    page.click_row();
+    page.deliver(opened(3));
+    let nodes = page.connected();
+    let main = page.find_where("the editor pane (.ed-main)", |id| page.has_class(id, "ed-main")).expect(".ed-main");
+    let left = page.find_where("the left tool window", |id| page.has_class(id, "ed-left"));
+    let top = page.find("class", "ed-top").expect("the top bar");
+    let close = |a: f32, b: f32| (a - b).abs() < 0.5;
+    for (width, height) in [(1440.0, 900.0), (1280.0, 820.0), (1000.0, 620.0)] {
+        let _ = page.dom.layout(width, height, 1.0);
+        let m = page_box(&page, main);
+        let inner_left = left.map(|l| page_box(&page, l)).filter(|b| b.2 > 0.0).map_or(m.0, |b| b.0.min(m.0));
+        let inner_right = m.0 + m.2;
+        let buttons: Vec<_> = nodes.iter().copied().filter(|&id| page.has_class(id, "ed-sb")).map(|id| page_box(&page, id)).filter(|b| b.2 > 0.0).collect();
+        assert!(buttons.iter().any(|b| b.0 < width / 2.0) && buttons.iter().any(|b| b.0 > width / 2.0), "stripe buttons on both sides at {width}x{height}: {buttons:?}");
+        for b in &buttons {
+            let (outer, inner) = if b.0 < width / 2.0 { (b.0, inner_left - (b.0 + b.2)) } else { (width - (b.0 + b.2), b.0 - inner_right) };
+            assert!(close(outer, 5.0) && close(inner, 5.0), "stripe button {b:?} at {width}x{height}: {outer} to the window edge, {inner} to the tool window, both should be 5");
+        }
+        let t = page_box(&page, top);
+        assert!(close(t.3, 36.0), "the top bar is 36 high at {width}x{height}: {t:?}");
+        let doc = page.dom.document();
+        let kids: Vec<NodeId> = doc.get_node(top).expect("top").children.clone();
+        let mut centred = 0;
+        for k in kids {
+            let b = page_box(&page, k);
+            if b.2 > 0.0 && b.3 > 0.0 {
+                assert!(close(b.1 + b.3 / 2.0, t.1 + t.3 / 2.0), "top bar control {:?} {b:?} is centred in {t:?}", page.attr(k, "class"));
+                assert!(b.3 >= 24.0, "top bar control {b:?} keeps a 24 px hit target");
+                centred += 1;
+            }
+        }
+        assert!(centred >= 3, "the top bar's controls were laid out");
+    }
+    let tab = page.find_where("the bottom tab pill", |id| page.attr(id, "role").as_deref() == Some("tab") && page.attr(id, "aria-selected").as_deref() == Some("true") && doc_parent_has(&page, id, "ed-btabs")).expect("the selected bottom tab");
+    let doc = page.dom.document();
+    let l = &doc.get_node(tab).expect("tab").final_layout;
+    assert!(close(l.padding.left, l.padding.right), "equal side padding: {:?}", l.padding);
+    assert!(close(l.padding.left, (l.size.height / 3.0).round()), "side padding {} is a third of the height {}", l.padding.left, l.size.height);
+}
+
+fn doc_parent_has(page: &Page, id: NodeId, class: &str) -> bool {
+    let parent = page.dom.document().get_node(id).and_then(|n| n.parent);
+    parent.is_some_and(|p| page.has_class(p, class))
 }

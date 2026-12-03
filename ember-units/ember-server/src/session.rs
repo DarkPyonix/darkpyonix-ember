@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, watch, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 
 use crate::agents::catalog::{self, AgentModels};
 use crate::agents::{AgentAdapter, AgentKind, AgentRun, Detected, Probe, StartRequest};
@@ -30,7 +30,14 @@ use crate::store::{SessionPatch, SessionRecord, Store, StoredEvent};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Push {
     SessionCreated { session: SessionRecord },
-    Event { status: SessionStatus, event: StoredEvent },
+    /// One stored event. `activity` is the session's latest activity after it (FR-S17), sent
+    /// with the events that can change it; absent otherwise.
+    Event {
+        status: SessionStatus,
+        event: StoredEvent,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activity: Option<crate::activity::SessionActivity>,
+    },
     /// A session's metadata changed (title, pinned, archived: FR-L9). Carries the whole record;
     /// a client takes the metadata fields from it and keeps its own activity fields
     /// (`last_seq`, `status`, `updated_at`), which events update.
@@ -55,6 +62,9 @@ pub enum Push {
     /// A message was appended to a channel's log (FR-T10, FR-L12).
     ChannelMessage { channel_id: String, message: crate::channels::Message },
     ComputerStatus { computer_id: String, reachable: Option<bool>, error: Option<String> },
+    /// A session's current computer changed (FR-X7b): a switch, or the fallback and return of
+    /// FR-X3. A session never switched runs on `local`.
+    SessionComputer { session_id: String, computer_id: String },
     TransferUpdated { transfer: crate::transfers::TransferUpdate },
 }
 
@@ -140,6 +150,9 @@ pub struct NewSession {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub title: String,
+    /// 지식 or 에이전트 (FR-S19). Team members, schedules and forks of agent conversations are
+    /// `Agent`; a project conversation takes the mode its starter chose.
+    pub chat_mode: crate::store::ChatMode,
 }
 
 /// A running agent plus the sender into its event pump. Session-originated events (user
@@ -155,6 +168,67 @@ struct LiveRun {
 }
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The approval id prefix of an approval Ember itself raises and waits for (FR-A5: the MCP
+/// gateway's ask, FR-S14; a skill, FR-S18; a server CLI call, FR-X8). No adapter knows such an
+/// id: [`Sessions::answer`] resolves it here.
+pub const HELD_APPROVAL_PREFIX: &str = "ember-held:";
+
+/// Why [`Sessions::hold_approval`] raised nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum HoldError {
+    #[error("session {0} not found")]
+    NoSession(String),
+    /// An approval with this key is already waiting.
+    #[error("approval {0} is already waiting")]
+    Taken(String),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+/// What ends a held approval besides its waiter going away (FR-A5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldEnds {
+    /// The agent run that made the call ends it too (the MCP gateway, a skill).
+    WithRun,
+    /// Only its caller does (a server CLI call from a node terminal, which can outlive the run).
+    WithCaller,
+}
+
+/// One held approval: its session, where the answer goes, and whether the run's end withdraws it.
+struct HeldApproval {
+    session: String,
+    answer: oneshot::Sender<ApprovalDecision>,
+    ends: HoldEnds,
+}
+
+/// A held approval raised by [`Sessions::hold_approval`]. Dropped unanswered (the caller went
+/// away), it is withdrawn from the session.
+pub struct HeldPrompt {
+    sessions: Arc<Sessions>,
+    session: String,
+    approval_id: String,
+    answer: oneshot::Receiver<ApprovalDecision>,
+}
+
+impl HeldPrompt {
+    pub fn approval_id(&self) -> &str {
+        &self.approval_id
+    }
+
+    /// The person's answer; `None` when the approval was withdrawn first (the agent cancelled the
+    /// call, or its run ended). "Allow always" arrives as [`ApprovalDecision::AllowOnce`]: a held
+    /// approval is for one use.
+    pub async fn decision(&mut self) -> Option<ApprovalDecision> {
+        (&mut self.answer).await.ok()
+    }
+}
+
+impl Drop for HeldPrompt {
+    fn drop(&mut self) {
+        self.sessions.withdraw_held(&self.session, &self.approval_id);
+    }
+}
 
 /// Contributes environment variables to an agent process when its session starts.
 pub type StartHook = Arc<dyn Fn(&SessionRecord) -> Vec<(String, String)> + Send + Sync>;
@@ -306,6 +380,8 @@ pub struct Sessions {
     event_hooks: std::sync::Mutex<Vec<EventHook>>,
     account_router: std::sync::Mutex<Option<AccountRouter>>,
     instructions_hooks: std::sync::Mutex<Vec<InstructionsHook>>,
+    /// Where the reference files of sessions started with a made agent are written (FR-S19 (3)).
+    reference_dir: std::sync::Mutex<PathBuf>,
     start_config_hooks: std::sync::Mutex<Vec<StartConfigHook>>,
     prepare_hooks: std::sync::Mutex<Vec<PrepareHook>>,
     message_hooks: std::sync::Mutex<Vec<MessageHook>>,
@@ -335,6 +411,8 @@ pub struct Sessions {
     /// Sessions whose interrupted turn is being drained from the agent that outlived the
     /// previous server (FR-S8). While a session is here no agent is started for it.
     draining: std::sync::Mutex<HashSet<String>>,
+    /// Approvals Ember raised itself and waits for, by approval id (FR-S14).
+    held: std::sync::Mutex<HashMap<String, HeldApproval>>,
 }
 
 impl Sessions {
@@ -348,6 +426,7 @@ impl Sessions {
             event_hooks: std::sync::Mutex::new(Vec::new()),
             account_router: std::sync::Mutex::new(None),
             instructions_hooks: std::sync::Mutex::new(Vec::new()),
+            reference_dir: std::sync::Mutex::new(std::env::temp_dir().join("ember-reference")),
             start_config_hooks: std::sync::Mutex::new(Vec::new()),
             prepare_hooks: std::sync::Mutex::new(Vec::new()),
             message_hooks: std::sync::Mutex::new(Vec::new()),
@@ -364,6 +443,7 @@ impl Sessions {
             questions_taken: std::sync::Mutex::new(HashSet::new()),
             mem_limits: std::sync::Mutex::new(HashMap::new()),
             draining: std::sync::Mutex::new(HashSet::new()),
+            held: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -565,6 +645,18 @@ impl Sessions {
     /// Run the run-end hooks for `id`. Called with the `live` lock held (or the session marked
     /// as draining), so no new run of `id` starts meanwhile.
     fn run_ended(&self, id: &str) {
+        // The agent that made a held call is gone, and with it whoever waits for the answer.
+        let held: Vec<String> = self
+            .held
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, h)| h.session == id && h.ends == HoldEnds::WithRun)
+            .map(|(approval_id, _)| approval_id.clone())
+            .collect();
+        for approval_id in held {
+            self.withdraw_held(id, &approval_id);
+        }
         let hooks: Vec<RunEndHook> = self.run_end_hooks.lock().unwrap().clone();
         for hook in hooks {
             hook(id);
@@ -579,6 +671,12 @@ impl Sessions {
     /// Install the account router used by [`Sessions::create_with_account`].
     pub fn set_account_router(&self, router: AccountRouter) {
         *self.account_router.lock().unwrap() = Some(router);
+    }
+
+    /// Where the reference files of agents made from a 지식 conversation are written (FR-S19 (3)):
+    /// the server's runtime dir in `main`. Until set, a folder in the system temp dir.
+    pub fn set_reference_dir(&self, dir: PathBuf) {
+        *self.reference_dir.lock().unwrap() = dir;
     }
 
     /// Register a hook that adds instructions to every agent process this server starts.
@@ -739,7 +837,10 @@ impl Sessions {
             &new.cwd.to_string_lossy(),
             new.model.as_deref(),
             &new.title,
-            choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+            crate::store::SessionPlacement {
+                account: choice.as_ref().map(|(id, why)| (id.as_str(), why.as_str())),
+                chat_mode: new.chat_mode,
+            },
         )?;
         let _ = self.push.send(Push::SessionCreated { session: rec.clone() });
         // The session may have created its project (FR-L1); clients listing projects learn it.
@@ -771,7 +872,16 @@ impl Sessions {
         for hook in hooks {
             hook(&stored);
         }
-        let _ = self.push.send(Push::Event { status, event: stored });
+        // FR-S17: the member row's activity line updates with the event that changed it.
+        let activity = if crate::activity::changes_activity(event) {
+            self.store.session_activity(session_id).unwrap_or_else(|e| {
+                tracing::warn!(session = %session_id, "session activity: {e:#}");
+                None
+            })
+        } else {
+            None
+        };
+        let _ = self.push.send(Push::Event { status, event: stored, activity });
         Ok(())
     }
 
@@ -799,8 +909,14 @@ impl Sessions {
             .clone();
         let env: Vec<(String, String)> =
             self.start_hooks.lock().unwrap().iter().flat_map(|h| h(&rec)).collect();
-        let instructions: Vec<String> =
+        let mut instructions: Vec<String> =
             self.instructions_hooks.lock().unwrap().iter().filter_map(|h| h(&rec)).collect();
+        // A session started with an agent made from a 지식 conversation gets that conversation as
+        // reference (FR-S19 (3)).
+        let reference_dir = self.reference_dir.lock().unwrap().clone();
+        if let Some(reference) = crate::knowledge_agents::prepare_reference(&self.store, id, &reference_dir)? {
+            instructions.push(reference);
+        }
         let mut env = env;
         let settings = self.harness_settings(rec.agent)?;
         // Lets the shared spawn helper run the agent under its per-session shim (FR-S8). Left out
@@ -825,6 +941,8 @@ impl Sessions {
             sandbox: settings.sandbox,
             plan,
             effort,
+            plugin_dirs: Vec::new(),
+            skill_gate: None,
         };
         let prepare_hooks: Vec<PrepareHook> = self.prepare_hooks.lock().unwrap().clone();
         for hook in &prepare_hooks {
@@ -865,8 +983,18 @@ impl Sessions {
             }
             None => adapter.start(req, tx.clone()).await?,
         };
-        // A rejoined agent may wait on a prompt the previous server stored (FR-S8).
-        let pending = self.pending_approvals(id)?;
+        // A rejoined agent may wait on a prompt the previous server stored (FR-S8). A held
+        // approval is not the agent's: whoever waited for it went with the previous run.
+        let (stale, pending): (Vec<_>, Vec<_>) =
+            self.pending_approvals(id)?.into_iter().partition(|(a, _, _, _)| a.starts_with(HELD_APPROVAL_PREFIX));
+        for (approval_id, _, _, _) in stale {
+            if !self.held.lock().unwrap().contains_key(&approval_id) {
+                // The agent already runs: a failed write must not leave it without its session.
+                if let Err(e) = self.record(id, &AgentEvent::PromptWithdrawn { prompt_id: approval_id }) {
+                    tracing::warn!(session = %id, "withdrawing a stale held approval failed: {e:#}");
+                }
+            }
+        }
         if !pending.is_empty() {
             run.restore_pending_approvals(pending).await;
         }
@@ -877,6 +1005,10 @@ impl Sessions {
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let run = LiveRun { run: Arc::new(Mutex::new(run)), events: tx, generation };
         live.insert(id.to_string(), run.clone());
+        // FR-P8: kept until the agent is stopped on purpose, so a reboot relaunches it.
+        if let Err(e) = self.store.set_agent_live(id) {
+            tracing::warn!(session = %id, "could not note the live agent: {e:#}");
+        }
 
         // Pump: store then push every event, until the agent's channel closes.
         let this = self.clone();
@@ -1105,6 +1237,9 @@ impl Sessions {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), SessionError> {
+        if approval_id.starts_with(HELD_APPROVAL_PREFIX) {
+            return self.answer_held(id, approval_id, decision);
+        }
         let live = self.live.lock().await.get(id).cloned().ok_or_else(|| {
             SessionError::Other(anyhow::anyhow!("session {id} has no running agent"))
         })?;
@@ -1113,6 +1248,84 @@ impl Sessions {
             .await
             .map_err(|_| anyhow::anyhow!("agent for session {id} has exited"))?;
         live.run.lock().await.answer(approval_id, decision).await?;
+        Ok(())
+    }
+
+    /// Raise an approval Ember itself waits for (the MCP gateway's ask, FR-S14): recorded as
+    /// [`AgentEvent::ApprovalRequested`] with id [`HELD_APPROVAL_PREFIX`]`<key>` and `needs_person`
+    /// (approve-everything never answers it), and answered through [`Sessions::answer`] like the
+    /// agents' own requests. It is recorded directly, not through the agent's event channel, so the
+    /// automatic modes of the event pump never see it, and its request, answer and withdrawal are
+    /// stored in the order they happen. A key already held is refused. `ends` says whether the end of
+    /// the session's agent run withdraws it as well.
+    pub fn hold_approval(
+        self: &Arc<Self>,
+        id: &str,
+        key: &str,
+        tool: String,
+        input: serde_json::Value,
+        ends: HoldEnds,
+    ) -> Result<HeldPrompt, HoldError> {
+        self.store.session(id)?.ok_or_else(|| HoldError::NoSession(id.into()))?;
+        let approval_id = format!("{HELD_APPROVAL_PREFIX}{key}");
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut held = self.held.lock().unwrap();
+            if held.contains_key(&approval_id) {
+                return Err(HoldError::Taken(approval_id));
+            }
+            held.insert(approval_id.clone(), HeldApproval { session: id.to_string(), answer: tx, ends });
+        }
+        let prompt = HeldPrompt { sessions: self.clone(), session: id.to_string(), approval_id: approval_id.clone(), answer: rx };
+        let event = AgentEvent::ApprovalRequested { approval_id, tool, input, needs_person: true };
+        // On failure the prompt is dropped, which takes the entry out again.
+        self.record(id, &event)?;
+        Ok(prompt)
+    }
+
+    /// Withdraw the held approval `approval_id` of session `id` (the agent cancelled the call, the
+    /// waiter went away or the run ended). Whoever waits gets `None`. Returns whether it was held.
+    pub fn withdraw_held(&self, id: &str, approval_id: &str) -> bool {
+        let removed = {
+            let mut held = self.held.lock().unwrap();
+            match held.get(approval_id) {
+                Some(h) if h.session == id => held.remove(approval_id),
+                _ => None,
+            }
+        };
+        if removed.is_none() {
+            return false;
+        }
+        let event = AgentEvent::PromptWithdrawn { prompt_id: approval_id.to_string() };
+        if let Err(e) = self.record(id, &event) {
+            tracing::warn!(session = %id, "recording a withdrawn held approval failed: {e:#}");
+        }
+        true
+    }
+
+    /// [`Sessions::answer`] for a held approval. One that is no longer held (its waiter went with a
+    /// server restart) is withdrawn from the session and refused.
+    fn answer_held(&self, id: &str, approval_id: &str, decision: ApprovalDecision) -> Result<(), SessionError> {
+        let held = {
+            let mut held = self.held.lock().unwrap();
+            match held.get(approval_id) {
+                Some(h) if h.session == id => held.remove(approval_id),
+                _ => None,
+            }
+        };
+        let Some(held) = held else {
+            if self.pending_approvals(id)?.iter().any(|(a, _, _, _)| a == approval_id) {
+                self.record(id, &AgentEvent::PromptWithdrawn { prompt_id: approval_id.to_string() })?;
+            }
+            return Err(SessionError::Other(anyhow::anyhow!("approval {approval_id} is no longer waiting")));
+        };
+        let decision = match decision {
+            ApprovalDecision::AllowAlways => ApprovalDecision::AllowOnce,
+            other => other,
+        };
+        self.record(id, &AgentEvent::ApprovalResolved { approval_id: approval_id.to_string(), decision })?;
+        // The waiter may have gone just now; its drop finds nothing held and records nothing.
+        let _ = held.answer.send(decision);
         Ok(())
     }
 
@@ -1292,6 +1505,10 @@ impl Sessions {
     /// never touch a run started after this one (FR-T2a).
     pub async fn release(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
         let mut live = self.live.lock().await;
+        // FR-P8: stopped on purpose, so the next server start does not relaunch it.
+        if let Err(e) = self.store.clear_agent_live(id) {
+            tracing::warn!(session = %id, "could not clear the live agent: {e:#}");
+        }
         if let Some(run) = live.remove(id) {
             let stopped = run.run.lock().await.shutdown().await;
             self.run_ended(id);
@@ -1335,7 +1552,20 @@ impl Sessions {
         }
         let mut keep = rejoined.clone();
         keep.extend(draining.iter().cloned());
-        let reset = self.store.reset_live_statuses_except(&keep)?;
+        // FR-P8: read before the reset below changes the statuses it orders by.
+        let relaunching: Vec<String> =
+            self.store.live_agent_sessions()?.into_iter().filter(|id| !keep.contains(id)).collect();
+        // A turn cut off by the stop is stored as interrupted and is not sent again on its own
+        // (FR-P8); the session is then idle, as FR-S8 leaves it.
+        let cut: Vec<String> =
+            self.store.mid_turn_sessions()?.into_iter().filter(|id| !keep.contains(id)).collect();
+        for id in &cut {
+            if let Err(e) = self.record(id, &AgentEvent::TurnEnded { outcome: crate::events::TurnOutcome::Interrupted }) {
+                tracing::warn!(session = %id, "could not store the interrupted turn: {e:#}");
+            }
+        }
+        self.store.mark_idle(&cut)?;
+        let reset = cut.len() + self.store.reset_live_statuses_except(&keep)?;
         if !rejoined.is_empty() {
             tracing::info!("rejoined {} running session(s) from the previous server", rejoined.len());
         }
@@ -1348,7 +1578,45 @@ impl Sessions {
         if reset > 0 {
             tracing::info!("{reset} session(s) were mid-turn at shutdown; marked idle for resume");
         }
-        Ok(Recovery { rejoined, draining, reset })
+        if !relaunching.is_empty() {
+            tracing::info!(
+                "relaunching {} agent(s) that were live when the previous server stopped, {RELAUNCH_AT_ONCE} at a time",
+                relaunching.len()
+            );
+            let (this, ids) = (self.clone(), relaunching.clone());
+            tokio::spawn(async move { this.relaunch(ids).await });
+        }
+        Ok(Recovery { rejoined, draining, reset, relaunching })
+    }
+
+    /// FR-P8: start the agents of `ids` again with their harness and native resume id, at most
+    /// [`RELAUNCH_AT_ONCE`] at a time and in the given order (mid-turn sessions first, as
+    /// [`Store::live_agent_sessions`] orders them). Each one that starts stores
+    /// [`AgentEvent::Resumed`]. Returns the sessions that started.
+    pub async fn relaunch(self: &Arc<Self>, ids: Vec<String>) -> Vec<String> {
+        use futures::StreamExt;
+        let started: Vec<Option<String>> = futures::stream::iter(ids)
+            .map(|id| {
+                let this = self.clone();
+                async move {
+                    match this.ensure_live(&id).await {
+                        Ok(_) => {
+                            if let Err(e) = this.record(&id, &AgentEvent::Resumed {}) {
+                                tracing::warn!(session = %id, "could not store the resume: {e:#}");
+                            }
+                            Some(id)
+                        }
+                        Err(e) => {
+                            tracing::warn!(session = %id, "could not relaunch its agent: {e:#}");
+                            None
+                        }
+                    }
+                }
+            })
+            .buffered(RELAUNCH_AT_ONCE)
+            .collect()
+            .await;
+        started.into_iter().flatten().collect()
     }
 
     /// Whether the interrupted turn of `id` is still being drained after a server restart
@@ -1497,7 +1765,13 @@ pub struct Recovery {
     pub draining: Vec<String>,
     /// How many mid-turn sessions had no surviving agent and were marked idle.
     pub reset: usize,
+    /// FR-P8: sessions whose agent was live when the previous server stopped and did not
+    /// survive, in relaunch order; [`Sessions::relaunch`] starts them in the background.
+    pub relaunching: Vec<String>,
 }
+
+/// FR-P8: how many agents start at once when a server start relaunches them.
+pub const RELAUNCH_AT_ONCE: usize = 4;
 
 /// The approvals still pending in `events` (oldest first): asked, not resolved, and not withdrawn
 /// by a turn end. `needs_person` is the stored flag, so it survives a server restart (FR-S8, FR-A5).

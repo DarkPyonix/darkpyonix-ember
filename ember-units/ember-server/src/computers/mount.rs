@@ -10,10 +10,15 @@
 //! | Server OS | Mechanism (feature) | Privileges |
 //! |-|-|-|
 //! | macOS (Mac mini) | loopback NFSv3 server in this process ([`nfs`], `nfsserve`) + `/sbin/mount_nfs` (`mount-nfs`) | none for a mount point this user owns **[U]**; creating a missing mount point outside the user's directories needs a one-time `sudo` (and `/etc/auto_master` for `/home`, `/etc/synthetic.conf` for a new top-level directory) |
-//! | Linux (Raspberry Pi) | FUSE in this process ([`fuse`], `fuser`) via setuid `fusermount3` (`mount-fuse`) | none for an owned mount point (package `fuse3`); creating `/Users/<u>/…` or `/home/<other>/…` needs a one-time `sudo mkdir`+`chown` |
+//! | Linux (Raspberry Pi) | FUSE in this process ([`served`] over `ember_platform::fuse`, `fuser`) via setuid `fusermount3` (`mount-fuse`) | none for an owned mount point (package `fuse3`); creating `/Users/<u>/…` or `/home/<other>/…` needs a one-time `sudo mkdir`+`chown` |
+//! | Windows | a ProjFS projection of this process ([`served`] over `ember_platform::projfs`) in a new directory under [`ENV_MOUNT_DIR`] (`mount-projfs`) | none; the Windows feature `Client-ProjFS` is turned on once by an administrator |
 //!
-//! Without either feature, or with `EMBER_MOUNT=off`, nothing is mounted and the file tools stay
-//! local (the behaviour before this module).
+//! On Windows a node's path (`/Users/a/proj`) is not a path there, so the mount is not at the
+//! node's path: [`Mounter::place`] picks a new directory and [`ProjectMounts::acquire`] returns
+//! it (SPEC `FR-X8`, the server CLI's working directory).
+//!
+//! Without any of these features, or with `EMBER_MOUNT=off`, nothing is mounted and the file
+//! tools stay local (the behaviour before this module).
 //!
 //! # Lifecycle
 //!
@@ -46,30 +51,50 @@ use ember_network::transport::Dialer;
 use super::Computer;
 
 pub mod cmd;
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-pub mod fuse;
 #[cfg(feature = "mount-nfs")]
 pub mod nfs;
 pub mod remote_fs;
+pub mod served;
 
 use cmd::{MountPoint, Os};
-use remote_fs::{CacheConfig, FsErr, NodeFs, RemoteFs, ROOT_ID};
+use remote_fs::{CacheConfig, FileKind, FsErr, NodeFs, RemoteFs, WorkFs, ROOT_ID};
 
-/// `off`, `nfs`, `fuse` or `auto` (default): which mechanism mounts project directories.
+/// Whether this build mounts with FUSE: the `mount-fuse` feature on an OS where the platform
+/// driver has FUSE (Linux).
+#[cfg(feature = "mount-fuse")]
+const FUSE: bool = ember_platform::fuse::AVAILABLE;
+#[cfg(not(feature = "mount-fuse"))]
+const FUSE: bool = false;
+
+/// `off`, `nfs`, `fuse`, `projfs` or `auto` (default): which mechanism mounts project directories.
 pub const ENV_MOUNT: &str = "EMBER_MOUNT";
+/// Where a mechanism that does not mount at the node's path (ProjFS on Windows) makes its mount
+/// directories; this server owns it and clears what an earlier run left there. Default
+/// `<temp>/ember-mounts`.
+pub const ENV_MOUNT_DIR: &str = "EMBER_MOUNT_DIR";
 /// `1` allows mounting over a non-empty directory of the same path on this server.
 pub const ENV_SHADOW: &str = "EMBER_MOUNT_SHADOW";
 /// Attribute / listing cache lifetime in milliseconds (default 1000).
 pub const ENV_TTL_MS: &str = "EMBER_MOUNT_TTL_MS";
 /// Path of the control socket, given to the `ember-exec` shim.
 pub const ENV_CTL: &str = "EMBER_MOUNT_CTL";
+/// The user name prefix of a mount held by a server CLI call (SPEC `FR-X8`). Such a user holds
+/// the mount until the call releases it, so the idle sweep counts it as live.
+pub const CALL_USER_PREFIX: &str = "server-cli:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mechanism {
     Off,
     Nfs,
     Fuse,
+    Projfs,
 }
+
+/// Whether this build projects with ProjFS and runs where ProjFS exists (Windows).
+#[cfg(feature = "mount-projfs")]
+const PROJFS: bool = ember_platform::projfs::AVAILABLE;
+#[cfg(not(feature = "mount-projfs"))]
+const PROJFS: bool = false;
 
 #[derive(Debug, Clone)]
 pub struct MountSettings {
@@ -79,6 +104,8 @@ pub struct MountSettings {
     pub allow_shadow: bool,
     /// How long a mount with no live session is kept before unmounting.
     pub idle_grace: Duration,
+    /// Where a mechanism that picks its own mount directory makes them ([`ENV_MOUNT_DIR`]).
+    pub mount_dir: PathBuf,
 }
 
 impl MountSettings {
@@ -88,8 +115,10 @@ impl MountSettings {
     }
 
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> MountSettings {
-        let auto = if cfg!(all(feature = "mount-fuse", target_os = "linux")) {
+        let auto = if FUSE {
             Mechanism::Fuse
+        } else if PROJFS {
+            Mechanism::Projfs
         } else if cfg!(feature = "mount-nfs") {
             Mechanism::Nfs
         } else {
@@ -99,6 +128,7 @@ impl MountSettings {
             Some("off" | "0" | "false") => Mechanism::Off,
             Some("nfs") => Mechanism::Nfs,
             Some("fuse") => Mechanism::Fuse,
+            Some("projfs") => Mechanism::Projfs,
             _ => auto,
         };
         let mut cache = CacheConfig { op_timeout: Duration::from_secs(4), ..CacheConfig::default() };
@@ -110,6 +140,7 @@ impl MountSettings {
             cache,
             allow_shadow: get(ENV_SHADOW).as_deref() == Some("1"),
             idle_grace: Duration::from_secs(120),
+            mount_dir: get(ENV_MOUNT_DIR).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("ember-mounts")),
         }
     }
 }
@@ -127,6 +158,12 @@ pub trait ActiveMount: Send + Sync {
 #[async_trait]
 pub trait Mounter: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Where the node's `root` is mounted here: `None` for the same path (NFS, FUSE), or a new
+    /// directory this mounter creates in [`Mounter::mount`] and removes on unmount (ProjFS on
+    /// Windows, where a node's path is not a local path).
+    fn place(&self, _root: &Path) -> Option<PathBuf> {
+        None
+    }
     /// Mount `fs` at `at`, an existing directory owned by this user.
     async fn mount(&self, fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>>;
     /// Remove whatever is mounted at `at` (a stale mount left by an earlier run).
@@ -145,7 +182,7 @@ impl Mounter for NoMount {
     async fn mount(&self, _fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>> {
         anyhow::bail!(
             "cannot mount {}: this ember server was built without a project mount (features \
-             mount-nfs on macOS, mount-fuse on Linux)",
+             mount-nfs on macOS, mount-fuse on Linux, mount-projfs on Windows)",
             at.display()
         )
     }
@@ -234,16 +271,16 @@ impl Mounter for NfsMounter {
     }
 }
 
-/// In-process FUSE (Linux).
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+/// In-process FUSE (Linux; the driver answers `Unsupported` elsewhere).
+#[cfg(feature = "mount-fuse")]
 pub struct FuseMounter {
     pub ttl: Duration,
 }
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-struct FuseActive(fuse::FuseMount);
+#[cfg(feature = "mount-fuse")]
+struct FuseActive(ember_platform::fuse::Mount);
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 #[async_trait]
 impl ActiveMount for FuseActive {
     async fn unmount(self: Box<Self>) -> anyhow::Result<()> {
@@ -253,7 +290,7 @@ impl ActiveMount for FuseActive {
     }
 }
 
-#[cfg(all(feature = "mount-fuse", target_os = "linux"))]
+#[cfg(feature = "mount-fuse")]
 #[async_trait]
 impl Mounter for FuseMounter {
     fn name(&self) -> &'static str {
@@ -262,12 +299,107 @@ impl Mounter for FuseMounter {
 
     async fn mount(&self, fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>> {
         let (rt, ttl, at) = (tokio::runtime::Handle::current(), self.ttl, at.to_path_buf());
-        let m = tokio::task::spawn_blocking(move || fuse::FuseMount::mount(fs, &at, ttl, rt)).await??;
+        // `RemoteFs` is the served filesystem (`served`), which the driver mounts through FUSE.
+        let m = tokio::task::spawn_blocking(move || ember_platform::fuse::mount(fs, &at, ttl, rt)).await??;
         Ok(Box::new(FuseActive(m)))
     }
 
     async fn force_unmount(&self, at: &Path) -> anyhow::Result<()> {
         run_cmd(&cmd::unmount(Os::Linux, true, at, true)).await
+    }
+}
+
+/// A ProjFS projection in a new directory under [`MountSettings::mount_dir`] (Windows).
+#[cfg(feature = "mount-projfs")]
+pub struct ProjfsMounter {
+    dir: PathBuf,
+    /// Whether the roots an earlier run left were cleared (at the first mount).
+    swept: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "mount-projfs")]
+impl ProjfsMounter {
+    pub fn new(dir: PathBuf) -> ProjfsMounter {
+        ProjfsMounter { dir, swept: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// Clear the roots an earlier run of this server left (it stopped while projecting), without
+    /// anything reaching a computer.
+    async fn sweep(&self) {
+        if self.swept.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let (dir, rt) = (self.dir.clone(), tokio::runtime::Handle::current());
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(slots) = std::fs::read_dir(&dir) else { return };
+            for slot in slots.flatten().map(|e| e.path()) {
+                for root in std::fs::read_dir(&slot).into_iter().flatten().flatten().map(|e| e.path()) {
+                    if let Err(e) = ember_platform::projfs::discard(&root, rt.clone()) {
+                        tracing::warn!(path = %root.display(), "project mount: a root left by an earlier run stays: {e}");
+                    }
+                }
+                let _ = std::fs::remove_dir(&slot);
+            }
+        })
+        .await;
+    }
+}
+
+/// A running projection and the directory made for it.
+#[cfg(feature = "mount-projfs")]
+struct ProjfsActive {
+    projection: Mutex<Option<ember_platform::projfs::Projection>>,
+    slot: PathBuf,
+}
+
+#[cfg(feature = "mount-projfs")]
+#[async_trait]
+impl ActiveMount for ProjfsActive {
+    async fn unmount(self: Box<Self>) -> anyhow::Result<()> {
+        let projection = self.projection.lock().unwrap().take();
+        let res = match projection {
+            Some(p) => tokio::task::spawn_blocking(move || p.stop()).await?.map_err(anyhow::Error::from),
+            None => Ok(()),
+        };
+        // Only when empty: a root kept for changes that did not reach the node stays.
+        let _ = std::fs::remove_dir(&self.slot);
+        res
+    }
+}
+
+#[cfg(feature = "mount-projfs")]
+#[async_trait]
+impl Mounter for ProjfsMounter {
+    fn name(&self) -> &'static str {
+        "projfs"
+    }
+
+    fn place(&self, root: &Path) -> Option<PathBuf> {
+        // The project's own name last, so tools that show the folder name show the project's.
+        let leaf = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| ember_platform::projfs::windows_name_ok(n))
+            .unwrap_or("project");
+        Some(self.dir.join(uuid::Uuid::new_v4().simple().to_string()).join(leaf))
+    }
+
+    async fn mount(&self, fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>> {
+        self.sweep().await;
+        let (rt, root) = (tokio::runtime::Handle::current(), at.to_path_buf());
+        let slot = at.parent().map(Path::to_path_buf).unwrap_or_else(|| at.to_path_buf());
+        match tokio::task::spawn_blocking(move || ember_platform::projfs::Projection::start(fs, &root, rt)).await? {
+            Ok(p) => Ok(Box::new(ProjfsActive { projection: Mutex::new(Some(p)), slot })),
+            Err(e) => {
+                let _ = std::fs::remove_dir(&slot);
+                anyhow::bail!("ProjFS at {}: {e}", at.display())
+            }
+        }
+    }
+
+    async fn force_unmount(&self, _at: &Path) -> anyhow::Result<()> {
+        // A projection is never left at a path this mounter reuses: each mount has a new one.
+        Ok(())
     }
 }
 
@@ -279,8 +411,10 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
             Some(os) => Arc::new(NfsMounter { os }),
             None => Arc::new(NoMount),
         },
-        #[cfg(all(feature = "mount-fuse", target_os = "linux"))]
-        Mechanism::Fuse => Arc::new(FuseMounter { ttl: settings.cache.attr_ttl }),
+        #[cfg(feature = "mount-fuse")]
+        Mechanism::Fuse if FUSE => Arc::new(FuseMounter { ttl: settings.cache.attr_ttl }),
+        #[cfg(feature = "mount-projfs")]
+        Mechanism::Projfs => Arc::new(ProjfsMounter::new(settings.mount_dir.clone())),
         _ => Arc::new(NoMount),
     }
 }
@@ -288,22 +422,21 @@ pub fn mounter_for(settings: &MountSettings) -> Arc<dyn Mounter> {
 // ---------------------------------------------------------------------------------------------
 // Orchestration
 
-/// Opens the node file API for a computer; the `Duration` is the per-request deadline.
+/// Opens a computer's files for the mount; the `Duration` is the per-request deadline.
 pub type NodeFsConnector = Arc<dyn Fn(&Computer, Duration) -> anyhow::Result<Arc<dyn NodeFs>> + Send + Sync>;
 
-/// The node file API as [`super::Computers`] reaches the computer ([`super::node_client`]):
-/// over HTTP for a URL, over the transport through `dialer` for a peer-addressed computer,
-/// with every request bounded by the deadline
-/// ([`ember_node::client::NodeClient::with_deadline`]). Use [`super::Computers::node_fs`] to
-/// get one with the server's own dialer.
+/// A computer's files as file work ([`WorkFs`], FR-X9j) on its work client
+/// ([`super::work_client`]): over the transport through `dialer` (FR-X9h), with every call
+/// bounded by the deadline. Use [`super::Computers::node_fs`] to get one with the server's own
+/// dialer.
 pub fn node_fs(dialer: Option<Dialer>) -> NodeFsConnector {
     Arc::new(move |c: &Computer, timeout: Duration| -> anyhow::Result<Arc<dyn NodeFs>> {
-        Ok(Arc::new(super::node_client(c, dialer.as_ref())?.with_deadline(timeout)))
+        Ok(Arc::new(WorkFs::new(super::work_client(c, dialer.as_ref())?, timeout)))
     })
 }
 
-/// [`node_fs`] without a transport: URL-addressed computers only (a peer-addressed one fails
-/// to connect with a clear error).
+/// [`node_fs`] without a transport: every computer fails to connect with a clear error (FR-X9h:
+/// computers are reached over the transport only).
 pub fn default_node_fs() -> NodeFsConnector {
     node_fs(None)
 }
@@ -331,6 +464,8 @@ pub enum MountError {
 }
 
 struct Entry {
+    /// Where the mount is on this server: the node path itself, or the mounter's directory.
+    at: PathBuf,
     computer_id: String,
     computer_name: String,
     fs: Arc<RemoteFs>,
@@ -425,10 +560,13 @@ impl ProjectMounts {
         out
     }
 
-    /// Make `root` (the session's cwd) on `computer` available here at the same path, for
-    /// `session_id`. Shares an existing mount that covers it.
-    pub async fn acquire(&self, session_id: &str, computer: &Computer, root: &Path) -> Result<(), MountError> {
-        if !root.is_absolute() {
+    /// Make `root` (the session's cwd) on `computer` available here for `session_id`, and
+    /// return where: the same path, or the directory the mounter placed it in
+    /// ([`Mounter::place`]). Shares an existing mount that covers it.
+    pub async fn acquire(&self, session_id: &str, computer: &Computer, root: &Path) -> Result<PathBuf, MountError> {
+        // A node path is absolute on the node: `/...` from a Unix node, `C:\...` from Windows
+        // (`has_root`, since `/...` is not absolute to a Windows server).
+        if !root.has_root() {
             return Err(MountError::NotAbsolute(root.into()));
         }
         let mut entries = self.entries.lock().await;
@@ -437,8 +575,8 @@ impl ProjectMounts {
         let covering = entries
             .iter()
             .find(|(p, _)| root.starts_with(p))
-            .map(|(p, e)| (p.clone(), e.computer_id.clone(), e.computer_name.clone()));
-        if let Some((path, computer_id, computer_name)) = covering {
+            .map(|(p, e)| (p.clone(), e.at.clone(), e.computer_id.clone(), e.computer_name.clone()));
+        if let Some((path, at, computer_id, computer_name)) = covering {
             if computer_id != computer.id {
                 return Err(MountError::Conflict { path, other: computer_name });
             }
@@ -448,7 +586,8 @@ impl ProjectMounts {
             }
             // A session uses one mount at a time.
             self.leave_others(&mut entries, session_id, &path).await;
-            return Ok(());
+            let below = root.strip_prefix(&path).unwrap_or(Path::new(""));
+            return Ok(below.components().fold(at, |p, c| p.join(c)));
         }
         if let Some(inner) = entries.keys().find(|p| p.starts_with(root)) {
             return Err(MountError::Nested { path: root.into(), other: inner.clone() });
@@ -460,7 +599,7 @@ impl ProjectMounts {
             .map_err(|e| MountError::Unreachable { computer: computer.name.clone(), error: format!("{e:#}") })?;
         let fs = Arc::new(RemoteFs::new(node, root.to_path_buf(), self.settings.cache.clone()));
         match fs.getattr(ROOT_ID).await {
-            Ok(a) if a.kind == ember_node::proto::FileKind::Dir => {}
+            Ok(a) if a.kind == FileKind::Dir => {}
             Ok(_) => return Err(MountError::NotADirectory { path: root.into(), computer: computer.name.clone() }),
             Err(FsErr::NoEnt) => {
                 return Err(MountError::MissingOnNode { path: root.into(), computer: computer.name.clone() })
@@ -471,14 +610,18 @@ impl ProjectMounts {
             Err(e) => return Err(MountError::Unreachable { computer: computer.name.clone(), error: e.to_string() }),
         }
 
-        // Prepare the mount point here.
-        let created = self.prepare_mount_point(root).await?;
-        match self.mounter.mount(fs.clone(), root).await {
+        // Prepare the mount point here (a placed mount's directory is the mounter's).
+        let (at, created) = match self.mounter.place(root) {
+            Some(at) => (at, Vec::new()),
+            None => (root.to_path_buf(), self.prepare_mount_point(root).await?),
+        };
+        match self.mounter.mount(fs.clone(), &at).await {
             Ok(active) => {
-                tracing::info!(path = %root.display(), computer = %computer.name, mechanism = self.mounter.name(), "project mounted");
+                tracing::info!(path = %root.display(), at = %at.display(), computer = %computer.name, mechanism = self.mounter.name(), "project mounted");
                 entries.insert(
                     root.to_path_buf(),
                     Entry {
+                        at: at.clone(),
                         computer_id: computer.id.clone(),
                         computer_name: computer.name.clone(),
                         fs,
@@ -489,7 +632,7 @@ impl ProjectMounts {
                     },
                 );
                 self.reindex(&entries);
-                Ok(())
+                Ok(at)
             }
             Err(error) => {
                 remove_dirs(&created);
@@ -591,7 +734,7 @@ impl ProjectMounts {
         for (p, e) in entries.iter_mut() {
             let mut any_live = false;
             for u in e.users.iter() {
-                if is_live(u.clone()).await {
+                if u.starts_with(CALL_USER_PREFIX) || is_live(u.clone()).await {
                     any_live = true;
                     break;
                 }
@@ -650,6 +793,9 @@ fn remove_dirs(created: &[PathBuf]) {
 // ---------------------------------------------------------------------------------------------
 // Control socket for the `ember-exec` shim
 
+/// The subdirectory of the socket directory for the sockets agents reach (SPEC FR-D3a, FR-A11).
+pub const AGENT_SOCKETS: &str = "agent";
+
 /// A private datagram socket the shim notifies after each remote command (`invalidate`).
 pub struct CtlSocket {
     pub path: PathBuf,
@@ -657,13 +803,19 @@ pub struct CtlSocket {
 }
 
 impl CtlSocket {
-    /// Bind `<dir>/ctl.sock` in a fresh 0700 directory under the temp dir.
+    /// Bind `agent/mount-<12 hex>.sock` in the per-user socket directory (SPEC FR-D3a), which
+    /// is private to this user (0700) and short enough for `sun_path` whatever `TMPDIR` is. The
+    /// agent sandbox hides the socket directory but lets agents reach [`AGENT_SOCKETS`], because
+    /// `ember-exec` runs inside it (FR-A11).
+    /// `sockets` replaces the per-user socket directory (tests give their own).
     #[cfg(unix)]
-    pub fn start(mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("ember-mount-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join("ctl.sock");
+    pub fn start(mounts: std::sync::Weak<ProjectMounts>, sockets: Option<&Path>) -> anyhow::Result<Option<CtlSocket>> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("mount-{}.sock", &id[..12]);
+        let path = match sockets {
+            Some(dir) => ember_platform::socket::socket_path_under_in(dir, AGENT_SOCKETS, &name)?,
+            None => ember_platform::socket::socket_path_under(AGENT_SOCKETS, &name)?,
+        };
         let sock = tokio::net::UnixDatagram::bind(&path)?;
         let task = tokio::spawn(async move {
             let mut buf = [0u8; 4096];
@@ -675,12 +827,14 @@ impl CtlSocket {
                 }
             }
         });
-        Ok(CtlSocket { path, task })
+        Ok(Some(CtlSocket { path, task }))
     }
 
+    /// None: no Unix datagram socket here, and the mount there (a ProjFS projection) keeps no
+    /// attribute cache for the `ember-exec` shim to drop.
     #[cfg(not(unix))]
-    pub fn start(_mounts: std::sync::Weak<ProjectMounts>) -> anyhow::Result<CtlSocket> {
-        anyhow::bail!("mount control socket is only supported on Unix")
+    pub fn start(_mounts: std::sync::Weak<ProjectMounts>, _sockets: Option<&Path>) -> anyhow::Result<Option<CtlSocket>> {
+        Ok(None)
     }
 }
 
@@ -688,9 +842,6 @@ impl Drop for CtlSocket {
     fn drop(&mut self) {
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
-        if let Some(d) = self.path.parent() {
-            let _ = std::fs::remove_dir(d);
-        }
     }
 }
 
@@ -712,12 +863,28 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn fr_d3_fuse_is_chosen_only_where_it_is_built_and_the_driver_has_it() {
+        let auto = MountSettings::from_vars(|_| None);
+        if FUSE {
+            assert_eq!(auto.mechanism, Mechanism::Fuse);
+        } else {
+            assert_ne!(auto.mechanism, Mechanism::Fuse);
+        }
+        let asked = MountSettings::from_vars(|k| (k == ENV_MOUNT).then(|| "fuse".to_string()));
+        assert_eq!(asked.mechanism, Mechanism::Fuse);
+        let m = mounter_for(&asked);
+        assert_eq!(m.name(), if FUSE { "fuse" } else { "none" }, "no FUSE mounter where it cannot mount");
+    }
+
     /// Records mounts instead of calling the kernel.
     #[derive(Default)]
     struct FakeMounter {
         mounted: Arc<Mutex<Vec<PathBuf>>>,
         unmounts: Arc<AtomicUsize>,
         fail: bool,
+        /// Like ProjFS: mounts in a directory of its own under this one, not at the node's path.
+        place_in: Option<PathBuf>,
     }
 
     struct FakeActive {
@@ -741,8 +908,15 @@ pub(crate) mod tests {
             "fake"
         }
 
+        fn place(&self, root: &Path) -> Option<PathBuf> {
+            Some(self.place_in.as_ref()?.join(root.file_name()?))
+        }
+
         async fn mount(&self, _fs: Arc<RemoteFs>, at: &Path) -> anyhow::Result<Box<dyn ActiveMount>> {
             anyhow::ensure!(!self.fail, "mount_nfs: permission denied");
+            if self.place_in.is_some() {
+                std::fs::create_dir_all(at).unwrap();
+            }
             assert!(at.is_dir(), "the mount point exists before mounting");
             self.mounted.lock().unwrap().push(at.into());
             Ok(Box::new(FakeActive { at: at.into(), mounted: self.mounted.clone(), unmounts: self.unmounts.clone() }))
@@ -754,7 +928,7 @@ pub(crate) mod tests {
     }
 
     fn computer(id: &str) -> Computer {
-        Computer { id: id.into(), name: format!("{id}-name"), url: "http://x:1".into(), token: "t".into(), created_at: 0, peer: None }
+        Computer { id: id.into(), name: format!("{id}-name"), created_at: 0, peer: None }
     }
 
     /// Project mounts over a fake node and a fake mounter; `base` is a temp directory that
@@ -769,6 +943,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fx(fail: bool) -> Fx {
+        fx_with(fail, false)
+    }
+
+    /// With `placed`, the mounter mounts under `<base>/mounts` instead of at the node's path.
+    pub(crate) fn fx_with(fail: bool, placed: bool) -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let node = FakeNode::new(base.to_str().unwrap());
@@ -776,7 +955,7 @@ pub(crate) mod tests {
         for p in ["proj", "proj/sub", "other"] {
             node.put_dir(base.join(p).to_str().unwrap());
         }
-        let m = FakeMounter { fail, ..Default::default() };
+        let m = FakeMounter { fail, place_in: placed.then(|| base.join("mounts")), ..Default::default() };
         let (mounted, unmounts) = (m.mounted.clone(), m.unmounts.clone());
         let n2 = node.clone();
         let connect: NodeFsConnector = Arc::new(move |c: &Computer, _t: Duration| {
@@ -809,6 +988,30 @@ pub(crate) mod tests {
         assert_eq!(f.unmounts.load(Ordering::SeqCst), 1);
         assert!(!proj.exists(), "the created mount point is removed again");
         assert!(!f.mounts.covers(&proj));
+    }
+
+    /// FR-X8 on Windows: a mounter that places its mount (ProjFS) gets a directory of its own,
+    /// `acquire` returns it (and a path below it for a session below the root), and the node's
+    /// path is not created on this server.
+    #[tokio::test]
+    async fn fr_x8_a_placed_mount_is_returned_and_the_node_path_is_left_alone() {
+        let f = fx_with(false, true);
+        let proj = f.base.join("proj");
+        let pi = computer("pi");
+        let at = f.mounts.acquire("call", &pi, &proj).await.unwrap();
+        assert_eq!(at, f.base.join("mounts").join("proj"));
+        assert_eq!(*f.mounted.lock().unwrap(), std::slice::from_ref(&at));
+        assert!(!proj.exists(), "nothing is made at the node's path");
+        assert!(f.mounts.covers(&proj.join("src")), "covered by the node's path");
+        let below = f.mounts.acquire("s2", &pi, &proj.join("sub")).await.unwrap();
+        assert_eq!(below, at.join("sub"));
+        assert_eq!(f.mounted.lock().unwrap().len(), 1, "shared");
+        f.mounts.release("call").await;
+        f.mounts.release("s2").await;
+        assert_eq!(f.unmounts.load(Ordering::SeqCst), 1);
+        // A node path from a Unix node is absolute on the node even where `/x` is not (Windows).
+        let e = f.mounts.acquire("s3", &pi, Path::new("rel/proj")).await.unwrap_err();
+        assert!(matches!(e, MountError::NotAbsolute(_)), "{e}");
     }
 
     #[tokio::test]
@@ -864,6 +1067,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn fr_x8_a_server_cli_call_holds_its_mount_until_it_releases() {
+        let f = fx(false);
+        let call = format!("{CALL_USER_PREFIX}call-1");
+        f.mounts.acquire(&call, &computer("pi"), &f.base.join("proj")).await.unwrap();
+        f.mounts.sweep(|_| async { false }).await;
+        assert_eq!(f.unmounts.load(Ordering::SeqCst), 0, "a running call is not idle");
+        f.mounts.release(&call).await;
+        assert_eq!(f.unmounts.load(Ordering::SeqCst), 1, "the call was the last user");
+    }
+
+    #[tokio::test]
     async fn sweep_unmounts_when_no_session_is_live() {
         let f = fx(false);
         f.mounts.acquire("live", &computer("pi"), &f.base.join("proj")).await.unwrap();
@@ -904,7 +1118,8 @@ pub(crate) mod tests {
         assert_eq!(fs.read(a.id, 0, 10).await.unwrap().0, b"1");
         f.node.put_file(proj.join("a").to_str().unwrap(), b"2");
 
-        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts)).unwrap();
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap().unwrap();
         notify_invalidate(&ctl.path);
         let mut seen = Vec::new();
         for _ in 0..50 {
@@ -917,14 +1132,36 @@ pub(crate) mod tests {
         assert_eq!(seen, b"2");
     }
 
+    /// The control socket is in the socket directory's `agent/`, never under `TMPDIR` or the data
+    /// dir, fits `sun_path`, and is removed when the socket is dropped (SPEC FR-D3a). The test's
+    /// socket directory is inside the repository.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_d3a_ctl_socket_lives_in_the_socket_dir() {
+        let f = fx(false);
+        let sockets = ember_platform::test_support::ScratchSocketDir::new();
+        let ctl = CtlSocket::start(Arc::downgrade(&f.mounts), Some(sockets.path())).unwrap().unwrap();
+        let path = ctl.path.clone();
+        assert_eq!(path.parent(), Some(sockets.path().join(AGENT_SOCKETS).as_path()));
+        assert!(path.file_name().unwrap().to_str().unwrap().starts_with("mount-"), "{}", path.display());
+        assert!(path.as_os_str().len() <= ember_platform::socket::max_path_len());
+        assert!(path.exists());
+        drop(ctl);
+        assert!(!path.exists(), "dropping the socket removes its file");
+    }
+
     #[test]
     fn settings_from_env() {
         let s = MountSettings::from_vars(|k| match k {
             ENV_MOUNT => Some("off".into()),
             ENV_TTL_MS => Some("250".into()),
             ENV_SHADOW => Some("1".into()),
+            ENV_MOUNT_DIR => Some("/srv/ember/mounts".into()),
             _ => None,
         });
+        assert_eq!(s.mount_dir, PathBuf::from("/srv/ember/mounts"));
+        assert_eq!(MountSettings::from_vars(|_| None).mount_dir, std::env::temp_dir().join("ember-mounts"));
+        assert_eq!(MountSettings::from_vars(|k| (k == ENV_MOUNT).then(|| "projfs".into())).mechanism, Mechanism::Projfs);
         assert_eq!(s.mechanism, Mechanism::Off);
         assert_eq!(s.cache.attr_ttl, Duration::from_millis(250));
         assert!(s.allow_shadow);

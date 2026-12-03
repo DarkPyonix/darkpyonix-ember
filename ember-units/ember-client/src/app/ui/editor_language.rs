@@ -682,28 +682,26 @@ pub mod view {
         seq: Signal<u64>,
     }
 
-    thread_local! {
-        static UI: Cell<Option<Ui>> = const { Cell::new(None) };
-        /// The file whose symbols were last asked for.
-        static SYMBOLS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// The capture hook ran (it opens its sample once).
-        static SAMPLE_SHOWN: Cell<bool> = const { Cell::new(false) };
-        /// Where the code editor last drew its caret, in the window's dp (compose-rust#553).
-        static CARET_RECT: Cell<Option<compose_rust::code::CodeRect>> = const { Cell::new(None) };
-        /// The element the editor pane is drawn in, whose box a list is kept inside.
-        static PANE_MOUNT: RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>> = const { RefCell::new(None) };
-        /// The editor is to scroll the caret into view on its next draw (#895).
-        static REVEAL_CARET: Cell<bool> = const { Cell::new(false) };
-        /// The sheet (its `sheet_seq`) that asked for the reveal and waits for the caret's new
-        /// rectangle before it opens.
-        static AWAIT_CARET: Cell<Option<u64>> = const { Cell::new(None) };
-        /// The last sheet that asked for a reveal: each sheet asks once, so a caret that stays
-        /// out of view after it falls back to the sheet over the window.
-        static REVEALED_FOR: Cell<Option<u64>> = const { Cell::new(None) };
-        /// The reader moved the caret since its rectangle was last reported (#301, FR-L31.40). A
-        /// rectangle that changes with no move (the reader scrolled) never brings the caret back.
-        static CARET_MOVED: Cell<bool> = const { Cell::new(false) };
-    }
+    static UI: crate::app::open_editors::PerWindow<Cell<Option<Ui>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The file whose symbols were last asked for.
+    static SYMBOLS_FOR: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The capture hook ran (it opens its sample once).
+    static SAMPLE_SHOWN: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
+    /// Where the code editor last drew its caret, in the window's dp (compose-rust#553).
+    static CARET_RECT: crate::app::open_editors::PerWindow<Cell<Option<compose_rust::code::CodeRect>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The element the editor pane is drawn in, whose box a list is kept inside.
+    static PANE_MOUNT: crate::app::open_editors::PerWindow<RefCell<Option<std::rc::Rc<dioxus_elements::MountedData>>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The editor is to scroll the caret into view on its next draw (#895).
+    static REVEAL_CARET: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
+    /// The sheet (its `sheet_seq`) that asked for the reveal and waits for the caret's new
+    /// rectangle before it opens.
+    static AWAIT_CARET: crate::app::open_editors::PerWindow<Cell<Option<u64>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The last sheet that asked for a reveal: each sheet asks once, so a caret that stays
+    /// out of view after it falls back to the sheet over the window.
+    static REVEALED_FOR: crate::app::open_editors::PerWindow<Cell<Option<u64>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
+    /// The reader moved the caret since its rectangle was last reported (#301, FR-L31.40). A
+    /// rectangle that changes with no move (the reader scrolled) never brings the caret back.
+    static CARET_MOVED: crate::app::open_editors::PerWindow<Cell<bool>> = crate::app::open_editors::PerWindow::new(|| Cell::new(false));
 
     /// The code editor's selection changed: the next caret rectangle it reports is checked against
     /// the pane, and a caret left out of view is revealed (#301, FR-L31.40).
@@ -766,8 +764,8 @@ pub mod view {
                 .cloned()
                 .map(|sheet| (sheet, state.language.sheet_seq))
         };
-        if let Some((sheet, seq)) = open_list {
-            if let Some(list_action) = super::list_key_action(
+        if let Some((sheet, seq)) = open_list
+            && let Some(list_action) = super::list_key_action(
                 event.key(),
                 event.ctrl_key(),
                 event.shift_key(),
@@ -802,7 +800,6 @@ pub mod view {
                 }
                 return;
             }
-        }
         if event.key() == compose_rust::Key::Escape && dismiss_hint(s) {
             event.consume();
             return;
@@ -905,11 +902,10 @@ pub mod view {
     /// Escape closes the parameter hint. `true` when there was one.
     pub fn dismiss_hint(s: &Shared) -> bool {
         let had = s.host.state.lock().unwrap().language.signature.take().is_some();
-        if had {
-            if let Some(uri) = current(s) {
+        if had
+            && let Some(uri) = current(s) {
                 send(s, LanguageRequest::DismissSignatureHelp { uri });
             }
-        }
         had
     }
 
@@ -944,10 +940,10 @@ pub mod view {
             state.language.symbols.get(path).map(|symbols| symbol_names(symbols, line, col)).unwrap_or_default()
         };
         rsx! {
-            for (i, name) in names.iter().enumerate() {
+            for name in names.iter() {
                 {icon_tone("chev", 11, "muted")}
                 // The mockup's symbol crumb (`.ed-crumbs .fn`): `--text-2` in the code font.
-                span { key: "sym{i}", class: "fn", "{name}" }
+                span { class: "fn", "{name}" }
             }
         }
     }
@@ -983,11 +979,10 @@ pub mod view {
 
     fn rename(s: &Shared, new_name: &str) {
         let name = new_name.trim();
-        if let Some(Sheet::Rename { uri, pos, placeholder }) = close(s) {
-            if !name.is_empty() && name != placeholder {
+        if let Some(Sheet::Rename { uri, pos, placeholder }) = close(s)
+            && !name.is_empty() && name != placeholder {
                 send(s, LanguageRequest::Rename { uri, pos, new_name: name.to_string() });
             }
-        }
     }
 
     /// The capture hook: `EMBER_EDITOR_LANG_SHEET=completion|references|actions|rename|signature`
@@ -1401,7 +1396,7 @@ mod tests {
     fn fr_l31_symbol_crumbs_carry_the_mockup_fn_class() {
         let src = include_str!("editor_language.rs");
         let production = &src[..src.find("#[cfg(test)]").expect("tests")];
-        assert!(production.contains("span { key: \"sym{i}\", class: \"fn\", \"{name}\" }"), "a symbol crumb lost its fn class");
+        assert!(production.contains("span { class: \"fn\", \"{name}\" }"), "a symbol crumb lost its fn class");
         let css = include_str!("../../../assets/editor/editor.css");
         assert!(css.contains(".ed-crumbs .fn{color:var(--text-2);font-family:var(--mono)}"), "editor.css no longer styles .ed-crumbs .fn");
     }

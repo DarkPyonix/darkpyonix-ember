@@ -135,8 +135,8 @@ impl Store {
             let tx = conn.transaction().map_err(anyhow::Error::from)?;
             let run = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<()> {
                 tx.execute(
-                    "INSERT INTO sessions (id, project, agent, cwd, model, status, title, created_at, updated_at, last_seq, account_id, account_reason)
-                     SELECT ?2, project, agent, cwd, model, 'finished', ?3, ?4, ?4, ?5, account_id, account_reason
+                    "INSERT INTO sessions (id, project, agent, cwd, model, status, title, created_at, updated_at, last_seq, account_id, account_reason, chat_mode)
+                     SELECT ?2, project, agent, cwd, model, 'finished', ?3, ?4, ?4, ?5, account_id, account_reason, chat_mode
                      FROM sessions WHERE id = ?1",
                     params![parent, id, title, now, copied.len() as i64],
                 )?;

@@ -27,6 +27,7 @@ fn new_session(s: &Sessions) -> String {
         cwd: std::env::temp_dir(),
         model: None,
         title: "t".into(),
+        chat_mode: ember_server::store::ChatMode::Agent,
     })
     .unwrap()
     .id
@@ -139,7 +140,7 @@ async fn http_create_send_and_read_events() {
     let s = sessions_with(Arc::new(Store::open_in_memory().unwrap()));
     let app = ember_server::api::router(s.clone());
 
-    let body = serde_json::json!({ "project": "acme", "agent": "scripted", "cwd": "/tmp" });
+    let body = serde_json::json!({ "project": "acme", "agent": "scripted", "chat_mode": "agent", "cwd": "/tmp" });
     let res = app
         .clone()
         .oneshot(

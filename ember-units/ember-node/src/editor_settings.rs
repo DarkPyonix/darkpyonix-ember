@@ -1,12 +1,7 @@
 //! The editor settings of this computer, applied through its DarkPyonix manager (SPEC FR-W7a,
 //! `INTENT.md` D56, #1121).
 //!
-//! | Method | Path | Body | Answer |
-//! | ------ | ---- | ---- | ------ |
-//! | PUT | `/editor/settings` | [`NodeEditorSettings`] | 200 [`ApplyReport`]; 400 for a bad body |
-//! | GET | `/editor/settings` | none | 200 [`EditorSettingsState`] `{settings, applied}` |
-//!
-//! Both sit behind the node's token, like every route but `/health`.
+//! Reads and writes arrive on the work service through its peer allow-list.
 //!
 //! The server sends the effective settings of this computer (its own record with the node's
 //! overrides on top, without the IDE choice, which is Ember's alone). The node then:
@@ -33,21 +28,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-
-use crate::api::{ApiError, Node};
-use crate::client::{ClientError, NodeClient};
+use crate::api::Node;
 use crate::editor_manager::{
-    tail, EditorExtension, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource, OSE_RELEASE,
+    tail, EditorPresets, EditorStatus, ManagerClient, ManagerError, ManagerSource, OSE_RELEASE,
 };
-use crate::proto::ErrorCode;
+use ember_network::editor_config::{
+    ApplyFields, ApplyReport, EditorServer, EditorSettingsState, FieldReport, NodeEditorSettings,
+};
 
 /// The file in the state dir that keeps the last settings and report (mode 0600).
 pub const SETTINGS_FILE: &str = "editor-settings.json";
@@ -64,12 +51,6 @@ pub const REAPPLY_POLL: Duration = Duration::from_secs(5);
 /// How long the start-up re-apply waits for the manager before it applies anyway (and reports
 /// why it failed).
 pub const REAPPLY_WAIT: Duration = Duration::from_secs(30 * 60);
-/// The longest script kept.
-pub const SCRIPT_MAX: usize = 64 * 1024;
-/// The most extensions in one record.
-pub const EXTENSIONS_MAX: usize = 200;
-/// The longest theme name.
-pub const THEME_MAX: usize = 256;
 /// The most CLI output kept in a reason.
 const OUTPUT_TAIL: usize = 600;
 
@@ -81,155 +62,6 @@ pub const VSC_EXTENSIONS: &str = "VS Code의 확장은 사용자가 직접 설�
 pub const VSC_LICENCE: &str = "VS Code Server 라이선스에 동의해야 설치합니다";
 /// The reason of the preset fields when the editor server is not ready.
 pub const NOT_READY: &str = "에디터 서버가 준비되지 않아 적용하지 못했습니다";
-
-/// The editor server of a record (`editor_server`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EditorServer {
-    /// OSE from the pinned release (the default).
-    #[default]
-    CodeOse,
-    /// The user's own Microsoft `code serve-web` (D10).
-    Vscode,
-    /// The owner's script, run once by the manager, naming a `serve-web`-compatible server.
-    ManualScript,
-}
-
-impl EditorServer {
-    /// The manager's runtime for this editor server.
-    pub fn runtime(self) -> &'static str {
-        match self {
-            EditorServer::CodeOse => "ose",
-            EditorServer::Vscode => "vsc",
-            EditorServer::ManualScript => "script",
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EditorServer::CodeOse => "code_ose",
-            EditorServer::Vscode => "vscode",
-            EditorServer::ManualScript => "manual_script",
-        }
-    }
-}
-
-/// What the server sends a node: the effective record without `default_ide`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct NodeEditorSettings {
-    pub editor_server: EditorServer,
-    /// The owner's script; required for `manual_script`.
-    #[serde(default)]
-    pub script: Option<String>,
-    /// The owner accepted the VS Code Server licence; required to install `vscode`.
-    #[serde(default)]
-    pub vscode_license_accepted: bool,
-    #[serde(default)]
-    pub extensions: Vec<EditorExtension>,
-    /// `workbench.colorTheme` (SPEC FR-W6).
-    #[serde(default)]
-    pub theme: Option<String>,
-    /// Further editor defaults, passed as the presets' `settings`.
-    #[serde(default)]
-    pub settings: Map<String, Value>,
-}
-
-/// Checks the parts of a record both the server and the node refuse: extension ids and versions,
-/// the theme's length and characters, a script for `manual_script` and its size.
-pub fn validate_parts(
-    editor_server: EditorServer,
-    script: Option<&str>,
-    extensions: &[EditorExtension],
-    theme: Option<&str>,
-) -> Result<(), String> {
-    if extensions.len() > EXTENSIONS_MAX {
-        return Err(format!("at most {EXTENSIONS_MAX} extensions"));
-    }
-    for e in extensions {
-        crate::ose::extension_spec(&e.id, e.version.as_deref()).map_err(|m| format!("{}: {m}", e.id))?;
-    }
-    if let Some(t) = theme {
-        if t.trim().is_empty() || t.chars().count() > THEME_MAX || t.chars().any(char::is_control) {
-            return Err(format!("theme must be 1 to {THEME_MAX} characters without control characters"));
-        }
-    }
-    if let Some(s) = script {
-        if s.len() > SCRIPT_MAX {
-            return Err(format!("script must be at most {SCRIPT_MAX} bytes"));
-        }
-    }
-    if editor_server == EditorServer::ManualScript && script.is_none_or(|s| s.trim().is_empty()) {
-        return Err("manual_script needs a script".into());
-    }
-    Ok(())
-}
-
-impl NodeEditorSettings {
-    /// See [`validate_parts`].
-    pub fn validate(&self) -> Result<(), String> {
-        validate_parts(self.editor_server, self.script.as_deref(), &self.extensions, self.theme.as_deref())
-    }
-}
-
-/// Whether one field was applied, and why not.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FieldReport {
-    pub applied: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl FieldReport {
-    pub fn ok() -> Self {
-        FieldReport { applied: true, reason: None }
-    }
-
-    pub fn failed(reason: impl Into<String>) -> Self {
-        FieldReport { applied: false, reason: Some(reason.into()) }
-    }
-}
-
-/// The fields of an [`ApplyReport`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyFields {
-    pub editor_server: FieldReport,
-    pub extensions: FieldReport,
-    pub theme: FieldReport,
-    pub settings: FieldReport,
-}
-
-/// What one apply did: when (ms since the epoch) and per field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyReport {
-    pub applied_at: i64,
-    pub fields: ApplyFields,
-}
-
-impl ApplyReport {
-    /// Every field failed with `reason`.
-    pub fn all_failed(reason: impl Into<String>) -> Self {
-        let r = FieldReport::failed(reason);
-        ApplyReport {
-            applied_at: now_ms(),
-            fields: ApplyFields { editor_server: r.clone(), extensions: r.clone(), theme: r.clone(), settings: r },
-        }
-    }
-
-    /// True when every field was applied.
-    pub fn all_applied(&self) -> bool {
-        let f = &self.fields;
-        f.editor_server.applied && f.extensions.applied && f.theme.applied && f.settings.applied
-    }
-}
-
-/// The answer of `GET /editor/settings`, and what [`SETTINGS_FILE`] holds.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct EditorSettingsState {
-    #[serde(default)]
-    pub settings: Option<NodeEditorSettings>,
-    #[serde(default)]
-    pub applied: Option<ApplyReport>,
-}
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -559,45 +391,10 @@ pub fn spawn_reapply_with(node: &Node, poll: Duration, wait: Duration) -> Option
     }))
 }
 
-pub(crate) fn routes() -> Router<Node> {
-    Router::new().route("/editor/settings", get(get_settings).put(put_settings))
-}
-
-async fn get_settings(State(n): State<Node>) -> Json<EditorSettingsState> {
-    Json(n.editor_settings().state())
-}
-
-async fn put_settings(State(n): State<Node>, body: Bytes) -> Response {
-    let s: NodeEditorSettings = match serde_json::from_slice(&body) {
-        Ok(s) => s,
-        Err(e) => {
-            return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, format!("bad request body: {e}"))
-                .into_response()
-        }
-    };
-    if let Err(m) = s.validate() {
-        return ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m).into_response();
-    }
-    let source = n.editor().source().clone();
-    Json(n.editor_settings().apply(&source, s).await).into_response()
-}
-
-impl NodeClient {
-    /// `GET /editor/settings`: the node's last settings and report.
-    pub async fn editor_settings(&self) -> Result<EditorSettingsState, ClientError> {
-        self.get("/editor/settings").await
-    }
-
-    /// `PUT /editor/settings`: applies `s` on the node and answers its report. An install can take
-    /// minutes: give the client a deadline to match.
-    pub async fn put_editor_settings(&self, s: &NodeEditorSettings) -> Result<ApplyReport, ClientError> {
-        self.put("/editor/settings", s).await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ember_network::editor_config::{validate_parts, EditorExtension};
 
     #[test]
     fn fr_w7a_runtimes_map_from_the_editor_server() {

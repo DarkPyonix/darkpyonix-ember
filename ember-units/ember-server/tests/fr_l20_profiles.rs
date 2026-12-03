@@ -268,7 +268,7 @@ async fn fr_l20d_most_left_takes_the_least_used() {
     let s = f
         .sessions
         .create_with_account(
-            NewSession { project: "p".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "t".into() },
+            NewSession { project: "p".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "t".into(), chat_mode: ember_server::store::ChatMode::Agent },
             Some(&a.id),
         )
         .unwrap();
@@ -301,7 +301,7 @@ async fn fr_l20d_fixed_limited_wait_and_stop_refuse() {
             &app(&f),
             Method::POST,
             "/api/sessions",
-            Some(json!({ "project": "p", "agent": "scripted", "cwd": "/tmp" })),
+            Some(json!({ "project": "p", "agent": "scripted", "chat_mode": "agent", "cwd": "/tmp" })),
         )
         .await;
         assert_eq!(st, StatusCode::CONFLICT, "{got}");
@@ -313,7 +313,7 @@ async fn report_usage(f: &Fixture, account: &str, used_percent: u8, resets_at: O
     let s = f
         .sessions
         .create_with_account(
-            NewSession { project: "p".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "u".into() },
+            NewSession { project: "p".into(), agent: AgentKind::Scripted, cwd: std::env::temp_dir(), model: None, title: "u".into(), chat_mode: ember_server::store::ChatMode::Agent },
             Some(account),
         )
         .unwrap();

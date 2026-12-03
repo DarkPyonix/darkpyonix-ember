@@ -27,7 +27,7 @@ pub use crate::app::ui::channels::{
     LIST_HEAD_PAD_TOP, LIST_PANE_INSET, ROOM_HEAD_H, ROOM_HEAD_ICON, ROOM_HEAD_PAD, ROOM_ROW_GAP, ROOM_ROW_PAD_H,
 };
 use super::components::{
-    pill_colors, AppButton, ButtonKind, EmberField, FieldOptions, Label, Pill, PillTone, SearchField,
+    pill_colors, AppButton, ApplyFieldReset, ButtonKind, EmberField, FieldOptions, FieldReset, Label, Pill, PillTone, SearchField,
 };
 use super::theme::*;
 use super::notice;
@@ -35,7 +35,7 @@ use crate::app::ui::project::{display_name, harness_tone};
 
 /// The shell's "a detail view is open" flag; `None` in unit tests without services.
 fn detail_state() -> Option<MutableState<bool>> {
-    crate::app::services::try_services().map(|s| s.ui.detail_open.clone())
+    crate::app::services::try_services().map(|s| s.ui.detail_open)
 }
 
 /// Whether an open room closes because the detail flag was cleared: only on a phone, where the
@@ -55,13 +55,19 @@ pub fn list_width(width_dp: f32) -> f32 {
     }
 }
 
-/// The local zone's offset in seconds. TODO: read the device zone; UTC until the app can.
-fn local_tz() -> i64 {
-    0
+/// The device zone's offset from UTC in seconds at the unix time `at`, so the rooms' times and
+/// day dividers are local (FR-L12). A time the zone cannot place reads as UTC.
+pub fn local_tz(at: i64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|utc| i64::from(chrono::Local.offset_from_utc_datetime(&utc.naive_utc()).fix().local_minus_utc()))
+        .unwrap_or(0)
 }
 
-/// The placeholder picture: a circle in the harness colour (an agent) or the grey family (a
-/// person), with the first letter. TODO(FR-L22): the team characters replace it for agents.
+/// The letter picture: a circle in the harness colour or the grey family (a person), with the
+/// first letter. An agent whose harness is known is drawn as its team character instead
+/// (FR-L22, [`crate::app::ui::channels::avatar_kind`]); this picture is for people, for an agent
+/// whose harness the message does not name, and for a row with no member, as FR-L12 says.
 pub fn Avatar(name: &str, harness: &str, size: f32) {
     let (fg, bg) = pill_colors(harness_tone(harness).into(), ember_theme().palette);
     let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
@@ -150,7 +156,7 @@ impl Feed {
         let after = self.after(&id);
         let answer = {
             let id = id.clone();
-            on_runtime(async move { crate::app::services::services().client.api().channel_messages(&id, &crate::core::channels::MessagesQuery { after: Some(after), ..Default::default() }).await }).await
+            on_runtime(async move { crate::app::services::services().client.api().channel_messages(&id, &crate::core::channels::MessagesQuery { after: Some(after) }).await }).await
         };
         match answer {
             Some(Ok(list)) if !list.is_empty() => {
@@ -294,10 +300,10 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
         });
     }
     let room = cur.as_ref().and_then(|id| rooms.iter().find(|r| &r.id == id)).cloned();
-    let list = || RoomList(&rooms, &order, &filter, &open, cur.clone(), window.width_dp <= 900.0, &load, &new_ch, feed.is_some(), feed.clone());
+    let list = || RoomList(RoomListProps { rooms: &rooms, order: &order, filter: &filter, open: &open, current_room: cur.clone(), narrow: window.width_dp <= 900.0, load: &load, new_ch: &new_ch, live: feed.is_some(), feed: feed.clone() });
     let detail = || match room.clone() {
         Some(r) => {
-            let back = open.clone();
+            let back = open;
             let detail = detail_state();
             RoomView(&r, !split, feed.clone(), move || {
                 if let Some(d) = &detail {
@@ -338,7 +344,22 @@ pub const ROOM_ICON: f32 = 44.0;
 pub const ROOM_ROW_PAD_V: f32 = 10.0;
 pub const ROOM_ROW_HEIGHT: f32 = ROOM_ICON + 2.0 * ROOM_ROW_PAD_V;
 
-fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>, open: &MutableState<Option<String>>, current_room: Option<String>, narrow: bool, load: &Load, new_ch: &super::new_channel::NewChannelState, live: bool, feed: Option<Feed>) {
+/// What the room list shows and the state it drives: the rooms, the filter, the open room and the feed.
+struct RoomListProps<'a> {
+    rooms: &'a [Room],
+    order: &'a [String],
+    filter: &'a MutableState<ListFilter>,
+    open: &'a MutableState<Option<String>>,
+    current_room: Option<String>,
+    narrow: bool,
+    load: &'a Load,
+    new_ch: &'a super::new_channel::NewChannelState,
+    live: bool,
+    feed: Option<Feed>,
+}
+
+fn RoomList(props: RoomListProps<'_>) {
+    let RoomListProps { rooms, order, filter, open, current_room, narrow, load, new_ch, live, feed } = props;
     let p = ember_theme().palette;
     let current = filter.get();
     let sections = group_rooms(rooms, order, &current);
@@ -362,12 +383,10 @@ fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>,
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_HEAD_PAD_SIDE)) };
             }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(LIST_HEAD_PAD_BOTTOM)) };
-        // v0.0.7: #376 and #374 fixed (`TextField::text`); workaround kept until checked on a
-        // display (a controlled value must not move the caret), so the field is uncontrolled.
         // `.searchbox{display:none}` up to 900 dp: no search field on a phone. Its margin is
         // `0 12 8`.
         if !narrow {
-            let query = filter.clone();
+            let query = *filter;
             ListInset(|| {
                 SearchField("채널, 메시지 검색", H_BTN, move |v| {
                     let mut f = query.get_untracked();
@@ -384,7 +403,7 @@ fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>,
                 if i > 0 {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
                 }
-                let (filter, c2) = (filter.clone(), c.clone());
+                let (filter, c2) = (*filter, c.clone());
                 let text = c.as_ref().map(|x| display_name(x)).unwrap_or_else(|| "전체".to_string());
                 SegChip(&text, *c == current.project, move || {
                     let mut f = filter.get_untracked();
@@ -477,14 +496,14 @@ fn RoomIcon(room_id: &str, project: &str, size: f32) {
         RoomMotif::Wave => ROOM_WAVE_SVG,
         RoomMotif::Spark => ROOM_SPARK_SVG,
     };
-    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(size, size).background(paint(a.soft)).corner_radius(CORNER_MD), content = || super::shell::NavIcon(svg, a.strong.to_argb(), size * 0.6)) };
+    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(size, size).background(paint(a.soft)).squircle(CORNER_MD), content = || super::shell::NavIcon(svg, a.strong.to_argb(), size * 0.6)) };
 }
 
 /// One room in the list: the container's `on_click` (compose-rust#372), named by its text.
 fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, open: &MutableState<Option<String>>, feed: Option<Feed>) {
     let p = ember_theme().palette;
-    let time = row.last_at.map(|t| time_label(t, local_tz())).unwrap_or_default();
-    let (open, id) = (open.clone(), row.id.clone());
+    let time = row.last_at.map(|t| time_label(t, local_tz(t))).unwrap_or_default();
+    let (open, id) = (*open, row.id.clone());
     let detail = detail_state();
     let unread = row.unread;
     let fill = if selected { paint(p.sel) } else { paint(compose_rust::Color::argb(0)) };
@@ -499,11 +518,10 @@ fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, o
                 d.set(true);
             }
             // A click is the person opening the room; `initial_room` never reaches here.
-            if let Some(f) = &feed {
-                if should_mark_read(true, unread) {
+            if let Some(f) = &feed
+                && should_mark_read(true, unread) {
                     f.mark_read(&id);
                 }
-            }
             open.set(Some(id.clone()));
         },
         || {
@@ -539,7 +557,7 @@ fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, o
 fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     // The person is the member `user` (shown as 나) on the server, `me` in the samples.
-    let items = feed(room, me_id(room), local_tz());
+    let items = feed(room, me_id(room), &local_tz);
     let owner = super::channel_owner::OwnerState::new(&room.id);
     // `.room{background:var(--room)}`: the room is on `--surface`, not the page.
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height().background(paint(p.surface)), {
@@ -581,7 +599,8 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
                         || super::shell::NavIcon(super::shell::ICON_USERS_SVG, p.text_2.to_argb(), 16.0),
                     );
                 }
-                for svg in [super::shell::ICON_MORE_SVG] {
+                {
+                    let svg = super::shell::ICON_MORE_SVG;
                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
                                 .size(H_CTL, H_CTL)
                                 .background(paint(p.surface))
@@ -619,36 +638,38 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
 
 /// `.inputbar`: a white pill with a 1 px border, 740 wide at most and centered, holding a plus
 /// button, the field, an emoji button and the ink send button.
-/// v0.0.7: #376 and #375 fixed (the field takes the node's frame, and `Modifier::shadows`);
-/// workaround kept until checked on a display (the bare field in the pill and the bar's
-/// `--shadow-lg` must be compared with the mockup).
+/// The pill draws the frame and the `--shadow-lg` (`.inputbar`), so the field in it is bare
+/// (`.inputbar input{border:0;background:none}`).
 fn InputBar(room_id: &str, live: Option<Feed>) {
-    // The text typed so far, kept per room; sending bumps `generation`, which draws a fresh,
-    // empty field (the field is uncontrolled and has no way to be cleared).
+    // The text typed so far, kept per room. The field is uncontrolled; a send that the server
+    // took gives it the text left over through its handle (compose-rust#1075), on the same node.
     let draft = remember_with_key(room_id.to_string(), || mutable_state_of(String::new()));
-    let generation = remember_with_key(room_id.to_string(), || mutable_state_of(0_u64));
+    let field = remember_with_key(room_id.to_string(), cu::TextFieldHandle::new);
+    // The send's answer comes off the UI thread, so it asks for the leftover text through a
+    // `FieldReset`, which the composition hands to the field's handle.
+    let reset = remember_with_key(room_id.to_string(), FieldReset::new);
+    ApplyFieldReset(&reset, &field);
     let state = remember_with_key(room_id.to_string(), || mutable_state_of(SendState::Idle));
     // The draft stays until the server answers Ok; on failure it is left as typed.
     let send = {
-        let (draft, generation, live, id, state) =
-            (draft.clone(), generation.clone(), live.clone(), room_id.to_string(), state.clone());
+        let (draft, reset, live, id, state) =
+            (draft, reset.clone(), live.clone(), room_id.to_string(), state);
         move |text: String| {
-            if let Some(f) = &live {
-                if state.get_untracked().can_send(&text) {
+            if let Some(f) = &live
+                && state.get_untracked().can_send(&text) {
                     state.set(SendState::Sending);
-                    let (draft, generation, state) = (draft.clone(), generation.clone(), state.clone());
+                    let (draft, reset, state) = (draft, reset.clone(), state);
                     let sent = text.clone();
                     f.send(&id, &text, move |ok| {
                         state.set(SendState::Idle);
                         let now = draft.get_untracked();
                         let next = draft_after_send(ok, &now, sent.trim());
                         if next != now {
+                            reset.set(next.clone());
                             draft.set(next);
-                            generation.update(|g| *g += 1);
                         }
                     });
                 }
-            }
         }
     };
     let p = ember_theme().palette;
@@ -659,17 +680,17 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
     let width = (room_w - 32.0).clamp(240.0, 740.0);
     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().padding(SP[3]), {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
-        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::CenterStart, modifier = Modifier::new()
+        { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::CenterStart, modifier = with_shadows(Modifier::new(), ember_theme().shadow_lg())
                     .width(width)
                     .height(50.0)
                     .background(paint(p.surface))
                     .border(1.0, paint(p.line))
                     .shape_role(compose_rust::ShapeRole::Full), {
-                let _generation = generation.get();
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
                 // The attach (+) and emoji glyphs do nothing yet, so they are hidden from
                 // assistive technology (compose-rust v0.0.7, #429) until they have a handler.
-                for svg in [super::shell::ICON_PLUS_SVG] {
+                {
+                    let svg = super::shell::ICON_PLUS_SVG;
                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(H_CTL, H_CTL).hidden(true), content = || super::shell::NavIcon(svg, p.text_2.to_argb(), 18.0)) };
                 }
                 // FR-L10.2 (#844): the pill draws the frame, so the field is bare (mockup
@@ -681,8 +702,8 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                     height: Some(H_BTN),
                     placeholder: "메시지 입력".to_string(),
                     enabled: Some(live.is_some()),
+                    text_handle: Some(field.clone()),
                     on_value_change: Some(Box::new({
-                        let draft = draft.clone();
                         move |v| draft.set(v)
                     })),
                     on_submit: Some(Box::new({
@@ -695,7 +716,7 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                 // Sending is for the server's rooms; the sample rooms (demo) cannot send.
                 let sending = state.get() == SendState::Sending;
                 let can_send = live.is_some() && !sending && !draft.get().trim().is_empty();
-                let (draft, send) = (draft.clone(), send.clone());
+                let (draft, send) = (draft, send.clone());
                 // The visible label "전송" names the send button.
                 AppButton(if sending { "전송 중" } else { "전송" }, None, ButtonKind::Primary, false, can_send, false, move || send(draft.get_untracked()));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
@@ -948,10 +969,23 @@ mod tests {
         assert!(!room_closed_by_back(false, true, None));
     }
 
+    /// FR-L12: times and day dividers are in the device's zone, at each message's own instant.
+    #[test]
+    fn fr_l12_times_are_in_the_device_zone() {
+        use chrono::{Offset, TimeZone};
+        for at in [0_i64, 1_761_393_600, 1_774_000_000, 1_790_000_000] {
+            let utc = chrono::DateTime::from_timestamp(at, 0).unwrap().naive_utc();
+            let want = chrono::Local.offset_from_utc_datetime(&utc).fix().local_minus_utc();
+            assert_eq!(local_tz(at), i64::from(want), "at {at}");
+            assert!(local_tz(at).abs() <= 14 * 3_600 + 1_800, "a real zone offset");
+        }
+        assert_eq!(local_tz(i64::MAX), 0, "out of range reads as UTC");
+    }
+
     #[test]
     fn fr_l12_sample_rooms_feed_dividers_and_sides() {
         let rooms = sample_rooms();
-        let items = feed(&rooms[0], "me", 0);
+        let items = feed(&rooms[0], "me", &|_| 0);
         assert!(items.iter().any(|i| matches!(i, FeedItem::Divider(_))));
         assert!(items.iter().any(|i| matches!(i, FeedItem::Bubble(b) if b.side == Side::Right)));
     }
@@ -1071,11 +1105,11 @@ mod review_tests {
         nodes
     }
 
-    fn node<'a>(nodes: &'a [Node], id: u32) -> &'a Node {
+    fn node(nodes: &[Node], id: u32) -> &Node {
         nodes.iter().find(|n| n.id == id).expect("node")
     }
 
-    fn children<'a>(nodes: &'a [Node], parent: u32) -> Vec<&'a Node> {
+    fn children(nodes: &[Node], parent: u32) -> Vec<&Node> {
         nodes.iter().filter(|n| n.parent == Some(parent)).collect()
     }
 
@@ -1149,6 +1183,21 @@ mod review_tests {
 
     fn sample_screen() {
         ChannelsScreenWith(sample_rooms());
+    }
+
+    /// FR-L10.2: the composer pill carries `.inputbar`'s `--shadow-lg`, and a send the server
+    /// took clears the same field through its handle (compose-rust#1075), not by drawing a fresh
+    /// one under a new generation.
+    #[test]
+    fn fr_l10_2_input_bar_has_the_large_shadow_and_clears_through_the_handle() {
+        let src = include_str!("channels.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        let bar = production.split("fn InputBar(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(bar.contains("with_shadows(Modifier::new(), ember_theme().shadow_lg())"), "{bar}");
+        assert!(bar.contains("text_handle: Some(field.clone())"));
+        assert!(bar.contains("reset.set(next.clone())") && bar.contains("ApplyFieldReset(&reset, &field);"));
+        assert!(!bar.contains("generation"));
+        assert!(!production.contains(concat!("workaround kept", " until")));
     }
 
     /// CH3: the list pane is on `surface-2`, around the title.

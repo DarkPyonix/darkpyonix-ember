@@ -22,3 +22,10 @@ CREATE TABLE mcp_servers (
     updated_at      INTEGER NOT NULL
 );
 ";
+
+/// The optional URL selects Streamable HTTP. Existing command registrations remain stdio.
+pub const HTTP_MIGRATION: &str = "
+ALTER TABLE mcp_servers ADD COLUMN http_url TEXT;
+ALTER TABLE mcp_servers ADD COLUMN http_credential TEXT;
+ALTER TABLE mcp_servers ADD COLUMN http_revision TEXT;
+";

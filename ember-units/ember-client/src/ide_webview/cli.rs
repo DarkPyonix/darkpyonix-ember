@@ -77,6 +77,12 @@ pub struct Config {
 /// `ide::WEBVIEW_EXIT_WITH_PARENT_FLAG`).
 pub const EXIT_ON_STDIN_EOF_FLAG: &str = "--exit-on-stdin-eof";
 
+/// The exit code when the user closed the last window (SPEC FR-P8 (3), #1259), apart from a quit,
+/// the end of the parent (stdin end of file) or a smoke run, which exit with 0. The helper passes
+/// it on, so the app forgets the window only when the user closed it (repeated in `ember-app`'s
+/// `ide::WEBVIEW_USER_CLOSED_EXIT_CODE`). 1 and 2 are a failure and a usage error.
+pub const USER_CLOSED_EXIT_CODE: i32 = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     Help(String),
@@ -612,6 +618,18 @@ mod tests {
         let window = include_str!("window.rs");
         assert!(window.contains("if config.exit_on_stdin_eof {") && window.contains("parent::spawn_stdin_watcher("));
         assert!(window.contains("Event::UserEvent(UserEvent::ParentGone) => {"));
+    }
+
+    /// SPEC FR-P8 (3): the user closing the last window exits with its own code; the parent's end
+    /// and the smoke timer exit with 0.
+    #[test]
+    fn fr_p8_windows_a_user_close_exits_with_its_own_code() {
+        assert_eq!(USER_CLOSED_EXIT_CODE, 3);
+        let window = include_str!("window.rs");
+        let close = window.split("event: WindowEvent::CloseRequested,").nth(1).unwrap();
+        assert!(close.contains("*control_flow = ControlFlow::ExitWithCode(USER_CLOSED_EXIT_CODE);"), "{close}");
+        let parent = window.split("Event::UserEvent(UserEvent::ParentGone) => {").nth(1).unwrap();
+        assert!(parent.split('}').next().unwrap().contains("ControlFlow::Exit;"));
     }
 
     #[test]

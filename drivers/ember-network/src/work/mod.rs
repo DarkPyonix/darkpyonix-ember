@@ -33,6 +33,17 @@ impl std::fmt::Debug for OseLaunched {
     }
 }
 
+/// The bytes are left out: a VSIX is large and says nothing in a log.
+impl std::fmt::Debug for EditorVsix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditorVsix")
+            .field("id", &self.id)
+            .field("sha256", &self.sha256)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
+}
+
 /// The server's side: sends work to a node and reads its answers.
 pub mod client;
 pub mod git;

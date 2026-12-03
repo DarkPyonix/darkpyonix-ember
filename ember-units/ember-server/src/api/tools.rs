@@ -16,6 +16,8 @@ use serde_json::json;
 use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
+use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
+
 pub(crate) mod access;
 pub mod server_cli;
 
@@ -42,6 +44,7 @@ ALTER TABLE tool_clis ADD COLUMN recommended_skills_json TEXT NOT NULL DEFAULT '
 struct Tools {
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
+    integrations: Arc<Provisioning>,
 }
 
 /// What a row of the CLI & Skill kind is (FR-S18): a command on the server or an agent skill.
@@ -92,13 +95,6 @@ struct RecommendedSkill {
 }
 
 #[derive(Serialize)]
-struct Integration {
-    id: &'static str,
-    name: &'static str,
-    status_path: &'static str,
-}
-
-#[derive(Serialize)]
 struct McpTool {
     id: String,
     name: String,
@@ -127,11 +123,29 @@ struct Catalogue {
 }
 
 pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
+    router_with_integrations(
+        store,
+        mcp,
+        Provisioning::from_json("{}").expect("default provider configuration"),
+    )
+}
+
+pub fn router_with_integrations(
+    store: Arc<Store>,
+    mcp: Arc<McpRegistry>,
+    provisioning: Provisioning,
+) -> Router {
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
+        .route("/api/tools/integrations", post(register_integration))
+        .route("/api/tools/integrations/{id}/metrics", get(integration_metrics))
         .route("/api/tools/{kind}/{id}/access", put(update_access))
-        .with_state(Tools { store, mcp })
+        .with_state(Tools {
+            store,
+            mcp,
+            integrations: Arc::new(provisioning),
+        })
 }
 
 /// A Tools API error: small enough to return in a `Result` (clippy::result_large_err), and turned
@@ -194,14 +208,16 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
     let mut mcp_servers = Vec::with_capacity(mcp_entries.len());
     for entry in mcp_entries {
         let policy = with_access(ToolKind::Mcp, &entry.id)?;
+        let transport = entry.transport.as_str();
+        let endpoint = entry.url.unwrap_or(entry.command);
         mcp_servers.push(WithAccess {
             state: (!entry.enabled).then_some("off"),
-            detail: Some(format!("stdio · {}", entry.command)),
+            detail: Some(format!("{transport} · {endpoint}")),
             entry: McpTool {
                 id: entry.id,
                 name: entry.name,
-                command: entry.command,
-                transport: "stdio",
+                command: endpoint,
+                transport,
                 enabled: entry.enabled,
                 scope: entry.scope,
             },
@@ -223,20 +239,54 @@ async fn catalogue(State(tools): State<Tools>) -> Result<Json<Catalogue>, ApiErr
             detail,
         });
     }
-    Ok(Json(Catalogue {
-        integrations: vec![WithAccess {
-            entry: Integration {
-                id: "github",
-                name: "GitHub",
-                status_path: "/api/integrations/github",
-            },
-            access: with_access(ToolKind::Integration, "github")?,
+    let entries = integration_cards::list(&conn).map_err(storage_error)?;
+    let mut integrations = Vec::with_capacity(entries.len() + 1);
+    for entry in std::iter::once(Integration::github())
+        .chain(entries.into_iter().map(RegisteredIntegration::into_public))
+    {
+        integrations.push(WithAccess {
+            access: with_access(ToolKind::Integration, &entry.id)?,
+            entry,
             state: None,
             detail: None,
-        }],
+        });
+    }
+    Ok(Json(Catalogue {
+        integrations,
         mcp_servers,
         clis: registered,
     }))
+}
+
+async fn register_integration(
+    State(tools): State<Tools>,
+    Json(mut entry): Json<RegisteredIntegration>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !entry.validate() || !tools.integrations.contains(&entry.connection, entry.provider) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "Invalid integration or unknown provider connection",
+        ));
+    }
+    if entry.id == "github" || !entry.insert(&tools.store.conn()).map_err(storage_error)? {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "Integration ID or connection already registered",
+        ));
+    }
+    Ok((StatusCode::CREATED, Json(entry.into_public())))
+}
+
+async fn integration_metrics(
+    State(tools): State<Tools>,
+    Path(id): Path<String>,
+) -> Result<Json<Metrics>, ApiError> {
+    let entry = integration_cards::get(&tools.store.conn(), &id)
+        .map_err(storage_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+    Ok(Json(tools.integrations.metrics(entry).await))
 }
 
 async fn update_access(
@@ -253,7 +303,12 @@ async fn update_access(
         ));
     }
     let exists = match kind {
-        ToolKind::Integration => id == "github",
+        ToolKind::Integration => {
+            id == "github"
+                || integration_cards::get(&tools.store.conn(), &id)
+                    .map_err(storage_error)?
+                    .is_some()
+        }
         ToolKind::Mcp => match tools.mcp.get(&id) {
             Ok(_) => true,
             Err(McpError::NotFound(_)) => false,

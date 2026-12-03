@@ -110,6 +110,10 @@ pub struct Prefs {
     /// The relay for that reach, as `EMBER_RELAY_URL` takes it. `None`: the environment's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_relay: Option<String>,
+    /// 로그인할 때 Ember 시작 (FR-P8 (4b)): the app starts at this user's login
+    /// (`crate::app::login_start`). On by default; older files have none, which reads as on.
+    #[serde(default = "start_at_login_default")]
+    pub start_at_login: bool,
 }
 
 /// What one editor workspace keeps of its debugger (FR-L31.42), as Code-OSS's `DebugStorage`
@@ -159,6 +163,10 @@ fn format_default() -> u32 {
     PREFS_FORMAT
 }
 
+fn start_at_login_default() -> bool {
+    true
+}
+
 fn hot_exit_backup_days_default() -> u32 {
     crate::app::editor_backup::DEFAULT_BACKUP_DAYS
 }
@@ -184,6 +192,7 @@ impl Default for Prefs {
             disabled_extensions: BTreeMap::new(),
             server_peer: None,
             server_relay: None,
+            start_at_login: start_at_login_default(),
         }
     }
 }
@@ -819,6 +828,21 @@ mod tests {
         assert_eq!(load(&path), p);
         save(&path, &Prefs::default()).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("server_peer"), "unset is left out");
+    }
+
+    /// SPEC FR-P8 (4b): starting at login is on by default and in an older file, and turning it
+    /// off persists.
+    #[test]
+    fn fr_p8_login_start_at_login_defaults_on_and_persists_off() {
+        assert!(Prefs::default().start_at_login);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, br#"{"format":1}"#).unwrap();
+        assert!(load(&path).start_at_login, "an older file has none: on");
+        let p = Prefs { start_at_login: false, ..Prefs::default() };
+        save(&path, &p).unwrap();
+        assert!(!load(&path).start_at_login);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"start_at_login\": false"));
     }
 
     #[test]

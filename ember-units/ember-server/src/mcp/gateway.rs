@@ -52,7 +52,7 @@ pub const BATCH_REFUSED: &str = "The Ember MCP gateway does not accept tools/cal
 /// A second held `tools/call` with the id of one still held.
 pub const DUPLICATE_ID: &str = "A tools/call with this id is already waiting in the Ember MCP gateway.";
 
-const USAGE: &str = "usage: ember-a2a mcp gateway <server-id> -- <command> [args...]";
+const USAGE: &str = "usage: ember-a2a mcp gateway <server-id> (--http | -- <command> [args...])";
 
 /// Ember's answer for one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,6 +294,11 @@ fn hold_call(msg: Value, frame: Vec<u8>, held: &HeldCalls, out: &Out, server: &T
 
 /// Entry point of `ember-a2a mcp gateway`; returns the process exit code.
 pub fn run_stdio(args: &[String]) -> i32 {
+    if let [server, mode] = args {
+        if mode == "--http" {
+            return super::http::run(server);
+        }
+    }
     let (server_id, command, rest) = match args {
         [server, sep, command, rest @ ..] if sep == "--" && !server.is_empty() => (server, command, rest),
         _ => {

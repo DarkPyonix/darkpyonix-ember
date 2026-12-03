@@ -243,8 +243,8 @@ one kind of work the node opens.
   longer registered. Ask with a session raises the session's approval; ask with no session sends
   `ServerCliAsk`, the shim asks the person on its terminal and the node relays the
   `ServerCliAnswer`. Then the server opens the project folder through its project mount (the
-  node's folder at the same path, served over the node's file work; `NO_PROJECT_FILES` when it
-  cannot), runs its own binary in `project_cwd` there under a PTY of the caller's size (or with
+  node's folder served over the node's file work, at the same path on macOS and Linux and in a
+  directory of the mount's own on Windows; `NO_PROJECT_FILES` when it cannot), runs its own binary in `project_cwd` there under a PTY of the caller's size (or with
   pipes) and streams events as for an exec. `Cancel`, or a lost stream, kills the process group.
   When the shim goes away the node sends `Cancel`.
 

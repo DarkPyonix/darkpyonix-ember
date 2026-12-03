@@ -34,7 +34,6 @@ use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -320,39 +319,8 @@ impl NodeClient {
         ClientError::Api { status: raw.status.as_u16(), body }
     }
 
-    fn json<B: Serialize>(body: &B) -> Vec<u8> {
-        serde_json::to_vec(body).expect("serialisable")
-    }
-
-    pub(crate) async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        Self::decode(self.send(Method::POST, path, Some(Self::json(body)), true).await?)
-    }
-
-    /// POST `body` to `path` and return the node's status and body untouched, success or not.
-    /// For relays that forward a request as is, such as editor extension operations.
-    pub async fn post_raw(&self, path: &str, body: &serde_json::Value) -> Result<(u16, Vec<u8>)> {
-        let raw = self.send(Method::POST, path, Some(Self::json(body)), true).await?;
-        Ok((raw.status.as_u16(), raw.body.to_vec()))
-    }
-
-    /// Any method on `path`, with an optional JSON body, answered with the node's status and body
-    /// untouched (the server's transfer relay, FR-F14).
-    pub async fn request_raw(&self, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<(u16, Vec<u8>)> {
-        let raw = self.send(method, path, body.map(Self::json), true).await?;
-        Ok((raw.status.as_u16(), raw.body.to_vec()))
-    }
-
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Self::decode(self.send(Method::GET, path, None, true).await?)
-    }
-
-    async fn no_content(&self, method: Method, path: &str, json: Option<Vec<u8>>) -> Result<()> {
-        let raw = self.send(method, path, json, true).await?;
-        if raw.status.is_success() {
-            Ok(())
-        } else {
-            Err(Self::api_error(raw))
-        }
     }
 
     pub(crate) async fn websocket(&self, path: &str) -> Result<Ws> {

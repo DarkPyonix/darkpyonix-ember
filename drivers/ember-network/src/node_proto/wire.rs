@@ -40,12 +40,6 @@ pub enum ErrorCode {
     Timeout,
     /// The receiver's output or request limit was exceeded (413).
     TooLarge,
-    /// The file receiver (FR-F16): not enough free space for an offer (507).
-    NoSpace,
-    /// The file receiver: the offer expired before an answer (410).
-    Expired,
-    /// The file receiver: the receive mode refuses the offer (403).
-    Forbidden,
     /// The editor launch (FR-W4b, D55): no DarkPyonix manager is known on this computer (503).
     ManagerNotInstalled,
     /// The editor launch: the manager has no editor server of that runtime installed (503).

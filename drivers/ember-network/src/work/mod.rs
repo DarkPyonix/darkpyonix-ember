@@ -236,6 +236,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         work::Kind::Egress(_) | work::Kind::OseRelay(_) => true,
         work::Kind::Git(_) => true,
         work::Kind::FsRead(_) | work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) => true,
+        work::Kind::TransferWrite(_) => true,
         work::Kind::ListPorts(_)
         | work::Kind::Describe(_)
         | work::Kind::Exec(_)
@@ -270,7 +271,13 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::JobGet(_)
         | work::Kind::JobKill(_)
         | work::Kind::JobRemove(_)
-        | work::Kind::NodeEvents(_) => false,
+        | work::Kind::NodeEvents(_)
+        | work::Kind::TransferState(_)
+        | work::Kind::TransferOffer(_)
+        | work::Kind::TransferAnswer(_)
+        | work::Kind::TransferResumeOffset(_)
+        | work::Kind::TransferControl(_)
+        | work::Kind::TransferHistoryClear(_) => false,
     }
 }
 
@@ -451,9 +458,10 @@ pub fn input_for<'a>(work: &work::Kind, input: &'a Input) -> Result<&'a input::K
         (work::Kind::TermAttach(_), kind @ input::Kind::Term(_)) => Ok(kind),
         (work::Kind::Egress(_), kind @ input::Kind::Pipe(_)) => Ok(kind),
         (work::Kind::Git(_), kind @ input::Kind::Git(_)) => Ok(kind),
-        (work::Kind::FsWrite(_) | work::Kind::FsPwrite(_), kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_))) => {
-            Ok(kind)
-        }
+        (
+            work::Kind::FsWrite(_) | work::Kind::FsPwrite(_) | work::Kind::TransferWrite(_),
+            kind @ (input::Kind::FileChunk(_) | input::Kind::Cancel(_)),
+        ) => Ok(kind),
         (work::Kind::OseRelay(_), kind @ input::Kind::OseRelay(_)) => Ok(kind),
         _ => Err(wrong()),
     }
@@ -503,6 +511,13 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::JobKill(_) => "job_kill",
         work::Kind::JobRemove(_) => "job_remove",
         work::Kind::NodeEvents(_) => "node_events",
+        work::Kind::TransferState(_) => "transfer_state",
+        work::Kind::TransferOffer(_) => "transfer_offer",
+        work::Kind::TransferAnswer(_) => "transfer_answer",
+        work::Kind::TransferWrite(_) => "transfer_write",
+        work::Kind::TransferResumeOffset(_) => "transfer_resume_offset",
+        work::Kind::TransferControl(_) => "transfer_control",
+        work::Kind::TransferHistoryClear(_) => "transfer_history_clear",
     }
 }
 

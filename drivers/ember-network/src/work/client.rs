@@ -29,6 +29,10 @@
 //! [`WorkClient::job`], [`WorkClient::job_kill`] and [`WorkClient::job_remove`];
 //! [`WorkClient::node_events`] follows the node's event log.
 //!
+//! File transfers to a node's receiver (`FR-X9d`) are one call per kind as well:
+//! [`WorkClient::transfer_offer`], [`WorkClient::transfer_write`] (its bytes as chunk inputs on a
+//! bulk stream), [`WorkClient::transfer_complete`] and the rest.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -50,6 +54,7 @@ mod ose;
 mod term;
 pub use jobs::NodeEventStream;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
+mod transfer;
 pub use term::{TermAttachment, TermEvents, TermSender};
 
 use super::handler::{self, WorkHandler, DEPTH};

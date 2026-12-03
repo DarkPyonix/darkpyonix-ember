@@ -1,7 +1,8 @@
-//! File transfer relayed to a computer's node (SPEC `FR-F14`, `FR-F6`, `FR-F15`, #773), through
-//! the in-memory fake transport against a real ember node.
+//! File transfer relayed to a computer's node as transfer work (SPEC `FR-F14`, `FR-X9d`, `FR-F6`,
+//! `FR-F15`, #773), through the in-memory fake transport against a real ember node.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -9,7 +10,8 @@ use axum::http::{Request, StatusCode};
 use base64::Engine;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
-use ember_node::transfers::ReceivePolicy;
+use ember_node::transfers::{Offer, Offered, ReceivePolicy};
+use ember_network::transfer::store::DeclaredFile;
 use ember_server::computers::{self, Computers, Registry};
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};
@@ -84,7 +86,8 @@ async fn start_with(receive: ReceivePolicy) -> Fx {
     let (server_t, node_t) = (net.transport(), net.transport());
     let node = Node::new(NodeConfig { state_dir: Some(node_state.clone()), receive, ..NodeConfig::new(TOKEN, vec![root]) }).unwrap();
     let gate = PeerGate::allow_list([server_t.peer_id()]);
-    tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate).unwrap());
+    gate.attach(&node_t);
+    tokio::spawn(ember_node::work::serve(&node_t, node.clone(), gate).unwrap());
 
     let dialer = Dialer::new(server_t);
     let computers = Computers::with_transport(
@@ -94,9 +97,9 @@ async fn start_with(receive: ReceivePolicy) -> Fx {
         Some(dialer),
     );
     let pi = computers.register("pi", &node_t.local_addr()).unwrap().id;
-    let client = computers.client(&pi).unwrap().with_deadline(Duration::from_secs(2));
+    let work = computers.work(&pi).unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
-        while client.health().await.is_err() {
+        while work.describe().await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -143,11 +146,9 @@ async fn fr_f14_a_relayed_transfer_lands_on_the_node_and_nothing_on_the_server()
     let (st, v) = call(&f.app, "POST", &format!("{pre}/{id}/chunks"), Some(chunk_body(&data[half..], half as u64))).await;
     assert_eq!(st, StatusCode::OK, "{v}");
 
-    // A chunk with a wrong hash is refused by the node and its answer comes back unchanged.
-    let mut bad = chunk_body(b"x", data.len() as u64);
-    bad["sha256"] = json!(hex256(b"y"));
-    let (st, _) = call(&f.app, "POST", &format!("{pre}/{id}/chunks"), Some(bad)).await;
-    assert!(st.is_client_error());
+    // A chunk past the end of the file is refused by the node.
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/{id}/chunks"), Some(chunk_body(b"x", data.len() as u64))).await;
+    assert!(st.is_client_error(), "{st} {v}");
 
     let (st, v) = call(&f.app, "POST", &format!("{pre}/{id}/complete"), None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
@@ -179,13 +180,18 @@ async fn fr_f14_the_server_marks_relayed_offers_as_the_owners_even_if_the_body_s
 async fn fr_f15_a_non_owner_offer_waits_until_the_relay_accepts_it() {
     let f = start().await;
     // Not through the server relay: an offer without the owner mark, as a non-owner path would send.
-    let v = f
+    let offered = f
         .node
         .transfers()
-        .offer(serde_json::from_value(json!({ "from": "Guest", "files": [{ "name": "a", "size": 1 }] })).unwrap())
+        .offer(Offer {
+            from: "Guest".into(),
+            peer_id: None,
+            files: vec![DeclaredFile { name: "a".into(), size: 1, sha256: None }],
+            owner: false,
+        })
         .unwrap();
-    assert_eq!(v["status"], "offered");
-    let oid = v["id"].as_str().unwrap().to_string();
+    let Offered::Waiting(pending) = offered else { panic!("an offer without the owner mark waits") };
+    let oid = pending.id;
     let pre = format!("/api/computers/{}/transfers", f.pi);
     let (st, snap) = call(&f.app, "GET", &pre, None).await;
     assert_eq!(st, StatusCode::OK);
@@ -243,4 +249,62 @@ async fn fr_f14_unknown_local_and_bad_ids_are_refused() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = call(&f.app, "POST", &format!("/api/computers/{}/transfers/tr-1/explode", f.pi), None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn fr_x9d_the_relay_checks_the_chunk_hash() {
+    let f = start().await;
+    let data = b"hello, node".to_vec();
+    let pre = format!("/api/computers/{}/transfers", f.pi);
+    let (st, v) = call(
+        &f.app,
+        "POST",
+        &format!("{pre}/offers"),
+        Some(json!({ "from": "MacBook", "files": [{ "name": "a.txt", "size": data.len(), "sha256": hex256(&data) }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+
+    // The client's chunk hash covers its leg to the server: a wrong one never reaches the node.
+    let mut bad = chunk_body(&data, 0);
+    bad["sha256"] = json!(hex256(b"something else"));
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/{id}/chunks"), Some(bad)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "bad_request");
+    assert!(v["error"].as_str().unwrap().contains("SHA-256 mismatch"), "{v}");
+    let (st, v) = call(&f.app, "GET", &format!("{pre}/{id}/resume-offset/0"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["offset"], 0, "nothing was written");
+
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/{id}/chunks"), Some(chunk_body(&data, 0))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["done"], data.len());
+    assert_eq!(v["state"], "sending");
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/{id}/complete"), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(std::fs::read(f.node_state.join("received/a.txt")).unwrap(), data);
+
+    let (st, v) = call(&f.app, "GET", &format!("{pre}/history"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v[0]["result"], "done");
+    let (st, v) = call(&f.app, "DELETE", &format!("{pre}/history"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["cleared"], true);
+    let (_, v) = call(&f.app, "GET", &format!("{pre}/history"), None).await;
+    assert_eq!(v, json!([]));
+}
+
+#[tokio::test]
+async fn fr_x9d_the_relay_answers_507_for_no_space() {
+    let f = start().await;
+    f.node.transfers().set_free_space(Arc::new(|_| Some(0)));
+    let pre = format!("/api/computers/{}/transfers", f.pi);
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/offers"), Some(json!({ "from": "MacBook", "files": [{ "name": "a", "size": 5 }] }))).await;
+    assert_eq!(st, StatusCode::INSUFFICIENT_STORAGE, "{v}");
+    assert_eq!(v["code"], "no_space");
+    assert!(v["error"].as_str().unwrap().contains("NoSpace"), "{v}");
+    let (st, v) = call(&f.app, "POST", &format!("{pre}/tr-unknown/pause"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(v["code"], "not_found");
 }

@@ -19,7 +19,6 @@
 //! modification is recorded beside the license in `assets/fonts/Inter-SUBSET.txt`.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
 
 use compose_rust::schema::OverlayTokens;
 use compose_rust::{asset, AssetKind, ColorRole, ColorScheme, DesignSystem, FontStack, Palette, Theme, TypeRole};
@@ -61,16 +60,24 @@ fn register(faces: &[Face]) -> Vec<u32> {
     faces.iter().map(|f| asset(AssetKind::Font, f.bytes)).collect()
 }
 
-/// Registers the faces and the stack once and returns the stack's font id.
+thread_local! {
+    /// The app stack's font id on this thread. Kept per thread, like [`MONO`], because
+    /// compose-rust's asset registry is: an id registered on one thread names nothing, or another
+    /// font, on a thread that registered its fonts in a different order.
+    static APP: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Registers the faces and the stack once per thread and returns the stack's font id.
 ///
 /// Registrations ride the batch and are re-sent to a new Host, so calling this while the
-/// theme is built is early enough. The id is cached because the theme is built once per launch
-/// but the call costs nothing to repeat.
+/// theme is built is early enough.
 pub fn app_font() -> u32 {
-    static STACK: OnceLock<u32> = OnceLock::new();
-    *STACK.get_or_init(|| {
-        FontStack::new().family(register(&INTER)).family(register(&PRETENDARD)).register()
-    })
+    if let Some(id) = APP.get() {
+        return id;
+    }
+    let id = FontStack::new().family(register(&INTER)).family(register(&PRETENDARD)).register();
+    APP.set(Some(id));
+    id
 }
 
 thread_local! {

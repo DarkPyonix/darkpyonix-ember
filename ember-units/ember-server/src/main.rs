@@ -679,6 +679,8 @@ async fn serve_main() -> anyhow::Result<()> {
         .merge(ember_server::schedules::api::agent_router(scheduler.clone(), a2a.clone()))
         .merge(ember_server::schedules::api::router(scheduler))
         .merge(ember_server::api::tools::router(store_for_tools, mcp.clone()))
+        // FR-S20: web screens; the agent route checks the runtime token itself.
+        .merge(ember_server::api::web::router(sessions.clone(), computers.clone(), a2a.clone()))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
         .merge(ember_server::a2a::api::router(a2a))

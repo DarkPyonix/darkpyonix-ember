@@ -134,6 +134,8 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
     let db = dir.path().join("ember.db");
     let store = Arc::new(Store::open(&db).unwrap());
     let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let session = store.create_session("alpha", ember_server::agents::AgentKind::Scripted,
+        dir.path().to_str().unwrap(), None, "Tools").unwrap().id;
     let app = tools::router(store, mcp).layer(axum::Extension(ember_server::owner::OwnerCaller {
         name: "Tools operator".into(),
     }));
@@ -200,12 +202,39 @@ async fn fr_s14_records_access_changes_from_the_authenticated_owner() {
             &app,
             Method::PUT,
             uri,
-            json!({"scope": "session", "id": "conversation-1", "mode": mode}),
+            json!({"scope": "session", "id": session, "mode": mode}),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(policy["sessions"]["conversation-1"], mode);
+        assert_eq!(policy["sessions"][session.as_str()], mode);
     }
+}
+
+#[tokio::test]
+async fn fr_s14a_unknown_session_overrides_leave_policy_and_audit_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let store = Arc::new(Store::open(&db).unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp).layer(axum::Extension(ember_server::owner::OwnerCaller {
+        name: "Tools operator".into(),
+    }));
+    let (_, before) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    for mode in [json!("deny"), Value::Null] {
+        let (status, body) = request(
+            &app,
+            Method::PUT,
+            "/api/tools/integrations/github/access",
+            json!({"scope": "session", "id": "missing-session", "mode": mode}),
+        ).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["code"], "not_found");
+    }
+    let (_, after) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(after, before);
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let count: u32 = conn.query_row("SELECT count(*) FROM tool_access_audit", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 0);
 }
 
 #[tokio::test]

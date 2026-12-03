@@ -17,9 +17,12 @@
 //! - The `fs/*` requests are the file kinds; the node's path policy checks every path, also each
 //!   path below a walked or copied directory, because the walk and the copy are done here one
 //!   listing at a time.
-//! - A request that carries a Codex `sandbox`, or a process with `enforceManagedNetwork`, is
-//!   refused and never reaches the node: `ExecStart` cannot carry a sandbox yet, and a command must
-//!   not run with weaker restrictions than asked (FR-X9l).
+//! - A request's Codex `sandbox` (a `FileSystemSandboxContext`) is mapped to the work wire's
+//!   `Sandbox` ([`map_sandbox`]): an `ExecStart.sandbox` for a process, the `WorkContext.scope` of
+//!   every file kind for an `fs/*` request. The node enforces it or refuses the work, so a command
+//!   never runs with weaker restrictions than asked. `enforceManagedNetwork` turns the network
+//!   off; Codex's managed network proxy, which runs only inside its own executor, is refused.
+//!   The environment policy is sent as `ExecStart.env_policy` and applied on the node.
 //!
 //! The listener is bound to loopback and the path carries a random secret, because codex cannot
 //! present a credential. When a connection closes, its running processes are cancelled.
@@ -32,7 +35,10 @@ use anyhow::Context;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ember_network::work::client::{ExecEvents, ExecSender, WorkClient, WorkError};
-use ember_network::work::{exec_event, exec_start, Argv, ExecStart, ExitStatus, FileKind, FileStat, FsMkdir, FsRead, FsWrite, PtySize, RefusalCode, MAX_READ};
+use ember_network::work::{
+    exec_event, exec_start, sandbox_path, Argv, EnvInherit, ExecStart, ExitStatus, FileKind, FileStat, FsMkdir, FsRead,
+    FsWrite, PtySize, RefusalCode, Sandbox, SandboxAccess, SandboxPath, SpecialPath, MAX_READ,
+};
 use ember_platform::types::EnvInfo;
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -193,6 +199,9 @@ pub fn work_error(e: WorkError) -> RpcError {
         NOT_FOUND
     } else if matches!(e.code(), Some(RefusalCode::ForbiddenPath | RefusalCode::BadRequest)) {
         INVALID_REQUEST
+    } else if e.code() == Some(RefusalCode::SandboxUnavailable) {
+        // As codex's own executor answers a sandbox it cannot prepare.
+        INVALID_PARAMS
     } else {
         INTERNAL_ERROR
     };
@@ -276,14 +285,234 @@ fn kind(stat: &FileStat) -> FileKind {
     FileKind::try_from(stat.kind).unwrap_or(FileKind::Unspecified)
 }
 
-/// Refuse a request that carries a Codex sandbox: the node cannot enforce it yet (FR-X9l).
-fn no_sandbox(params: &Value) -> Result<(), RpcError> {
+// ---------------------------------------------------------------------------------------------
+// Sandboxes
+
+/// A Codex `FileSystemSandboxContext` on the wire (codex-rs/file-system at rust-v0.167.0,
+/// `WireFileSystemSandboxContext`): the permissions and the paths they are read against.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexSandbox {
+    permissions: Profile,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    policy_context: Option<PolicyContext>,
+    #[serde(default)]
+    workspace_roots: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyContext {
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    workspace_roots: Vec<String>,
+}
+
+/// `ExecPermissionProfile`.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Profile {
+    Managed { file_system: FileSystem, network: Network },
+    Disabled,
+    External { network: Network },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum FileSystem {
+    Restricted { entries: Vec<Entry> },
+    Unrestricted,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Network {
+    Restricted,
+    Enabled,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    path: EntryPath,
+    access: Access,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Access {
+    Read,
+    Write,
+    #[serde(alias = "none")]
+    Deny,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum EntryPath {
+    Path { path: String },
+    GlobPattern { pattern: String },
+    Special { value: Special },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Special {
+    Root,
+    Minimal,
+    #[serde(alias = "current_working_directory")]
+    ProjectRoots {
+        #[serde(default)]
+        subpath: Option<String>,
+    },
+    Tmpdir,
+    SlashTmp,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The whole filesystem readable and writable: `/` stands for every root, each drive root on
+/// a Windows node.
+fn everything(network: bool) -> Sandbox {
+    Sandbox { read_all: true, paths: vec![path_entry("/".into(), SandboxAccess::Write)], network, deny_read_globs: Vec::new() }
+}
+
+fn path_entry(path: String, access: SandboxAccess) -> SandboxPath {
+    SandboxPath { target: Some(sandbox_path::Target::Path(path)), access: access as i32 }
+}
+
+fn special_entry(special: SpecialPath, access: SandboxAccess) -> SandboxPath {
+    SandboxPath { target: Some(sandbox_path::Target::Special(special as i32)), access: access as i32 }
+}
+
+fn is_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with('/') || path.starts_with('\\') || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\'))
+}
+
+/// The work wire's sandbox for a Codex sandbox (SPEC FR-X9l, design (b)), or `None` when it
+/// asks for none (`disabled`). `fallback_cwd` is the process cwd, which Codex's executor reads
+/// project roots against when the context names no cwd. An entry this cannot map exactly is
+/// refused, never dropped.
+pub fn map_sandbox(sandbox: CodexSandbox, fallback_cwd: Option<&str>) -> Result<Option<Sandbox>, RpcError> {
+    let refuse = |why: String| RpcError::new(INVALID_REQUEST, why);
+    let (entries, network) = match sandbox.permissions {
+        Profile::Disabled => return Ok(None),
+        Profile::External { network } | Profile::Managed { file_system: FileSystem::Unrestricted, network } => {
+            return Ok(Some(everything(network == Network::Enabled)))
+        }
+        Profile::Managed { file_system: FileSystem::Restricted { entries }, network } => (entries, network),
+    };
+    let context = sandbox.policy_context.unwrap_or(PolicyContext { cwd: None, workspace_roots: Vec::new() });
+    let cwd = match context.cwd.or(sandbox.cwd) {
+        Some(uri) => Some(uri_to_path(&uri)?),
+        None => fallback_cwd.map(str::to_string),
+    };
+    let roots = if context.workspace_roots.is_empty() { sandbox.workspace_roots } else { context.workspace_roots };
+    let roots: Vec<String> = match roots.is_empty() {
+        false => roots.iter().map(|uri| uri_to_path(uri)).collect::<Result<_, _>>()?,
+        true => cwd.iter().cloned().collect(),
+    };
+    let mut out = Sandbox { network: network == Network::Enabled, ..Default::default() };
+    for entry in entries {
+        let access = match entry.access {
+            Access::Read => SandboxAccess::Read,
+            Access::Write => SandboxAccess::Write,
+            Access::Deny => SandboxAccess::Deny,
+        };
+        match entry.path {
+            EntryPath::Path { path } => out.paths.push(path_entry(uri_to_path(&path)?, access)),
+            EntryPath::GlobPattern { pattern } => {
+                if entry.access != Access::Deny {
+                    return Err(refuse(format!("a sandbox glob `{pattern}` that grants access; Codex allows only deny globs")));
+                }
+                // A relative pattern is read against the policy cwd, as Codex reads it.
+                let pattern = match (&cwd, is_absolute(&pattern)) {
+                    (Some(cwd), false) => join(cwd, &pattern),
+                    _ => pattern,
+                };
+                out.deny_read_globs.push(pattern);
+            }
+            EntryPath::Special { value } => match value {
+                Special::Root => match entry.access {
+                    Access::Read => out.read_all = true,
+                    Access::Write => {
+                        out.read_all = true;
+                        out.paths.push(path_entry("/".into(), SandboxAccess::Write));
+                    }
+                    Access::Deny => out.paths.push(path_entry("/".into(), SandboxAccess::Deny)),
+                },
+                Special::Minimal => out.paths.push(special_entry(SpecialPath::Minimal, access)),
+                Special::Tmpdir => out.paths.push(special_entry(SpecialPath::Tmpdir, access)),
+                Special::SlashTmp => out.paths.push(special_entry(SpecialPath::SlashTmp, access)),
+                Special::ProjectRoots { subpath } => {
+                    if roots.is_empty() {
+                        return Err(refuse("a sandbox `:project_roots` entry with no cwd or workspace root to read it against".into()));
+                    }
+                    for root in &roots {
+                        let path = match subpath.as_deref() {
+                            Some(sub) if !sub.is_empty() => join(root, sub),
+                            _ => root.clone(),
+                        };
+                        out.paths.push(path_entry(path, access));
+                    }
+                }
+                Special::Unknown => return Err(refuse("a sandbox special path this executor does not know".into())),
+            },
+        }
+    }
+    protect_metadata(&mut out);
+    Ok(Some(out))
+}
+
+/// Codex's protected metadata names (codex-rs protocol `PROTECTED_METADATA_PATH_NAMES`).
+pub const PROTECTED_METADATA: [&str; 4] = [".git", ".agents", ".codex", ".aws"];
+
+/// Keeps the protected metadata of every writable root read-only, as Codex's own sandbox does
+/// (`metadata_write_denial`, `default_read_only_subpaths_for_writable_root`): a read entry for
+/// each name below each writable path, unless the sandbox already names that path. The most
+/// specific entry decides, so a write entry at or below one of them still allows it.
+fn protect_metadata(sandbox: &mut Sandbox) {
+    let named = |sandbox: &Sandbox, path: &str| {
+        sandbox.paths.iter().any(|e| matches!(&e.target, Some(sandbox_path::Target::Path(p)) if p == path))
+    };
+    let writable: Vec<String> = sandbox
+        .paths
+        .iter()
+        .filter(|e| e.access == SandboxAccess::Write as i32)
+        .filter_map(|e| match &e.target {
+            Some(sandbox_path::Target::Path(p)) if p != "/" => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    for root in writable {
+        for name in PROTECTED_METADATA {
+            let path = join(&root, name);
+            if !named(sandbox, &path) {
+                sandbox.paths.push(path_entry(path, SandboxAccess::Read));
+            }
+        }
+    }
+}
+
+/// The work wire's scope for an `fs/*` request's `sandbox`, if it carries one.
+fn file_scope(params: &Value) -> Result<Option<Sandbox>, RpcError> {
     match params.get("sandbox") {
-        None | Some(Value::Null) => Ok(()),
-        Some(_) => Err(RpcError::new(
-            INVALID_REQUEST,
-            "this executor cannot enforce a Codex sandbox on the node yet, so a sandboxed request does not run (FR-X9l)",
-        )),
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => map_sandbox(params_of(value.clone())?, None),
+    }
+}
+
+/// `sandboxType` of a process started on a node of `os` (`std::env::consts::OS`): the mechanism
+/// the node's enforcer uses there.
+fn sandbox_type(os: Option<&str>) -> &'static str {
+    match os {
+        Some("macos") => "macosSeatbelt",
+        Some("linux") => "linuxSeccomp",
+        Some("windows") => "windowsRestrictedToken",
+        _ => "none",
     }
 }
 
@@ -295,8 +524,8 @@ struct Connection {
     out: mpsc::UnboundedSender<Value>,
     session_id: String,
     processes: Mutex<HashMap<String, Arc<Process>>>,
-    /// `fs/open` handles: the path each reads.
-    handles: Mutex<HashMap<String, String>>,
+    /// `fs/open` handles: the path each reads and the scope it was opened in.
+    handles: Mutex<HashMap<String, (String, Option<Sandbox>)>>,
 }
 
 impl Connection {
@@ -359,8 +588,8 @@ impl Connection {
             }
             "fs/readBlock" => self.fs_read_block(params).await,
             m if m.starts_with("fs/") && m != "fs/writeBlock" => {
-                no_sandbox(&params)?;
-                self.fs(m, params).await
+                let scope = file_scope(&params)?;
+                self.fs(m, params, scope).await
             }
             other => Err(RpcError::new(METHOD_NOT_FOUND, format!("Ember's executor does not serve `{other}`"))),
         }
@@ -410,22 +639,36 @@ impl Connection {
 
     async fn process_start(self: Arc<Self>, id: Value, params: Value) {
         let started = self.start_exec(params).await;
-        let (process_id, process, events) = match started {
+        let (process_id, process, events, sandboxed) = match started {
             Ok(started) => started,
             Err(e) => return self.answer(id, Err(e)),
         };
-        self.answer(id, Ok(json!({ "processId": process_id, "sandboxType": "none" })));
+        let sandbox_type = match sandboxed {
+            true => sandbox_type(self.node.env.as_ref().map(|env| env.os.as_str())),
+            false => "none",
+        };
+        self.answer(id, Ok(json!({ "processId": process_id, "sandboxType": sandbox_type })));
         tokio::spawn(self.pump(process_id, process, events));
     }
 
-    async fn start_exec(&self, params: Value) -> Result<(String, Arc<Process>, ExecEvents), RpcError> {
-        no_sandbox(&params)?;
+    /// Starts the process on the node: its id, the process, its events, and whether it runs
+    /// sandboxed.
+    async fn start_exec(&self, params: Value) -> Result<(String, Arc<Process>, ExecEvents, bool), RpcError> {
         let p: StartParams = params_of(params)?;
-        if p.enforce_managed_network {
+        if p.managed_network.is_some() || p.network_proxy.is_some() {
             return Err(RpcError::new(
                 INVALID_REQUEST,
-                "this executor cannot enforce managed networking on the node, so the process does not run (FR-X9l)",
+                "Codex's managed network proxy runs only inside Codex's own executor, so a process that asks for it does not run on this node",
             ));
+        }
+        let cwd = uri_to_path(&p.cwd)?;
+        let mut sandbox = match p.sandbox {
+            Some(sandbox) => map_sandbox(sandbox, Some(&cwd))?,
+            None => None,
+        };
+        if p.enforce_managed_network {
+            // Managed networking with no details fails closed, as Codex reads it: no network.
+            sandbox.get_or_insert_with(|| everything(false)).network = false;
         }
         if p.argv.is_empty() {
             return Err(RpcError::new(INVALID_PARAMS, "argv is empty"));
@@ -433,17 +676,28 @@ impl Connection {
         if self.processes.lock().unwrap().contains_key(&p.process_id) {
             return Err(RpcError::new(INVALID_REQUEST, format!("process id {} already exists", p.process_id)));
         }
-        let (env_clear, mut env) = match p.env_policy {
-            None => (true, HashMap::new()),
-            Some(policy) => (policy.inherit == "none", policy.set),
-        };
-        env.extend(p.env);
+        let env_policy = p.env_policy.map(|policy| ember_network::work::EnvPolicy {
+            inherit: match policy.inherit {
+                Inherit::All => EnvInherit::All,
+                Inherit::Core => EnvInherit::Core,
+                Inherit::None => EnvInherit::None,
+            } as i32,
+            ignore_default_excludes: policy.ignore_default_excludes,
+            exclude: policy.exclude,
+            include_only: policy.include_only,
+            set: policy.set,
+        });
+        let sandboxed = sandbox.is_some();
         let start = ExecStart {
             program: Some(exec_start::Program::Argv(Argv { args: p.argv })),
-            cwd: uri_to_path(&p.cwd)?,
-            env,
-            env_clear,
+            cwd,
+            // With a policy the node builds the environment and adds these on top; without one
+            // the process gets exactly these.
+            env_clear: env_policy.is_none(),
+            env: p.env,
             pty: p.tty.then_some(PTY),
+            sandbox,
+            env_policy,
             ..Default::default()
         };
         let exec = self.node.work.exec(start).await.map_err(work_error)?;
@@ -470,7 +724,7 @@ impl Connection {
             let _ = process.sender.cancel().await;
             return Err(RpcError::new(INVALID_REQUEST, format!("process id {} already exists", p.process_id)));
         }
-        Ok((p.process_id, process, events))
+        Ok((p.process_id, process, events, sandboxed))
     }
 
     /// Carries the node's exec events to codex until the exit, then forgets the process after
@@ -632,8 +886,9 @@ impl Connection {
     // -----------------------------------------------------------------------------------------
     // Files
 
-    async fn fs(&self, method: &str, params: Value) -> RpcResult {
-        let work = &self.node.work;
+    /// An `fs/*` request as file work, every unit in `scope` when the request has a sandbox.
+    async fn fs(&self, method: &str, params: Value, scope: Option<Sandbox>) -> RpcResult {
+        let work = &self.node.work.scoped(scope.clone());
         match method {
             "fs/readFile" => {
                 let p: PathParams = params_of(params)?;
@@ -724,7 +979,7 @@ impl Connection {
                 if kind(&stat) != FileKind::File {
                     return Err(RpcError::new(INVALID_REQUEST, format!("{path} is not a regular file")));
                 }
-                self.handles.lock().unwrap().insert(p.handle_id.clone(), path);
+                self.handles.lock().unwrap().insert(p.handle_id.clone(), (path, scope));
                 Ok(json!({ "handleId": p.handle_id }))
             }
             other => Err(RpcError::new(METHOD_NOT_FOUND, format!("Ember's executor does not serve `{other}`"))),
@@ -733,7 +988,7 @@ impl Connection {
 
     async fn fs_read_block(&self, params: Value) -> RpcResult {
         let p: ReadBlockParams = params_of(params)?;
-        let path = self
+        let (path, scope) = self
             .handles
             .lock()
             .unwrap()
@@ -741,7 +996,8 @@ impl Connection {
             .cloned()
             .ok_or_else(|| RpcError::new(INVALID_REQUEST, format!("unknown file handle {}", p.handle_id)))?;
         let read = FsRead { path, offset: p.offset, len: Some(p.len as u64), hash: false };
-        let read = self.node.work.fs_read(read).await.map_err(work_error)?;
+        // A block is read in the scope the handle was opened in.
+        let read = self.node.work.scoped(scope).fs_read(read).await.map_err(work_error)?;
         Ok(json!({ "chunk": BASE64.encode(&read.data), "eof": read.head.eof }))
     }
 }
@@ -977,15 +1233,37 @@ struct StartParams {
     #[serde(default)]
     pipe_stdin: bool,
     #[serde(default)]
+    sandbox: Option<CodexSandbox>,
+    #[serde(default)]
     enforce_managed_network: bool,
+    #[serde(default)]
+    managed_network: Option<Value>,
+    #[serde(default)]
+    network_proxy: Option<Value>,
 }
 
+/// `ExecEnvPolicy`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EnvPolicy {
-    inherit: String,
+    inherit: Inherit,
+    #[serde(default)]
+    ignore_default_excludes: bool,
+    #[serde(default)]
+    exclude: Vec<String>,
     #[serde(default, rename = "set")]
     set: HashMap<String, String>,
+    #[serde(default)]
+    include_only: Vec<String>,
+}
+
+/// `ShellEnvironmentPolicyInherit`.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Inherit {
+    Core,
+    All,
+    None,
 }
 
 #[derive(Deserialize)]
@@ -1396,7 +1674,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fr_x9l_unknown_methods_and_sandboxed_requests_are_refused_before_the_node() {
+    async fn fr_x9l_unknown_methods_are_refused_before_the_node() {
         let node = Arc::new(MemNode::default());
         let executor = executor(&node);
         let mut ws = connect(&executor).await;
@@ -1405,15 +1683,156 @@ mod tests {
             let answer = request(&mut ws, id, method, json!({}), &mut seen).await;
             assert_eq!(answer["error"]["code"], METHOD_NOT_FOUND, "{method}: {answer}");
         }
-        let sandbox = json!({ "permissions": {}, "windowsSandboxLevel": "disabled" });
-        let start = json!({ "processId": "p", "argv": ["ls"], "cwd": "file:///tmp", "env": {}, "tty": false, "sandbox": sandbox });
-        let refused = request(&mut ws, 5, "process/start", start, &mut seen).await;
-        assert_eq!(refused["error"]["code"], INVALID_REQUEST, "{refused}");
-        let managed = json!({ "processId": "q", "argv": ["ls"], "cwd": "file:///tmp", "env": {}, "tty": false, "enforceManagedNetwork": true });
-        let refused = request(&mut ws, 6, "process/start", managed, &mut seen).await;
-        assert_eq!(refused["error"]["code"], INVALID_REQUEST, "{refused}");
-        let read = request(&mut ws, 7, "fs/readFile", json!({ "path": "file:///tmp/x", "sandbox": sandbox }), &mut seen).await;
-        assert_eq!(read["error"]["code"], INVALID_REQUEST, "{read}");
         assert!(node.sent.lock().unwrap().is_empty(), "nothing reached the node");
+    }
+
+    fn linux_executor(node: &Arc<MemNode>) -> CodexExecutor {
+        let work = WorkClient::in_process(Arc::new(MemHandler(node.clone())));
+        let env = EnvInfo {
+            os: "linux".into(),
+            os_version: None,
+            kernel: None,
+            arch: "x86_64".into(),
+            hostname: "node".into(),
+            user: None,
+            home: None,
+            shell: None,
+            roots: Vec::new(),
+            toolchains: Default::default(),
+        };
+        CodexExecutor::start(work, Some(env)).unwrap()
+    }
+
+    fn sent_exec(node: &MemNode) -> Option<ExecStart> {
+        node.sent.lock().unwrap().iter().find_map(|w| match &w.kind {
+            Some(work::Kind::Exec(e)) => Some(e.clone()),
+            _ => None,
+        })
+    }
+
+    fn has(sandbox: &Sandbox, path: &str, access: SandboxAccess) -> bool {
+        sandbox.paths.iter().any(|e| e.target == Some(sandbox_path::Target::Path(path.into())) && e.access == access as i32)
+    }
+
+    /// Codex's workspace-write profile as its controller sends it.
+    fn workspace_write() -> Value {
+        json!({
+            "permissions": {
+                "type": "managed",
+                "network": "restricted",
+                "file_system": { "type": "restricted", "entries": [
+                    { "path": { "type": "special", "value": { "kind": "root" } }, "access": "read" },
+                    { "path": { "type": "special", "value": { "kind": "project_roots" } }, "access": "write" },
+                    { "path": { "type": "special", "value": { "kind": "tmpdir" } }, "access": "write" },
+                    { "path": { "type": "special", "value": { "kind": "project_roots", "subpath": ".git" } }, "access": "read" },
+                    { "path": { "type": "path", "path": "file:///home/pi/extra" }, "access": "write" },
+                    { "path": { "type": "path", "path": "file:///home/pi/extra/.codex" }, "access": "write" },
+                    { "path": { "type": "glob_pattern", "pattern": "**/*.pem" }, "access": "deny" }
+                ] }
+            },
+            "policyContext": { "cwd": "file:///home/pi/proj" },
+            "windowsSandboxLevel": "disabled"
+        })
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_a_sandboxed_process_reaches_the_node_with_the_mapped_sandbox_and_env_policy() {
+        let node = Arc::new(MemNode::default());
+        let executor = linux_executor(&node);
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let start = json!({
+            "processId": "p", "argv": ["ls"], "cwd": "file:///home/pi/proj/src", "env": { "A": "1" }, "tty": false,
+            "sandbox": workspace_write(),
+            "envPolicy": { "inherit": "core", "ignoreDefaultExcludes": false, "exclude": ["AWS_*"], "set": { "B": "2" }, "includeOnly": [] }
+        });
+        let started = request(&mut ws, 1, "process/start", start, &mut seen).await;
+        assert_eq!(started["result"]["sandboxType"], "linuxSeccomp", "{started}");
+        let exec = sent_exec(&node).expect("an ExecStart reached the node");
+        let sandbox = exec.sandbox.expect("the sandbox was sent");
+        assert!(sandbox.read_all && !sandbox.network);
+        assert!(has(&sandbox, "/home/pi/proj", SandboxAccess::Write));
+        assert!(has(&sandbox, "/home/pi/extra", SandboxAccess::Write));
+        assert!(sandbox.paths.contains(&special_entry(SpecialPath::Tmpdir, SandboxAccess::Write)));
+        // Codex's protected metadata stays read-only in every writable root, once each, unless
+        // the profile itself names the path.
+        for name in PROTECTED_METADATA {
+            assert!(has(&sandbox, &format!("/home/pi/proj/{name}"), SandboxAccess::Read), "{name}");
+        }
+        let git = sandbox.paths.iter().filter(|e| e.target == Some(sandbox_path::Target::Path("/home/pi/proj/.git".into()))).count();
+        assert_eq!(git, 1);
+        assert!(has(&sandbox, "/home/pi/extra/.codex", SandboxAccess::Write));
+        assert!(!has(&sandbox, "/home/pi/extra/.codex", SandboxAccess::Read));
+        assert!(has(&sandbox, "/home/pi/extra/.git", SandboxAccess::Read));
+        assert_eq!(sandbox.deny_read_globs, ["/home/pi/proj/**/*.pem"]);
+        let policy = exec.env_policy.expect("the env policy was sent");
+        assert_eq!(policy.inherit, EnvInherit::Core as i32);
+        assert_eq!(policy.exclude, ["AWS_*"]);
+        assert_eq!(policy.set.get("B").map(String::as_str), Some("2"));
+        assert!(!exec.env_clear, "the node builds the environment from the policy");
+        assert_eq!(exec.env.get("A").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn fr_x9l_full_access_sends_no_sandbox_and_external_sandboxes_keep_the_network_setting() {
+        let map = |permissions: Value| {
+            map_sandbox(serde_json::from_value(json!({ "permissions": permissions, "windowsSandboxLevel": "disabled" })).unwrap(), Some("/w"))
+        };
+        assert_eq!(map(json!({ "type": "disabled" })).unwrap(), None);
+        assert_eq!(map(json!({ "type": "external", "network": "enabled" })).unwrap(), Some(everything(true)));
+        let unrestricted = json!({ "type": "managed", "network": "restricted", "file_system": { "type": "unrestricted" } });
+        assert_eq!(map(unrestricted).unwrap(), Some(everything(false)));
+        // An entry this executor cannot map is refused, never dropped.
+        let unknown = json!({ "type": "managed", "network": "restricted", "file_system": { "type": "restricted", "entries": [
+            { "path": { "type": "special", "value": { "kind": "something_new", "path": "x" } }, "access": "read" }
+        ] } });
+        assert_eq!(map(unknown).unwrap_err().code, INVALID_REQUEST);
+        let granting_glob = json!({ "type": "managed", "network": "restricted", "file_system": { "type": "restricted", "entries": [
+            { "path": { "type": "glob_pattern", "pattern": "*.rs" }, "access": "write" }
+        ] } });
+        assert_eq!(map(granting_glob).unwrap_err().code, INVALID_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_managed_networking_turns_the_network_off_and_its_proxy_is_refused() {
+        let node = Arc::new(MemNode::default());
+        let executor = linux_executor(&node);
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let proxy = json!({
+            "processId": "q", "argv": ["ls"], "cwd": "file:///tmp", "env": {}, "tty": false,
+            "enforceManagedNetwork": true, "managedNetwork": { "proxy": "details" }
+        });
+        let refused = request(&mut ws, 1, "process/start", proxy, &mut seen).await;
+        assert_eq!(refused["error"]["code"], INVALID_REQUEST, "{refused}");
+        assert!(node.sent.lock().unwrap().is_empty(), "nothing reached the node");
+
+        let closed = json!({ "processId": "r", "argv": ["ls"], "cwd": "file:///tmp", "env": {}, "tty": false, "enforceManagedNetwork": true });
+        let started = request(&mut ws, 2, "process/start", closed, &mut seen).await;
+        assert_eq!(started["result"]["sandboxType"], "linuxSeccomp", "{started}");
+        assert_eq!(sent_exec(&node).unwrap().sandbox, Some(everything(false)));
+    }
+
+    #[tokio::test]
+    async fn fr_x9l_a_sandboxed_file_request_carries_the_scope() {
+        let node = Arc::new(MemNode::default());
+        node.put("/home/pi/proj/a".into(), b"a".to_vec());
+        let executor = executor(&node);
+        let mut ws = connect(&executor).await;
+        let mut seen = Vec::new();
+        let read = request(&mut ws, 1, "fs/readFile", json!({ "path": "file:///home/pi/proj/a", "sandbox": workspace_write() }), &mut seen).await;
+        assert_eq!(read["result"]["dataBase64"], BASE64.encode("a"), "{read}");
+        let scope = node.sent.lock().unwrap().iter().find_map(|w| match &w.kind {
+            Some(work::Kind::FsRead(_)) => w.context.as_ref().and_then(|c| c.scope.clone()),
+            _ => None,
+        });
+        let scope = scope.expect("the read carried a scope");
+        assert!(has(&scope, "/home/pi/proj", SandboxAccess::Write));
+        assert!(has(&scope, "/home/pi/proj/.git", SandboxAccess::Read));
+
+        // Without a sandbox, no scope.
+        node.sent.lock().unwrap().clear();
+        request(&mut ws, 2, "fs/readFile", json!({ "path": "file:///home/pi/proj/a" }), &mut seen).await;
+        assert!(node.sent.lock().unwrap().iter().all(|w| w.context.as_ref().is_none_or(|c| c.scope.is_none())));
     }
 }

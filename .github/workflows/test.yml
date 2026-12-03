@@ -403,6 +403,16 @@ jobs:
         run: |
           if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
+      # A root node's sandbox: the bubblewrap test binary run again as root, so the command must
+      # drop root and still cannot read a denied file. The test keeps its files in .scratch/.
+      - name: cargo test (sandbox as root)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
+        run: |
+          bin="$(cargo test --locked --test fr_x9l_linux_bwrap --no-run --message-format=json \
+            | jq -r 'select(.target.name == "fr_x9l_linux_bwrap" and .executable != null) | .executable' | tail -1)"
+          test -x "$bin" || { echo "the fr_x9l_linux_bwrap test binary was not built" >&2; exit 1; }
+          sudo env "PATH=$PATH" EMBER_TEST_AS_ROOT=1 "$bin" fr_x9l_linux_root --nocapture
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints

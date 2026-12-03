@@ -76,6 +76,23 @@ pub struct Host {
     /// Where running sandboxes record their placeholders, in the node's state directory
     /// ([`registry_in`]); it also holds the unreadable file bound over denied files.
     pub registry: Option<PathBuf>,
+    /// The node runs as root: the command gets [`UNPRIVILEGED_ID`] inside its user namespace.
+    pub root: bool,
+}
+
+/// The uid and gid a root node's command runs as inside its user namespace (`nobody`). The
+/// namespace maps it to the node's own uid, so the node's files keep their owner bits while the
+/// command holds no capability.
+pub const UNPRIVILEGED_ID: &str = "65534";
+
+/// The user namespace flags: a new namespace always (codex-rs passes `--unshare-user` explicitly
+/// because bubblewrap skips its automatic one for a uid-0 caller), and for a root node an
+/// unprivileged uid and gid inside it.
+fn user_namespace(args: &mut Vec<String>, root: bool) {
+    args.push("--unshare-user".into());
+    if root {
+        push(args, ["--uid", UNPRIVILEGED_ID, "--gid", UNPRIVILEGED_ID]);
+    }
 }
 
 /// Codex's protected metadata names (codex-rs protocol `PROTECTED_METADATA_PATH_NAMES`): a
@@ -140,6 +157,8 @@ impl Host {
             wsl_interop: Path::new(WSL_INTEROP_DIR).is_dir(),
             wslg_duplicate_root: is_duplicate_root(Path::new(WSLG_DISTRO_ROOT)),
             registry: state_dir.map(registry_in),
+            // SAFETY: geteuid has no preconditions.
+            root: unsafe { libc::geteuid() } == 0,
         }
     }
 }
@@ -174,7 +193,7 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
         if sandbox.network {
             return Ok(None);
         }
-        return Ok(Some(Plan { args: full_filesystem_args(sandbox.network, terminal), placeholders: Vec::new() }));
+        return Ok(Some(Plan { args: full_filesystem_args(sandbox.network, terminal, host.root), placeholders: Vec::new() }));
     }
 
     for path in entries.keys().map(PathBuf::as_path).chain([cwd]) {
@@ -351,7 +370,8 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
         push(&mut args, ["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT, "--remount-ro", WSLG_DISTRO_ROOT]);
     }
 
-    push(&mut args, ["--unshare-user", "--unshare-pid", "--unshare-ipc"]);
+    user_namespace(&mut args, host.root);
+    push(&mut args, ["--unshare-pid", "--unshare-ipc"]);
     if !sandbox.network {
         args.push("--unshare-net".into());
     }
@@ -368,13 +388,14 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
 
 /// The whole filesystem writable, only the network removed (codex-rs
 /// `create_bwrap_flags_full_filesystem`).
-fn full_filesystem_args(network: bool, terminal: bool) -> Vec<String> {
+fn full_filesystem_args(network: bool, terminal: bool, root: bool) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if !terminal {
         args.push("--new-session".into());
     }
     push(&mut args, ["--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"]);
-    push(&mut args, ["--unshare-user", "--unshare-ipc", "--unshare-pid"]);
+    user_namespace(&mut args, root);
+    push(&mut args, ["--unshare-ipc", "--unshare-pid"]);
     if !network {
         args.push("--unshare-net".into());
     }
@@ -866,7 +887,8 @@ impl Bubblewrap {
         self.found
             .get_or_init(|| {
                 let bwrap = find(std::env::var_os(BWRAP_ENV), std::env::var_os("PATH")).map_err(|e| e.reason)?;
-                check(&bwrap).map_err(|e| e.reason)?;
+                // SAFETY: geteuid has no preconditions.
+                check(&bwrap, unsafe { libc::geteuid() } == 0).map_err(|e| e.reason)?;
                 Ok(bwrap)
             })
             .as_deref()
@@ -957,18 +979,43 @@ pub fn find(env_override: Option<OsString>, path: Option<OsString>) -> Result<Pa
     })
 }
 
-/// Run `true` under the namespaces every sandbox uses, so a kernel without unprivileged user
-/// namespaces is reported before any work.
-pub fn check(bwrap: &Path) -> Result<(), Unavailable> {
-    let truth = ["/usr/bin/true", "/bin/true"].into_iter().find(|p| Path::new(p).is_file()).unwrap_or("true");
+/// Run a command under the namespaces every sandbox uses, so a kernel without user namespaces
+/// is reported before any work. On a root node (`root`) the command reads its own status and
+/// must show uid 65534 and empty effective and bounding capability sets, or root's privileges
+/// would survive and every sandboxed run is refused.
+pub fn check(bwrap: &Path, root: bool) -> Result<(), Unavailable> {
+    let find = |names: [&'static str; 2], fallback: &'static str| names.into_iter().find(|p| Path::new(p).is_file()).unwrap_or(fallback);
+    let mut args: Vec<String> = Vec::new();
+    user_namespace(&mut args, root);
+    push(&mut args, ["--unshare-pid", "--unshare-ipc", "--unshare-net", "--ro-bind", "/", "/"]);
+    push(&mut args, ["--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--cap-drop", "ALL", "--"]);
+    if root {
+        push(&mut args, [find(["/usr/bin/cat", "/bin/cat"], "cat"), "/proc/self/status"]);
+    } else {
+        args.push(find(["/usr/bin/true", "/bin/true"], "true").into());
+    }
     let out = std::process::Command::new(bwrap)
-        .args(["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--ro-bind", "/", "/"])
-        .args(["--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--", truth])
+        .args(&args)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| refuse(format!("cannot run {}: {e}", bwrap.display())))?;
     if out.status.success() {
-        return Ok(());
+        if !root {
+            return Ok(());
+        }
+        return root_dropped(&String::from_utf8_lossy(&out.stdout)).map_err(|why| {
+            refuse(format!(
+                "this node runs as root and {} could not drop root inside the sandbox ({why}), so sandboxed commands do not run",
+                bwrap.display()
+            ))
+        });
+    }
+    if root {
+        return Err(refuse(format!(
+            "this node runs as root and {} cannot create a user namespace to drop root in ({}), so sandboxed commands do not run",
+            bwrap.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     Err(refuse(format!(
         "{} cannot create a sandbox here ({}), so sandboxed commands do not run; the kernel must allow unprivileged \
@@ -976,6 +1023,22 @@ pub fn check(bwrap: &Path) -> Result<(), Unavailable> {
         bwrap.display(),
         String::from_utf8_lossy(&out.stderr).trim()
     )))
+}
+
+/// `Ok` when `/proc/self/status` text shows uid 65534 and no effective or bounding capability.
+pub fn root_dropped(status: &str) -> Result<(), String> {
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or("");
+    let uid = field("Uid:");
+    if uid.is_empty() || uid.split_whitespace().any(|u| u != UNPRIVILEGED_ID) {
+        return Err(format!("uid inside is `{uid}`"));
+    }
+    for cap in ["CapEff:", "CapBnd:", "CapPrm:", "CapAmb:"] {
+        let value = field(cap);
+        if value.is_empty() || value.chars().any(|c| c != '0') {
+            return Err(format!("{cap} `{value}`"));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1419,7 +1482,7 @@ mod tests {
     fn fr_x9l_linux_wsl_views_are_hidden() {
         let (_d, root) = scratch();
         let sandbox = Sandbox { read_all: true, paths: vec![], network: true, deny_read_globs: vec![] };
-        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true, registry: None };
+        let host = Host { tmpdir: None, wsl_interop: true, wslg_duplicate_root: true, registry: None, root: false };
         let args = bwrap_args(&sandbox, &root, &host, false).unwrap().unwrap().args;
         assert!(find_seq(&args, &["--tmpfs", WSL_INTEROP_DIR]).is_some(), "{args:?}");
         assert!(find_seq(&args, &["--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT]).is_some(), "{args:?}");
@@ -1539,7 +1602,7 @@ mod tests {
         assert_eq!(pty.len() + 1, pipes.len(), "only --new-session differs");
 
         let offline = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: false, deny_read_globs: vec![] };
-        assert_eq!(full_filesystem_args(false, false)[0], "--new-session");
+        assert_eq!(full_filesystem_args(false, false, false)[0], "--new-session");
         assert!(!bwrap_args(&offline, &proj, &Host::default(), true).unwrap().unwrap().args.iter().any(|a| a == "--new-session"));
     }
 
@@ -1658,5 +1721,34 @@ mod tests {
         let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj.join("k"), Access::Deny)], network: true, deny_read_globs: vec![] };
         let refused = bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap_err();
         assert!(refused.reason.contains("state directory"), "{refused}");
+    }
+
+    #[test]
+    fn fr_x9l_linux_root_node_runs_the_command_unprivileged() {
+        let (_d, root) = scratch();
+        let proj = root.join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj, Access::Write)], network: false, deny_read_globs: vec![] };
+        let as_root = Host { root: true, ..unit_host() };
+        let args = bwrap_args(&sandbox, &proj, &as_root, false).unwrap().unwrap().args;
+        assert!(find_seq(&args, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{args:?}");
+        assert!(find_seq(&args, &["--cap-drop", "ALL"]).is_some(), "{args:?}");
+        let user = bwrap_args(&sandbox, &proj, &unit_host(), false).unwrap().unwrap().args;
+        assert!(!user.iter().any(|a| a == "--uid"), "a user node keeps its own uid: {user:?}");
+        assert!(find_seq(&user, &["--cap-drop", "ALL"]).is_some());
+
+        let offline = Sandbox { read_all: true, paths: vec![entry(Path::new("/"), Access::Write)], network: false, deny_read_globs: vec![] };
+        let full = bwrap_args(&offline, &proj, &as_root, false).unwrap().unwrap().args;
+        assert!(find_seq(&full, &["--unshare-user", "--uid", "65534", "--gid", "65534"]).is_some(), "{full:?}");
+        assert!(find_seq(&full, &["--cap-drop", "ALL"]).is_some());
+    }
+
+    #[test]
+    fn fr_x9l_linux_root_check_reads_the_command_status() {
+        let dropped = "Name:\tcat\nUid:\t65534\t65534\t65534\t65534\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\n";
+        assert_eq!(root_dropped(dropped), Ok(()));
+        assert!(root_dropped(&dropped.replace("Uid:\t65534\t65534", "Uid:\t0\t0")).unwrap_err().contains("uid"));
+        assert!(root_dropped(&dropped.replace("CapBnd:\t0000000000000000", "CapBnd:\t000001ffffffffff")).unwrap_err().contains("CapBnd"));
+        assert!(root_dropped("Name:\tcat\n").is_err(), "missing fields fail closed");
     }
 }

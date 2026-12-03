@@ -249,3 +249,54 @@ fn fr_x9l_linux_registry_follows_the_node_state_dir_not_home() {
     let refused = Bubblewrap::new().wrap(&sandbox, &mut command).unwrap_err();
     assert!(refused.reason.contains("state directory"), "{refused}");
 }
+
+/// Run as root by CI (`sudo`, with `EMBER_TEST_AS_ROOT=1`): a root node's command cannot read a
+/// denied file, still writes its writable entry, and is not root inside. Run as another user it
+/// has nothing to check, unless `EMBER_TEST_AS_ROOT` says it must be root.
+#[test]
+fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
+    // SAFETY: geteuid has no preconditions.
+    let is_root = unsafe { libc::geteuid() } == 0;
+    if !is_root {
+        assert!(std::env::var_os("EMBER_TEST_AS_ROOT").is_none(), "EMBER_TEST_AS_ROOT is set but this test is not running as root");
+        return;
+    }
+    let (_dir, root) = scratch();
+    let proj = root.join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    std::fs::write(proj.join("secret.txt"), "top-secret").unwrap();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let sandbox = Sandbox {
+        read_all: true,
+        paths: vec![entry(&proj, Access::Write), entry(&proj.join("secret.txt"), Access::Deny)],
+        network: false,
+        deny_read_globs: vec![],
+    };
+    let run_as_root = |script: &str| -> Output {
+        let mut command =
+            CommandSpec { program: Program::Shell(script.into()), cwd: proj.clone(), env: Default::default(), env_clear: false };
+        let context = RunContext { terminal: false, state_dir: Some(&state) };
+        match Bubblewrap::new().wrap_run(&sandbox, &mut command, &context) {
+            Ok(_) => {}
+            // A host that cannot drop root refuses with the reason; nothing runs unprotected.
+            Err(refused) => {
+                assert!(refused.reason.contains("root"), "{refused}");
+                panic!("this CI host cannot drop root in the sandbox: {refused}");
+            }
+        }
+        let Program::Argv(argv) = &command.program else { panic!("not wrapped") };
+        assert!(argv.windows(5).any(|w| w == ["--unshare-user", "--uid", "65534", "--gid", "65534"]), "{argv:?}");
+        std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj).output().unwrap()
+    };
+
+    let read = run_as_root("cat secret.txt");
+    let stderr = String::from_utf8_lossy(&read.stderr);
+    assert!(!read.status.success(), "root read a denied file: {}", String::from_utf8_lossy(&read.stdout));
+    assert!(stderr.contains("Permission denied"), "{stderr}");
+
+    let write = run_as_root("echo ok > written.txt && id -u");
+    assert!(write.status.success(), "a root node's command could not write its writable entry: {}", String::from_utf8_lossy(&write.stderr));
+    assert_eq!(std::fs::read_to_string(proj.join("written.txt")).unwrap(), "ok\n");
+    assert_eq!(String::from_utf8_lossy(&write.stdout).trim(), "65534", "the command is not root inside");
+}

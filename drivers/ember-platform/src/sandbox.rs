@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use crate::os::Os;
 use crate::types::CommandSpec;
 
+pub mod seatbelt;
+
 /// How a sandbox entry may be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -91,7 +93,10 @@ pub trait SandboxEnforcer: Send + Sync {
 
 /// The enforcer of this computer's OS.
 pub fn enforcer() -> &'static dyn SandboxEnforcer {
-    &NotBuilt(crate::os::CURRENT)
+    match crate::os::CURRENT {
+        Os::MacOs => &seatbelt::Seatbelt as &'static dyn SandboxEnforcer,
+        _ => &NotBuilt(crate::os::CURRENT),
+    }
 }
 
 /// The enforcer of an OS whose enforcer is not built: every sandbox is [`Unavailable`].

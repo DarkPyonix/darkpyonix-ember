@@ -422,12 +422,11 @@ impl Webviews {
             .cloned()
             .collect();
         for handle in handles {
-            if let Some(r) = self.records.get_mut(&handle) {
-                if r.dirty != dirty {
+            if let Some(r) = self.records.get_mut(&handle)
+                && r.dirty != dirty {
                     r.dirty = dirty;
                     self.ui(WebviewUpdate::Dirty { handle, dirty });
                 }
-            }
         }
     }
 
@@ -732,15 +731,14 @@ impl Webviews {
                 }
             }
             WebviewEvent::ViewVisible { handle, visible } => {
-                if let Some(r) = self.records.get_mut(&handle) {
-                    if r.visible != visible {
+                if let Some(r) = self.records.get_mut(&handle)
+                    && r.visible != visible {
                         r.visible = visible;
                         if !visible && !r.panel.retain_context_when_hidden {
                             r.ready = false;
                         }
                         self.out.push(Out::Rpc(wire::on_did_change_view_visibility(&handle, visible)));
                     }
-                }
             }
             WebviewEvent::Focus { handle, focused } => {
                 if let Some(r) = self.records.get_mut(&handle) {

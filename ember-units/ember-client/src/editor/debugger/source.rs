@@ -128,11 +128,10 @@ fn normalize_path(path: &str) -> String {
             s => parts.push(s.to_owned()),
         }
     }
-    if let Some(first) = parts.first_mut() {
-        if is_drive(first) {
+    if let Some(first) = parts.first_mut()
+        && is_drive(first) {
             first.make_ascii_lowercase();
         }
-    }
     if path.starts_with('/') || parts.first().is_some_and(|p| is_drive(p)) {
         format!("/{}", parts.join("/"))
     } else {
@@ -150,13 +149,12 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
                 out.push(h * 16 + l);
                 i += 3;
                 continue;
             }
-        }
         out.push(b[i]);
         i += 1;
     }

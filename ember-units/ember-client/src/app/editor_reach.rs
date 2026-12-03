@@ -18,7 +18,6 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
-use futures_util::{Sink, Stream};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -261,6 +260,7 @@ pub fn reach_for(server_url: &str) -> TermReach {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::{Sink, Stream};
     use super::*;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -321,15 +321,17 @@ mod tests {
 
     #[tokio::test]
     async fn fr_n9_reads_join_binary_messages_and_end_at_close() {
-        let mut fake = Fake::default();
-        fake.incoming = VecDeque::from([
-            Ok(binary(b"hel")),
-            Ok(Message::Ping(b"p".to_vec().into())),
-            Ok(binary(b"")),
-            Ok(binary(b"lo")),
-            Ok(Message::Close(None)),
-            Ok(binary(b"after close")),
-        ]);
+        let fake = Fake {
+            incoming: VecDeque::from([
+                Ok(binary(b"hel")),
+                Ok(Message::Ping(b"p".to_vec().into())),
+                Ok(binary(b"")),
+                Ok(binary(b"lo")),
+                Ok(Message::Close(None)),
+                Ok(binary(b"after close")),
+            ]),
+            ..Default::default()
+        };
         let mut s = RelayStream::new(fake);
         let mut one = [0u8; 2];
         s.read_exact(&mut one).await.unwrap();
@@ -341,15 +343,19 @@ mod tests {
 
     #[tokio::test]
     async fn fr_n9_a_closed_socket_is_eof_and_text_is_an_error() {
-        let mut fake = Fake::default();
-        fake.incoming = VecDeque::from([Ok(binary(b"x")), Err(WsError::ConnectionClosed)]);
+        let fake = Fake {
+            incoming: VecDeque::from([Ok(binary(b"x")), Err(WsError::ConnectionClosed)]),
+            ..Default::default()
+        };
         let mut s = RelayStream::new(fake);
         let mut all = Vec::new();
         s.read_to_end(&mut all).await.unwrap();
         assert_eq!(all, b"x");
 
-        let mut fake = Fake::default();
-        fake.incoming = VecDeque::from([Ok(Message::text(String::from("no")))]);
+        let fake = Fake {
+            incoming: VecDeque::from([Ok(Message::text(String::from("no")))]),
+            ..Default::default()
+        };
         let mut s = RelayStream::new(fake);
         let e = s.read_to_end(&mut Vec::new()).await.unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);

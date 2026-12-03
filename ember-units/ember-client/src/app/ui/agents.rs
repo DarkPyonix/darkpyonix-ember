@@ -601,7 +601,7 @@ pub fn kpi_mem_total_mb(limits_of_installed: &[Option<u32>]) -> Option<u64> {
 /// `"4 GB"` or `"512 MB"`; whole gigabytes drop the fraction, others keep one decimal.
 pub fn mem_total_label(mb: u64) -> String {
     if mb >= 1024 {
-        if mb % 1024 == 0 {
+        if mb.is_multiple_of(1024) {
             format!("{} GB", mb / 1024)
         } else {
             format!("{:.1} GB", mb as f64 / 1024.0)
@@ -826,7 +826,7 @@ pub fn format_tokens(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -2456,7 +2456,8 @@ mod tests {
         let (put, delete) = profile_changes(&[a.clone(), b], &[b2.clone(), c.clone()]);
         assert_eq!(put, vec![b2, c]);
         assert_eq!(delete, s(&["pf-1"]));
-        assert_eq!(profile_changes(&[a.clone()], &[a]), (vec![], vec![]));
+        let only = [a];
+        assert_eq!(profile_changes(&only, &only), (vec![], vec![]));
     }
 
     #[test]

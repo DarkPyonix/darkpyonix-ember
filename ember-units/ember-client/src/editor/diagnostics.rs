@@ -224,8 +224,8 @@ impl Diagnostics {
             let id = ids.id(IdSpace::Diagnostic, doc, &key);
             live.insert(id.get());
             let mut range = clamp_range(lines, t.range);
-            if range.is_empty() {
-                if let Some(line) = lines.get(range.start.line as usize) {
+            if range.is_empty()
+                && let Some(line) = lines.get(range.start.line as usize) {
                     let len = utf16_len(line);
                     if range.start.col < len {
                         // Widen to cover the next character (2 units for a surrogate pair).
@@ -238,7 +238,6 @@ impl Diagnostics {
                         range.start.col = crate::editor::coords::clamp_col(line, range.start.col - 1);
                     }
                 }
-            }
             self.by_id.insert(id.get(), (doc.to_owned(), range));
             out.push(Decoration {
                 id,
@@ -257,11 +256,10 @@ impl Diagnostics {
 
     /// Look up the range of a diagnostic decoration by its id in `doc`.
     pub fn range_of_id(&self, doc: &str, id: u64, lines: &[String], ids: &mut DecorationIds) -> Option<WidgetRange> {
-        if let Some((d, r)) = self.by_id.get(&id) {
-            if d == doc {
+        if let Some((d, r)) = self.by_id.get(&id)
+            && d == doc {
                 return Some(*r);
             }
-        }
         let mut seen: HashMap<String, u32> = HashMap::new();
         for (owner, t) in self.markers(doc) {
             let m = &t.marker;

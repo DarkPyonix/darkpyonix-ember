@@ -925,7 +925,7 @@ mod tests {
     }
 
     fn composed_text(f: fn()) -> String {
-        let mut host = Host::new(move || Box::new(Recomposer::new(move || f())));
+        let mut host = Host::new(move || Box::new(Recomposer::new(f)));
         let batch = compose_rust::protocol::decode_batch(host.rebuild().expect("rebuild")).expect("decode");
         batch.iter().map(|m| format!("{m:?}")).collect()
     }
@@ -968,19 +968,17 @@ mod tests {
         use compose_rust::PropertyKind;
         let mut target_nodes = Vec::new();
         for m in batch {
-            if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m {
-                if s.starts_with(prefix) {
+            if let Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } = m
+                && s.starts_with(prefix) {
                     target_nodes.push(*node_id);
                 }
-            }
         }
         for node_id in target_nodes {
             for m in batch {
-                if let Mutation::SetProp { node_id: nid, property: PropertyKind::MaxLines, value: PropertyValue::Integer(n) } = m {
-                    if *nid == node_id && *n == 1 {
+                if let Mutation::SetProp { node_id: nid, property: PropertyKind::MaxLines, value: PropertyValue::Integer(n) } = m
+                    && *nid == node_id && *n == 1 {
                         return true;
                     }
-                }
             }
         }
         false

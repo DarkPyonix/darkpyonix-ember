@@ -215,7 +215,7 @@ pub fn request_usage_summary() {
     s.spawn(async move { fetch_usage_summary(s).await });
 }
 
-use crate::app::ui::github_card::{should_fetch_github, should_poll_github, GITHUB_MIN_GAP};
+use crate::app::ui::github_card::{should_fetch_github, GITHUB_MIN_GAP};
 static GITHUB_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 #[cfg(test)]
 static GITHUB_REQUEST_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -392,11 +392,10 @@ pub fn request_computer_load() {
         *asked = Some(std::time::Instant::now());
         first
     };
-    if first {
-        if let Some(s) = crate::app::services::try_services() {
+    if first
+        && let Some(s) = crate::app::services::try_services() {
             s.spawn(async move { fetch_computer_load(s).await });
         }
-    }
 }
 
 async fn fetch_computer_load(s: &'static Services) {
@@ -541,11 +540,10 @@ pub async fn refresh_agent_settings(s: &'static Services) {
     let defaults = s.client.api().agent_defaults().await.ok();
     let settings = s.client.api().agent_settings().await.ok();
     let profiles = s.client.api().agent_profiles().await.ok();
-    if let Some(ref d) = defaults {
-        if s.ui.live.agent_defaults.get_untracked() != *d {
+    if let Some(ref d) = defaults
+        && s.ui.live.agent_defaults.get_untracked() != *d {
             s.ui.live.agent_defaults.set(d.clone());
         }
-    }
     if defaults.is_some() || settings.is_some() || profiles.is_some() {
         crate::app::ui::cr::agents::sync_from_server(defaults.as_ref(), settings.as_ref(), profiles.as_deref());
     }
@@ -581,13 +579,12 @@ async fn refresh_slow(s: &'static Services, first: bool) {
     }
     // Computers: list at once without probing so the list renders before reachability is
     // known (FR-L3), then probe and update in place.
-    if first {
-        if let Ok(list) = s.client.api().computers(false).await {
+    if first
+        && let Ok(list) = s.client.api().computers(false).await {
             crate::app::ui::files_service::note_computers(&list);
             let merged = s.client.read(|st| merge_computers(st.computers(), &list));
             s.client.apply(Input::ComputersLoaded(merged));
         }
-    }
     // Every slow round: a switch or activity push missed while disconnected is caught here.
     fetch_placements(s).await;
     fetch_activities(s).await;
@@ -696,6 +693,7 @@ fn moved<T>(r: Result<T, crate::core::api::ProjectPatchError>) -> bool {
 #[cfg(test)]
 mod github_poll_tests {
     use super::*;
+    use crate::app::ui::github_card::should_poll_github;
 
     #[test]
     fn fr_g13_github_poll_only_on_home() {

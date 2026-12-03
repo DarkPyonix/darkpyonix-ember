@@ -97,7 +97,7 @@ async fn fr_x9m_a_job_outlives_its_event_stream_and_reports_completion() {
     let f = start().await;
     within(async {
         // Subscribe, start a job, then drop the subscription mid-job (the server moved away).
-        let mut events = f.client.node_events(0).await.unwrap();
+        let mut events = f.client.node_events(None, 0).await.unwrap();
         let job = f
             .client
             .job_start(shell("echo building; sleep 1; echo done; exit 4", &f.root, Some("session-1")))
@@ -120,7 +120,7 @@ async fn fr_x9m_a_job_outlives_its_event_stream_and_reports_completion() {
 
         // Subscribe again later and receive the completion that happened while away.
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let mut events = f.client.node_events(last_seen).await.unwrap();
+        let mut events = f.client.node_events(Some(&started.boot_id), last_seen).await.unwrap();
         let finished = next_event(&mut events).await;
         assert!(finished.seq > last_seen);
         assert_eq!(finished.boot_id, started.boot_id);
@@ -151,7 +151,7 @@ async fn fr_x9m_a_job_outlives_its_event_stream_and_reports_completion() {
 async fn fr_x9m_a_running_job_is_killed_and_its_end_is_streamed() {
     let f = start().await;
     within(async {
-        let mut events = f.client.node_events(0).await.unwrap();
+        let mut events = f.client.node_events(None, 0).await.unwrap();
         let job = f.client.job_start(shell("sleep 30", &f.root, None)).await.unwrap();
         // A running job cannot be removed.
         assert_eq!(code(f.client.job_remove(&job.id).await), RefusalCode::Conflict);
@@ -166,6 +166,35 @@ async fn fr_x9m_a_running_job_is_killed_and_its_end_is_streamed() {
             }
         }
         f.client.job_remove(&job.id).await.unwrap();
+    })
+    .await;
+}
+
+// An `after` names the run it counts in: with the node's own boot_id it holds, with another one
+// (the node restarted since) the stream starts at the node's first event, so nothing is skipped.
+#[tokio::test]
+async fn fr_x9m_an_after_from_another_boot_id_starts_at_the_first_event() {
+    let f = start().await;
+    within(async {
+        let mut events = f.client.node_events(None, 0).await.unwrap();
+        let job = f.client.job_start(shell("sleep 30", &f.root, None)).await.unwrap();
+        let started = next_event(&mut events).await;
+        assert_eq!(started.seq, 1);
+        drop(events);
+
+        let mut same_run = f.client.node_events(Some(&started.boot_id), 1000).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), same_run.next()).await.is_err(),
+            "an after beyond every held event of this run sends nothing"
+        );
+        drop(same_run);
+
+        let mut other_run = f.client.node_events(Some("another-run"), 1000).await.unwrap();
+        let first = next_event(&mut other_run).await;
+        assert_eq!((first.seq, first.boot_id.as_str()), (1, started.boot_id.as_str()));
+        assert!(matches!(&first.kind, Some(node_event::Kind::JobStarted(j)) if j.id == job.id), "{first:?}");
+        other_run.cancel().await.unwrap();
+        f.client.job_kill(&job.id, 0).await.unwrap();
     })
     .await;
 }
@@ -190,7 +219,7 @@ async fn fr_x9m_job_work_refusals() {
 async fn fr_x9m_terminal_start_and_finish_are_node_events() {
     let f = start().await;
     within(async {
-        let mut events = f.client.node_events(0).await.unwrap();
+        let mut events = f.client.node_events(None, 0).await.unwrap();
         let create = TermCreate {
             program: Some(term_create::Program::Argv(Argv { args: vec!["/bin/sh".into()] })),
             cwd: f.root.display().to_string(),

@@ -14,7 +14,7 @@ use axum::Router;
 use ember_network::work::client::WorkClient;
 use ember_network::work::{
     input, job_info, job_start, node_event, output, refused, work as kind, Argv, ExitStatus, Inputs, JobDetail, JobFinished, JobInfo,
-    JobInfoList, JobStart, JobState, NodeEvent, Output, Outputs, RefusalCode, Work, WorkHandler,
+    JobInfoList, JobStart, JobState, NodeDescription, NodeEvent, Output, Outputs, RefusalCode, Work, WorkHandler,
 };
 use ember_server::a2a::report::ReportTimes;
 use ember_server::a2a::{A2a, A2aConfig, A2aStore};
@@ -40,6 +40,10 @@ struct NodeState {
     events: Vec<NodeEvent>,
     started: Vec<JobStart>,
     afters: Vec<u64>,
+    /// The `boot_id` each subscription named, in order.
+    boots: Vec<Option<String>>,
+    /// `std::env::consts::OS` of the node, as its description gives it.
+    os: String,
     next_id: u32,
 }
 
@@ -59,7 +63,7 @@ fn out(kind: output::Kind) -> Output {
 
 impl FakeNode {
     fn new() -> FakeNode {
-        let state = NodeState { boot: "boot-1".into(), ..Default::default() };
+        let state = NodeState { boot: "boot-1".into(), os: "linux".into(), ..Default::default() };
         FakeNode(Arc::new(NodeInner {
             state: Mutex::new(state),
             live: broadcast::channel(256).0,
@@ -111,6 +115,14 @@ impl FakeNode {
         self.0.refuse_events.store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
 
+    fn set_os(&self, os: &str) {
+        self.0.state.lock().unwrap().os = os.to_string();
+    }
+
+    fn boots(&self) -> Vec<Option<String>> {
+        self.0.state.lock().unwrap().boots.clone()
+    }
+
     fn afters(&self) -> Vec<u64> {
         self.0.state.lock().unwrap().afters.clone()
     }
@@ -151,13 +163,19 @@ impl FakeNode {
         out(output::Kind::Job(info))
     }
 
-    async fn events(self, after: u64, mut inputs: Inputs, mut outputs: Outputs) {
+    /// `NodeEvents` as FR-X9m says: an `after` counted in another run starts at the first event.
+    async fn events(self, after: u64, boot_id: Option<String>, mut inputs: Inputs, mut outputs: Outputs) {
         let mut live = self.0.live.subscribe();
         let mut ends = self.0.ends.subscribe();
-        let history: Vec<NodeEvent> = {
+        let (after, history): (u64, Vec<NodeEvent>) = {
             let mut st = self.0.state.lock().unwrap();
             st.afters.push(after);
-            st.events.iter().filter(|e| e.boot_id == st.boot && e.seq > after).cloned().collect()
+            st.boots.push(boot_id.clone());
+            let after = match boot_id {
+                Some(b) if b != st.boot => 0,
+                _ => after,
+            };
+            (after, st.events.iter().filter(|e| e.boot_id == st.boot && e.seq > after).cloned().collect())
         };
         let mut last = after;
         for e in history {
@@ -212,7 +230,11 @@ impl WorkHandler for FakeNode {
                         None => refused(RefusalCode::NotFound, "no such job"),
                     }
                 }
-                Some(kind::Kind::NodeEvents(n)) => return node.events(n.after, inputs, outputs).await,
+                Some(kind::Kind::NodeEvents(n)) => return node.events(n.after, n.boot_id, inputs, outputs).await,
+                Some(kind::Kind::Describe(_)) => {
+                    let os = node.0.state.lock().unwrap().os.clone();
+                    out(output::Kind::Description(NodeDescription { versions: vec!["ember.work.v1".into()], os, ..Default::default() }))
+                }
                 _ => refused(RefusalCode::UnknownKind, "not a job kind"),
             };
             let _ = outputs.send(&answer).await;
@@ -631,4 +653,66 @@ async fn fr_x4_job_start_refusals() {
     let (st, v) = call(&w, Some(&token), "POST", Some(json!({ "command": "make", "cwd": "/forbidden" }))).await;
     assert_eq!((st, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{v}");
     assert!(w.jobs.list(&s).unwrap().is_empty(), "a refused job is not recorded");
+}
+
+// FR-X4 (4a): after a node restart, a job of the new run whose end has a seq below the stored one
+// is reported once and at once: the subscription names the stored boot_id, so the restarted node
+// starts at its first event. The reconcile interval is 30 s here, so a report through it would
+// time out.
+#[tokio::test]
+async fn fr_x4_a_node_restart_with_a_new_boot_id_is_followed_from_its_first_event() {
+    let w = world();
+    let s = session(&w, "restarted").await;
+    let node = w.computers.node("pi-a");
+    let first = start_job(&w, &s, json!({ "command": "make one" })).await;
+    let second = start_job(&w, &s, json!({ "command": "make two" })).await;
+    subscribed(&w, "pi-a", 0).await;
+    node.finish(&first, Some(0), None, "one\n");
+    wait_for("the first report", || job_reports(&w, &s).len() == 1).await;
+    wait_for("seq 3 of the first run to be stored", || {
+        w.a2a.store().job_event_offset("pi-a").unwrap() == Some(("boot-1".into(), 3))
+    })
+    .await;
+
+    // The node restarts: the second job ends with the old run and is reported lost.
+    node.restart();
+    wait_for("the lost report", || job_reports(&w, &s).iter().any(|r| r.contains(&format!("Job {second} ")) && r.contains("is lost"))).await;
+
+    // With no open job left the follower ends; the next job starts a new one, which subscribes
+    // from the stored boot-1 seq 3. The new run's job starts at seq 1 and ends at seq 2, both below.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let before = node.afters().len();
+    let third = start_job(&w, &s, json!({ "command": "make three" })).await;
+    subscribed(&w, "pi-a", before).await;
+    assert_eq!(node.afters().last(), Some(&3));
+    assert_eq!(node.boots().last().cloned().flatten().as_deref(), Some("boot-1"), "the subscription names the stored run");
+    wait_for("the new run's first event to be handled", || {
+        w.a2a.store().job_event_offset("pi-a").unwrap() == Some(("boot-1-again".into(), 1))
+    })
+    .await;
+    node.finish(&third, Some(7), None, "three\n");
+    assert_eq!(node.last_seq(), 2);
+    wait_for("the third report", || job_reports(&w, &s).iter().any(|r| r.contains(&format!("Job {third} ")))).await;
+    tokio::time::sleep(SETTLE * 4).await;
+    let got = job_reports(&w, &s);
+    assert_eq!(got.iter().filter(|r| r.contains(&format!("Job {third} "))).count(), 1, "{got:?}");
+    assert!(got.iter().any(|r| r.contains(&format!("Job {third} on computer pi-a box exited with status 7."))), "{got:?}");
+    assert_eq!(got.len(), 3, "{got:?}");
+}
+
+// FR-X4 (8): a Windows node's path is judged by the node's OS, not the server's: `C:\work` is sent
+// unchanged and a relative directory is joined to the session directory with `\`.
+#[tokio::test]
+async fn fr_x4_a_windows_node_path_is_judged_by_the_node_os() {
+    let w = world();
+    let s = session(&w, "windows").await;
+    w.computers.node("pi-w").set_os("windows");
+    w.computers.move_session(&s, "pi-w");
+    start_job(&w, &s, json!({ "command": "msbuild", "cwd": r"C:\work" })).await;
+    start_job(&w, &s, json!({ "command": "msbuild", "cwd": "build" })).await;
+    let started = w.computers.node("pi-w").started();
+    assert_eq!(started[0].cwd, r"C:\work");
+    let base = std::env::temp_dir().to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+    assert_eq!(started[1].cwd, format!("{base}\\build"));
+    assert!(w.computers.node("pi-a").started().is_empty());
 }

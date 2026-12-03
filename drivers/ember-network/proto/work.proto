@@ -1215,6 +1215,10 @@ message JobRemove {
 // each new one. Replaces the /events WebSocket.
 message NodeEvents {
   uint64 after = 1;
+  // The run after counts in: the boot_id of the event that gave after. When it is set and is not
+  // the node's current boot_id, the node restarted since, so after is ignored and the stream
+  // starts at the first event the node holds.
+  optional string boot_id = 2;
 }
 
 message NodeEvent {

@@ -19,7 +19,6 @@
 pub mod api;
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -167,6 +166,29 @@ fn tail_end(text: &str, max: usize) -> &str {
     &text[start..]
 }
 
+/// True when `path` is absolute on a node whose `std::env::consts::OS` is `os`: on Windows a drive
+/// path (`C:\work`, `C:/work`) or a UNC path (`\\host\share`), elsewhere a path starting with `/`.
+pub fn node_path_is_absolute(os: &str, path: &str) -> bool {
+    if os == "windows" {
+        let b = path.as_bytes();
+        let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
+        drive || path.starts_with("\\\\") || path.starts_with("//")
+    } else {
+        path.starts_with('/')
+    }
+}
+
+/// The job directory for `given` on a node whose OS is `os`: `given` when the node reads it as
+/// absolute, else joined to the session directory `base` with the node's separator.
+pub fn node_path(os: &str, base: &str, given: &str) -> String {
+    if node_path_is_absolute(os, given) {
+        return given.to_string();
+    }
+    let sep = if os == "windows" { '\\' } else { '/' };
+    let base = base.trim_end_matches(|c| c == '/' || (os == "windows" && c == '\\'));
+    format!("{base}{sep}{given}")
+}
+
 fn end_of(info: &JobInfo) -> Option<JobEnd> {
     let exit = info.exit.as_ref();
     match JobState::try_from(info.state).unwrap_or(JobState::Unspecified) {
@@ -232,17 +254,20 @@ impl SessionJobs {
             (Some(_), Some(_)) => return Err(JobError::BadRequest("give command or argv, not both".into())),
             _ => return Err(JobError::BadRequest("give a command or an argv that names a program".into())),
         };
-        let cwd = match new.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-            None => rec.cwd.clone(),
-            Some(c) if Path::new(c).is_absolute() => c.to_string(),
-            Some(c) => Path::new(&rec.cwd).join(c).to_string_lossy().into_owned(),
-        };
         let label = new.label.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("session {session}"));
         let (computer, computer_name) = self.computers.current(session).map_err(|e| JobError::Other(anyhow::anyhow!(e)))?;
         let work = match self.computers.work(&computer) {
             Ok(Some(w)) => w,
             Ok(None) => return Err(JobError::BadRequest(format!("computer {computer} is not registered"))),
             Err(e) => return Err(JobError::Unreachable(computer_name, e)),
+        };
+        let cwd = match new.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            None => rec.cwd.clone(),
+            Some(c) => {
+                // The node's platform reads the path, never this server's.
+                let os = work.describe().await.map_err(|e| JobError::Unreachable(computer_name.clone(), e.to_string()))?.os;
+                node_path(&os, &rec.cwd, c)
+            }
         };
         let start = JobStart {
             program: Some(program),
@@ -320,7 +345,10 @@ impl SessionJobs {
                 }
             };
             let after = self.a2a.store().job_event_offset(&computer).ok().flatten();
-            let mut stream = match work.node_events(after.as_ref().map(|(_, s)| *s).unwrap_or(0)).await {
+            // The stored boot_id names the run the seq counts in: a node that restarted since
+            // starts the stream at its first event (FR-X9m).
+            let resume = after.as_ref().map(|(boot, seq)| (boot.as_str(), *seq));
+            let mut stream = match work.node_events(resume.map(|(b, _)| b), resume.map_or(0, |(_, s)| s)).await {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::debug!(computer = %computer, "subscribing to node events failed: {e}");
@@ -463,6 +491,20 @@ mod tests {
             output_bytes: bytes,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn fr_x4_node_paths_follow_the_node_os() {
+        for abs in [r"C:\work", "C:/work", r"\\host\share\w", "d:\\"] {
+            assert!(node_path_is_absolute("windows", abs), "{abs}");
+            assert_eq!(node_path("windows", r"C:\proj", abs), abs);
+            assert!(!node_path_is_absolute("linux", abs), "{abs} on linux");
+        }
+        assert_eq!(node_path("windows", r"C:\proj\", "build"), r"C:\proj\build");
+        assert!(!node_path_is_absolute("windows", "/work") && !node_path_is_absolute("windows", "C:work"));
+        assert_eq!(node_path("linux", "/w/acme", "/srv/x"), "/srv/x");
+        assert_eq!(node_path("macos", "/w/acme/", "build"), "/w/acme/build");
+        assert_eq!(node_path("linux", "/w/acme", r"C:\work"), r"/w/acme/C:\work");
     }
 
     #[test]

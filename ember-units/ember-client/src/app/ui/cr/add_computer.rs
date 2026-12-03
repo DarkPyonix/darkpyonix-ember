@@ -215,7 +215,7 @@ impl AddUi {
     fn back_to_list(&self) {
         self.reset_flow();
         if !self.sample() {
-            load_devices(self.devices.clone());
+            load_devices(self.devices);
         }
         load_link(self);
     }
@@ -254,7 +254,7 @@ impl AddUi {
         if r.is_ok() {
             refresh_computers();
             if !self.review && services().demo.is_none() {
-                load_devices(self.devices.clone());
+                load_devices(self.devices);
             }
             if !current {
                 notice::post(flow::ADDED_NOTICE.to_string());
@@ -357,7 +357,7 @@ fn load_link(ui: &AddUi) {
         ui.link.set(hl::demo_link_state());
         return;
     }
-    let state = ui.link.clone();
+    let state = ui.link;
     state.set(LinkState::Loading);
     run_shared(async move { services().client.api().hub_status().await }, move |r| state.set(hl::link_state(r, false)));
 }
@@ -818,7 +818,7 @@ fn PeerBody(ui: &AddUi) {
     let muted = Some(paint(p.muted));
     let red = Some(paint(p.red.strong));
     Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (n, f) = (ui.name.clone(), ui.failure.clone());
+    let (n, f) = (ui.name, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: "예: 연구실 컴퓨터".to_string(),
@@ -834,7 +834,7 @@ fn PeerBody(ui: &AddUi) {
         Label(e, Fs::Xs, Weight::Regular, red, None);
     }
     Label(PEER_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (t, f) = (ui.peer.clone(), ui.failure.clone());
+    let (t, f) = (ui.peer, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: PEER_PLACEHOLDER.to_string(),
@@ -851,7 +851,7 @@ fn PeerBody(ui: &AddUi) {
         Label(e, Fs::Xs, Weight::Regular, red, None);
     }
     Label(ADDRS_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (a, f) = (ui.addrs.clone(), ui.failure.clone());
+    let (a, f) = (ui.addrs, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: ADDRS_PLACEHOLDER.to_string(),
@@ -890,7 +890,7 @@ fn HubPickBody(ui: &AddUi, endpoint_id: &str, hub_name: &str) {
     KV("허브 이름", hub_name);
     KV("peer id", endpoint_id);
     Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (n, f) = (ui.name.clone(), ui.failure.clone());
+    let (n, f) = (ui.name, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: hub_name.to_string(),
@@ -1167,7 +1167,7 @@ fn HubBody(ui: &AddUi, view: &HubView) {
 fn LinkNameBody(ui: &AddUi) {
     let p = ember_theme().palette;
     Label(hl::LINK_NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (n, f) = (ui.link_name.clone(), ui.failure.clone());
+    let (n, f) = (ui.link_name, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: hl::LINK_NAME_PLACEHOLDER.to_string(),
@@ -1241,7 +1241,7 @@ fn LinkWaitingBody(ui: &AddUi, w: &LinkWaiting) {
 fn CodeEntryBody(ui: &AddUi) {
     let p = ember_theme().palette;
     Label(hl::CODE_ENTRY_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (c, f) = (ui.code.clone(), ui.failure.clone());
+    let (c, f) = (ui.code, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: hl::CODE_PLACEHOLDER.to_string(),

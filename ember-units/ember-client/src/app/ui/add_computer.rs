@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn fr_c2_owner_adds_a_computer_by_peer_id() {
         // A wrapped or upper-case paste is cleaned to the form the server reads.
-        let wrapped = format!("  {}\n{}  ", &PEER[..40].to_ascii_uppercase(), &PEER[40..]);
+        let wrapped = format!("  {}\n{}  ", PEER[..40].to_ascii_uppercase(), &PEER[40..]);
         assert_eq!(validate_peer_id(&wrapped), Ok(PEER.to_string()));
         assert_eq!(validate_peer_id(" \n"), Err(PEER_EMPTY));
         assert_eq!(validate_peer_id(&PEER[..63]), Err(PEER_BAD));

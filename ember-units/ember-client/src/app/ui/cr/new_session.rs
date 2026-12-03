@@ -120,14 +120,13 @@ pub fn resolve_initial_selection(
         {
             sel = sel.with_option(*found);
         }
-    } else if let Some(effort) = last.effort.as_deref() {
-        if let Some(found) = cat
+    } else if let Some(effort) = last.effort.as_deref()
+        && let Some(found) = cat
             .iter()
             .find(|o| o.harness == harness && o.model == sel.option.model && o.effort == Some(effort))
         {
             sel = sel.with_option(*found);
         }
-    }
     if let Some(mode) = last.mode.as_deref().and_then(PermMode::from_key) {
         sel = sel.with_mode(mode);
     }
@@ -307,7 +306,7 @@ fn NewSessionForm(preset: &str) {
         .or_else(|| services().client.read(|s| model::latest_cwd(s, &effective_project)))
         .unwrap_or_default();
     {
-        let (cwd, field, given, new_default) = (cwd.clone(), cwd_field.clone(), cwd_default.clone(), default_cwd.clone());
+        let (cwd, field, given, new_default) = (cwd, cwd_field.clone(), cwd_default, default_cwd.clone());
         launched_effect(default_cwd.clone(), move || async move {
             if let Some(folder) = folder_for_new_default(&cwd.get_untracked(), &given.get_untracked(), &new_default) {
                 field.set_text(&folder);
@@ -327,7 +326,7 @@ fn NewSessionForm(preset: &str) {
     );
 
     let close = {
-        let (open, busy) = (ui.new_session.clone(), busy.clone());
+        let (open, busy) = (ui.new_session, busy);
         move || {
             if !busy.get_untracked() {
                 open.set(None);
@@ -337,7 +336,7 @@ fn NewSessionForm(preset: &str) {
 
     let start = {
         let computers = computers.clone();
-        let (ui, busy, title) = (ui.clone(), busy.clone(), title.clone());
+        let (ui, busy, title) = (ui.clone(), busy, title);
         let (effective_project, cwd_value) = (effective_project.clone(), cwd_value.clone());
         move || {
             if !can_start {
@@ -356,7 +355,7 @@ fn NewSessionForm(preset: &str) {
                 computer_id.clone(),
             );
             let project_name = effective_project.clone();
-            let (ui, busy) = (ui.clone(), busy.clone());
+            let (ui, busy) = (ui.clone(), busy);
             run_shared(
                 async move {
                     let s = services();
@@ -401,7 +400,7 @@ fn NewSessionForm(preset: &str) {
         super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, 60.0 + 65.0)
             .min(900.0)
     };
-    EmberSheet("새 세션", true, close.clone(), None, || {
+    EmberSheet("새 세션", true, close, None, || {
         // A long form on a short window scrolls inside the dialog.
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().height(body_height), {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
@@ -409,10 +408,10 @@ fn NewSessionForm(preset: &str) {
                     let (options, projects) = (project_options.clone(), projects.clone());
                     let (ui, project, option, mode, computer) = (
                         ui.clone(),
-                        project.clone(),
-                        option.clone(),
-                        mode.clone(),
-                        computer.clone(),
+                        project,
+                        option,
+                        mode,
+                        computer,
                     );
                     Select(
                         &project_options[project_index.min(project_options.len() - 1)],
@@ -438,7 +437,7 @@ fn NewSessionForm(preset: &str) {
                 });
                 if creating_project {
                     Field("프로젝트 이름", || {
-                        let v = new_project.clone();
+                        let v = new_project;
                         EmberField(FieldOptions {
                             fill_max_width: true,
                             placeholder: "my-project".to_string(),
@@ -448,12 +447,11 @@ fn NewSessionForm(preset: &str) {
                     });
                 }
                 Field("대화 종류", || {
-                    let chat_mode = chat_mode.clone();
                     super::components::ChatToggle(chat_mode_now, move || chat_mode.set(chat_mode.get_untracked().toggled()));
                     Label(CHAT_MODE_HINT, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
                 });
                 Field("컴퓨터의 폴더", || {
-                    let v = cwd.clone();
+                    let v = cwd;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "/path/to/project".to_string(),
@@ -464,7 +462,7 @@ fn NewSessionForm(preset: &str) {
                     });
                 });
                 Field("제목 (선택)", || {
-                    let v = title.clone();
+                    let v = title;
                     EmberField(FieldOptions {
                         fill_max_width: true,
                         placeholder: "새 대화".to_string(),
@@ -473,7 +471,7 @@ fn NewSessionForm(preset: &str) {
                     });
                 });
                 Field("하네스와 모델", || {
-                    let (choices, option, mode) = (models.clone(), option.clone(), mode.clone());
+                    let (choices, option, mode) = (models.clone(), option, mode);
                     NamedSelect(
                         "하네스와 모델",
                         &model_labels[model_index.min(model_labels.len().saturating_sub(1))],
@@ -496,7 +494,7 @@ fn NewSessionForm(preset: &str) {
                     );
                 });
                 Field("권한 모드", || {
-                    let (choices, mode) = (modes.to_vec(), mode.clone());
+                    let (choices, mode) = (modes.to_vec(), mode);
                     NamedSelect(
                         "권한 모드",
                         &mode_labels[mode_index.min(mode_labels.len().saturating_sub(1))],
@@ -523,7 +521,7 @@ fn NewSessionForm(preset: &str) {
                     );
                 });
                 Field("컴퓨터", || {
-                    let (choices, computer) = (computers.clone(), computer.clone());
+                    let (choices, computer) = (computers.clone(), computer);
                     let labels: Vec<String> = computers.iter().map(|c| c.label.clone()).collect();
                     Select(
                         &labels[computer_index.min(labels.len() - 1)],
@@ -539,7 +537,7 @@ fn NewSessionForm(preset: &str) {
             if busy.get() {
                 { use ::compose_rust::ui::IndeterminateProgressIndicator; IndeterminateProgressIndicator!(circular = true, modifier = Modifier::new().size(18.0, 18.0)) };
             }
-            AppButton("취소", None, ButtonKind::Default, true, !busy.get(), false, close.clone());
+            AppButton("취소", None, ButtonKind::Default, true, !busy.get(), false, close);
             AppButton("만들기", None, ButtonKind::Primary, true, can_start, false, start);
         });
     });

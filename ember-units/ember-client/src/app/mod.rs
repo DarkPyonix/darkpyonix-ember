@@ -318,16 +318,15 @@ pub(crate) fn shutdown() -> i32 {
     let _guard = services::prefs_write_lock();
     let prefs = s.ui.prefs.get_untracked();
     let path = s.config.prefs_path();
-    let code = flush_before_exit(path.as_deref(), &prefs, || {
+    
+    flush_before_exit(path.as_deref(), &prefs, || {
         // Demo data is never written to the cache.
-        if s.demo.is_none() {
-            if let Err(e) = s.rt.block_on(s.client.flush_cache()) {
+        if s.demo.is_none()
+            && let Err(e) = s.rt.block_on(s.client.flush_cache()) {
                 tracing::warn!("final cache write failed: {e}");
             }
-        }
         s.client.stop();
-    });
-    code
+    })
 }
 
 fn flush_before_exit(
@@ -335,11 +334,10 @@ fn flush_before_exit(
     prefs: &prefs::Prefs,
     flush_cache: impl FnOnce(),
 ) -> i32 {
-    if let Some(path) = path {
-        if let Err(e) = prefs::save(path, prefs) {
+    if let Some(path) = path
+        && let Err(e) = prefs::save(path, prefs) {
             tracing::warn!("could not save prefs to {}: {e}", path.display());
         }
-    }
     flush_cache();
     0
 }
@@ -412,8 +410,10 @@ mod shutdown_tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(scratch).unwrap();
         let path = dir.path().join("prefs.json");
-        let mut prefs = crate::app::prefs::Prefs::default();
-        prefs.keymap = crate::app::ui::keymap::Keymap::JetBrains;
+        let mut prefs = crate::app::prefs::Prefs {
+            keymap: crate::app::ui::keymap::Keymap::JetBrains,
+            ..Default::default()
+        };
         prefs.set_ide_target("ember", crate::app::ide::IdeKind::VsCode);
         let mut cache_flushed = false;
         let code = super::flush_before_exit(Some(&path), &prefs, || {

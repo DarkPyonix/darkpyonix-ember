@@ -9,9 +9,6 @@
 
 #![allow(non_snake_case)]
 
-#![allow(non_snake_case)]
-
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, TextOverflow, TypeRole};
 use crate::core::LauncherStatus;
@@ -89,15 +86,15 @@ pub fn StatusIndicator(status: LauncherStatus) {
     { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Xs, alignment = Alignment::CenterStart, content = || match status {
         LauncherStatus::Running => {
             Spinner(12.0);
-            Txt(&label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
+            Txt(label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
         }
-        LauncherStatus::WaitingForApproval => Badge(&label, Tone::Warning),
+        LauncherStatus::WaitingForApproval => Badge(label, Tone::Warning),
         LauncherStatus::FinishedUnread => {
             Dot(Tone::Accent);
-            Txt(&label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
+            Txt(label, TypeRole::Caption, Some(Paint::Role(ColorRole::Primary)), None, None, None, None);
         }
-        LauncherStatus::Failed => Badge(&label, Tone::Error),
-        _ => Txt(&label, TypeRole::Caption, Some(Paint::Role(ColorRole::OnSurfaceVariant)), None, None, None, None),
+        LauncherStatus::Failed => Badge(label, Tone::Error),
+        _ => Txt(label, TypeRole::Caption, Some(Paint::Role(ColorRole::OnSurfaceVariant)), None, None, None, None),
     }) };
 }
 
@@ -234,12 +231,11 @@ pub fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
     };
 
     for line in text.lines() {
-        if let Some(ref mut state) = fence {
-            if !is_closing_fence(line, state.ch, state.len) {
+        if let Some(ref mut state) = fence
+            && !is_closing_fence(line, state.ch, state.len) {
                 state.lines.push(line);
                 continue;
             }
-        }
         if let Some(done) = fence.take() {
             blocks.push(MdBlock::Code { lang: done.lang, code: done.lines.join("\n") });
             continue;
@@ -425,7 +421,7 @@ mod tests {
                 matches!(m, Mutation::SetProp { value: PropertyValue::String(t), .. } if *t == s)
             })
         };
-        assert!(has(&want) && has("cargo test") && has("hi"), "{batch:?}");
+        assert!(has(want) && has("cargo test") && has("hi"), "{batch:?}");
     }
 
     #[test]

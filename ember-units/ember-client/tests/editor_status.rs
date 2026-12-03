@@ -133,7 +133,7 @@ fn fr_l31_7_language_picker_opens_on_the_current_language() {
     let mut languages: Vec<LanguageInfo> =
         (0..80).map(|i| LanguageInfo { id: format!("lang{i:02}"), name: format!("Aa {i:02}") }).collect();
     languages.push(LanguageInfo { id: "json".into(), name: "JSON".into() });
-    languages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    languages.sort_by_key(|a| a.name.to_lowercase());
     let f = fmt(Eol::Lf, Encoding::Utf8, "json", "JSON");
     let items = picker_items(Mode::Language, Some(&f), &languages);
     let sel = initial_selection(Mode::Language, Some(&f), &languages);
@@ -153,7 +153,7 @@ fn fr_l31_7_picker_highlight_follows_the_current_entry_until_moved() {
     let mut later: Vec<LanguageInfo> =
         (0..40).map(|i| LanguageInfo { id: format!("x{i:02}"), name: format!("Handlebars {i:02}") }).collect();
     later.push(LanguageInfo { id: "json".into(), name: "JSON".into() });
-    later.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    later.sort_by_key(|a| a.name.to_lowercase());
     let items = picker_items(Mode::Language, Some(&f), &later);
     let row = resolve_selection(FOLLOW_CURRENT, Mode::Language, Some(&f), &later, items.len());
     assert_eq!(items[row].title, "JSON");

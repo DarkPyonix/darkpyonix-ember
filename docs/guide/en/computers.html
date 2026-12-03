@@ -63,12 +63,15 @@
       are involved. After that, any session can move onto it.
     </p>
     <div class="note">
-      <span class="label">The API, for now</span>
+      <span class="label">In the client</span>
       <p>
-        The client lists computers, assigns them to projects and switches sessions between them,
-        but it cannot add a computer yet. Adding one goes through <code>ember-server</code>'s HTTP
-        API, run on the main server with <code>curl</code>. The routes live under
-        <code>/api</code> and carry no version.
+        The <strong>Add computer</strong> chip at the end of a project's computers opens a sheet
+        that adds a computer in all three ways. <strong>New computer</strong> makes a one-time
+        code. <strong>Add by peer id</strong> takes a name, the node's peer id and, if needed, its
+        transport addresses. Each device of your darkpyonix.dev account that is not a computer yet
+        has <strong>Add as computer</strong>. Each way ends with the computer in the list. Adding a
+        computer is an owner action, so the app asks for owner presence first when it does not
+        have it. The sections below say what the server and the node need for each way.
       </p>
     </div>
 
@@ -138,21 +141,18 @@ EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
         may touch, so a session cannot read or run anything outside them on that computer.
       </li>
       <li>
-        Register the node with its peer id. Add <code>addrs</code>, a list of
-        <code>host:port</code> addresses of the node's transport listener taken from the
-        <code>direct</code> list it printed, when the server cannot find it through the hub:
-<figure class="codeblock" data-copy="Copy" data-copied="Copied">
-  <figcaption>shell, on the main server</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/computers \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop", "peer": "&lt;node peer id&gt;", "addrs": ["192.168.0.20:7000"]}'</span>
-
-curl http://127.0.0.1:8740/api/computers   <span class="c"># each computer, probed for reachability</span></code></pre>
-</figure>
+        In the client, open <strong>Add computer</strong> and choose <strong>Add by peer id</strong>.
+        Enter a name and the node's peer id (the <code>ember node peer id</code> line). When the
+        server cannot find the node through the hub, also enter the <code>ip:port</code>
+        addresses of its transport listener from the <code>direct</code> list it printed,
+        separated by commas. Choose <strong>Add</strong>, and the computer appears in the list
+        with its reachability.
       </li>
     </ol>
     <p>
-      A body with a <code>url</code> or a <code>token</code> is refused.
+      The sheet checks the peer id (64 hex characters) and the addresses before it sends them.
+      When the server refuses, the sheet says why: the peer id is not a device key, a computer
+      with that peer id or that name already exists, or the server runs without the transport.
       <span class="pill partial">Partial</span> The transport is tested on an in-memory network;
       its measurement across real networks (home, office, LTE, symmetric NAT) is pending
       (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/10">#10</a>).
@@ -210,13 +210,14 @@ curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
       <code>ember-node hub status</code> shows the state at any time.
     </p>
     <h3 id="hub-add">3. Add it as a computer</h3>
-    <figure class="codeblock" data-copy="Copy" data-copied="Copied">
-      <figcaption>shell, on the main server</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/hub/devices   <span class="c"># your account's devices, with endpoint_id</span>
-curl -X POST http://127.0.0.1:8740/api/hub/devices/&lt;endpoint_id&gt;/computer \
-  -H <span class="s">'content-type: application/json'</span> \
-  -d <span class="s">'{"name": "laptop"}'</span></code></pre>
-    </figure>
+    <p>
+      In the client, open <strong>Add computer</strong>. It lists your account's devices with
+      their state (this server, registered as a computer, allowed, not registered) and whether the
+      hub sees them online. Choose <strong>Add as computer</strong> on the computer, keep the
+      hub's name or type another, and choose <strong>Add</strong>. The computer appears in the
+      list and the device shows as registered. When the hub is off on the server, or the server
+      is not linked to the account, the sheet says so and adds nothing.
+    </p>
     <p>
       The computer is stored by its peer id alone, and the server resolves its address through
       the hub's directory. The node admits the server by its peer id (in <code>allowed-peers</code>,

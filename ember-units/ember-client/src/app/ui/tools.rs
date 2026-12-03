@@ -12,6 +12,7 @@
 //! read-only view, the project and session lists) are plain functions here, tested without a
 //! renderer. `ui::cr::tools` draws them.
 
+use crate::app::ui::github_card::{CiResult, GithubCard};
 pub use crate::core::api::{
     access_cap, effective_mode, AccessLevel, AccessScope, EffectiveMode, ToolAccess, ToolAccessEdit, ToolEntry, ToolKind,
     ToolMode, ToolsCatalog,
@@ -51,6 +52,17 @@ pub const SESSION_OPEN: &str = "설정";
 /// The conversation top bar's shield button (mockup `data-act="tasheet"`).
 pub const SESSION_TOOLS_BUTTON: &str = "이 세션의 도구 접근";
 pub const OPEN_IN_TOOLS: &str = "도구 화면에서 보기";
+/// The header's primary action and the section heads' add actions (mockup `data-tladd`,
+/// `data-intadd`). The client has no call that registers an integration or an MCP server, so they
+/// are drawn and not pressable (CLI registration comes with the CLI & Skill step, #1242).
+pub const ADD_TOOL: &str = "도구 추가";
+pub const ADD_INTEGRATION: &str = "연동 추가";
+pub const ADD_MCP: &str = "MCP 서버 추가";
+/// The integration card's 규칙 (mockup `data-intmanage`): GitHub's rule is the routine's CI
+/// trigger, so it opens 루틴.
+pub const RULES: &str = "규칙";
+/// The server card's line under its name (mockup `.tl-srv-l`).
+pub const SERVER_SUB: &str = "모든 에이전트 CLI가 여기서 실행됩니다";
 
 /// The section title of a kind (mockup `TL_KIND`).
 pub fn kind_label(kind: ToolKind) -> &'static str {
@@ -145,6 +157,144 @@ pub fn state_pill(kind: ToolKind, state: Option<&str>) -> Option<(&'static str, 
         "busy" => ("연결 중", StateTone::Blue),
         _ => return None,
     })
+}
+
+/// The picture on a tool's tile (mockup `tlGlyph` for an integration, `I("server-stack")` for an
+/// MCP server, `I("cmd")` for a CLI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Git,
+    Calendar,
+    Hash,
+    Chats,
+    Mail,
+    Linear,
+    Globe,
+    ServerStack,
+    Cmd,
+}
+
+pub fn glyph(kind: ToolKind, id: &str) -> Glyph {
+    match kind {
+        ToolKind::McpServer => Glyph::ServerStack,
+        ToolKind::Cli => Glyph::Cmd,
+        ToolKind::Integration => match id.to_ascii_lowercase().as_str() {
+            "github" => Glyph::Git,
+            "calendar" | "google-calendar" | "gcal" => Glyph::Calendar,
+            "slack" => Glyph::Hash,
+            "discord" => Glyph::Chats,
+            "mail" | "gmail" => Glyph::Mail,
+            "linear" => Glyph::Linear,
+            _ => Glyph::Globe,
+        },
+    }
+}
+
+/// An integration card's lines under its name (mockup `.int-acct` and the sync line): the
+/// server's one detail line split at its first ` · `, the account first.
+pub fn detail_lines(detail: Option<&str>) -> Vec<String> {
+    let Some(d) = detail.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Vec::new();
+    };
+    match d.split_once(" · ") {
+        Some((a, rest)) => vec![a.to_string(), rest.to_string()],
+        None => vec![d.to_string()],
+    }
+}
+
+/// The access sheet's line under the tool's name (mockup `tlDraw`: `CLI & Skill · 2.62.0 · 서버에서
+/// 실행`): the kind, then the server's detail line.
+pub fn sheet_subtitle(kind: ToolKind, detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!("{} · {d}", kind_label(kind)),
+        None => kind_label(kind).to_string(),
+    }
+}
+
+/// A section head's line (mockup `tlSecHead`): the integrations count what is connected and what
+/// needs attention before the kind's line (`3개 연결 · 1개 주의 · 외부 신호가 ...`).
+pub fn section_line(kind: ToolKind, rows: &[ToolRow]) -> String {
+    if kind != ToolKind::Integration {
+        return kind_hint(kind).to_string();
+    }
+    let count = |s: &str| rows.iter().filter(|r| r.state.as_deref() == Some(s)).count();
+    let warn = count("warn");
+    let warn = if warn > 0 { format!("{warn}개 주의 · ") } else { String::new() };
+    format!("{}개 연결 · {warn}{}", count("on"), kind_hint(kind))
+}
+
+/// The server card's three numbers (mockup `.tl-srv-k`): the number, its total (drawn small after
+/// a slash) and its label.
+pub fn server_numbers(c: &ToolsCatalog) -> [(String, Option<String>, &'static str); 3] {
+    let on = |v: &[ToolEntry]| v.iter().filter(|t| t.state.as_deref() == Some("on")).count();
+    [
+        (on(&c.integrations).to_string(), Some(c.integrations.len().to_string()), "연동 연결"),
+        (on(&c.mcp_servers).to_string(), Some(c.mcp_servers.len().to_string()), "MCP 사용 가능"),
+        (c.clis.len().to_string(), None, kind_label(ToolKind::Cli)),
+    ]
+}
+
+/// One chip of a tool's access summary (mockup `.tl-c`): a mode with its dot, or the individual
+/// settings (`개별 N`, no mode) when there are any. A zero count is drawn faint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessChip {
+    pub mode: Option<ToolMode>,
+    pub label: String,
+    pub zero: bool,
+}
+
+pub fn access_chips(s: &AccessSummary) -> Vec<AccessChip> {
+    let mut v: Vec<AccessChip> = MODES
+        .iter()
+        .map(|m| AccessChip { mode: Some(*m), label: format!("{} {}", mode_short(*m), s.count(*m)), zero: s.count(*m) == 0 })
+        .collect();
+    if s.exceptions > 0 {
+        v.push(AccessChip { mode: None, label: format!("개별 {}", s.exceptions), zero: false });
+    }
+    v
+}
+
+/// One of the sheet's three summary tiles (mockup `.tl-meta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaTile {
+    pub head: String,
+    pub line: String,
+}
+
+/// 프로젝트 N, 에이전트 N with their explicit settings and unset count, and 세션 N (실제 적용) with
+/// what applies to every session.
+pub fn meta_tiles(a: &ToolAccess, d: &Directory) -> [MetaTile; 3] {
+    [
+        MetaTile {
+            head: format!("{PROJECTS_HEAD} {}", d.projects.len()),
+            line: level_line(d.projects.iter().map(|id| a.projects.get(id).copied())),
+        },
+        MetaTile {
+            head: format!("{AGENTS_HEAD} {}", d.agents.len()),
+            line: level_line(d.agents.iter().map(|g| a.agents.get(g).copied())),
+        },
+        MetaTile { head: format!("{SESSIONS_HEAD} {} (실제 적용)", d.sessions.len()), line: session_summary(a, &d.sessions).line() },
+    ]
+}
+
+/// Whether a metric reads as a number (`6`, `88%`, `100+`) and takes the big type; a word such as
+/// 알 수 없음 takes the smaller one.
+pub fn metric_is_number(v: &str) -> bool {
+    let t = v.trim().trim_end_matches(['%', '+']);
+    !t.is_empty() && t.parse::<f64>().is_ok()
+}
+
+/// The GitHub card's big numbers (mockup `.int-stats`: 열린 PR, 리뷰 대기, CI 통과율), from the
+/// `FR-L35` card. The repository count is in the CI line and the repository rows, so it is left out.
+pub fn github_metrics(card: &GithubCard) -> Vec<(&'static str, String)> {
+    card.kpis.iter().skip(1).cloned().collect()
+}
+
+/// The GitHub card's CI strip (mockup `.int-ci`, `최근 CI 14회 · develop`): the first repository
+/// that has runs, newest first, and its line.
+pub fn ci_strip(card: &GithubCard) -> Option<(Vec<CiResult>, String)> {
+    let r = card.repos.iter().find(|r| r.error.is_none() && !r.ci.is_empty())?;
+    Some((r.ci.clone(), format!("최근 CI {}회 · {}", r.ci.len(), r.name)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -290,6 +440,8 @@ pub struct ToolRow {
     pub name: String,
     pub detail: Option<String>,
     pub pill: Option<(&'static str, StateTone)>,
+    /// The server's `state` (`on`, `warn`, `off`, `busy`), for the section line and an off card.
+    pub state: Option<String>,
     pub access: ToolAccess,
     /// The default mode, as the row's first chip.
     pub default_line: String,
@@ -321,6 +473,7 @@ pub fn row(kind: ToolKind, e: &ToolEntry, dir: &Directory) -> ToolRow {
         name: tool_name(e),
         detail: e.detail.clone(),
         pill: state_pill(kind, e.state.as_deref()),
+        state: e.state.clone(),
         access: e.access.clone(),
         default_line: format!("{DEFAULT_ROW} {}", mode_label(e.access.default)),
         project_exceptions: e.access.projects.iter().map(|(p, m)| (p.clone(), *m)).collect(),
@@ -990,6 +1143,86 @@ mod tests {
     }
 
     #[test]
+    fn fr_l38_tiles_take_the_mockups_glyph_per_tool() {
+        assert_eq!(glyph(ToolKind::Integration, "github"), Glyph::Git);
+        assert_eq!(glyph(ToolKind::Integration, "calendar"), Glyph::Calendar);
+        assert_eq!(glyph(ToolKind::Integration, "slack"), Glyph::Hash);
+        assert_eq!(glyph(ToolKind::Integration, "discord"), Glyph::Chats);
+        assert_eq!(glyph(ToolKind::Integration, "mail"), Glyph::Mail);
+        assert_eq!(glyph(ToolKind::Integration, "linear"), Glyph::Linear);
+        assert_eq!(glyph(ToolKind::Integration, "jira"), Glyph::Globe, "an integration the client does not know");
+        assert_eq!(glyph(ToolKind::McpServer, "github-mcp"), Glyph::ServerStack, "the kind decides, not the id");
+        assert_eq!(glyph(ToolKind::Cli, "gh"), Glyph::Cmd);
+    }
+
+    #[test]
+    fn fr_l38_card_lines_come_from_the_servers_detail() {
+        assert_eq!(detail_lines(Some("DarkPyonix · 1분 전 동기화")), ["DarkPyonix", "1분 전 동기화"]);
+        assert_eq!(detail_lines(Some("연결 안 됨")), ["연결 안 됨"]);
+        assert_eq!(detail_lines(Some("a · b · c")), ["a", "b · c"]);
+        assert!(detail_lines(Some("  ")).is_empty());
+        assert!(detail_lines(None).is_empty());
+        assert_eq!(sheet_subtitle(ToolKind::Cli, Some("2.62.0 · /opt/homebrew/bin/gh")), "서버 CLI · 2.62.0 · /opt/homebrew/bin/gh");
+        assert_eq!(sheet_subtitle(ToolKind::McpServer, None), "MCP 서버");
+    }
+
+    #[test]
+    fn fr_l38_section_line_counts_connected_and_warned_integrations() {
+        let c = crate::app::demo::tools_catalog();
+        let s = sections(&c, &dir(), Filter::All);
+        assert_eq!(section_line(ToolKind::Integration, &s[0].rows), "3개 연결 · 1개 주의 · 외부 신호가 팀원의 일이 됩니다");
+        assert_eq!(section_line(ToolKind::McpServer, &s[1].rows), kind_hint(ToolKind::McpServer));
+        // Nothing to warn about: the warn part is left out.
+        let none = sections(&catalog(), &dir(), Filter::All);
+        assert_eq!(section_line(ToolKind::Integration, &none[0].rows), "0개 연결 · 외부 신호가 팀원의 일이 됩니다");
+        let n = server_numbers(&c);
+        assert_eq!((n[0].0.as_str(), n[0].1.as_deref(), n[0].2), ("3", Some("6"), "연동 연결"));
+        assert_eq!((n[1].0.as_str(), n[1].1.as_deref()), ("2", Some("4")));
+        assert_eq!((n[2].0.as_str(), n[2].1.as_deref(), n[2].2), ("5", None, "서버 CLI"));
+    }
+
+    #[test]
+    fn fr_l38_access_chips_count_each_mode_and_the_individual_settings() {
+        let chips = access_chips(&AccessSummary { allow: 16, ask: 4, deny: 0, exceptions: 3 });
+        let labels: Vec<&str> = chips.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["허용 16", "확인 4", "차단 0", "개별 3"]);
+        assert_eq!(chips.iter().map(|c| c.mode).collect::<Vec<_>>(), [Some(Allow), Some(Ask), Some(Deny), None]);
+        assert_eq!(chips.iter().map(|c| c.zero).collect::<Vec<_>>(), [false, false, true, false], "a zero count is faint");
+        // No agent or session setting: no 개별 chip.
+        assert_eq!(access_chips(&AccessSummary { allow: 1, ask: 0, deny: 0, exceptions: 0 }).len(), 3);
+    }
+
+    #[test]
+    fn fr_l38_sheet_meta_tiles_sum_each_level() {
+        let t = meta_tiles(&github(), &dir());
+        assert_eq!(t[0], MetaTile { head: "프로젝트 3".into(), line: "허용 1 · 확인 0 · 차단 1 · 설정 안 함 1".into() });
+        assert_eq!(t[1], MetaTile { head: "에이전트 2".into(), line: "허용 0 · 확인 1 · 차단 0 · 설정 안 함 1".into() });
+        assert_eq!(t[2], MetaTile { head: "세션 3 (실제 적용)".into(), line: "허용 0 · 확인 1 · 차단 2".into() });
+    }
+
+    #[test]
+    fn fr_l38_github_metrics_and_ci_strip_come_from_the_fr_l35_card() {
+        use crate::app::ui::github_card::{sample_github_state, GithubSampleKind};
+        let ok = GithubCard::from_state(Some(&sample_github_state(GithubSampleKind::Ok)));
+        let m = github_metrics(&ok);
+        assert_eq!(m, vec![("열린 PR", "5".to_string()), ("리뷰 요청", "1".to_string()), ("CI 통과율", "86%".to_string())]);
+        let (runs, line) = ci_strip(&ok).expect("the sample has runs");
+        assert_eq!(runs.len(), 4);
+        assert_eq!(line, "최근 CI 4회 · demo/ember");
+        // Not connected: no strip, and the numbers are words.
+        let off = GithubCard::from_state(Some(&sample_github_state(GithubSampleKind::Off)));
+        assert!(ci_strip(&off).is_none());
+        assert!(github_metrics(&off).iter().all(|(_, v)| !metric_is_number(v)));
+        assert!(ci_strip(&GithubCard::from_state(None)).is_none());
+        for n in ["6", "88%", "100+", "3.5"] {
+            assert!(metric_is_number(n), "{n}");
+        }
+        for w in ["알 수 없음", "", "%"] {
+            assert!(!metric_is_number(w), "{w}");
+        }
+    }
+
+    #[test]
     fn fr_l38_demo_catalog_follows_the_mockup_data() {
         let c = crate::app::demo::tools_catalog();
         assert_eq!(c.integrations.len(), 6);
@@ -1014,7 +1247,8 @@ mod tests {
             TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
-            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON,
+            SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON, ADD_TOOL, ADD_INTEGRATION, ADD_MCP, RULES,
+            SERVER_SUB,
         ];
         for k in ToolKind::ALL {
             all.extend([kind_label(k), kind_hint(k), kind_intro(k)]);

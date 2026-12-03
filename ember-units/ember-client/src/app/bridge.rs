@@ -215,6 +215,29 @@ pub fn request_usage_summary() {
     s.spawn(async move { fetch_usage_summary(s).await });
 }
 
+pub fn request_approval_wait() {
+    if let Some(s) = crate::app::services::try_services() {
+        s.spawn(async move { fetch_approval_wait(s).await });
+    }
+}
+
+async fn fetch_approval_wait(s: &'static Services) {
+    let load = if s.demo.is_some() {
+        Load::Ready(crate::app::demo::approval_wait())
+    } else {
+        match s.client.api().approval_wait().await {
+            Ok(summary) => Load::Ready(summary),
+            Err(e) => {
+                tracing::debug!("approval wait refresh failed: {e}");
+                Load::Failed("승인 대기 시간을 불러오지 못했습니다".into())
+            }
+        }
+    };
+    if s.ui.live.approval_wait.get_untracked() != load {
+        s.ui.live.approval_wait.set(load);
+    }
+}
+
 use crate::app::ui::github_card::{should_fetch_github, GITHUB_MIN_GAP};
 static GITHUB_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 #[cfg(test)]
@@ -604,6 +627,9 @@ async fn refresh_slow(s: &'static Services, first: bool) {
         Err(e) => tracing::debug!("usage refresh failed: {e}"),
     }
     fetch_usage_summary(s).await;
+    if s.ui.menu.get_untracked() == crate::app::ui::shell::NavMenu::Home {
+        fetch_approval_wait(s).await;
+    }
     if !first {
         fetch_github(s, false).await;
     }

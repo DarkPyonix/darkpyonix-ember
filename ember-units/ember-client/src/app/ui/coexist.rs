@@ -57,6 +57,7 @@ pub struct SharedLive {
     pub agent_store_rev: MutableState<u64>,
     /// Tokens per account per UTC day, last 14 days (FR-U7); empty until loaded.
     pub usage: MutableState<Vec<DailyUsage>>,
+    pub approval_wait: MutableState<crate::app::ui::usage::Load<crate::core::api::ApprovalWait>>,
     /// Tokens per UTC day over the last 14 days, all harnesses (FR-U7, #332).
     pub usage_summary: MutableState<crate::app::ui::usage::Load<UsageSummary>>,
     /// The GitHub card's last answer (FR-L35), drawn on the Tools screen (FR-L38).
@@ -94,6 +95,7 @@ impl SharedLive {
             agent_defaults: mutable_state_of(Default::default()),
             agent_store_rev: mutable_state_of(0),
             usage: mutable_state_of(Vec::new()),
+            approval_wait: mutable_state_of(Default::default()),
             usage_summary: mutable_state_of(Default::default()),
             github: mutable_state_of(Default::default()),
             project_day: mutable_state_of(Default::default()),

@@ -166,17 +166,24 @@ EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
     </p>
     <h3 id="hub-server">1. 메인 서버 연결하기</h3>
     <p>허브는 전송이 있어야 하므로 서버를 <code>EMBER_TRANSPORT=1</code> 로 실행합니다.</p>
-    <figure class="codeblock" data-copy="복사" data-copied="복사됨">
-      <figcaption>shell, 메인 서버에서</figcaption>
-<pre><code>curl -X POST http://127.0.0.1:8740/api/hub/link \
-  -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"name": "mini"}'</span>
-<span class="c"># {"user_code": "...", "verification_uri": "...", "verification_uri_complete": "...", ...}</span></code></pre>
-    </figure>
     <p>
-      GitHub으로 darkpyonix.dev에 로그인한 브라우저에서 <code>verification_uri_complete</code> 를 열고
-      승인합니다. 메인 서버는 반드시 브라우저에서 승인해야 합니다. 승인한 뒤에는
-      <code>GET /api/hub</code> 로 등록 상태를 볼 수 있습니다. 연결을 기다리는 동안 서버가
-      재시작되면 같은 연결을 이어서 기다립니다.
+      클라이언트에서 <strong>컴퓨터 추가</strong> 를 엽니다. 계정의 장치 목록 위에 이 서버가 계정에
+      연결되어 있는지가 표시됩니다: 연결됨(허브에 등록된 이름과 함께), 승인 대기, 허브에서 제거됨,
+      연결 안 됨, 허브 꺼짐 가운데 하나입니다. <strong>허브에 서버 연결</strong> 을 누르고, 원하면
+      서버 이름을 입력한 뒤(비워 두면 서버가 컴퓨터 이름으로 정합니다) <strong>연결 시작</strong> 을
+      누릅니다.
+    </p>
+    <p>
+      시트에 사용자 코드와 승인 주소, 남은 시간이 표시됩니다. GitHub으로 darkpyonix.dev에 로그인한
+      브라우저에서 그 주소를 열고 코드를 승인합니다. 메인 서버는 반드시 브라우저에서 승인해야 합니다.
+      시트는 서버 상태를 따라가다가 승인이 도착하면 연결되었다고 표시하고, 코드가 거부되거나 만료되면
+      그렇게 알려 주고 다시 연결하게 합니다. <strong>연결 취소</strong> 를 누르면 서버가 기다리기를
+      멈춥니다. 시트를 닫는 것만으로는 멈추지 않습니다: 서버는 계속 기다리고, 재시작되어도 같은 연결을
+      이어서 기다리며, 시트를 다시 열면 <strong>코드 보기</strong> 에서 같은 코드를 볼 수 있습니다.
+      연결은 서버에 HTTP로 닿는 클라이언트(서버 컴퓨터에서, 또는 <a href="install.html#server">설치</a>
+      의 SSH 포워드를 통해)에서 합니다. 서버가 이 기능을 피어 투 피어 전송으로는 제공하지 않기
+      때문입니다. <span class="pill partial">부분</span> 시트는 서버의 응답으로 테스트했지만 실제
+      허브에서는 아직 확인하지 않았습니다.
     </p>
     <h3 id="hub-node">2. 각 컴퓨터 등록하기</h3>
     <figure class="codeblock" data-copy="복사" data-copied="복사됨">
@@ -189,14 +196,15 @@ EMBER_NODE_ROOTS=<span class="s">"$HOME/src"</span> ./target/release/ember-node
     </figure>
     <p>
       브라우저에서 승인하거나, 메인 서버가 승인하게 합니다. 컴퓨터의 연결은 그 계정의 메인 서버가
-      승인할 수 있기 때문입니다:
+      승인할 수 있기 때문입니다. 클라이언트에서 <strong>컴퓨터 추가</strong> 를 열고, 서버가 연결된
+      뒤에 나타나는 <strong>연결 코드 승인</strong> 을 누릅니다. 컴퓨터가 출력한 코드를 입력하고
+      (대소문자와 대시는 구분하지 않습니다) <strong>확인</strong> 을 누릅니다. 시트에 요청한 장치의
+      이름, 역할(컴퓨터, 클라이언트, 서버), 엔드포인트 id의 앞부분이 표시됩니다. 방금 시작한
+      컴퓨터가 맞는지 확인한 뒤 <strong>승인</strong> 을 누르고, 들이지 않으려면 <strong>거부</strong>
+      를 누릅니다. 서버 역할을 요청한 코드는 로그인한 브라우저에서만 승인할 수 있으므로, 시트는 그
+      코드에 <strong>거부</strong> 만 제공합니다. 모르는 코드, 만료된 코드, 이미 처리된 코드는
+      그렇다고 알려 줍니다.
     </p>
-    <figure class="codeblock" data-copy="복사" data-copied="복사됨">
-      <figcaption>shell, 메인 서버에서</figcaption>
-<pre><code>curl http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt;   <span class="c"># 누가 요청했는지</span>
-curl -X POST http://127.0.0.1:8740/api/hub/link-codes/&lt;CODE&gt; \
-  -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{"approve": true}'</span></code></pre>
-    </figure>
     <p>
       등록 정보는 <code>~/.ember/node/hub.json</code> 에 저장됩니다. 노드를 다시 시작하거나
       <code>SIGHUP</code> 을 보내면, 노드가 허브를 통해 자기 주소를 올립니다. <code>allowed-peers</code> 를 고치지 않고 내 계정의 메인 서버를

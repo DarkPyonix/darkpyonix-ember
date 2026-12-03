@@ -31,7 +31,8 @@ pub enum Access {
 /// What a sandbox entry names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// An absolute path on this computer.
+    /// An absolute path on this computer; `/` stands for every root (each drive root on
+    /// Windows).
     Path(PathBuf),
     /// This computer's temporary directory (`$TMPDIR`, or the OS's).
     Tmpdir,
@@ -143,7 +144,7 @@ impl Sandbox {
                 Target::SlashTmp if crate::os::CURRENT != Os::Windows => PathBuf::from("/tmp"),
                 Target::SlashTmp | Target::Minimal => continue,
             };
-            let path = std::fs::canonicalize(&path).unwrap_or(path);
+            let path = if is_every_root(&path) { path } else { std::fs::canonicalize(&path).unwrap_or(path) };
             match entry.access {
                 Access::Read => scope.read.push(path),
                 Access::Write => scope.write.push(path),
@@ -159,19 +160,41 @@ pub fn temp_dir() -> PathBuf {
     std::env::var_os("TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
+/// `/` as a sandbox path: every root of this computer.
+fn is_every_root(path: &Path) -> bool {
+    path.as_os_str() == "/"
+}
+
+/// `path` is `root` or below it.
+fn under(path: &Path, root: &Path) -> bool {
+    is_every_root(root) || path.starts_with(root)
+}
+
+/// How specific `root` is: the number of its components (`/` the least).
+fn depth(root: &Path) -> usize {
+    if is_every_root(root) { 0 } else { root.components().count() }
+}
+
 impl Scope {
     /// `path` (resolved by the caller) may be read.
     pub fn can_read(&self, path: &Path) -> bool {
-        !self.denied(path) && (self.read_all || self.read.iter().chain(&self.write).any(|root| path.starts_with(root)))
+        !self.denied(path) && (self.read_all || self.read.iter().chain(&self.write).any(|root| under(path, root)))
     }
 
-    /// `path` (resolved by the caller) may be changed.
+    /// `path` (resolved by the caller) may be changed: the most specific read or write entry
+    /// that contains it is a write entry, so a read entry inside a writable root (Codex's
+    /// protected `.git`, `.codex`, ...) keeps that part read-only.
     pub fn can_write(&self, path: &Path) -> bool {
-        !self.denied(path) && self.write.iter().any(|root| path.starts_with(root))
+        let closest = |roots: &[PathBuf]| roots.iter().filter(|root| under(path, root)).map(|root| depth(root)).max();
+        match (closest(&self.write), closest(&self.read)) {
+            (Some(write), Some(read)) => write > read && !self.denied(path),
+            (Some(_), None) => !self.denied(path),
+            (None, _) => false,
+        }
     }
 
     fn denied(&self, path: &Path) -> bool {
-        self.deny.iter().any(|d| path.starts_with(d)) || self.deny_globs.iter().any(|g| glob_matches(g, path))
+        self.deny.iter().any(|d| under(path, d)) || self.deny_globs.iter().any(|g| glob_matches(g, path))
     }
 }
 
@@ -332,6 +355,28 @@ mod tests {
         let all = Sandbox { read_all: true, ..Sandbox::default() }.scope();
         assert!(all.can_read(&p("/etc/hosts")));
         assert!(!all.can_write(&p("/etc/hosts")));
+    }
+
+    #[test]
+    fn fr_x9l_a_read_entry_inside_a_writable_root_stays_read_only() {
+        let entry = |path: &str, access| SandboxPath { target: Target::Path(path.into()), access };
+        let sandbox = Sandbox {
+            paths: vec![
+                entry("/nonexistent-ember/proj", Access::Write),
+                entry("/nonexistent-ember/proj/.git", Access::Read),
+                entry("/nonexistent-ember/proj/.git/hooks-ok", Access::Write),
+            ],
+            ..Sandbox::default()
+        };
+        let scope = sandbox.scope();
+        let p = |s: &str| PathBuf::from(s);
+        assert!(scope.can_write(&p("/nonexistent-ember/proj/src")));
+        assert!(!scope.can_write(&p("/nonexistent-ember/proj/.git/config")));
+        assert!(scope.can_read(&p("/nonexistent-ember/proj/.git/config")));
+        assert!(scope.can_write(&p("/nonexistent-ember/proj/.git/hooks-ok/x")));
+        // `/` is every root.
+        let every = Sandbox { read_all: true, paths: vec![entry("/", Access::Write)], ..Sandbox::default() }.scope();
+        assert!(every.can_write(&p("/nonexistent-ember/anything")));
     }
 
     #[test]

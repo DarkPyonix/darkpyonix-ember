@@ -103,8 +103,8 @@ a real VS Code yet (TERMINALS.md §5).
 ```sh
 npm install
 npm run typecheck
-npm test            # vitest: format round trip, event application, client + session + runs against a fake manager
-npm run build       # esbuild → dist/extension.js (main) and dist/web/extension.js (browser)
+npm test            # vitest: format round trip, event application, client + session + runs against a fake manager, terminals (DARKPYONIX_CORE: real keepers)
+npm run build       # esbuild → dist/extension.js (main)
 npm run test:e2e    # the real extension inside an installed VS Code (VSCODE_PATH; nothing is downloaded)
 DARKPYONIX_CLI=/path/to/darkpyonix npm run test:real   # client, runs and outputs against the real manager
 npm run package     # → vscode-darkpyonix-<version>.vsix

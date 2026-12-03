@@ -291,7 +291,7 @@ fn fr_l31_42_the_task_run_and_the_debug_start_sit_side_by_side() {
     TASK_RUNS.set(0);
     click(&mut dom, "task-run");
     assert_eq!(TASK_RUNS.get(), 1);
-    assert_eq!(requests(), []);
+    assert!(requests().is_empty());
     click(&mut dom, "debug-run");
     assert_eq!(TASK_RUNS.get(), 1);
     assert_eq!(
@@ -441,15 +441,31 @@ fn fr_l31_42_run_button_starts_the_selected_configuration() {
     );
 }
 
-fn breakpoint_editor() -> Element {
-    rsx! { BreakpointEditor { breakpoint: breakpoint(), send: record } }
+thread_local! {
+    static CLOSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+fn breakpoint_editor() -> Element {
+    rsx! {
+        BreakpointEditor {
+            breakpoint: breakpoint(),
+            send: record,
+            close: move |_| CLOSED.set(CLOSED.get() + 1),
+        }
+    }
+}
+
+// The widget opens with the breakpoint's own condition, saves the edit and closes, as Code-OSS's
+// breakpoint widget (`breakpointWidget.ts`) does on Enter.
 #[test]
 fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
+    CLOSED.set(0);
     let mut dom = HtmlDom::new(breakpoint_editor);
-    click(&mut dom, "debug-edit-breakpoint");
     dom.layout(1000.0, 600.0, 1.0);
+    assert!(
+        dom.element_by_id("debug-edit-breakpoint").is_none(),
+        "the widget opens as it is shown, with no toggle in front of it"
+    );
     let condition = dom.element_by_id("debug-breakpoint-condition").unwrap();
     let log = dom.element_by_id("debug-breakpoint-log").unwrap();
     dom.input(condition, "count == 2");
@@ -465,6 +481,37 @@ fn fr_l31_42_breakpoint_editor_saves_conditions_and_log_messages() {
             enabled: true,
         }]
     );
+    assert_eq!(CLOSED.get(), 1, "saving closes the widget");
+}
+
+#[test]
+fn fr_l31_42_breakpoint_editor_cancel_closes_without_an_edit() {
+    CLOSED.set(0);
+    let mut dom = HtmlDom::new(breakpoint_editor);
+    dom.layout(1000.0, 600.0, 1.0);
+    click(&mut dom, "debug-cancel-breakpoint");
+    assert!(requests().is_empty());
+    assert_eq!(CLOSED.get(), 1);
+}
+
+// #1158: Code-OSS opens the breakpoint widget only when asked (Edit Breakpoint), never because the
+// caret sits on a breakpoint's line. The widget is shown for the line it was opened on, in that
+// file, while that line has a breakpoint, and closes when asked.
+#[test]
+fn fr_l31_42_the_breakpoint_widget_opens_on_request_not_on_the_caret() {
+    let mut controls = configured(DebugView {
+        breakpoints: vec![breakpoint()],
+        ..Default::default()
+    });
+    assert_eq!(controls.editing_target(&uri()), None, "nothing opens it by itself");
+    controls.open_breakpoint_widget(&uri(), 1);
+    assert_eq!(controls.editing_target(&uri()), None, "line 1 has no breakpoint");
+    controls.open_breakpoint_widget(&uri(), 2);
+    assert_eq!(controls.editing_target(&uri()), Some(&breakpoint()));
+    let other = UriComponents::remote("sample", "/work/other.py");
+    assert_eq!(controls.editing_target(&other), None, "only in the file it was opened in");
+    controls.close_breakpoint_widget();
+    assert_eq!(controls.editing_target(&uri()), None);
 }
 
 fn stopped_at(line: u32, column: u32) -> StoppedLocation {

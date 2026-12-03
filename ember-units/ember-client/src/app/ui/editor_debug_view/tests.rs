@@ -504,6 +504,15 @@ fn fr_l31_42_run_and_debug_window_selects_frames_and_edits_breakpoints() {
             line: 2
         }]
     );
+    // #1158: the row's Edit Breakpoint opens the file at the line and the breakpoint widget there.
+    click(&mut dom, "debug-bp-edit-b1");
+    assert_eq!(
+        actions(),
+        [ViewAction::EditBreakpoint {
+            uri: uri("/w/src/main.py"),
+            line: 2
+        }]
+    );
     click(&mut dom, "debug-breakpoints-clear");
     assert_eq!(
         requests(),

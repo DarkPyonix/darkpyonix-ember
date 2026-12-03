@@ -1087,6 +1087,11 @@ pub(crate) enum ViewAction {
         uri: UriComponents,
         line: u32,
     },
+    /// Edit Breakpoint on a row: open the file at `line` and the breakpoint widget there.
+    EditBreakpoint {
+        uri: UriComponents,
+        line: u32,
+    },
     /// Open `launch.json` (it exists) from the header's gear.
     OpenLaunch,
     /// Show the 확장 window to find a debugger.
@@ -1102,6 +1107,10 @@ fn act(s: &Shared, action: ViewAction) {
             s.host.send(HostCommand::Debug(request));
         }
         ViewAction::Goto { uri, line } => goto(s, &uri, line),
+        ViewAction::EditBreakpoint { uri, line } => {
+            goto(s, &uri, line);
+            super::editor_debug::open_breakpoint_widget(s, &uri, line);
+        }
         ViewAction::OpenLaunch => open_launch_json(s, initial_launch_json(&[], &[])),
         ViewAction::FindDebuggers => show(s, ToolWindow::Extensions),
         ViewAction::Hide => {
@@ -1531,6 +1540,7 @@ fn RunDebugWindow(
                                 let line = b.adapter_line.unwrap_or(b.line);
                                 let unverified = !b.verified;
                                 let uri = b.uri.clone();
+                                let edit_at = (b.uri.clone(), b.line);
                                 let class = if unverified { "ed-tn ed-dbg-bp unverified" } else { "ed-tn ed-dbg-bp" };
                                 rsx! {
                                     div { key: "b{b.id}", id: "debug-bp-{b.id}", class, role: "listitem", style: "--d:0", title: "{detail}",
@@ -1543,6 +1553,8 @@ fn RunDebugWindow(
                                         span { class: "ed-dbg-muted ellipsis", "{dir}" }
                                         div { class: "spacer" }
                                         span { class: "ed-dbg-place", "{line}" }
+                                        button { id: "debug-bp-edit-{b.id}", class: "ed-ib ed-dbg-rowbtn", title: "중단점 편집", "aria-label": "중단점 편집",
+                                            onclick: move |e| { e.stop_propagation(); act.call(ViewAction::EditBreakpoint { uri: edit_at.0.clone(), line: edit_at.1 }); }, {icon("edit")} }
                                         button { id: "debug-bp-remove-{b.id}", class: "ed-ib ed-dbg-rowbtn", title: "중단점 제거", "aria-label": "중단점 제거", disabled: !connected,
                                             onclick: move |e| { e.stop_propagation(); act.call(ViewAction::Debug(remove.clone())); }, {icon("close")} }
                                     }

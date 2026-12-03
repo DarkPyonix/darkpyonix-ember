@@ -250,7 +250,9 @@ async fn update_access(
         return Err(error(StatusCode::NOT_FOUND, "not_found", "Tool not found"));
     }
     let actor = crate::editor_settings::caller_name(&ext);
-    let policy = access::update(&tools.store, kind, &id, change, &actor).map_err(storage_error)?;
+    let policy = access::update(&tools.store, kind, &id, change, &actor)
+        .map_err(storage_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
     if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
         // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
         tools.mcp.access_changed();
@@ -319,4 +321,3 @@ async fn register_cli(
     }
     Ok((StatusCode::CREATED, Json(cli)))
 }
-

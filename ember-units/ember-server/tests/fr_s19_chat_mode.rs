@@ -12,7 +12,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
-use ember_server::events::SessionStatus;
+use ember_server::events::{AgentEvent, ApprovalDecision, SessionStatus};
 use ember_server::session::Sessions;
 use ember_server::store::{ChatMode, Store};
 use http_body_util::BodyExt;
@@ -92,13 +92,29 @@ async fn fr_s19_an_agent_conversation_sends_through_the_list_agent_path() {
     let (_, created) = call(&app, Method::POST, "/api/sessions", Some(body(Some(json!("agent"))))).await;
     let id = created["id"].as_str().unwrap().to_string();
     s.send(&id, "hi").await.unwrap();
-    for _ in 0..400 {
-        if s.store().session(&id).unwrap().unwrap().status == SessionStatus::Finished {
-            return;
+    // The scripted agent asks to run its tool; the person allows it, and the turn ends.
+    let approval = wait_for(|| {
+        s.store().events_after(&id, 0).unwrap().into_iter().find_map(|e| match e.event {
+            AgentEvent::ApprovalRequested { approval_id, .. } => Some(approval_id),
+            _ => None,
+        })
+    })
+    .await
+    .expect("the agent asked for its tool");
+    s.answer(&id, &approval, ApprovalDecision::AllowOnce).await.unwrap();
+    let finished = wait_for(|| (s.store().session(&id).unwrap().unwrap().status == SessionStatus::Finished).then_some(())).await;
+    assert!(finished.is_some(), "the agent never finished its turn");
+}
+
+/// Polls `f` every 20 ms for up to 10 s.
+async fn wait_for<T>(f: impl Fn() -> Option<T>) -> Option<T> {
+    for _ in 0..500 {
+        if let Some(v) = f() {
+            return Some(v);
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the agent never finished its turn");
+    None
 }
 
 #[test]

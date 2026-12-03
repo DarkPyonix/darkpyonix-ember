@@ -16,10 +16,9 @@ use std::collections::HashMap;
 
 use compose_rust::runtime::{Composable, mutable_state_of, remember};
 use compose_rust::schema::Window;
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
 use compose_rust::{
-    Alignment, AssetKind, DesignSystem, Paint, SpaceRole, Theme,
+    Alignment, AssetKind, Paint, SpaceRole,
 };
 
 pub use crate::app::ui::shell::{
@@ -118,10 +117,13 @@ pub fn open_search(ui: &SharedUi) {
 // Pieces
 // ---------------------------------------------------------------------------------------------
 
+/// Leaked tinted icon bytes keyed by (icon, size, colour).
+type IconCache = HashMap<(usize, i32, u32), &'static [u8]>;
+
 thread_local! {
     /// Tinted icon documents by (icon, size, colour). The toolkit takes `'static` bytes, so each
     /// distinct icon is leaked once and then reused.
-    static ICONS: RefCell<HashMap<(usize, i32, u32), &'static [u8]>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
 /// A generated document (a ring, a mark) as `'static` bytes, leaked once per distinct text.
@@ -253,8 +255,8 @@ pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, rail: bool, on_click
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
                 }
             }) };
-            if rail {
-                if let NavBadge::Alert(n) = badge {
+            if rail
+                && let NavBadge::Alert(n) = badge {
                     // `.app.collapsed .nav .redbadge`: top 2, left 30, on the icon.
                     { use ::compose_rust::ui::Column; Column!({
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(2.0)) };
@@ -264,7 +266,6 @@ pub fn NavRow(menu: NavMenu, active: bool, badge: NavBadge, rail: bool, on_click
                         }) };
                     }) };
                 }
-            }
             }) };
         },
     );
@@ -606,16 +607,15 @@ pub fn Sidebar(rail: bool, active: NavMenu, counts: NavCounts, on_collapse: impl
                             ToolRow(ICON_SEARCH_SVG, "검색", rail, move || open_search(&us));
                             ToolRow(ICON_GEAR_SVG, "설정", rail, on_settings);
                             if demo_tools {
-                                let pl = plat_ios.clone();
+                                let pl = plat_ios;
                                 ToolRow(ICON_CPU_SVG, plat_label, rail, move || {
                                     pl.set(!pl.get_untracked());
                                 });
                                 ToolRow(NavMenu::Routines.svg(), "데모 초기화", rail, || {
-                                    if let Some(s) = crate::app::services::try_services() {
-                                        if s.reset_demo() {
+                                    if let Some(s) = crate::app::services::try_services()
+                                        && s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
-                                    }
                                 });
                             }
                             // `.me`: 8 margin and 8 padding above the avatar.
@@ -744,7 +744,7 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
         { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopEnd, {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(10.0)) };
-            let o = open.clone();
+            let o = open;
             NamedClickable(
                 super::a11y::MENU,
                 with_shadows(Modifier::new(), theme.shadow_sm())
@@ -765,35 +765,34 @@ pub fn PhoneMenu(open: compose_rust::runtime::MutableState<bool>, on_settings: i
                             .squircle(CORNER_MD)
                             .padding(4.0), {
                         { use ::compose_rust::ui::Column; Column!({
-                            let (u, o) = (ui.clone(), open.clone());
+                            let (u, o) = (ui.clone(), open);
                             menu_item(theme_svg, "테마 전환", move || {
                                 u.set_theme_pref(u.theme_pref.get_untracked().next());
                                 o.set(false);
                             });
-                            let (u, o) = (ui.clone(), open.clone());
+                            let (u, o) = (ui.clone(), open);
                             menu_item(ICON_SEARCH_SVG, "검색", move || {
                                 o.set(false);
                                 open_search(&u);
                             });
-                            let (o, mut s) = (open.clone(), on_settings.clone());
+                            let (o, mut s) = (open, on_settings.clone());
                             menu_item(ICON_GEAR_SVG, "설정", move || {
                                 o.set(false);
                                 s();
                             });
                             if demo_tools {
-                                let (pl, o) = (plat_ios.clone(), open.clone());
+                                let (pl, o) = (plat_ios, open);
                                 menu_item(ICON_CPU_SVG, plat_label, move || {
                                     pl.set(!pl.get_untracked());
                                     o.set(false);
                                 });
-                                let o = open.clone();
+                                let o = open;
                                 menu_item(NavMenu::Routines.svg(), "데모 초기화", move || {
                                     o.set(false);
-                                    if let Some(s) = crate::app::services::try_services() {
-                                        if s.reset_demo() {
+                                    if let Some(s) = crate::app::services::try_services()
+                                        && s.reset_demo() {
                                             super::notice::post("데모를 초기 상태로 되돌렸습니다");
                                         }
-                                    }
                                 });
                             }
                         }) };
@@ -905,22 +904,22 @@ pub fn shell() {
                     content();
                     if bottom_bar_shown(detail) {
                         let u = ui.clone();
-                        let more = more_open.clone();
+                        let more = more_open;
                         BottomBar(active, counts, move |tab: BottomTab| match tab {
                             BottomTab::NavMenu(m) => choose(&u, m),
                             BottomTab::More => more.set(true),
                         });
                     }
                 }) };
-                let s = settings_open.clone();
+                let s = settings_open;
                 // The mockup hides the menu while a detail view (an open room) is shown.
                 if !detail {
-                    PhoneMenu(phone_menu.clone(), move || s.set(true));
+                    PhoneMenu(phone_menu, move || s.set(true));
                 }
             } else {
                 { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-                    let c = collapsed.clone();
-                    let s = settings_open.clone();
+                    let c = collapsed;
+                    let s = settings_open;
                     Sidebar(
                         mode == ShellMode::Rail,
                         active,
@@ -932,11 +931,11 @@ pub fn shell() {
                 }) };
             }
 
-            let close = more_open.clone();
+            let close = more_open;
             EmberSheet("더보기", more_open.get(), move || close.set(false), None, || {
                 { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_role(SpaceRole::Md), space_role = SpaceRole::Sm, {
                     for menu in MORE_MENUS {
-                        let (u, more) = (ui.clone(), more_open.clone());
+                        let (u, more) = (ui.clone(), more_open);
                         NavRow(menu, menu == active, NavBadge::None, false, move || {
                             more.set(false);
                             choose(&u, menu);
@@ -948,19 +947,19 @@ pub fn shell() {
                     ToolRow(svg, &format!("테마: {}", ui.theme_pref.get().label()), false, move || {
                         u.set_theme_pref(u.theme_pref.get_untracked().next());
                     });
-                    let (more, u) = (more_open.clone(), ui.clone());
+                    let (more, u) = (more_open, ui.clone());
                     ToolRow(ICON_SEARCH_SVG, "검색", false, move || {
                         more.set(false);
                         open_search(&u);
                     });
-                    let (more, settings) = (more_open.clone(), settings_open.clone());
+                    let (more, settings) = (more_open, settings_open);
                     ToolRow(ICON_GEAR_SVG, "설정", false, move || {
                         more.set(false);
                         settings.set(true);
                     });
                 }) };
             });
-            let close = settings_open.clone();
+            let close = settings_open;
             super::settings::SettingsSheet(settings_open.get(), move || close.set(false));
             super::new_session::NewSessionDialog();
             // The owner claim's code entry and requests (FR-S12, #842).
@@ -1142,7 +1141,7 @@ pub fn ShellWindows(main_screen: fn(), editor_app: fn() -> dioxus_compose::Eleme
     if shell_open.get() {
         let (w, h) = requested_size();
         let chrome = crate::app::ui::safe_area::chrome_for(crate::app::ui::safe_area::current_platform());
-        let close = shell_open.clone();
+        let close = shell_open;
         Window!(
             move || close.set(false),
             title = "Ember",

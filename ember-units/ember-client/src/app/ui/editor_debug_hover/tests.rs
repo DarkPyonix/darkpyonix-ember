@@ -49,7 +49,10 @@ fn var(name: &str, value: &str, reference: i64) -> VariableInfo {
 
 fn hover_id(step: &RestStep) -> u64 {
     match step {
-        RestStep::Debug(DebugRequest::Hover { id, .. }) => *id,
+        RestStep::Debug(request) => match &**request {
+            DebugRequest::Hover { id, .. } => *id,
+            other => panic!("not a debug hover: {other:?}"),
+        },
         other => panic!("not a debug hover: {other:?}"),
     }
 }
@@ -64,7 +67,7 @@ fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
     let step = h.rest(&stopped(), &uri(), LINE, at, 7);
     assert_eq!(
         step,
-        RestStep::Debug(DebugRequest::Hover {
+        RestStep::Debug(Box::new(DebugRequest::Hover {
             id: hover_id(&step),
             session: "s".into(),
             frame_id: 10,
@@ -72,7 +75,7 @@ fn fr_l31_42_debug_hover_takes_a_rest_only_while_stopped_in_the_focused_file() {
             line: 2,
             column: 9,
             expression: "order.items".into(),
-        })
+        }))
     );
     // The same expression again is not asked again (`NOT_CHANGED`).
     assert_eq!(h.rest(&stopped(), &uri(), LINE, WidgetPos::new(1, 15), 7), RestStep::Keep);

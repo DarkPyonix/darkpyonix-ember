@@ -1,6 +1,7 @@
 //! Read the server's Tools catalogue and register command names for node work. A registered CLI
 //! runs on the server when a node terminal calls it ([`server_cli`], SPEC `FR-X8`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -32,6 +33,11 @@ CREATE TABLE tool_clis (
     kind_detail    TEXT NOT NULL DEFAULT 'cli' CHECK (kind_detail IN ('cli', 'skill')),
     UNIQUE (kind_detail, command)
 );
+";
+
+/// Existing CLI and skill rows have no installer-supplied recommendations.
+pub(crate) const CLI_SKILL_RECOMMENDATIONS_MIGRATION: &str = "
+ALTER TABLE tool_clis ADD COLUMN recommended_skills_json TEXT NOT NULL DEFAULT '[]';
 ";
 
 #[derive(Clone)]
@@ -77,6 +83,15 @@ struct RegisteredCli {
     command: String,
     server_path: Option<String>,
     version: Option<String>,
+    #[serde(default)]
+    recommended_skills: Vec<RecommendedSkill>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecommendedSkill {
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -164,9 +179,14 @@ fn storage_error(err: impl std::fmt::Display) -> ApiError {
 fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
     let conn = store.conn();
     let mut query = conn.prepare(
-        "SELECT id, name, command, server_path, version, kind_detail FROM tool_clis ORDER BY id",
+        "SELECT id, name, command, server_path, version, kind_detail, recommended_skills_json
+         FROM tool_clis ORDER BY id",
     )?;
     let rows = query.query_map([], |row| {
+        let recommendations: String = row.get(6)?;
+        let recommended_skills = serde_json::from_str(&recommendations).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+        })?;
         Ok(RegisteredCli {
             kind_detail: KindDetail::from_column(&row.get::<_, String>(5)?),
             id: row.get(0)?,
@@ -174,6 +194,7 @@ fn list_clis(store: &Store) -> rusqlite::Result<Vec<RegisteredCli>> {
             command: row.get(2)?,
             server_path: row.get(3)?,
             version: row.get(4)?,
+            recommended_skills,
         })
     })?;
     rows.collect()
@@ -303,7 +324,9 @@ async fn update_access(
         return Err(error(StatusCode::NOT_FOUND, "not_found", "Tool not found"));
     }
     let actor = crate::editor_settings::caller_name(&ext);
-    let policy = access::update(&tools.store, kind, &id, change, &actor).map_err(storage_error)?;
+    let policy = access::update(&tools.store, kind, &id, change, &actor)
+        .map_err(storage_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Session not found"))?;
     if matches!(kind, ToolKind::Mcp | ToolKind::Cli) {
         // A call held for approval resolves at once when its mode is no longer ask (FR-S14, FR-S18).
         tools.mcp.access_changed();
@@ -321,6 +344,7 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || punctuation.contains(&b))
     }
+    let mut recommendation_ids = HashSet::new();
     identifier(&cli.id, b"-_")
         && identifier(&cli.command, b"-_.")
         && text(&cli.name, 128)
@@ -334,6 +358,13 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
             .is_none_or(|version| text(version, 128))
         // A skill is a directory on the server (FR-S18), so it must name one.
         && (cli.kind_detail == KindDetail::Cli || cli.server_path.is_some())
+        && (cli.kind_detail == KindDetail::Cli || cli.recommended_skills.is_empty())
+        && cli.recommended_skills.len() <= 64
+        && cli.recommended_skills.iter().all(|skill| {
+            identifier(&skill.id, b"-_")
+                && text(&skill.name, 128)
+                && recommendation_ids.insert(skill.id.as_str())
+        })
 }
 
 async fn register_cli(
@@ -347,19 +378,21 @@ async fn register_cli(
             "Invalid registered CLI metadata",
         ));
     }
+    let recommendations = serde_json::to_string(&cli.recommended_skills).map_err(storage_error)?;
     let inserted = tools
         .store
         .conn()
         .execute(
-            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+            "INSERT INTO tool_clis (id, name, command, server_path, version, kind_detail, recommended_skills_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
             params![
                 cli.id,
                 cli.name,
                 cli.command,
                 cli.server_path,
                 cli.version,
-                cli.kind_detail.as_str()
+                cli.kind_detail.as_str(),
+                recommendations,
             ],
         )
         .map_err(storage_error)?;
@@ -372,4 +405,3 @@ async fn register_cli(
     }
     Ok((StatusCode::CREATED, Json(cli)))
 }
-

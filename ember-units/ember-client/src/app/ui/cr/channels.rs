@@ -35,7 +35,7 @@ use crate::app::ui::project::{display_name, harness_tone};
 
 /// The shell's "a detail view is open" flag; `None` in unit tests without services.
 fn detail_state() -> Option<MutableState<bool>> {
-    crate::app::services::try_services().map(|s| s.ui.detail_open.clone())
+    crate::app::services::try_services().map(|s| s.ui.detail_open)
 }
 
 /// Whether an open room closes because the detail flag was cleared: only on a phone, where the
@@ -156,7 +156,7 @@ impl Feed {
         let after = self.after(&id);
         let answer = {
             let id = id.clone();
-            on_runtime(async move { crate::app::services::services().client.api().channel_messages(&id, &crate::core::channels::MessagesQuery { after: Some(after), ..Default::default() }).await }).await
+            on_runtime(async move { crate::app::services::services().client.api().channel_messages(&id, &crate::core::channels::MessagesQuery { after: Some(after) }).await }).await
         };
         match answer {
             Some(Ok(list)) if !list.is_empty() => {
@@ -300,10 +300,10 @@ fn ChannelsView(rooms: Vec<Room>, load: Load, feed: Option<Feed>) {
         });
     }
     let room = cur.as_ref().and_then(|id| rooms.iter().find(|r| &r.id == id)).cloned();
-    let list = || RoomList(&rooms, &order, &filter, &open, cur.clone(), window.width_dp <= 900.0, &load, &new_ch, feed.is_some(), feed.clone());
+    let list = || RoomList(RoomListProps { rooms: &rooms, order: &order, filter: &filter, open: &open, current_room: cur.clone(), narrow: window.width_dp <= 900.0, load: &load, new_ch: &new_ch, live: feed.is_some(), feed: feed.clone() });
     let detail = || match room.clone() {
         Some(r) => {
-            let back = open.clone();
+            let back = open;
             let detail = detail_state();
             RoomView(&r, !split, feed.clone(), move || {
                 if let Some(d) = &detail {
@@ -344,7 +344,22 @@ pub const ROOM_ICON: f32 = 44.0;
 pub const ROOM_ROW_PAD_V: f32 = 10.0;
 pub const ROOM_ROW_HEIGHT: f32 = ROOM_ICON + 2.0 * ROOM_ROW_PAD_V;
 
-fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>, open: &MutableState<Option<String>>, current_room: Option<String>, narrow: bool, load: &Load, new_ch: &super::new_channel::NewChannelState, live: bool, feed: Option<Feed>) {
+/// What the room list shows and the state it drives: the rooms, the filter, the open room and the feed.
+struct RoomListProps<'a> {
+    rooms: &'a [Room],
+    order: &'a [String],
+    filter: &'a MutableState<ListFilter>,
+    open: &'a MutableState<Option<String>>,
+    current_room: Option<String>,
+    narrow: bool,
+    load: &'a Load,
+    new_ch: &'a super::new_channel::NewChannelState,
+    live: bool,
+    feed: Option<Feed>,
+}
+
+fn RoomList(props: RoomListProps<'_>) {
+    let RoomListProps { rooms, order, filter, open, current_room, narrow, load, new_ch, live, feed } = props;
     let p = ember_theme().palette;
     let current = filter.get();
     let sections = group_rooms(rooms, order, &current);
@@ -371,7 +386,7 @@ fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>,
         // `.searchbox{display:none}` up to 900 dp: no search field on a phone. Its margin is
         // `0 12 8`.
         if !narrow {
-            let query = filter.clone();
+            let query = *filter;
             ListInset(|| {
                 SearchField("채널, 메시지 검색", H_BTN, move |v| {
                     let mut f = query.get_untracked();
@@ -388,7 +403,7 @@ fn RoomList(rooms: &[Room], order: &[String], filter: &MutableState<ListFilter>,
                 if i > 0 {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
                 }
-                let (filter, c2) = (filter.clone(), c.clone());
+                let (filter, c2) = (*filter, c.clone());
                 let text = c.as_ref().map(|x| display_name(x)).unwrap_or_else(|| "전체".to_string());
                 SegChip(&text, *c == current.project, move || {
                     let mut f = filter.get_untracked();
@@ -488,7 +503,7 @@ fn RoomIcon(room_id: &str, project: &str, size: f32) {
 fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, open: &MutableState<Option<String>>, feed: Option<Feed>) {
     let p = ember_theme().palette;
     let time = row.last_at.map(|t| time_label(t, local_tz(t))).unwrap_or_default();
-    let (open, id) = (open.clone(), row.id.clone());
+    let (open, id) = (*open, row.id.clone());
     let detail = detail_state();
     let unread = row.unread;
     let fill = if selected { paint(p.sel) } else { paint(compose_rust::Color::argb(0)) };
@@ -503,11 +518,10 @@ fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, o
                 d.set(true);
             }
             // A click is the person opening the room; `initial_room` never reaches here.
-            if let Some(f) = &feed {
-                if should_mark_read(true, unread) {
+            if let Some(f) = &feed
+                && should_mark_read(true, unread) {
                     f.mark_read(&id);
                 }
-            }
             open.set(Some(id.clone()));
         },
         || {
@@ -585,7 +599,8 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
                         || super::shell::NavIcon(super::shell::ICON_USERS_SVG, p.text_2.to_argb(), 16.0),
                     );
                 }
-                for svg in [super::shell::ICON_MORE_SVG] {
+                {
+                    let svg = super::shell::ICON_MORE_SVG;
                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new()
                                 .size(H_CTL, H_CTL)
                                 .background(paint(p.surface))
@@ -638,12 +653,12 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
     // The draft stays until the server answers Ok; on failure it is left as typed.
     let send = {
         let (draft, reset, live, id, state) =
-            (draft.clone(), reset.clone(), live.clone(), room_id.to_string(), state.clone());
+            (draft, reset.clone(), live.clone(), room_id.to_string(), state);
         move |text: String| {
-            if let Some(f) = &live {
-                if state.get_untracked().can_send(&text) {
+            if let Some(f) = &live
+                && state.get_untracked().can_send(&text) {
                     state.set(SendState::Sending);
-                    let (draft, reset, state) = (draft.clone(), reset.clone(), state.clone());
+                    let (draft, reset, state) = (draft, reset.clone(), state);
                     let sent = text.clone();
                     f.send(&id, &text, move |ok| {
                         state.set(SendState::Idle);
@@ -655,7 +670,6 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                         }
                     });
                 }
-            }
         }
     };
     let p = ember_theme().palette;
@@ -675,7 +689,8 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
                 // The attach (+) and emoji glyphs do nothing yet, so they are hidden from
                 // assistive technology (compose-rust v0.0.7, #429) until they have a handler.
-                for svg in [super::shell::ICON_PLUS_SVG] {
+                {
+                    let svg = super::shell::ICON_PLUS_SVG;
                     { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().size(H_CTL, H_CTL).hidden(true), content = || super::shell::NavIcon(svg, p.text_2.to_argb(), 18.0)) };
                 }
                 // FR-L10.2 (#844): the pill draws the frame, so the field is bare (mockup
@@ -689,7 +704,6 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                     enabled: Some(live.is_some()),
                     text_handle: Some(field.clone()),
                     on_value_change: Some(Box::new({
-                        let draft = draft.clone();
                         move |v| draft.set(v)
                     })),
                     on_submit: Some(Box::new({
@@ -702,7 +716,7 @@ fn InputBar(room_id: &str, live: Option<Feed>) {
                 // Sending is for the server's rooms; the sample rooms (demo) cannot send.
                 let sending = state.get() == SendState::Sending;
                 let can_send = live.is_some() && !sending && !draft.get().trim().is_empty();
-                let (draft, send) = (draft.clone(), send.clone());
+                let (draft, send) = (draft, send.clone());
                 // The visible label "전송" names the send button.
                 AppButton(if sending { "전송 중" } else { "전송" }, None, ButtonKind::Primary, false, can_send, false, move || send(draft.get_untracked()));
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(6.0)) };
@@ -1091,11 +1105,11 @@ mod review_tests {
         nodes
     }
 
-    fn node<'a>(nodes: &'a [Node], id: u32) -> &'a Node {
+    fn node(nodes: &[Node], id: u32) -> &Node {
         nodes.iter().find(|n| n.id == id).expect("node")
     }
 
-    fn children<'a>(nodes: &'a [Node], parent: u32) -> Vec<&'a Node> {
+    fn children(nodes: &[Node], parent: u32) -> Vec<&Node> {
         nodes.iter().filter(|n| n.parent == Some(parent)).collect()
     }
 

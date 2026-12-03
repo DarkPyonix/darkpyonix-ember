@@ -28,8 +28,10 @@
 #                        plus Clippy for server.
 #                        The client job also tests the `ide-webview` feature and builds its binary
 #   oniguruma            the editor core links Oniguruma (a C library) on Windows and macOS too
-#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), and the
-#                        owner presence tests run against the named-pipe door (FR-S12, #815)
+#   windows-node-server  ember-node and ember-server binaries build on Windows (#200), the server
+#                        with its ProjFS project mount (`mount-projfs`, FR-X8, #1234), the owner
+#                        presence tests run against the named-pipe door (FR-S12, #815), and the
+#                        ProjFS provider runs a real projection with ProjFS turned on
 #   android              build the release-profile arm64 Android APK (FR-L36, #770)
 name: Test
 
@@ -281,17 +283,26 @@ jobs:
             ember-units/ember-node
             ember-units/ember-server
             ember-units/ember-client
+            drivers/ember-platform
       - name: cargo build (ember-node bins)
         run: cargo build --locked --manifest-path ember-units/ember-node/Cargo.toml --bins
-      # The client test drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
-      - name: cargo build (ember-server bins)
+      # With the Windows project mount (FR-X8, #1234); the feature only adds code. The client test
+      # drives this binary (SPEC FR-D1 test hooks); it fails in CI without the path.
+      - name: cargo build (ember-server bins, mount-projfs)
         shell: bash
         run: |
-          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins
+          cargo build --locked --manifest-path ember-units/ember-server/Cargo.toml --bins --features mount-projfs
           bin="$PWD/ember-units/ember-server/target/debug/ember-server.exe"
           test -f "$bin" || { echo "ember-server was not built at $bin" >&2; exit 1; }
           # A Windows path: the test spawns it directly, and `/d/a/...` is only bash's spelling.
           echo "EMBER_SERVER_BIN=$(cygpath -w "$bin")" >> "$GITHUB_ENV"
+      # The ProjFS provider against a fake filesystem, then real projections (listing, reading,
+      # writing, renaming, deleting through std::fs). ProjFS is a Windows optional feature.
+      - name: Turn on ProjFS
+        shell: pwsh
+        run: Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS -NoRestart
+      - name: cargo test (ProjFS provider, platform)
+        run: cargo test --locked --manifest-path drivers/ember-platform/Cargo.toml --features projfs --lib projfs
       # FR-S12 on Windows (#815): the claim door is a named pipe there. The door tests are the
       # unix ones run against the pipe, plus the Windows twins (access list, a taken name, the
       # process snapshot); the client test claims a key over the real pipe.
@@ -335,15 +346,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: steps.present.outputs.yes == 'true'
         with:
-          components: ${{ matrix.crate == 'server' && 'clippy' || '' }}
+          components: ${{ (matrix.crate == 'server' || matrix.crate == 'client') && 'clippy' || '' }}
       - uses: Swatinem/rust-cache@v2
         if: steps.present.outputs.yes == 'true'
         with:
           workspaces: ${{ matrix.dir }}
+      # Every server target, tests included, is held to clippy's warnings as errors.
       - name: cargo clippy (server)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
-        run: cargo clippy --locked -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       # The merged client crate is built twice (default features, then `ide-webview`); two full
       # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
       - name: Free disk space
@@ -367,6 +379,11 @@ jobs:
         # --offline`, which needs the crates of every platform on disk, not only Linux's.
         working-directory: ember-units/ember-client
         run: cargo fetch --locked
+      # Every client target, tests included, is held to clippy's warnings as errors (#1262).
+      - name: cargo clippy (client)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'client'
+        working-directory: ember-units/ember-client
+        run: cargo clippy --locked --all-targets -- -D warnings
       # The client's tests drive the real server binary (SPEC FR-D1 test hooks): build it with
       # `local-node` (a default feature) and export its path; the tests fail in CI without it.
       - name: cargo build (ember-server for the client tests)
@@ -394,6 +411,12 @@ jobs:
         run: |
           if [ "${{ matrix.crate }}" = client ] && [ -z "${EMBER_SERVER_BIN:-}" ]; then echo "EMBER_SERVER_BIN is not set" >&2; exit 1; fi
           if [ -f Cargo.lock ]; then cargo test --locked; else cargo test; fi
+      # The ProjFS provider logic (FR-X8, #1234) is plain Rust and tested here too; its Windows
+      # backend runs in the Windows job.
+      - name: cargo test (projfs feature)
+        if: steps.present.outputs.yes == 'true' && matrix.crate == 'platform'
+        working-directory: drivers/ember-platform
+        run: cargo test --locked --features projfs --lib projfs
       # The IDE window host is off by default (SPEC NFR-L2): its unit tests and its binary
       # need the feature. Without debug info: the client's library test binary is large, and
       # linking it with WebKitGTK as well is the heaviest link in the run. A failed link prints

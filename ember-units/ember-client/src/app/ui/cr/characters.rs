@@ -13,7 +13,6 @@ use std::time::Duration;
 use compose_rust::runtime::{
     MutableState, delay, launched_effect, mutable_state_of, remember_with_key,
 };
-use compose_rust::ui as cu;
 use compose_rust::ui::{Modifier, Role};
 use compose_rust::{
     Alignment, AssetKind, GraphicsLayer, ReducedMotion, TextAlign, TextOverflow, TypeRole,
@@ -125,7 +124,7 @@ pub fn Character(
     };
     if let Some(anim) = anim {
         let phase: MutableState<bool> = remember_with_key(spec.state, || mutable_state_of(false));
-        let phase_effect = phase.clone();
+        let phase_effect = phase;
         launched_effect((spec.state, anim.interval_ms), move || async move {
             loop {
                 delay(Duration::from_millis(anim.interval_ms)).await;

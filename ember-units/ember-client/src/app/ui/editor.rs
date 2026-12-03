@@ -311,14 +311,13 @@ pub fn markdown_spans(text: &str) -> Vec<MdSpan> {
                 continue;
             }
         }
-        if (c == '*' || c == '_') && i + 1 < chars.len() && chars[i + 1] == c {
-            if let Some(end) = find(i + 2, &[c, c]).filter(|&e| e > i + 2) {
+        if (c == '*' || c == '_') && i + 1 < chars.len() && chars[i + 1] == c
+            && let Some(end) = find(i + 2, &[c, c]).filter(|&e| e > i + 2) {
                 push_plain(&mut spans, &mut plain);
                 spans.push(MdSpan::Strong(spans_text(&markdown_spans(&chars[i + 2..end].iter().collect::<String>()))));
                 i = end + 2;
                 continue;
             }
-        }
         // `_` only opens emphasis at a word boundary, so snake_case names stay as they are.
         let boundary = c == '*' || i == 0 || !chars[i - 1].is_alphanumeric();
         if (c == '*' || c == '_') && boundary && i + 1 < chars.len() && !chars[i + 1].is_whitespace() {
@@ -332,9 +331,9 @@ pub fn markdown_spans(text: &str) -> Vec<MdSpan> {
                 continue;
             }
         }
-        if c == '[' {
-            if let Some(mid) = find(i + 1, &[']', '(']) {
-                if let Some(close) = (mid + 2..chars.len()).find(|&j| chars[j] == ')') {
+        if c == '['
+            && let Some(mid) = find(i + 1, &[']', '('])
+                && let Some(close) = (mid + 2..chars.len()).find(|&j| chars[j] == ')') {
                     push_plain(&mut spans, &mut plain);
                     let label: String = chars[i + 1..mid].iter().collect();
                     let href: String = chars[mid + 2..close].iter().collect();
@@ -343,8 +342,6 @@ pub fn markdown_spans(text: &str) -> Vec<MdSpan> {
                     i = close + 1;
                     continue;
                 }
-            }
-        }
         plain.push(c);
         i += 1;
     }
@@ -1428,8 +1425,11 @@ pub fn prune_redundant_selection(items: &[(String, bool)]) -> Vec<(String, bool)
         .collect()
 }
 
+/// A selected tree row: its path and whether it is a directory.
+pub type TreePick = (String, bool);
+
 /// Selects every visible row in the explorer tree (FR-L31.4), returning `(multi_selection, primary_selection)`.
-pub fn select_all_tree_rows(rows: &[TreeRow]) -> (Vec<(String, bool)>, Option<(String, bool)>) {
+pub fn select_all_tree_rows(rows: &[TreeRow]) -> (Vec<TreePick>, Option<TreePick>) {
     let all: Vec<(String, bool)> = rows.iter().map(|r| (r.path.clone(), r.is_dir)).collect();
     let last = all.last().cloned();
     (all, last)
@@ -1582,7 +1582,7 @@ pub fn push_workbench_log(logs: &mut Vec<String>, line: String) {
 }
 
 /// Return visible problems slice and overflow count.
-pub fn paginate_problems<'a, T>(items: &'a [T], limit: usize) -> (&'a [T], usize) {
+pub fn paginate_problems<T>(items: &[T], limit: usize) -> (&[T], usize) {
     let cap = limit.min(items.len());
     (&items[..cap], items.len().saturating_sub(cap))
 }

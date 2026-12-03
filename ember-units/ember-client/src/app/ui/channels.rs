@@ -193,13 +193,12 @@ pub fn rooms_from(list: &[crate::core::channels::Channel], old: &[Room]) -> Vec<
     list.iter()
         .map(|c| {
             let mut r = room_from(c);
-            if let Some(o) = old.iter().find(|o| o.id == r.id) {
-                if o.messages.len() > r.messages.len() {
+            if let Some(o) = old.iter().find(|o| o.id == r.id)
+                && o.messages.len() > r.messages.len() {
                     let incoming = std::mem::take(&mut r.messages);
                     r.messages = o.messages.clone();
                     merge_messages(&mut r.messages, incoming);
                 }
-            }
             r
         })
         .collect()
@@ -249,11 +248,10 @@ impl Section {
 /// Whether a room passes the filter: the project, then the query against the room name and the
 /// last message (case-insensitive).
 pub fn matches(room: &Room, f: &ListFilter) -> bool {
-    if let Some(p) = &f.project {
-        if &room.project != p {
+    if let Some(p) = &f.project
+        && &room.project != p {
             return false;
         }
-    }
     let q = f.query.trim().to_lowercase();
     if q.is_empty() {
         return true;
@@ -282,7 +280,7 @@ pub fn group_rooms(rooms: &[Room], project_order: &[String], f: &ListFilter) -> 
             if mine.is_empty() {
                 return None;
             }
-            mine.sort_by(|a, b| b.last_at().cmp(&a.last_at()));
+            mine.sort_by_key(|r| std::cmp::Reverse(r.last_at()));
             let rooms = mine
                 .into_iter()
                 .map(|r| RoomRow {

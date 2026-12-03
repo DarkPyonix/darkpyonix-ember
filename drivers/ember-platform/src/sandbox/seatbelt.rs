@@ -629,6 +629,7 @@ fn glob_regex(pattern: &str, subtree: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox::SandboxPath;
 
     fn path(p: &str, access: Access) -> ResolvedPath {
         ResolvedPath { path: PathBuf::from(p), access, file: false }
@@ -1008,6 +1009,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod sandbox_exec {
         use super::super::*;
+        use crate::sandbox::SandboxPath;
         use std::process::Command;
 
         fn run(request: &Sandbox, cwd: &Path, script: &str) -> std::process::Output {

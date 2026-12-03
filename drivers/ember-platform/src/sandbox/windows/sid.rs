@@ -10,8 +10,8 @@ use std::io;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    CopySid, GetLengthSid, GetTokenInformation, TokenGroups, TokenLinkedToken, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-    TOKEN_LINKED_TOKEN,
+    CopySid, GetLengthSid, GetTokenInformation, TokenGroups, TokenLinkedToken, TokenUser, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+    TOKEN_LINKED_TOKEN, TOKEN_USER,
 };
 
 use super::wide;
@@ -97,6 +97,16 @@ pub unsafe fn copy_sid(sid: *mut c_void) -> io::Result<Vec<u8>> {
         return Err(io::Error::last_os_error());
     }
     Ok(out)
+}
+
+/// The user SID of `token` (codex-rs `get_user_sid_bytes`).
+///
+/// # Safety
+/// `token` must be a token handle with `TOKEN_QUERY` access.
+pub unsafe fn user_sid(token: HANDLE) -> io::Result<Vec<u8>> {
+    let buffer = token_information(token, TokenUser)?;
+    let user = &*(buffer.as_ptr() as *const TOKEN_USER);
+    copy_sid(user.User.Sid)
 }
 
 /// The logon SID of `token`, or of its linked token (codex-rs `get_logon_sid_bytes`).

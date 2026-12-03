@@ -337,6 +337,7 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
                 cost_usd: None,
                 sessions: 2,
                 by_agent: vec![claude, codex],
+                by_session: Vec::new(),
             }
         })
         .collect();

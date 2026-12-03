@@ -60,6 +60,17 @@ through the last request chunk before starting Git. It keeps the complete result
 and frames it for each reply. Application failures carry a Git failure code and message. The server
 translates those to the public project API's JSON and status.
 
+### Job and event work (FR-X9m)
+
+Replaces `/jobs`, `/jobs/{id}`, `/jobs/{id}/kill` and the `/events` WebSocket. `JobStart`,
+`JobList`, `JobGet`, `JobKill` and `JobRemove` are unary and kept by work id like other unary
+work, so a `JobStart` sent again starts one job. A job belongs to the node: the stream that
+started it may end at once. `NodeEvents { after }` streams the node's event log: the events
+after `after` it still holds, then each new one (`job_started`, `job_finished` with the output
+tail, `term_started`, `term_finished`). It takes only `Cancel`, is not kept by work id, and a
+subscriber that falls behind the history has its stream ended, so it subscribes again from the
+last `seq` it received.
+
 ## Framing policy and stability (FR-X9c to FR-X9g)
 
 *[user, 2026-11-29, INTENT D58]* The wire is chosen by transfer efficiency and link stability
@@ -265,7 +276,8 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
-5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.
+5. Transfers, metrics, ports, jobs and node events (`FR-X9m`), egress, the editor and OSE routes,
+   health and environment.
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
    ember-node. The repository check of FR-X9 criterion 1 is added.
 

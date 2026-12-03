@@ -86,6 +86,31 @@ async fn fr_s14_lists_existing_tools_by_kind_without_secrets_and_reopens_registe
 }
 
 #[tokio::test]
+async fn fr_s14b_catalogue_shows_the_registered_http_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp.clone()).merge(ember_server::mcp::api::router(mcp));
+    let url = "https://mcp.example.com/mcp";
+    let (status, registered) = request(
+        &app,
+        Method::POST,
+        "/api/mcp",
+        json!({"name": "remote-tool", "transport": "http", "url": url}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, catalogue) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let entry = &catalogue["mcp_servers"][0];
+    assert_eq!(entry["id"], registered["id"]);
+    assert_eq!(entry["transport"], "http");
+    assert_eq!(entry["command"], url);
+    assert!(entry.get("credential").is_none());
+}
+
+#[tokio::test]
 async fn fr_s14_cli_registration_requires_unique_names_and_a_server_install() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());

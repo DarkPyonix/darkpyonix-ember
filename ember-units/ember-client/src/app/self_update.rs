@@ -263,9 +263,10 @@ pub fn current() -> Option<Arc<Updater>> {
 /// Velopack's startup hook (NFR-R2 (1)): the first thing the desktop `main` runs. On an
 /// install, update or uninstall hook it exits the process; otherwise it returns at once, also
 /// for a build Velopack did not install. The platform driver runs it
-/// ([`ember_platform::self_update::startup`]; nothing on Android and iOS).
+/// ([`ember_platform::self_update::startup`]; nothing on Android and iOS). Its uninstall hook
+/// removes the login entry ([`crate::app::login_start::on_uninstall`], FR-P8 (4b)).
 pub fn startup() {
-    ember_platform::self_update::startup();
+    ember_platform::self_update::startup(crate::app::login_start::on_uninstall);
 }
 
 /// The real backend for `feed`, or `None` for a build Velopack did not install (and on

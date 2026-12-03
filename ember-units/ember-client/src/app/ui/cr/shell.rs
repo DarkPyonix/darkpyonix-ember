@@ -2161,4 +2161,125 @@ mod tests {
         assert_eq!(crate::app::open_editors::window_of(a), None);
         compose_rust::window::reset_window_size();
     }
+
+    /// Set in the child process of [`fr_p8_windows_open_writes_user_close_removes_and_exit_keeps`]:
+    /// the data folder its services use.
+    const P8_CHILD_DIR: &str = "EMBER_TEST_P8_WINDOWS_DIR";
+    /// What the child prints once the user's close is in the record.
+    const P8_CLOSED: &str = "the user's close is recorded";
+
+    /// The child half (FR-P8 (3)): services with a server (not the demo) on their own data folder,
+    /// the shell's windows composed, two editors opened (two windows, each recorded), the first
+    /// closed by its window's own close request (forgotten), then the process ends the way the
+    /// launch ends it, with the second still open.
+    #[test]
+    #[ignore = "run by fr_p8_windows_open_writes_user_close_removes_and_exit_keeps in a child process"]
+    fn fr_p8_windows_child_opens_two_closes_one_then_exits() {
+        use compose_rust::protocol::{decode_batch, HostEvent, Mutation, PropertyValue};
+        use compose_rust::schema::{EventPayload, PropertyKind};
+        use crate::app::open_windows::{load, WindowKind};
+        let Ok(dir) = std::env::var(P8_CHILD_DIR) else { return };
+        let data = std::path::PathBuf::from(dir);
+        let config = crate::app::config::AppConfig::from_values(Some("http://127.0.0.1:9".to_string()), Some(data.clone()), None);
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let client = rt.block_on(crate::core::Client::new(config.client_config())).unwrap();
+        let initial_prefs = crate::app::prefs::Prefs::default();
+        let s = crate::app::services::install(crate::app::services::Services {
+            config,
+            rt,
+            client,
+            demo: None,
+            outbox: std::sync::Arc::new(std::sync::Mutex::new(crate::app::model::Outbox::default())),
+            ui: crate::app::ui::coexist::SharedUi::new(initial_prefs.clone()),
+            initial_prefs,
+        });
+        compose_rust::window::reset_window_size();
+        let ui = &s.ui;
+        let mut host = compose_rust::Host::new(dioxus_compose::composition_runtime(windows_root));
+        host.set_window(Window::new().with_windows());
+        let _ = host.rebuild().expect("rebuild");
+        let path = data.join(crate::app::open_windows::OPEN_WINDOWS_FILE);
+        assert!(load(&path).windows.is_empty(), "nothing is recorded before a window opens");
+
+        let target = |project: &str, folder: &str, session: &str| crate::app::ui::editor::EditorTarget {
+            project: project.into(),
+            folder: folder.into(),
+            session: session.into(),
+            computer: "node-a".into(),
+            ticket: "tk-secret".into(),
+            relay: "/api/computers/node-a/ide/relay/l1".into(),
+            server_url: "http://srv.example:1".into(),
+            ose_path: "/ide/ose/".into(),
+            ..Default::default()
+        };
+        let a = ui.open_editor_target(target("alpha", "/a", "s-a"));
+        let b = ui.open_editor_target(target("beta", "/b", "s-b"));
+        let opened = decode_batch(host.render_frame(16_000_000).expect("render")).expect("decode");
+        let wa = crate::app::open_editors::window_of(a).expect("the first editor's window");
+        assert!(crate::app::open_editors::window_of(b).is_some());
+        let close_a = opened
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnWindowCloseRequested, value: PropertyValue::Integer(h) }
+                    if *node_id == wa => Some(*h as u64),
+                _ => None,
+            })
+            .expect("the editor's window takes close requests");
+
+        // Each open is recorded at once, and nothing of how it connects.
+        let record = load(&path);
+        let shown: Vec<(WindowKind, &str, &str, &str, &str)> = record
+            .windows
+            .iter()
+            .map(|e| (e.kind, e.computer.as_str(), e.project.as_str(), e.folder.as_str(), e.session.as_str()))
+            .collect();
+        assert_eq!(shown, [(WindowKind::Ember, "node-a", "alpha", "/a", "s-a"), (WindowKind::Ember, "node-a", "beta", "/b", "s-b")]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for secret in ["tk-secret", "/ide/relay/", "srv.example", "/ide/ose/"] {
+            assert!(!text.contains(secret), "{secret} is in the record: {text}");
+        }
+        // Opening the first again brings it forward: still two entries.
+        ui.open_editor_target(target("alpha", "/a", "s-a"));
+        assert_eq!(load(&path).windows.len(), 2);
+
+        // The user closes the first window.
+        let (batch, _) = host.dispatch(HostEvent::new(wa, close_a, EventPayload::WindowCloseRequested)).expect("close request");
+        let _ = decode_batch(batch).expect("decode");
+        let _ = host.render_frame(32_000_000).expect("render");
+        assert_eq!(crate::app::open_editors::window_of(a), None);
+        let left: Vec<String> = load(&path).windows.iter().map(|e| e.project.clone()).collect();
+        assert_eq!(left, ["beta"], "only the closed window is forgotten");
+        eprintln!("{P8_CLOSED}");
+        // The composition goes before the process ends, as the window loop's does when it
+        // returns: `process::exit` on this (non-main) thread runs its thread-local destructors on
+        // macOS, and the Dioxus trees still held here would reach thread-locals already gone.
+        // Tearing the windows down is not a user close, so the record keeps `beta`.
+        drop(host);
+        compose_rust::window::reset_window_size();
+        assert_eq!(load(&path).windows.len(), 1, "tearing the windows down forgets nothing");
+        std::process::exit(crate::app::shutdown());
+    }
+
+    /// SPEC FR-P8 (3): opening an editor window records it, the user closing it removes only its
+    /// entry, and the process ending with a window open keeps that window recorded for the next
+    /// start.
+    #[test]
+    fn fr_p8_windows_open_writes_user_close_removes_and_exit_keeps() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(scratch).unwrap();
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+        let child = format!("{module}::fr_p8_windows_child_opens_two_closes_one_then_exits");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child.as_str(), "--include-ignored", "--nocapture"])
+            .env(P8_CHILD_DIR, dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "the child did not exit cleanly: {:?}\n{stderr}", out.status);
+        assert!(stderr.contains(P8_CLOSED), "the child did not get to its close: {stderr}");
+        let record = crate::app::open_windows::load(&dir.path().join(crate::app::open_windows::OPEN_WINDOWS_FILE));
+        let left: Vec<(&str, &str)> = record.windows.iter().map(|e| (e.project.as_str(), e.session.as_str())).collect();
+        assert_eq!(left, [("beta", "s-b")], "the exit kept the window that was open");
+    }
 }

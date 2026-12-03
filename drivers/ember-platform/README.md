@@ -19,5 +19,7 @@ name, process energy and GPU counters (`machine`), and the value types these tak
 
 Other features: `fuse` (a `vfs` filesystem served through FUSE, Linux), `projfs` (a `vfs`
 filesystem projected through the Projected File System, Windows), `keychain` (the OS keychain),
-`self-update` (Velopack) and `webview` (the IDE window's native parts). ember-client takes
-`keychain` and `self-update` without `host`, and `webview` with its `ide-webview` feature.
+`login-item` (starting the app at login: a LaunchAgent, the registry's `Run` value or an XDG
+autostart entry, FR-P8), `self-update` (Velopack) and `webview` (the IDE window's native parts).
+ember-client takes `keychain`, `login-item` and `self-update` without `host`, and `webview` with
+its `ide-webview` feature.

@@ -180,13 +180,17 @@ fn use_leases_cr(wanted: &[String], focus: Option<&str>) {
     }
 }
 
-/// Hand an IDE choice to the OS or open the Ember editor screen (`FR-L7`).
+/// Hand an IDE choice to the OS or open the Ember editor (`FR-L7`, FR-L31). The one place every
+/// IDE button opens from (the project screen's IDE 열기 and the conversation header's), so every
+/// opened window is recorded in one place and opens again at the next start (FR-P8 (3)): the
+/// Ember editor when its window opens, VS Code when its helper starts, and a JetBrains Gateway
+/// hand-off once the OS took the link.
 pub fn launch_ide_shared(
     ui: &SharedUi,
     kind: IdeKind,
     launch: Option<Result<IdeLaunch, String>>,
 ) {
-    let target = match &launch {
+    let listing = match &launch {
         None => {
             notice::post("IDE 목록을 받아오는 중입니다");
             return;
@@ -195,34 +199,41 @@ pub fn launch_ide_shared(
             notice::post(format!("IDE 목록을 받지 못했습니다: {e}"));
             return;
         }
-        Some(Ok(l)) => l.target(kind.key()).cloned(),
+        Some(Ok(l)) => l,
     };
+    let target = listing.target(kind.key()).cloned();
     let label = ide_label(kind);
     match plan(kind, target.as_ref()) {
         // VS Code is always offered (FR-W4c (1b)): picking it asks the server for the launch,
         // whose error is the only VS Code failure shown (FR-W4c (1c), INTENT D55).
         IdeAction::StartVsCode => {
-            let session = match &launch {
-                Some(Ok(l)) => l.session.clone(),
-                _ => String::new(),
-            };
-            run_shared(crate::app::ide::start_vscode(session, None), move |r| match r {
+            run_shared(crate::app::ide::start_vscode(listing.session.clone(), None), move |r| match r {
                 Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
                 Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
             })
         }
-        IdeAction::OpenUrl(url) => run_shared(
-            async move {
-                tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()))
-            },
-            move |r| match r {
-                Ok(()) => notice::post(format!("{label}: 여는 중입니다")),
-                Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
-            },
-        ),
+        IdeAction::OpenUrl(url) => {
+            let entry = crate::app::open_windows::WindowEntry::of_gateway(
+                listing,
+                &crate::app::open_windows::listing_computer(listing),
+                crate::app::open_windows::now_ms(),
+            );
+            run_shared(
+                async move {
+                    tokio::task::spawn_blocking(move || ember_platform::open::url(&url))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()))
+                },
+                move |r| match r {
+                    Ok(()) => {
+                        crate::app::open_windows::record(entry);
+                        notice::post(format!("{label}: 여는 중입니다"));
+                    }
+                    Err(e) => notice::post(format!("{label}: 열지 못했습니다: {e}")),
+                },
+            )
+        }
         IdeAction::EmberPlaceholder => {
             let c = crate::app::ide::editor_connection(launch.as_ref());
             // The relay route alone is enough to reach the OSE (FR-N9.1).

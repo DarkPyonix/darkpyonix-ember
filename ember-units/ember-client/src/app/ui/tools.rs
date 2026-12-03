@@ -401,9 +401,11 @@ pub struct ToolRow {
     pub pill_kind: Option<&'static str>,
 }
 
-/// Whether a row is the GitHub integration (its id, or the status path the server gives it).
+/// Whether a row is the GitHub integration (its id, or the GitHub status path).
 pub fn is_github(kind: ToolKind, e: &ToolEntry) -> bool {
-    kind == ToolKind::Integration && (e.id.eq_ignore_ascii_case("github") || e.status_path.is_some())
+    kind == ToolKind::Integration
+        && (e.id.eq_ignore_ascii_case("github")
+            || e.status_path.as_deref() == Some("/api/integrations/github"))
 }
 
 pub fn tool_name(e: &ToolEntry) -> String {
@@ -823,7 +825,10 @@ mod tests {
                     status_path: Some("/api/integrations/github".into()),
                     ..entry("github", "GitHub", Ask, &[("ember", Allow), ("site", Deny)], &[("codex", Ask)], &[("s1", Deny)])
                 },
-                entry("slack", "Slack", Deny, &[], &[], &[]),
+                ToolEntry {
+                    status_path: Some("/api/tools/integrations/slack/metrics".into()),
+                    ..entry("slack", "Slack", Deny, &[], &[], &[])
+                },
             ],
             mcp_servers: vec![entry("playwright", "Playwright", Ask, &[("ember", Allow)], &[], &[])],
             clis: vec![entry("gh", "gh", Allow, &[], &[("claude-code", Ask)], &[("s2", Deny)])],

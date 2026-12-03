@@ -17,7 +17,7 @@ mod windows {
     use ember_platform::sandbox::windows::plan::simplify;
     use ember_platform::sandbox::windows::setup;
 
-    use super::{ERROR_ACCESS_DENIED, PROBE_REFUSED};
+    use super::{ERROR_ACCESS_DENIED, PROBE_ECHOED, PROBE_REFUSED, PROBE_STDERR};
     use ember_platform::sandbox::{Access, RunContext, Sandbox, SandboxPath, Target};
     use ember_platform::types::{CommandSpec, Program};
 
@@ -162,6 +162,13 @@ mod windows {
         let report = setup::run(&s.state).expect("the setup runs on an administrator runner");
         eprintln!("{}", report.join("\n"));
         assert_eq!(setup::status(&s.state), Ok(()), "the node sees the setup");
+        // The accounts are hidden from the sign-in screen.
+        let key = format!(r"HKLM\{}", setup::HIDDEN_USERS_KEY);
+        for account in setup::Account::ALL {
+            let out = Command::new("reg").args(["query", &key, "/v", account.username()]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("REG_DWORD") && text.contains("0x0"), "{} is hidden: {text}", account.username());
+        }
         let (port, accepted) = listener();
         let port = port.to_string();
         let proj = s.root.join("proj");
@@ -216,18 +223,135 @@ mod windows {
         assert_eq!(read(&sb, &data.join("data.txt")), Some(0));
         assert_eq!(read(&sb, &free), Some(0));
     }
+
+    /// Wraps `argv` for `sandbox` and starts the supervisor with piped standard handles, as the
+    /// node starts it.
+    fn spawn_piped(s: &Scratch, sandbox: &Sandbox, argv: Vec<String>, cwd: &Path) -> std::process::Child {
+        let mut command = command(argv, cwd);
+        let run = RunContext { terminal: false, state_dir: Some(&s.state) };
+        ember_platform::sandbox::enforcer().wrap_run(sandbox, &mut command, &run).expect("the sandbox is enforced");
+        let Program::Argv(argv) = &command.program else { panic!("the enforcer answers an argv") };
+        Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    pub fn fr_x9l_windows_after_setup_elevated_stdio_crosses_the_pipes_byte_for_byte() {
+        use std::io::Write as _;
+        let s = scratch();
+        setup::run(&s.state).expect("the setup runs on an administrator runner");
+        let proj = s.root.join("proj");
+        let input: Vec<u8> = b"line one\r\nbinary \x00\xff\xfe\x80 end\n".iter().copied().chain((0..=255u8).cycle().take(200_000)).collect();
+        for read_all in [true, false] {
+            let mut sb = sandbox(vec![entry(&proj, Access::Write)]);
+            sb.network = false;
+            sb.read_all = read_all;
+            let mut child = spawn_piped(&s, &sb, probe(&["__probe-echo"]), &proj);
+            let mut stdin = child.stdin.take().unwrap();
+            let data = input.clone();
+            let writer = std::thread::spawn(move || {
+                stdin.write_all(&data).unwrap();
+                // Dropping stdin ends the command's input.
+            });
+            let out = child.wait_with_output().unwrap();
+            writer.join().unwrap();
+            assert_eq!(out.status.code(), Some(PROBE_ECHOED), "read_all {read_all}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.stdout == input, "read_all {read_all}: stdout is the input byte for byte ({} of {} bytes)", out.stdout.len(), input.len());
+            assert_eq!(out.stderr, PROBE_STDERR, "read_all {read_all}: stderr byte for byte");
+        }
+    }
+
+    pub fn fr_x9l_windows_after_setup_elevated_runs_write_their_own_temp() {
+        let s = scratch();
+        setup::run(&s.state).expect("the setup runs on an administrator runner");
+        let proj = s.root.join("proj");
+        for (read_all, account) in [(true, setup::Account::Offline), (false, setup::Account::LimitedOffline)] {
+            let mut sb = sandbox(vec![entry(&proj, Access::Write)]);
+            sb.network = false;
+            sb.read_all = read_all;
+            let mut command = command(probe(&["__probe-temp"]), &proj);
+            let run = RunContext { terminal: false, state_dir: Some(&s.state) };
+            ember_platform::sandbox::enforcer().wrap_run(&sb, &mut command, &run).unwrap();
+            let Program::Argv(argv) = &command.program else { panic!() };
+            let out = Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj).output().unwrap();
+            let temp = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            assert_eq!(out.status.code(), Some(0), "{account:?} writes its TEMP {}: {}", temp.display(), String::from_utf8_lossy(&out.stderr));
+            assert!(temp.starts_with(setup::temp_dir(&s.state, account)), "{account:?}: TEMP {} is in the account's folder", temp.display());
+            assert!(!temp.exists(), "the run's TEMP {} is removed after the run", temp.display());
+        }
+    }
+
+    pub fn fr_x9l_windows_after_setup_a_later_run_cannot_write_an_earlier_runs_root() {
+        let s = scratch();
+        setup::run(&s.state).expect("the setup runs on an administrator runner");
+        let (x, y) = (s.root.join("proj"), s.root.join("outside"));
+        for read_all in [true, false] {
+            let mut first = sandbox(vec![entry(&x, Access::Write)]);
+            first.network = false;
+            first.read_all = read_all;
+            let earlier = x.join(format!("first-{read_all}.txt"));
+            let line = |path: &Path| vec!["cmd.exe".to_string(), "/C".into(), format!("echo x> {}", path.display())];
+            assert_eq!(run_argv(&s, &first, line(&earlier), &x), Some(0), "read_all {read_all}: the first run writes its root");
+            assert!(earlier.is_file());
+            let mut second = sandbox(vec![entry(&y, Access::Write)]);
+            second.network = false;
+            second.read_all = read_all;
+            let later = x.join(format!("second-{read_all}.txt"));
+            assert_ne!(run_argv(&s, &second, line(&later), &y), Some(0), "read_all {read_all}: the second run cannot write the first run's root");
+            assert!(!later.exists());
+        }
+    }
 }
 
 /// The probe's exit code when its connection is refused or blocked.
 const PROBE_REFUSED: i32 = 3;
+/// `__probe-echo`'s exit code.
+#[cfg_attr(not(windows), allow(dead_code))]
+const PROBE_ECHOED: i32 = 7;
+/// What `__probe-echo` writes to its standard error: not UTF-8, so a relay that changes bytes
+/// shows.
+#[cfg_attr(not(windows), allow(dead_code))]
+const PROBE_STDERR: &[u8] = b"err \xff\x00\r\n";
 /// `ERROR_ACCESS_DENIED`, the probe's exit code when a read is denied.
 #[cfg_attr(not(windows), allow(dead_code))]
 const ERROR_ACCESS_DENIED: i32 = 5;
 
 /// `__probe-connect <port>`: 0 when a TCP connection to 127.0.0.1 opens, else [`PROBE_REFUSED`].
 /// `__probe-read <path>`: 0 when the file reads, else the OS error code.
+/// `__probe-echo`: copies its standard input to its standard output until the input ends, writes
+/// [`PROBE_STDERR`] to its standard error and exits with [`PROBE_ECHOED`].
+/// `__probe-temp`: writes a file in `%TEMP%`, prints `%TEMP%` and exits with 0, else the OS
+/// error code.
 fn probe_main(args: &[String]) -> Option<i32> {
+    use std::io::{Read as _, Write as _};
     match args.get(1).map(String::as_str) {
+        Some("__probe-echo") => {
+            let mut input = Vec::new();
+            if let Err(e) = std::io::stdin().lock().read_to_end(&mut input) {
+                eprintln!("read stdin: {e}");
+                return Some(1);
+            }
+            let mut out = std::io::stdout().lock();
+            let mut err = std::io::stderr().lock();
+            let written = out.write_all(&input).and_then(|()| out.flush()).and_then(|()| err.write_all(PROBE_STDERR)).and_then(|()| err.flush());
+            Some(if written.is_ok() { PROBE_ECHOED } else { 1 })
+        }
+        Some("__probe-temp") => {
+            let temp = std::env::var_os("TEMP")?;
+            println!("{}", std::path::Path::new(&temp).display());
+            Some(match std::fs::write(std::path::Path::new(&temp).join("probe.txt"), "x") {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("write in {}: {e}", std::path::Path::new(&temp).display());
+                    e.raw_os_error().unwrap_or(1)
+                }
+            })
+        }
         Some("__probe-connect") => {
             let port: u16 = args.get(2)?.parse().ok()?;
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -260,7 +384,7 @@ fn main() {
     }
     #[cfg(windows)]
     {
-        let tests: [(&str, fn()); 6] = [
+        let tests: [(&str, fn()); 9] = [
             ("fr_x9l_windows_denied_write_fails_and_allowed_write_succeeds", windows::fr_x9l_windows_denied_write_fails_and_allowed_write_succeeds),
             ("fr_x9l_windows_everyone_writable_folders_stay_read_only", windows::fr_x9l_windows_everyone_writable_folders_stay_read_only),
             ("fr_x9l_windows_read_only_entries_inside_a_writable_root", windows::fr_x9l_windows_read_only_entries_inside_a_writable_root),
@@ -275,6 +399,15 @@ fn main() {
             (
                 "fr_x9l_windows_after_setup_a_denied_read_fails_with_access_denied",
                 windows::fr_x9l_windows_after_setup_a_denied_read_fails_with_access_denied,
+            ),
+            (
+                "fr_x9l_windows_after_setup_elevated_stdio_crosses_the_pipes_byte_for_byte",
+                windows::fr_x9l_windows_after_setup_elevated_stdio_crosses_the_pipes_byte_for_byte,
+            ),
+            ("fr_x9l_windows_after_setup_elevated_runs_write_their_own_temp", windows::fr_x9l_windows_after_setup_elevated_runs_write_their_own_temp),
+            (
+                "fr_x9l_windows_after_setup_a_later_run_cannot_write_an_earlier_runs_root",
+                windows::fr_x9l_windows_after_setup_a_later_run_cannot_write_an_earlier_runs_root,
             ),
         ];
         let filter = args.iter().skip(1).find(|a| !a.starts_with('-')).cloned();

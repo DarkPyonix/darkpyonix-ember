@@ -34,7 +34,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -160,37 +162,28 @@ pub fn prepare(sandbox: &Sandbox, argv: Vec<String>, target: &Launch<'_>) -> Res
         // Validated here so a glob that cannot be expanded refuses the request; the supervisor
         // expands it again when the command starts.
         elevated::expand_deny_globs(&run.deny_globs, target.cwd)?;
-        let write_roots: Vec<PathBuf> = confined.write_roots.clone();
         let mut args = vec!["--account".to_string(), run.account.arg().to_string(), "--state".into(), state_dir.to_string_lossy().into_owned()];
         if run.account.reads_all() {
-            // codex-rs grants its sandbox group the full-read roots and the writable roots once
-            // and keeps them; a full-read account may read all of them anyway.
+            // The profile entries are the same for every run, so the readers group keeps them
+            // (codex-rs `profile_read_roots`). A profile entry the node cannot change (a hive in
+            // use) stays unreadable to the command, which is stricter than asked.
             let readers = setup::account_sid(setup::READERS_GROUP).map_err(|e| refuse(format!("cannot find the group {}: {e}", setup::READERS_GROUP)))?;
             let readers = LocalSid::from_string(&readers).map_err(|e| refuse(e.to_string()))?;
             let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
             let deny = elevated::with_real_paths(&run.deny);
-            // A profile entry the node cannot change (a hive in use) stays unreadable to the
-            // command, which is stricter than asked; the entries and the program must be granted.
             for path in elevated::without_denied(profile.as_deref().map(elevated::profile_read_roots).unwrap_or_default(), &deny) {
                 let _ = acl::allow_read(&path, readers.as_ptr());
             }
-            for path in elevated::full_read_paths(None, target.cwd, &run.read, Path::new(program), &deny) {
-                if path.exists() {
-                    acl::allow_read(&path, readers.as_ptr()).map_err(|e| refuse(format!("cannot grant the sandbox accounts reads on {}: {e}", path.display())))?;
-                }
-            }
-            for root in elevated::without_denied(write_roots, &deny) {
-                acl::allow_write(&root, readers.as_ptr()).map_err(|e| refuse(format!("cannot grant the sandbox accounts writes on {}: {e}", root.display())))?;
-            }
-        } else {
-            for path in run.read.iter().chain([&PathBuf::from(program)]) {
-                args.push("--read".into());
-                args.push(path.to_string_lossy().into_owned());
-            }
-            for root in &write_roots {
-                args.push("--write".into());
-                args.push(root.to_string_lossy().into_owned());
-            }
+        }
+        // Every other grant is the run's own: the supervisor holds it for the account and
+        // revokes it when the run ends.
+        for path in elevated::run_reads(run.account, target.cwd, &run.read, Path::new(program)) {
+            args.push("--read".into());
+            args.push(path.to_string_lossy().into_owned());
+        }
+        for root in &confined.write_roots {
+            args.push("--write".into());
+            args.push(root.to_string_lossy().into_owned());
         }
         for path in &run.deny {
             args.push("--deny".into());
@@ -282,8 +275,19 @@ pub fn supervise_main(args: &[String]) -> i32 {
     };
     let code = match parsed.registry.as_deref() {
         Some(registry) => supervise(registry, &parsed),
-        // The second supervisor of an elevated run, already the sandbox account.
-        None => start(&parsed.caps, &parsed.argv, true),
+        // The second supervisor of an elevated run, already the sandbox account: its standard
+        // handles are the first supervisor's pipes.
+        None => match parsed.pipes.as_ref().map(elevated::open_pipes) {
+            Some(Ok(())) => start(&parsed.caps, &parsed.argv, true),
+            Some(Err(e)) => {
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot open the pipes of the sandbox's standard handles: {e}");
+                125
+            }
+            None => {
+                eprintln!("{SUPERVISOR_SUBCOMMAND}: --as-account needs --stdin, --stdout and --stderr");
+                125
+            }
+        },
     };
     let _ = io::stderr().flush();
     code
@@ -353,31 +357,60 @@ fn run_elevated(run: &ElevatedArgs, parsed: &SupervisorArgs) -> i32 {
             return 125;
         }
     };
-    let mut argv = vec![me, SUPERVISOR_SUBCOMMAND.to_string(), "--as-account".into()];
+    let account_sid = match setup::account_sid(username) {
+        Ok(sid) => sid,
+        Err(e) => {
+            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot find the account {username}: {e}");
+            return 125;
+        }
+    };
+    let mut tail = Vec::new();
     for sid in &parsed.caps {
-        argv.push("--cap".into());
-        argv.push(sid.clone());
+        tail.push("--cap".to_string());
+        tail.push(sid.clone());
     }
-    argv.push("--".into());
-    argv.extend(parsed.argv.iter().cloned());
+    tail.push("--".into());
+    tail.extend(parsed.argv.iter().cloned());
+    // The run's own folder in the account's temporary folder, which the setup made writable to
+    // the account; the node's own TEMP is in its profile, which the account cannot write.
+    let temp = setup::temp_dir(&run.state, run.account).join(std::process::id().to_string());
+    if let Err(e) = std::fs::create_dir_all(&temp) {
+        eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox's temporary folder {}: {e}", temp.display());
+        return 125;
+    }
     let job = match kill_on_close_job() {
         Ok(job) => job,
         Err(e) => {
             eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot make the sandbox job: {e}");
+            let _ = std::fs::remove_dir_all(&temp);
             return 125;
         }
     };
-    match elevated::run_as(username, &password, &argv, &job) {
+    let code = match elevated::run_as(username, &password, &account_sid, &me, &tail, &temp, &job) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{SUPERVISOR_SUBCOMMAND}: cannot start the sandbox as {username} (a node running as LocalSystem cannot): {e}");
+            eprintln!("{SUPERVISOR_SUBCOMMAND}: {}", elevated::start_failure(username, &e, running_as_local_system()));
             125
         }
-    }
+    };
+    drop(job);
+    let _ = std::fs::remove_dir_all(&temp);
+    code
 }
 
-/// What an elevated run's first supervisor holds: the deny-read ACEs of the sandbox group and,
-/// for a limited account, the account's grants.
+/// Whether this process runs as `LocalSystem`, which cannot call `CreateProcessWithLogonW`.
+fn running_as_local_system() -> bool {
+    let Ok(base) = token::current() else { return false };
+    // SAFETY: a token handle with TOKEN_QUERY.
+    let Ok(mut bytes) = (unsafe { sid::user_sid(base.as_raw_handle() as HANDLE) }) else { return false };
+    setup::sid_string(bytes.as_mut_ptr().cast()).is_ok_and(|sid| sid == LOCAL_SYSTEM)
+}
+
+/// The `LocalSystem` account's SID.
+const LOCAL_SYSTEM: &str = "S-1-5-18";
+
+/// What an elevated run's first supervisor holds: the deny-read ACEs of the sandbox group and the
+/// account's grants.
 struct Holds {
     group: LocalSid,
     account: LocalSid,
@@ -395,15 +428,13 @@ impl Holds {
         let deny = elevated::with_real_paths(&deny);
         let denies = hold_denies(registry, &deny, group.as_ptr())?;
         let mut holds = Holds { group, account, grants: None, denies };
-        if !run.account.reads_all() {
-            let read = elevated::without_denied(run.read.clone(), &deny);
-            let write = elevated::without_denied(run.write.clone(), &deny);
-            match elevated::hold_grants(registry, run.account, holds.account.as_ptr(), &read, &write) {
-                Ok(grants) => holds.grants = Some(grants),
-                Err(e) => {
-                    holds.release(registry);
-                    return Err(e);
-                }
+        let read = elevated::without_denied(run.read.clone(), &deny);
+        let write = elevated::without_denied(run.write.clone(), &deny);
+        match elevated::hold_grants(registry, run.account, holds.account.as_ptr(), &read, &write) {
+            Ok(grants) => holds.grants = Some(grants),
+            Err(e) => {
+                holds.release(registry);
+                return Err(e);
             }
         }
         Ok(holds)
@@ -430,6 +461,8 @@ struct ElevatedArgs {
 struct SupervisorArgs {
     /// `None` for the second supervisor of an elevated run (`--as-account`).
     registry: Option<PathBuf>,
+    /// The second supervisor's standard input, output and error pipes.
+    pipes: Option<[String; 3]>,
     caps: Vec<String>,
     placeholders: Vec<Placeholder>,
     elevated: Option<ElevatedArgs>,
@@ -440,6 +473,7 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
     let mut it = args.iter();
     let (mut registry, mut caps, mut placeholders, mut as_account) = (None, Vec::new(), Vec::new(), false);
     let (mut account, mut state, mut read, mut write, mut deny, mut deny_globs) = (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut stdin, mut stdout, mut stderr) = (None, None, None);
     let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| it.next().cloned().ok_or(format!("{flag} needs a value"));
     loop {
         match it.next().map(String::as_str) {
@@ -449,6 +483,9 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
             Some("--dir") => placeholders.push(Placeholder::read_only(value(&mut it, "--dir")?.into(), PlaceholderKind::Dir)),
             Some("--deny-dir") => placeholders.push(Placeholder { path: value(&mut it, "--deny-dir")?.into(), kind: PlaceholderKind::Dir, deny_read: true }),
             Some("--as-account") => as_account = true,
+            Some("--stdin") => stdin = Some(value(&mut it, "--stdin")?),
+            Some("--stdout") => stdout = Some(value(&mut it, "--stdout")?),
+            Some("--stderr") => stderr = Some(value(&mut it, "--stderr")?),
             Some("--account") => {
                 let arg = value(&mut it, "--account")?;
                 account = Some(Account::from_arg(&arg).ok_or(format!("unknown sandbox account {arg}"))?);
@@ -474,7 +511,15 @@ fn parse_supervisor_args(args: &[String]) -> Result<SupervisorArgs, String> {
         Some(account) => Some(ElevatedArgs { account, state: state.ok_or("--account needs --state")?, read, write, deny, deny_globs }),
         None => None,
     };
-    Ok(SupervisorArgs { registry: if as_account { None } else { registry }, caps, placeholders, elevated, argv })
+    let pipes = match (stdin, stdout, stderr) {
+        (Some(i), Some(o), Some(e)) => Some([i, o, e]),
+        (None, None, None) => None,
+        _ => return Err("--stdin, --stdout and --stderr go together".into()),
+    };
+    if as_account && pipes.is_none() {
+        return Err("--as-account needs --stdin, --stdout and --stderr".into());
+    }
+    Ok(SupervisorArgs { registry: if as_account { None } else { registry }, pipes, caps, placeholders, elevated, argv })
 }
 
 /// The registry folder of one held path: running sandboxes leave a file named by their
@@ -489,10 +534,16 @@ fn deny_marker_dir(registry: &Path, path: &Path) -> PathBuf {
     marker_dir(registry, Path::new(&format!("deny-read:{}", path.display())))
 }
 
-/// The registry's lock, held while recording and releasing.
+/// The registry's lock, held while recording and releasing: an exclusive `LockFileEx` lock on
+/// `<registry>/.lock`, released when the returned file closes.
 fn lock(registry: &Path) -> io::Result<std::fs::File> {
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(registry.join(".lock"))?;
-    file.lock()?;
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    // SAFETY: an open file handle and a zeroed OVERLAPPED for offset 0; the call blocks until the
+    // lock is held.
+    if unsafe { LockFileEx(file.as_raw_handle() as HANDLE, LOCKFILE_EXCLUSIVE_LOCK, 0, u32::MAX, u32::MAX, &mut overlapped) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(file)
 }
 
@@ -864,11 +915,20 @@ mod tests {
         assert_eq!((run.read, run.write, run.deny), (vec![PathBuf::from(r"C:\data")], vec![PathBuf::from(r"C:\work")], vec![PathBuf::from(r"C:\work\secret")]));
         assert_eq!(run.deny_globs, ["**/*.pem"]);
 
-        // The second supervisor, already the sandbox account, has no registry.
-        let inner: Vec<String> = ["--as-account", "--cap", "S-1-5-21-1-2-3-4", "--", "cmd.exe"].iter().map(|a| a.to_string()).collect();
+        // The second supervisor, already the sandbox account, has no registry and names the
+        // pipes of its standard handles.
+        let pipes = [r"\\.\pipe\ember-sandbox-1-in", r"\\.\pipe\ember-sandbox-1-out", r"\\.\pipe\ember-sandbox-1-err"];
+        let inner: Vec<String> = ["--as-account", "--stdin", pipes[0], "--stdout", pipes[1], "--stderr", pipes[2], "--cap", "S-1-5-21-1-2-3-4", "--", "cmd.exe"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
         let parsed = parse_supervisor_args(&inner).unwrap();
         assert!(parsed.registry.is_none() && parsed.elevated.is_none());
+        assert_eq!(parsed.pipes, Some(pipes.map(String::from)));
         assert!(parse_supervisor_args(&inner[1..]).unwrap_err().contains("--registry"));
+        let no_pipes: Vec<String> = ["--as-account", "--", "cmd.exe"].iter().map(|a| a.to_string()).collect();
+        assert!(parse_supervisor_args(&no_pipes).unwrap_err().contains("--stdin"));
+        assert!(parse_supervisor_args(&inner[..3].iter().cloned().chain(["--".to_string(), "x".to_string()]).collect::<Vec<_>>()).unwrap_err().contains("go together"));
         assert!(parse_supervisor_args(&args[..2].iter().cloned().chain(["--".to_string(), "x".to_string()]).collect::<Vec<_>>()).unwrap_err().contains("--state"));
     }
 

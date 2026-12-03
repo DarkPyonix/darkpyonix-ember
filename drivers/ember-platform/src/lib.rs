@@ -24,8 +24,8 @@
 //! - [`machine`]: OS name and version, per-process energy and GPU counters (SPEC FR-X7).
 //! - [`types`]: the value types these take and return.
 //!
-//! Other features: [`fuse`] (`fuse`), [`keychain`] (`keychain`), [`self_update`]
-//! (`self-update`), [`webview`] (`webview`).
+//! Other features: [`fuse`] (`fuse`), [`keychain`] (`keychain`), [`login_item`]
+//! (`login-item`), [`self_update`] (`self-update`), [`webview`] (`webview`).
 
 pub mod file;
 pub mod open;
@@ -58,6 +58,8 @@ pub mod types;
 pub mod fuse;
 #[cfg(feature = "keychain")]
 pub mod keychain;
+#[cfg(feature = "login-item")]
+pub mod login_item;
 #[cfg(feature = "self-update")]
 pub mod self_update;
 #[cfg(feature = "webview")]

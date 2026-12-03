@@ -41,7 +41,8 @@ fn target() -> EditorTarget {
         server_url: String::new(),
         computer: String::new(),
         relay: String::new(),
-        vscode_session: String::new(),
+        session: String::new(),
+        vscode: false,
     }
 }
 

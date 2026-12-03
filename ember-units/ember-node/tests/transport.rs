@@ -183,8 +183,7 @@ async fn deadlines_bound_requests_over_the_transport() {
     let f = start().await;
     within(wait_up(&f.client)).await;
 
-    // A deadline does not get in the way of a healthy node. `/health` answers at once; `/env`
-    // probes the installed tools and can take longer than 5 s on a loaded CI runner.
+    // A deadline does not get in the way of a healthy node: `/health` answers at once.
     let bounded = f.client.clone().with_deadline(Duration::from_secs(5));
     assert_eq!(bounded.deadline(), Some(Duration::from_secs(5)));
     assert!(within(bounded.health()).await.unwrap().ok);

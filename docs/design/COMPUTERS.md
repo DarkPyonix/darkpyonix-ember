@@ -12,7 +12,7 @@
 | Piece | Where | What it does |
 |-|-|-|
 | Registry | `ember-units/ember-server/src/computers/mod.rs` (`Registry`) | Tables `computers(id, name, token, created_at, peer_json, peer_id)` (a computer is its peer id plus optional transport addresses, FR-X9h; the `url` column was dropped by `schema::URL_DROP_MIGRATION`, which deleted every computer registered by URL alone) and `session_computer(session_id, computer_id, env_json, notice, switched_at)` in `ember.db`, created by store migration 3 (`computers/schema.rs`) and read through the main `Store` connection, like `accounts`. |
-| Service | `computers::Computers` | Register / list / probe (`/health`, `/env`) / remove; a session's current computer; `switch`. Installs three hooks on `Sessions`: an instructions hook (environment block), a start-config hook (Codex remote executor / Claude Code shell shim), and a message hook (the FR-S7 notice). |
+| Service | `computers::Computers` | Register / list / probe (`/health`, and the environment as `Describe { environment: true }` work, FR-X9n) / remove; a session's current computer; `switch`. Installs three hooks on `Sessions`: an instructions hook (environment block), a start-config hook (Codex remote executor / Claude Code shell shim), and a message hook (the FR-S7 notice). |
 | HTTP API | `ember-units/ember-server/src/computers/api.rs` | `GET/POST /api/computers`, `GET/DELETE /api/computers/{id}`, `GET/PUT /api/sessions/{id}/computer`. `POST /api/computers {name, peer, addrs?, token}` registers by peer id; `addrs` are `host:port` of the node's letify listener (UDP), dialed as `PeerAddr::direct` on a LAN or without a hub. A body without `peer` is 400 `peer_id_missing`; a `url` field is refused. |
 | Codex relay | `ember-units/ember-server/src/computers/relay.rs` | Loopback WebSocket (`ws://127.0.0.1:<port>/<secret>`) that codex app-server connects to; re-frames to the node's raw `/exec-server` stream, opened over the transport. |
 | Node bridge | `ember-units/ember-node/src/exec_server.rs` | `GET /exec-server` (bearer auth) runs `codex exec-server --listen stdio` per connection and relays bytes; `ember-node exec-server` runs the same command on its own stdio. |
@@ -37,12 +37,12 @@ bearer check (FR-X9h); the peer id on the node's allow-list is what admits the s
 `PUT /api/sessions/{id}/computer {computer_id}`:
 
 1. Refused with 409 while the session is mid-turn (`running` or `waiting_for_approval`), 404 for
-   an unknown computer or session, 502 when the target fails `/health` or `/env`.
-2. Records the computer and its `/env` snapshot.
+   an unknown computer or session, 502 when the target fails `/health` or its environment description.
+2. Records the computer and a snapshot of its environment description (`NodeEnvironment`).
 3. If the session's agent has already run (it has a native id), queues a notice: the computer
    changed and earlier file contents, listings and command output must be re-read / re-run.
 4. Releases the agent process. The next message starts it again (native resume) with:
-   - the **environment block** built from `/env` as system-level instructions: Claude Code
+   - the **environment block** built from that description as system-level instructions: Claude Code
      `--append-system-prompt=…`, Codex `developerInstructions` on `thread/start`/`thread/resume`.
      It is contributed by an instructions hook (`Sessions::add_instructions_hook`), joined with
      the other hooks' instructions (A2A, …). Because hooks run at every process start, a switch

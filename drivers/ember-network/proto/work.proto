@@ -205,7 +205,12 @@ enum RefusalCode {
 // ------------------------------------------------------------------------------------------
 // Describe (FR-X10)
 
-message Describe {}
+message Describe {
+  // Also describe the node's computer for the agent's environment block (SPEC FR-X9n):
+  // NodeDescription.environment. Probing the toolchains takes time, so a plain Describe, which
+  // only negotiates, does not ask for it.
+  bool environment = 1;
+}
 
 message NodeDescription {
   // Schema packages the node speaks, such as "ember.work.v1".
@@ -217,6 +222,31 @@ message NodeDescription {
   string arch = 5;
   // Encodings the node reads and writes besides ENCODING_NONE.
   repeated Encoding encodings = 6;
+  // Set only when the Describe asked for it.
+  NodeEnvironment environment = 7;
+}
+
+// The node's computer, for the agent's environment block (SPEC FR-X3, FR-S7, FR-X9n).
+message NodeEnvironment {
+  // Human-readable OS release, such as "macOS 26.5" or the PRETTY_NAME of /etc/os-release.
+  optional string os_version = 1;
+  // Kernel release (uname -r).
+  optional string kernel = 2;
+  string hostname = 3;
+  optional string user = 4;
+  optional string home = 5;
+  // The user's login shell.
+  optional string shell = 6;
+  // The roots file and exec work is confined to.
+  repeated string roots = 7;
+  // Toolchains found on the node's PATH, by tool name.
+  map<string, Toolchain> toolchains = 8;
+}
+
+message Toolchain {
+  string path = 1;
+  // First non-empty line of the tool's version output.
+  optional string version = 2;
 }
 
 enum NodeKind {

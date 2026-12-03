@@ -5,7 +5,7 @@
 //! `default_profile` harness setting, else the harness's first profile) when a new session names no
 //! account.
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentKind;
@@ -88,7 +88,7 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Check a body against the store (accounts exist and belong to the harness). The error is the
 /// 400 message.
-pub fn validate(store: &Store, body: &ProfileBody) -> Result<(), String> {
+pub(crate) fn validate(conn: &Connection, body: &ProfileBody) -> Result<(), String> {
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > NAME_MAX || name.chars().any(char::is_control) {
         return Err(format!("name must be 1 to {NAME_MAX} characters without control characters"));
@@ -107,9 +107,8 @@ pub fn validate(store: &Store, body: &ProfileBody) -> Result<(), String> {
         if body.accounts[..i].contains(id) {
             return Err(format!("account {id} is listed twice"));
         }
-        let agent: Option<String> = store
-            .conn()
-            .query_row("SELECT agent FROM accounts WHERE id = ?1", params![id], |r| r.get(0))
+        let agent: Option<String> = conn
+            .query_row("SELECT agent FROM accounts WHERE id = ?1", [id], |r| r.get(0))
             .optional()
             .map_err(|e| format!("{e:#}"))?;
         match agent {
@@ -155,8 +154,11 @@ pub fn list(store: &Store) -> anyhow::Result<Vec<Profile>> {
 }
 
 pub fn get(store: &Store, id: &str) -> anyhow::Result<Option<Profile>> {
-    let row: Option<String> = store
-        .conn()
+    get_from(&store.conn(), id)
+}
+
+pub(crate) fn get_from(conn: &Connection, id: &str) -> anyhow::Result<Option<Profile>> {
+    let row: Option<String> = conn
         .query_row("SELECT body FROM agent_profiles WHERE id = ?1", params![id], |r| r.get(0))
         .optional()?;
     Ok(row.and_then(|body| row_to_profile(id.to_string(), &body)))
@@ -165,10 +167,14 @@ pub fn get(store: &Store, id: &str) -> anyhow::Result<Option<Profile>> {
 /// Create or replace a profile; a replaced one keeps its place in the order. The caller
 /// validated it.
 pub fn put(store: &Store, profile: &Profile) -> anyhow::Result<()> {
+    put_into(&store.conn(), profile)
+}
+
+pub(crate) fn put_into(conn: &Connection, profile: &Profile) -> anyhow::Result<()> {
     let mut body = profile.body.clone();
     body.name = body.name.trim().to_string();
     let now = now_ms();
-    store.conn().execute(
+    conn.execute(
         "INSERT INTO agent_profiles (id, harness, body, created_ms, updated_ms) VALUES (?1, ?2, ?3, ?4, ?4)
          ON CONFLICT (id) DO UPDATE SET harness = excluded.harness, body = excluded.body, updated_ms = excluded.updated_ms",
         params![profile.id, body.harness, serde_json::to_string(&body)?, now],
@@ -178,17 +184,20 @@ pub fn put(store: &Store, profile: &Profile) -> anyhow::Result<()> {
 
 /// Delete a profile; `false` when there was none.
 pub fn delete(store: &Store, id: &str) -> anyhow::Result<bool> {
-    Ok(store.conn().execute("DELETE FROM agent_profiles WHERE id = ?1", params![id])? > 0)
+    delete_from(&store.conn(), id)
+}
+
+pub(crate) fn delete_from(conn: &Connection, id: &str) -> anyhow::Result<bool> {
+    Ok(conn.execute("DELETE FROM agent_profiles WHERE id = ?1", [id])? > 0)
 }
 
 /// The harnesses whose `default_profile` setting names `id`.
-pub fn default_of_harnesses(store: &Store, id: &str) -> anyhow::Result<Vec<String>> {
-    Ok(store
-        .harness_settings_with_key(DEFAULT_PROFILE_KEY)?
-        .into_iter()
-        .filter(|(_, v)| v == id)
-        .map(|(h, _)| h)
-        .collect())
+pub(crate) fn default_of_harnesses(conn: &Connection, id: &str) -> anyhow::Result<Vec<String>> {
+    let mut query = conn.prepare(
+        "SELECT harness FROM harness_settings WHERE key = ?1 AND value = ?2 ORDER BY harness",
+    )?;
+    let rows = query.query_map(params![DEFAULT_PROFILE_KEY, id], |row| row.get(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// The profile a new session of `agent` follows: the `default_profile` setting when it names a

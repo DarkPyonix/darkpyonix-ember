@@ -19,6 +19,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use rusqlite::TransactionBehavior;
 use serde_json::{json, Value};
 
 use super::{ApiError, ApiResult};
@@ -29,6 +30,7 @@ use crate::session::{
     DEFAULT_PROFILE_KEY, EFFORT_LEVELS, HARNESS_SETTING_KEYS, MEM_LIMIT_KEY, MEM_LIMIT_MAX_MB,
     MEM_LIMIT_MIN_MB, MEM_LIMIT_RANGE_MESSAGE, SANDBOX_KEY, SHIM_KEY,
 };
+use crate::store::Store;
 
 pub fn routes() -> Router<Arc<Sessions>> {
     Router::new()
@@ -109,6 +111,9 @@ async fn put_agent_settings(
     if obj.is_empty() {
         return Err(unprocessable(format!("at least one of {} is needed", HARNESS_SETTING_KEYS.join(", "))));
     }
+    let mut conn = s.store().conn();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(anyhow::Error::from)?;
     let mut changes = Vec::new();
     for key in HARNESS_SETTING_KEYS {
         let Some(v) = obj.get(key) else { continue };
@@ -138,7 +143,7 @@ async fn put_agent_settings(
             DEFAULT_PROFILE_KEY => {
                 let id = opt_str(v, key)?;
                 if let Some(id) = &id {
-                    match profiles::get(s.store(), id)? {
+                    match profiles::get_from(&tx, id)? {
                         Some(p) if p.body.harness == kind.as_str() => {}
                         Some(_) => return Err(bad(format!("profile {id} is not a profile of {}", kind.as_str()))),
                         None => return Err(bad(format!("profile {id} does not exist"))),
@@ -178,12 +183,28 @@ async fn put_agent_settings(
         };
         changes.push(change);
     }
+    let mut mem_update = None;
     for change in changes {
-        match change {
-            Change::MemLimit(limit) => s.set_mem_limit_persisted(kind, limit)?,
-            Change::Key(key, value) => s.set_harness_key(kind, key, value.as_deref())?,
+        let (key, value) = match change {
+            Change::MemLimit(limit) => {
+                let limit = limit.filter(|mb| *mb > 0);
+                mem_update = Some(limit);
+                (MEM_LIMIT_KEY, limit.map(|mb| mb.to_string()))
+            }
+            Change::Key(key, value) => (key, value),
+        };
+        match value {
+            Some(v) => Store::set_harness_setting_on(&tx, kind.as_str(), key, &v)?,
+            None => Store::clear_harness_setting_on(&tx, kind.as_str(), key)?,
         }
     }
+    tx.commit().map_err(anyhow::Error::from)?;
+    if let Some(limit) = mem_update {
+        // Keep the connection guard until the cache reflects the committed write, so
+        // concurrent requests cannot apply their cached limits in reverse order.
+        s.set_mem_limit_mb(kind, limit);
+    }
+    drop(conn);
     let mut answer = s.harness_settings(kind)?.to_json();
     tracing::info!(harness = kind.as_str(), keys = ?obj.keys().collect::<Vec<_>>(), "agent settings set");
     answer.insert("agent".into(), json!(kind.as_str()));
@@ -287,13 +308,14 @@ async fn put_profile(
     Path(id): Path<String>,
     Json(body): Json<ProfileBody>,
 ) -> ApiResult<impl IntoResponse> {
-    if !profiles::valid_id(&id) {
-        return Err(bad("profile id must be 1 to 64 of A-Z, a-z, 0-9, - and _"));
-    }
-    profiles::validate(s.store(), &body).map_err(bad)?;
-    if let Some(old) = profiles::get(s.store(), &id)? {
-        let defaults = profiles::default_of_harnesses(s.store(), &id)?;
-        if old.body.harness != body.harness && !defaults.is_empty() {
+    validate_profile_id(&id)?;
+    let mut conn = s.store().conn();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(anyhow::Error::from)?;
+    profiles::validate(&tx, &body).map_err(bad)?;
+    if profiles::get_from(&tx, &id)?.is_some_and(|old| old.body.harness != body.harness) {
+        let defaults = profiles::default_of_harnesses(&tx, &id)?;
+        if !defaults.is_empty() {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 format!("profile {id} is the default of {}; it keeps its harness", defaults.join(", ")),
@@ -301,8 +323,9 @@ async fn put_profile(
         }
     }
     let profile = Profile { id: id.clone(), body };
-    profiles::put(s.store(), &profile)?;
-    let stored = profiles::get(s.store(), &id)?.ok_or_else(|| anyhow::anyhow!("profile {id} vanished"))?;
+    profiles::put_into(&tx, &profile)?;
+    let stored = profiles::get_from(&tx, &id)?.ok_or_else(|| anyhow::anyhow!("profile {id} vanished"))?;
+    tx.commit().map_err(anyhow::Error::from)?;
     tracing::info!(profile = %id, harness = %stored.body.harness, "profile stored");
     Ok(Json(stored))
 }
@@ -312,17 +335,30 @@ async fn delete_profile(
     State(s): State<Arc<Sessions>>,
     Path(id): Path<String>,
 ) -> ApiResult<impl IntoResponse> {
-    let defaults = profiles::default_of_harnesses(s.store(), &id)?;
+    validate_profile_id(&id)?;
+    let mut conn = s.store().conn();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(anyhow::Error::from)?;
+    let defaults = profiles::default_of_harnesses(&tx, &id)?;
     if !defaults.is_empty() {
         return Err(ApiError(
             StatusCode::CONFLICT,
             format!("profile {id} is the default of {}", defaults.join(", ")),
         ));
     }
-    if !profiles::delete(s.store(), &id)? {
+    if !profiles::delete_from(&tx, &id)? {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("profile {id} not found")));
     }
+    tx.commit().map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn validate_profile_id(id: &str) -> ApiResult<()> {
+    if profiles::valid_id(id) {
+        Ok(())
+    } else {
+        Err(bad("profile id must be 1 to 64 of A-Z, a-z, 0-9, - and _"))
+    }
 }
 
 /// `GET /api/agents/models` (FR-L20e).

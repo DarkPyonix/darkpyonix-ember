@@ -420,7 +420,13 @@ impl Store {
 
     /// Store (or replace) a setting of a harness. Validation belongs to the caller.
     pub fn set_harness_setting(&self, harness: &str, key: &str, value: &str) -> anyhow::Result<()> {
-        self.conn().execute(
+        Self::set_harness_setting_on(&self.conn(), harness, key, value)
+    }
+
+    pub(crate) fn set_harness_setting_on(
+        conn: &Connection, harness: &str, key: &str, value: &str,
+    ) -> anyhow::Result<()> {
+        conn.execute(
             "INSERT INTO harness_settings (harness, key, value, updated_ms) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (harness, key) DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms",
             params![harness, key, value, now_ms()],
@@ -430,7 +436,13 @@ impl Store {
 
     /// Remove a setting of a harness; removing one that is not set is not an error.
     pub fn clear_harness_setting(&self, harness: &str, key: &str) -> anyhow::Result<()> {
-        self.conn().execute(
+        Self::clear_harness_setting_on(&self.conn(), harness, key)
+    }
+
+    pub(crate) fn clear_harness_setting_on(
+        conn: &Connection, harness: &str, key: &str,
+    ) -> anyhow::Result<()> {
+        conn.execute(
             "DELETE FROM harness_settings WHERE harness = ?1 AND key = ?2",
             params![harness, key],
         )?;

@@ -6,6 +6,16 @@
   "routes": [
     {
       "method": "POST",
+      "template": "/api/a2a/mcp/calls",
+      "class": "exempt"
+    },
+    {
+      "method": "DELETE",
+      "template": "/api/a2a/mcp/calls/{call}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
       "template": "/api/a2a/messages",
       "class": "exempt"
     },
@@ -1058,6 +1068,21 @@
       "method": "GET",
       "template": "/api/test-hooks/transport",
       "class": "token"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools",
+      "class": "token"
+    },
+    {
+      "method": "POST",
+      "template": "/api/tools/clis",
+      "class": "owner"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/tools/{kind}/{id}/access",
+      "class": "owner"
     },
     {
       "method": "GET",

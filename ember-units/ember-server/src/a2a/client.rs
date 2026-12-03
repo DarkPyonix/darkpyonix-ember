@@ -69,6 +69,9 @@ Channels (FR-T12):
   ember-a2a mcp ember
       The stdio MCP server `ember` exposing `list_agents` and `send_message` (the same calls as
       `list` and `send`), started by the harness, not for people.
+  ember-a2a mcp gateway <server-id> -- <command> [args...]
+      The Ember MCP gateway in front of a Tools-section MCP server (FR-S14): starts the server
+      and asks Ember before each tool call. Started by the harness, not for people.
 
 Environment (set by Ember for every agent session):
   EMBER_URL, EMBER_RUNTIME_TOKEN";
@@ -156,6 +159,19 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> anyhow::Result<(u16, Value)> {
+        // A send can wake a sleeping session, which starts its agent process.
+        self.request_waiting(method, path, body, Some(Duration::from_secs(120)))
+    }
+
+    /// [`Client::request`] with its own read timeout; `None` waits as long as the server holds
+    /// the answer (the MCP gateway's held approval, FR-S14).
+    pub fn request_waiting(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        read_timeout: Option<Duration>,
+    ) -> anyhow::Result<(u16, Value)> {
         let host = self.host.trim_start_matches('[').trim_end_matches(']');
         let mut stream = TcpStream::connect((host, self.port)).with_context(|| {
             format!(
@@ -163,8 +179,7 @@ impl Client {
                 self.host, self.port
             )
         })?;
-        // A send can wake a sleeping session, which starts its agent process.
-        stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+        stream.set_read_timeout(read_timeout)?;
         let body = body.map(|b| b.to_string()).unwrap_or_default();
         let req = format!(
             "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\n\
@@ -462,8 +477,9 @@ pub fn run(args: &[String]) -> i32 {
         return match &args[1..] {
             [] => super::mcp::run_stdio(),
             [server] if server == super::mcp_native::SERVER_NAME => super::mcp_native::run_stdio(),
+            [sub, rest @ ..] if sub == crate::mcp::gateway::SUBCOMMAND => crate::mcp::gateway::run_stdio(rest),
             _ => {
-                eprintln!("ember-a2a: mcp takes no argument or `ember`\n\n{USAGE}");
+                eprintln!("ember-a2a: mcp takes no argument, `ember` or `gateway`\n\n{USAGE}");
                 2
             }
         };

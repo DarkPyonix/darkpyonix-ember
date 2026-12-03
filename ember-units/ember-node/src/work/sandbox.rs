@@ -25,7 +25,10 @@ pub(super) fn sandbox(wire: &wire::Sandbox) -> Result<platform::Sandbox, wire::O
             _ => return Err(bad(format!("a sandbox path with no known access ({})", entry.access))),
         };
         let target = match &entry.target {
-            Some(sandbox_path::Target::Path(path)) if Path::new(path).is_absolute() => Target::Path(PathBuf::from(path)),
+            // `/` stands for every root, also on Windows where it is not an absolute path.
+            Some(sandbox_path::Target::Path(path)) if path == "/" || Path::new(path).is_absolute() => {
+                Target::Path(PathBuf::from(path))
+            }
             Some(sandbox_path::Target::Path(path)) => return Err(bad(format!("a sandbox path that is not absolute: {path}"))),
             Some(sandbox_path::Target::Special(special)) => match wire::SpecialPath::try_from(*special) {
                 Ok(wire::SpecialPath::Tmpdir) => Target::Tmpdir,

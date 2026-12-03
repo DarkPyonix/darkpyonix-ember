@@ -282,6 +282,21 @@ impl Server {
     /// `opts.env` is applied after that, as in [`start`].
     pub async fn restart(&mut self, opts: &Options) {
         self.stop();
+        self.respawn(opts).await;
+    }
+
+    /// Kills the binary at once (SIGKILL on Unix, TerminateProcess on Windows), as a crash or a
+    /// power loss would end it: nothing closes its transport sessions. Then starts it again on
+    /// the same data dir, key and ports (SPEC FR-N9.2).
+    pub async fn kill_restart(&mut self, opts: &Options) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.respawn(opts).await;
+    }
+
+    /// Starts the binary again on the same data dir, listen address and transport port, and
+    /// waits until it answers.
+    async fn respawn(&mut self, opts: &Options) {
         let bin = binary().expect("a binary, since the server ran");
         let mut cmd = Command::new(&bin);
         cmd.env("EMBER_DATA_DIR", &self.data_dir)

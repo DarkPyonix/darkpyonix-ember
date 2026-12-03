@@ -222,12 +222,23 @@ pub(super) async fn relay(
     if let Some(token) = credential {
         out = out.bearer_auth(token);
     }
+    let is_tool = call.is_some();
     if let Some(message) = message {
         out = out.json(&message);
     }
     // Never forward redirects, arbitrary response headers or upstream error bodies, which can
     // contain endpoint details or reflected credentials.
-    let Ok(Ok(upstream)) = tokio::time::timeout(Duration::from_secs(30), out.send()).await else {
+    let upstream = if is_tool {
+        // The harness owns the tool's deadline. A provider may send headers only after work
+        // finishes, so a control-request deadline must not truncate an approved tool.
+        out.send().await.ok()
+    } else {
+        tokio::time::timeout(Duration::from_secs(30), out.send())
+            .await
+            .ok()
+            .and_then(Result::ok)
+    };
+    let Some(upstream) = upstream else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let status = upstream.status();

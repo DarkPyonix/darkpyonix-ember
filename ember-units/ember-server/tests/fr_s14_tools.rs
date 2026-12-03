@@ -365,3 +365,105 @@ async fn fr_s14_every_scoped_mcp_server_starts_behind_the_gateway_whatever_its_m
     sessions.send(&id, "hi").await.unwrap();
     assert!(starts.try_recv().unwrap().mcp_servers.is_empty());
 }
+
+#[tokio::test]
+async fn fr_s18a_catalogue_keeps_cli_recommendations_and_skill_access_after_reopen() {
+    use ember_server::agents::AgentKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ember.db");
+    let open = || {
+        let store = Arc::new(Store::open(&db).unwrap());
+        let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+        let app = tools::router(store.clone(), mcp).layer(axum::Extension(
+            ember_server::owner::OwnerCaller {
+                name: "Tools operator".into(),
+            },
+        ));
+        (app, store)
+    };
+    let (app, store) = open();
+    let session = store
+        .create_session(
+            "alpha",
+            AgentKind::Scripted,
+            dir.path().to_str().unwrap(),
+            None,
+            "Tools",
+        )
+        .unwrap()
+        .id;
+    let register = "/api/tools/clis";
+    let suggested = json!([
+        {"id": "review-skill", "name": "Review"},
+        {"id": "release-skill", "name": "Release notes"}
+    ]);
+    let cli =
+        json!({"id": "gh", "name": "GitHub CLI", "command": "gh", "recommended_skills": suggested});
+    let skill = json!({
+        "id": "review-skill", "name": "Review", "command": "gh", "kind_detail": "skill",
+        "server_path": dir.path().to_str().unwrap()
+    });
+
+    let (status, installed) = request(&app, Method::POST, register, cli).await;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+    assert_eq!(installed["recommended_skills"], suggested);
+    assert_eq!(
+        request(&app, Method::POST, register, skill).await.0,
+        StatusCode::CREATED
+    );
+
+    for (tool, mode) in [("gh", "deny"), ("review-skill", "allow")] {
+        let (status, _) = request(
+            &app,
+            Method::PUT,
+            &format!("{register}/{tool}/access"),
+            json!({"scope": "session", "id": session, "mode": mode}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    drop((app, store));
+    let (app, _) = open();
+    let (status, listing) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = listing["clis"].as_array().unwrap();
+    let cli = rows.iter().find(|row| row["id"] == "gh").unwrap();
+    let skill = rows.iter().find(|row| row["id"] == "review-skill").unwrap();
+    assert_eq!(cli["kind_detail"], "cli");
+    assert_eq!(cli["recommended_skills"], suggested);
+    assert_eq!(cli["access"]["sessions"][session.as_str()], "deny");
+    assert_eq!(skill["kind_detail"], "skill");
+    assert_eq!(skill["recommended_skills"], json!([]));
+    assert_eq!(skill["access"]["sessions"][session.as_str()], "allow");
+    assert_eq!(rows.len(), 2, "a recommendation must not register a skill");
+}
+
+#[tokio::test]
+async fn fr_s18a_registration_rejects_invalid_or_duplicate_skill_recommendations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
+    let app = tools::router(store, mcp);
+    let suggested = json!({"id": "review", "name": "Review"});
+    for (kind, recommendations) in [
+        ("skill", json!([suggested])),
+        ("cli", json!([{"id": "../review", "name": "Review"}])),
+        ("cli", json!([{"id": "review", "name": " "}])),
+        ("cli", json!([suggested, suggested])),
+    ] {
+        let (status, body) = request(
+            &app,
+            Method::POST,
+            "/api/tools/clis",
+            json!({
+                "id": "test", "name": "Test", "command": "test", "kind_detail": kind,
+                "server_path": dir.path().to_str().unwrap(), "recommended_skills": recommendations
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (_, catalogue) = request(&app, Method::GET, "/api/tools", Value::Null).await;
+    assert_eq!(catalogue["clis"], json!([]));
+}

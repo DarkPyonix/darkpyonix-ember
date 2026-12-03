@@ -226,6 +226,7 @@ const MIGRATIONS: &[&str] = &[
     LIVE_AGENTS_MIGRATION,
     crate::api::tools::MIGRATION,
     crate::api::tools::access::MIGRATION,
+    crate::api::tools::CLI_SKILLS_MIGRATION,
 ];
 
 /// The position of a registered migration (tests locate migrations by position, never by length).
@@ -818,6 +819,41 @@ mod tests {
         let tail = store.events_after(&id, 1).unwrap();
         assert_eq!(tail.len(), 2);
         assert_eq!(tail[0].event, AgentEvent::UserMessage { text: "hi".into() });
+    }
+
+    #[test]
+    fn fr_s18a_catalogue_migration_preserves_existing_registrations_and_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ember.db");
+        let before = migration_position(crate::api::tools::CLI_SKILLS_MIGRATION).unwrap();
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_up_to(&mut conn, before).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO tool_clis (id, name, command, server_path, version)
+                    VALUES ('gh', 'GitHub CLI', 'gh', '/opt/gh', '1');
+                   INSERT INTO tool_access (kind, tool_id, policy_json)
+                    VALUES ('cli', 'gh', '{"default":"deny","projects":{},"agents":{},"sessions":{}}');"#,
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let conn = store.conn();
+        let row: (String, String, String, String, String, String) = conn.query_row(
+            "SELECT name, command, server_path, version, kind_detail, recommended_skills_json FROM tool_clis WHERE id = 'gh'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        ).unwrap();
+        let (name, command, executable, version, kind, recommended) = row;
+        assert_eq!(
+            [name.as_str(), command.as_str(), executable.as_str(), version.as_str(), kind.as_str(), recommended.as_str()],
+            ["GitHub CLI", "gh", "/opt/gh", "1", "cli", "[]"],
+        );
+        let policy: String = conn.query_row(
+            "SELECT policy_json FROM tool_access WHERE kind = 'cli' AND tool_id = 'gh'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&policy).unwrap()["default"], "deny");
     }
 
     #[test]

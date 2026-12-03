@@ -268,6 +268,7 @@ impl From<TermCreateRequest> for wire::TermCreate {
             key: r.key,
             tags: r.tags.into_iter().collect::<HashMap<_, _>>(),
             session: r.session,
+            server_clis: None,
         }
     }
 }

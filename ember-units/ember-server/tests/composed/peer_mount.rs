@@ -283,7 +283,8 @@ async fn claude_session_on_a_peer_computer_gets_its_project_mounted() {
     // The same connector `main` passes to `ProjectMounts::from_env`.
     f.computers.enable_mounts(ProjectMounts::new(rec.clone(), f.computers.node_fs(), settings), Some(sockets.path())).unwrap();
 
-    let env = within(f.computers.client(&f.pi.id).unwrap().env()).await.unwrap();
+    let described = within(f.computers.work(&f.pi.id).unwrap().environment()).await.unwrap();
+    let env = ember_network::work::environment::decode(described).unwrap();
     f.computers.registry().set_session_computer("claude", &f.pi.id, Some(&env), None).unwrap();
     within(f.computers.prepare_start(&record("claude", &proj))).await.unwrap();
 

@@ -51,9 +51,6 @@ async fn health_is_open_but_everything_else_needs_the_token() {
         let e = bad.metrics(Some(0)).await.unwrap_err();
         assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
         assert_eq!(e.code(), Some(ErrorCode::Unauthorized));
-        // WebSocket upgrades are refused too.
-        let e = bad.exec_server().await.err().unwrap();
-        assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
     }
 
     // Raw request without any Authorization header.

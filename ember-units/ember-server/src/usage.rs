@@ -63,7 +63,17 @@ pub struct AgentUsage {
     pub tokens: Tokens,
 }
 
-/// One UTC day's totals, with the split by harness.
+/// One session's totals on one day: a member's tokens of the day.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionDayUsage {
+    pub session_id: String,
+    /// The session's harness (`claude-code`, `codex`, ...).
+    pub agent: String,
+    #[serde(flatten)]
+    pub tokens: Tokens,
+}
+
+/// One UTC day's totals, with the split by harness and by session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DayUsage {
     /// `YYYY-MM-DD`, UTC.
@@ -73,6 +83,9 @@ pub struct DayUsage {
     /// Sessions that reported usage on this day.
     pub sessions: u64,
     pub by_agent: Vec<AgentUsage>,
+    /// Every session that reported usage on this day, most tokens first. A session that
+    /// reported nothing that day is absent, never listed with zeros.
+    pub by_session: Vec<SessionDayUsage>,
 }
 
 /// Totals over a run of days.
@@ -153,7 +166,7 @@ impl Store {
             let day = day_of(first + i * DAY_MS)?;
             by_day.insert(
                 day.clone(),
-                DayUsage { day, tokens: Tokens::default(), sessions: 0, by_agent: Vec::new() },
+                DayUsage { day, tokens: Tokens::default(), sessions: 0, by_agent: Vec::new(), by_session: Vec::new() },
             );
         }
         let mut stmt = conn.prepare(
@@ -189,6 +202,40 @@ impl Store {
             d.by_agent.push(AgentUsage { agent: agent.clone(), tokens: a });
             totals.add(input, output, turns);
             agents.entry(agent).or_default().add(input, output, turns);
+        }
+        drop(stmt);
+        let mut stmt = conn.prepare(
+            "SELECT date(e.at / 1000, 'unixepoch') AS day, e.session_id, s.agent,
+                    SUM(json_extract(e.event, '$.input_tokens')),
+                    SUM(json_extract(e.event, '$.output_tokens')),
+                    COUNT(*)
+             FROM events e JOIN sessions s ON s.id = e.session_id
+             WHERE json_extract(e.event, '$.kind') = 'usage'
+               AND e.at >= ?1 AND e.at < ?2 AND (?3 IS NULL OR s.project = ?3)
+             GROUP BY day, e.session_id ORDER BY day, e.session_id",
+        )?;
+        let rows = stmt.query_map(params![first, today + DAY_MS, project], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u64,
+                r.get::<_, i64>(5)? as u64,
+            ))
+        })?;
+        for row in rows {
+            let (day, session_id, agent, input, output, turns) = row?;
+            let Some(d) = by_day.get_mut(&day) else { continue };
+            let mut t = Tokens::default();
+            t.add(input, output, turns);
+            d.by_session.push(SessionDayUsage { session_id, agent, tokens: t });
+        }
+        drop(stmt);
+        for d in by_day.values_mut() {
+            d.by_session.sort_by(|a, b| {
+                b.tokens.total_tokens.cmp(&a.tokens.total_tokens).then_with(|| a.session_id.cmp(&b.session_id))
+            });
         }
         let days: Vec<DayUsage> = by_day.into_values().collect();
         Ok(UsageSummary {
@@ -239,6 +286,43 @@ mod tests {
         assert_eq!(s.totals.cost_usd, None);
         assert_eq!(store.day_start_ms("2026-11-05").unwrap(), Some(d5_start));
         assert_eq!(store.day_start_ms("2026-02-31").unwrap(), None);
+    }
+
+    #[test]
+    fn fr_u7_day_lists_each_session_that_reported_most_tokens_first() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "a").unwrap();
+        let b = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "b").unwrap();
+        let c = store.create_session("q", crate::agents::AgentKind::Scripted, "/", None, "c").unwrap();
+        let silent = store.create_session("p", crate::agents::AgentKind::Scripted, "/", None, "s").unwrap();
+        let d4_noon = 1_793_793_600_000; // 2026-11-04 12:00 UTC
+        let d5_noon = d4_noon + DAY_MS;
+        store.append(&a.id, &usage(10, 5)).unwrap();
+        store.append(&a.id, &usage(1, 1)).unwrap();
+        store.append(&b.id, &usage(100, 50)).unwrap();
+        store.append(&c.id, &usage(7, 7)).unwrap();
+        set_at(&store, &a.id, 1, d4_noon);
+        set_at(&store, &a.id, 2, d5_noon);
+        set_at(&store, &b.id, 1, d5_noon);
+        set_at(&store, &c.id, 1, d5_noon);
+
+        let s = store.usage_summary(d5_noon, 2, Some("p")).unwrap();
+        let yesterday = &s.days[0];
+        assert_eq!(yesterday.by_session.len(), 1);
+        assert_eq!(yesterday.by_session[0].session_id, a.id);
+        assert_eq!(yesterday.by_session[0].tokens.total_tokens, 15);
+
+        let today = &s.days[1];
+        let ids: Vec<&str> = today.by_session.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, [b.id.as_str(), a.id.as_str()], "most tokens first; other projects and silent sessions absent");
+        assert!(!ids.contains(&silent.id.as_str()));
+        assert_eq!(today.by_session[0].agent, "scripted");
+        assert_eq!(today.by_session[0].tokens.input_tokens, 100);
+        assert_eq!(today.by_session[0].tokens.output_tokens, 50);
+        assert_eq!(today.by_session[1].tokens.total_tokens, 2);
+        assert_eq!(today.by_session[1].tokens.turns, 1);
+        // The members of a day add up to the day.
+        assert_eq!(today.by_session.iter().map(|r| r.tokens.total_tokens).sum::<u64>(), today.tokens.total_tokens);
     }
 
     #[test]

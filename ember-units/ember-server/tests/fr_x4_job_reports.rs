@@ -715,4 +715,17 @@ async fn fr_x4_a_windows_node_path_is_judged_by_the_node_os() {
     let base = std::env::temp_dir().to_string_lossy().trim_end_matches(['/', '\\']).to_string();
     assert_eq!(started[1].cwd, format!("{base}\\build"));
     assert!(w.computers.node("pi-a").started().is_empty());
+    // Drive-relative paths are refused with the reason and start no job.
+    let token = w.agents.token(&s).unwrap();
+    for (cwd, reason) in [
+        (r"\work", r"cwd \work names no drive; give C:\work or a relative path"),
+        ("/work", "cwd /work names no drive; give C:/work or a relative path"),
+        ("C:work", r"cwd C:work has a drive but no root; give C:\work or a relative path"),
+    ] {
+        let (st, v) = call(&w, Some(&token), "POST", Some(json!({ "command": "msbuild", "cwd": cwd }))).await;
+        assert_eq!((st, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_request")), "{cwd}: {v}");
+        assert_eq!(v["error"].as_str(), Some(reason), "{cwd}");
+    }
+    assert_eq!(w.computers.node("pi-w").started().len(), 2, "a refused directory started a job");
+    assert_eq!(w.jobs.list(&s).unwrap().len(), 2);
 }

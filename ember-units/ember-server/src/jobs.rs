@@ -179,14 +179,26 @@ pub fn node_path_is_absolute(os: &str, path: &str) -> bool {
 }
 
 /// The job directory for `given` on a node whose OS is `os`: `given` when the node reads it as
-/// absolute, else joined to the session directory `base` with the node's separator.
-pub fn node_path(os: &str, base: &str, given: &str) -> String {
+/// absolute, else joined to the session directory `base` with the node's separator. On Windows a
+/// drive-relative path (rooted with no drive, `\work` or `/work`, or a drive with no root,
+/// `C:work`) is neither, so it is refused with the reason, never joined.
+pub fn node_path(os: &str, base: &str, given: &str) -> Result<String, String> {
     if node_path_is_absolute(os, given) {
-        return given.to_string();
+        return Ok(given.to_string());
+    }
+    if os == "windows" {
+        let b = given.as_bytes();
+        if b.first().is_some_and(|c| *c == b'\\' || *c == b'/') {
+            return Err(format!("cwd {given} names no drive; give C:{given} or a relative path"));
+        }
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let (drive, rest) = given.split_at(2);
+            return Err(format!("cwd {given} has a drive but no root; give {drive}\\{rest} or a relative path"));
+        }
     }
     let sep = if os == "windows" { '\\' } else { '/' };
     let base = base.trim_end_matches(|c| c == '/' || (os == "windows" && c == '\\'));
-    format!("{base}{sep}{given}")
+    Ok(format!("{base}{sep}{given}"))
 }
 
 fn end_of(info: &JobInfo) -> Option<JobEnd> {
@@ -266,7 +278,7 @@ impl SessionJobs {
             Some(c) => {
                 // The node's platform reads the path, never this server's.
                 let os = work.describe().await.map_err(|e| JobError::Unreachable(computer_name.clone(), e.to_string()))?.os;
-                node_path(&os, &rec.cwd, c)
+                node_path(&os, &rec.cwd, c).map_err(JobError::BadRequest)?
             }
         };
         let start = JobStart {
@@ -497,14 +509,27 @@ mod tests {
     fn fr_x4_node_paths_follow_the_node_os() {
         for abs in [r"C:\work", "C:/work", r"\\host\share\w", "d:\\"] {
             assert!(node_path_is_absolute("windows", abs), "{abs}");
-            assert_eq!(node_path("windows", r"C:\proj", abs), abs);
+            assert_eq!(node_path("windows", r"C:\proj", abs).as_deref(), Ok(abs));
             assert!(!node_path_is_absolute("linux", abs), "{abs} on linux");
         }
-        assert_eq!(node_path("windows", r"C:\proj\", "build"), r"C:\proj\build");
+        assert_eq!(node_path("windows", r"C:\proj\", "build").as_deref(), Ok(r"C:\proj\build"));
+        // Drive-relative on Windows: refused with the reason, never joined.
+        assert_eq!(
+            node_path("windows", r"C:\proj", r"\work"),
+            Err(r"cwd \work names no drive; give C:\work or a relative path".to_string())
+        );
+        assert_eq!(
+            node_path("windows", r"C:\proj", "/work"),
+            Err("cwd /work names no drive; give C:/work or a relative path".to_string())
+        );
+        assert_eq!(
+            node_path("windows", r"C:\proj", "C:work"),
+            Err(r"cwd C:work has a drive but no root; give C:\work or a relative path".to_string())
+        );
         assert!(!node_path_is_absolute("windows", "/work") && !node_path_is_absolute("windows", "C:work"));
-        assert_eq!(node_path("linux", "/w/acme", "/srv/x"), "/srv/x");
-        assert_eq!(node_path("macos", "/w/acme/", "build"), "/w/acme/build");
-        assert_eq!(node_path("linux", "/w/acme", r"C:\work"), r"/w/acme/C:\work");
+        assert_eq!(node_path("linux", "/w/acme", "/srv/x").as_deref(), Ok("/srv/x"));
+        assert_eq!(node_path("macos", "/w/acme/", "build").as_deref(), Ok("/w/acme/build"));
+        assert_eq!(node_path("linux", "/w/acme", r"C:\work").as_deref(), Ok(r"/w/acme/C:\work"));
     }
 
     #[test]

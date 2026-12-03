@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use zeroize::Zeroizing;
 
-use super::{CALL_ID, LAST_EVENT_ID, MAX_FRAME, PROTOCOL, SESSION_ID};
+use super::{CALL_ID, LAST_EVENT_ID, MAX_FRAME, PROTOCOL, SESSION_ID, TARGET};
 
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -21,12 +21,27 @@ struct Bridge {
     cancel_base: String,
     token: Zeroizing<String>,
     session: Mutex<Session>,
+    initialize: tokio::sync::Mutex<Option<Value>>,
+    initialized: watch::Sender<u64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Session {
+    generation: u64,
     id: Option<HeaderValue>,
     protocol: Option<HeaderValue>,
+    target: Option<HeaderValue>,
+}
+
+enum TransportError {
+    Failed,
+    SessionLost,
+}
+
+impl From<()> for TransportError {
+    fn from(_: ()) -> Self {
+        Self::Failed
+    }
 }
 
 pub(in crate::mcp) fn run(server: &str) -> i32 {
@@ -72,6 +87,8 @@ async fn serve(endpoint: String, cancel_base: String, token: Zeroizing<String>) 
         cancel_base,
         token,
         session: Mutex::new(Session::default()),
+        initialize: tokio::sync::Mutex::new(None),
+        initialized: watch::channel(0).0,
     });
     let (tx, mut input) = mpsc::channel(32);
     std::thread::spawn(move || {
@@ -110,10 +127,14 @@ async fn serve(endpoint: String, cancel_base: String, token: Zeroizing<String>) 
                 let method = frame["method"].as_str().unwrap_or_default();
                 if method == "initialize" || method == "notifications/initialized" {
                     // The initialize response supplies headers used by subsequent requests.
-                    bridge.send(&frame, None).await;
-                    if method == "notifications/initialized" && listen.is_none() {
-                        let bridge = bridge.clone();
-                        listen = Some(tokio::spawn(async move { bridge.listen().await }));
+                    if method == "initialize" {
+                        bridge.initialize(&frame).await;
+                    } else {
+                        bridge.initialized(&frame).await;
+                        if listen.is_none() {
+                            let bridge = bridge.clone();
+                            listen = Some(tokio::spawn(async move { bridge.listen().await }));
+                        }
                     }
                     continue;
                 }
@@ -155,10 +176,11 @@ async fn serve(endpoint: String, cancel_base: String, token: Zeroizing<String>) 
     if let Some(listen) = listen {
         listen.abort();
     }
-    if bridge.session.lock().unwrap().id.is_some() {
+    let session = bridge.session.lock().unwrap().clone();
+    if session.id.is_some() {
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
-            bridge.request(Method::DELETE).send(),
+            bridge.request(Method::DELETE, &session).send(),
         )
         .await;
     }
@@ -186,17 +208,19 @@ fn send_error(frame: &Value, message: &str) {
 }
 
 impl Bridge {
-    fn request(&self, method: Method) -> reqwest::RequestBuilder {
+    fn request(&self, method: Method, session: &Session) -> reqwest::RequestBuilder {
         let mut req = self
             .client
             .request(method, &self.endpoint)
             .bearer_auth(self.token.as_str());
-        let session = self.session.lock().unwrap();
         if let Some(id) = &session.id {
             req = req.header(SESSION_ID, id.clone());
         }
         if let Some(version) = &session.protocol {
             req = req.header(PROTOCOL, version.clone());
+        }
+        if let Some(target) = &session.target {
+            req = req.header(TARGET, target.clone());
         }
         req
     }
@@ -210,87 +234,186 @@ impl Bridge {
         let _ = request.send().await;
     }
 
-    async fn send(&self, frame: &Value, call: Option<&str>) {
-        if self.forward(frame, call).await.is_err() {
-            send_error(frame, "Ember could not complete the MCP HTTP request.");
+    async fn initialize(&self, frame: &Value) {
+        let mut initialize = self.initialize.lock().await;
+        let generation = self.session.lock().unwrap().generation;
+        if self
+            .forward(
+                frame,
+                None,
+                &Session {
+                    generation,
+                    ..Session::default()
+                },
+                true,
+            )
+            .await
+            .is_ok()
+        {
+            let s = self.session.lock().unwrap();
+            if s.generation != generation {
+                *initialize = Some(frame.clone());
+            }
+        } else {
+            send_error(
+                frame,
+                "Could not initialize the MCP HTTP server with a supported protocol.",
+            );
         }
     }
 
-    async fn forward(&self, frame: &Value, call: Option<&str>) -> Result<(), ()> {
+    async fn initialized(&self, frame: &Value) {
+        let session = self.session.lock().unwrap().clone();
+        if self.forward(frame, None, &session, true).await.is_ok() {
+            self.initialized.send_replace(session.generation);
+        }
+    }
+
+    async fn send(&self, frame: &Value, call: Option<&str>) {
+        let session = self.session.lock().unwrap().clone();
+        match self.forward(frame, call, &session, true).await {
+            Ok(()) => {}
+            Err(TransportError::SessionLost) => {
+                self.recover(session.generation).await;
+                send_error(frame, "The MCP HTTP session ended before its response.");
+            }
+            Err(TransportError::Failed) => {
+                send_error(frame, "Ember could not complete the MCP HTTP request.")
+            }
+        }
+    }
+
+    async fn recover(&self, generation: u64) {
+        let initialize = self.initialize.lock().await;
+        let Some(initialize) = initialize.as_ref() else {
+            return;
+        };
+        if self.session.lock().unwrap().generation != generation {
+            return;
+        }
+        // A request whose session ended may already have run. Reconnect without replaying it.
+        let fresh = Session {
+            generation,
+            ..Session::default()
+        };
+        if self.forward(initialize, None, &fresh, false).await.is_ok()
+            && self.session.lock().unwrap().generation != generation
+        {
+            self.initialized(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .await;
+        }
+    }
+
+    async fn forward(
+        &self,
+        frame: &Value,
+        call: Option<&str>,
+        session: &Session,
+        emit: bool,
+    ) -> Result<(), TransportError> {
         let expected = request_id(frame);
         let init = frame["method"] == "initialize";
-        if init {
-            *self.session.lock().unwrap() = Session::default();
-        }
-        let mut req = self.request(Method::POST).json(frame);
+        let mut req = self.request(Method::POST, session).json(frame);
         if let Some(call) = call {
             req = req.header(CALL_ID, call);
         }
         let response = req.send().await.map_err(|_| ())?;
-        if !response.status().is_success() {
-            return Err(());
-        }
-        if init {
-            self.session.lock().unwrap().id = response.headers().get(SESSION_ID).cloned();
-        }
+        check_status(&response, session)?;
         if expected.is_none() {
             return Ok(());
         }
 
+        let mut incoming_session = session.clone();
+        if init {
+            incoming_session.id = response.headers().get(SESSION_ID).cloned();
+            incoming_session.target = response.headers().get(TARGET).cloned();
+        }
+        let mut unsupported = false;
         let mut deliver = |message: Value| {
             let matches_request = expected == message.get("id")
                 && (message.get("result").is_some() || message.get("error").is_some());
-            if init && matches_request {
-                self.session.lock().unwrap().protocol = message
-                    .pointer("/result/protocolVersion")
-                    .and_then(Value::as_str)
-                    .and_then(|s| HeaderValue::from_str(s).ok());
+            if init && matches_request && message.get("result").is_some() {
+                let Some(version) = initialize_version(&message) else {
+                    unsupported = true;
+                    return true;
+                };
+                let mut new_session = incoming_session.clone();
+                new_session.generation = session.generation.wrapping_add(1);
+                new_session.protocol = Some(version);
+                *self.session.lock().unwrap() = new_session;
             }
-            stdout_frame(&message);
+            if emit {
+                stdout_frame(&message);
+            }
             matches_request
         };
         let mut cursor = Cursor::default();
-        match media_type(&response) {
-            "application/json" => {
-                if deliver(json_body(response).await?) {
-                    Ok(())
-                } else {
-                    Err(())
-                }
-            }
+        let matched = match media_type(&response) {
+            "application/json" => deliver(json_body(response).await?),
             "text/event-stream" => {
-                if read_events(response, &mut cursor, &mut deliver).await? {
-                    return Ok(());
-                }
-                // Resume only from an event cursor. Never replay the POST, since its tool may
-                // already have run.
-                for _ in 0..3 {
-                    let Some(id) = &cursor.id else { break };
-                    tokio::time::sleep(cursor.retry).await;
-                    let resumed = self
-                        .request(Method::GET)
-                        .header(LAST_EVENT_ID, id.clone())
-                        .send()
-                        .await
-                        .map_err(|_| ())?;
-                    if !resumed.status().is_success() || media_type(&resumed) != "text/event-stream"
-                    {
-                        break;
-                    }
-                    if read_events(resumed, &mut cursor, &mut deliver).await? {
-                        return Ok(());
-                    }
-                }
-                Err(())
+                self.read_reply(response, &incoming_session, &mut cursor, deliver)
+                    .await?
             }
-            _ => Err(()),
+            _ => false,
+        };
+        if matched && !unsupported {
+            Ok(())
+        } else {
+            Err(TransportError::Failed)
         }
     }
 
+    async fn read_reply(
+        &self,
+        response: reqwest::Response,
+        session: &Session,
+        cursor: &mut Cursor,
+        mut deliver: impl FnMut(Value) -> bool,
+    ) -> Result<bool, TransportError> {
+        if read_events(response, cursor, &mut deliver).await? {
+            return Ok(true);
+        }
+        for _ in 0..3 {
+            let Some(id) = &cursor.id else { break };
+            tokio::time::sleep(cursor.retry).await;
+            let resumed = self
+                .request(Method::GET, session)
+                .header(LAST_EVENT_ID, id.clone())
+                .send()
+                .await
+                .map_err(|_| ())?;
+            check_status(&resumed, session)?;
+            if media_type(&resumed) != "text/event-stream" {
+                break;
+            }
+            if read_events(resumed, cursor, &mut deliver).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn listen(&self) {
+        let mut initialized = self.initialized.subscribe();
+        loop {
+            let generation = *initialized.borrow_and_update();
+            let session = self.session.lock().unwrap().clone();
+            if generation > 0 && session.generation == generation {
+                tokio::select! {
+                    _ = initialized.changed() => continue,
+                    _ = self.read_notifications(&session) => {}
+                }
+            }
+            if initialized.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn read_notifications(&self, session: &Session) {
         let mut cursor = Cursor::default();
         loop {
-            let mut req = self.request(Method::GET);
+            let mut req = self.request(Method::GET, session);
             if let Some(id) = &cursor.id {
                 req = req.header(LAST_EVENT_ID, id.clone());
             }
@@ -308,6 +431,24 @@ impl Bridge {
             .await;
             tokio::time::sleep(cursor.retry).await;
         }
+    }
+}
+
+fn initialize_version(message: &Value) -> Option<HeaderValue> {
+    match message.pointer("/result/protocolVersion")?.as_str()? {
+        version @ ("2025-03-26" | "2025-06-18" | "2025-11-25") => {
+            HeaderValue::from_str(version).ok()
+        }
+        _ => None,
+    }
+}
+
+fn check_status(response: &reqwest::Response, session: &Session) -> Result<(), TransportError> {
+    match response.status() {
+        status if status.is_success() => Ok(()),
+        StatusCode::NOT_FOUND if session.id.is_some() => Err(TransportError::SessionLost),
+        StatusCode::CONFLICT if session.target.is_some() => Err(TransportError::SessionLost),
+        _ => Err(TransportError::Failed),
     }
 }
 

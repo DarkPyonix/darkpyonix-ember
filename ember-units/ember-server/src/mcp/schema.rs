@@ -27,4 +27,5 @@ CREATE TABLE mcp_servers (
 pub const HTTP_MIGRATION: &str = "
 ALTER TABLE mcp_servers ADD COLUMN http_url TEXT;
 ALTER TABLE mcp_servers ADD COLUMN http_credential TEXT;
+ALTER TABLE mcp_servers ADD COLUMN http_revision TEXT;
 ";

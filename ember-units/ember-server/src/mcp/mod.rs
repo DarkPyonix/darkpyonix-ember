@@ -111,6 +111,8 @@ pub struct McpEntry {
     pub transport: McpTransport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip)]
+    http_revision: Option<String>,
     pub args: Vec<String>,
     /// Names of the environment variables set for the server (values are never returned).
     pub env_keys: Vec<String>,
@@ -266,7 +268,7 @@ pub struct McpRegistry {
     changes: tokio::sync::watch::Sender<u64>,
 }
 
-const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at, http_url";
+const COLUMNS: &str = "id, name, command, args, env_keys, enabled, scope, created_at, updated_at, http_url, http_revision";
 
 fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<McpEntry> {
     let args: String = r.get(3)?;
@@ -278,6 +280,7 @@ fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<McpEntry> {
         command: r.get(2)?,
         transport: if url.is_some() { McpTransport::Http } else { McpTransport::Stdio },
         url,
+        http_revision: r.get(10)?,
         args: serde_json::from_str(&args).unwrap_or_default(),
         env_keys: serde_json::from_str(&keys).unwrap_or_default(),
         enabled: r.get(5)?,
@@ -322,10 +325,10 @@ impl McpRegistry {
         Ok(())
     }
 
-    fn http_credential(&self, id: &str, url: &str) -> anyhow::Result<Option<&str>> {
+    fn http_credential(&self, id: &str, revision: &str) -> anyhow::Result<Option<&str>> {
         let alias: Option<String> = self.store.conn().query_row(
-            "SELECT http_credential FROM mcp_servers WHERE id = ?1 AND http_url = ?2 AND enabled = 1",
-            params![id, url],
+            "SELECT http_credential FROM mcp_servers WHERE id = ?1 AND http_revision = ?2 AND enabled = 1",
+            params![id, revision],
             |r| r.get(0),
         )?;
         alias
@@ -445,10 +448,11 @@ impl McpRegistry {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let (keys, nonce, ct) = self.seal_env(&id, &new.env)?;
+        let http_revision = (new.transport == McpTransport::Http).then(|| uuid::Uuid::new_v4().to_string());
         let now = now_ms();
         self.store.conn().execute(
-            "INSERT INTO mcp_servers (id, name, command, args, env_keys, env_nonce, env_ciphertext, enabled, scope, created_at, updated_at, http_url, http_credential)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12)",
+            "INSERT INTO mcp_servers (id, name, command, args, env_keys, env_nonce, env_ciphertext, enabled, scope, created_at, updated_at, http_url, http_credential, http_revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 name,
@@ -462,6 +466,7 @@ impl McpRegistry {
                 now,
                 new.url,
                 new.credential,
+                http_revision,
             ],
         )?;
         self.get(&id)
@@ -528,14 +533,16 @@ impl McpRegistry {
                 params![id, keys, nonce, ct],
             )?;
         }
+        let http_revision = (patch.url.is_some() || patch.credential.is_some()).then(|| uuid::Uuid::new_v4().to_string());
         self.store.conn().execute(
             "UPDATE mcp_servers SET name = ?2, command = COALESCE(?3, command), args = COALESCE(?4, args),
                  enabled = COALESCE(?5, enabled), scope = ?6, updated_at = ?7,
                  http_url = COALESCE(?8, http_url),
-                 http_credential = CASE WHEN ?9 THEN ?10 ELSE http_credential END
+                 http_credential = CASE WHEN ?9 THEN ?10 ELSE http_credential END,
+                 http_revision = COALESCE(?11, http_revision)
              WHERE id = ?1",
             params![id, name, patch.command, conn_args, patch.enabled, scope, now,
-                patch.url, patch.credential.is_some(), patch.credential.flatten()],
+                patch.url, patch.credential.is_some(), patch.credential.flatten(), http_revision],
         )?;
         self.access_changed();
         self.get(id)

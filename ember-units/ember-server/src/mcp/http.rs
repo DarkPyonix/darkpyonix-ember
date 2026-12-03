@@ -27,6 +27,7 @@ const SESSION_ID: &str = "mcp-session-id";
 const PROTOCOL: &str = "mcp-protocol-version";
 const LAST_EVENT_ID: &str = "last-event-id";
 const CALL_ID: &str = "x-ember-mcp-call-id";
+const TARGET: &str = "x-ember-mcp-target";
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -155,9 +156,17 @@ pub(super) async fn relay(
     let Ok(Some((entry, _))) = c.registry.mode_for(&server, &rec) else {
         return unavailable();
     };
-    let Some(url) = entry.url else {
+    let (Some(url), Some(revision)) = (entry.url, entry.http_revision) else {
         return unavailable();
     };
+    let initializing = message
+        .as_ref()
+        .is_some_and(|m| m["method"] == "initialize");
+    if !initializing && headers.get(TARGET).and_then(|h| h.to_str().ok()) != Some(revision.as_str())
+    {
+        // The bridge must start a new session before it can use a replaced endpoint.
+        return StatusCode::CONFLICT.into_response();
+    }
 
     if let Some(m) = call {
         let Some(id) = m.get("id").filter(|id| id.is_number() || id.is_string()) else {
@@ -197,7 +206,7 @@ pub(super) async fn relay(
         }
     }
 
-    let Ok(credential) = c.registry.http_credential(&server, &url) else {
+    let Ok(credential) = c.registry.http_credential(&server, &revision) else {
         return unavailable();
     };
     let accept = match method {
@@ -231,6 +240,9 @@ pub(super) async fn relay(
         .into_response();
     }
     let mut response = axum::http::Response::builder().status(status);
+    if initializing {
+        response = response.header(TARGET, revision);
+    }
     for key in [header::CONTENT_TYPE.as_str(), SESSION_ID] {
         if let Some(value) = upstream.headers().get(key) {
             let mut value: HeaderValue = value.clone();

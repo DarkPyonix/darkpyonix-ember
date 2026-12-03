@@ -164,11 +164,22 @@ async fn unknown_peers_are_refused_and_revocation_disconnects() {
     let s = NodeClient::over_transport(Dialer::new(stranger), f.node_t.peer_id());
     assert!(within(s.health()).await.is_err());
 
-    // A long-lived stream (events) is cut when the server is revoked, and new requests fail.
-    let mut events = within(f.client.events(0)).await.unwrap();
+    // A long-lived stream (a terminal attach) is cut when the server is revoked, and new
+    // requests fail.
+    let created = within(f.client.term_create(&term_req(&f.root))).await.unwrap();
+    let hello = TermHello {
+        device: "revocation-test".into(),
+        kind: None,
+        pid: None,
+        size: None,
+        active: false,
+        read_only: true,
+        snapshot: false,
+    };
+    let mut attached = within(f.client.term_attach(&created.term.id, &hello)).await.unwrap();
     assert_eq!(f.gate.revoke(&f.server_t.peer_id()), 1);
     let ended = within(async {
-        while let Ok(Some(_)) = events.recv().await {}
+        while let Ok(Some(_)) = attached.recv().await {}
     });
     ended.await;
     assert!(within(f.client.health()).await.is_err());
@@ -176,6 +187,7 @@ async fn unknown_peers_are_refused_and_revocation_disconnects() {
     // Re-allowing restores access.
     f.gate.allow(f.server_t.peer_id());
     within(wait_up(&f.client)).await;
+    within(f.client.term_kill(&created.term.id, Some(9))).await.unwrap();
 }
 
 #[tokio::test]

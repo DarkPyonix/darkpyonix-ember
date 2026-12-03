@@ -21,6 +21,10 @@
 //! [`WorkClient::fs_write`] and the rest. A read collects the chunks that follow its head; a write
 //! sends its bytes as chunk inputs. The data kinds open bulk streams (`FR-X9g`).
 //!
+//! Jobs (`FR-X9m`) are one call per operation: [`WorkClient::job_start`], [`WorkClient::jobs`],
+//! [`WorkClient::job`], [`WorkClient::job_kill`] and [`WorkClient::job_remove`];
+//! [`WorkClient::node_events`] follows the node's event log.
+//!
 //! An exec ([`WorkClient::exec`]) is a live handle: its events come from [`ExecEvents`], and
 //! stdin, resize, signals and `Cancel` go through [`ExecSender`]. Both halves hold the stream's
 //! connection, because dropping a connection closes its streams. Only [`ExecSender::cancel`]
@@ -37,7 +41,9 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
+mod jobs;
 mod ose;
+pub use jobs::NodeEventStream;
 pub use ose::{OseRelay, OseRelayEvents, OseRelaySender};
 
 use super::handler::{self, WorkHandler, DEPTH};

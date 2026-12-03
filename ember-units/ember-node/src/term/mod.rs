@@ -33,7 +33,7 @@ use std::time::Duration;
 use ember_platform::pty;
 use ember_platform::types::PtySize;
 
-use crate::jobs::{now_ms, Jobs, Removal};
+use crate::jobs::{now_ms, Jobs, NodeEventKind, Removal};
 use ember_network::node_proto::*;
 
 #[cfg(unix)]

@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ember_node::api::Node;
-use ember_network::node_proto::client::{shell, NodeClient};
+use ember_network::work::client::WorkClient;
+use ember_network::work::{job_start, JobStart};
 use ember_node::config::NodeConfig;
-use ember_network::node_proto::JobRequest;
 use ember_platform::types::{ListeningPort, PortOwnerKind, PortScope};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
@@ -72,11 +72,16 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
         // A node job that listens shows up through the relay (Linux and macOS, with python3).
         let have_python = std::process::Command::new("python3").arg("--version").output().is_ok();
         if have_python && cfg!(any(target_os = "linux", target_os = "macos")) {
-            let nc = NodeClient::over_transport(mem.dialer(), node.addr.clone());
+            let work = WorkClient::new(mem.dialer(), node.addr.clone());
             let script = "python3 -c 'import socket,time;s=socket.socket();s.bind((\"127.0.0.1\",0));s.listen();print(s.getsockname()[1],flush=True);time.sleep(60)'";
-            let job = nc.start_job(&JobRequest { command: shell(script, &root), label: None }).await.unwrap();
+            let start = JobStart {
+                program: Some(job_start::Program::Shell(script.into())),
+                cwd: root.display().to_string(),
+                ..Default::default()
+            };
+            let job = work.job_start(start).await.unwrap();
             let port: u16 = loop {
-                let d = nc.job(&job.id, Some(4096)).await.unwrap();
+                let d = work.job(&job.id, Some(4096)).await.unwrap();
                 if let Some(p) = d.tail.lines().next().and_then(|l| l.trim().parse().ok()) {
                     break p;
                 }
@@ -90,7 +95,7 @@ async fn fr_p7_ports_relay_returns_the_node_list_and_errors_map() {
             assert_eq!(p.owner.kind, PortOwnerKind::Job);
             assert_eq!(p.owner.id, job.id);
             assert!(got.supported);
-            nc.kill_job(&job.id, None).await.unwrap();
+            work.job_kill(&job.id, 0).await.unwrap();
         }
 
         let r = c.get(format!("{base}/api/computers/nope/ports")).send().await.unwrap();

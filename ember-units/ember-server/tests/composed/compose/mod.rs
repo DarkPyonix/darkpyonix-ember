@@ -24,7 +24,7 @@ fn key(c: &Computers) -> usize {
 
 /// `c` with this machine's node handed to it, started on first use with `opts`.
 pub fn composed(c: Arc<Computers>, opts: LocalNodeOptions) -> Arc<Computers> {
-    composed_with(c, opts, |config| ember_node::api::Node::new(config))
+    composed_with(c, opts, ember_node::api::Node::new)
 }
 
 /// [`composed`] with the node built by `make` (for example with a fixed DarkPyonix manager).

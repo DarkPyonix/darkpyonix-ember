@@ -351,10 +351,11 @@ jobs:
         if: steps.present.outputs.yes == 'true'
         with:
           workspaces: ${{ matrix.dir }}
+      # Every server target, tests included, is held to clippy's warnings as errors.
       - name: cargo clippy (server)
         if: steps.present.outputs.yes == 'true' && matrix.crate == 'server'
         working-directory: ember-units/ember-server
-        run: cargo clippy --locked -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       # The merged client crate is built twice (default features, then `ide-webview`); two full
       # builds do not fit on the runner's free disk. Remove toolchains this job never uses.
       - name: Free disk space

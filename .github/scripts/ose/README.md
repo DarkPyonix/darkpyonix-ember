@@ -28,13 +28,13 @@ checks the result, so it is safe anywhere.
 
 ## Targets and releases
 
-| Target | Runner | Notes |
-| ------ | ------ | ----- |
-| `linux-x64` | `ubuntu-22.04` | glibc 2.35 build, runs on glibc ≥ 2.35 hosts |
-| `linux-arm64` | `ubuntu-22.04-arm` | Raspberry Pi 4/5 on a **64-bit** OS (Raspberry Pi OS Bookworm, glibc 2.36) |
-| `darwin-arm64` | `macos-15` | Apple silicon |
-| `darwin-x64` | `macos-15-intel` | Intel Mac |
-| `windows-x64` | `windows-2022` | Windows 10 and later, x64; launcher `bin/dpx-ose-server.cmd` (#83; built and smoke-tested in CI runs 43692860054 and 45000437147) |
+| Target | Build runner | Run runner | Notes |
+| ------ | ------------ | ---------- | ----- |
+| `linux-x64` | `ubuntu-22.04` | `ubuntu-22.04` | glibc 2.35 build, runs on glibc ≥ 2.35 hosts |
+| `linux-arm64` | `ubuntu-22.04-arm` | `ubuntu-22.04-arm` | Raspberry Pi 4/5 on a **64-bit** OS (Raspberry Pi OS Bookworm, glibc 2.36) |
+| `darwin-arm64` | `macos-15-intel` | `macos-15` | Apple silicon; cross-built (#1300) |
+| `darwin-x64` | `macos-15-intel` | `macos-15-intel` | Intel Mac |
+| `windows-x64` | `windows-2022` | `windows-2022` | Windows 10 and later, x64; launcher `bin/dpx-ose-server.cmd` (#83; built and smoke-tested in CI runs 43692860054 and 45000437147) |
 
 Each build produces `dpx-ose-<tag>-<target>.tar.gz` and its `.sha256`. The archive is
 self-contained: it bundles the Node runtime pinned in upstream `remote/.npmrc`, so the host does
@@ -58,7 +58,14 @@ workflow then still had a `pull_request` trigger. GitHub held those runs for app
 (`action_required`) and later recorded them as failed with no jobs. No build failed. The trigger is
 gone since development CI became dispatch-only (`ci.yml` calls this workflow), so they do not recur.
 
-After the build, the **Live checks** job runs once per target on the same runner type
+Compile-only work runs on `macos-15-intel`, so `darwin-arm64` is cross-built there with
+`npm_config_arch=arm64` (as upstream's darwin pipeline does), and `build.sh` checks that the bundled
+`node` and every compiled `build/Release/*.node` contain arm64. Only jobs that run arm64 code use
+`macos-15`, because GitHub cancelled hosted macOS arm64 build jobs unacquired (#1300). A
+cross-built archive cannot run on its build runner, so `build.sh` refuses `--smoke` for it, and
+`smoke.sh` runs first in that target's Live checks instead.
+
+After the build, the **Live checks** job runs once per target on its run runner
 (`docs/SPEC.md`, FR-W4 acceptance step 4). It downloads the archive the run built, verifies the
 checksum, unpacks it, and runs the Ember editor session's live tests against it
 (`ember-units/ember-client/tests/live_ose.rs`, `ember-units/ember-client/tests/live_session.rs`,

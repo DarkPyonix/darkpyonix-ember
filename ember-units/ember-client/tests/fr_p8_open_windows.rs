@@ -298,7 +298,7 @@ fn fr_p8_windows_gateway_reopened_once() {
             forget_in(&path, &e.key()).unwrap();
         }
     }
-    assert_eq!(load(&path).windows, [editor.clone()]);
+    assert_eq!(load(&path).windows, std::slice::from_ref(&editor));
 
     // Second start: the hand-off is not opened again.
     let second = load(&path).windows;

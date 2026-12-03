@@ -40,6 +40,11 @@
       "class": "exempt"
     },
     {
+      "method": "POST",
+      "template": "/api/a2a/skills/calls",
+      "class": "exempt"
+    },
+    {
       "method": "GET",
       "template": "/api/a2a/settings",
       "class": "token"

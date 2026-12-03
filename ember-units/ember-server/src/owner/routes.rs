@@ -37,6 +37,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/a2a/schedules", Exempt),
     ("POST", "/api/a2a/schedules", Exempt),
     ("DELETE", "/api/a2a/schedules/{id}", Exempt),
+    ("POST", "/api/a2a/skills/calls", Exempt),
     ("GET", "/api/a2a/settings", Token),
     ("PUT", "/api/a2a/settings", Owner),
     ("GET", "/api/a2a/targets", Exempt),

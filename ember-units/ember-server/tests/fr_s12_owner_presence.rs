@@ -416,6 +416,7 @@ fn constant_path(expr: &str) -> Option<&'static str> {
         "super::oauth::CALLBACK_PATH" => Some(ember_server::chatgpt::oauth::CALLBACK_PATH),
         "JOIN_ROUTE.1" => Some(ember_server::guest_door::JOIN_ROUTE.1),
         "ENROL_REDEEM_PATH" => Some(ember_server::enrol_door::ENROL_REDEEM_PATH),
+        "CALLS_PATH" => Some(ember_server::skills::CALLS_PATH),
         _ => None,
     }
 }

@@ -688,7 +688,7 @@ pub fn AddComputerSheet(ui: &AddUi) {
             let mut n: u64 = 0;
             loop {
                 u.tick.set(now_ms());
-                let next = if !sample && n % 2 == 0 {
+                let next = if !sample && n.is_multiple_of(2) {
                     let r = fetch_hub_status().await;
                     hl::view_after_poll(&r, &cur, now_ms())
                 } else {

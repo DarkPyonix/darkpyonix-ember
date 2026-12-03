@@ -1101,11 +1101,10 @@ impl Registry {
         }
         for m in contributed(extensions, "problemMatchers") {
             let mut errors = Vec::new();
-            if let Some(matcher) = r.parse_matcher(m, &mut errors) {
-                if let Some(name) = matcher.name.clone() {
+            if let Some(matcher) = r.parse_matcher(m, &mut errors)
+                && let Some(name) = matcher.name.clone() {
                     r.matchers.insert(name, matcher);
                 }
-            }
         }
         r
     }
@@ -1226,12 +1225,11 @@ impl Registry {
                 if source.is_some() {
                     m.source = source.clone();
                 }
-                if location_given.is_some() {
-                    if let Some(k) = file_location {
+                if location_given.is_some()
+                    && let Some(k) = file_location {
                         m.file_location = k;
                         m.file_prefix = file_prefix.clone();
                     }
-                }
                 if let Some(p) = &pattern {
                     m.pattern = p.clone();
                 }
@@ -1531,11 +1529,10 @@ fn watching_pattern(value: Option<&Value>, errors: &mut Vec<String>) -> Option<W
 /// `ProblemPatternParser.parse`: a pattern, a list of them, or a named list (`{ name, patterns }`).
 fn parse_pattern(value: &Value, errors: &mut Vec<String>) -> Option<PatternSet> {
     let checked = |v: &Value| v.get("regexp").is_some_and(Value::is_string);
-    if let Some(list) = value.get("patterns").and_then(Value::as_array).filter(|_| value.get("name").is_some_and(Value::is_string)) {
-        if list.iter().all(checked) {
+    if let Some(list) = value.get("patterns").and_then(Value::as_array).filter(|_| value.get("name").is_some_and(Value::is_string))
+        && list.iter().all(checked) {
             return multi_pattern(list, errors).map(PatternSet::Multi);
         }
-    }
     if let Some(list) = value.as_array() {
         if list.iter().all(checked) {
             return multi_pattern(list, errors).map(PatternSet::Multi);

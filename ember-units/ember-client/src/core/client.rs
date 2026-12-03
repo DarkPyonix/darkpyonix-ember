@@ -539,12 +539,11 @@ async fn resync_worker(inner: Arc<Inner>, mut rx: mpsc::UnboundedReceiver<Resync
         } else {
             let mut r = Ok(());
             for id in &ids {
-                if let Err(e) = inner.fetch_session(id).await {
-                    if e.status() != Some(404) {
+                if let Err(e) = inner.fetch_session(id).await
+                    && e.status() != Some(404) {
                         r = Err(e);
                         break;
                     }
-                }
             }
             r
         };

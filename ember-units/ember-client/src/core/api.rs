@@ -1256,11 +1256,10 @@ impl Api {
         if raw.status == StatusCode::UNAUTHORIZED {
             return Err(ApiError::Unauthorized(message));
         }
-        if raw.status == StatusCode::BAD_REQUEST {
-            if let Some(unknown) = Self::not_a_member(&body) {
+        if raw.status == StatusCode::BAD_REQUEST
+            && let Some(unknown) = Self::not_a_member(&body) {
                 return Err(ApiError::NotAMember { message, unknown });
             }
-        }
         let code = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
             .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_string));
@@ -1957,12 +1956,11 @@ impl Api {
 /// `host:port` (`default_port` when none is written) for `TcpStream::connect`, with IPv6
 /// brackets removed.
 fn authority_addr(authority: &str, default_port: u16) -> (String, u16) {
-    if let Some(rest) = authority.strip_prefix('[') {
-        if let Some((host, tail)) = rest.split_once(']') {
+    if let Some(rest) = authority.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']') {
             let port = tail.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default_port);
             return (host.to_string(), port);
         }
-    }
     match authority.rsplit_once(':') {
         Some((h, p)) => match p.parse() {
             Ok(port) => (h.to_string(), port),
@@ -3083,7 +3081,7 @@ mod tests {
     #[test]
     fn fr_s11_401_maps_to_the_auth_error() {
         let raw = Raw { status: StatusCode::UNAUTHORIZED, body: Bytes::from_static(br#"{"error":"unauthorized"}"#) };
-        let err = Api::check(raw).err().expect("401 is an error");
+        let err = Api::check(raw).expect_err("401 is an error");
         assert!(matches!(&err, ApiError::Unauthorized(m) if m == "unauthorized"));
         assert_eq!(err.status(), Some(401));
         let other = Raw { status: StatusCode::FORBIDDEN, body: Bytes::from_static(b"no") };
@@ -3096,14 +3094,14 @@ mod tests {
             status: StatusCode::BAD_REQUEST,
             body: Bytes::from_static(br#"{"error":"hours must be a whole number from 1 to 168","code":"invalid_hours"}"#),
         };
-        let e = Api::check(raw).err().expect("an error");
+        let e = Api::check(raw).expect_err("an error");
         assert_eq!(e.code(), Some("invalid_hours"));
         assert_eq!(e.status(), Some(400));
         assert_eq!(e.to_string(), "server answered 400: hours must be a whole number from 1 to 168");
         let raw = Raw { status: StatusCode::NOT_FOUND, body: Bytes::from_static(br#"{"error":"invite i1 not found","code":"not_found"}"#) };
-        assert_eq!(Api::check(raw).err().expect("an error").code(), Some("not_found"));
+        assert_eq!(Api::check(raw).expect_err("an error").code(), Some("not_found"));
         let raw = Raw { status: StatusCode::INTERNAL_SERVER_ERROR, body: Bytes::from_static(b"plain") };
-        assert_eq!(Api::check(raw).err().expect("an error").code(), None);
+        assert_eq!(Api::check(raw).expect_err("an error").code(), None);
     }
 
     #[test]
@@ -3118,7 +3116,7 @@ mod tests {
     fn fr_t10_client_not_a_member_maps_to_its_error() {
         let body = br#"{"error":"not a member: ghost","code":"not_a_member","reason":"not_a_member","unknown":["ghost","zed"]}"#;
         let raw = Raw { status: StatusCode::BAD_REQUEST, body: Bytes::from_static(body) };
-        let err = Api::check(raw).err().expect("400 is an error");
+        let err = Api::check(raw).expect_err("400 is an error");
         assert_eq!(err.status(), Some(400));
         assert!(err.to_string().contains("not a member: ghost"));
         match err {

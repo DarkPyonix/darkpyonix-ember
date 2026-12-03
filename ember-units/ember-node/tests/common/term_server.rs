@@ -1,9 +1,12 @@
-//! A test node whose terminals are real core keepers (SPEC FR-P9) in its own fixture home.
+//! A test node whose terminals are real core keepers (SPEC FR-P9) in its own fixture home,
+//! reached as terminal work (SPEC FR-X9b) over the in-memory transport, as the server reaches it.
 
-use ember_network::node_proto::client::NodeClient;
-use ember_network::node_proto::TermListQuery;
-use ember_node::api::{self, Node};
+use ember_network::transport::mem::MemNetwork;
+use ember_network::transport::{Dialer, PeerGate};
+use ember_network::work::client::WorkClient;
+use ember_node::api::Node;
 use ember_node::config::NodeConfig;
+use ember_node::term::model::TermListQuery;
 use ember_node::term::Terms;
 use ember_platform::exec::SIGKILL;
 use tokio::task::JoinHandle;
@@ -12,18 +15,21 @@ pub use ember_platform::test_support::CoreKeepers;
 
 pub struct TermServer {
     node: Node,
-    server: JoinHandle<std::io::Result<()>>,
+    server: JoinHandle<()>,
+    _net: MemNetwork,
 }
 
 impl TermServer {
-    /// A node on an ephemeral port whose `darkpyonix` is `keepers`'.
-    pub async fn start(config: NodeConfig, token: &str, keepers: &CoreKeepers) -> (NodeClient, Self) {
+    /// A node whose `darkpyonix` is `keepers'`, serving work to the returned client only.
+    pub async fn start(config: NodeConfig, keepers: &CoreKeepers) -> (WorkClient, Self) {
         let node = Node::new(config).unwrap().with_darkpyonix_bin(keepers.bin());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let client = NodeClient::new(&base, token).unwrap();
-        let server = tokio::spawn(api::serve(listener, node.clone()));
-        (client, Self { node, server })
+        let net = MemNetwork::new();
+        let (node_t, server_t) = (net.transport(), net.transport());
+        let gate = PeerGate::allow_list([server_t.peer_id()]);
+        gate.attach(&node_t);
+        let server = tokio::spawn(ember_node::work::serve(&node_t, node.clone(), gate).unwrap());
+        let client = WorkClient::new(Dialer::new(server_t), node_t.peer_id());
+        (client, Self { node, server, _net: net })
     }
 
     pub fn terms(&self) -> &Terms {
@@ -35,7 +41,7 @@ impl Drop for TermServer {
     fn drop(&mut self) {
         self.server.abort();
         let terms = self.terms();
-        // A handler may already have queued a blocking create. Close that path before listing.
+        // A unit of work may already have queued a blocking create. Close that path before listing.
         terms.set_max_running(0);
         for term in terms.list(&TermListQuery::default()) {
             if let Some(session) = terms.get(&term.id) {

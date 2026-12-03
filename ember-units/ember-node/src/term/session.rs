@@ -27,6 +27,8 @@ use super::Shared;
 use crate::jobs::now_ms;
 use ember_network::node_proto::*;
 
+use super::model::{TermEvent, TermHello, TermRefusal, TermSnapshot};
+
 /// Events queued per client before it is considered too slow and dropped.
 pub const CLIENT_QUEUE: usize = 512;
 /// A session without output or input for this long releases its model's row cache.
@@ -290,14 +292,9 @@ impl Session {
     }
 
     /// Attach a client. Its queue starts with `attached`, then (if asked) `snapshot`, then the
-    /// live stream; for a finished session, `attached`, `snapshot`, `exit`.
-    pub fn attach(&self, hello: TermHello) -> Result<(u64, mpsc::Receiver<TermEvent>), String> {
-        self.attach_at(hello, None).map(|attached| (attached.client, attached.events))
-    }
-
-    /// As [`Session::attach`], resuming from `from`, an (epoch, output offset) pair, when the
-    /// epoch is this session's and the session still holds the output from that offset: then
-    /// the queue has that output in place of the snapshot.
+    /// live stream; for a finished session, `attached`, `snapshot`, `exit`. With `from`, an
+    /// (epoch, output offset) pair, when the epoch is this session's and the session still holds
+    /// the output from that offset, the queue has that output in place of the snapshot.
     pub fn attach_at(&self, hello: TermHello, from: Option<(u64, u64)>) -> Result<Attached, String> {
         let mut g = self.inner.lock().unwrap();
         let id = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);

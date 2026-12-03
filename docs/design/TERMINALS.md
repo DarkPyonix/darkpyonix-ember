@@ -20,10 +20,10 @@ here is verified on two machines or on a real systemd or launchd.
 | FR-P2 screen, TUI and cursor carry over | Built, with gaps | snapshot `Screen::snapshot` (`screen.rs`): alternate screen, modes, cursor, title; gaps listed at the top of `screen.rs` (scroll region, origin mode, saved cursor, charsets, tab stops, OSC 8); test `create_attach_detach_and_reattach_with_snapshot` (`terms.rs`) |
 | FR-P3 several devices attach at once | Built | any number of clients per session (`session.rs`); relay `/api/computers/{id}/terms/{tid}/attach` (`ember-units/ember-server/src/computers/terms.rs`); 100 ms on a LAN not measured |
 | FR-P4 all clients type, in arrival order | Built | test `two_clients_type_and_both_see_everything_in_order` (`terms.rs`) |
-| FR-P4 take and release control, refusal | Built | `TermInput::TakeControl` / `ReleaseControl` and `POST /terms/{id}/control`; relay in `computers/terms.rs`; test `take_and_release_control` (`terms.rs`); typed client `Api::computer_term_control` (`ember-units/ember-client/src/core/api.rs`) |
+| FR-P4 take and release control, refusal | Built | `TakeControl` / `ReleaseControl` attach inputs and the `TermControl` work kind; relay `POST /api/computers/{id}/terms/{tid}/control` in `computers/terms.rs`; test `take_and_release_control` (`terms.rs`); typed client `Api::computer_term_control` (`ember-units/ember-client/src/core/api.rs`) |
 | FR-P4 size follows the controller | Built | test `size_follows_controller_else_most_recently_active_client` (`terms.rs`) |
 | FR-P5 tasks and debuggees | Built (VS Code, macOS and Linux), not run against a real VS Code | tasks through `darkpyonix term run`, debuggees in keepers (§3); Ember editor run actions not built |
-| FR-P6 listed per computer and project, with the origin | Built | `GET /terms?project=&origin=&running=` (`mod.rs`), relay in `computers/terms.rs`; typed client `Api::computer_terms` returns `TermSummary` with `origin` |
+| FR-P6 listed per computer and project, with the origin | Built | `TermList` work kind with `project`, `origin`, `running` (`mod.rs`), relay `GET /api/computers/{id}/terms` in `computers/terms.rs`; typed client `Api::computer_terms` returns `TermSummary` with `origin` |
 | FR-P6 kill from the list | Built | relay in `computers/terms.rs`, typed `Api::computer_term_kill` / `computer_term_remove` |
 | FR-P6 survive an ember server restart | Built | the keepers outlive the server; its in-process local node (`ember-units/ember-server/src/main/local_node.rs`) finds them again like a standalone node (§1) |
 | FR-P6 survive an ember node restart | Built | the keepers outlive the node; test `fr_p9_a_new_node_attaches_to_running_keepers_with_their_screen` (`terms.rs`); real systemd/launchd not verified |
@@ -73,7 +73,7 @@ someone kills it. Attaching and detaching never start or stop it.
 | Attach | Any number of WebSocket clients. Each gets `attached`, then a **snapshot**, then the live byte stream, which continues exactly where the snapshot ends (both happen under the session lock). A client may resume from an (epoch, offset) pair instead of a snapshot while the session's 1 MiB output ring still holds that output (`FR-X9e`). |
 | VT model | `alacritty_terminal` emulator fed with every byte. Scrollback: lines that scroll off are harvested and stored SGR-encoded (about text size), **10,000 logical lines** (soft-wrapped rows joined), capped at 3 MB. The snapshot is `ESC c` + scrollback + screen (primary, and the alternate screen when a TUI runs) + cursor, pen, input modes (app cursor/keypad, mouse modes, bracketed paste, focus, kitty keyboard flags, cursor style) + title. Gaps: scroll region, origin mode, saved cursor, charsets, tab stops, OSC 8 links; a TUI repaints these on its next full redraw (any resize causes one). When the node attaches to a keeper, the keeper replays its output ring, which rebuilds the model. |
 | Input | All interactive clients may type. Input is queued to the keeper connection under the session lock, so keystrokes from all of the node's clients reach the keeper **in arrival order**, and a program that stops reading never blocks the node. Terminal *answers* (cursor position reports, device attributes, focus events, OSC/DCS replies) are forwarded only from the client whose size the PTY follows, so the program gets exactly one answer; with no interactive client attached, the model answers. |
-| Control | `take_control` (any interactive client, also from another controller) makes everyone else read-only; their input is **refused** with a `refused` event naming the controller. Released by `release_control` or when the controller detaches. Also over HTTP (`POST /terms/{id}/control`) for UIs that hold the client id. |
+| Control | `take_control` (any interactive client, also from another controller) makes everyone else read-only; their input is **refused** with a `refused` event naming the controller. Released by `release_control` or when the controller detaches. Also as the `TermControl` work kind (relayed as `POST /api/computers/{id}/terms/{tid}/control`) for UIs that hold the client id. |
 | Size | The PTY (and the model) follow the **controller**; with none, the **most recently active** client (last to type, or an attach with `active: true`); with none, the last attached client that reported a size. A passive attach (`active: false`, e.g. restoring a terminal list) never resizes. Clients whose viewport differs render the PTY's size (`resized` events) and scale it to fit. |
 | Slow clients | Each client has a 512-event queue; a client that falls further behind is dropped with `error` ("fell behind") and re-attaches for a fresh snapshot. A slow client never stalls the program or other clients. |
 | Kill | The keeper's `KILL`: SIGHUP to the terminal's foreground process group and the shell's group (what closing a terminal does), SIGKILL after 3 s; or an explicit signal. On Windows the keeper ends the job. |
@@ -114,29 +114,34 @@ the 1 MiB output ring + the keeper connection's thread + alacritty's row cache, 
 `Screen::compact` after 10 s idle. The keeper process itself is not counted here. Measured in
 `ember-units/ember-node/tests/term_nfr.rs` (`fifty_idle_sessions_cost_under_2_mb_each`, macOS arm64)
 with the node's own PTY, before `FR-P9`: 50 idle sessions after `Screen::compact` added 2,326,528 B
-of RSS total, or **46,530 B (45.4 KiB) per session** (limit 2 MiB); loopback attach-to-snapshot
-(`attach_to_snapshot_is_under_500_ms_on_loopback`) was **662.25 µs** worst of 10 (limit 500 ms).
-Not measured again with keepers; two-machine LAN attach latency is not measured yet.
+of RSS total, or **46,530 B (45.4 KiB) per session** (limit 2 MiB); attach-to-snapshot over the node's
+former loopback attach route was **662.25 µs** worst of 10 (limit 500 ms). The test is now
+`attach_to_snapshot_is_under_500_ms_on_the_in_memory_transport` (the `TermAttach` work kind) and
+its figure is not measured yet; not measured again with keepers; two-machine LAN attach latency is
+not measured yet.
 
 ## 2. Attach API (for the Ember editor and any other client)
 
-All routes need `Authorization: Bearer <node token>` on the node's loopback listener; over the
-transport the server's peer id is its identity (`FR-X9h`). VS Code does not use these routes: its
-terminals talk to the keepers directly (§3). JSON on the wire; binary data is base64.
+The node serves no terminal HTTP route (`FR-X9b`). Its terminals are work kinds on `ember.work.v1`
+(`drivers/ember-network/proto/work.proto`, `docs/design/NODE-WORK.md`), reached over the transport
+where the server's peer id is its identity (`FR-X9h`), or in process for the server's own computer.
+Clients outside the server use ember server's relay under `/api/computers/{id}/terms`, which keeps
+the JSON shapes below. VS Code uses neither: its terminals talk to the keepers directly (§3). In
+the relay's JSON, binary data is base64.
 
-| Method | Path | Body → Response |
+| Work kind | Relay route | Request → Answer |
 |---|---|---|
-| POST | `/terms` | `TermCreateRequest` → `TermCreateResponse` (201 created; 200 when `key` matched a running session) |
-| GET | `/terms?project=&origin=&running=` | → `[TermInfo]`, oldest first |
-| GET | `/terms/{id}` | → `TermInfo` |
-| GET | `/terms/{id}/snapshot` | → `{size, data (b64), text}` without attaching (409 when there is no screen) |
-| GET (WS) | `/terms/{id}/attach` | send `TermHello`, then `TermInput`s; receive `TermEvent`s |
-| POST | `/terms/{id}/control` | `{client, take}` → 204 (409 if refused) |
-| POST | `/terms/{id}/kill` | `{signal?}` → 204 (default SIGHUP, then SIGKILL) |
-| DELETE | `/terms/{id}` | → 204 (409 while running) |
+| `TermCreate` | POST `/api/computers/{id}/terms` | create request → `TermCreated` (relay: 201 created; 200 when `key` matched a running session) |
+| `TermList` | GET `/api/computers/{id}/terms?project=&origin=&running=` | → `[TermInfo]`, oldest first |
+| `TermGet` | GET `/api/computers/{id}/terms/{tid}` | → `TermInfo` |
+| `TermSnapshotGet` | GET `/api/computers/{id}/terms/{tid}/snapshot` | → `{size, data (b64), text}` without attaching (409 when there is no screen) |
+| `TermAttach` (stream) | GET (WS) `/api/computers/{id}/terms/{tid}/attach` | send `TermHello`, then `TermInput`s; receive `TermEvent`s |
+| `TermControl` | POST `/api/computers/{id}/terms/{tid}/control` | `{client, take}` → 204 (409 if refused) |
+| `TermKill` | POST `/api/computers/{id}/terms/{tid}/kill` | `{signal?}` → 204 (default SIGHUP, then SIGKILL) |
+| `TermRemove` | DELETE `/api/computers/{id}/terms/{tid}` | → 204 (409 while running) |
 
 ```jsonc
-// POST /terms
+// POST /api/computers/{id}/terms
 { "program": {"argv": ["/bin/zsh", "-l"]},       // or {"shell": "make -j8"}; omit: login shell
   "cwd": "/Users/me/proj", "env": {"EMBER_PROJECT": "/Users/me/proj"},
   "size": {"rows": 40, "cols": 120},
@@ -158,7 +163,7 @@ terminals talk to the keepers directly (§3). JSON on the wire; binary data is b
 keepers rather than created itself. `clients` lists the node's own clients only; a VS Code tab
 attached to the keeper directly is not among them.
 
-**Attach protocol** (one WebSocket per attached view):
+**Attach protocol** (one `TermAttach` stream, or one relay WebSocket, per attached view):
 
 1. Client → `TermHello`:
    `{"device": "Ember on iPad", "kind": "ember_client::editor", "pid": null, "size": {"rows":50,"cols":90},
@@ -182,27 +187,30 @@ attached to the keeper directly is not among them.
 
 Guarantees: the snapshot and the stream neither overlap nor leave a gap; input from the node's
 clients is applied in the order node receives it; every interactive client's terminal answers
-queries, but only the size owner's answers reach the program. Rust clients use
-`NodeClient::{term_create, terms, term, term_snapshot, term_attach, term_control, term_kill,
-term_remove}`; `TermAttachment` splits into `TermSender` / `TermReceiver`.
+queries, but only the size owner's answers reach the program. Rust clients of the node use
+`WorkClient::{term_create, term_list, term_get, term_snapshot, term_attach, term_control,
+term_kill, term_remove}` (`drivers/ember-network/src/work/client/term.rs`); `TermAttachment`
+splits into `TermSender` / `TermEvents`. Rust clients of the server use the typed `Api::computer_term*`
+calls.
 
-**Ember editor checklist.** Terminal panel: `GET /terms?project=<root>` (all origins, so
+**Ember editor checklist.** Terminal panel: `GET /api/computers/{id}/terms?project=<root>` (all origins, so
 VS Code's and agents' sessions show with their origin badge) → attach each visible one with
 `active: false`; on focus or first keystroke the node makes it the active client. "New terminal":
 `POST` with `origin: ide-ember`, a fresh `key`, then attach `active: true`. Run actions: `program`
 = the command, `origin: ide-ember`, `tags["ember.run"]`; show the exit status from `exit`. Closing a
 terminal tab by the user = `kill`; the window going away = just close the sockets. Banner from
-`control`; scale the PTY size to the viewport. Through ember server the same messages are relayed
-over the node link.
+`control`; scale the PTY size to the viewport. Ember server relays the same messages to the node
+as terminal work.
 
-Built (#318, #352, #455) [provisional]: ember server relays the node routes under
+Built (#318, #352, #455, FR-X9b) [provisional]: ember server relays terminals under
 `/api/computers/{id}/terms` (list, create, get, snapshot, control, kill, remove) and
-`/api/computers/{id}/terms/{tid}/attach` (WebSocket), in `ember-units/ember-server/src/computers/terms.rs`.
-The server keeps no terminal state, so a dropped client connection or a server restart leaves the
-terminals in their keepers. The attach socket carries the `TermHello` first, then `TermInput`
-frames, and returns `TermEvent` frames unchanged. For `id = local`, the server lazily starts one
-in-process loopback node (`ember-units/ember-server/src/main/local_node.rs`, #455) and relays
-`/api/computers/local/terms*` through it. Tests: `ember-units/ember-server/tests/composed/terms_relay.rs`,
+`/api/computers/{id}/terms/{tid}/attach` (WebSocket), in `ember-units/ember-server/src/computers/terms.rs`,
+with its own JSON types in `computers/terms/body.rs`. Each call is a work kind sent through
+`Computers::work(id)`; for `id = local` that work runs in process on the server's own node
+(`ember-units/ember-server/src/main/local_node.rs`). The server keeps no terminal state, so a
+dropped client connection or a server restart leaves the terminals in their keepers. The attach
+socket carries the `TermHello` first, then `TermInput` frames, and returns `TermEvent` frames, each
+converted to and from the `TermAttach` stream. Tests: `ember-units/ember-server/tests/composed/terms_relay.rs`,
 `ember-units/ember-server/tests/composed/fr_w4_local_terms.rs`.
 
 ## 3. VS Code (no VS Code source patch)

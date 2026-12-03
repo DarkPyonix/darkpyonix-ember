@@ -12,7 +12,7 @@ use std::time::Duration;
 use ember_node::api::Node;
 use ember_node::config::NodeConfig;
 use ember_platform::test_support::CoreKeepers;
-use ember_network::node_proto::wire::*;
+use ember_server::computers::terms::body::*;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::AgentAdapter;
 use ember_server::computers::{self, Registry};

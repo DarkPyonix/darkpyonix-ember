@@ -210,6 +210,7 @@ pub fn carries_chunks(kind: &work::Kind) -> bool {
         | work::Kind::TermAttach(_)
         | work::Kind::TermControl(_)
         | work::Kind::TermKill(_)
+        | work::Kind::TermRemove(_)
         | work::Kind::OseLaunch(_)
         | work::Kind::OseExtensionInstall(_)
         | work::Kind::OseExtensionRemove(_)        | work::Kind::EditorSettingsGet(_)
@@ -422,6 +423,7 @@ pub fn work_name(work: &work::Kind) -> &'static str {
         work::Kind::TermAttach(_) => "term_attach",
         work::Kind::TermControl(_) => "term_control",
         work::Kind::TermKill(_) => "term_kill",
+        work::Kind::TermRemove(_) => "term_remove",
         work::Kind::FsStat(_) => "fs_stat",
         work::Kind::FsLstat(_) => "fs_lstat",
         work::Kind::FsList(_) => "fs_list",

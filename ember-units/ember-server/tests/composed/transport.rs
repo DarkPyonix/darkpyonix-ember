@@ -1,6 +1,6 @@
 //! ember server on the in-memory fake transport (SPEC FR-N1, FR-N3, FR-N5): a real ember node
-//! registered by peer and reached through the server's dialer (health, env, terminal attach;
-//! commands over the work wire, FR-X9b, and through the shim's bridge, FR-X9i), and the server's
+//! registered by peer and reached through the server's dialer (health, env; commands and a
+//! terminal attach over the work wire, FR-X9b, and through the shim's bridge, FR-X9i), and the server's
 //! own API served to allowed devices only.
 
 use std::collections::BTreeMap;
@@ -12,11 +12,11 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ember_node::api::Node;
 use ember_network::work::client::{ExecEvents, WorkClient};
-use ember_network::work::{exec_event, exec_start, ExecStart, ExitStatus};
+use ember_network::work::{
+    exec_event, exec_start, term_create, term_event, Argv, ExecStart, ExitStatus, PtySize, TermAttach, TermCreate, TermOrigin,
+};
 use ember_node::config::NodeConfig;
 use ember_platform::test_support::CoreKeepers;
-use ember_network::node_proto::wire::*;
-use ember_platform::types::{Program, PtySize};
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
 use ember_server::computers::{self, Computers, Registry};
@@ -125,21 +125,16 @@ fn record(id: &str, agent: AgentKind) -> SessionRecord {
     }
 }
 
-fn term_req(root: &Path) -> TermCreateRequest {
-    let mut env = BTreeMap::new();
+fn term_req(root: &Path) -> TermCreate {
+    let mut env = std::collections::HashMap::new();
     env.insert("PS1".to_string(), "$ ".to_string());
-    TermCreateRequest {
-        program: Some(Program::Argv(vec!["/bin/sh".into()])),
-        cwd: root.to_path_buf(),
+    TermCreate {
+        program: Some(term_create::Program::Argv(Argv { args: vec!["/bin/sh".into()] })),
+        cwd: root.display().to_string(),
         env,
-        env_clear: false,
         size: Some(PtySize { rows: 24, cols: 80 }),
-        origin: TermOrigin::IdeVscode,
-        project: None,
-        title: None,
-        key: None,
-        tags: Default::default(),
-        session: None,
+        origin: TermOrigin::IdeVscode as i32,
+        ..Default::default()
     }
 }
 
@@ -189,36 +184,28 @@ async fn node_registered_by_peer_is_reached_over_the_transport() {
     assert_eq!(stdout, b"from-42\n");
     assert_eq!(status.code, Some(0));
 
-    // A terminal attach through the same node client the server uses.
-    let client = s.computers.client(&gpu_id).unwrap();
-
-    let term = within(client.term_create(&term_req(&n.root))).await.unwrap().term;
-    let hello = TermHello {
-        device: "server-test".into(),
-        kind: None,
-        pid: None,
-        size: None,
-        active: true,
-        read_only: false,
-        snapshot: true,
-    };
-    let mut a = within(client.term_attach(&term.id, &hello)).await.unwrap();
-    a.tx.input(b"echo attached-$((1+1))\n".to_vec()).await.unwrap();
+    // A terminal attach through the same work client (FR-X9b).
+    let term = within(work.term_create(term_req(&n.root))).await.unwrap().term.unwrap();
+    let hello = TermAttach { id: term.id.clone(), device: "server-test".into(), active: true, ..Default::default() };
+    let mut a = within(work.term_attach(hello)).await.unwrap();
+    a.sender().input(b"echo attached-$((1+1))\n").await.unwrap();
     let mut seen = String::new();
     within(async {
         while !seen.contains("attached-2") {
             match a.recv().await.unwrap() {
-                Some(TermEvent::Output { data }) | Some(TermEvent::Snapshot { data, .. }) => {
-                    seen.push_str(&String::from_utf8_lossy(&data))
-                }
-                Some(TermEvent::Exit { .. }) | None => panic!("terminal ended: {seen:?}"),
+                Some(term_event::Kind::Output(output)) => seen.push_str(&String::from_utf8_lossy(&output.data)),
+                Some(term_event::Kind::Snapshot(snapshot)) => seen.push_str(&String::from_utf8_lossy(&snapshot.data)),
+                Some(term_event::Kind::Exit(_)) | None => panic!("terminal ended: {seen:?}"),
                 Some(_) => {}
             }
         }
     })
     .await;
     drop(a);
-    within(client.term_kill(&term.id, Some(9))).await.unwrap();
+    within(work.term_kill(&term.id, Some(9))).await.unwrap();
+
+    // The node's HTTP API, which the server still uses for the route groups not yet on the work wire.
+    let client = s.computers.client(&gpu_id).unwrap();
 
     // Claude Code on a peer node: the shim gets the server bridge's address and a secret, and
     // runs its command through the bridge (FR-X9i criteria 1 and 4).

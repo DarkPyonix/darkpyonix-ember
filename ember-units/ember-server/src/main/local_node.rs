@@ -1,9 +1,10 @@
 //! This machine's node, composed into the server binary (SPEC FR-D1 process structure, the one
 //! exception; FR-W4, #455). The server reaches it only through [`LocalComputer`]: its work in
-//! memory ([`WorkClient::in_process`]), and for the route groups not yet on the work wire its node
-//! API behind a loopback listener. This starts ONE node for the server's own
-//! machine on `127.0.0.1:0`, the first time the local computer's terminals are used (a server that
-//! never opens one binds nothing). Dropping the value aborts the accept task and closes the port.
+//! memory ([`WorkClient::in_process`]): exec, terminals and files go there. For the route groups
+//! not yet on the work wire it serves its node API behind a loopback listener. This starts ONE
+//! node for the server's own machine on `127.0.0.1:0`, the first time the local computer is used
+//! (a server that never uses it binds nothing). Dropping the value aborts the accept task and
+//! closes the port.
 //!
 //! Security: the listener is loopback only. Its Bearer token is 32 bytes from the OS random source
 //! (`getrandom`, 256 bits, 64 hex characters), held in memory only and never logged or written. The
@@ -13,12 +14,13 @@
 //! roots (`$HOME`), so the token equals the server token in power. It is reachable only through the
 //! relay routes, which stay behind `auth::protect`.
 //!
-//! Terminals (FR-P9): each local terminal is a terminal keeper of the core `darkpyonix` package,
-//! which outlives this server. A restarted server's local node finds the running keepers when its
-//! terminals are next listed and attaches to them. Dropping [`LocalNode`] aborts the accept task,
-//! which closes the listener; connections already accepted (an attach WebSocket in flight) are
-//! separate tasks and keep running until they end. At most [`MAX_LOCAL_TERMS`] terminals run at
-//! once.
+//! Terminals (FR-P9, FR-X9b): each local terminal is a terminal keeper of the core `darkpyonix`
+//! package, which outlives this server. A restarted server's local node finds the running keepers
+//! when its terminals are next listed and attaches to them. They are work in memory, never on the
+//! loopback listener: an attach in flight holds the node's work handler and keeps running after
+//! [`LocalNode`] is dropped. Dropping it aborts the accept task, which closes the listener;
+//! connections already accepted are separate tasks and keep running until they end. At most
+//! [`MAX_LOCAL_TERMS`] terminals run at once.
 
 use std::net::SocketAddr;
 
@@ -57,7 +59,8 @@ pub fn denied_paths(
     out
 }
 
-/// The most terminals the local node runs at once (#474); creating one more answers 409.
+/// The most terminals the local node runs at once (#474); creating one more is refused with
+/// `Conflict` (409 through the relay).
 pub const MAX_LOCAL_TERMS: usize = 64;
 
 /// `p` made absolute against the working directory, with a warning, because the server itself

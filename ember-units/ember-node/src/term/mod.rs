@@ -5,11 +5,12 @@
 //! darkpyonix package (FR-P9): `darkpyonix term new` starts it, and it outlives this node, the
 //! server and the manager. The node is one of the keeper's clients. It keeps what Ember adds on
 //! top: the screen model for redraw on attach, the output ring with offsets (`FR-X9e`), input
-//! order, control and the size policy (`FR-P4`), and its clients over WebSockets: the Ember
-//! editor, agents and people. VS Code's terminals are keepers too, attached by `vscode-darkpyonix`
+//! order, control and the size policy (`FR-P4`), and its clients through terminal work
+//! (`FR-X9b`, `crate::work`): the Ember editor, agents and people. VS Code's terminals are keepers too, attached by `vscode-darkpyonix`
 //! directly, so they are in this list as well.
 //!
 //! - [`keeper`]: the `darkpyonix term` CLI and the keeper connection (core PROTOCOL §7).
+//! - [`model`]: the node's own requests and events of a session, which terminal work maps to.
 //! - [`screen`]: the terminal model (alacritty_terminal): snapshot on attach, 10,000 lines of
 //!   scrollback.
 //! - [`session`]: one session: its keeper link, clients, input order, control, size policy.
@@ -19,6 +20,7 @@
 //! keeper replays its output ring, which rebuilds the screen. The node writes no terminal records.
 
 pub mod keeper;
+pub mod model;
 pub mod screen;
 pub mod session;
 
@@ -31,6 +33,8 @@ use ember_platform::types::PtySize;
 
 use crate::jobs::{now_ms, Jobs, Removal};
 use ember_network::node_proto::*;
+
+use self::model::{TermCreateRequest, TermCreateResponse, TermListQuery};
 
 use self::keeper::{Announce, Cli, NewKeeper};
 use self::session::{Session, TermRecord};
@@ -55,7 +59,7 @@ impl Shared {
 }
 
 /// [`Terms::create`] refused a new session because [`Terms::set_max_running`] sessions are
-/// already running (#474). The API answers 409 `conflict`.
+/// already running (#474). The work receiver refuses the create with `Conflict`.
 #[derive(Debug, thiserror::Error)]
 #[error("terminal limit reached: {0} sessions are running; close one first")]
 pub struct TermLimit(pub usize);

@@ -964,7 +964,7 @@ pub struct Computers {
     move_listeners: Mutex<Vec<MoveListener>>,
     /// Called after a computer is registered (FR-W7a).
     register_listeners: Mutex<Vec<RegisterListener>>,
-    /// This machine's in-process node, started on first use of the local computer's terminals
+    /// This machine's in-process node, started on first use of the local computer
     /// (FR-W4, #455). Dropping it closes the loopback port.
     /// Starts this machine's node, as the composing binary hands it (SPEC FR-D1); `None`: this
     /// server runs without one, and the local computer's node routes answer that.

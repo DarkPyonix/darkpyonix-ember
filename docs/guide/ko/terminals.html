@@ -249,20 +249,21 @@ darkpyonix term rm &lt;id&gt;                   <span class="c"># 끝난 터미�
 
     <h2 id="api">클라이언트 개발자용</h2>
     <p>
-      Ember 클라이언트는 node API를 씁니다. 이 컴퓨터에서는 <code>local.json</code> 의 토큰으로,
-      메인 서버에서는 전송으로 들어오며 서버의 피어 id가 곧 신원입니다. VS Code 확장과
+      Ember 클라이언트는 아래 서버의 터미널 경로를 씁니다. 서버는 각 호출을 그 컴퓨터의 node에
+      터미널 작업(work)으로 전송을 통해 보내며, 서버의 피어 id가 곧 신원입니다. node 자체에는 터미널
+      HTTP 경로가 없습니다. VS Code 확장과
       <code>darkpyonix term</code> CLI는 대신 키퍼와 직접 이야기합니다(DarkPyonix PROTOCOL &sect;7).
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">경로</th><th scope="col">하는 일</th></tr></thead>
         <tbody>
-          <tr><td><code>POST /terms</code></td><td>세션을 만듭니다. <code>key</code> 를 주면 있으면 붙고 없으면 만듭니다.</td></tr>
-          <tr><td><code>GET /terms?project=&amp;origin=&amp;running=</code></td><td>세션 목록, 오래된 것부터.</td></tr>
-          <tr><td><code>GET /terms/{id}/snapshot</code></td><td>붙지 않고 현재 화면만 가져옵니다.</td></tr>
-          <tr><td><code>GET /terms/{id}/attach</code></td><td>WebSocket: hello를 보낸 뒤 입력을 보내고 이벤트를 받습니다.</td></tr>
-          <tr><td><code>POST /terms/{id}/control</code></td><td>제어권을 가져오거나 놓습니다.</td></tr>
-          <tr><td><code>POST /terms/{id}/kill</code></td><td>SIGHUP, 3초 뒤 SIGKILL.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms</code></td><td>세션을 만듭니다. <code>key</code> 를 주면 있으면 붙고 없으면 만듭니다.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms?project=&amp;origin=&amp;running=</code></td><td>세션 목록, 오래된 것부터.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms/{tid}/snapshot</code></td><td>붙지 않고 현재 화면만 가져옵니다.</td></tr>
+          <tr><td><code>GET /api/computers/{id}/terms/{tid}/attach</code></td><td>WebSocket: hello를 보낸 뒤 입력을 보내고 이벤트를 받습니다.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms/{tid}/control</code></td><td>제어권을 가져오거나 놓습니다.</td></tr>
+          <tr><td><code>POST /api/computers/{id}/terms/{tid}/kill</code></td><td>SIGHUP, 3초 뒤 SIGKILL.</td></tr>
         </tbody>
       </table>
     </div>

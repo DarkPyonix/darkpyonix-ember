@@ -1,6 +1,7 @@
-//! FR-W4 (#455): the local computer's terminal relay `/api/computers/local/terms` is served by an
-//! in-process node on a loopback listener, started on first use, with a random in-memory token. Its
-//! terminals are real core keepers (FR-P9) of the test's own [`CoreKeepers`].
+//! FR-W4 (#455), FR-X9b: the local computer's terminal relay `/api/computers/local/terms` is served
+//! by an in-process node, started on first use, as terminal work in memory. Its loopback listener
+//! (for the route groups not yet on the work wire) has a random in-memory token. Its terminals are
+//! real core keepers (FR-P9) of the test's own [`CoreKeepers`].
 
 #[path = "compose/mod.rs"]
 mod compose;
@@ -8,7 +9,7 @@ mod compose;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ember_network::node_proto::wire::*;
+use ember_server::computers::terms::body::*;
 use ember_server::computers::{self, Computers, Registry};
 use ember_platform::test_support::CoreKeepers;
 use ember_server::store::Store;
@@ -154,22 +155,24 @@ async fn fr_w4_local_terms_listener_is_bound_lazily_on_loopback_and_needs_the_to
     let keepers = CoreKeepers::new();
     within(async {
         let c = computers(&keepers);
-        assert!(compose::local_addr(&c).is_none(), "nothing is bound before the first terminal use");
+        assert!(compose::local_addr(&c).is_none(), "nothing is bound before the first use");
         // Other computers' routes and a listing of computers do not start it.
         let _ = c.client("nope");
         assert!(compose::local_addr(&c).is_none());
 
-        let client = c.local_node_client().unwrap();
+        let work = c.work(computers::LOCAL).unwrap();
         let addr = compose::local_addr(&c).expect("started on first use");
         assert!(addr.ip().is_loopback(), "{addr}");
-        // The client carries the token and works.
-        assert!(client.terms(&TermListQuery::default()).await.unwrap().is_empty());
+        // The terminals are work in memory.
+        assert!(work.term_list(Default::default()).await.unwrap().is_empty());
 
-        // Without the token the node refuses.
-        let r = reqwest::get(format!("http://{addr}/terms")).await.unwrap();
+        // Without the token the listener refuses, and it serves no terminal route at all.
+        let r = reqwest::get(format!("http://{addr}/env")).await.unwrap();
         assert_eq!(r.status(), 401);
-        let r = reqwest::Client::new().get(format!("http://{addr}/terms")).bearer_auth("local").send().await.unwrap();
+        let r = reqwest::Client::new().get(format!("http://{addr}/env")).bearer_auth("local").send().await.unwrap();
         assert_eq!(r.status(), 401, "a guessable token is refused");
+        let node = c.local_node_client().unwrap();
+        assert!(node.env().await.is_ok(), "the server's own client carries the token");
     })
     .await;
 }
@@ -179,16 +182,17 @@ async fn fr_w4_local_terms_two_calls_share_one_node() {
     let keepers = CoreKeepers::new();
     within(async {
         let c = computers(&keepers);
-        c.local_node_client().unwrap();
+        c.work(computers::LOCAL).unwrap();
         let first = compose::local_addr(&c).unwrap();
-        c.local_node_client().unwrap();
+        c.work(computers::LOCAL).unwrap();
         assert_eq!(compose::local_addr(&c).unwrap(), first);
 
-        let a = c.local_node_client().unwrap();
-        let b = c.local_node_client().unwrap();
-        let made = a.term_create(&serde_json::from_value(create_body("shared")).unwrap()).await.unwrap();
-        assert!(b.terms(&TermListQuery::default()).await.unwrap().iter().any(|t| t.id == made.term.id));
-        a.term_kill(&made.term.id, None).await.unwrap();
+        let a = c.work(computers::LOCAL).unwrap();
+        let b = c.work(computers::LOCAL).unwrap();
+        let request: TermCreateRequest = serde_json::from_value(create_body("shared")).unwrap();
+        let made = a.term_create(request.into()).await.unwrap().term.unwrap();
+        assert!(b.term_list(Default::default()).await.unwrap().iter().any(|t| t.id == made.id));
+        a.term_kill(&made.id, None).await.unwrap();
     })
     .await;
 }

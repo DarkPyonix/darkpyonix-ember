@@ -2,14 +2,13 @@
 //! routes and the same `NodeClient` API as over TCP, reached by peer id with no bearer token;
 //! unknown and revoked peers are refused.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use ember_node::api::Node;
 use ember_network::node_proto::client::{ClientError, NodeClient};
 use ember_node::config::NodeConfig;
 use ember_network::node_proto::*;
-use ember_platform::types::{Program, PtySize};
 use ember_node::transport;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};
@@ -70,16 +69,10 @@ async fn http_and_websockets_work_over_the_transport() {
     assert!(f.client.peer().is_some());
     assert!(f.client.to_string().starts_with("peer:"));
 
-    // A plain request. Files and commands run over the work wire, not this API
-    // (tests/fr_x9j_file_work.rs, tests/fr_x9b_work_client.rs).
+    // A plain request. Files, commands and terminals run over the work wire, not this API
+    // (tests/fr_x9j_file_work.rs, tests/fr_x9b_work_client.rs, tests/terms.rs).
     let env = within(f.client.env()).await.unwrap();
     assert_eq!(env.roots, vec![f.root.clone()]);
-
-    // Query strings survive the trip (terms listing).
-    let none = within(f.client.terms(&TermListQuery { running: Some(true), ..Default::default() }))
-        .await
-        .unwrap();
-    assert!(none.is_empty());
 }
 
 #[tokio::test]
@@ -98,60 +91,6 @@ async fn fr_x9h_the_transport_checks_no_bearer_token_and_loopback_tcp_still_does
     assert!(matches!(e, ClientError::Api { status: 401, .. }), "{e:?}");
     let right = NodeClient::new(&f.tcp_url, TOKEN).unwrap();
     assert_eq!(within(right.env()).await.unwrap().roots, vec![f.root.clone()]);
-}
-
-fn term_req(root: &Path) -> TermCreateRequest {
-    let mut env = std::collections::BTreeMap::new();
-    env.insert("PS1".to_string(), "$ ".to_string());
-    TermCreateRequest {
-        program: Some(Program::Argv(vec!["/bin/sh".into()])),
-        cwd: root.to_path_buf(),
-        env,
-        env_clear: false,
-        size: Some(PtySize { rows: 24, cols: 80 }),
-        origin: TermOrigin::IdeVscode,
-        project: Some(root.display().to_string()),
-        title: None,
-        key: None,
-        tags: Default::default(),
-        session: None,
-    }
-}
-
-#[tokio::test]
-async fn terminal_attach_over_the_transport() {
-    let f = start().await;
-    within(wait_up(&f.client)).await;
-    let created = within(f.client.term_create(&term_req(&f.root))).await.unwrap();
-    let id = created.term.id.clone();
-    let hello = TermHello {
-        device: "transport-test".into(),
-        kind: Some("test".into()),
-        pid: None,
-        size: Some(PtySize { rows: 24, cols: 80 }),
-        active: true,
-        read_only: false,
-        snapshot: true,
-    };
-    let mut a = within(f.client.term_attach(&id, &hello)).await.unwrap();
-    assert_eq!(a.term.id, id);
-    a.tx.input(b"echo over-$((40+2))\n".to_vec()).await.unwrap();
-    let mut out = String::new();
-    within(async {
-        while !out.contains("over-42") {
-            match a.recv().await.unwrap() {
-                Some(TermEvent::Output { data }) | Some(TermEvent::Snapshot { data, .. }) => {
-                    out.push_str(&String::from_utf8_lossy(&data))
-                }
-                Some(TermEvent::Exit { .. }) | None => panic!("terminal ended: {out:?}"),
-                Some(_) => {}
-            }
-        }
-    })
-    .await;
-    let (tx, _rx) = a.into_split();
-    tx.detach().await.unwrap();
-    within(f.client.term_kill(&id, Some(9))).await.unwrap();
 }
 
 #[tokio::test]

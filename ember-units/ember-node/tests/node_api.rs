@@ -1,7 +1,7 @@
 //! In-process integration tests: the daemon on an ephemeral port, driven through the client.
 //! Covers FR-X4 (jobs and completion events), the path policy for jobs, and authentication.
-//! Files, search and commands run over the work wire (`tests/fr_x9j_file_work.rs`,
-//! `tests/fr_x9b_work_client.rs`).
+//! Files, search, commands and terminals run over the work wire (`tests/fr_x9j_file_work.rs`,
+//! `tests/fr_x9b_work_client.rs`, `tests/terms.rs`); no terminal route is left (FR-X9b).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -184,4 +184,26 @@ async fn fr_x10a_health_over_the_api_announces_the_os_and_kinds() {
     assert_eq!(h.os.as_deref(), Some(std::env::consts::OS));
     assert_eq!(h.arch.as_deref(), Some(std::env::consts::ARCH));
     assert_eq!(h.kinds, vec![NodeKind::CommonAgent]);
+}
+
+/// FR-X9b (3): terminals are work only; no `/terms` path of the node API exists, for any method,
+/// even with the right token.
+#[tokio::test]
+async fn fr_x9b_the_node_serves_no_terminal_route() {
+    let f = start().await;
+    let http = reqwest::Client::new();
+    let routes = [
+        (reqwest::Method::GET, "/terms"),
+        (reqwest::Method::POST, "/terms"),
+        (reqwest::Method::GET, "/terms/t1"),
+        (reqwest::Method::DELETE, "/terms/t1"),
+        (reqwest::Method::GET, "/terms/t1/snapshot"),
+        (reqwest::Method::GET, "/terms/t1/attach"),
+        (reqwest::Method::POST, "/terms/t1/control"),
+        (reqwest::Method::POST, "/terms/t1/kill"),
+    ];
+    for (method, path) in routes {
+        let r = within(http.request(method.clone(), format!("{}{path}", f.base)).bearer_auth(TOKEN).send()).await.unwrap();
+        assert_eq!(r.status(), 404, "{method} {path}");
+    }
 }

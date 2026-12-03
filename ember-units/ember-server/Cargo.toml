@@ -191,6 +191,12 @@ name = "fr_x7_metrics_relay"
 path = "tests/composed/fr_x7_metrics_relay.rs"
 required-features = ["local-node"]
 
+# FR-S20: a real node on the in-memory transport (tests/composed/mem_node), so the node's crate.
+[[test]]
+name = "fr_s20_web_screens"
+path = "tests/fr_s20_web_screens.rs"
+required-features = ["local-node"]
+
 [[test]]
 name = "git_relay"
 path = "tests/composed/git_relay.rs"

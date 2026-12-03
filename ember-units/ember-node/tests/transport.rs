@@ -14,6 +14,8 @@ use ember_node::transport;
 use ember_network::transport::mem::MemNetwork;
 use ember_network::transport::{Dialer, PeerGate, Transport};
 
+use ember_platform::test_support::CoreKeepers;
+
 const TOKEN: &str = "test-token";
 
 struct Fixture {
@@ -26,13 +28,17 @@ struct Fixture {
     tcp_url: String,
     root: PathBuf,
     _dir: tempfile::TempDir,
+    // Last, so it outlives the node: dropping it ends every keeper the terminals ran in.
+    _keepers: CoreKeepers,
 }
 
 async fn start() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap();
+    // Terminals are keepers of the core darkpyonix package (FR-P9).
+    let keepers = CoreKeepers::new();
+    let node = Node::new(NodeConfig::new(TOKEN, vec![root.clone()])).unwrap().with_darkpyonix_bin(keepers.bin());
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tcp_url = format!("http://{}", tcp.local_addr().unwrap());
     tokio::spawn(ember_node::api::serve(tcp, node.clone()));
@@ -44,7 +50,7 @@ async fn start() -> Fixture {
     tokio::spawn(transport::serve(&node_t, node, gate.clone()).unwrap());
 
     let client = NodeClient::over_transport(Dialer::new(server_t.clone()), node_t.peer_id());
-    Fixture { net, node_t, server_t, gate, client, tcp_url, root, _dir: dir }
+    Fixture { net, node_t, server_t, gate, client, tcp_url, root, _dir: dir, _keepers: keepers }
 }
 
 async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {

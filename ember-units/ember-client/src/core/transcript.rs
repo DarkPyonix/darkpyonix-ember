@@ -30,6 +30,8 @@ pub enum TranscriptItem {
     /// A note from Ember in this session (mention outcome, loop-protection refusal, teammate
     /// ended): not part of the agent's conversation.
     Notice { seq: i64, text: String },
+    /// A web screen the agent showed (FR-S20, FR-L41): `screen` is the server's web screen id.
+    WebScreen { seq: i64, screen: String, title: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +268,10 @@ impl Transcript {
             AgentEvent::Notice { message } => {
                 // Does not end a streaming reply: a notice can land mid-turn.
                 self.items.push(TranscriptItem::Notice { seq, text: message.clone() });
+            }
+            AgentEvent::WebScreen { screen, title } => {
+                // Like a notice, it does not end a streaming reply.
+                self.items.push(TranscriptItem::WebScreen { seq, screen: screen.clone(), title: title.clone() });
             }
             // `Resumed` (FR-P8) is shown as a badge on the session, not as a transcript item.
             AgentEvent::NativeSession { .. } | AgentEvent::Resumed {} | AgentEvent::Unknown => {}

@@ -242,6 +242,7 @@ pub fn tools_catalog() -> crate::core::api::ToolsCatalog {
         detail: Some(detail.into()),
         kind_detail: None,
         version: None,
+        web: None,
     };
     let skill = |id: &str, name: &str, detail: &str, def: ToolMode, projects: Lv, sessions: Lv| ToolEntry {
         kind_detail: Some("skill".into()),

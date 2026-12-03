@@ -24,6 +24,7 @@ pub const EFFORTS: [&str; 3] = ["Low", "Medium", "High"];
 
 /// How long the one-off `codex app-server` may take to answer `model/list`.
 pub const CODEX_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CODEX_MODEL_PAGES: i64 = 20;
 
 /// One model a picker offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,6 +108,10 @@ fn ember_effort(cli: &str) -> Option<&'static str> {
 /// The models of a `model/list` result (`ModelListResponse`): hidden ones left out, the default
 /// first, efforts limited to Ember's three, highest first.
 pub fn parse_codex_model_list(result: &Value) -> anyhow::Result<Vec<ModelInfo>> {
+    Ok(order_codex_models(parse_codex_model_page(result)?))
+}
+
+fn parse_codex_model_page(result: &Value) -> anyhow::Result<Vec<(bool, ModelInfo)>> {
     let data = result.get("data").and_then(Value::as_array).context("model/list: no data array")?;
     let mut out: Vec<(bool, ModelInfo)> = Vec::new();
     for m in data {
@@ -135,9 +140,13 @@ pub fn parse_codex_model_list(result: &Value) -> anyhow::Result<Vec<ModelInfo>> 
         let is_default = m.get("isDefault").and_then(Value::as_bool).unwrap_or(false);
         out.push((is_default, ModelInfo { id: id.into(), name: name.into(), efforts, default_effort }));
     }
-    // Stable: the default first, the CLI's order otherwise.
-    out.sort_by_key(|(d, _)| !*d);
-    Ok(out.into_iter().map(|(_, m)| m).collect())
+    Ok(out)
+}
+
+fn order_codex_models(mut models: Vec<(bool, ModelInfo)>) -> Vec<ModelInfo> {
+    // Keep the CLI's order across pages for models with the same default status.
+    models.sort_by_key(|(is_default, _)| !*is_default);
+    models.into_iter().map(|(_, model)| model).collect()
 }
 
 /// Ask `codex app-server` for its models: `initialize`, `initialized`, then `model/list` (every
@@ -174,12 +183,12 @@ async fn codex_model_list_inner(bin: &Path) -> anyhow::Result<Vec<ModelInfo>> {
     stdin.write_all(&send(json!({ "method": "initialized" }))).await?;
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
-    for id in 1..=20i64 {
+    for id in 1..=MAX_CODEX_MODEL_PAGES {
         stdin
             .write_all(&send(json!({ "id": id, "method": "model/list", "params": { "cursor": cursor } })))
             .await?;
         let result = wait_for(&mut lines, id).await?;
-        models.extend(parse_codex_model_list(&result)?);
+        models.extend(parse_codex_model_page(&result)?);
         cursor = result.get("nextCursor").and_then(Value::as_str).map(str::to_string);
         if cursor.is_none() {
             break;
@@ -187,7 +196,11 @@ async fn codex_model_list_inner(bin: &Path) -> anyhow::Result<Vec<ModelInfo>> {
     }
     drop(stdin);
     let _ = child.kill().await;
-    Ok(models)
+    anyhow::ensure!(
+        cursor.is_none(),
+        "codex model/list did not finish within {MAX_CODEX_MODEL_PAGES} pages"
+    );
+    Ok(order_codex_models(models))
 }
 
 /// Read lines until the response with `id`; its `result`, or the error it carries.

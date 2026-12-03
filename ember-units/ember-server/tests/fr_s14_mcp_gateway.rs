@@ -66,7 +66,22 @@ struct World {
 }
 
 fn world(url: &str) -> World {
+    world_with_mcp_credentials(url, None)
+}
+
+fn world_with_mcp_credentials(url: &str, credentials: Option<&str>) -> World {
     let dir = tempfile::tempdir().unwrap();
+    if let Some(credentials) = credentials {
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            file.mode(0o600);
+        }
+        use std::io::Write;
+        file.open(dir.path().join("mcp-http-credentials.json")).unwrap().write_all(credentials.as_bytes()).unwrap();
+    }
     let store = Arc::new(Store::open_in_memory().unwrap());
     let agents = Recording::default();
     let sessions = Sessions::new(store.clone(), vec![Arc::new(agents.clone()) as Arc<dyn AgentAdapter>]);
@@ -77,6 +92,7 @@ fn world(url: &str) -> World {
     let mcp = McpRegistry::open(store.clone(), dir.path()).unwrap();
     mcp.install(&sessions);
     let app = ember_server::api::tools::router(store, mcp.clone())
+        .merge(ember_server::mcp::api::router(mcp.clone()))
         .merge(ember_server::mcp::calls::router(a2a, sessions.clone(), mcp.clone()))
         .layer(axum::Extension(ember_server::owner::OwnerCaller { name: "owner".into() }));
     World { sessions, agents, mcp, app, _dir: dir }
@@ -518,4 +534,242 @@ async fn fr_s14_the_gateway_binary_asks_before_forwarding_a_call_to_the_mcp_serv
     drop(stdin);
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await.expect("the gateway exits with its input").unwrap();
     assert!(status.success(), "{status:?}");
+}
+
+#[tokio::test]
+async fn fr_s14_http_mcp_registration_validates_endpoints_and_redacts_credential_aliases() {
+    let w = world("http://127.0.0.1:1");
+    for url in [
+        "file:///usr/local/share/mcp",
+        "http://mcp.example.com/mcp",
+        "https://name:password@mcp.example.com/mcp",
+        "https://mcp.example.com/mcp?token=secret",
+        "https://mcp.example.com/mcp#fragment",
+    ] {
+        let (status, _) = call(&w.app, "POST", "/api/mcp", None, Some(json!({
+            "name": "invalid", "transport": "http", "url": url,
+        }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    let remote = "https://mcp.example.com/mcp";
+    let (status, created) = call(&w.app, "POST", "/api/mcp", None, Some(json!({
+        "name": "remote", "transport": "http", "url": remote,
+    }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["transport"], "http");
+    assert_eq!(created["url"], remote);
+
+    let id = created["id"].as_str().unwrap();
+    let (status, listed) = call(&w.app, "GET", &format!("/api/mcp/{id}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed, created);
+
+    let (status, _) = call(&w.app, "POST", "/api/mcp", None, Some(json!({
+        "name": "missing-credential", "transport": "http", "url": remote, "credential": "unknown",
+    }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = call(&w.app, "POST", &format!("/api/a2a/mcp/http/{id}"), None, Some(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    }))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
+    use axum::extract::State;
+    use axum::http::HeaderMap;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::Json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Provider {
+        forwarded: AtomicUsize,
+        initializes: AtomicUsize,
+        redirected: AtomicUsize,
+    }
+
+    async fn upstream(
+        State(provider): State<Arc<Provider>>,
+        headers: HeaderMap,
+        Json(message): Json<Value>,
+    ) -> axum::response::Response {
+        assert_eq!(headers["accept"], "application/json, text/event-stream");
+        assert_eq!(headers["authorization"], "Bearer provisioned-test-secret");
+        let id = &message["id"];
+        match message["method"].as_str().unwrap() {
+            "initialize" => {
+                provider.initializes.fetch_add(1, Ordering::SeqCst);
+                (
+                [("mcp-session-id", "provider-session")],
+                Json(json!({
+                    "jsonrpc": "2.0", "id": id, "result": {
+                        "protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fixture", "version": "1"}
+                    }
+                }))
+                ).into_response()
+            }
+            method => {
+                assert_eq!(headers["mcp-session-id"], "provider-session");
+                assert_eq!(headers["mcp-protocol-version"], "2025-11-25");
+                match method {
+                    "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                    "tools/list" if id == 5 => StatusCode::NOT_FOUND.into_response(),
+                    "tools/list" => Json(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}})).into_response(),
+                    "tools/call" => {
+                        provider.forwarded.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(id, 2, "only the approved request reaches the provider");
+                        (
+                            [("content-type", "text/event-stream")],
+                            "id: resume-2\r\ndata:\r\n\r\n",
+                        ).into_response()
+                    }
+                    _ => StatusCode::BAD_REQUEST.into_response(),
+                }
+            }
+        }
+    }
+
+    async fn stream(headers: HeaderMap) -> axum::response::Response {
+        assert_eq!(headers["authorization"], "Bearer provisioned-test-secret");
+        assert_eq!(headers["mcp-session-id"], "provider-session");
+        assert_eq!(headers["mcp-protocol-version"], "2025-11-25");
+        if headers.get("last-event-id").is_none() {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        assert_eq!(headers["last-event-id"], "resume-2");
+        let result = json!({
+            "jsonrpc": "2.0", "id": 2, "result": {
+                "content": [{ "type": "text", "text": "forwarded" }]
+            }
+        });
+        (
+            [("content-type", "text/event-stream")],
+            format!("event: message\r\ndata: {result}\r\n\r\n"),
+        ).into_response()
+    }
+
+    async fn redirect() -> impl IntoResponse {
+        (StatusCode::TEMPORARY_REDIRECT, [("location", "/trap")])
+    }
+
+    async fn trap(State(provider): State<Arc<Provider>>) -> StatusCode {
+        provider.redirected.fetch_add(1, Ordering::SeqCst);
+        StatusCode::NO_CONTENT
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/mcp", upstream_listener.local_addr().unwrap());
+    let provider = Arc::new(Provider::default());
+    let upstream_app = Router::new()
+        .route("/mcp", post(upstream).get(stream))
+        .route("/redirect", post(redirect))
+        .route("/trap", post(trap))
+        .with_state(provider.clone());
+    tokio::spawn(async move { axum::serve(upstream_listener, upstream_app).await.unwrap() });
+    let w = world_with_mcp_credentials(&url, Some(r#"{"fixture":"provisioned-test-secret"}"#));
+    let app = w.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (status, entry) = call(&w.app, "POST", "/api/mcp", None, Some(json!({
+        "name": "remote", "transport": "http", "url": upstream_url, "credential": "fixture",
+    }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{entry}");
+    assert!(entry.get("credential").is_none());
+    let server = entry["id"].as_str().unwrap();
+    set_access(&w, server, json!({"scope": "default", "mode": "ask"})).await;
+
+    let id = started(&w).await;
+    let start = w.agents.request(&id).mcp_servers.into_iter().find(|s| s.name == "remote").unwrap();
+    assert!(!start.args.iter().any(|a| a.contains("fixture") || a.contains(&upstream_url)));
+    assert!(!start.env.iter().any(|(_, value)| value.contains("provisioned-test-secret")));
+    let mut child = tokio::process::Command::new(&start.command)
+        .args(&start.args)
+        .envs(start.env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    async fn send(stdin: &mut tokio::process::ChildStdin, value: Value) {
+        stdin.write_all(format!("{value}\n").as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+    }
+    send(&mut stdin, json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+    })).await;
+    assert_eq!(frame(&mut out).await["result"]["protocolVersion"], "2025-11-25");
+    send(&mut stdin, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+
+    let tool = |id| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "read", "arguments": {}}});
+    send(&mut stdin, tool(2)).await;
+    let held = || events(&w, &id).into_iter().rev().find_map(|e| match e {
+        AgentEvent::ApprovalRequested { approval_id, tool, .. } if tool == "mcp__remote__read" => Some(approval_id),
+        _ => None,
+    });
+    wait_for("the HTTP MCP approval", || held().is_some()).await;
+    assert_eq!(provider.forwarded.load(Ordering::SeqCst), 0);
+    let approval = held().unwrap();
+    w.sessions.answer(&id, &approval, ApprovalDecision::AllowOnce).await.unwrap();
+    assert_eq!(frame(&mut out).await["result"]["content"][0]["text"], "forwarded");
+    assert_eq!(provider.forwarded.load(Ordering::SeqCst), 1, "stream recovery must never replay the tool POST");
+
+    send(&mut stdin, tool(3)).await;
+    wait_for("a second HTTP MCP approval", || held().is_some_and(|a| a != approval)).await;
+    let cancelled = held().unwrap();
+    send(&mut stdin, json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 3}})).await;
+    wait_for("withdrawal of the HTTP MCP approval", || withdrawn(&w, &id, &cancelled)).await;
+
+    set_access(&w, server, json!({"scope": "session", "id": id, "mode": "deny"})).await;
+    send(&mut stdin, tool(4)).await;
+    let denied = frame(&mut out).await;
+    assert_eq!(denied["id"], 4);
+    assert_eq!(denied["result"]["content"][0]["text"], DENIED_ACCESS);
+    assert_eq!(provider.forwarded.load(Ordering::SeqCst), 1, "stream recovery must never replay the tool POST");
+
+    send(&mut stdin, json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"})).await;
+    let lost = frame(&mut out).await;
+    assert_eq!(lost["id"], 5);
+    assert!(lost.get("error").is_some(), "{lost}");
+    assert_eq!(provider.initializes.load(Ordering::SeqCst), 2, "expired MCP sessions reinitialize");
+    send(&mut stdin, json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
+    assert_eq!(frame(&mut out).await, json!({"jsonrpc": "2.0", "id": 6, "result": {"tools": []}}));
+
+    drop(stdin);
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await.expect("gateway closes").unwrap();
+    assert!(status.success(), "{status:?}");
+
+    // A bridge with old upstream session headers cannot send them to an edited endpoint.
+    // A fresh bridge can initialize the new endpoint, but Ember does not follow its redirects.
+    let client = reqwest::Client::new();
+    let relay = format!("{url}/api/a2a/mcp/http/{server}");
+    let token = w.agents.token(&id);
+    let initialize = || client.post(&relay).bearer_auth(&token).json(&json!({
+        "jsonrpc": "2.0", "id": 7, "method": "initialize",
+    }));
+    let initial = initialize().send().await.unwrap();
+    assert_eq!(initial.status(), StatusCode::OK);
+    let target = initial.headers()["x-ember-mcp-target"].clone();
+    let (_, updated) = call(&w.app, "PATCH", &format!("/api/mcp/{server}"), None, Some(json!({
+        "url": upstream_url.replace("/mcp", "/redirect"),
+    }))).await;
+    assert!(updated["url"].as_str().unwrap().ends_with("/redirect"));
+    let stale = client.post(&relay).bearer_auth(&token)
+        .header("x-ember-mcp-target", target)
+        .header("mcp-session-id", "provider-session")
+        .json(&json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"}))
+        .send().await.unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(initialize().send().await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(provider.redirected.load(Ordering::SeqCst), 0);
+
 }

@@ -1176,13 +1176,15 @@ What trust does not protect. Under D37 agents and terminals run with the full au
 - The node applies its effective settings through its DarkPyonix manager (core): the type decides what the manager installs (OSE, a link to the user's own Microsoft `code serve-web`, or the user's script), and the pre-installed extensions are installed into that editor server. How the manager receives them is core's (darkpyonix-core D26, D27, p2E).
 - With the same answer: the manager comes from PyPI (the node installs it from there, not from a separate archive); the manager and the node are separate programs and services; the editor server stops when the manager stops; Q4 to Q7 of the note are approved as recommended (the Ember release pins the OSE version the node asks for, OSE builds and releases stay in this repository, the one-line installer, and the editor server at the manager's endpoint, D55).
 
+- **The DarkPyonix theme is always in the set, for every runtime** [user, 2026-11-30, #1235: "기본 테마는 메인 서버에서 테마를 포함한 확장 프로그램을 지정한다고 했잖아. 그 때 우리 테마는 기본적으로 설치되어 있도록 해야지."]: the server's extension set holds the DarkPyonix theme by default and every node installs the set into `code serve-web` (`vsc`) as well as OSE, with DarkPyonix Dark as the default colour theme (`FR-W6`). This overturns the node's earlier rule that VS Code's extensions are the user's alone. *[provisional, leader 2026-12-03, #1235]* The theme cannot be removed (the server puts it back, the client shows no remove button); one VSIX built from `extensions/vscode-darkpyonix-theme` is embedded in ember-server and sent with the settings; when VS Code was never started on a computer, the node does not start it but keeps the settings as 대기 and applies them at its next start; a manager without core #173 is reported as an error, with no fallback. Rejected: leaving `vsc` without the theme (the owner wants no computer to lack it); an owner-removable default (a save could drop it by accident); starting VS Code just to apply settings.
+
 - **The chooser remembers per project** [user, 2026-11-25: "사용자가 지난번에 고른 편집기를 프로젝트별로 따로 보여주는걸로 해"]: the IDE a user last picked in a project is that project's default for that user; only a project with no pick yet falls back to the computer's effective `default_ide`.
 
 **Why.** One place to decide what every computer's editor looks like, with a per-computer exception where a machine needs it (a different editor server, more extensions), instead of setting each node by hand.
 
 **Rejected** *[provisional]*. Settings per node only (every node set by hand); presets fixed in the release (the owner wants them in the server's settings).
 
-**Status.** Draft. Not built. SPEC `FR-W7`, `FR-W7a`, `FR-W7b`, `FR-L7`.
+**Status.** Draft. Not built. SPEC `FR-W6`, `FR-W7`, `FR-W7a`, `FR-W7b`, `FR-L7`.
 
 
 ### D57: The JetBrains entry opens remote development through the Toolbox App
@@ -1276,3 +1278,5 @@ The owner, 2026-11-30, after the Mac rebooted from a memory panic and herdr brou
 Ember guarantees the same (`FR-P8`, #1259). After the server and every node restart, whether from a reboot, a crash or a kill, every agent session, terminal and IDE or editor window comes back as it was, and the client shows it as resumed. Until now only a server restart with the machine still up was covered: the shims and PTY keepers outlive the server (`FR-S8`, `FR-P6`), and a reboot kills them too. *[provisional]* How it comes back: agent sessions through the harness's own resume with the stored session id (`FR-A4`), never a new session; terminals recreated with their command, folder and environment, with the saved screen shown above the new shell (a process that died cannot be revived); windows reopened by the client from its own record.
 
 Rejected: relaunching only on the next message for sessions that had a live agent (a herdr pane comes back running, so an Ember session must too); a fresh session that copies the transcript (it loses the harness's own state and breaks `FR-A4`).
+
+*[leader, 2026-12-03]* Windows and the client: the client keeps its own record of open windows (`open-windows.json`, no tickets or URLs in it) and reopens them at its next start, and the client itself starts at login, on by default, with a switch in 설정 to turn it off, because windows come back after a reboot only if the client starts. Rejected: writing the record at exit (a crash or a reboot never reaches exit); reopening a window the user closed; leaving login start off by default (a reboot would then bring back the server and the sessions but no windows).

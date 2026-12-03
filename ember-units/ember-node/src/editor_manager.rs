@@ -17,11 +17,17 @@
 //! - `POST {url}/api/editor/{runtime}/launch` answers 200 `{ticket, path: "/ide/<runtime>/", commit,
 //!   version}`, starting the server if it is not running; 409 `{code, error}` when that runtime is
 //!   not installed.
-//! - `POST {url}/api/editor/{runtime}/extensions {id, version?}` installs an extension (409 when
-//!   the runtime does not take one, as for `vsc`).
+//! - `POST {url}/api/editor/{runtime}/extensions {id, version?}` installs an extension.
 //! - `GET {url}/api/editor` answers the installed runtimes ([`EditorStatus`]), and
 //!   `PUT {url}/api/editor/{runtime}/presets` ([`EditorPresets`]) installs missing extensions and
 //!   sets the default theme and settings (SPEC FR-W7a, `INTENT.md` D56, core FR-M8, FR-M10).
+//! - `PUT {url}/api/editor/vsix/{sha256}` stores a VSIX file (raw bytes, at most [`VSIX_MAX`];
+//!   201 stored, 204 already stored, 400 `vsix_hash_mismatch`, 413 `payload_too_large`). An
+//!   extension of the presets names it with `vsix`; the presets answer 422 `vsix_missing`
+//!   ([`ManagerError::VsixMissing`]) when it is not stored (SPEC FR-W6, core FR-M10, #173).
+//! - For `vsc`, the presets and extension routes answer 409 `editor_server_missing`
+//!   ([`ManagerError::EditorServerMissing`]) while `code serve-web` has never fetched its server
+//!   on that machine: VS Code must be launched first (SPEC FR-W6 (4), core #173).
 //!
 //! **The relay.** [`EditorRelays`] keeps the launches this process handed out, by an opaque id,
 //! with the relay limits of FR-W4b (16 per launch, 64 in all, 120 s idle). A relay opens a TCP
@@ -46,7 +52,8 @@ pub const MANAGER_FILE: &str = "manager.json";
 pub const ENV_URL: &str = "DARKPYONIX_MANAGER_URL";
 /// The manager's token when there is no [`MANAGER_FILE`].
 pub const ENV_TOKEN: &str = "DARKPYONIX_TOKEN";
-/// The runtime both Ember targets use (the manager also has `vsc`, which Ember does not choose).
+/// The runtime of the Ember target, and of the VS Code target when the node's editor settings
+/// name no other (`vsc` for `vscode`, `script` for `manual_script`, SPEC FR-W7a).
 pub const OSE_RUNTIME: &str = "ose";
 /// The OSE release the node asks the manager to install (`darkpyonix editor install --runtime ose
 /// --release <this>`, SPEC FR-W7a). It follows `.github/scripts/ose` (`.github/scripts/ose/VERSION` with the `ose-v`
@@ -61,6 +68,10 @@ pub const PRESETS_TIMEOUT: Duration = Duration::from_secs(600);
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longest wait for an extension install: the manager's own limit is 120 s.
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(150);
+/// The largest VSIX the manager stores (core FR-M10, #173: 413 `payload_too_large` above it).
+pub const VSIX_MAX: usize = 64 * 1024 * 1024;
+/// Longest wait for one VSIX upload: up to [`VSIX_MAX`] bytes to a manager that may be remote.
+pub const VSIX_TIMEOUT: Duration = Duration::from_secs(300);
 /// Longest wait for the relay's connection to the manager.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Default idle timeout of one relayed connection (`FR-W4b`).
@@ -104,6 +115,35 @@ pub enum ManagerError {
     /// The manager answered a status other than 2xx, with its `error` text.
     #[error("{error}")]
     Refused { status: u16, error: String },
+    /// The presets name a VSIX the manager has not stored (422 `vsix_missing`, core #173).
+    #[error("{0}")]
+    VsixMissing(String),
+    /// `vsc` has no editor server to install extensions with yet: `code serve-web` was never
+    /// started on this machine (409 `editor_server_missing`, core #173).
+    #[error("{0}")]
+    EditorServerMissing(String),
+}
+
+/// The manager's error code of `body` (`{"error": {"code": ...}}`), if it has one.
+fn code_of(body: &[u8]) -> Option<String> {
+    let v = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    v.get("error")?.get("code")?.as_str().map(String::from)
+}
+
+/// The error of a manager's answer that is not 2xx: the codes Ember acts on get their own
+/// variant, every other answer is [`ManagerError::Refused`].
+fn refusal(status: u16, body: &[u8]) -> ManagerError {
+    let error = reason_of(status, body);
+    match (status, code_of(body).as_deref()) {
+        (422, Some("vsix_missing")) => ManagerError::VsixMissing(error),
+        (409, Some("editor_server_missing")) => ManagerError::EditorServerMissing(error),
+        _ => ManagerError::Refused { status, error },
+    }
+}
+
+/// True for a SHA-256 as the manager names a VSIX: 64 lower-case hex characters.
+pub fn valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Where a process finds its manager.
@@ -457,8 +497,10 @@ impl ManagerClient {
     }
 
     /// `PUT /api/editor/{runtime}/presets` with `presets`; answers the presets as applied (SPEC
-    /// FR-W7a). The manager's 409 (`vsc` with extensions, or the runtime not installed) and 422
-    /// (`extension_failed`, with the CLI's output in the reason) are [`ManagerError::Refused`].
+    /// FR-W7a, FR-W6). 422 `vsix_missing` is [`ManagerError::VsixMissing`] and 409
+    /// `editor_server_missing` (`vsc` never started) is [`ManagerError::EditorServerMissing`]; any
+    /// other refusal, such as 409 for a runtime that is not installed or 422 `extension_failed`
+    /// with the CLI's output in the reason, is [`ManagerError::Refused`].
     pub async fn put_presets(&self, runtime: &str, presets: &EditorPresets) -> Result<EditorPresets, ManagerError> {
         if !valid_runtime(runtime) {
             return Err(ManagerError::Refused { status: 400, error: format!("invalid editor runtime: {runtime:?}") });
@@ -475,7 +517,7 @@ impl ManagerClient {
         let status = res.status().as_u16();
         let body = res.bytes().await.map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
         if !(200..300).contains(&status) {
-            return Err(ManagerError::Refused { status, error: reason_of(status, &body) });
+            return Err(refusal(status, &body));
         }
         // An empty 2xx body is taken as "applied as sent".
         if body.iter().all(u8::is_ascii_whitespace) {
@@ -483,6 +525,35 @@ impl ManagerClient {
         }
         serde_json::from_slice(&body)
             .map_err(|e| ManagerError::Unreachable(format!("the manager answered invalid presets: {e}")))
+    }
+
+    /// `PUT /api/editor/vsix/{sha256}` with the VSIX file `bytes` (SPEC FR-W6, core FR-M10, #173):
+    /// 201 stored, 204 already stored. The manager checks the hash itself (400
+    /// `vsix_hash_mismatch`) and refuses a body over [`VSIX_MAX`] (413 `payload_too_large`); a
+    /// body over it is refused here before it is sent.
+    pub async fn put_vsix(&self, sha256: &str, bytes: Vec<u8>) -> Result<(), ManagerError> {
+        if !valid_sha256(sha256) {
+            return Err(ManagerError::Refused { status: 400, error: format!("invalid VSIX hash: {sha256:?}") });
+        }
+        if bytes.len() > VSIX_MAX {
+            return Err(ManagerError::Refused { status: 413, error: format!("the VSIX is over {VSIX_MAX} bytes") });
+        }
+        let res = self
+            .http
+            .put(self.route(&format!("/api/editor/vsix/{sha256}")))
+            .bearer_auth(&self.endpoint.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .timeout(VSIX_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
+        let status = res.status().as_u16();
+        let body = res.bytes().await.map_err(|e| ManagerError::Unreachable(format!("manager unreachable: {e}")))?;
+        if !(200..300).contains(&status) {
+            return Err(refusal(status, &body));
+        }
+        Ok(())
     }
 
     /// A byte stream to the manager's `host:port`: plain TCP for `http`, TLS for `https`.
@@ -761,6 +832,21 @@ mod tests {
         assert_eq!(reason_of(409, br#"{"error":"plain"}"#), "plain");
         assert_eq!(reason_of(500, b""), "the manager answered 500");
         assert_eq!(tail("abcdef", 3), "...def");
+    }
+
+    /// FR-W6 (core #173): `vsix_missing` and `editor_server_missing` get their own variants, any
+    /// other code stays a refusal with its status; a VSIX hash is 64 lower-case hex.
+    #[test]
+    fn fr_w6_manager_codes_map_to_their_own_errors() {
+        let body = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"m"}}}}"#).into_bytes();
+        assert_eq!(refusal(422, &body("vsix_missing")), ManagerError::VsixMissing("m".into()));
+        assert_eq!(refusal(409, &body("editor_server_missing")), ManagerError::EditorServerMissing("m".into()));
+        assert_eq!(refusal(409, &body("conflict")), ManagerError::Refused { status: 409, error: "m".into() });
+        assert_eq!(refusal(422, &body("extension_failed")), ManagerError::Refused { status: 422, error: "m".into() });
+        assert_eq!(refusal(400, &body("vsix_hash_mismatch")), ManagerError::Refused { status: 400, error: "m".into() });
+        assert!(valid_sha256(&"a".repeat(64)));
+        assert!(!valid_sha256(&"A".repeat(64)));
+        assert!(!valid_sha256(&"a".repeat(63)));
     }
 
     #[test]

@@ -665,6 +665,79 @@ pub struct RegisterCli {
     pub kind_detail: &'static str,
 }
 
+/// `POST /api/tools/integrations` (owner only): register an integration on a connection the server
+/// operator provisioned. `provider` is `calendar`, `slack`, `discord` or `gmail`; `connection` is
+/// the provisioned connection's name. Credentials stay on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RegisterIntegration {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub connection: String,
+}
+
+/// `POST /api/mcp` (owner only, FR-A7): a stdio command with its arguments, or an HTTP endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RegisterMcp {
+    pub name: String,
+    /// `stdio` or `http`.
+    pub transport: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl RegisterMcp {
+    pub fn stdio(name: &str, command: &str, args: Vec<String>) -> Self {
+        Self { name: name.into(), transport: "stdio", command: command.into(), args, url: None }
+    }
+
+    pub fn http(name: &str, url: &str) -> Self {
+        Self { name: name.into(), transport: "http", command: String::new(), args: Vec::new(), url: Some(url.into()) }
+    }
+}
+
+/// One block of a calendar integration's day (`GET /api/tools/integrations/{id}/metrics`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct MetricsBlock {
+    pub start: String,
+    pub end: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+/// `GET /api/tools/integrations/{id}/metrics`: what the provider reports for a registered
+/// integration. `state` is `connected`, `disconnected`, `reauth_required` or `unavailable`; the
+/// calendar fields come only from a calendar.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct IntegrationMetrics {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub checked_at: i64,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub day: Option<String>,
+    #[serde(default)]
+    pub meeting_count: Option<u64>,
+    #[serde(default)]
+    pub focus_minutes: Option<i64>,
+    #[serde(default)]
+    pub timeline: Vec<MetricsBlock>,
+}
+
 /// `GET /api/tools` (FR-S14): every tool on the server by kind. Credentials are never in it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ToolsCatalog {
@@ -1481,6 +1554,25 @@ impl Api {
         let body = serde_json::to_value(body).expect("RegisterCli serialises");
         Self::check(self.send(Method::POST, "/tools/clis", Some(body)).await?)?;
         Ok(())
+    }
+
+    /// Register an integration on a provisioned connection (owner only). The answer is the new
+    /// row with its `status_path`.
+    pub async fn register_integration(&self, body: &RegisterIntegration) -> ApiResult<ToolEntry> {
+        let body = serde_json::to_value(body).expect("RegisterIntegration serialises");
+        Self::decode(self.send(Method::POST, "/tools/integrations", Some(body)).await?)
+    }
+
+    /// Register an MCP server (owner only, FR-A7). The answer's body is not read.
+    pub async fn register_mcp(&self, body: &RegisterMcp) -> ApiResult<()> {
+        let body = serde_json::to_value(body).expect("RegisterMcp serialises");
+        Self::check(self.send(Method::POST, "/mcp", Some(body)).await?)?;
+        Ok(())
+    }
+
+    /// What the provider reports for one registered integration.
+    pub async fn integration_metrics(&self, id: &str) -> ApiResult<IntegrationMetrics> {
+        self.get(&format!("/tools/integrations/{}/metrics", seg(id))).await
     }
 
     /// Every project with its assigned computers.

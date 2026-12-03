@@ -7,14 +7,15 @@
 //! and session. Only the owner edits; another member sees the sheet read-only. A CLI is marked as
 //! run on the server and relayed to the node terminal (FR-X8); a skill in the same kind is handed
 //! to the agent and never relayed (FR-S18). A CLI's sheet shows the recommended skills its
-//! registration reported, each marked registered or not (FR-S18a). The server sends no numbers for
-//! an integration other than GitHub, so those cards show their head, access and 접근 권한 only.
+//! registration reported, each marked registered or not (FR-S18a). An integration other than
+//! GitHub reads its state, account and numbers from `GET /api/tools/integrations/{id}/metrics`.
 //!
 //! Registering (owner only): 도구 추가 in the head and CLI 또는 Skill 등록 in the CLI & Skill
-//! section open [`RegisterSheet`], which sends `POST /api/tools/clis` (FR-S18a). The mockup's
-//! 연동 추가 (`data-intadd`), MCP 서버 추가 (`data-tladd="mcp"`), an integration card's 연결 and
-//! 다시 로그인, and the 규칙 of an integration other than GitHub are not drawn: the client has no
-//! call behind them, and a control that does nothing is not shipped.
+//! section open [`RegisterSheet`] (`POST /api/tools/clis`, FR-S18a); 연동 추가 (`data-intadd`)
+//! opens [`IntegrationSheet`] (`POST /api/tools/integrations`); MCP 서버 추가
+//! (`data-tladd="mcp"`) opens [`McpSheet`] (`POST /api/mcp`, FR-A7). An integration card's 연결
+//! and 다시 로그인 and the 규칙 of an integration other than GitHub are not drawn: the client has
+//! no call behind them, and a control that does nothing is not shipped.
 //!
 //! The same access is set from two more places (owner 2026-11-29): [`ScopeAccessList`] draws one
 //! project's level in the project settings (도구 접근) and one session's level in the
@@ -221,6 +222,9 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
     let sheet = remember(|| mutable_state_of(initial_sheet()));
     let error = remember(|| mutable_state_of(None::<String>));
     let add = remember(|| mutable_state_of(false));
+    let add_int = remember(|| mutable_state_of(false));
+    let add_mcp = remember(|| mutable_state_of(false));
+    let adds = Adds { cli: add, int: add_int, mcp: add_mcp };
     let held = catalog.get();
     { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
         // `.main.tools`: 20 between blocks, 16 on a phone.
@@ -247,7 +251,7 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
                     ServerCard(c, w);
                     FilterBar(c, filter);
                     for section in sections(c, &dir, filter.get()) {
-                        Section(ui, &section, &dir, w, sheet, editable.then_some(add));
+                        Section(ui, &section, &dir, w, sheet, editable.then_some(adds));
                     }
                     // `.tl-rule`: the shield and the rule.
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::TopStart, modifier = Modifier::new().fill_max_width(), {
@@ -262,6 +266,12 @@ pub fn ToolsScreenWith(ui: &SharedUi, catalog: MutableState<Load>, dir: Director
     }) };
     if add.get() && editable {
         RegisterSheet(catalog, error, add, sample);
+    }
+    if add_int.get() && editable {
+        IntegrationSheet(catalog, error, add_int, sample);
+    }
+    if add_mcp.get() && editable {
+        McpSheet(catalog, error, add_mcp, sample);
     }
     if let (Load::Ready(c), Some(target)) = (&held, sheet.get())
         && let Some(entry) = c.of(target.kind).iter().find(|t| t.id == target.id)
@@ -410,7 +420,15 @@ fn FilterBar(c: &ToolsCatalog, filter: MutableState<Filter>) {
 /// One kind's section: `.hm-sh` (the title, its line and, in CLI & Skill for the owner, CLI 또는
 /// Skill 등록), then the integrations as the card grid or the MCP servers and CLIs and skills as
 /// rows of one card.
-fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, w: f32, sheet: MutableState<Option<SheetTarget>>, add: Option<MutableState<bool>>) {
+/// The three register sheets' open switches (owner only).
+#[derive(Clone, Copy)]
+struct Adds {
+    cli: MutableState<bool>,
+    int: MutableState<bool>,
+    mcp: MutableState<bool>,
+}
+
+fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, w: f32, sheet: MutableState<Option<SheetTarget>>, add: Option<Adds>) {
     let p = ember_theme().palette;
     let int = s.kind == ToolKind::Integration;
     { use ::compose_rust::ui::Column; Column!(spacing = if int { SP[3] } else { SP[2] }, modifier = Modifier::new().fill_max_width(), {
@@ -419,10 +437,15 @@ fn Section(ui: &SharedUi, s: &ToolSection, dir: &Directory, w: f32, sheet: Mutab
                 Label(s.title, Fs::Xl, Weight::Semibold, None, Some(1));
                 Label(&section_line(s), Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
             }) };
-            // The register button (mockup `data-tladd="cli"`), owner only. 연동 추가 and MCP 서버
-            // 추가 have no call behind them and are not drawn.
-            if let (ToolKind::Cli, Some(open)) = (s.kind, add) {
-                super::routines::GlyphButton(ADD_LABEL, super::shell::ICON_PLUS_SVG, false, move || open.set(true));
+            // The section's register button (mockup `data-intadd`, `data-tladd="mcp"`,
+            // `data-tladd="cli"`), owner only.
+            if let Some(adds) = add {
+                let (label, open) = match s.kind {
+                    ToolKind::Integration => (INT_ADD_LABEL, adds.int),
+                    ToolKind::McpServer => (MCP_ADD_LABEL, adds.mcp),
+                    ToolKind::Cli => (ADD_LABEL, adds.cli),
+                };
+                super::routines::GlyphButton(label, super::shell::ICON_PLUS_SVG, false, move || open.set(true));
             }
         }) };
         if s.rows.is_empty() {
@@ -505,15 +528,70 @@ fn is_off(r: &ToolRow) -> bool {
     r.state.as_deref() == Some("off")
 }
 
-/// An integration other than GitHub: its head, its access chips and 접근 권한. The server sends no
-/// numbers, rules or timeline for these, so none is drawn.
+/// An integration other than GitHub: its head, its numbers when the server reports them
+/// (`GET /api/tools/integrations/{id}/metrics`, read once per mount; the demo reads none), its
+/// access chips and 접근 권한.
 fn IntCard(r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget>>) {
-    let off = is_off(r);
+    let p = ember_theme().palette;
+    let fetch = r.metrics && !is_demo();
+    let metrics = remember_with_key(format!("int-metrics-{}", r.id), || mutable_state_of(None::<Result<IntegrationMetrics, String>>));
+    if fetch {
+        let (m, id) = (metrics, r.id.clone());
+        launched_effect(("int-metrics", r.id.clone()), move || async move { load_metrics(m, id) });
+    }
+    let held = metrics.get();
+    let ready = match &held {
+        Some(Ok(m)) => Some(m),
+        _ => None,
+    };
+    let off = match ready {
+        Some(m) => m.state == "disconnected",
+        None => is_off(r),
+    };
+    let lines = match ready {
+        Some(m) if !metrics_lines(m).is_empty() => metrics_lines(m),
+        _ => detail_lines(r.detail.as_deref()),
+    };
+    let pill = match ready {
+        Some(m) => Some(metrics_pill(m)),
+        None => r.pill,
+    };
     IntFrame(off, || {
-        IntHead(&r.name, glyph_svg(r.glyph), off, &detail_lines(r.detail.as_deref()), r.pill.map(|(t, tone)| (t, state_tone(tone))));
+        IntHead(&r.name, glyph_svg(r.glyph), off, &lines, pill.map(|(t, tone)| (t, state_tone(tone))));
+        match (&held, fetch) {
+            (Some(Ok(m)), _) => {
+                let stats = metrics_stats(m);
+                if !stats.is_empty() {
+                    // `.int-stats`, as on the GitHub card.
+                    { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[6], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
+                        for (label, value) in &stats {
+                            { use ::compose_rust::ui::Column; Column!({
+                                Label(value, Fs::Xl2, Weight::Regular, None, Some(1));
+                                Label(label, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                            }) };
+                        }
+                    }) };
+                }
+            }
+            (Some(Err(e)), _) => Label(&format!("{METRICS_FAILED}: {e}"), Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2)),
+            (None, true) => Label(METRICS_LOADING, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1)),
+            (None, false) => {}
+        }
         AccessChips(r, dir, off);
         AccessButton(r, sheet);
     });
+}
+
+/// Read one integration's metrics into `state`.
+fn load_metrics(state: MutableState<Option<Result<IntegrationMetrics, String>>>, id: String) {
+    let Some(s) = try_services() else {
+        state.set(Some(Err(METRICS_FAILED.to_string())));
+        return;
+    };
+    run_shared(
+        async move { s.client.api().integration_metrics(&id).await.map_err(|e| e.to_string()) },
+        move |r| state.set(Some(r)),
+    );
 }
 
 /// `.tl-list`: MCP servers or CLIs as rows of one card, a `line` between rows.
@@ -1072,6 +1150,148 @@ fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, bo
     );
 }
 
+/// One labelled field of a register sheet.
+fn SheetField(label: &str, placeholder: &str, value: MutableState<String>) {
+    let p = ember_theme().palette;
+    { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width(), {
+        Label(label, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1));
+        EmberField(FieldOptions {
+            fill_max_width: true,
+            placeholder: placeholder.to_string(),
+            on_value_change: Some(Box::new(move |t| value.set(t))),
+            ..Default::default()
+        });
+    }) };
+}
+
+/// A register sheet's frame (as [`RegisterSheet`]): the head, then `body`, then 취소 and 등록.
+/// 등록 runs `submit`, which returns whether it sent, and closes the sheet when it did.
+fn AddSheetFrame(svg: &'static str, title: &str, open: MutableState<bool>, body: impl FnOnce(), mut submit: impl FnMut() -> bool + 'static) {
+    let p = ember_theme().palette;
+    let close = move || open.set(false);
+    let w = crate::app::ui::window_size::current_window_size();
+    let phone = w.width_dp > 0.0 && w.width_dp <= PHONE_W;
+    let body_h = super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, super::components::SHEET_HEADER_CHROME_H);
+    let (h, top) = if phone { (SP[3], SP[2]) } else { (SP[4], SP[3]) };
+    EmberSheetSized("", true, SHEET_WIDTH_DEFAULT, false, close, None, || {
+        SheetHeadWith(svg, false, false, title, ADD_SUBTITLE, None, phone, close);
+        { use ::compose_rust::ui::Separator; Separator!(Some(paint(p.line))) };
+        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding_each(h, top, h, SP[6]), {
+                body();
+                { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
+                    AppButton(CANCEL, None, ButtonKind::Default, true, true, false, move || open.set(false));
+                    AppButton(REGISTER, None, ButtonKind::Primary, true, true, false, move || {
+                        if submit() {
+                            open.set(false);
+                        }
+                    });
+                }) };
+            }) };
+        }) };
+    });
+}
+
+/// 연동 추가 (mockup `data-intadd`), owner only: the provider, a name and the server's connection
+/// name. 등록 sends `POST /api/tools/integrations` and reads the list again.
+fn IntegrationSheet(catalog: MutableState<Load>, error: MutableState<Option<String>>, open: MutableState<bool>, sample: bool) {
+    let p = ember_theme().palette;
+    let provider = remember(|| mutable_state_of(INT_PROVIDERS[0].0));
+    let name = remember(|| mutable_state_of(String::new()));
+    let connection = remember(|| mutable_state_of(String::new()));
+    let chosen = provider.get();
+    let body = || {
+        { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
+            for (value, label) in INT_PROVIDERS {
+                SegChip(label, chosen == value, move || provider.set(value));
+            }
+        }) };
+        SheetField(FIELD_INT_NAME, "팀 캘린더", name);
+        SheetField(FIELD_INT_CONNECTION, "team", connection);
+        Label(INT_ADD_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+    };
+    AddSheetFrame(ICON_CALENDAR_SVG, INT_ADD_LABEL, open, body, move || {
+        let Some(req) = integration_registration(provider.get_untracked(), &name.get_untracked(), &connection.get_untracked()) else {
+            return false;
+        };
+        if sample {
+            if let Load::Ready(mut c) = catalog.get_untracked() {
+                c.integrations.push(ToolEntry { id: req.id.clone(), name: req.name.clone(), ..Default::default() });
+                catalog.set(Load::Ready(c));
+            }
+            return true;
+        }
+        send_registration(catalog, error, move |api: crate::core::api::Api| async move { api.register_integration(&req).await.map(|_| ()) });
+        true
+    });
+}
+
+/// MCP 서버 추가 (mockup `data-tladd="mcp"`), owner only: stdio (a command and its arguments) or
+/// HTTP (an endpoint). 등록 sends `POST /api/mcp` (FR-A7) and reads the list again.
+fn McpSheet(catalog: MutableState<Load>, error: MutableState<Option<String>>, open: MutableState<bool>, sample: bool) {
+    let p = ember_theme().palette;
+    let http = remember(|| mutable_state_of(false));
+    let name = remember(|| mutable_state_of(String::new()));
+    let target = remember(|| mutable_state_of(String::new()));
+    let is_http = http.get();
+    let body = || {
+        { use ::compose_rust::ui::FlowRow; FlowRow!(horizontal_spacing = SP[1], vertical_spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = || {
+            SegChip(MCP_STDIO, !is_http, move || http.set(false));
+            SegChip(MCP_HTTP, is_http, move || http.set(true));
+        }) };
+        SheetField(FIELD_MCP_NAME, "Playwright", name);
+        if is_http {
+            SheetField(FIELD_MCP_URL, "https://mcp.example.com/mcp", target);
+        } else {
+            SheetField(FIELD_MCP_COMMAND, "npx @playwright/mcp", target);
+        }
+        Label(MCP_ADD_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+    };
+    AddSheetFrame(ICON_SERVER_SVG, MCP_ADD_LABEL, open, body, move || {
+        let Some(req) = mcp_registration(http.get_untracked(), &name.get_untracked(), &target.get_untracked()) else {
+            return false;
+        };
+        if sample {
+            if let Load::Ready(mut c) = catalog.get_untracked() {
+                let detail = req.url.clone().unwrap_or_else(|| format!("{} · {}", req.transport, req.command));
+                c.mcp_servers.push(ToolEntry { id: req.name.to_lowercase(), name: req.name.clone(), detail: Some(detail), ..Default::default() });
+                catalog.set(Load::Ready(c));
+            }
+            return true;
+        }
+        send_registration(catalog, error, move |api: crate::core::api::Api| async move { api.register_mcp(&req).await });
+        true
+    });
+}
+
+/// Send one registration, then read the list again; a refusal says so (an owner refusal also opens
+/// the owner claim again).
+fn send_registration<F, Fut>(catalog: MutableState<Load>, error: MutableState<Option<String>>, call: F)
+where
+    F: FnOnce(crate::core::api::Api) -> Fut,
+    Fut: std::future::Future<Output = crate::core::api::ApiResult<()>> + Send + 'static,
+{
+    error.set(None);
+    let Some(s) = try_services() else {
+        error.set(Some(REGISTER_FAILED.to_string()));
+        return;
+    };
+    let work = call(s.client.api().clone());
+    run_shared(
+        async move { work.await.map_err(|e| (e.is_owner_required(), e.to_string())) },
+        move |r| match r {
+            Ok(()) => load(catalog, false),
+            Err((owner, text)) => {
+                if owner {
+                    super::notice::post(text.clone());
+                }
+                error.set(Some(format!("{REGISTER_FAILED}: {text}")));
+            }
+        },
+    );
+}
+
 /// `.tl-meta`: the three summary tiles side by side (stacked on a phone), each on `surface-2`.
 fn MetaTiles(tiles: &[MetaTile; 3], phone: bool) {
     let p = ember_theme().palette;
@@ -1413,11 +1633,10 @@ mod tests {
         for want in ["도구", "연동", "MCP 서버", "CLI & Skill", "Playwright", "kubectl", "Slack", "Google 캘린더", "접근 권한", RULE_NOTE] {
             assert!(text.contains(want), "{want}");
         }
-        // The owner registers a CLI or a skill (FR-S18a); 연동 추가 and MCP 서버 추가 have no call
-        // behind them and are not drawn.
-        assert!(text.contains(ADD_LABEL), "{text}");
-        for absent in ["연동 추가", "MCP 서버 추가"] {
-            assert!(!text.contains(absent), "{absent}");
+        // The owner registers in every section: an integration (`POST /api/tools/integrations`),
+        // an MCP server (`POST /api/mcp`) and a CLI or a skill (FR-S18a).
+        for want in [ADD_LABEL, INT_ADD_LABEL, MCP_ADD_LABEL] {
+            assert!(text.contains(want), "{want}: {text}");
         }
         // The integration section's line counts what is connected and what needs attention.
         assert!(text.contains("3개 연결 · 1개 주의 · 외부 신호가 팀원의 일이 됩니다"), "{text}");
@@ -1509,6 +1728,37 @@ mod tests {
         compose_rust::window::reset_window_size();
         let text = text_of(tools_probe_read_only);
         assert!(text.contains("CLI & Skill") && !text.contains(ADD_LABEL), "{text}");
+        assert!(!text.contains(INT_ADD_LABEL) && !text.contains(MCP_ADD_LABEL), "{text}");
+    }
+
+    #[Composable]
+    fn int_add_probe() {
+        let c = remember(|| mutable_state_of(Load::Ready(crate::app::demo::tools_catalog())));
+        let err = remember(|| mutable_state_of(None::<String>));
+        let open = remember(|| mutable_state_of(true));
+        IntegrationSheet(c, err, open, true);
+    }
+
+    #[Composable]
+    fn mcp_add_probe() {
+        let c = remember(|| mutable_state_of(Load::Ready(crate::app::demo::tools_catalog())));
+        let err = remember(|| mutable_state_of(None::<String>));
+        let open = remember(|| mutable_state_of(true));
+        McpSheet(c, err, open, true);
+    }
+
+    #[test]
+    fn fr_l38_the_integration_and_mcp_register_sheets_have_their_fields() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        let int = text_of(int_add_probe);
+        for want in [INT_ADD_LABEL, FIELD_INT_NAME, FIELD_INT_CONNECTION, INT_ADD_INTRO, "Google 캘린더", "Slack", "Discord", "Gmail", CANCEL, REGISTER] {
+            assert!(int.contains(want), "{want}: {int}");
+        }
+        let mcp = text_of(mcp_add_probe);
+        for want in [MCP_ADD_LABEL, MCP_STDIO, MCP_HTTP, FIELD_MCP_NAME, FIELD_MCP_COMMAND, MCP_ADD_INTRO, CANCEL, REGISTER] {
+            assert!(mcp.contains(want), "{want}: {mcp}");
+        }
     }
 
     /// The access sheet of a CLI & Skill row of the demo, by id.

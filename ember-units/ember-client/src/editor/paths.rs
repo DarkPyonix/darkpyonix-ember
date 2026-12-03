@@ -126,11 +126,10 @@ pub fn folder_path(folder: &str, path: &str) -> Result<String, PathError> {
 /// For example: "main.rs" -> ("main", ".rs"), "README" -> ("README", ""),
 /// ".gitignore" -> (".gitignore", ""), "archive.tar.gz" -> ("archive.tar", ".gz").
 pub fn split_stem_ext(name: &str) -> (&str, &str) {
-    if let Some((stem, _)) = name.rsplit_once('.') {
-        if !stem.is_empty() {
+    if let Some((stem, _)) = name.rsplit_once('.')
+        && !stem.is_empty() {
             return name.split_at(stem.len());
         }
-    }
     (name, "")
 }
 

@@ -414,7 +414,7 @@ fn InviteSection(channel: &str, st: &OwnerState) {
     Heading("초대 만들기");
     Label("링크는 한 번만 보이며, 한 사람이 한 번만 쓸 수 있습니다", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
     let current = st.ttl.get();
-    let ttl = st.ttl.clone();
+    let ttl = st.ttl;
     let st_c = st.clone();
     HourChips(&TTL_CHOICES, current, move |h| {
         st_c.confirm.set(Confirm::None);
@@ -525,7 +525,7 @@ fn GuestList(channel: &str, st: &OwnerState) {
     // Hours the allowance gets: presets, or a custom whole number within the range.
     Label("허용 시간 (이 시간 동안 게스트의 멘션이 에이전트에 닿습니다)", Fs::Sm, Weight::Regular, Some(paint(p.muted)), None);
     let current = st.hours.get();
-    let hours = st.hours.clone();
+    let hours = st.hours;
     let st_c = st.clone();
     let custom_field = cu::use_text_field_handle();
     ApplyFieldReset(&st.custom_reset, &custom_field);
@@ -539,7 +539,7 @@ fn GuestList(channel: &str, st: &OwnerState) {
     });
     let custom = st.custom.get();
     { use ::compose_rust::ui::Row; Row!(space_role = SpaceRole::Sm, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        let (text, hours) = (st.custom.clone(), st.hours.clone());
+        let (text, hours) = (st.custom, st.hours);
         EmberField(FieldOptions {
             weight: Some(1.0),
             text: Some(custom.clone()),

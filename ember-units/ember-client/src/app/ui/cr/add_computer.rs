@@ -15,9 +15,7 @@
 #![allow(non_snake_case)]
 
 use compose_rust::runtime::{delay, launched_effect, mutable_state_of, MutableState};
-use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
-use compose_rust::{TypeRole};
 use std::time::Duration;
 
 use super::components::{copy_notice, AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, Pill, SheetFooter, COPY_LABEL};
@@ -91,6 +89,12 @@ pub struct AddUi {
     code: MutableState<String>,
     /// A debug review capture: sample state, nothing calls the server.
     review: bool,
+}
+
+impl Default for AddUi {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AddUi {
@@ -177,7 +181,7 @@ impl AddUi {
         if self.review {
             return;
         }
-        load_devices(self.devices.clone());
+        load_devices(self.devices);
         load_link(self);
     }
 
@@ -657,14 +661,16 @@ pub fn AddComputerSheet(ui: &AddUi) {
         });
     }
     {
-        let tick = ui.tick.clone();
+        let tick = ui.tick;
         let u = ui.clone();
         let counting = polling || (sample && ui.view.get().as_ref().is_some_and(flow::should_poll));
         launched_effect(counting, move || async move {
-            while counting {
-                tick.set(now_ms());
-                u.expire_if_due(now_ms());
-                delay(Duration::from_secs(1)).await;
+            if counting {
+                loop {
+                    tick.set(now_ms());
+                    u.expire_if_due(now_ms());
+                    delay(Duration::from_secs(1)).await;
+                }
             }
         });
     }
@@ -775,7 +781,7 @@ fn NamingBody(ui: &AddUi) {
     let p = ember_theme().palette;
     let muted = Some(paint(p.muted));
     Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (n, f) = (ui.name.clone(), ui.failure.clone());
+    let (n, f) = (ui.name, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: "예: 연구실 컴퓨터".to_string(),
@@ -1013,7 +1019,7 @@ fn ConfirmBody(ui: &AddUi, rows: &ConfirmRows) {
             Label(fp, Fs::Xs, Weight::Regular, muted, Some(1));
         }
         Label(flow::TYPED_FINGERPRINT_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-        let (t, f) = (ui.typed_fp.clone(), ui.failure.clone());
+        let (t, f) = (ui.typed_fp, ui.failure);
         EmberField(FieldOptions {
             fill_max_width: true,
             placeholder: "0000 0000 0000 0000".to_string(),
@@ -1040,7 +1046,7 @@ fn ConfirmBody(ui: &AddUi, rows: &ConfirmRows) {
         Label(flow::WARN_INFORMS, Fs::Xs, Weight::Regular, muted, Some(2));
     }
     Label(flow::NAME_LABEL, Fs::Xs, Weight::Medium, Some(paint(p.text_2)), Some(1));
-    let (n, f) = (ui.confirm_name.clone(), ui.failure.clone());
+    let (n, f) = (ui.confirm_name, ui.failure);
     EmberField(FieldOptions {
         fill_max_width: true,
         placeholder: rows.chosen_name.clone(),
@@ -1357,7 +1363,6 @@ fn DeviceRowView(ui: &AddUi, r: &DeviceRow) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::components::{sheet_body_max_height, SHEET_FOOTER_H, SHEET_HEADER_CHROME_H};
 
     /// The dialog's body room at 1440 x 900, as the sheet computes it.

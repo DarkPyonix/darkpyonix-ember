@@ -565,8 +565,14 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
     use axum::Json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[derive(Default)]
+    struct Provider {
+        forwarded: AtomicUsize,
+        initializes: AtomicUsize,
+    }
+
     async fn upstream(
-        State(forwarded): State<Arc<AtomicUsize>>,
+        State(provider): State<Arc<Provider>>,
         headers: HeaderMap,
         Json(message): Json<Value>,
     ) -> axum::response::Response {
@@ -574,7 +580,9 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
         assert_eq!(headers["authorization"], "Bearer provisioned-test-secret");
         let id = &message["id"];
         match message["method"].as_str().unwrap() {
-            "initialize" => (
+            "initialize" => {
+                provider.initializes.fetch_add(1, Ordering::SeqCst);
+                (
                 [("mcp-session-id", "provider-session")],
                 Json(json!({
                     "jsonrpc": "2.0", "id": id, "result": {
@@ -582,14 +590,17 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
                         "serverInfo": {"name": "fixture", "version": "1"}
                     }
                 }))
-            ).into_response(),
+                ).into_response()
+            }
             method => {
                 assert_eq!(headers["mcp-session-id"], "provider-session");
                 assert_eq!(headers["mcp-protocol-version"], "2025-11-25");
                 match method {
                     "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                    "tools/list" if id == 5 => StatusCode::NOT_FOUND.into_response(),
+                    "tools/list" => Json(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}})).into_response(),
                     "tools/call" => {
-                        forwarded.fetch_add(1, Ordering::SeqCst);
+                        provider.forwarded.fetch_add(1, Ordering::SeqCst);
                         assert_eq!(id, 2, "only the approved request reaches the provider");
                         (
                             [("content-type", "text/event-stream")],
@@ -625,8 +636,8 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/mcp", upstream_listener.local_addr().unwrap());
-    let forwarded = Arc::new(AtomicUsize::new(0));
-    let upstream_app = Router::new().route("/mcp", post(upstream).get(stream)).with_state(forwarded.clone());
+    let provider = Arc::new(Provider::default());
+    let upstream_app = Router::new().route("/mcp", post(upstream).get(stream)).with_state(provider.clone());
     tokio::spawn(async move { axum::serve(upstream_listener, upstream_app).await.unwrap() });
     let w = world_with_mcp_credentials(&url, Some(r#"{"fixture":"provisioned-test-secret"}"#));
     let app = w.app.clone();
@@ -672,11 +683,11 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
         _ => None,
     });
     wait_for("the HTTP MCP approval", || held().is_some()).await;
-    assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+    assert_eq!(provider.forwarded.load(Ordering::SeqCst), 0);
     let approval = held().unwrap();
     w.sessions.answer(&id, &approval, ApprovalDecision::AllowOnce).await.unwrap();
     assert_eq!(frame(&mut out).await["result"]["content"][0]["text"], "forwarded");
-    assert_eq!(forwarded.load(Ordering::SeqCst), 1, "stream recovery must never replay the tool POST");
+    assert_eq!(provider.forwarded.load(Ordering::SeqCst), 1, "stream recovery must never replay the tool POST");
 
     send(&mut stdin, tool(3)).await;
     wait_for("a second HTTP MCP approval", || held().is_some_and(|a| a != approval)).await;
@@ -689,7 +700,15 @@ async fn fr_s14_http_mcp_reuses_live_access_and_relays_json_and_sse() {
     let denied = frame(&mut out).await;
     assert_eq!(denied["id"], 4);
     assert_eq!(denied["result"]["content"][0]["text"], DENIED_ACCESS);
-    assert_eq!(forwarded.load(Ordering::SeqCst), 1, "stream recovery must never replay the tool POST");
+    assert_eq!(provider.forwarded.load(Ordering::SeqCst), 1, "stream recovery must never replay the tool POST");
+
+    send(&mut stdin, json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"})).await;
+    let lost = frame(&mut out).await;
+    assert_eq!(lost["id"], 5);
+    assert!(lost.get("error").is_some(), "{lost}");
+    assert_eq!(provider.initializes.load(Ordering::SeqCst), 2, "expired MCP sessions reinitialize");
+    send(&mut stdin, json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
+    assert_eq!(frame(&mut out).await, json!({"jsonrpc": "2.0", "id": 6, "result": {"tools": []}}));
 
     drop(stdin);
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await.expect("gateway closes").unwrap();

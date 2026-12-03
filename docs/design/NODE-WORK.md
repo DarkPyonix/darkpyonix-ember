@@ -165,6 +165,12 @@ the node kinds of FR-X10 (`COMMON_AGENT`, `COMPUTER_USE`, `MOBILE_USE`, `BROWSER
 server sends `Describe` on the first stream of each connection and sends a kind of work only to
 a node that announced it, which is FR-X10 criterion 1.
 
+`Describe { environment: true }` also fills `NodeDescription.environment` (`NodeEnvironment`: OS
+release, kernel, host name, user, home, shell, roots and the toolchains on the node's `PATH`),
+the description of the computer the server gives the agent (FR-X3, FR-S7, FR-X9n). It replaces
+`GET /env`. The negotiating `Describe` leaves it unset, because probing the toolchains takes
+time; the server asks for it on each computer probe and switch and never keeps it.
+
 ### Exec (first group)
 
 Replaces `GET /exec` (WebSocket). The messages carry what `ExecRequest`, `ExecInput` and
@@ -266,7 +272,8 @@ request. Each group's HTTP routes are removed in the pull request that moves its
 2. The Codex `exec-server` relay (a byte stream of JSON-RPC lines inside an exec-like stream).
 3. Files and file watching (`FR-X9j`: the `Fs*` kinds, `FileChunk` data on bulk streams, `FsWatch`).
 4. Git, including the `gh` routes.
-5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment.
+5. Transfers, metrics, ports, jobs, egress, the editor and OSE routes, health and environment
+   (environment done: `Describe { environment: true }`, FR-X9n).
 6. The router, the TCP listener, `local.json` and the axum and hyper dependencies leave
    ember-node. The repository check of FR-X9 criterion 1 is added.
 

@@ -7,7 +7,6 @@
 //! | Method | Path | Body → Response |
 //! | ------ | ---- | --------------- |
 //! | GET  | `/health` | → [`Health`] (no auth) |
-//! | GET  | `/env` | → [`EnvInfo`] |
 //! | GET (WS) | `/exec-server` | relay to `codex exec-server --listen stdio`; client requests screened against the path policy, 503 `codex_not_installed` without codex ([`crate::exec_server`]) |
 //! | POST | `/jobs` | [`JobRequest`] → [`JobInfo`] |
 //! | GET  | `/jobs` | → `[JobInfo]` |
@@ -17,9 +16,10 @@
 //! | GET (WS) | `/events?after=<seq>` | receive [`NodeEvent`]s |
 //! | GET, POST | `/transfers`, `/transfers/offers`, `/transfers/offers/{id}/accept`, `/transfers/offers/{id}/decline`, `/transfers/{id}/chunks`, `/transfers/{id}/resume-offset/{file}`, `/transfers/{id}/complete`, `/pause`, `/resume`, `/cancel`, `/transfers/history` (GET, DELETE) | the file receiver ([`crate::transfers`], FR-F13): the server's `/api/transfers*` bodies; 507 `no_space` (FR-F16); 409 without a state folder |
 //!
-//! Commands, persistent terminal sessions ([`crate::term`]), file operations and file watching
-//! run as work, not as routes (`crate::work`, SPEC `FR-X9b`, `FR-X9j`); jobs are unaffected by
-//! any connection. Errors are [`ErrorBody`] with a matching status code.
+//! Commands, persistent terminal sessions ([`crate::term`]), file operations, file watching and
+//! the computer's environment run as work, not as routes (`crate::work`, SPEC `FR-X9b`,
+//! `FR-X9j`, `FR-X9n`); jobs are unaffected by any connection. Errors are [`ErrorBody`] with a
+//! matching status code.
 //!
 //! The router is transport-agnostic: [`serve`] accepts any [`axum::serve::Listener`], so the same
 //! API runs over TCP and over the peer-to-peer transport ([`crate::transport`], service
@@ -36,7 +36,6 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ember_platform::types::EnvInfo;
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -216,7 +215,6 @@ fn assemble(node: Node, routes: Router<Node>) -> Router {
 
 fn routes() -> Router<Node> {
     Router::new()
-        .route("/env", get(env))
         .route("/metrics", get(metrics))
         // FR-G5: history route.
         // End FR-G5.
@@ -433,10 +431,6 @@ async fn tr_clear_history(State(node): State<Node>) -> Result<Json<serde_json::V
 /// Healthy, with the computer's OS and the kinds of work this node takes (FR-X10a).
 async fn health() -> Json<Health> {
     Json(crate::metrics::health())
-}
-
-async fn env(State(n): State<Node>) -> Json<EnvInfo> {
-    Json(ember_platform::envinfo::describe(n.0.policy.roots().to_vec()).await)
 }
 
 async fn metrics(Query(q): Query<MetricsQuery>) -> ApiResult<MetricsSample> {

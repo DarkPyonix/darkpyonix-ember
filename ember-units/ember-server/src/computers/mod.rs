@@ -24,7 +24,7 @@
 //!   mounted here at the same path before the agent starts (when a mount mechanism is enabled,
 //!   `EMBER_MOUNT`; otherwise they stay local).
 //!
-//! Switching (FR-X3) records the new computer, describes it with its `/env`, and releases the
+//! Switching (FR-X3) records the new computer, describes it with its environment, and releases the
 //! session's agent process; the next message starts (natively resumes) it with the new computer.
 //! The description is contributed through the session's instructions hooks
 //! ([`Sessions::add_instructions_hook`]), which are evaluated at every start, so a switch
@@ -80,7 +80,7 @@ pub const LOCAL_NAME: &str = "this server";
 
 /// How long a reachability probe (`/health`) may take.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long `/env` may take (it probes toolchain versions).
+/// How long a node's environment description may take (it probes toolchain versions).
 pub const ENV_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---------------------------------------------------------------------------------------------
@@ -292,7 +292,7 @@ impl NodeAbout {
 #[derive(Debug, Clone)]
 pub struct SessionComputer {
     pub computer_id: String,
-    /// The computer's `/env` at the time of the switch.
+    /// The computer's environment at the time of the switch.
     pub env: Option<EnvInfo>,
     /// Notice still to be delivered with the next message (FR-S7 v0).
     pub notice: Option<String>,
@@ -680,8 +680,8 @@ pub trait NodeApi: Send + Sync {
     }
 }
 
-/// A registered computer's node over the transport: health and environment through its node
-/// client, file hashes as file work (FR-X9j).
+/// A registered computer's node over the transport: health through its node client, its
+/// environment as `Describe` work (FR-X9n), file hashes as file work (FR-X9j).
 pub struct RemoteNode {
     pub node: NodeClient,
     pub work: WorkClient,
@@ -694,7 +694,9 @@ impl NodeApi for RemoteNode {
     }
 
     async fn env(&self) -> anyhow::Result<EnvInfo> {
-        Ok(self.node.env().await?)
+        let description = self.work.environment().await?;
+        ember_network::work::environment::decode(description)
+            .ok_or_else(|| anyhow::anyhow!("node described no environment"))
     }
 
     async fn file_state(&self, path: &str) -> anyhow::Result<observations::FileState> {
@@ -1329,7 +1331,7 @@ impl Computers {
         }
     }
 
-    /// Probe one computer: `/health`, and `/env` when `with_env`.
+    /// Probe one computer: `/health`, and its environment when `with_env`.
     async fn probe(&self, c: Option<&Computer>, with_env: bool) -> ComputerStatus {
         let view = c.map(ComputerView::of).unwrap_or_else(ComputerView::local);
         let api = match (self.connector)(c) {

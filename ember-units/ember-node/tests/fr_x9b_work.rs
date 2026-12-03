@@ -89,7 +89,7 @@ async fn open_untimed(from: &Transport, node: &Transport, work: Work) -> Stream 
     let conn = from.connect(node.peer_id(), SERVICE).await.unwrap();
     let (mut send, recv) = conn.open_bi().await.unwrap().into_split();
     write_frame(&mut send, &work).await.unwrap();
-    let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe {}));
+    let kind = work.kind.clone().unwrap_or(work::Kind::Describe(Describe::default()));
     let compression = compression(&work, &kind).unwrap_or(Compression::None);
     Stream { _conn: conn, send, recv, writer: FrameWriter::new(compression).unwrap(), reader: FrameReader::new(compression).unwrap() }
 }
@@ -176,7 +176,7 @@ fn refusal_code(kind: output::Kind) -> RefusalCode {
 #[tokio::test]
 async fn fr_x9a_describe_names_the_schema_and_the_common_agent_kind() {
     let f = start().await;
-    let mut stream = open(&f.server_t, &f.node_t, work::Kind::Describe(Describe {})).await;
+    let mut stream = open(&f.server_t, &f.node_t, work::Kind::Describe(Describe::default())).await;
     let output::Kind::Description(description) = next(&mut stream).await else { panic!("not a description") };
     assert_eq!(description.versions, [VERSION]);
     assert_eq!(description.kinds, [NodeKind::CommonAgent as i32]);
@@ -306,7 +306,7 @@ async fn fr_x9a_a_peer_not_on_the_allow_list_gets_no_answer() {
     let answered = tokio::time::timeout(Duration::from_secs(3), async {
         let conn = stranger.connect(f.node_t.peer_id(), SERVICE).await.ok()?;
         let (mut send, mut recv) = conn.open_bi().await.ok()?.into_split();
-        write_frame(&mut send, &Work { kind: Some(work::Kind::Describe(Describe {})), ..Default::default() }).await.ok()?;
+        write_frame(&mut send, &Work { kind: Some(work::Kind::Describe(Describe::default())), ..Default::default() }).await.ok()?;
         read_frame::<_, Output>(&mut recv).await.ok().flatten()
     })
     .await

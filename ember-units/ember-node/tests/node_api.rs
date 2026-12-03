@@ -1,7 +1,8 @@
 //! In-process integration tests: the daemon on an ephemeral port, driven through the client.
 //! Covers FR-X4 (jobs and completion events), the path policy for jobs, and authentication.
-//! Files, search, commands and terminals run over the work wire (`tests/fr_x9j_file_work.rs`,
-//! `tests/fr_x9b_work_client.rs`, `tests/terms.rs`); no terminal route is left (FR-X9b).
+//! Files, search, commands, terminals and the computer's environment run over the work wire
+//! (`tests/fr_x9j_file_work.rs`, `tests/fr_x9b_work_client.rs`, `tests/terms.rs`,
+//! `tests/fr_x9n_environment_work.rs`); no terminal route is left (FR-X9b).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -51,7 +52,7 @@ async fn health_is_open_but_everything_else_needs_the_token() {
 
     for token in ["wrong", ""] {
         let bad = NodeClient::new(&f.base, token).unwrap();
-        let e = bad.env().await.unwrap_err();
+        let e = bad.jobs().await.unwrap_err();
         assert!(matches!(&e, ClientError::Api { status: 401, .. }), "{e:?}");
         assert_eq!(e.code(), Some(ErrorCode::Unauthorized));
         // WebSocket upgrades are refused too.
@@ -62,7 +63,7 @@ async fn health_is_open_but_everything_else_needs_the_token() {
     // Raw request without any Authorization header.
     let r = reqwest::Client::new().get(format!("{}/jobs", f.base)).send().await.unwrap();
     assert_eq!(r.status(), 401);
-    assert!(f.client.env().await.is_ok());
+    assert!(f.client.jobs().await.is_ok());
 }
 
 #[tokio::test]
@@ -141,20 +142,6 @@ async fn jobs_may_not_start_outside_the_roots() {
     let f = start().await;
     let e = f.client.start_job(&JobRequest { command: shell("pwd", &f.outside), label: None }).await.unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::ForbiddenPath));
-}
-
-#[tokio::test]
-async fn env_describes_the_computer() {
-    let f = start().await;
-    let e = f.client.env().await.unwrap();
-    assert_eq!(e.os, std::env::consts::OS);
-    assert_eq!(e.arch, std::env::consts::ARCH);
-    assert!(!e.hostname.is_empty());
-    assert_eq!(e.roots, vec![f.root.clone()]);
-    assert!(e.kernel.is_some());
-    // `sh` is not probed, but every test machine has git.
-    let git = e.toolchains.get("git").expect("git on PATH");
-    assert!(git.version.as_deref().unwrap_or("").starts_with("git version"), "{git:?}");
 }
 
 #[tokio::test]

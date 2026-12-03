@@ -235,6 +235,15 @@ impl DashPush {
         self.0 > 0.0
     }
 
+    /// The foot pill's highlight as `(fill, rest)` weights, left to right: the push's share of
+    /// the threshold and what is left of it. A share of zero is `None`, since a zero weight is
+    /// not a weight, so at rest there is no fill and at the threshold no rest.
+    pub fn fill(self) -> (Option<f32>, Option<f32>) {
+        let p = if self.0.is_nan() { 0.0 } else { self.progress() };
+        let some = |w: f32| if w > 0.0 { Some(w) } else { None };
+        (some(p), some(1.0 - p))
+    }
+
     /// How far up the dashboard's content is drawn, in dp: half the push (`--push`).
     pub fn lift_dp(self) -> f32 {
         self.dp() * PAGE_FOLLOW
@@ -522,5 +531,15 @@ mod tests {
         let far = DashPush::default().on_drag(150.0);
         assert!(far.close, "150 dp of finger is 142.5 dp of push");
         assert_eq!(DashPush(0.4).on_drag(-20.0).push, DashPush(0.0));
+    }
+
+    #[test]
+    fn fr_l39_the_foot_fills_left_to_right_with_the_push() {
+        assert_eq!(DashPush::default().fill(), (None, Some(1.0)));
+        let (fill, rest) = DashPush(0.25).fill();
+        assert!((fill.unwrap() - 0.25).abs() < 1e-6 && (rest.unwrap() - 0.75).abs() < 1e-6);
+        assert_eq!(DashPush(1.0).fill(), (Some(1.0), None));
+        assert_eq!(DashPush(1.2).fill(), (Some(1.0), None), "clamped at the threshold");
+        assert_eq!(DashPush(f32::NAN).fill(), (None, Some(1.0)));
     }
 }

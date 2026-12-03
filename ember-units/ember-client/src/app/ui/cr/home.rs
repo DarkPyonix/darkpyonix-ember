@@ -843,8 +843,9 @@ fn DashLayer(ui: &SharedUi, l: Layout, content_w: f32, pad: f32, phone: bool, fo
 }
 
 /// `.dash-foot`: the 36 dp pill at the end of the dashboard, the chevron turned up, that closes
-/// it when pressed. While the dashboard is pushed past its end the pill turns `sel` and its
-/// text follows the push (`.dash-layer.pushing .dash-foot`).
+/// it when pressed. While the dashboard is pushed past its end `sel` fills the pill from the
+/// left in proportion to the push, under its text, and the text follows the push
+/// (`.dash-layer.pushing .dash-foot`).
 fn DashFoot(push: crate::app::ui::dash_pull::DashPush, on_close: impl FnMut() + 'static) {
     let p = ember_theme().palette;
     let pushing = push.is_pushing();
@@ -852,12 +853,24 @@ fn DashFoot(push: crate::app::ui::dash_pull::DashPush, on_close: impl FnMut() + 
         super::a11y::DASH_CLOSE,
         Modifier::new()
             .height(36.0)
-            .background(paint(if pushing { p.sel } else { p.surface }))
+            .background(paint(p.surface))
             .border(1.0, paint(p.line))
-            .shape_role(ShapeRole::Full),
+            .shape_role(ShapeRole::Full)
+            .clip(true),
         Alignment::Center,
         on_close,
         move || {
+            if pushing {
+                let (fill, rest) = push.fill();
+                { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().match_parent_size(), {
+                    if let Some(w) = fill {
+                        { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(w).fill_max_height().background(paint(p.sel))) };
+                    }
+                    if let Some(w) = rest {
+                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(w)) };
+                    }
+                }) };
+            }
             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[3])) };
                 let ink = if pushing { p.text } else { p.muted };

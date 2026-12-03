@@ -567,6 +567,15 @@ async fn main() -> anyhow::Result<()> {
     a2a.settle_tokens_after_restart(&recovery);
     // After binding, so agents woken by queued messages can reach the API.
     a2a.start();
+    // FR-X4: node jobs started for sessions; their followers start again for every computer with
+    // an unreported job, after A2A delivery runs so a report can enter its session.
+    let session_jobs = ember_server::jobs::SessionJobs::new(
+        a2a.clone(),
+        sessions.clone(),
+        Arc::new(ember_server::jobs::ComputersJobs { computers: computers.clone(), sessions: sessions.clone() }),
+        ember_server::jobs::JobTimes::default(),
+    );
+    session_jobs.start();
     // Scheduled tasks (FR-A8): the first tick reports triggers missed while the server was down.
     let scheduler = Scheduler::new(sessions.clone(), Arc::new(SystemClock));
     {
@@ -649,6 +658,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(ember_server::api::tools::router(store_for_tools, mcp.clone()))
         .merge(ember_server::mcp::api::router(mcp))
         .merge(ember_server::channels::api::router_with_a2a_door(store_for_channels, sessions.clone(), &data_dir, a2a.clone(), guest_door.clone()))
+        .merge(ember_server::jobs::api::router(session_jobs, a2a.clone()))
         .merge(ember_server::a2a::api::router(a2a))
         .merge(ember_server::accounts::api::router(accounts))
         .merge(ember_server::chatgpt::api::router(chatgpt))

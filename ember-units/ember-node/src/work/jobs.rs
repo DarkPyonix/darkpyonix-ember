@@ -80,10 +80,16 @@ pub(super) fn remove(node: &Node, remove: wire::JobRemove) -> wire::Output {
 
 /// Streams the events after `request.after` that the node still holds, then each new one, until
 /// the server sends `Cancel` or drops the stream. A subscriber that falls behind the history has
-/// its stream ended, so it subscribes again from the last `seq` it received.
+/// its stream ended, so it subscribes again from the last `seq` it received. An `after` counted in
+/// another run (`request.boot_id` is not this node's) is ignored: the node restarted since, and
+/// the stream starts at the first event it holds.
 pub(super) async fn events(node: &Node, request: wire::NodeEvents, inputs: &mut Inputs, out: &mut Outputs) {
-    let (backlog, mut later) = node.jobs().subscribe(request.after);
-    let mut last = request.after;
+    let after = match request.boot_id.as_deref() {
+        Some(boot) if boot != node.jobs().boot_id() => 0,
+        _ => request.after,
+    };
+    let (backlog, mut later) = node.jobs().subscribe(after);
+    let mut last = after;
     for event in backlog {
         last = event.seq;
         if out.send(&node_event(&event)).await.is_err() {

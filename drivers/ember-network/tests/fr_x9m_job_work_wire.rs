@@ -37,7 +37,7 @@ fn job_works() -> Vec<work::Kind> {
         work::Kind::JobGet(JobGet { id: "j1".into(), tail: Some(5) }),
         work::Kind::JobKill(JobKill { id: "j1".into(), signal: 9 }),
         work::Kind::JobRemove(JobRemove { id: "j1".into() }),
-        work::Kind::NodeEvents(NodeEvents { after: 41 }),
+        work::Kind::NodeEvents(NodeEvents { after: 41, boot_id: Some("b1".into()) }),
     ]
 }
 

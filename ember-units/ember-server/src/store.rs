@@ -31,6 +31,16 @@ pub struct SessionPlacement<'a> {
     pub chat_mode: ChatMode,
 }
 
+pub(crate) struct SessionPermissions<'a> {
+    pub(crate) mode: &'a str,
+    pub(crate) effort: Option<&'a str>,
+}
+
+pub(crate) struct SessionSetup<'a> {
+    pub(crate) placement: SessionPlacement<'a>,
+    pub(crate) permissions: Option<SessionPermissions<'a>>,
+}
+
 impl ChatMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -449,16 +459,6 @@ impl Store {
         Ok(())
     }
 
-    /// Store the permission mode and effort a session was created with (FR-L16a).
-    pub fn set_session_mode(&self, session_id: &str, mode: &str, effort: Option<&str>) -> anyhow::Result<()> {
-        self.conn().execute(
-            "INSERT INTO session_modes (session_id, mode, effort) VALUES (?1, ?2, ?3)
-             ON CONFLICT (session_id) DO UPDATE SET mode = excluded.mode, effort = excluded.effort",
-            params![session_id, mode, effort],
-        )?;
-        Ok(())
-    }
-
     /// The effort a session was created with; `None` for the agent's own.
     pub fn session_effort(&self, session_id: &str) -> anyhow::Result<Option<String>> {
         Ok(self
@@ -509,7 +509,23 @@ impl Store {
         title: &str,
         placement: SessionPlacement<'_>,
     ) -> anyhow::Result<SessionRecord> {
-        let SessionPlacement { account, chat_mode } = placement;
+        self.create_session_with_setup(
+            project, agent, cwd, model, title,
+            SessionSetup { placement, permissions: None },
+        )
+    }
+
+    /// Write the session and its initial permission settings in the same transaction.
+    pub(crate) fn create_session_with_setup(
+        &self,
+        project: &str,
+        agent: AgentKind,
+        cwd: &str,
+        model: Option<&str>,
+        title: &str,
+        setup: SessionSetup<'_>,
+    ) -> anyhow::Result<SessionRecord> {
+        let SessionPlacement { account, chat_mode } = setup.placement;
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
         let (account_id, reason) = account.unzip();
@@ -526,6 +542,12 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11)",
                 params![id, project, agent.as_str(), cwd, model, status_str(SessionStatus::Idle), title, now, account_id, reason, chat_mode.as_str()],
             )?;
+            if let Some(permissions) = setup.permissions {
+                tx.execute(
+                    "INSERT INTO session_modes (session_id, mode, effort) VALUES (?1, ?2, ?3)",
+                    params![id, permissions.mode, permissions.effort],
+                )?;
+            }
             tx.commit()?;
         }
         Ok(self.session(&id)?.expect("just inserted"))

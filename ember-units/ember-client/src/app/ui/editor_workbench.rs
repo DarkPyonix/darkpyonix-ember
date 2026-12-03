@@ -3585,8 +3585,8 @@ pub mod page {
                         }
                     }
                 },
-                // TODO(dioxus-compose#205): the live renderer does not route paste and IME composition
-                // events yet; these handlers run in `HtmlDom` tests but not yet on screen.
+                // TODO(dioxus-compose#345): composition events reach native fields only; this focusable
+                // box gets none on screen yet, so these handlers run in `HtmlDom` tests only.
                 oncompositionstart: move |_| TERMINAL_IME.with(|ime| ime.borrow_mut().start()),
                 oncompositionupdate: move |event| TERMINAL_IME.with(|ime| ime.borrow_mut().update(&event.data().data())),
                 oncompositionend: move |event| {

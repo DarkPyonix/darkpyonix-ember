@@ -523,6 +523,10 @@ pub struct EditorExtension {
 /// The theme a fresh server sets as `workbench.colorTheme` (FR-W6).
 pub const DEFAULT_EDITOR_THEME: &str = "DarkPyonix Dark";
 
+/// The DarkPyonix theme extension, always in the extension set (FR-W6; the server puts it back
+/// when a record, a save or an override leaves it out, as `ember-network`'s `THEME_EXTENSION`).
+pub const THEME_EXTENSION: &str = "DarkPyonix.vscode-darkpyonix-theme";
+
 /// The server's editor settings record (`GET`/`PUT /api/editor/settings`, FR-W7). The server
 /// sends every field, so each is required here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -556,7 +560,7 @@ impl Default for EditorSettings {
             vscode_license_accepted: false,
             vscode_license_accepted_by: None,
             vscode_license_accepted_at: None,
-            extensions: Vec::new(),
+            extensions: vec![EditorExtension { id: THEME_EXTENSION.to_string(), version: None }],
             theme: DEFAULT_EDITOR_THEME.to_string(),
             default_ide: EditorDefaultIde::default(),
             settings: serde_json::Map::new(),
@@ -587,12 +591,15 @@ pub struct EditorOverrides {
 }
 
 /// One field of an [`ApplyReport`]: applied, or why not (the node leaves `reason` out when the
-/// field was applied).
+/// field was applied). `pending` marks a field kept for later, as when VS Code was never started
+/// on the computer and the settings wait for its next start (FR-W6); an older node leaves it out.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct FieldApply {
     pub applied: bool,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// What the node reported after applying its effective settings through its manager
@@ -1030,7 +1037,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&fresh).unwrap(),
             json!({ "editor_server": "code_ose", "script": null, "vscode_license_accepted": false,
-                "extensions": [], "theme": "DarkPyonix Dark", "default_ide": "ember", "settings": {} })
+                "extensions": [{ "id": "DarkPyonix.vscode-darkpyonix-theme" }], "theme": "DarkPyonix Dark",
+                "default_ide": "ember", "settings": {} })
         );
         assert!(serde_json::from_value::<EditorSettings>(json!({})).is_err(), "an answer with no fields");
 
@@ -1070,6 +1078,19 @@ mod tests {
         }
     }
 
+    /// SPEC FR-W6 ([leader, 2026-12-03, #1235]): a fresh record holds the DarkPyonix theme
+    /// extension, and a report field may be pending (kept until VS Code next starts); an older
+    /// node's field without `pending` is not pending.
+    #[test]
+    fn fr_w6_theme_in_the_fresh_set_and_pending_fields() {
+        assert_eq!(THEME_EXTENSION, "DarkPyonix.vscode-darkpyonix-theme");
+        assert_eq!(EditorSettings::default().extensions, vec![EditorExtension { id: THEME_EXTENSION.into(), version: None }]);
+        let f: FieldApply = serde_json::from_value(json!({ "applied": false, "pending": true, "reason": "r" })).unwrap();
+        assert_eq!(f, FieldApply { applied: false, reason: Some("r".into()), pending: true });
+        let older: FieldApply = serde_json::from_value(json!({ "applied": true })).unwrap();
+        assert_eq!(older, FieldApply { applied: true, reason: None, pending: false });
+    }
+
     /// SPEC FR-W7: the two PUTs carry the owner key and the GETs do not (FR-S12); a refusal shows
     /// the server's message.
     #[test]
@@ -1107,7 +1128,8 @@ mod tests {
             "effective": effective,
             "applied": { "applied_at": 1795559536184_i64, "fields": {
                 "editor_server": { "applied": true },
-                "extensions": { "applied": false, "reason": "VS Code의 확장은 사용자가 직접 설치합니다" } } },
+                "extensions": { "applied": false, "reason": "확장을 설치하지 못했습니다: fail.ext was not installed" },
+                "theme": { "applied": false, "pending": true, "reason": "VS Code를 다음에 시작할 때 적용합니다" } } },
             "reachable": false
         });
         let c: ComputerEditorSettings = serde_json::from_value(answer.clone()).unwrap();
@@ -1117,7 +1139,9 @@ mod tests {
         let r = c.applied.as_ref().unwrap();
         assert_eq!(r.applied_at, 1795559536184);
         assert!(r.fields["editor_server"].applied);
-        assert_eq!(r.fields["extensions"].reason.as_deref(), Some("VS Code의 확장은 사용자가 직접 설치합니다"));
+        assert_eq!(r.fields["extensions"].reason.as_deref(), Some("확장을 설치하지 못했습니다: fail.ext was not installed"));
+        assert!(!r.fields["editor_server"].pending && !r.fields["extensions"].pending, "pending defaults to false");
+        assert!(r.fields["theme"].pending && !r.fields["theme"].applied);
         assert!(!c.reachable);
         let mut never = answer.clone();
         never["applied"] = json!(null);

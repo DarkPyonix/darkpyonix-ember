@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -179,6 +179,7 @@ async fn mock() -> (Api, Log) {
     let app = Router::new()
         .route("/api/web", any(record))
         .route("/api/web/{*rest}", any(record))
+        .route("/api/web-snapshots/{id}", any(record))
         .with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

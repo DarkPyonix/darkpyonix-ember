@@ -406,6 +406,59 @@ async fn a_main_server_code_is_approved_in_the_browser_not_by_the_server() {
     assert!(!f.server_hub.status().unwrap().revoked, "a 403 is not a revocation");
 }
 
+/// FR-C2 (#1290): the refusals of linking and approving carry typed codes, which the client's
+/// add-computer sheet reads instead of the text.
+#[tokio::test]
+async fn fr_c2_hub_link_refusals_carry_typed_codes() {
+    let f = fixture().await;
+
+    // Not linked yet: a code cannot be looked up or decided.
+    let (st, body) = call(&f.app, Method::GET, "/api/hub/link-codes/BCDF-GHJK", None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "hub_not_linked", "{body}");
+    let (st, body) =
+        call(&f.app, Method::POST, "/api/hub/link-codes/BCDF-GHJK", Some(json!({ "approve": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "hub_not_linked", "{body}");
+
+    register_server(&f).await;
+    // Linking again while linked.
+    let (st, body) = call(&f.app, Method::POST, "/api/hub/link", Some(json!({ "name": "again" }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "already_linked", "{body}");
+
+    // A code nobody started is not found, whether it is looked up or decided.
+    let (st, body) = call(&f.app, Method::GET, "/api/hub/link-codes/BCDF-GHJK", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found", "{body}");
+    let (st, body) =
+        call(&f.app, Method::POST, "/api/hub/link-codes/BCDF-GHJK", Some(json!({ "approve": false }))).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found", "{body}");
+
+    // A main server's code is approved in the browser only.
+    let link = DeviceLink::start(&f.hub.client(), &SecretKey::generate(), "second", Role::MainServer).await.unwrap();
+    let code = link.user_code().to_string();
+    let (st, info) = call(&f.app, Method::GET, &format!("/api/hub/link-codes/{code}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{info}");
+    assert_eq!(info["role"], "main_server");
+    let (st, body) =
+        call(&f.app, Method::POST, &format!("/api/hub/link-codes/{code}"), Some(json!({ "approve": true }))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "browser_approval_required", "{body}");
+
+    // The hub removes this server: hub calls are gone, and linking again waits for re-admission.
+    assert!(f.hub.remove(&f.server_t.peer_id()));
+    let (st, _) = call(&f.app, Method::POST, "/api/hub/check", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = call(&f.app, Method::GET, &format!("/api/hub/link-codes/{code}"), None).await;
+    assert_eq!(st, StatusCode::GONE, "{body}");
+    assert_eq!(body["code"], "hub_revoked", "{body}");
+    let (st, body) = call(&f.app, Method::POST, "/api/hub/link", Some(json!({ "name": "home" }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "readmit_required", "{body}");
+}
+
 #[tokio::test]
 async fn leaving_removes_the_server_on_the_hub() {
     let f = fixture().await;
@@ -493,4 +546,6 @@ async fn hub_off_answers_503() {
     let (st, body) = call(&app, Method::GET, "/api/hub", None).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body["error"].as_str().unwrap().contains("EMBER_TRANSPORT"));
+    // FR-C2 (#1290): the client's sheet reads the typed code.
+    assert_eq!(body["code"], "hub_off", "{body}");
 }

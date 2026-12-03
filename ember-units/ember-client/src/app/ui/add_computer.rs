@@ -3,7 +3,9 @@
 //! owner types, and by picking one of the darkpyonix.dev account's hub devices. This module holds
 //! the device rows (the state pill, the online state, which rows can be added), the cleaning of
 //! what the hub returned, the checks of a typed peer id and its addresses, and the fixed Korean
-//! sentence for each failure. The sheet takes no secret: no node token and no URL.
+//! sentence for each failure. The sheet takes no secret: no node token and no URL. Linking this
+//! server to the hub and approving another device's link code, in the same sheet, are in
+//! `ui::hub_link`.
 
 use std::net::SocketAddr;
 
@@ -353,6 +355,10 @@ pub enum ReviewMode {
     Peer,
     /// `EMBER_CR_PROJECT_SHEET=add-hub`: a sample hub device picked.
     HubPick,
+    /// `EMBER_CR_PROJECT_SHEET=add-hub-link`: linking the server, the sample code waiting.
+    HubLink,
+    /// `EMBER_CR_PROJECT_SHEET=add-hub-approve`: a sample device asking with a link code.
+    HubApprove,
 }
 
 /// Decides the review mode from the env value and the debug flag; a release build is always
@@ -362,6 +368,8 @@ pub fn review_mode(sheet: Option<&str>, debug: bool) -> ReviewMode {
         (true, Some("add-computer")) => ReviewMode::List,
         (true, Some("add-peer")) => ReviewMode::Peer,
         (true, Some("add-hub")) => ReviewMode::HubPick,
+        (true, Some("add-hub-link")) => ReviewMode::HubLink,
+        (true, Some("add-hub-approve")) => ReviewMode::HubApprove,
         _ => ReviewMode::Off,
     }
 }
@@ -472,6 +480,10 @@ mod tests {
         assert_eq!(review_mode(Some("add-hub"), true), ReviewMode::HubPick);
         assert_eq!(review_mode(Some("add-peer"), false), ReviewMode::Off);
         assert_eq!(review_mode(Some("add-hub"), false), ReviewMode::Off);
+        assert_eq!(review_mode(Some("add-hub-link"), true), ReviewMode::HubLink);
+        assert_eq!(review_mode(Some("add-hub-approve"), true), ReviewMode::HubApprove);
+        assert_eq!(review_mode(Some("add-hub-link"), false), ReviewMode::Off);
+        assert_eq!(review_mode(Some("add-hub-approve"), false), ReviewMode::Off);
         assert_eq!(review_mode(Some("settings"), true), ReviewMode::Off);
         assert_eq!(review_mode(None, true), ReviewMode::Off);
     }

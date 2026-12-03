@@ -1,0 +1,122 @@
+openapi: 3.1.0
+info:
+  title: Ember server Tools API
+  version: 1.0.0
+paths:
+  /api/tools/integrations:
+    post:
+      summary: Register a provisioned integration connection
+      description: Owner only. GitHub is already registered by the server.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, name, provider, connection]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$'}
+                name: {type: string, minLength: 1, maxLength: 100}
+                provider: {$ref: '#/components/schemas/Provider'}
+                connection: {type: string, description: Alias of a server-provisioned connection}
+      responses:
+        '201':
+          description: Registered and visible in GET /api/tools
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Integration'}
+        '400': {description: Invalid registration or unknown provider connection}
+        '401': {description: Authentication required}
+        '403': {description: Owner privileges required}
+        '409': {description: The ID or connection is already registered}
+  /api/tools/integrations/{id}/metrics:
+    get:
+      summary: Read a registered integration card
+      description: GitHub uses its existing /api/integrations/github status path.
+      security: [{bearer: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Current provider state and any available card data
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Metrics'}
+        '401': {description: Authentication required}
+        '404': {description: Integration ID not found}
+  /api/mcp:
+    post:
+      summary: Register an MCP server
+      description: Owner only. The same access policy applies to stdio and Streamable HTTP.
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                transport: {type: string, enum: [stdio, http], default: stdio}
+                command: {type: string, description: Executable for stdio}
+                args: {type: array, items: {type: string}}
+                env: {type: object, additionalProperties: {type: string}, writeOnly: true}
+                url: {type: string, format: uri, description: Streamable HTTP endpoint}
+                enabled: {type: boolean, default: true}
+                scope: {type: string, default: all}
+              oneOf:
+                - required: [command]
+                  properties:
+                    transport: {const: stdio}
+                - required: [transport, url]
+                  properties:
+                    transport: {const: http}
+      responses:
+        '201': {description: Registered MCP server with its transport and public metadata}
+        '400': {description: Invalid registration}
+        '401': {description: Authentication required}
+        '403': {description: Owner privileges required}
+        '409': {description: The MCP server name is already registered}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  schemas:
+    Provider:
+      type: string
+      enum: [calendar, slack, discord, gmail]
+    Integration:
+      type: object
+      required: [id, name, provider, status_path]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        provider: {$ref: '#/components/schemas/Provider'}
+        status_path: {type: string}
+    Metrics:
+      type: object
+      required: [provider, state, checked_at]
+      properties:
+        provider: {$ref: '#/components/schemas/Provider'}
+        state: {type: string, enum: [connected, disconnected, reauth_required, unavailable]}
+        checked_at: {type: integer, description: Unix milliseconds}
+        account: {type: string}
+        time_zone: {type: string}
+        day: {type: string, format: date}
+        meeting_count: {type: integer, minimum: 0}
+        focus_minutes: {type: integer, minimum: 0}
+        timeline:
+          type: array
+          items:
+            type: object
+            required: [start, end, kind, title]
+            properties:
+              start: {type: string, format: date-time}
+              end: {type: string, format: date-time}
+              kind: {type: string, enum: [meeting, focus]}
+              title: {type: string}
+        channels:
+          type: array
+          items: {type: string}

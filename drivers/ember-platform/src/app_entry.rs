@@ -2,8 +2,8 @@
 //!
 //! Everything here is pure, like the entry texts of `login_item` (`FR-P8` (4b)): it builds text
 //! and paths from an [`InstallRecord`] and an [`Os`], and reads the record back with serde.
-//! Writing the files, running the OS's refresh and removing them is the caller's work, so every
-//! OS's layout is testable on any OS.
+//! Writing, listing and removing the files is [`crate::app_install`]'s work, so every OS's layout
+//! is testable on any OS.
 
 use std::path::{Path, PathBuf};
 

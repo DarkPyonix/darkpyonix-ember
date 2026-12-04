@@ -5,8 +5,22 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+use super::functions::{Scope, call_in, coerce_bool, open_url_target, text_of};
 use super::message::{Component, Message, components_from_json, parse_block};
 use super::{A2UI_VERSION, A2uiError, pointer};
+
+pub use super::functions::call;
+
+/// What pressing a component does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Press {
+    /// Send this A2UI `action` message to the agent.
+    Send(Value),
+    /// Open this `http` or `https` URL (an `openUrl` function call).
+    OpenUrl(String),
+    /// A local function call ran and gave this value.
+    Ran(Value),
+}
 
 /// One surface as the messages so far have left it.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +88,7 @@ impl Surface {
                         Some(args) => self.resolve(args, base)?,
                         None => Value::Object(Map::new()),
                     };
-                    return call(name, &args);
+                    return call_in(name, &args, Scope { data: &self.data_model, base });
                 }
                 let mut out = Map::new();
                 for (key, item) in obj {
@@ -88,6 +102,13 @@ impl Surface {
             }
             other => Ok(other.clone()),
         }
+    }
+
+    /// Resolve `value` and coerce it to a boolean the way A2UI does for boolean properties: a
+    /// validation result gives its `valid`, a number is true unless zero, and only the strings
+    /// `"true"` and `"false"` (any letter case) count as booleans.
+    pub fn resolve_bool(&self, value: &Value, base: Option<&str>) -> Result<bool, A2uiError> {
+        self.resolve(value, base).map(|v| coerce_bool(&v))
     }
 
     /// The ids of the components that bind to `path`, to something inside it, or to something
@@ -115,7 +136,8 @@ impl Surface {
     }
 
     /// Run a component's `@checks`. Returns the messages of the checks that fail, in order; an
-    /// empty list means the component is valid.
+    /// empty list means the component is valid. A condition that gives a validation result
+    /// with its own `message` reports that message; otherwise the check's `message` is used.
     pub fn run_checks(
         &self,
         component_id: &str,
@@ -135,18 +157,23 @@ impl Surface {
         let mut failed = Vec::new();
         for check in checks {
             let condition = check.get("condition").unwrap_or(&Value::Null);
-            let passed = truthy(&self.resolve(condition, base)?);
-            if !passed {
-                let message =
-                    check.get("message").and_then(Value::as_str).unwrap_or("Invalid value");
+            let result = self.resolve(condition, base)?;
+            if !coerce_bool(&result) {
+                let message = result
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| check.get("message").and_then(Value::as_str))
+                    .unwrap_or("Invalid value");
                 failed.push(message.to_string());
             }
         }
         Ok(failed)
     }
 
-    /// The A2UI `action` message for pressing `component_id`, with its context resolved against
-    /// the data model now. `timestamp` is RFC 3339.
+    /// The A2UI `action` message for pressing `component_id`, with its context and
+    /// `userMessage` resolved against the data model now. `timestamp` is RFC 3339. The message
+    /// carries only `version` and `action`; a surface created with `sendDataModel` sends its
+    /// data model beside it, as [`Surface::renderer_data_model`].
     pub fn action(
         &self,
         component_id: &str,
@@ -177,21 +204,65 @@ impl Surface {
         action.insert("surfaceId".into(), self.id.clone().into());
         action.insert("sourceComponentId".into(), component_id.into());
         action.insert("timestamp".into(), timestamp.into());
-        if let Some(user_message) = event.get("userMessage").and_then(Value::as_str) {
-            action.insert("userMessage".into(), user_message.into());
+        if let Some(user_message) = event.get("userMessage") {
+            let text = text_of(&self.resolve(user_message, base)?);
+            if !text.is_empty() {
+                action.insert("userMessage".into(), text.into());
+            }
         }
         action.insert("context".into(), context);
         let mut out = Map::new();
         out.insert("version".into(), A2UI_VERSION.into());
         out.insert("action".into(), Value::Object(action));
-        if self.send_data_model {
-            let mut models = Map::new();
-            models.insert(self.id.clone(), self.data_model.clone());
-            let mut meta = Map::new();
-            meta.insert("dataModels".into(), Value::Object(models));
-            out.insert("metadata".into(), Value::Object(meta));
-        }
         Ok(Value::Object(out))
+    }
+
+    /// The renderer data model to send in the transport's metadata, under
+    /// `a2uiRendererDataModel`, with every message to the agent: `{"version": "1.0",
+    /// "surfaces": {id: model}}`. `None` unless the surface was created with `sendDataModel`.
+    pub fn renderer_data_model(&self) -> Option<Value> {
+        if !self.send_data_model {
+            return None;
+        }
+        let mut surfaces = Map::new();
+        surfaces.insert(self.id.clone(), self.data_model.clone());
+        let mut out = Map::new();
+        out.insert("version".into(), A2UI_VERSION.into());
+        out.insert("surfaces".into(), Value::Object(surfaces));
+        Some(Value::Object(out))
+    }
+
+    /// What pressing `component_id` does: an `event` action gives the message to send, an
+    /// `openUrl` function call gives the URL to open, and any other function call runs here.
+    pub fn press(
+        &self,
+        component_id: &str,
+        base: Option<&str>,
+        timestamp: &str,
+    ) -> Result<Press, A2uiError> {
+        let component = self
+            .component(component_id)
+            .ok_or_else(|| A2uiError::new(format!("no component \"{component_id}\"")))?;
+        let Some(function) = component.prop("action").and_then(|a| a.get("functionCall")) else {
+            return self.action(component_id, base, timestamp).map(Press::Send);
+        };
+        let name = function.get("@call").and_then(Value::as_str).ok_or_else(|| {
+            A2uiError::new(format!("the function call of \"{component_id}\" has no \"@call\""))
+        })?;
+        let args = match function.get("args") {
+            Some(args) => self.resolve(args, base)?,
+            None => Value::Object(Map::new()),
+        };
+        if name == "openUrl" {
+            return open_url_target(&args).map(Press::OpenUrl);
+        }
+        call_in(name, &args, Scope { data: &self.data_model, base }).map(Press::Ran)
+    }
+
+    /// [`Surface::press`] stamped with the current time.
+    pub fn press_now(&self, component_id: &str, base: Option<&str>) -> Result<Press, A2uiError> {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        self.press(component_id, base, &now)
     }
 
     /// [`Surface::action`] stamped with the current time.
@@ -398,52 +469,6 @@ impl SurfaceStore {
         self.get_mut(surface_id).ok_or_else(|| {
             A2uiError::new(format!("no surface \"{surface_id}\"; createSurface comes first"))
         })
-    }
-}
-
-/// Run an A2UI client function on resolved arguments.
-pub fn call(name: &str, args: &Value) -> Result<Value, A2uiError> {
-    let value = args.get("value").unwrap_or(&Value::Null);
-    match name {
-        "required" => Ok(Value::Bool(match value {
-            Value::Null => false,
-            Value::String(s) => !s.trim().is_empty(),
-            Value::Array(list) => !list.is_empty(),
-            Value::Object(map) => !map.is_empty(),
-            _ => true,
-        })),
-        "regex" => {
-            let pattern = args
-                .get("pattern")
-                .and_then(Value::as_str)
-                .ok_or_else(|| A2uiError::new("regex needs a string \"pattern\""))?;
-            let re = regex::Regex::new(pattern)
-                .map_err(|e| A2uiError::new(format!("regex pattern \"{pattern}\": {e}")))?;
-            Ok(Value::Bool(value.as_str().is_some_and(|s| re.is_match(s))))
-        }
-        "email" => Ok(Value::Bool(value.as_str().is_some_and(is_email))),
-        other => Err(A2uiError::new(format!("unknown client function \"{other}\""))),
-    }
-}
-
-fn is_email(s: &str) -> bool {
-    let Some((local, domain)) = s.split_once('@') else {
-        return false;
-    };
-    !local.is_empty()
-        && !domain.contains('@')
-        && !s.chars().any(char::is_whitespace)
-        && domain.split('.').count() >= 2
-        && domain.split('.').all(|label| !label.is_empty())
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
     }
 }
 

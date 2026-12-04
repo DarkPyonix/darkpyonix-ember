@@ -1581,6 +1581,7 @@ dependencies = [
  "hyper",
  "onig",
  "regex",
+ "regex-syntax",
  "reqwest",
  "rustls",
  "serde",

@@ -38,7 +38,7 @@ fn fr_l43_a1_parses_a_json_array_and_a_pretty_single_message() {
     assert!(matches!(&messages[1], Message::UpdateDataModel { path, .. } if path == "/"));
 
     let pretty = "{\n  \"version\": \"1.0\",\n  \"deleteSurface\": {\"surfaceId\": \"s\"}\n}";
-    assert_eq!(parse_block(pretty).unwrap(), vec![Message::DeleteSurface { surface_id: "s".into() }]);
+    assert_eq!(parse_block(pretty).unwrap(), [Message::DeleteSurface { surface_id: "s".into() }]);
 }
 
 #[test]
@@ -148,13 +148,16 @@ fn fr_l43_a3_checks_run_required_email_and_regex() {
     let mut store = form_store();
     let form = store.get_mut("form").unwrap();
     assert!(form.run_checks("name", None).unwrap().is_empty());
-    assert_eq!(form.run_checks("email", None).unwrap(), vec!["Not an email", "Use example.com"]);
+    assert_eq!(form.run_checks("email", None).unwrap(), ["Not an email", "Use example.com"]);
     form.set_data("/user/email", json!("ada@other.org")).unwrap();
-    assert_eq!(form.run_checks("email", None).unwrap(), vec!["Use example.com"]);
+    assert_eq!(form.run_checks("email", None).unwrap(), ["Use example.com"]);
     form.set_data("/user/email", json!("ada@example.com")).unwrap();
     assert!(form.run_checks("email", None).unwrap().is_empty());
+    // `required` refuses null, "" and [] only, as the catalog defines it.
     form.set_data("/user/name", json!("  ")).unwrap();
-    assert_eq!(form.run_checks("name", None).unwrap(), vec!["Name is required"]);
+    assert!(form.run_checks("name", None).unwrap().is_empty());
+    form.set_data("/user/name", json!("")).unwrap();
+    assert_eq!(form.run_checks("name", None).unwrap(), ["Name is required"]);
     assert!(store::call("nope", &json!({})).is_err());
     assert!(store::call("regex", &json!({"value": "a", "pattern": "("})).is_err());
 }
@@ -253,10 +256,233 @@ fn fr_l43_a6_replay_rebuilds_surfaces_as_last_updated() {
 
 #[test]
 fn fr_l43_a6_fence_rules_match_the_markdown() {
-    assert_eq!(a2ui_blocks("```a2ui\nA\n````\nB"), vec!["A"]);
-    assert_eq!(a2ui_blocks("````a2ui\nA\n```\nB\n````"), vec!["A\n```\nB"]);
+    assert_eq!(a2ui_blocks("```a2ui\nA\n````\nB"), ["A"]);
+    assert_eq!(a2ui_blocks("````a2ui\nA\n```\nB\n````"), ["A\n```\nB"]);
     assert!(a2ui_blocks("``a2ui\nA\n``").is_empty());
     assert!(a2ui_blocks("```a2uix\nA\n```").is_empty());
-    assert_eq!(a2ui_blocks("  ```a2ui extra\nA\n```"), vec!["A"]);
+    assert_eq!(a2ui_blocks("  ```a2ui extra\nA\n```"), ["A"]);
     assert!(is_a2ui_lang("a2ui") && !is_a2ui_lang("json"));
+}
+
+// A3: the basic catalog's client functions.
+
+fn valid(ok: bool) -> serde_json::Value {
+    json!({ "valid": ok })
+}
+
+fn run(name: &str, args: serde_json::Value) -> serde_json::Value {
+    functions::call(name, &args).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn surface_with(data: serde_json::Value) -> Surface {
+    let mut surface = Surface::new("s");
+    surface.set_data("/", data).unwrap();
+    surface
+}
+
+#[test]
+fn fr_l43_a3_fn_required() {
+    assert_eq!(run("required", json!({"value": ""})), valid(false));
+    assert_eq!(run("required", json!({"value": null})), valid(false));
+    assert_eq!(run("required", json!({"value": []})), valid(false));
+    assert_eq!(run("required", json!({"value": "  "})), valid(true));
+    assert_eq!(run("required", json!({"value": 0})), valid(true));
+    assert_eq!(run("required", json!({"value": {}})), valid(true));
+}
+
+#[test]
+fn fr_l43_a3_fn_regex_dialect() {
+    assert_eq!(run("regex", json!({"value": "abc", "pattern": "^a.c$"})), valid(true));
+    // `.` leaves out line terminators, `\d` is ASCII only, `$` is the very end.
+    assert_eq!(run("regex", json!({"value": "a\nc", "pattern": "^a.c$"})), valid(false));
+    assert_eq!(run("regex", json!({"value": "\u{663}", "pattern": "^\\d$"})), valid(false));
+    assert_eq!(run("regex", json!({"value": "3", "pattern": "^\\d$"})), valid(true));
+    assert_eq!(run("regex", json!({"value": "ab\n", "pattern": "b$"})), valid(false));
+    assert_eq!(run("regex", json!({"value": "a b", "pattern": "\\bb"})), valid(true));
+    assert_eq!(run("regex", json!({"value": "x/y", "pattern": "^x\\/y$"})), valid(true));
+    assert_eq!(run("regex", json!({"value": "a@b.co", "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"})), valid(true));
+    assert_eq!(run("regex", json!({"value": null, "pattern": "a"})), valid(false));
+    for bad in [
+        "(a)\\1", "\\k<n>", "(?<=a)b", "(?<n>a)", "\\p{L}", "(?i)a", "\\cA", "\\01", "[]",
+        "(a+)+", "(ab|ac)*", "\\d+\\d+", "(",
+    ] {
+        assert!(functions::call("regex", &json!({"value": "a", "pattern": bad})).is_err(), "{bad}");
+    }
+    assert!(functions::call("regex", &json!({"value": "a", "pattern": "a".repeat(257)})).is_err());
+    // A value over the cap is invalid without the pattern being looked at.
+    assert_eq!(run("regex", json!({"value": "a".repeat(4097), "pattern": "("})), valid(false));
+}
+
+#[test]
+fn fr_l43_a3_fn_length() {
+    assert_eq!(run("length", json!({"value": "h\u{e9}llo", "min": 5, "max": 5})), valid(true));
+    assert_eq!(run("length", json!({"value": "ab", "min": 3})), valid(false));
+    assert_eq!(run("length", json!({"value": "abcd", "max": 3})), valid(false));
+    assert!(functions::call("length", &json!({"value": "ab"})).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_numeric() {
+    assert_eq!(run("numeric", json!({"value": "12.5", "min": 10, "max": 20})), valid(true));
+    assert_eq!(run("numeric", json!({"value": 5, "max": 4})), valid(false));
+    assert_eq!(run("numeric", json!({"value": "abc", "min": 0})), valid(false));
+    assert_eq!(run("numeric", json!({"value": "", "min": 0})), valid(false));
+    assert!(functions::call("numeric", &json!({"value": 1})).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_email() {
+    assert_eq!(run("email", json!({"value": "a@b.co"})), valid(true));
+    assert_eq!(run("email", json!({"value": "a@b"})), valid(false));
+    assert_eq!(run("email", json!({"value": "a b@c.d"})), valid(false));
+    assert_eq!(run("email", json!({"value": "a@@b.c"})), valid(false));
+    assert_eq!(run("email", json!({"value": null})), valid(false));
+}
+
+#[test]
+fn fr_l43_a3_fn_format_string() {
+    let surface = surface_with(json!({"user": {"name": "Ada", "n": 3}, "d": "2026-01-16"}));
+    let template = "Hi ${/user/name}, ${n} items, \\${x} ${formatNumber(value: 1234.5, decimals: 2)} \
+                    ${'q'} ${formatDate(value: ${/d}, format: 'yyyy')}";
+    let call = json!({"@call": "formatString", "args": {"value": template}});
+    assert_eq!(
+        surface.resolve(&call, Some("/user")).unwrap(),
+        json!("Hi Ada, 3 items, ${x} 1,234.50 q 2026")
+    );
+    let broken = json!({"@call": "formatString", "args": {"value": "${/user/name"}});
+    assert!(surface.resolve(&broken, None).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_format_number() {
+    assert_eq!(run("formatNumber", json!({"value": 1234567.891})), json!("1,234,567.891"));
+    assert_eq!(run("formatNumber", json!({"value": 1000})), json!("1,000"));
+    assert_eq!(run("formatNumber", json!({"value": 1234.4, "decimals": 0, "grouping": false})), json!("1234"));
+    assert_eq!(run("formatNumber", json!({"value": -1234.5, "decimals": 1})), json!("-1,234.5"));
+    assert_eq!(run("formatNumber", json!({"value": "12"})), json!("12"));
+    assert!(functions::call("formatNumber", &json!({"value": "x"})).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_format_currency() {
+    assert_eq!(run("formatCurrency", json!({"value": 1234.5, "currency": "USD"})), json!("$1,234.50"));
+    assert_eq!(run("formatCurrency", json!({"value": -5, "currency": "eur"})), json!("-\u{20ac}5.00"));
+    assert_eq!(run("formatCurrency", json!({"value": 1234, "currency": "KRW"})), json!("\u{20a9}1,234"));
+    assert_eq!(run("formatCurrency", json!({"value": 2, "currency": "CHF"})), json!("CHF\u{a0}2.00"));
+    assert!(functions::call("formatCurrency", &json!({"value": 2, "currency": "US"})).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_format_date() {
+    let when = "2026-01-16T14:05:09";
+    assert_eq!(
+        run("formatDate", json!({"value": when, "format": "EEEE, d MMMM yyyy 'at' h:mm a"})),
+        json!("Friday, 16 January 2026 at 2:05 PM")
+    );
+    assert_eq!(
+        run("formatDate", json!({"value": when, "format": "yy-MM-dd HH:mm:ss E MMM ''"})),
+        json!("26-01-16 14:05:09 Fri Jan '")
+    );
+    assert_eq!(run("formatDate", json!({"value": "2026-01-16", "format": "M/d"})), json!("1/16"));
+    let ms = 1_768_572_309_000_i64;
+    let local = chrono::DateTime::from_timestamp_millis(ms).unwrap().with_timezone(&chrono::Local);
+    assert_eq!(
+        run("formatDate", json!({"value": ms, "format": "yyyy-MM-dd HH:mm"})),
+        json!(local.format("%Y-%m-%d %H:%M").to_string())
+    );
+    assert!(functions::call("formatDate", &json!({"value": when, "format": "Q"})).is_err());
+    assert!(functions::call("formatDate", &json!({"value": "nope", "format": "d"})).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_pluralize() {
+    let forms = |n: i64| json!({"value": n, "one": "item", "other": "items"});
+    assert_eq!(run("pluralize", forms(1)), json!("item"));
+    assert_eq!(run("pluralize", forms(0)), json!("items"));
+    assert_eq!(run("pluralize", forms(2)), json!("items"));
+    assert_eq!(run("pluralize", json!({"value": 1, "other": "things"})), json!("things"));
+    assert!(functions::call("pluralize", &json!({"value": 2, "one": "x"})).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_open_url() {
+    // Never while drawing; only from a press, and only to http or https.
+    assert!(functions::call("openUrl", &json!({"url": "https://example.com"})).is_err());
+    let block = r#"{"version":"1.0","createSurface":{"surfaceId":"s","dataModel":{"u":"https://example.com/x"},"components":[{"id":"root","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":{"@path":"/u"}}}}},{"id":"t","component":"Text","text":"Go"},{"id":"bad","component":"Button","child":"t","action":{"functionCall":{"@call":"openUrl","args":{"url":"javascript:alert(1)"}}}}]}}"#;
+    let mut store = SurfaceStore::new();
+    store.apply_block(block).unwrap();
+    let surface = store.get("s").unwrap();
+    assert_eq!(surface.press("root", None, "t").unwrap(), Press::OpenUrl("https://example.com/x".into()));
+    assert!(surface.press("bad", None, "t").is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_and_or_not() {
+    assert_eq!(run("and", json!({"values": [true, {"valid": true}]})), json!(true));
+    assert_eq!(run("and", json!({"values": [true, "false"]})), json!(false));
+    assert_eq!(run("or", json!({"values": [false, 1]})), json!(true));
+    assert_eq!(run("or", json!({"values": [false, "yes"]})), json!(false));
+    assert!(functions::call("or", &json!({"values": [true]})).is_err());
+    assert_eq!(run("not", json!({"value": {"valid": false}})), json!(true));
+    assert_eq!(run("not", json!({"value": "TRUE"})), json!(false));
+}
+
+#[test]
+fn fr_l43_a3_fn_index() {
+    let surface = surface_with(json!({}));
+    let call = json!({"@call": "@index", "args": {"offset": 1}});
+    assert_eq!(surface.resolve(&call, Some("/items/2")).unwrap(), json!(3));
+    assert_eq!(surface.resolve(&json!({"@call": "@index"}), Some("/items/0")).unwrap(), json!(0));
+    assert!(surface.resolve(&call, None).is_err());
+}
+
+#[test]
+fn fr_l43_a3_fn_coercion_and_combined_checks() {
+    for (value, want) in [
+        (json!(true), true),
+        (json!({"valid": true}), true),
+        (json!("TrUe"), true),
+        (json!("hello"), false),
+        (json!(0), false),
+        (json!(2.5), true),
+        (json!(null), false),
+        (json!({"a": 1}), false),
+        (json!([1]), false),
+    ] {
+        assert_eq!(functions::coerce_bool(&value), want, "{value}");
+    }
+    let block = r#"{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"TextField","value":{"@path":"/a"},"@checks":[{"condition":{"@call":"and","args":{"values":[{"@call":"required","args":{"value":{"@path":"/a"}}},{"@call":"numeric","args":{"value":{"@path":"/a"},"min":1}}]}},"message":"Need a positive number"}]}]}}"#;
+    let mut store = SurfaceStore::new();
+    store.apply_block(block).unwrap();
+    let surface = store.get_mut("s").unwrap();
+    assert_eq!(surface.run_checks("root", None).unwrap(), ["Need a positive number"]);
+    surface.set_data("/a", json!("4")).unwrap();
+    assert!(surface.run_checks("root", None).unwrap().is_empty());
+    assert!(surface.resolve_bool(&json!({"@call": "required", "args": {"value": "x"}}), None).unwrap());
+}
+
+// A4: the action message matches the renderer-to-agent schema.
+
+#[test]
+fn fr_l43_a4_action_has_only_version_and_action_and_the_data_model_rides_beside_it() {
+    let block = r#"{"version":"1.0","createSurface":{"surfaceId":"s","sendDataModel":true,"dataModel":{"name":"Ada"},"components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","userMessage":{"@path":"/name"}}}},{"id":"t","component":"Text","text":"Go"}]}}"#;
+    let mut store = SurfaceStore::new();
+    store.apply_block(block).unwrap();
+    let surface = store.get("s").unwrap();
+    let action = surface.action("root", None, "2026-12-04T10:00:00Z").unwrap();
+    assert_eq!(
+        action,
+        json!({"version": "1.0", "action": {
+            "name": "go", "surfaceId": "s", "sourceComponentId": "root",
+            "timestamp": "2026-12-04T10:00:00Z", "userMessage": "Ada", "context": {}
+        }})
+    );
+    assert_eq!(
+        surface.renderer_data_model(),
+        Some(json!({"version": "1.0", "surfaces": {"s": {"name": "Ada"}}}))
+    );
+    assert_eq!(surface.press("root", None, "2026-12-04T10:00:00Z").unwrap(), Press::Send(action));
+    assert_eq!(store.get("s").map(|s| s.id.as_str()), Some("s"));
+    let quiet = form_store();
+    assert_eq!(quiet.get("form").unwrap().renderer_data_model(), None);
 }

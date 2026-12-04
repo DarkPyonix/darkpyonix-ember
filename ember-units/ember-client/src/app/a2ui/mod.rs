@@ -5,6 +5,8 @@
 //! message per line or one JSON array. This module is the host-side core:
 //!
 //! - [`message`]: the message and component types, and parsing a block body.
+//! - [`functions`]: the basic catalog's client functions, the `regex` dialect and the
+//!   boolean coercion.
 //! - [`pointer`]: JSON Pointer get and set on the data model.
 //! - [`store`]: the surfaces of one conversation, bindings, client functions, checks, actions
 //!   and the person's structure edit.
@@ -14,6 +16,7 @@
 //! Nothing here crosses the renderer boundary, so plain `serde_json` values are fine.
 
 pub mod fence;
+pub mod functions;
 pub mod message;
 pub mod pointer;
 pub mod store;
@@ -23,7 +26,7 @@ mod tests;
 
 pub use fence::{BlockError, a2ui_blocks, is_a2ui_lang, rebuild_surfaces};
 pub use message::{Children, Component, ComponentKind, Message, parse_block, parse_message};
-pub use store::{Surface, SurfaceStore, validate_components};
+pub use store::{Press, Surface, SurfaceStore, validate_components};
 
 use std::fmt;
 

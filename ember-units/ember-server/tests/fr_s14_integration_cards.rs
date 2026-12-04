@@ -41,7 +41,7 @@ fn router(db: &std::path::Path, provisioned: &str) -> (Router, String) {
     let config = Provisioning::from_json(provisioned).unwrap();
     (
         auth::protect_with_owner(
-            tools::router_with_integrations(store, mcp, config),
+            tools::router_with_integrations(store, mcp, Arc::new(config)),
             auth,
             owner,
         ),

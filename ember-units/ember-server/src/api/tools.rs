@@ -16,7 +16,9 @@ use serde_json::json;
 use crate::mcp::{McpError, McpRegistry};
 use crate::store::Store;
 
-use super::integration_cards::{self, Integration, Metrics, Provisioning, RegisteredIntegration};
+use super::integration_cards::{
+    self, slack, Integration, Metrics, Provider, Provisioning, RegisteredIntegration,
+};
 
 pub(crate) mod access;
 pub mod server_cli;
@@ -126,20 +128,13 @@ pub fn router(store: Arc<Store>, mcp: Arc<McpRegistry>) -> Router {
     router_with_integrations(
         store,
         mcp,
-        Provisioning::from_json("{}").expect("default provider configuration"),
+        Arc::new(Provisioning::from_json("{}").expect("default provider configuration")),
     )
 }
 
+/// The Tools router over provider connections that background tasks share: the Gmail weekly
+/// summary (FR-S14g) and the Slack Socket Mode bridge (FR-S14c).
 pub fn router_with_integrations(
-    store: Arc<Store>,
-    mcp: Arc<McpRegistry>,
-    provisioning: Provisioning,
-) -> Router {
-    router_with_shared_integrations(store, mcp, Arc::new(provisioning))
-}
-
-/// The same router over provider connections that a background task also uses (FR-S14g).
-pub fn router_with_shared_integrations(
     store: Arc<Store>,
     mcp: Arc<McpRegistry>,
     integrations: Arc<Provisioning>,
@@ -292,16 +287,30 @@ async fn integration_metrics(
     State(tools): State<Tools>,
     Path(id): Path<String>,
 ) -> Result<Json<Metrics>, ApiError> {
-    let entry = integration_cards::get(&tools.store.conn(), &id)
-        .map_err(storage_error)?
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
-    // Read before taking the connection: the preferences read the store themselves.
+    // Read before the store lock below is taken: the preferences read the store themselves. The
+    // owner's time zone bounds the Slack counts (last 7 days, FR-S14c) and the Gmail summary
+    // schedule (FR-S14g).
     let time_zone = crate::owner::preferences::effective(&tools.store).time_zone;
-    let summary = tools
-        .integrations
-        .summary_card(&tools.store.conn(), &entry, time_zone, chrono::Utc::now())
-        .map_err(storage_error)?;
-    Ok(Json(tools.integrations.metrics(entry).await.with_summary(summary)))
+    let now = chrono::Utc::now();
+    let since = slack::window_start(now, time_zone);
+    let (entry, activity, summary) = {
+        let conn = tools.store.conn();
+        let entry = integration_cards::get(&conn, &id)
+            .map_err(storage_error)?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+        // Ember's own record of what it did through this connection (FR-S14c).
+        let activity = match entry.provider {
+            Provider::Slack => Some(slack::activity(&conn, &entry.connection, since).map_err(storage_error)?),
+            _ => None,
+        };
+        let summary = tools.integrations.summary_card(&conn, &entry, time_zone, now).map_err(storage_error)?;
+        (entry, activity, summary)
+    };
+    let metrics = tools.integrations.metrics(entry).await.with_summary(summary);
+    Ok(Json(match activity {
+        Some(activity) => metrics.with_slack_activity(activity),
+        None => metrics,
+    }))
 }
 
 async fn update_access(

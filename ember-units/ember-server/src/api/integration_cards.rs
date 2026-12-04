@@ -5,13 +5,19 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
+use reqwest::Url;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 mod providers;
 pub(crate) use providers::gmail_summary::MIGRATION as GMAIL_SUMMARY_MIGRATION;
+pub mod slack;
 pub(super) use providers::{Metrics, Provider};
+
+/// The Slack Web API every Slack connection talks to unless [`Provisioning::with_slack_api`] says
+/// otherwise.
+const SLACK_API: &str = "https://slack.com/api/";
 
 pub(crate) const MIGRATION: &str = "
 CREATE TABLE tool_integrations (
@@ -35,6 +41,7 @@ pub fn spawn_weekly_summaries(
 pub struct Provisioning {
     connections: BTreeMap<String, providers::ProvisionedConnection>,
     http: reqwest::Client,
+    slack_api: Url,
 }
 
 impl Provisioning {
@@ -69,7 +76,19 @@ impl Provisioning {
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(10))
             .build()?;
-        Ok(Self { connections, http })
+        Ok(Self {
+            connections,
+            http,
+            slack_api: Url::parse(SLACK_API)?,
+        })
+    }
+
+    /// Send every Slack Web API call to `base` (it ends in `/`, like `https://slack.com/api/`).
+    pub fn with_slack_api(self, base: Url) -> Self {
+        Self {
+            slack_api: base,
+            ..self
+        }
     }
 
     pub(super) fn contains(&self, alias: &str, provider: Provider) -> bool {
@@ -81,7 +100,7 @@ impl Provisioning {
     pub(super) async fn metrics(&self, row: RegisteredIntegration) -> Metrics {
         match self.connections.get(&row.connection) {
             Some(connection) if connection.provider() == row.provider => {
-                providers::metrics(&self.http, connection).await
+                providers::metrics(&self.http, &self.slack_api, connection).await
             }
             _ => Metrics::disconnected(row.provider),
         }

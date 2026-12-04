@@ -7,6 +7,7 @@ use crate::editor_conn::debug::DapMessage;
 use crate::editor_conn::exthost;
 use crate::editor_conn::rpc::Reply;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use super::{is_missing_file, Effect, Pending, ReadPurpose, SessionCore, SessionUpdate, Token};
 use crate::editor::debugger::hover::{provided_expression, NOT_AVAILABLE};
@@ -40,7 +41,14 @@ impl SessionCore {
             self.settings.as_ref().and_then(|s| s.value("debug.onTaskErrors", None)).as_ref(),
         );
         let error_markers = self.diagnostics.error_count(2);
-        Env { active_file, on_task_errors, error_markers }
+        let task_variables = self.task_variables.clone();
+        Env { active_file, on_task_errors, error_markers, task_variables }
+    }
+
+    /// The values of `${taskVar:<name>}` the window's tasks captured (FR-L31.42), for the launch
+    /// configurations that start from now on.
+    pub(super) fn on_task_variables(&mut self, variables: BTreeMap<String, String>) {
+        self.task_variables = variables;
     }
 
     /// The problems a task's problem matchers found (FR-L31.42): `$changeMany` of `owner`, from the

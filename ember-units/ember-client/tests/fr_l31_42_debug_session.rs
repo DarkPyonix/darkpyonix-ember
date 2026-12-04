@@ -2250,3 +2250,129 @@ fn fr_l31_42_an_automatic_restart_runs_no_tasks_and_passes_restart_on() {
     let labels: Vec<String> = rig.task_runs().into_iter().map(|(l, _)| l).collect();
     assert_eq!(labels, ["build", "cleanup"], "only the ended adapter's postDebugTask");
 }
+
+// `${taskVar:<name>}` in a launch configuration reads what the window's tasks captured
+// (`terminalTaskSystem._registerCapturedVariables`); a name no task captured stays as written.
+#[test]
+fn fr_l31_42_a_launch_configuration_reads_a_captured_task_variable() {
+    let mut rig = Rig::fixture();
+    let variables = std::collections::BTreeMap::from([("port".to_owned(), "5678".to_owned())]);
+    rig.feed(Input::TaskVariables { variables });
+    rig.debug(DebugRequest::Start {
+        selector: ConfigSelector::Config(json!({
+            "name": "Attach",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "/w/main.py",
+            "args": ["--port=${taskVar:port}", "${taskVar:host}"],
+        })),
+        no_debug: false,
+    });
+    let started = rig.calls_of("$startDASession");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0][1]["configuration"]["args"], json!(["--port=5678", "${taskVar:host}"]));
+}
+
+// `debugSession.ts` `onDidTerminateDebugee`: a restart the adapter asks for goes through
+// `restartSession`, which sends an adapter with `supportsRestartRequest` the `restart` request
+// with the configuration, runs no tasks, and keeps the session.
+#[test]
+fn fr_l31_42_an_automatic_restart_sends_the_restart_request_when_the_adapter_supports_it() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    start_with_restart_tasks(&mut rig);
+    let first = rig.session_id();
+    rig.adapter_says(1, event("terminated", json!({"restart": {"port": 5678}})));
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["program"], "/w/main.py");
+    assert!(!rig.dap_commands().contains(&"disconnect".to_owned()));
+    assert_eq!(rig.calls_of("$startDASession").len(), 1, "no second session");
+    assert_eq!(rig.session_id(), first, "the same session goes on");
+    let labels: Vec<String> = rig.task_runs().into_iter().map(|(l, _)| l).collect();
+    assert_eq!(labels, ["build"], "no restart tasks");
+}
+
+/// Start the Python configuration, then a child of it through `$startDebugging` with
+/// `lifecycleManagedByParent` as given; returns the parent's and the child's ids.
+fn start_child(rig: &mut Rig, managed: bool) -> (String, String) {
+    rig.start_python();
+    let parent = rig.session_id();
+    let config = json!({"name": "child", "type": "debugpy", "request": "launch", "program": "/w/child.py"});
+    let options = json!({"parentSessionID": parent, "lifecycleManagedByParent": managed});
+    rig.ext("$startDebugging", vec![Value::Null, config, options]);
+    let live = live_sessions(rig);
+    assert_eq!(live.len(), 2, "{live:?}");
+    let child = live.iter().find(|s| s.id != parent).expect("the child").id.clone();
+    (parent, child)
+}
+
+// `debugSession.restart`: a child whose lifecycle its parent manages restarts its parent, which
+// the parent's adapter is sent with the parent's configuration.
+#[test]
+fn fr_l31_42_a_child_managed_by_its_parent_restarts_through_the_parent() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    let (parent, child) = start_child(&mut rig, true);
+    rig.debug(DebugRequest::Restart { session: child.clone() });
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["name"], "Python: Current File");
+    assert_eq!(restart["arguments"]["arguments"]["__sessionId"], json!(parent));
+    assert_eq!(live_sessions(&rig).len(), 2, "both sessions go on");
+
+    // A child that manages its own lifecycle restarts itself.
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    let (_, child) = start_child(&mut rig, false);
+    rig.debug(DebugRequest::Restart { session: child.clone() });
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["__sessionId"], json!(child));
+}
+
+// `restartSession` without `supportsRestartRequest`: `terminate(true)` of the child ends its
+// parent, and the child's configuration starts again.
+#[test]
+fn fr_l31_42_a_child_managed_by_its_parent_without_the_restart_request_stops_the_parent_and_starts_again(
+) {
+    let mut rig = Rig::fixture();
+    let (parent, child) = start_child(&mut rig, true);
+    rig.debug(DebugRequest::Restart { session: child.clone() });
+    let first = rig
+        .dap
+        .iter()
+        .find(|m| m["command"] == "disconnect")
+        .cloned()
+        .expect("a disconnect");
+    assert_eq!(first["arguments"]["restart"], true);
+    let live = live_sessions(&rig);
+    assert!(live.iter().all(|s| s.id != parent && s.id != child), "{live:?}");
+    let started = rig.calls_of("$startDASession");
+    assert_eq!(started.len(), 3, "the child started again");
+    assert_eq!(started[2][1]["configuration"]["program"], "/w/child.py");
+    assert_eq!(started[2][1]["parent"], json!(parent));
+}
+
+// `debugSession.terminate`: stopping a child whose lifecycle its parent manages stops the parent,
+// and the child ends with it; a child that manages its own lifecycle stops alone.
+#[test]
+fn fr_l31_42_stopping_a_child_managed_by_its_parent_stops_the_parent() {
+    let mut rig = Rig::fixture();
+    let (_, child) = start_child(&mut rig, true);
+    rig.debug(DebugRequest::Stop { session: Some(child) });
+    assert_eq!(disconnects(&rig), 2);
+    assert!(live_sessions(&rig).is_empty(), "{:?}", rig.sessions());
+
+    // An extension's `$stopDebugging` of the child goes the same way, and is answered.
+    let mut rig = Rig::fixture();
+    let (_, child) = start_child(&mut rig, true);
+    let req = rig.ext("$stopDebugging", vec![json!(child)]);
+    assert!(live_sessions(&rig).is_empty(), "{:?}", rig.sessions());
+    assert!(rig.response(req).is_ok());
+
+    let mut rig = Rig::fixture();
+    let (parent, child) = start_child(&mut rig, false);
+    rig.debug(DebugRequest::Stop { session: Some(child) });
+    assert_eq!(disconnects(&rig), 1);
+    let live = live_sessions(&rig);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, parent);
+}

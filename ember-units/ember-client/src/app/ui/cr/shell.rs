@@ -1120,6 +1120,8 @@ fn screen() {
 /// in this process (FR-L31); on Android the shell, or the newest editor in its place.
 #[Composable]
 pub fn ShellRoot() {
+    // Push pauses in the background and the transport saves power with the device (FR-L36).
+    crate::app::lifecycle::LifecycleEffects();
     let editor: fn() -> dioxus_compose::Element = crate::app::ui::editor_workbench::view::EditorRoot;
     if MULTI_WINDOW {
         ShellWindows(screen, editor);

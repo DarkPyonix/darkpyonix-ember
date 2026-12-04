@@ -2,8 +2,9 @@
 //! (`android/MainActivity.kt`) owns the process and the frame loop, loads this crate's cdylib,
 //! and the toolkit's `JNI_OnLoad` calls the entry point declared here.
 //!
-//! Only the entry, the paths and the battery saver are platform code; back is the toolkit's
-//! `BackRequested` ([`crate::app::ui::back`]). The toolkit's macro decides where the entry is
+//! Only the entry and the paths are platform code; back is the toolkit's `BackRequested`
+//! ([`crate::app::ui::back`]), and the lifecycle and the battery saver are the toolkit's
+//! `use_app_lifecycle` and `use_power_mode` ([`crate::app::lifecycle`]). The toolkit's macro decides where the entry is
 //! exported, so this file has no OS condition of its own (SPEC `FR-D3`). The Activity sets `EMBER_DATA_DIR`
 //! to the application's files directory before it loads the library, and in a debuggable
 //! build copies the launching intent's `EMBER_*` string extras into the environment, so the
@@ -40,19 +41,6 @@ pub mod entry {
         let pref = shell::requested().unwrap_or_else(|| services().initial_prefs.theme);
         shell::launch_parts(pref)
     }
-
-    /// `MainActivity.emberPowerSave(on)`: the device started or stopped saving power
-    /// (`PowerManager.isPowerSaveMode`, #229). JNI `jboolean` is one byte.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_dioxus_main_MainActivity_emberPowerSave(
-        _env: *mut std::ffi::c_void,
-        _this: *mut std::ffi::c_void,
-        on: u8,
-    ) {
-        if let Some(s) = crate::app::services::try_services() {
-            s.client.set_device_saves_power(on != 0);
-        }
-    }
 }
 
 /// The entry the toolkit's `JNI_OnLoad` calls (what `compose_rust::android_application!`
@@ -88,17 +76,6 @@ mod tests {
             c,
             AppConfig::from_values(Some("http://mini.local:8740".into()), Some(PathBuf::from("/f")), None)
         );
-    }
-
-    /// #229: the Activity reports Android's battery saver at start and on every change, and
-    /// stops listening when it goes.
-    #[test]
-    fn the_activity_reports_the_battery_saver() {
-        let activity = include_str!("../../android/MainActivity.kt");
-        assert!(activity.contains("private external fun emberPowerSave(on: Boolean)"));
-        assert!(activity.contains("PowerManager.ACTION_POWER_SAVE_MODE_CHANGED"));
-        assert!(activity.contains("emberPowerSave(power.isPowerSaveMode)"));
-        assert!(activity.contains("unregisterReceiver(powerSaveReceiver)"));
     }
 
     #[test]

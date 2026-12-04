@@ -2998,8 +2998,16 @@ impl DebugState {
             }
             "terminated" => {
                 // `restart` asks for an automatic restart (`restartSession(session, restartData)`):
-                // no tasks run, and the value reaches the next `launch` or `attach` as
+                // no tasks run. An adapter with `supportsRestartRequest` is sent `restart` (through
+                // the parent that manages the session's lifecycle) and the session goes on; any
+                // other session stops, and the value reaches the next `launch` or `attach` as
                 // `__restart`, uninterpreted, as the protocol says.
+                let asks = body.get("restart").is_some_and(|r| !r.is_null() && *r != Value::Bool(false));
+                if asks && self.sessions[i].da_started && self.sessions[i].cap("supportsRestartRequest") {
+                    let session = self.lifecycle_owner(sid);
+                    self.chain_then(ChainThen::RestartRequest { session }, out);
+                    return;
+                }
                 let restart = body.get("restart").filter(|r| !r.is_null() && **r != Value::Bool(false)).map(|r| {
                     let mut config = self.sessions[i].unresolved.clone();
                     if let Some(target) = config.as_object_mut() {

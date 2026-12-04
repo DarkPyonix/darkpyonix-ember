@@ -2129,6 +2129,25 @@ fn fr_l31_42_an_automatic_restart_runs_no_tasks_and_passes_restart_on() {
     assert_eq!(labels, ["build", "cleanup"], "only the ended adapter's postDebugTask");
 }
 
+// `debugSession.ts` `onDidTerminateDebugee`: a restart the adapter asks for goes through
+// `restartSession`, which sends an adapter with `supportsRestartRequest` the `restart` request
+// with the configuration, runs no tasks, and keeps the session.
+#[test]
+fn fr_l31_42_an_automatic_restart_sends_the_restart_request_when_the_adapter_supports_it() {
+    let mut rig = Rig::fixture();
+    rig.adapter.caps = json!({"supportsRestartRequest": true});
+    start_with_restart_tasks(&mut rig);
+    let first = rig.session_id();
+    rig.adapter_says(1, event("terminated", json!({"restart": {"port": 5678}})));
+    let restart = rig.dap_request("restart");
+    assert_eq!(restart["arguments"]["arguments"]["program"], "/w/main.py");
+    assert!(!rig.dap_commands().contains(&"disconnect".to_owned()));
+    assert_eq!(rig.calls_of("$startDASession").len(), 1, "no second session");
+    assert_eq!(rig.session_id(), first, "the same session goes on");
+    let labels: Vec<String> = rig.task_runs().into_iter().map(|(l, _)| l).collect();
+    assert_eq!(labels, ["build"], "no restart tasks");
+}
+
 /// Start the Python configuration, then a child of it through `$startDebugging` with
 /// `lifecycleManagedByParent` as given; returns the parent's and the child's ids.
 fn start_child(rig: &mut Rig, managed: bool) -> (String, String) {

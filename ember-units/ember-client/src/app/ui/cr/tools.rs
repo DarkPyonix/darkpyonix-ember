@@ -30,8 +30,8 @@
 //! Capture hooks (debug and release alike, read once at mount): `EMBER_CR_ROUTE=tools` opens the
 //! screen; `EMBER_CR_TOOLS_FILTER=int|mcp|cli` picks a kind; `EMBER_CR_TOOLS_SHEET=int:github`
 //! (or `mcp:playwright`, `cli:gh`) opens that tool's access sheet; `EMBER_CR_TOOLS_READONLY=1`
-//! shows what another member sees; `EMBER_CR_GITHUB=ok|warn|off` picks the GitHub card's sample;
-//! `EMBER_CR_SESSION_TOOLS=1` opens the conversation's 도구 접근 sheet.
+//! shows what another member sees; `EMBER_CR_SESSION_TOOLS=1` opens the conversation's 도구 접근
+//! sheet.
 
 #![allow(non_snake_case)]
 
@@ -51,7 +51,7 @@ use super::theme::*;
 use crate::app::services::{run_shared, try_services};
 use crate::app::ui::coexist::{shared_ui, SharedUi};
 use crate::app::ui::github_card::{
-    github_sample_from_env, sample_header, CiResult, GithubCard, GithubPill, GithubState, CI_RULE_NOTE, CI_RULE_THEN,
+    CiResult, GithubCard, GithubPill, GithubState, CI_RULE_NOTE, CI_RULE_THEN,
     CI_RULE_WHEN, GITHUB_NAME,
 };
 use crate::app::ui::shell::NavMenu;
@@ -647,20 +647,17 @@ fn AccessButton(r: &ToolRow, sheet: MutableState<Option<SheetTarget>>) {
 // The GitHub card: the FR-L35 card, moved from the Home dashboard's 연동 area (FR-L38)
 // ---------------------------------------------------------------------------------------------
 
-/// The card's state: the capture hook's sample, or the live slot.
-fn github_card_state() -> (Option<GithubState>, bool) {
-    if let Some(hook_sample) = github_sample_from_env() {
-        return (Some(hook_sample), true);
-    }
+/// The card's state: the live slot, `None` until the server answered.
+fn github_card_state() -> Option<GithubState> {
     let fetched = try_services().map(|s| s.ui.live.github.get());
-    (fetched.and_then(|f| f.state().cloned()), false)
+    fetched.and_then(|f| f.state().cloned())
 }
 
 /// The GitHub integration: the wide card of `FR-L35` with the row's access in its foot.
 fn GithubRow(ui: &SharedUi, r: &ToolRow, dir: &Directory, sheet: MutableState<Option<SheetTarget>>) {
-    let (state, is_sample) = github_card_state();
+    let state = github_card_state();
     let card = GithubCard::from_state(state.as_ref());
-    IntFrame(card.tone == GithubPill::Off, || GithubCardBody(ui, &card, is_sample, Some((r, dir, sheet))));
+    IntFrame(card.tone == GithubPill::Off, || GithubCardBody(ui, &card, Some((r, dir, sheet))));
 }
 
 /// The GitHub card (FR-L35, #498, #621) in the mockup's `.int-card.int-wide`: the head (logo,
@@ -668,12 +665,11 @@ fn GithubRow(ui: &SharedUi, r: &ToolRow, dir: &Directory, sheet: MutableState<Op
 /// first repository with runs, the other repositories, the CI rule (`.int-rule`), and with
 /// `access` the access chips and the foot (접근 권한, and 규칙 opening 루틴, or 방법 보기 while it
 /// is not connected). The card reads `GET /api/integrations/github` through the live slot. Before
-/// the first answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. A
-/// capture sample's header carries (예시). No number is drawn that
-/// the server did not send.
-pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, is_sample: bool, access: Option<(&ToolRow, &Directory, MutableState<Option<SheetTarget>>)>) {
+/// the first answer, or when it failed, it says 준비 중입니다; a null number reads 알 수 없음. No
+/// number is drawn that the server did not send.
+pub fn GithubCardBody(ui: &SharedUi, card: &GithubCard, access: Option<(&ToolRow, &Directory, MutableState<Option<SheetTarget>>)>) {
     let p = ember_theme().palette;
-    let header_line = if is_sample { sample_header(&card.header_line) } else { card.header_line.clone() };
+    let header_line = card.header_line.clone();
     let guidance = remember(|| mutable_state_of(false));
     let tone = match card.tone {
         GithubPill::Soon => PillTone::Grey,
@@ -1415,28 +1411,28 @@ mod tests {
     #[Composable]
     fn github_ok() {
         let ui = remember(|| SharedUi::new(crate::app::prefs::Prefs::default()));
-        let s = crate::app::ui::github_card::sample_github_state(crate::app::ui::github_card::GithubSampleKind::Ok);
-        GithubCardBody(&ui, &GithubCard::from_state(Some(&s)), true, None);
+        let s = crate::app::ui::github_card::fixture_github_state(crate::app::ui::github_card::GithubFixtureKind::Ok);
+        GithubCardBody(&ui, &GithubCard::from_state(Some(&s)), None);
     }
 
     #[Composable]
     fn github_warn() {
         let ui = remember(|| SharedUi::new(crate::app::prefs::Prefs::default()));
-        let s = crate::app::ui::github_card::sample_github_state(crate::app::ui::github_card::GithubSampleKind::Warn);
-        GithubCardBody(&ui, &GithubCard::from_state(Some(&s)), true, None);
+        let s = crate::app::ui::github_card::fixture_github_state(crate::app::ui::github_card::GithubFixtureKind::Warn);
+        GithubCardBody(&ui, &GithubCard::from_state(Some(&s)), None);
     }
 
     #[Composable]
     fn github_off() {
         let ui = remember(|| SharedUi::new(crate::app::prefs::Prefs::default()));
-        let s = crate::app::ui::github_card::sample_github_state(crate::app::ui::github_card::GithubSampleKind::Off);
-        GithubCardBody(&ui, &GithubCard::from_state(Some(&s)), true, None);
+        let s = crate::app::ui::github_card::fixture_github_state(crate::app::ui::github_card::GithubFixtureKind::Off);
+        GithubCardBody(&ui, &GithubCard::from_state(Some(&s)), None);
     }
 
     #[Composable]
     fn github_none() {
         let ui = remember(|| SharedUi::new(crate::app::prefs::Prefs::default()));
-        GithubCardBody(&ui, &GithubCard::from_state(None), false, None);
+        GithubCardBody(&ui, &GithubCard::from_state(None), None);
     }
 
     #[test]
@@ -1444,9 +1440,11 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let ok = text_of(github_ok);
-        assert!(ok.contains("연결됨") && ok.contains("GitHub 연결됨 (예시)") && ok.contains("demo/ember"), "{ok}");
+        assert!(ok.contains("연결됨") && ok.contains("darkpyonix/ember"), "{ok}");
+        // The card shows what the server sent, with no mark of an example.
+        assert!(!ok.contains("(\u{c608}\u{c2dc})"), "{ok}");
         // The big numbers, the CI strip's line and 규칙 (mockup `.int-stats`, `.int-ci`).
-        for want in ["열린 PR", "CI 통과율", "86%", "최근 CI 4회 · demo/ember", "demo/notes", RULES] {
+        for want in ["열린 PR", "CI 통과율", "86%", "최근 CI 4회 · darkpyonix/ember", "darkpyonix/notes", RULES] {
             assert!(ok.contains(want), "{want}: {ok}");
         }
         assert!(!ok.contains("방법 보기"));
@@ -1645,8 +1643,12 @@ mod tests {
         // CI strip and rule row.
         let src = include_str!("tools.rs");
         let prod = src.split("#[cfg(test)]").next().unwrap();
-        for want in ["fn GithubCardBody(", "fn CiRuleRow(", "fn CiBar(", "GithubCard::from_state(", "sample_header(", "CiRuleRow();"] {
+        for want in ["fn GithubCardBody(", "fn CiRuleRow(", "fn CiBar(", "GithubCard::from_state(", "CiRuleRow();"] {
             assert!(prod.contains(want), "{want}");
+        }
+        // The card draws the server's answer only: no switch swaps in a made-up account.
+        for gone in ["EMBER_CR_GITHUB", "is_sample"] {
+            assert!(!prod.contains(gone), "{gone}");
         }
     }
 }

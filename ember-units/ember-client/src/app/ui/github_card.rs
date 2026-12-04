@@ -11,8 +11,6 @@ pub const GITHUB_NAME: &str = "GitHub";
 pub const GITHUB_NO_INFO: &str = "아직 정보가 없습니다";
 /// A value the server gave as null while GitHub is connected (FR-L35): asked, not known.
 pub const GITHUB_UNKNOWN: &str = "알 수 없음";
-/// Appended to the card header in the demo, whose numbers are a fixed sample (FR-L35).
-pub const GITHUB_SAMPLE_MARK: &str = "(예시)";
 pub const GITHUB_NO_ACTIVITY: &str = "연동이 만든 일이 아직 없습니다";
 pub const GITHUB_LOGIN_HINT: &str = "이 컴퓨터의 터미널에서 gh auth login을 실행하십시오";
 pub const GITHUB_INSTALL_HINT: &str = "gh를 설치하고 로그인하십시오";
@@ -21,8 +19,6 @@ pub const GITHUB_UNAVAILABLE_HINT: &str = "연결 상태를 확인할 수 없습
 pub const GITHUB_HOW: &str = "방법 보기";
 /// Minimum gap between two timer reads of the GitHub card (the server caches for 90 s).
 pub const GITHUB_MIN_GAP: Duration = Duration::from_secs(90);
-pub const GITHUB_SAMPLE_WARN_REASON: &str = "로그인이 만료되어 재인증이 필요합니다";
-pub const GITHUB_SAMPLE_OFF_REASON: &str = "gh에 로그인되어 있지 않습니다";
 /// Repositories listed on the card; the server may send more.
 pub const GITHUB_MAX_REPOS: usize = 3;
 /// CI cells per repository, newest first.
@@ -129,34 +125,25 @@ impl GithubFetch {
     }
 }
 
-/// The card header line in the demo: the sample is marked, never shown as real.
-pub fn sample_header(line: &str) -> String {
-    format!("{line} {GITHUB_SAMPLE_MARK}")
-}
+/// The `reason` the fixture states carry, as the server words it (tests and previews).
+#[cfg(any(test, compose_rust_preview))]
+pub const GITHUB_FIXTURE_WARN_REASON: &str = "로그인이 만료되어 재인증이 필요합니다";
+#[cfg(any(test, compose_rust_preview))]
+pub const GITHUB_FIXTURE_OFF_REASON: &str = "gh에 로그인되어 있지 않습니다";
 
-/// The sample GitHub card state selected by a capture hook (FR-L35, #621).
+/// The three states of a fixture GitHub card (tests and previews).
+#[cfg(any(test, compose_rust_preview))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GithubSampleKind {
+pub enum GithubFixtureKind {
     Ok,
     Warn,
     Off,
 }
 
-/// Pure parse of the `EMBER_CR_GITHUB` environment hook value.
-pub fn parse_github_sample_hook(value: Option<&str>, active: bool) -> Option<GithubSampleKind> {
-    if !active {
-        return None;
-    }
-    match value? {
-        "ok" | "on" => Some(GithubSampleKind::Ok),
-        "warn" => Some(GithubSampleKind::Warn),
-        "off" => Some(GithubSampleKind::Off),
-        _ => None,
-    }
-}
-
-/// The deterministic sample `GithubState` for capture hooks and demo mode (FR-L35, #621).
-pub fn sample_github_state(kind: GithubSampleKind) -> GithubState {
+/// A fixed `GithubState` the tests and the previews' fixture services draw the card with. The
+/// shipping app has no path to it: the card shows only what the server answered.
+#[cfg(any(test, compose_rust_preview))]
+pub fn fixture_github_state(kind: GithubFixtureKind) -> GithubState {
     let repo = |name: &str, branch: &str, prs, rev, ci: Vec<CiResult>| GithubRepo {
         name_with_owner: name.into(),
         default_branch: branch.into(),
@@ -166,61 +153,39 @@ pub fn sample_github_state(kind: GithubSampleKind) -> GithubState {
         error: None,
         capped: false,
     };
+    let repos = || {
+        vec![
+            repo("darkpyonix/ember", "develop", 4, 1, vec![CiResult::Success, CiResult::Success, CiResult::Failure, CiResult::Success]),
+            repo("darkpyonix/notes", "main", 1, 0, vec![CiResult::Success, CiResult::Success, CiResult::Success]),
+        ]
+    };
+    let totals = || GithubTotals { repos: Some(2), open_prs: Some(5), review_requested: Some(1), ci_pass_percent: Some(86.0) };
     match kind {
-        GithubSampleKind::Ok => GithubState {
+        GithubFixtureKind::Ok => GithubState {
             state: GithubConn::On,
             reason: None,
-            account: Some("데모 계정".into()),
-            repos: vec![
-                repo("demo/ember", "develop", 4, 1, vec![CiResult::Success, CiResult::Success, CiResult::Failure, CiResult::Success]),
-                repo("demo/notes", "main", 1, 0, vec![CiResult::Success, CiResult::Success, CiResult::Success]),
-            ],
-            totals: GithubTotals {
-                repos: Some(2),
-                open_prs: Some(5),
-                review_requested: Some(1),
-                ci_pass_percent: Some(86.0),
-            },
+            account: Some("darkpyonix".into()),
+            repos: repos(),
+            totals: totals(),
             checked_at: None,
         },
-        GithubSampleKind::Warn => GithubState {
+        GithubFixtureKind::Warn => GithubState {
             state: GithubConn::Warn,
-            reason: Some(GITHUB_SAMPLE_WARN_REASON.into()),
-            account: Some("데모 계정".into()),
-            repos: vec![
-                repo("demo/ember", "develop", 4, 1, vec![CiResult::Success, CiResult::Success, CiResult::Failure, CiResult::Success]),
-                repo("demo/notes", "main", 1, 0, vec![CiResult::Success, CiResult::Success, CiResult::Success]),
-            ],
-            totals: GithubTotals {
-                repos: Some(2),
-                open_prs: Some(5),
-                review_requested: Some(1),
-                ci_pass_percent: Some(86.0),
-            },
+            reason: Some(GITHUB_FIXTURE_WARN_REASON.into()),
+            account: Some("darkpyonix".into()),
+            repos: repos(),
+            totals: totals(),
             checked_at: None,
         },
-        GithubSampleKind::Off => GithubState {
+        GithubFixtureKind::Off => GithubState {
             state: GithubConn::Off,
-            reason: Some(GITHUB_SAMPLE_OFF_REASON.into()),
+            reason: Some(GITHUB_FIXTURE_OFF_REASON.into()),
             account: None,
             repos: Vec::new(),
             totals: GithubTotals::default(),
             checked_at: None,
         },
     }
-}
-
-/// Pure helper to resolve the sample state for captures and demo.
-pub fn github_sample_hook_with(value: Option<&str>, active: bool) -> Option<GithubState> {
-    parse_github_sample_hook(value, active).map(sample_github_state)
-}
-
-/// Read the `EMBER_CR_GITHUB` environment variable for capture hooks.
-pub fn github_sample_from_env() -> Option<GithubState> {
-    github_sample_hook_with(
-        std::env::var("EMBER_CR_GITHUB").ok().as_deref(),
-        cfg!(debug_assertions),
-    )
 }
 
 /// Whether to fetch the GitHub card (FR-L35, FR-G13, #621).
@@ -684,11 +649,6 @@ mod tests {
     }
 
     #[test]
-    fn fr_l35_github_sample_header_is_marked() {
-        assert_eq!(sample_header("GitHub 연결됨"), "GitHub 연결됨 (예시)");
-    }
-
-    #[test]
     fn fr_l35_github_fetch_force_on_mount_ignores_cooldown_while_timer_respects_gap() {
         let gap = Duration::from_secs(90);
         // Force on mount / shown again: always fetches at once, ignoring GITHUB_LAST age.
@@ -752,56 +712,41 @@ mod tests {
     }
 
     #[test]
-    fn fr_l35_github_sample_hook_selects_ok_warn_off_states() {
-        assert_eq!(parse_github_sample_hook(Some("ok"), true), Some(GithubSampleKind::Ok));
-        assert_eq!(parse_github_sample_hook(Some("on"), true), Some(GithubSampleKind::Ok));
-        assert_eq!(parse_github_sample_hook(Some("warn"), true), Some(GithubSampleKind::Warn));
-        assert_eq!(parse_github_sample_hook(Some("off"), true), Some(GithubSampleKind::Off));
-        assert_eq!(parse_github_sample_hook(Some("other"), true), None);
-        assert_eq!(parse_github_sample_hook(None, true), None);
-        assert_eq!(parse_github_sample_hook(Some("ok"), false), None);
-        assert_eq!(parse_github_sample_hook(Some("warn"), false), None);
-        assert!(github_sample_hook_with(Some("ok"), false).is_none());
-        assert!(github_sample_hook_with(Some("warn"), false).is_none());
-        assert!(github_sample_hook_with(Some("off"), false).is_none());
-
-        // Ok sample state: connected, numbers shown, no action note.
-        let ok = sample_github_state(GithubSampleKind::Ok);
+    fn fr_l35_github_card_maps_connected_relogin_and_off_states() {
+        // Connected: numbers shown, no action note.
+        let ok = fixture_github_state(GithubFixtureKind::Ok);
         assert_eq!(ok.state, GithubConn::On);
-        assert_eq!(ok.account.as_deref(), Some("데모 계정"));
+        assert_eq!(ok.account.as_deref(), Some("darkpyonix"));
         assert_eq!(ok.repos.len(), 2);
         let card_ok = GithubCard::from_state(Some(&ok));
         assert_eq!(card_ok.pill, "연결됨");
         assert_eq!(card_ok.tone, GithubPill::On);
         assert_eq!(card_ok.note, None);
         assert_eq!(card_ok.action, None);
-        assert_eq!(sample_header(&card_ok.header_line), "GitHub 연결됨 (예시)");
 
-        // Warn sample state: reauth needed, shows note and 방법 보기 action.
-        let warn = sample_github_state(GithubSampleKind::Warn);
+        // Needs a new login: shows the note and the 방법 보기 action.
+        let warn = fixture_github_state(GithubFixtureKind::Warn);
         assert_eq!(warn.state, GithubConn::Warn);
-        assert_eq!(warn.account.as_deref(), Some("데모 계정"));
+        assert_eq!(warn.account.as_deref(), Some("darkpyonix"));
         assert!(warn.reason.is_some());
         let card_warn = GithubCard::from_state(Some(&warn));
         assert_eq!(card_warn.pill, "재인증 필요");
         assert_eq!(card_warn.tone, GithubPill::Warn);
-        assert_eq!(card_warn.note.as_deref(), Some(GITHUB_SAMPLE_WARN_REASON));
+        assert_eq!(card_warn.note.as_deref(), Some(GITHUB_FIXTURE_WARN_REASON));
         assert_eq!(card_warn.action.as_ref().unwrap().label, "방법 보기");
-        assert_eq!(sample_header(&card_warn.header_line), "GitHub 재인증 필요 (예시)");
 
-        // Off sample state: not connected, no repos, kpis unread, shows note and guidance.
-        let off = sample_github_state(GithubSampleKind::Off);
+        // Not connected: no repos, numbers unread, the note and the guidance.
+        let off = fixture_github_state(GithubFixtureKind::Off);
         assert_eq!(off.state, GithubConn::Off);
         assert_eq!(off.account, None);
         assert!(off.repos.is_empty());
         let card_off = GithubCard::from_state(Some(&off));
         assert_eq!(card_off.pill, "연결 안 됨");
         assert_eq!(card_off.tone, GithubPill::Off);
-        assert_eq!(card_off.note.as_deref(), Some(GITHUB_SAMPLE_OFF_REASON));
+        assert_eq!(card_off.note.as_deref(), Some(GITHUB_FIXTURE_OFF_REASON));
         assert_eq!(card_off.action.as_ref().unwrap().label, "방법 보기");
         assert!(card_off.kpis.iter().all(|(_, v)| v == "아직 정보가 없습니다"));
         assert!(card_off.repos.is_empty());
-        assert_eq!(sample_header(&card_off.header_line), "GitHub 연결 안 됨 (예시)");
     }
 
     #[test]

@@ -1432,15 +1432,15 @@ mod tests {
 
     #[test]
     fn fr_l38_github_metrics_and_ci_strip_come_from_the_fr_l35_card() {
-        use crate::app::ui::github_card::{sample_github_state, GithubSampleKind};
-        let ok = GithubCard::from_state(Some(&sample_github_state(GithubSampleKind::Ok)));
+        use crate::app::ui::github_card::{fixture_github_state, GithubFixtureKind};
+        let ok = GithubCard::from_state(Some(&fixture_github_state(GithubFixtureKind::Ok)));
         let m = github_metrics(&ok);
         assert_eq!(m, vec![("열린 PR", "5".to_string()), ("리뷰 요청", "1".to_string()), ("CI 통과율", "86%".to_string())]);
-        let (runs, line) = ci_strip(&ok).expect("the sample has runs");
+        let (runs, line) = ci_strip(&ok).expect("the fixture has runs");
         assert_eq!(runs.len(), 4);
-        assert_eq!(line, "최근 CI 4회 · demo/ember");
+        assert_eq!(line, "최근 CI 4회 · darkpyonix/ember");
         // Not connected: no strip, and the numbers are words.
-        let off = GithubCard::from_state(Some(&sample_github_state(GithubSampleKind::Off)));
+        let off = GithubCard::from_state(Some(&fixture_github_state(GithubFixtureKind::Off)));
         assert!(ci_strip(&off).is_none());
         assert!(github_metrics(&off).iter().all(|(_, v)| !metric_is_number(v)));
         assert!(ci_strip(&GithubCard::from_state(None)).is_none());

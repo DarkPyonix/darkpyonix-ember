@@ -229,9 +229,6 @@ pub fn request_github_summary() {
     #[cfg(test)]
     GITHUB_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let s = services();
-    if crate::app::ui::github_card::github_sample_from_env().is_some() {
-        return;
-    }
     s.spawn(async move { fetch_github(services(), true).await });
 }
 
@@ -239,9 +236,6 @@ pub fn request_github_summary() {
 /// server cache time (90 s). When `force = true` (Tools opened or shown again), the fetch runs at once,
 /// ignoring the cooldown. A failed call keeps the last answer.
 async fn fetch_github(s: &'static Services, force: bool) {
-    if crate::app::ui::github_card::github_sample_from_env().is_some() {
-        return;
-    }
     {
         let mut last = GITHUB_LAST.lock().unwrap_or_else(|e| e.into_inner());
         // The card is on the Tools screen (FR-L38), so the timer reads it only while Tools is shown.

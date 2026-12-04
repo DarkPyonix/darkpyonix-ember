@@ -152,9 +152,9 @@ pub fn usage(now: i64) -> Vec<DailyUsage> {
 
 /// The 14-day token summary of `GET /api/usage/summary` for the demo, oldest day first, with
 /// sample numbers. The cost stays unknown, as on the server.
-/// The Home GitHub card's sample in the demo (FR-L35). The card marks it (예시).
+/// The GitHub card's connected fixture state (FR-L35).
 pub fn github_state() -> crate::app::ui::github_card::GithubState {
-    crate::app::ui::github_card::sample_github_state(crate::app::ui::github_card::GithubSampleKind::Ok)
+    crate::app::ui::github_card::fixture_github_state(crate::app::ui::github_card::GithubFixtureKind::Ok)
 }
 
 /// The Tools screen's catalog in the demo (FR-L38): the mockup's tools (`data.js`

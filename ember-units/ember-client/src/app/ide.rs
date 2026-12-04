@@ -339,6 +339,23 @@ pub fn vscode_window_open(key: &crate::app::open_windows::WindowKey) -> bool {
     vscode_windows().contains(key)
 }
 
+/// Claims `key` for a VS Code window about to open: true when no window of this process shows
+/// it yet, and it is then taken. The check and the claim hold one lock, so a reopen racing a
+/// pick opens one window, not two.
+pub fn claim_vscode_window(key: &crate::app::open_windows::WindowKey) -> bool {
+    let mut windows = vscode_windows();
+    if windows.contains(key) {
+        return false;
+    }
+    windows.push(key.clone());
+    true
+}
+
+/// Gives back the claim on `key`: its helper failed to start or its window ended.
+pub fn release_vscode_window(key: &crate::app::open_windows::WindowKey) {
+    vscode_windows().retain(|k| k != key);
+}
+
 /// Opens a VS Code launch in the `--vscode-window` helper and records the window (FR-P8 (3)),
 /// unless a window this process started already shows the same computer, project and folder.
 /// The helper is waited for only to know when the window is gone: the helper itself forgets the
@@ -347,18 +364,23 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
     use crate::app::open_windows;
     let entry = open_windows::WindowEntry::of_vscode(launch, open_windows::now_ms());
     let key = entry.key();
-    if vscode_window_open(&key) {
+    if !claim_vscode_window(&key) {
         tracing::info!(project = %key.project, folder = %key.folder, "the VS Code window is already open");
         return Ok(());
     }
-    let child = open_ide_relay(&relay)?;
-    vscode_windows().push(key.clone());
+    let child = match open_ide_relay(&relay) {
+        Ok(child) => child,
+        Err(e) => {
+            release_vscode_window(&key);
+            return Err(e);
+        }
+    };
     open_windows::record(entry);
     let watched = key.clone();
     let waiter = std::thread::Builder::new().name("vscode-window".into()).spawn(move || {
         let mut child = child;
         let status = child.wait();
-        vscode_windows().retain(|k| *k != watched);
+        release_vscode_window(&watched);
         match status {
             Ok(status) if closed_by_user(status.code()) => tracing::info!("the user closed the VS Code window"),
             Ok(status) => tracing::info!(%status, "the VS Code window ended without a user close; it stays recorded"),
@@ -367,7 +389,7 @@ pub fn open_vscode_launch(launch: &crate::core::api::VsCodeLaunch, relay: IdeRel
     });
     if let Err(e) = waiter {
         tracing::warn!("could not watch the VS Code window: {e}");
-        vscode_windows().retain(|k| *k != key);
+        release_vscode_window(&key);
     }
     Ok(())
 }

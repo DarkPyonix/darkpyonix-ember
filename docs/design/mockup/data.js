@@ -27,16 +27,16 @@ window.EMBER_DEMO = {
  ],
  week: {labels:["일","월","화","수","목","금","토"], c:[2.1,2.8,1.6,3.3,2.6,2.4,2.5], x:[0.9,1.4,1.5,0.8,1.3,1.6,1.1], g:[0.3,0.4,0.3,0.4,0.5,0.4,0.3]},
  sessions: [
-  {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
-   {k:"user", text:"Wire the shim into ember/proxy and make the integration test pass."},
+  {id:"s1", lead:true, role:"리더", title:"Wire shim into proxy", project:"ember", resumed:true, agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:9, pinned:true, msgs:[
+   {k:"user", text:"Wire the shim into ember-units/ember-server and make the integration test pass."},
    {k:"working", text:"1분 12초 동안 작업함"},
    {k:"agent", text:"프록시 진입점을 먼저 읽고, 기존 router 뒤에 shim 경로를 붙입니다."},
-   {k:"cmds", items:[{cmd:"rg -n \"Router::new\" ember/proxy/src", out:"ember/proxy/src/router.rs:41:    let app = Router::new().merge(ide);"},{cmd:"sed -n 1,80p ember/proxy/src/router.rs", out:"(80 lines)"},{cmd:"ls ember/proxy/src/shim", out:"mod.rs  routes.rs  state.rs"},{cmd:"git status --short", out:" M ember/proxy/src/router.rs"}]},
-   {k:"edit", file:"ember/proxy/src/router.rs", add:3, del:1, diff:["-    let app = Router::new().merge(ide);","+    let app = Router::new()","+        .merge(ide)","+        .nest(\"/shim\", shim::routes(state.clone()));"]},
+   {k:"cmds", items:[{cmd:"rg -n \"Router::new\" ember-units/ember-server/src", out:"ember-units/ember-server/src/session.rs:41:    let app = Router::new().merge(ide);"},{cmd:"sed -n 1,80p ember-units/ember-server/src/session.rs", out:"(80 lines)"},{cmd:"ls ember-units/ember-server/src/shim", out:"mod.rs  routes.rs  state.rs"},{cmd:"git status --short", out:" M ember-units/ember-server/src/session.rs"}]},
+   {k:"edit", file:"ember-units/ember-server/src/session.rs", add:3, del:1, diff:["-    let app = Router::new().merge(ide);","+    let app = Router::new()","+        .merge(ide)","+        .nest(\"/shim\", shim::routes(state.clone()));"]},
    {k:"agent", text:"라우트를 붙였습니다. 이제 통합 테스트를 돌려 /shim/health 응답을 확인합니다."},
-   {k:"approval", cmd:"cargo test -p ember-proxy --test shim", state:"pending"}
+   {k:"approval", cmd:"cargo test -p ember-server --test session_flow", state:"pending"}
   ]},
-  {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
+  {id:"s2", role:"디자인", title:"Vendor workbench CSS", project:"ember", resumed:true, agent:"Codex", model:"gpt-5 · High", computer:"mac-mini", account:"ncmnd · Pro", status:"run", t:8, pinned:true, msgs:[
    {k:"user", text:"Code-OSS 워크벤치 CSS를 스크립트로 가져오고 :has()를 상태 클래스로 바꿔줘."},
    {k:"agent", text:"vendor.sh를 만들고 있습니다. :has() 사용처는 14곳입니다."},
    {k:"cmds", items:[{cmd:"rg -c \":has(\" vendor/", out:"14"}]},
@@ -47,15 +47,19 @@ window.EMBER_DEMO = {
   {id:"s4", role:"구현", title:"Fix session clone race", project:"ember", agent:"Claude Code", model:"claude-sonnet", computer:"ws-linux-01", account:"ncmnd · Max", status:"unread", t:6, msgs:[
    {k:"user", text:"IDE router가 세션을 가져가기 전에 clone하도록 고쳐줘 (#128)."},
    {k:"agent", text:"세션을 router에 넘기기 전에 clone하도록 바꿨습니다. 회귀 테스트를 하나 추가했고 통과합니다."},
-   {k:"edit", file:"ember/server/src/ide.rs", add:6, del:2, diff:["-    router.take(session)","+    let s = session.clone();","+    router.take(s)"]}]},
+   {k:"edit", file:"ember-units/ember-server/src/ide.rs", add:6, del:2, diff:["-    router.take(session)","+    let s = session.clone();","+    router.take(s)"]}]},
   {id:"s5", role:"인프라", title:"Egress stop on exit", project:"ember", agent:"Claude Code", model:"claude-sonnet", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:5, pinned:true, msgs:[
    {k:"user", text:"종료할 때 egress 프로세스도 멈추게 해줘."}, {k:"agent", text:"종료 경로에서 egress를 멈춥니다. 6개 파일을 바꿨고 PR #138로 병합됐습니다."}]},
   {id:"s6", role:"빌드", title:"OSE build on Windows", project:"ember", agent:"Codex", model:"gpt-5", computer:"win-desktop", account:"ncmnd · Pro", status:"fail", t:4, msgs:[
-   {k:"user", text:"Windows에서 OSE 빌드 돌려줘."}, {k:"cmds", items:[{cmd:"ember/ose/build.ps1", out:"LINK : fatal error LNK1104: cannot open file 'vscode.lib'"}]}, {k:"agent", text:"링크 단계에서 실패했습니다. win-desktop이 오프라인이 되어 재시도하지 못했습니다."}]},
+   {k:"user", text:"Windows에서 OSE 빌드 돌려줘."}, {k:"cmds", items:[{cmd:".github/scripts/ose/build.sh", out:"LINK : fatal error LNK1104: cannot open file 'vscode.lib'"}]}, {k:"agent", text:"링크 단계에서 실패했습니다. win-desktop이 오프라인이 되어 재시도하지 못했습니다."}]},
   {id:"s7", role:"보안", title:"Hub auth tokens", project:"core", agent:"Claude Code", model:"claude-opus", computer:"ws-linux-01", account:"work · Max", status:"done", t:3, msgs:[{k:"user", text:"hub 인증 토큰 만료 처리."}, {k:"agent", text:"만료 30초 전에 갱신합니다. 테스트 4개 추가."}]},
   {id:"s8", lead:true, role:"벤치", title:"Compose text layout bench", project:"pyx", agent:"Gemini CLI", model:"gemini-pro", computer:"win-desktop", account:"ncmnd · Pro", status:"done", t:2, msgs:[{k:"user", text:"텍스트 레이아웃 벤치마크 정리."}, {k:"agent", text:"결과 표를 docs/bench.md에 정리했습니다."}]},
-  {id:"s9", role:"비서", title:"릴리스 전 실패 체크 요약", project:"unsorted", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:1, msgs:[{k:"user", text:"릴리스 전에 develop에서 실패한 체크 요약해줘"}, {k:"agent", text:"실패한 체크는 test-ose.yml 하나입니다. Windows 링크 단계에서 멈춥니다."}]}
+  {id:"s9", chat:"knowledge", role:"비서", title:"릴리스 전 실패 체크 요약", project:"unsorted", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:1, msgs:[{k:"user", text:"릴리스 전에 develop에서 실패한 체크 요약해줘"}, {k:"agent", text:"실패한 체크는 test-ose.yml 하나입니다. Windows 링크 단계에서 멈춥니다."}]}
 ,
+  {id:"k1", chat:"knowledge", made:["사용량 분석가","비용 알림 봇"], role:"지식", title:"주간 사용량 대시보드", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:0.95, msgs:[{k:"user", text:"이번 주 하네스별 토큰과 비용을 한눈에 보는 웹 대시보드 만들어줘."}, {k:"agent", text:"하네스별 토큰, 비용, 승인 대기 시간을 한 화면에 모은 대시보드를 만들었습니다. PWA 창으로 열어 보세요."}, {k:"web", title:"주간 사용량 대시보드", url:"ember://k1/usage-dashboard", files:"index.html · app.js · style.css"}]},
+  {id:"k2", chat:"knowledge", role:"지식", title:"OSE 빌드가 Windows에서 멈추는 이유", project:"ember", agent:"Claude Code", model:"claude-opus · High", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:0.85, msgs:[{k:"user", text:"OSE 빌드가 Windows 링크 단계에서 멈추는 이유를 정리해줘."}, {k:"agent", text:"링커가 긴 경로에서 실패합니다. 빌드 경로를 짧게 두거나 장경로를 켜면 지나갑니다."}]},
+  {id:"k3", chat:"knowledge", role:"지식", title:"세션 shim 구조 메모", project:"ember", agent:"Claude Code", model:"claude-sonnet", computer:"mac-mini", account:"ncmnd · Max", status:"done", t:0.75, msgs:[{k:"user", text:"세션 shim이 프록시 어디에 붙는지 정리해줘."}, {k:"agent", text:"router 뒤 /shim 경로에 붙고, 세션 상태는 서버가 갖습니다."}]},
+  {id:"k4", chat:"knowledge", role:"지식", title:"허브 API 용어 정리", project:"core", agent:"Claude Code", model:"claude-opus", computer:"ws-linux-01", account:"work · Max", status:"done", t:0.65, msgs:[{k:"user", text:"커널, 매니저, 허브 API 용어 정리해줘."}, {k:"agent", text:"커널은 실행 단위, 매니저는 커널 묶음, 허브는 매니저를 잇는 API입니다."}]},
   {id:"s10", role:"구현2", title:"Channel unread push", project:"ember", agent:"Codex", model:"gpt-5", computer:"ws-linux-01", account:"ncmnd · Pro", status:"run", t:0.9, msgs:[{k:"user", text:"채널 안 읽은 수를 PR-1 푸시로 바꿔줘."},{k:"agent", text:"서버 이벤트 스트림에 unread 갱신을 추가하는 중입니다."}]},
   {id:"s11", role:"스케줄러", title:"Routine scheduler", project:"ember", agent:"Claude Code", model:"claude-opus", computer:"mac-mini", account:"ncmnd · Max", status:"wait", t:0.8, msgs:[{k:"user", text:"루틴 스케줄러 초안 만들어줘."},{k:"agent", text:"cron 파서를 추가하려 합니다."},{k:"approval", cmd:"cargo add cron@0.15", state:"pending"}]},
   {id:"s12", role:"조사", title:"Squircle shape modifier", project:"ember", agent:"Gemini CLI", model:"gemini-pro", computer:"ws-linux-01", account:"ncmnd · Pro", status:"done", t:0.7, msgs:[{k:"user", text:"스퀘어클 모서리 지원 범위 조사."},{k:"agent", text:"ContinuousCornerShape가 이미 있습니다. 스키마 modifier만 추가하면 됩니다."}]},
@@ -131,10 +135,11 @@ window.EMBER_DEMO = {
 
 /* ---- appended data blocks: one block per owner, never edit another block ----
    window.EMBER_DEMO.vcs = {...};          // version-control agent
-   window.EMBER_DEMO.integrations = {...}; // home+integrations agent
+   window.EMBER_DEMO.integrations = {...}; // integrations, shown on the Tools screen (tools.js)
+   window.EMBER_DEMO.tools = {...};        // MCP servers, server CLIs and access per project, agent and session (toolacc.js)
    Screens read them as Ember.data.vcs / Ember.data.integrations (Ember.data is the live state). */
 
-/* ===== home+integrations agent block (home.js). Do not edit from other screens. ===== */
+/* ===== integrations block (tools.js since 2026-11-27, D58; was on the Home dashboard). Do not edit from other screens. ===== */
 window.EMBER_DEMO.integrations = {
  list: [
   {id:"github", name:"GitHub", glyph:"git", state:"on", account:"DarkPyonix", sync:"1분 전", scope:"저장소 4개 · PR, Actions, 이슈",
@@ -192,7 +197,7 @@ window.EMBER_DEMO.vcs = {
   ],
   remotes:["origin/main","origin/develop","origin/release","origin/feat/session-shim","origin/feat/vendor-workbench-css","origin/fix/session-clone-race"],
   changes:[
-   {path:"ember/proxy/src/shim.rs", st:"M", add:14, del:3, hunks:[
+   {path:"ember-units/ember-server/src/session_shim.rs", st:"M", add:14, del:3, hunks:[
     {h:"@@ -41,9 +41,20 @@ impl SessionShim {", lines:[
      [" ","    pub fn attach(&mut self, session: &Session) -> Result<()> {",41,41],
      [" ","        let id = session.id().clone();",42,42],
@@ -213,7 +218,7 @@ window.EMBER_DEMO.vcs = {
      ["+","        self.egress.stop(id);",0,103],
      ["+","        tracing::debug!(%id, \"shim detached\");",0,104],
      [" ","    }",91,105]]}]},
-   {path:"ember/proxy/src/router.rs", st:"M", add:6, del:2, hunks:[
+   {path:"ember-units/ember-server/src/session.rs", st:"M", add:6, del:2, hunks:[
     {h:"@@ -12,7 +12,11 @@ use crate::shim::SessionShim;", lines:[
      [" ","pub struct IdeRouter {",12,12],
      ["-","    routes: HashMap<SessionId, Handle>,",13,0],
@@ -221,9 +226,9 @@ window.EMBER_DEMO.vcs = {
      ["+","    /// Sessions the shim has attached; checked before routing.",0,14],
      ["+","    attached: HashSet<SessionId>,",0,15],
      [" ","}",14,16]]}]},
-   {path:"ember/proxy/tests/shim_attach.rs", st:"A", add:22, del:0, hunks:[
+   {path:"ember-units/ember-server/tests/session_flow.rs", st:"A", add:22, del:0, hunks:[
     {h:"@@ -0,0 +1,9 @@", lines:[
-     ["+","use ember_proxy::shim::SessionShim;",0,1],
+     ["+","use ember_server::session_shim::SessionShim;",0,1],
      ["+","",0,2],
      ["+","#[tokio::test]",0,3],
      ["+","async fn attach_clones_handle_before_router() {",0,4],
@@ -239,7 +244,7 @@ window.EMBER_DEMO.vcs = {
      ["+","- PX-13 Sessions attach through the shim, which clones the handle",0,205],
      ["+","  before the IDE router takes it. [provisional]",0,206],
      ["+","- PX-14 Detach stops egress for that session. [provisional]",0,207]]}]},
-   {path:"ember/proxy/src/legacy_bridge.rs", st:"D", add:0, del:31, hunks:[
+   {path:"ember-units/ember-server/src/auth.rs", st:"D", add:0, del:31, hunks:[
     {h:"@@ -1,4 +0,0 @@", lines:[
      ["-","//! Bridge kept for the pre-shim proxy. Removed with PX-13.",1,0],
      ["-","use crate::router::IdeRouter;",2,0],
@@ -261,9 +266,9 @@ window.EMBER_DEMO.vcs = {
    {sha:"0f6b9d3", lane:2, parents:[], msg:"Chore: Release sync develop to main", who:"BREW", time:"2일 전", refs:["main","origin/main"]}
   ],
   prs:[
-   {n:146, title:"Feat: Wire the session shim into the proxy", branch:"feat/session-shim", base:"develop", by:"s1", state:"open", draft:false, ci:"run", review:"pending", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","run"],["Test (windows, stable)","wait"],["No em-dash","ok"],["No webview","ok"]], reviewers:[["s4","pending"],["BREW","pending"]], add:45, del:37, files:5, comments:[{who:"s4", file:"ember/proxy/src/shim.rs", line:44, text:"handle을 clone하면 Drop이 두 번 불리지 않는지 테스트로 확인해 주면 좋겠습니다."}]},
+   {n:146, title:"Feat: Wire the session shim into the proxy", branch:"feat/session-shim", base:"develop", by:"s1", state:"open", draft:false, ci:"run", review:"pending", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","run"],["Test (windows, stable)","wait"],["No em-dash","ok"],["No webview","ok"]], reviewers:[["s4","pending"],["BREW","pending"]], add:45, del:37, files:5, comments:[{who:"s4", file:"ember-units/ember-server/src/session_shim.rs", line:44, text:"handle을 clone하면 Drop이 두 번 불리지 않는지 테스트로 확인해 주면 좋겠습니다."}]},
    {n:145, title:"Feat: Channel unread count over PR-1 push", branch:"feat/channel-unread-push", base:"develop", by:"s10", state:"open", draft:true, ci:"fail", review:"none", checks:[["Test (ubuntu, stable)","fail"],["Test (macos, stable)","ok"],["No em-dash","ok"]], reviewers:[], add:120, del:8, files:7, comments:[]},
-   {n:143, title:"Fix: Session clone race on reconnect", branch:"fix/session-clone-race", base:"develop", by:"s4", state:"open", draft:false, ci:"ok", review:"changes", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","ok"],["Test (windows, stable)","ok"]], reviewers:[["s1","changes"]], add:31, del:12, files:3, comments:[{who:"s1", file:"ember/server/src/clone.rs", line:77, text:"재연결 중에 clone이 두 번 들어오는 경로가 아직 남아 있습니다."}]},
+   {n:143, title:"Fix: Session clone race on reconnect", branch:"fix/session-clone-race", base:"develop", by:"s4", state:"open", draft:false, ci:"ok", review:"changes", checks:[["Test (ubuntu, stable)","ok"],["Test (macos, stable)","ok"],["Test (windows, stable)","ok"]], reviewers:[["s1","changes"]], add:31, del:12, files:3, comments:[{who:"s1", file:"ember-units/ember-server/src/clone.rs", line:77, text:"재연결 중에 clone이 두 번 들어오는 경로가 아직 남아 있습니다."}]},
    {n:141, title:"Feat: OSE build on Windows runners", branch:"feat/ose-windows", base:"develop", by:"s6", state:"open", draft:false, ci:"fail", review:"pending", checks:[["OSE build (windows-latest)","fail"],["OSE build (ubuntu-latest)","ok"]], reviewers:[["s1","pending"]], add:210, del:44, files:9, comments:[]},
    {n:144, title:"Feat: Vendor Code-OSS workbench CSS by script", branch:"feat/vendor-workbench-css", base:"develop", by:"s2", state:"merged", ci:"ok", review:"approved", checks:[["Test (ubuntu, stable)","ok"]], reviewers:[["s1","approved"]], add:380, del:12, files:14, comments:[]},
    {n:138, title:"Feat: Stop egress on exit", branch:"feat/egress-stop", base:"develop", by:"s5", state:"merged", ci:"ok", review:"approved", checks:[["Test (ubuntu, stable)","ok"]], reviewers:[["s1","approved"]], add:64, del:9, files:4, comments:[]}
@@ -273,10 +278,10 @@ window.EMBER_DEMO.vcs = {
    {id:"stash@{1}", msg:"WIP on develop: try corner-shape fallback", branch:"develop", files:3, when:"어제"}
   ],
   conflict:{from:"develop", into:"fix/session-clone-race", files:[
-   {path:"ember/server/src/clone.rs", blocks:[
+   {path:"ember-units/ember-server/src/clone.rs", blocks:[
     {ctx:["pub fn clone_session(src: &Session) -> Session {"], ours:["    let mut s = src.shallow();","    s.reset_cursor();"], theirs:["    let mut s = src.deep_clone();","    s.reset_cursor();","    s.mark_cloned_at(Instant::now());"], pick:null},
     {ctx:["    s","}"], ours:[], theirs:[], pick:"none"}]},
-   {path:"ember/server/Cargo.lock", blocks:[
+   {path:"ember-units/ember-server/Cargo.lock", blocks:[
     {ctx:["[[package]]","name = \"ember-node\""], ours:["version = \"0.4.1\""], theirs:["version = \"0.4.2\""], pick:null}]}
   ]},
   worktrees:[
@@ -374,7 +379,7 @@ window.EMBER_DEMO.vcs = {
 window.EMBER_DEMO.session = {
  ips: {"mac-mini":"192.168.0.21","macbook-pro":"192.168.0.34","ws-linux-01":"10.0.4.11","win-desktop":"192.168.0.40","gpu-box":"10.0.4.20"},
  ports: {
-  s1:[{port:8080,proc:"ember-proxy",label:"VS Code Web"}],
+  s1:[{port:8080,proc:"ember-server",label:"VS Code Web"}],
   s2:[{port:5173,proc:"vite",label:"디자인 목업"},{port:6006,proc:"storybook"}],
   s4:[{port:3000,proc:"ember-server",label:"세션 API"},{port:9229,proc:"node --inspect"}],
   s10:[{port:3001,proc:"cargo run",label:"ember-server 실험"}],
@@ -386,7 +391,7 @@ window.EMBER_DEMO.session = {
  outputs: {
   s1:[{name:"Ember Mockup",kind:"아티팩트",icon:"spark"},{name:"docs/INTENT.md",kind:"문서",icon:"edit"}],
   s2:[{name:"session.css 스냅샷 비교",kind:"이미지",icon:"spark"}],
-  s4:[{name:"ember/server/src/router.rs",kind:"코드",icon:"code"}],
+  s4:[{name:"ember-units/ember-server/src/api/mod.rs",kind:"코드",icon:"code"}],
   s3:[{name:"hub API 초안",kind:"문서",icon:"edit"}],
   s12:[{name:"VS Code Web 조사 메모",kind:"문서",icon:"edit"}]
  }
@@ -496,7 +501,7 @@ window.EMBER_DEMO.files = {
  ],
  history: [
   {name:"whiteboard-1024.heic", size:3.4, dir:"in", peer:"iphone", path:"near", day:"오늘", time:"오후 2:12", state:"done", secs:1},
-  {name:"ember-proxy.log", size:14, dir:"out", peer:"s1", agent:true, path:"near", day:"오늘", time:"오후 1:55", state:"done", secs:1},
+  {name:"ember-server.log", size:14, dir:"out", peer:"s1", agent:true, path:"near", day:"오늘", time:"오후 1:55", state:"done", secs:1},
   {name:"bench-results.csv", size:0.2, dir:"in", peer:"ws-linux-01", path:"p2p", day:"오늘", time:"오전 11:40", state:"done", secs:1},
   {name:"keynote-draft.key", size:214, dir:"out", peer:"ipad", path:"relay", day:"오늘", time:"오전 10:02", state:"declined"},
   {name:"voice-memo-설계.m4a", size:12.6, dir:"in", peer:"pixel", path:"relay", day:"어제", time:"오후 9:03", state:"done", secs:4},
@@ -529,3 +534,50 @@ window.EMBER_DEMO.modes = {
  E.profiles=function(){var S=src(); return S.A.profiles.map(function(p){return shape(p,S)})};
  E.profileFor=function(h){var S=src(), id=(S.A.harnessProfile||{})[h], p=S.A.profiles.filter(function(x){return x.id===id})[0]; return p?shape(p,S):null};
  window.emberProfileFor=E.profileFor})();
+
+/* ===== tools block (tools.js and toolacc.js, INTENT D58, owner 2026-11-27 and 2026-11-29). Integrations stay in
+   EMBER_DEMO.integrations above.
+   clis: the CLI & Skill kind (INTENT D59, FR-S18): CLIs and agent skills (kind:"skill"; no kind means a CLI). A skill is
+   registered once on the server and reaches only allowed sessions' agents; it is not relayed to node terminals. CLIs registered on ember-server. They run on the server with the server's install and login (auth); a node never
+   installs or logs in to them. A node's terminal that meets the name runs it on the server and gets its I/O relayed.
+   access[toolKey] = {def, projects:{projectId:mode}, agents:{agentKind:mode}, sessions:{sessionId:mode}}; mode is allow,
+   ask or deny. toolKey is "int:<id>", "mcp:<id>" or "cli:<id>". A session gets the most restrictive of its project's, its
+   agent's and its own setting; unset levels take no part, and with all three unset def applies. ===== */
+window.EMBER_DEMO.tools = {
+ mcp: [
+  {id:"playwright", name:"Playwright", transport:"stdio", cmd:"npx @playwright/mcp", tools:21, state:"on", note:"브라우저를 열고 페이지를 다룹니다"},
+  {id:"github-mcp", name:"GitHub MCP", transport:"http", cmd:"https://api.githubcopilot.com/mcp", tools:38, state:"on", note:"GitHub 연동의 토큰을 씁니다"},
+  {id:"postgres", name:"Postgres (읽기 전용)", transport:"stdio", cmd:"uv run mcp-server-postgres", tools:4, state:"warn", note:"접속 문자열이 바뀌어 다시 확인해야 합니다"},
+  {id:"figma", name:"Figma", transport:"http", cmd:"http://127.0.0.1:3845/mcp", tools:7, state:"off", note:"Figma 데스크톱 앱이 켜져 있어야 합니다"}
+ ],
+ clis: [
+  {id:"gh", name:"gh", ver:"2.62.0", path:"/opt/homebrew/bin/gh", auth:"서버 로그인 · DarkPyonix", state:"on"},
+  {id:"gcloud", name:"gcloud", ver:"497.0.0", path:"~/google-cloud-sdk/bin/gcloud", auth:"서버 로그인 · ncmnd13 · darkpyonix-prod", state:"on"},
+  {id:"docker", name:"docker", ver:"27.3.1", path:"/usr/local/bin/docker", auth:"서버의 Docker 엔진", state:"on"},
+  {id:"kubectl", name:"kubectl", ver:"1.31.2", path:"/opt/homebrew/bin/kubectl", auth:"서버 컨텍스트 dev-cluster", state:"warn"},
+  {id:"uv", name:"uv", ver:"0.5.4", path:"~/.local/bin/uv", auth:"인증 필요 없음", state:"on"},
+  {id:"pr-review", kind:"skill", name:"pr-review", ver:"1.2.0", path:"~/.ember/skills/pr-review/SKILL.md", auth:"gh와 함께 씁니다 · 허용된 세션의 에이전트에 전달", state:"on"},
+  {id:"docs-style", kind:"skill", name:"docs-style", ver:"0.3.1", path:"~/.ember/skills/docs-style/SKILL.md", auth:"문서 말투 규칙 · 허용된 세션의 에이전트에 전달", state:"on"},
+  {id:"k8s-debug", kind:"skill", name:"k8s-debug", ver:"0.9.0", path:"~/.ember/skills/k8s-debug/SKILL.md", auth:"kubectl과 함께 씁니다 · 컨텍스트 확인 필요", state:"warn"}
+ ],
+ access: {
+  "int:github": {def:"ask", projects:{ember:"allow", core:"allow", pyx:"allow", site:"ask", unsorted:"deny"}, agents:{"Gemini CLI":"ask"}, sessions:{s17:"deny", s4:"ask"}},
+  "int:calendar": {def:"deny", projects:{ember:"ask", unsorted:"allow"}, agents:{}, sessions:{s9:"allow", s14:"deny"}},
+  "int:slack": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Codex":"ask"}, sessions:{}},
+  "int:discord": {def:"deny", projects:{}, agents:{}, sessions:{}},
+  "int:mail": {def:"deny", projects:{unsorted:"ask"}, agents:{"Claude Code":"ask"}, sessions:{s9:"allow"}},
+  "int:linear": {def:"deny", projects:{}, agents:{}, sessions:{}},
+  "mcp:playwright": {def:"ask", projects:{ember:"allow", site:"allow"}, agents:{}, sessions:{s5:"deny", s1:"allow"}},
+  "mcp:github-mcp": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Gemini CLI":"deny"}, sessions:{}},
+  "mcp:postgres": {def:"deny", projects:{core:"ask"}, agents:{"Codex":"deny"}, sessions:{s7:"allow"}},
+  "mcp:figma": {def:"deny", projects:{ember:"ask"}, agents:{}, sessions:{s2:"allow"}},
+  "cli:gh": {def:"allow", projects:{unsorted:"ask"}, agents:{"Gemini CLI":"ask"}, sessions:{s12:"allow"}},
+  "cli:gcloud": {def:"deny", projects:{site:"allow", core:"ask", ember:"deny"}, agents:{}, sessions:{s17:"allow", s1:"allow"}},
+  "cli:docker": {def:"ask", projects:{ember:"allow", core:"allow"}, agents:{"Codex":"ask"}, sessions:{s6:"allow"}},
+  "cli:kubectl": {def:"deny", projects:{core:"ask"}, agents:{}, sessions:{}},
+  "cli:uv": {def:"allow", projects:{}, agents:{}, sessions:{}},
+  "cli:pr-review": {def:"allow", projects:{site:"deny"}, agents:{"Gemini CLI":"ask"}, sessions:{}},
+  "cli:docs-style": {def:"ask", projects:{ember:"allow", pyx:"allow"}, agents:{}, sessions:{s14:"allow"}},
+  "cli:k8s-debug": {def:"deny", projects:{core:"ask"}, agents:{}, sessions:{}}
+ }
+};

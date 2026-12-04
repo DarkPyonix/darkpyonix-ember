@@ -19,16 +19,16 @@ run() { (cd "$work/r" && bash "$script" >/dev/null 2>&1); }
 ok "real tree passes"
 
 # 2. missing files fail
-rm -rf "$work/r"; mkdir -p "$work/r/ember/node"
+rm -rf "$work/r"; mkdir -p "$work/r/ember-units/ember-node"
 run && fail "missing service/ should fail"
 ok "missing files fail"
 
 # 3. each key removed in turn fails
 for pair in "ember-node.service:KillMode=process" "ember.node.plist:AbandonProcessGroup"; do
     f="${pair%%:*}"; key="${pair##*:}"
-    mkdir -p "$work/r/ember/node/service"
-    cp "$root/ember/node/service/ember-node.service" "$root/ember/node/service/ember.node.plist" "$work/r/ember/node/service/"
-    grep -v "$key" "$root/ember/node/service/$f" > "$work/r/ember/node/service/$f"
+    mkdir -p "$work/r/ember-units/ember-node/service"
+    cp "$root/ember-units/ember-node/service/ember-node.service" "$root/ember-units/ember-node/service/ember.node.plist" "$work/r/ember-units/ember-node/service/"
+    grep -v "$key" "$root/ember-units/ember-node/service/$f" > "$work/r/ember-units/ember-node/service/$f"
     run && fail "$f without $key should fail"
     ok "$f without $key fails"
 done

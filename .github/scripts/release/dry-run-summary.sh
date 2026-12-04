@@ -40,7 +40,7 @@ for target in macos-arm64 linux-x86_64 linux-aarch64; do
 done
 
 if [ "$client" = "true" ]; then
-    # target channel installer-glob, then the non-Velopack outputs of the same job.
+    # target channel installer-glob, then the other outputs of the same job (.msi, .deb, .rpm, Flatpak, NFR-R1, #1222).
     while read -r target channel installer extra; do
         d="dpx-ember-app-$target"
         has "$d" "releases.$channel.json" "Velopack feed releases.$channel.json for channel $channel"
@@ -51,9 +51,9 @@ if [ "$client" = "true" ]; then
         for g in ${globs[@]+"${globs[@]}"}; do has "$d" "$g" "client output for $target"; done
     done <<LIST
 macos-arm64 osx-arm64 *.dmg ember-app-$tag-macos-arm64.dmg ember-app-$tag-macos-arm64.app.zip
-windows-x86_64 win-x64 *-Setup.exe ember-app-$tag-windows-x86_64.zip
-linux-x86_64 linux-x64 *.AppImage
-linux-aarch64 linux-arm64 *.AppImage
+windows-x86_64 win-x64 *-Setup.exe ember-app-$tag-windows-x86_64.zip *.msi
+linux-x86_64 linux-x64 *.AppImage ember-app-$tag-linux-x86_64.deb ember-app-$tag-linux-x86_64.rpm ember-app-$tag-linux-x86_64.flatpak
+linux-aarch64 linux-arm64 *.AppImage ember-app-$tag-linux-aarch64.deb ember-app-$tag-linux-aarch64.rpm
 LIST
     # Android (no Velopack channel): one APK for arm64-v8a and its checksum.
     apk="ember-app-$tag-android-arm64.apk"

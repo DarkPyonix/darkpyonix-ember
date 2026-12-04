@@ -10,7 +10,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Same tag as compose-rust in ember/app/Cargo.toml and Cargo.lock (the dioxus-compose rev there is the one built on this tag); bump all together.
+  # The release renderer used only when compose-rust's renderer-dev has none for the pinned
+  # schema (fetch-renderer.ps1 picks the renderer by the schema hash of the rev in Cargo.lock).
   COMPOSE_RUST_RENDERER_VERSION: v0.0.12
 
 jobs:
@@ -24,18 +25,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            ember/app
+            ember-units/ember-client
       - name: Fetch the renderer
         shell: pwsh
-        run: ./.github/scripts/preview/fetch-renderer.ps1 -Version $env:COMPOSE_RUST_RENDERER_VERSION -Out "$env:RUNNER_TEMP\renderer"
+        run: ./.github/scripts/preview/fetch-renderer.ps1 -Version $env:COMPOSE_RUST_RENDERER_VERSION -Out "$env:RUNNER_TEMP\renderer" -CargoLock ember-units/ember-client/Cargo.lock
       - name: Build ember-app
         env:
           COMPOSE_RUST_RENDERER_DIR: ${{ runner.temp }}\renderer
-        run: cd ember/app && cargo build --release --locked
+        run: cd ember-units/ember-client && cargo build --release --locked
       # Windows' default main-thread stack is 1 MiB and the renderer overflowed it (#880).
       - name: The main thread stack is 64 MiB
         shell: bash
-        run: python .github/scripts/checks/pe-stack-reserve.py ember/app/target/release/ember-app.exe --min-bytes 67108864
+        run: python .github/scripts/checks/pe-stack-reserve.py ember-units/ember-client/target/release/ember-app.exe --min-bytes 67108864
       - name: Package
         shell: pwsh
         run: ./.github/scripts/preview/package-windows.ps1 -Renderer "$env:RUNNER_TEMP\renderer" -Out dist/ember-preview-windows-x64.zip

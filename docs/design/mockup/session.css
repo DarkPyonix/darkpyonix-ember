@@ -454,3 +454,20 @@ body:not(.view-detail) .sess[data-sessview=status] .statusv{padding-bottom:calc(
 .snew .mpick,.snew .mdpick{height:var(--h-btn,40px);border-radius:var(--r-sm)}
 .snew .mdpick{flex:0 1 auto}
 .snew-row{grid-template-columns:minmax(0,1fr)}
+/* D59 chat mode in lists and headers, 에이전트 만들기 (not built yet), web screen card */
+.st-txt{min-width:0;flex:1 1 auto}
+.mkagent{gap:6px}
+.kmade{flex:1 1 100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.kmade .pill .i{width:12px;height:12px}
+.kstrip{display:flex;align-items:center;gap:var(--sp2);flex-wrap:wrap;padding:var(--sp2) var(--sp3);border-radius:var(--r);background:var(--c-sky-soft);color:var(--text-2);min-width:0}
+.kstrip>.small{flex:1 1 220px;min-width:0}
+.webcard{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp3);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:inherit;text-decoration:none;min-width:0;max-width:560px}
+.webcard:hover{border-color:var(--ink)}
+@media(max-width:640px){.webcard .btn{display:none}}
+.cmp-chips{flex-wrap:nowrap;min-width:0}
+.cmp-fixed{cursor:default;max-width:140px;min-width:0;flex:0 1 auto}
+.cmp-chips .smodel{flex:none}
+.cmp-chips .pickchip{padding-left:10px;padding-right:10px}
+.cmp-fixed .ellipsis{min-width:0}
+.cmp-dev{flex:none;max-width:none}
+@media(max-width:640px){.cmp-fixed .ellipsis{display:none}.cmp-chips{flex-wrap:wrap;row-gap:6px}}

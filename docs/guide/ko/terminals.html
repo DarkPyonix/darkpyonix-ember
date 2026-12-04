@@ -68,7 +68,7 @@
       <span class="label">현재 상태</span>
       <p>
         <span class="pill partial">부분</span> ember node 쪽과 VS Code Web 쪽은 구현되어 있고,
-        <code>ember/node/tests/terms.rs</code> 와 컴패니언 확장 자체의 테스트가 있습니다. 실제 창을
+        <code>ember-units/ember-node/tests/terms.rs</code> 와 컴패니언 확장 자체의 테스트가 있습니다. 실제 창을
         닫고 두 번째 기기에서 터미널을 다시 여는 종단 간 확인은 아직 하지 않았습니다. Ember
         에디터의 터미널 패널과 Ember 클라이언트의 터미널 목록은 계획 단계입니다. 진행은
         <a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/26">#26</a> 에서 확인합니다.
@@ -125,16 +125,25 @@
 
     <h2 id="vscode">VS Code Web에서</h2>
     <p>
-      VS Code Web은 작은 웹 확장인 <strong>Ember persistent terminals</strong> 컴패니언
-      (<code>ember/proxy/companion/</code>)으로 영구 터미널에 닿습니다. 이 확장은 브라우저의 확장
-      호스트에서 돌고 프록시를 거쳐 node와 대화하므로, node 토큰은 브라우저에 가지 않습니다. VS Code
-      소스는 고치지 않습니다.
+      VS Code는 <strong>vscode-darkpyonix</strong> 확장(<code>extensions/vscode-darkpyonix</code>)으로
+      영구 터미널에 닿습니다. OSE는 이 확장을 내장 확장으로 담고 있습니다. 확장은
+      <code>/__terms</code> 아래에서 node에 닿습니다. VS Code 소스는 고치지 않습니다.
+    </p>
+    <div class="warn">
+      <span class="label">지금은 제공되지 않습니다</span>
+      <p>
+        <code>/__terms</code> 는 VS Code Web 프록시가 제공했고, 프록시는 2026-11-29에 삭제되었습니다
+        (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>). 이제 무엇이
+        이것을 제공할지는 아직 정하는 중이므로, <code>ember.terminals.proxyUrl</code> 을 지정하지
+        않으면 VS Code의 영구 터미널에는 닿을 곳이 없습니다.
+      </p>
+    </div>
+    <p>
+      닿을 곳이 생기면 다음과 같이 씁니다.
     </p>
     <ol>
-      <li><code>ember/proxy/companion/</code> 을 VS Code 서버의 확장 폴더에
-          <code>darkpyonix.ember-terminals-0.1.0/</code> 이라는 이름으로 복사합니다.
-          <code>dpx.serve</code> 라면 <code>~/.ember/vscode-web/&lt;runtime&gt;</code> 아래의
-          <code>extensions</code> 폴더입니다.</li>
+      <li>OSE에서는 설치할 것이 없습니다. 그 밖에서는 <code>vscode-darkpyonix</code> 의
+          <code>.vsix</code> 를 설치합니다.</li>
       <li><strong>Ember (persistent)</strong> 프로필로 터미널을 엽니다.</li>
       <li>새 터미널과 작업의 기본값으로 삼으려면 명령 팔레트에서
           <em>Ember: Use Persistent Terminals for New Terminals and Tasks</em> 를 실행합니다. 이 명령은
@@ -253,8 +262,10 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="api">클라이언트 개발자용</h2>
     <p>
-      모든 클라이언트는 node 토큰으로 인증하는 같은 node API를 씁니다. 프록시를 거치면 같은 경로가
-      <code>/__terms</code> 아래에 있고, 대신 프록시의 세션 쿠키를 씁니다.
+      모든 클라이언트는 같은 node API를 씁니다. 이 컴퓨터에서는 <code>local.json</code> 의 토큰으로,
+      메인 서버에서는 전송으로 들어오며 서버의 피어 id가 곧 신원입니다. VS Code의 터미널은 같은
+      경로를 <code>/__terms</code> 아래에서 쓰며, 이 경로를 무엇이 제공할지는 정하는 중입니다
+      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>
     <div class="tablewrap">
       <table>

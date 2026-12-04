@@ -13,7 +13,7 @@
 #   MOCKUP_DIR     the mockup folder (home.html, vcs.html, ...): docs/design/mockup in this
 #                  repository, as the CI job "Screen previews" passes it (#222). Without it the
 #                  run writes the app captures only (no mockup renders, no pairs).
-#   EMBER_APP_BIN  the client binary (default: ember/app/target/debug/ember-app). A debug build,
+#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). A debug build,
 #                  because the EMBER_CR_* review hooks exist in debug builds only.
 #   OUT_DIR        output folder (default: .scratch/preview).
 #   CHROME_BIN     Chrome or Chromium for the mockup (default: Playwright's cached Chromium,
@@ -108,7 +108,7 @@ else
     [[ -d "$MOCKUP_DIR" ]] || die "MOCKUP_DIR is not a folder: $MOCKUP_DIR"
     MOCKUP_DIR="$(cd "$MOCKUP_DIR" && pwd)"
 fi
-APP_BIN="${EMBER_APP_BIN:-$ROOT/ember/app/target/debug/ember-app}"
+APP_BIN="${EMBER_APP_BIN:-$ROOT/ember-units/ember-client/target/debug/ember-app}"
 [[ -x "$APP_BIN" ]] || die "app binary not found or not executable: $APP_BIN (set EMBER_APP_BIN)"
 tools="osascript screencapture sips"
 [[ $APP_ONLY -eq 1 ]] || tools="$tools uv"
@@ -278,9 +278,13 @@ while IFS=$'\t' read -r name route envs murl mstore mact <&3; do
 done 3< "$TABLE"
 
 # 3. Join: app on the left, mockup on the right.
+join_rc=0
 if [[ -s "$JOIN_JOBS" ]]; then
     run_helper pillow "$OUT_DIR/logs/join.log" join --jobs "$JOIN_JOBS" --scale "$PAIR_SCALE" \
-        || echo "join: reported failures, see $OUT_DIR/logs/join.log" >&2
+        || join_rc=$?
+    if [[ $join_rc -ne 0 ]]; then
+        echo "join: reported failures (status $join_rc), see $OUT_DIR/logs/join.log" >&2
+    fi
 fi
 
 # 4. index.md
@@ -337,5 +341,5 @@ done < "$ROWS"
 echo "pairs: $pairs, missing: $missing, app only: $app_only, app captures failed: $no_window"
 echo "index: $INDEX"
 if [[ $no_window -gt 0 ]]; then exit 3; fi
-if [[ $missing -gt 0 || $mock_rc -ne 0 ]]; then exit 1; fi
+if [[ $missing -gt 0 || $mock_rc -ne 0 || $join_rc -ne 0 ]]; then exit 1; fi
 exit 0

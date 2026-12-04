@@ -180,11 +180,11 @@ small text and squeeze it (the review found this in the routine detail).
   their per-corner radii.
 - Fill, border, shadow and clip follow the same path, so a border never shows a round corner under
   a squircle fill.
-- Implementation gap: `compose-rust`'s `ContinuousCornerShape` keeps the radius fixed but draws a
-  superellipse inside the radius box, so it is more angular than Apple's at the same radius, and
-  the schema has no smoothing field (`Shape` and `CornerEach` carry radii only).
-  `Modifier::CornerCurve { smoothing }` (or `Shape::Smooth`) is needed in compose-rust, with the
-  Figma path as the renderer's curve (see "Gaps").
+- Built with `Modifier::corner_curve(0.6)` (compose-rust#294) through Ember's `theme::Squircle`
+  helper on every token-radius rectangle. Gap: where the curve does not fit (radius above
+  short side / 2 / 1.6), the toolkit shrinks the radius instead of reducing the smoothing, so the
+  floating tab bar (26 on 64) and its tab pill (20 on 52) stay plain arcs until compose-rust
+  reduces the smoothing as this section asks (compose-rust#1118).
 
 ---
 
@@ -526,7 +526,7 @@ Sections on the left (pills at 900 and below):
 #### Harness detect API (hand-off to the app session, `FR-A6.1`)
 
 Server side is written (not compiled yet). The app still has to change two things in
-`ember/app/src/ui/cr/agents.rs`:
+`ember-units/ember-client/src/app/ui/cr/agents.rs`:
 
 - Route: `POST /api/computers/{id}/harnesses/detect` (no body; `local` for this server) answers
   `[{"harness": "claude-code", "installed": true, "version": "2.1.288", "path": "/usr/local/bin/claude",
@@ -546,7 +546,7 @@ Server side is written (not compiled yet). The app still has to change two thing
 #### Gemini harness card (hand-off to the app session, `FR-A10`)
 
 Server side is written (CI compiled and ran its fake-agent tests green at 68ad53c; the real CLI never ran: `FR-A10g` UNVERIFIED), so the card stays
-"preparing" in the app until the owner or a runner has run `ember/server/tests/acp_gemini.rs`.
+"preparing" in the app until the owner or a runner has run `ember-units/ember-server/tests/acp_gemini.rs`.
 `gemini` is opt-in (`EMBER_ACP_AGENTS=["gemini"]`) and then appears in `GET /api/agents` and in the
 detect route like the other harnesses. The app has to render:
 
@@ -669,7 +669,7 @@ Each needs an issue in the owning repository before the screen that depends on i
 
 | Need | State | What is missing |
 | ---- | ----- | --------------- |
-| Apple-style squircle | Partial | No smoothing in the schema; `ContinuousCornerShape` is more angular than Apple's and only used by LiquidGlass/Cupertino themes (§3) |
+| Apple-style squircle | Partial | `Modifier::corner_curve` (compose-rust#294) draws it; a curve that does not fit shrinks the radius instead of the smoothing (§3) |
 | Hover on any widget | Missing | Pointer enter/exit for general widgets |
 | Size animation | Missing | `animate_content_size` / `AnimatedVisibility` for expanding rows |
 | Arbitrary icon set | Partial | `IconRole` is a closed set of about 27; vector asset icons are needed for Heroicons |

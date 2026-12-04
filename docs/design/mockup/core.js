@@ -30,6 +30,8 @@ if(!D) D=JSON.parse(JSON.stringify(window.EMBER_DEMO));
 (D.sessions||[]).forEach(function(s){if(s.project==="unsorted"&&s.lead) delete s.lead});
 /* leader flags added after v7 data was saved */
 (window.EMBER_DEMO.sessions||[]).forEach(function(ds){if(ds.lead){var s=(D.sessions||[]).filter(function(x){return x.id===ds.id})[0]; if(s&&s.lead===undefined) s.lead=true}});
+/* D59 chat modes: demo sessions added later (k1) and their chat field reach saved state */
+(window.EMBER_DEMO.sessions||[]).forEach(function(ds){var s=(D.sessions||[]).filter(function(x){return x.id===ds.id})[0]; if(!s) D.sessions.push(JSON.parse(JSON.stringify(ds))); else if(ds.chat&&!s.chat) s.chat=ds.chat});
 /* data blocks appended later (e.g. EMBER_DEMO.vcs, EMBER_DEMO.integrations) reach saved state too */
 Object.keys(window.EMBER_DEMO).forEach(function(k){if(!(k in D)) D[k]=JSON.parse(JSON.stringify(window.EMBER_DEMO[k]))});
 /* team character style per project (v10 리더 결정): saved projects without one get 몽글 */
@@ -49,6 +51,21 @@ function sess(id){return D.sessions.filter(function(s){return s.id===id})[0]}
 function maxT(){return Math.max.apply(null,D.sessions.map(function(s){return s.t}).concat(D.rooms.map(function(r){return r.t})))+1}
 var ST={run:["실행 중","blue","run"],wait:["승인 대기","orange","wait"],unread:["새 결과","sky","run"],done:["완료","green","ok"],fail:["실패","red","fail"]};
 function pill(st){var s=ST[st];return '<span class="pill '+s[1]+'">'+s[0]+'</span>'}
+/* FR-P8: the server relaunched this session's agent after a reboot; shown until its next turn. */
+function rsm(s,sm){return s.resumed?'<span class="pill sky rsm'+(sm?" sm":"")+'" title="재부팅 뒤 서버가 이 세션의 에이전트를 같은 세션으로 다시 시작했습니다. 다음 턴부터 사라집니다.">'+I("refresh")+'재개됨</span>':""}
+/* chat mode of a project conversation (INTENT D59, FR-S19, FR-L42): 지식 (plain chat kept as the project's knowledge,
+   searched like RAG) or 에이전트 (the question goes to list-agent). Chosen when the conversation starts; sessions saved
+   without one are 에이전트. */
+var CHAT={knowledge:["지식","circle-stack","sky"],agent:["에이전트","cpu","blue"]};
+function chatKind(s){return s&&s.chat==="knowledge"?"knowledge":"agent"}
+function chatBadge(s){var k=CHAT[chatKind(s)]; return '<span class="pill sm chatbadge cb-'+chatKind(s)+'" title="대화 종류: '+k[0]+'">'+I(k[1])+k[0]+'</span>'}
+/* 대화 종류 toggle (owner 2026-11-30 review of #1250): one button at the composer's top-left, on the text input's line.
+   It starts at 지식; one press switches to 에이전트 and back. */
+function chatToggle(name,val){val=val||"knowledge"; var k=CHAT[val]; return '<button type="button" class="chattoggle ct-'+val+'" data-chattoggle="'+name+'" data-val="'+val+'" aria-pressed="'+(val==="agent")+'" title="대화 종류: '+k[0]+' (누르면 '+CHAT[val==="agent"?"knowledge":"agent"][0]+')" aria-label="대화 종류: '+k[0]+', 눌러서 바꾸기">'+I(k[1])+'<span>'+k[0]+'</span></button>'}
+document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-chattoggle]"); if(!b) return; var n=b.dataset.val==="agent"?"knowledge":"agent"; b.outerHTML=chatToggle(b.dataset.chattoggle,n)});
+function chatVal(name){var g=document.querySelector('[data-chattoggle="'+name+'"]'); return g?g.dataset.val:"knowledge"}
+/* the session list holds 에이전트 conversations only; 지식 conversations are listed on the project screen */
+function projKnowledge(pid){return D.sessions.filter(function(s){return s.project===pid&&chatKind(s)==="knowledge"}).sort(function(a,b){return b.t-a.t})}
 function sdot(st){return st==="run"?'<span class="spin"></span>':'<span class="dot '+ST[st][2]+'"></span>'}
 function av(name,cls){var p=D.people[name]||{av:name[0],cls:"p2"}; if(p.agent) return bot(name,"done",/stack/.test(cls||"")?20:(/sm/.test(cls||"")?28:36),name);return '<div class="av '+(cls||"")+' '+p.cls+'">'+p.av+'</div>'}
 var VC={claude:"var(--v-claude)",codex:"var(--v-codex)",gemini:"var(--v-gemini)"};
@@ -92,17 +109,24 @@ function toggleSide(){var app=$(".app"); if(matchMedia("(max-width:1279px)").mat
    runtime OSE by default or official VS Code), JetBrains Gateway (a command to the Gateway installed on that computer). Old cursor/zed fall back to ember. */
 var IDEN={ember:["Ember 에디터","Ember 자체 에디터 코어, 네이티브 창"],vscode:["VS Code","그 컴퓨터의 code serve-web을 Ember IDE 창에서 웹으로 엽니다, 런타임 OSE"],jetbrains:["JetBrains Gateway","그 컴퓨터에 설치된 Gateway에 열기 명령을 보냅니다"]};
 function ideChoice(){var k=lsGet("ember-mock-ide","ember"); if(!IDEN[k]){k="ember"; lsSet("ember-mock-ide",k)} return k}
-/* brand: the one place for the sidebar mark and the favicon. The logo swap (REQUESTS logo:) changes only these two values. */
-var BRAND={mark:'<img class="logo logo-img" src="logo/phoenix-fold/mark-sm.svg" width="32" height="32" alt="Ember">',
+/* brand: the one place for the app bar mark, the full logo and the favicon.
+   Owner 2026-11-27 (D58): the app bar uses a simplified, flat, single-colour DarkPyonix mark (logo/phoenix-fold/mark-simple.svg,
+   inlined here so it takes currentColor). The full logo (BRAND.full) appears only at the Ember editor's top left and as the
+   app's taskbar/dock icon (the favicon stands in for that icon in the mockup). */
+var BRAND_MARK_D="M210 371C276 371 333 324 338 262C341 232 326 214 305 194C289 179 287 172 296 166C306 160 320 160 334 164C322 150 312 145 304 136C292 121 272 116 244 121C230 124 219 123 207 118C209 128 214 134 222 141C210 148 202 160 186 165C192 170 199 172 205 174C200 198 205 214 220 232C233 246 233 256 226 264C214 277 192 274 178 264C145 240 138 203 158 166C186 120 196 94 178 56C174 46 174 36 175 25C150 38 142 60 134 88C129 106 125 113 114 121C117 110 117 102 115 95C84 132 62 175 64 222C67 305 136 371 210 371Z";
+function brandMark(size,cls){size=size||28; return '<span class="logo logo-mark sq-off'+(cls?" "+cls:"")+'" style="width:'+size+'px;height:'+size+'px" role="img" aria-label="DarkPyonix"><svg viewBox="27.9 24.9 346.8 346.8" aria-hidden="true"><path fill="currentColor" d="'+BRAND_MARK_D+'"/></svg></span>'}
+var BRAND={mark:brandMark(28),
+ full:'<img class="logo logo-img" src="logo/phoenix-fold/mark-sm.svg" width="32" height="32" alt="DarkPyonix">',
  favicon:"logo/phoenix-fold/favicon.svg"};
 (function(){var l=document.querySelector('link[rel="icon"]'); if(!l){l=document.createElement("link"); l.rel="icon"; document.head.appendChild(l)} l.href=BRAND.favicon})();
 function shell(active,inner){
  var unreadRooms=D.rooms.reduce(function(a,r){return a+r.unread},0);
  var waiting=D.sessions.filter(function(s){return s.status==="wait"}).length;
- var MORE=["routines","vcs","agents","files"];
+ var MORE=["routines","vcs","agents","tools","files"];
  function nav(k,icon,label,href,extra){return '<a class="nav tab'+(MORE.indexOf(k)>=0?" more-item":"")+(k===active?" on":"")+'" href="'+href+'" title="'+label+'"'+(k===active?' aria-current="page"':"")+'>'+I(icon)+'<span class="lbl">'+label+'</span>'+(extra||"")+'</a>'}
  return '<div class="app'+(sideCollapsed()?" collapsed":"")+'"><aside class="side">'+
-  '<div class="brand"><button class="logobtn" data-act="side" title="사이드바 접기/펼치기" aria-label="사이드바 접기/펼치기">'+BRAND.mark+'<span class="lg-ico i-close">'+I("sidebar-close")+'</span><span class="lg-ico i-open">'+I("sidebar-open")+'</span></button><div><b>Ember</b><small>darkpyonix</small></div></div>'+
+  '<div class="brand"><button class="logobtn" data-act="dash" title="대시보드 열기 (오늘의 팀)" aria-label="대시보드 열기">'+BRAND.mark+'</button><div><b>Ember</b><small>darkpyonix</small></div>'+
+  '<button class="sidetoggle" data-act="side" title="사이드바 접기/펼치기" aria-label="사이드바 접기/펼치기"><span class="i-close">'+I("sidebar-close")+'</span><span class="i-open">'+I("sidebar-open")+'</span></button></div>'+
   nav("home","home","홈","home.html")+
   nav("project","folder","프로젝트","project.html",'<span class="count">'+D.projects.length+'</span>')+
   nav("sessions","grid","세션","conversation.html#p:"+lastProj(),waiting?'<span class="redbadge" title="승인 대기">'+waiting+'</span>':"")+
@@ -110,15 +134,16 @@ function shell(active,inner){
   nav("routines","repeat","루틴","routines.html",'<span class="count">'+(D.routines||[]).filter(function(r){return r.enabled}).length+'</span>')+
   nav("vcs","git","버전 관리","vcs.html")+
   nav("agents","cpu","에이전트","agents.html")+
+  nav("tools","wrench","도구","tools.html")+
   nav("files","arrows-right-left","파일","files.html",(function(){var n=((D.files||window.EMBER_DEMO.files||{}).transfers||[]).filter(function(x){return x.state==="run"}).length; return n?'<span class="count">'+n+'</span>':""})())+
-  '<button class="nav tab morebtn'+(MORE.indexOf(active)>=0?" on":"")+'" data-act="moretabs" title="더보기" aria-label="더보기: 루틴, 버전 관리, 에이전트, 파일" aria-haspopup="dialog">'+I("more")+'<span class="lbl">더보기</span></button>'+
+  '<button class="nav tab morebtn'+(MORE.indexOf(active)>=0?" on":"")+'" data-act="moretabs" title="더보기" aria-label="더보기: 루틴, 버전 관리, 에이전트, 도구, 파일" aria-haspopup="dialog">'+I("more")+'<span class="lbl">더보기</span></button>'+
   '<div class="spacer"></div>'+
   '<div class="sidetools" role="group" aria-label="도구">'+
   '<button class="tool" data-act="theme" title="테마 전환" aria-label="테마: '+THEME_UI[themePref()][1]+', 눌러서 다음으로">'+I(THEME_UI[themePref()][0])+'<span class="lbl">테마: '+THEME_UI[themePref()][1]+'</span></button>'+
   '<button class="tool" data-act="settings" title="설정" aria-label="설정">'+I("gear")+'<span class="lbl">설정</span></button>'+
   '<button class="tool" data-act="platform" title="플랫폼 미리보기 전환" aria-label="플랫폼 미리보기: '+platLabel()+'">'+I("cpu")+'<span class="lbl">플랫폼: '+platLabel()+'</span></button>'+
   '<button class="tool" data-act="reset" title="데모 초기화" aria-label="데모 초기화">'+I("refresh")+'<span class="lbl">데모 초기화</span></button></div>'+
-  '<div class="me">'+av("BREW","round sm")+'<div><b style="font-size:13px">BREW</b><div class="small muted">ncmnd</div></div></div>'+
+  '<div class="me">'+av("BREW","round sm")+'<div><b style="font-size:13px;display:block">BREW</b><div class="small muted me-srv" title="연결된 메인 서버"><i></i>mac-mini · 연결됨</div></div></div>'+
   '</aside>'+inner+
   '<div class="phonemenu"><button class="icon-btn sm" data-act="pmenu" title="메뉴" aria-label="도구 메뉴" aria-haspopup="true">'+I("menu")+'</button><div class="pmenu-pop" role="menu"><button data-act="theme" role="menuitem">'+I("moon")+'테마 전환</button><button data-act="settings" role="menuitem">'+I("gear")+'설정</button><button data-act="platform" role="menuitem">'+I("cpu")+'플랫폼: '+platLabel()+'</button><button data-act="reset" role="menuitem">'+I("refresh")+'데모 초기화</button></div></div></div>'
 }
@@ -152,7 +177,7 @@ function member(s){
  return '<div class="member" data-href="conversation.html#'+s.id+'">'+bot(s,36)+'<div class="spacer col"><div class="flex"><span class="t ellipsis">'+esc(mname(s))+'</span>'+pill(s.status)+'</div><span class="s ellipsis">'+esc(s.title)+' · '+s.agent+' · '+s.computer+'</span><span class="act ellipsis">'+esc(activity(s))+'</span></div></div>'}
 function mtile(s){return '<a class="mtile st-'+s.status+'" href="conversation.html#'+s.id+'" title="'+esc(s.title)+' · '+s.computer+'"><span class="mt-top">'+bot(s,34)+'<b class="mt-name">'+esc(mname(s))+'</b></span><span class="mt-task">'+esc(s.title)+'</span><span class="mt-foot">'+pill(s.status)+'</span></a>'}
 var ORDER={wait:0,run:1,unread:2,fail:3,done:4};
-function projSessions(pid){return D.sessions.filter(function(s){return s.project===pid}).sort(function(a,b){return ORDER[a.status]-ORDER[b.status]||b.t-a.t})}
+function projSessions(pid){return D.sessions.filter(function(s){return s.project===pid&&s.chat!=="knowledge"}).sort(function(a,b){return ORDER[a.status]-ORDER[b.status]||b.t-a.t})}
 function lsGet(k,d){try{var v=localStorage.getItem(k);return v==null?d:v}catch(e){return d}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function lastMsg(r){return r.msgs.filter(function(m){return m.from}).slice(-1)[0]||{text:"",time:""}}
@@ -277,6 +302,8 @@ var Ember=window.Ember=window.Ember||{};
 Ember.screens=Ember.screens||{};
 Ember.data=D;
 Ember.__press={pressTarget:pressTarget,ripple:ripple,pressStart:pressStart,selector:PRESS_SEL};
+/* 설정 sheet: 로그인할 때 Ember 시작 (FR-P8 (4b), #1259), on by default */
+function settingsSheet(){var on=lsGet("ember.loginStart","1")==="1"; sheet('<div class="sheet-h"><b class="sheet-t">설정</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><div class="list-row" style="cursor:default"><div class="tile">'+I("refresh")+'</div><div class="col spacer" style="min-width:0"><span class="t">로그인할 때 Ember 시작</span><span class="s">재부팅한 뒤에도 세션과 창이 다시 열립니다</span></div><button class="switch'+(on?" on":"")+'" data-act="loginstart" role="switch" aria-checked="'+on+'" aria-label="로그인할 때 Ember 시작"></button></div>',"setmodal")}
 function screenName(){return document.body.dataset.screen}
 function curScreen(){return Ember.screens[screenName()]||{}}
 document.addEventListener("click",function(e){
@@ -291,8 +318,10 @@ document.addEventListener("click",function(e){
   else if(act==="reset") resetDemo();
   else if(act==="platform") togglePlatform();
   else if(act==="side") toggleSide();
+  else if(act==="dash"){ if(Ember.dash&&screenName()==="home") Ember.dash.toggle(); else location.href="home.html#dash"}
   else if(act==="pmenu"){a.parentNode.classList.toggle("open")}
-  else if(act==="settings") toast("설정 (데모)");
+  else if(act==="settings") settingsSheet();
+  else if(act==="loginstart"){var lo=lsGet("ember.loginStart","1")!=="1"; lsSet("ember.loginStart",lo?"1":"0"); a.classList.toggle("on",lo); a.setAttribute("aria-checked",String(lo)); toast(lo?"로그인할 때 Ember를 시작합니다":"로그인할 때 Ember를 시작하지 않습니다")}
   else if(act==="closemodal"){var md=$(".modal"); if(md){if(sc.onModalClose) sc.onModalClose(md); md.remove()}}
   else if(act==="attach") toast("파일 첨부 (데모)");
   else if(act==="newin") newSession(a.dataset.pid,"");
@@ -300,7 +329,7 @@ document.addEventListener("click",function(e){
   else if(act==="search"){var sb=$(".searchbox"); sb.classList.toggle("open"); if(sb.classList.contains("open")) sb.querySelector("input").focus()}
   else if(act==="ide"){var ideK=ideChoice(); toast("IDE 열기: "+IDEN[ideK][0]+" ("+IDEN[ideK][1]+")")}
   else if(act==="assign") toast("컴퓨터 할당 창 (데모)");
-  else if(act==="moretabs"){var cur=screenName(); sheet('<div class="sheet-h"><b class="sheet-t">더보기</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><nav class="more-list" aria-label="더보기">'+[["routines","repeat","루틴","routines.html"],["vcs","git","버전 관리","vcs.html"],["agents","cpu","에이전트","agents.html"],["files","arrows-right-left","파일","files.html"]].map(function(x){return '<a class="list-row'+(x[0]===cur?" on":"")+'" href="'+x[3]+'"'+(x[0]===cur?' aria-current="page"':"")+'><div class="tile">'+I(x[1])+'</div><span class="t spacer">'+x[2]+'</span>'+I("chev")+'</a>'}).join("")+'</nav>',"moremodal")}
+  else if(act==="moretabs"){var cur=screenName(); sheet('<div class="sheet-h"><b class="sheet-t">더보기</b><div class="sheet-acts"></div><button class="icon-btn sm" data-act="closemodal" aria-label="닫기">'+I("close")+'</button></div><nav class="more-list" aria-label="더보기">'+[["routines","repeat","루틴","routines.html"],["vcs","git","버전 관리","vcs.html"],["agents","cpu","에이전트","agents.html"],["tools","wrench","도구","tools.html"],["files","arrows-right-left","파일","files.html"]].map(function(x){return '<a class="list-row'+(x[0]===cur?" on":"")+'" href="'+x[3]+'"'+(x[0]===cur?' aria-current="page"':"")+'><div class="tile">'+I(x[1])+'</div><span class="t spacer">'+x[2]+'</span>'+I("chev")+'</a>'}).join("")+'</nav>',"moremodal")}
   else if(act==="computer") toast(a.dataset.id+": 세부 화면 (데모)");
   return}
  if((a=t.closest("[data-href]"))) location.href=a.dataset.href;
@@ -310,7 +339,7 @@ document.addEventListener("keydown",function(e){if(e.key==="Escape"){var m=$(".m
 function boot(){var sc=Ember.screens[screenName()]; if(sc&&sc.render) sc.render()}
 document.addEventListener("DOMContentLoaded",boot);
 /* everything a screen needs, also reachable as globals */
-["D","save","resetDemo","toggleTheme","I","esc","$","nowTime","toast","proj","sess","maxT","ST","pill","sdot","av","VC","vendorOf","bot","mname","lastProj","lsGet","lsSet","shell","head","card","sessRows","compRows","sorted","newSession","activity","member","mtile","ORDER","projSessions","lastMsg","stackAv","sheet","closeSheet","render","boot","toggleSide","squircle","squircleAll","squirclePath","sqRefresh","donut","teamSegs","togglePlatform","ripple","themePref","updateThemeButtons","BRAND","IDEN","ideChoice"].forEach(function(k){try{Ember[k]=eval(k)}catch(err){}});
+["D","save","resetDemo","toggleTheme","I","esc","$","nowTime","toast","proj","sess","maxT","ST","pill","sdot","av","VC","vendorOf","bot","mname","lastProj","lsGet","lsSet","shell","head","card","sessRows","compRows","sorted","newSession","activity","member","mtile","ORDER","projSessions","lastMsg","stackAv","sheet","closeSheet","render","boot","toggleSide","squircle","squircleAll","squirclePath","sqRefresh","donut","teamSegs","togglePlatform","ripple","themePref","updateThemeButtons","BRAND","brandMark","IDEN","ideChoice"].forEach(function(k){try{Ember[k]=eval(k)}catch(err){}});
 /* ---------- model picker (v10 addition 4, v11 ref10 layout) and permission mode picker (v11) ----------
    Ember.modelPicker.html(opts) / mount(el, opts) / value(el): chip "harness · model · effort".
        opts: {harness, model, effort, account, project, name, onChange(v)}; v = {harness, model, modelName, effort, account, project, profile, label}.
@@ -350,13 +379,13 @@ Ember.profileOf=function(harness,projectId){var pr=(D.projects||[]).filter(funct
   return {harness:h, model:mm.id, modelName:mm.name, effort:e, account:o.account||"", project:o.project||"", profile:pf?pf.name:"", label:h+" · "+mm.name+(e?" · "+EFF[e]:"")}}
  function inputs(v,name){var p=name||""; return '<input type="hidden" name="'+p+'agent" value="'+esc(v.harness)+'"><input type="hidden" name="'+p+'model" value="'+esc(v.modelName+(v.effort?" · "+v.effort[0].toUpperCase()+v.effort.slice(1):""))+'">'}
  function chev(){return I("chev").replace('<svg class="i"','<svg class="i mp-chev"')}
- function chipInner(v){return hIcon(v.harness)+'<span class="mp-l ellipsis">'+esc(v.label)+'</span>'+chev()}
+ function chipInner(v,short){return hIcon(v.harness)+'<span class="mp-l ellipsis">'+esc(short?v.modelName+(v.effort?" · "+EFF[v.effort]:""):v.label)+'</span>'+chev()}
  function html(o){o=o||{}; var v=norm(o), id="mp"+(++seq); if(o.onChange) CB[id]=o.onChange;
-  return '<span class="mpick-wrap" data-mpwrap="'+id+'"><button type="button" class="pickchip mpick" data-mpick="'+id+'" data-h="'+esc(v.harness)+'" data-m="'+esc(v.model)+'" data-e="'+(v.effort||"")+'" data-acct="'+esc(o.account||"")+'" data-proj="'+esc(o.project||"")+'" data-name="'+esc(o.name||"")+'" title="'+esc(v.label+(v.profile?" · 프로필 "+v.profile:""))+'" aria-haspopup="dialog" aria-expanded="false" aria-label="하네스와 모델: '+esc(v.label)+(v.profile?", 프로필 "+esc(v.profile):"")+'">'+chipInner(v)+'</button>'+inputs(v,o.name)+'</span>'}
+  return '<span class="mpick-wrap" data-mpwrap="'+id+'"><button type="button" class="pickchip mpick" data-mpick="'+id+'" data-h="'+esc(v.harness)+'" data-m="'+esc(v.model)+'" data-e="'+(v.effort||"")+'" data-acct="'+esc(o.account||"")+'" data-proj="'+esc(o.project||"")+'" data-name="'+esc(o.name||"")+'"'+(o.short?' data-short="1"':"")+' title="'+esc(v.label+(v.profile?" · 프로필 "+v.profile:""))+'" aria-haspopup="dialog" aria-expanded="false" aria-label="하네스와 모델: '+esc(v.label)+(v.profile?", 프로필 "+esc(v.profile):"")+'">'+chipInner(v,o.short)+'</button>'+inputs(v,o.name)+'</span>'}
  function mount(el,o){if(!el) return; el.innerHTML=html(o); return el.querySelector(".mpick")}
  function read(b){return norm({harness:b.dataset.h,model:b.dataset.m,effort:b.dataset.e,account:b.dataset.acct,project:b.dataset.proj})}
  function scopeOf(b){return b.closest("form, .composer, .bigcomposer, [data-pick-anchor]")||b.parentNode.parentNode}
- function apply(b,v){b.dataset.h=v.harness; b.dataset.m=v.model; b.dataset.e=v.effort||""; b.innerHTML=chipInner(v); b.title=v.label+(v.profile?" · 프로필 "+v.profile:""); b.setAttribute("aria-label","하네스와 모델: "+v.label+(v.profile?", 프로필 "+v.profile:""));
+ function apply(b,v){b.dataset.h=v.harness; b.dataset.m=v.model; b.dataset.e=v.effort||""; b.innerHTML=chipInner(v,b.dataset.short==='1'); b.title=v.label+(v.profile?" · 프로필 "+v.profile:""); b.setAttribute("aria-label","하네스와 모델: "+v.label+(v.profile?", 프로필 "+v.profile:""));
   var w=b.parentNode; [].slice.call(w.querySelectorAll("input[type=hidden]")).forEach(function(x){x.remove()}); w.insertAdjacentHTML("beforeend",inputs(v,b.dataset.name));
   if(CB[b.dataset.mpick]) CB[b.dataset.mpick](v); b.dispatchEvent(new CustomEvent("modelchange",{bubbles:true,detail:v}));
   var sc=scopeOf(b); if(sc) [].forEach.call(sc.querySelectorAll(".mdpick"),function(m){if(m.dataset.h!==v.harness) mdApply(m,mdNorm({harness:v.harness,mode:m.dataset.v}))})}

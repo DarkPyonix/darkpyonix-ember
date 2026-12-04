@@ -117,7 +117,7 @@ git checkout develop</code></pre>
     <h2 id="server">ember server, on the main server</h2>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/server
+<pre><code><span class="k">cd</span> ember-units/ember-server
 cargo build --release --locked
 ./target/release/ember-server</code></pre>
     </figure>
@@ -280,7 +280,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
           <tr><td><code>EMBER_IDLE_SECS</code></td><td><code>300</code></td><td>Release an agent process after this long without activity. The next message resumes it.</td></tr>
           <tr><td><code>EMBER_CLAUDE_BIN</code>, <code>EMBER_CODEX_BIN</code>, <code>EMBER_AGY_BIN</code></td><td><code>claude</code>, <code>codex</code>, <code>agy</code> on <code>PATH</code></td><td>Which agent CLI to run.</td></tr>
           <tr><td><code>EMBER_ACP_AGENTS</code></td><td>none</td><td>ACP agents to offer, as JSON, for example <code>["omp"]</code>. See <a href="agents.html">Agents</a>.</td></tr>
-          <tr><td><code>EMBER_TRANSPORT</code></td><td>off</td><td><code>1</code> binds the peer-to-peer transport. Needed for computers added by peer address and for the hub.</td></tr>
+          <tr><td><code>EMBER_TRANSPORT</code></td><td>off</td><td><code>1</code> binds the peer-to-peer transport. Needed for every computer, since each one is reached over the transport, and for the hub.</td></tr>
           <tr><td><code>EMBER_HUB_URL</code></td><td><code>https://darkpyonix.dev</code></td><td>The hub; <code>off</code> disables it. Used only with <code>EMBER_TRANSPORT=1</code>. The default moves to the hub's own subdomain (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/62">#62</a>).</td></tr>
           <tr><td><code>EMBER_RELAY_URL</code></td><td>the hub's relay</td><td>Relay server(s) for the transport.</td></tr>
           <tr><td><code>EMBER_TRANSPORT_LISTEN</code></td><td>a random port</td><td>A fixed <code>ip:port</code> for the transport, for example <code>0.0.0.0:7444</code>, so a device's saved address survives a server restart. The server then prints <code>ember server device address: &lt;peer id&gt;@&lt;host&gt;:&lt;port&gt;</code> to paste into the app. Only allowed device keys get in, so <code>0.0.0.0</code> is fine. A bad value stops the start. Not yet compiled (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/863">#863</a>).</td></tr>
@@ -294,7 +294,7 @@ cargo build --release --locked --features mount-fuse</code></pre>
     </div>
     <p>
       The full list, with every variable the server reads, is the comment at the top of
-      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember/server/src/main.rs"><code>ember/server/src/main.rs</code></a>.
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-server/src/main.rs"><code>ember-units/ember-server/src/main.rs</code></a>.
     </p>
 
     <h3 id="server-outside">A device outside your network</h3>
@@ -354,33 +354,33 @@ cargo build --release --locked --features mount-fuse</code></pre>
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/node
+<pre><code><span class="k">cd</span> ember-units/ember-node
 cargo build --release --locked
-<span class="k">export</span> EMBER_NODE_TOKEN=<span class="s">"$(openssl rand -hex 32)"</span>   <span class="c"># keep it: the server needs it</span>
 ./target/release/ember-node</code></pre>
     </figure>
     <p>
       The build produces <code>ember-node</code> and <code>ember-term</code> (the terminal client
-      described in <a href="terminals.html">Persistent terminals</a>). The node refuses to start
-      without <code>EMBER_NODE_TOKEN</code>, because every request except a health check must carry
-      it. It logs <code>ember node listening on http://127.0.0.1:8741</code>.
+      described in <a href="terminals.html">Persistent terminals</a>). The node always runs the
+      peer-to-peer transport and prints <code>ember node peer id: &hellip;</code> and
+      <code>ember node peer addr: &hellip;</code> at start. It takes work only from the servers on
+      its allow-list, identified by their peer ids, so it needs no token and no open HTTP port.
     </p>
     <p>
-      That default address is reachable only from the same machine. You have two ways to let the
-      main server in. Over HTTP, set <code>EMBER_NODE_LISTEN</code> to an address the main server
-      can reach, on a network you trust, because the token travels unencrypted. Over the
-      peer-to-peer transport, set <code>EMBER_NODE_TRANSPORT=1</code>, which needs no open port.
-      <a href="computers.html">Computers and the hub</a> walks through both.
+      The node also listens on <code>http://127.0.0.1:8741</code>, reachable only from the same
+      machine, for <code>ember-term</code> and the VS Code companion. That listener checks a token
+      that never leaves the computer: the node makes one at start and writes it to
+      <code>local.json</code>. <a href="computers.html">Computers and the hub</a> shows how to
+      register the node with the main server by its peer id.
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
         <tbody>
-          <tr><td><code>EMBER_NODE_TOKEN</code></td><td>required</td><td>The bearer token <code>ember-server</code> presents.</td></tr>
-          <tr><td><code>EMBER_NODE_LISTEN</code></td><td><code>127.0.0.1:8741</code></td><td>The HTTP listener.</td></tr>
+          <tr><td><code>EMBER_NODE_LISTEN</code></td><td><code>127.0.0.1:8741</code></td><td>The loopback listener for programs on this computer.</td></tr>
+          <tr><td><code>EMBER_NODE_TOKEN</code></td><td>made at start</td><td>The token of that loopback listener. Optional; nothing over the transport checks a token.</td></tr>
           <tr><td><code>EMBER_NODE_ROOTS</code></td><td><code>$HOME</code></td><td>Colon-separated folders the node may touch. File operations and working directories outside them are refused.</td></tr>
           <tr><td><code>EMBER_NODE_STATE_DIR</code></td><td><code>~/.ember/node</code></td><td>Terminal state, keys and the hub registration.</td></tr>
-          <tr><td><code>EMBER_NODE_TRANSPORT</code></td><td>off</td><td><code>1</code> also serves the API over the transport; <code>only</code> serves it there instead of TCP.</td></tr>
+          <tr><td><code>EMBER_NODE_TRANSPORT</code></td><td>both</td><td>The transport always runs; <code>only</code> drops the loopback listener.</td></tr>
           <tr><td><code>EMBER_NODE_ALLOWED_PEERS</code></td><td>none</td><td>Peer ids of the servers allowed in over the transport (also read from <code>allowed-peers</code> in the state directory).</td></tr>
           <tr><td><code>EMBER_NODE_CODEX_BIN</code></td><td><code>codex</code> on <code>PATH</code></td><td>Codex sessions on this computer run <code>codex exec-server</code> here, so Codex must be installed on the node too.</td></tr>
           <tr><td><code>EMBER_NODE_EGRESS</code></td><td>on</td><td><code>off</code> refuses remote-browser traffic through this computer.</td></tr>
@@ -391,7 +391,7 @@ cargo build --release --locked
       The state directory holds <code>local.json</code> (how programs on this computer find the
       node), <code>transport.key</code> (its peer identity), <code>allowed-peers</code> and, once
       registered, <code>hub.json</code>. The full list of variables is the comment at the top of
-      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember/node/src/main.rs"><code>ember/node/src/main.rs</code></a>.
+      <a href="https://github.com/DarkPyonix/darkpyonix-ember/blob/develop/ember-units/ember-node/src/main.rs"><code>ember-units/ember-node/src/main.rs</code></a>.
     </p>
 
     <h2 id="client">The client</h2>
@@ -403,7 +403,7 @@ cargo build --release --locked
     </p>
     <figure class="codeblock" data-copy="Copy" data-copied="Copied">
       <figcaption>shell</figcaption>
-<pre><code><span class="k">cd</span> ember/app
+<pre><code><span class="k">cd</span> ember-units/ember-client
 EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
     </figure>
     <p>
@@ -418,7 +418,7 @@ EMBER_SERVER_URL=http://127.0.0.1:8740 cargo run --release --locked</code></pre>
         <tbody>
           <tr><td><code>EMBER_SERVER_URL</code></td><td><code>http://127.0.0.1:8740</code></td><td>The main server.</td></tr>
           <tr><td><code>EMBER_DATA_DIR</code></td><td><code>&lt;OS data dir&gt;/ember</code></td><td>The client's cache (<code>client-cache.json</code>), preferences (<code>prefs.json</code>) and <code>exports/</code>. The OS data directory is <code>~/Library/Application Support</code> on macOS and <code>~/.local/share</code> on Linux.</td></tr>
-          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_app=info,ember_client=info</code></td><td>Log filter.</td></tr>
+          <tr><td><code>EMBER_LOG</code></td><td><code>warn,ember_client::app=info,ember_client::core=info</code></td><td>Log filter.</td></tr>
           <tr><td><code>DIOXUS_COMPOSE_RENDERER_DIR</code></td><td>download</td><td>Use a renderer you built.</td></tr>
         </tbody>
       </table>

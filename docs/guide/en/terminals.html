@@ -68,7 +68,7 @@
       <span class="label">Where this stands</span>
       <p>
         <span class="pill partial">Partial</span> The ember node side and the VS Code Web side are
-        implemented, with tests in <code>ember/node/tests/terms.rs</code> and the companion
+        implemented, with tests in <code>ember-units/ember-node/tests/terms.rs</code> and the companion
         extension's own tests. The end-to-end checks (a real window closed, the terminal reopened
         on a second device) have not been run yet. The Ember editor's terminal panel and a
         terminal list in the Ember client are planned. Track it in
@@ -126,15 +126,25 @@
 
     <h2 id="vscode">In VS Code Web</h2>
     <p>
-      VS Code Web reaches persistent terminals through a small web extension, the
-      <strong>Ember persistent terminals</strong> companion in <code>ember/proxy/companion/</code>.
-      It runs in the browser's extension host and talks to node through the proxy, so the node's
-      token never reaches the browser. No VS Code source is patched.
+      VS Code reaches persistent terminals through the <strong>vscode-darkpyonix</strong>
+      extension (<code>extensions/vscode-darkpyonix</code>), which OSE carries as a built-in
+      extension. It reaches node under <code>/__terms</code>. No VS Code source is patched.
+    </p>
+    <div class="warn">
+      <span class="label">Not served right now</span>
+      <p>
+        <code>/__terms</code> was served by the VS Code Web proxy, which was removed on 2026-11-29
+        (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>). What serves
+        it now is still being decided, so the persistent terminals in VS Code have no endpoint
+        unless you set <code>ember.terminals.proxyUrl</code> to one.
+      </p>
+    </div>
+    <p>
+      Once an endpoint exists:
     </p>
     <ol>
-      <li>Copy <code>ember/proxy/companion/</code> into the VS Code server's extensions folder as
-          <code>darkpyonix.ember-terminals-0.1.0/</code>. For <code>dpx.serve</code> that is the
-          <code>extensions</code> folder under <code>~/.ember/vscode-web/&lt;runtime&gt;</code>.</li>
+      <li>In OSE nothing needs installing. Elsewhere, install the <code>vscode-darkpyonix</code>
+          <code>.vsix</code>.</li>
       <li>Open a terminal with the profile <strong>Ember (persistent)</strong>.</li>
       <li>To make it the default for new terminals and tasks, run
           <em>Ember: Use Persistent Terminals for New Terminals and Tasks</em> from the command
@@ -255,8 +265,10 @@ ember-term kill &lt;id&gt;</code></pre>
 
     <h2 id="api">For client authors</h2>
     <p>
-      Every client uses the same node API, authenticated with the node token. Through the proxy
-      the same routes are under <code>/__terms</code> and use the proxy's session cookie instead.
+      Every client uses the same node API: on this computer with the token in <code>local.json</code>,
+      and from the main server over the transport, where the server's peer id is its identity. VS Code's
+      terminals use the same routes under <code>/__terms</code>; what serves that prefix is being decided
+      (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/1184">#1184</a>).
     </p>
     <div class="tablewrap">
       <table>

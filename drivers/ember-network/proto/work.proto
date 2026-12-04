@@ -1,0 +1,1077 @@
+// The work ember-server sends to ember-node, and what the node answers (SPEC FR-X9a).
+//
+// One transport stream carries one unit of work: one Work frame from the server, then Input
+// frames from the server and Output frames from the node. docs/design/NODE-WORK.md has the
+// rules. A field number is never reused; a removed field's number is reserved.
+
+syntax = "proto3";
+
+package ember.work.v1;
+
+// ------------------------------------------------------------------------------------------
+// Envelope
+
+// The first frame on a stream: the unit of work and its arguments.
+message Work {
+  oneof kind {
+    Describe describe = 1;
+    ListPorts list_ports = 70;
+    EgressOpen egress = 71;
+    ExecStart exec = 10;
+    TermCreate term_create = 20;
+    TermList term_list = 21;
+    TermGet term_get = 22;
+    TermSnapshotGet term_snapshot = 23;
+    TermAttach term_attach = 24;
+    TermControl term_control = 25;
+    TermKill term_kill = 26;
+    // Files (SPEC FR-X9j). The data kinds (read, write, pwrite) open bulk streams.
+    FsStat fs_stat = 40;
+    FsLstat fs_lstat = 41;
+    FsList fs_list = 42;
+    FsRead fs_read = 43;
+    FsWrite fs_write = 44;
+    FsPwrite fs_pwrite = 45;
+    FsMkdir fs_mkdir = 46;
+    FsRemove fs_remove = 47;
+    FsRename fs_rename = 48;
+    FsSymlink fs_symlink = 49;
+    FsReadlink fs_readlink = 50;
+    FsSetattr fs_setattr = 51;
+    FsGlob fs_glob = 52;
+    FsGrep fs_grep = 53;
+    // Streams the changes of one watched path until the server cancels or drops it.
+    FsWatch fs_watch = 54;
+    GitStart git = 60;
+    Empty editor_settings_get = 73;
+    EditorSettingsRecord editor_settings_put = 74;
+    OseLaunch ose_launch = 75;
+    OseRelayOpen ose_relay = 76;
+    OseExtensionInstall ose_extension_install = 77;
+    OseExtensionRemove ose_extension_remove = 78;
+    // The one kind the node sends: a CLI registered on the server, called in a node terminal
+    // (SPEC FR-X8). Only the server serves it; a node refuses it with WRONG_DIRECTION.
+    ServerCliCall server_cli = 79;
+  }
+  // Who asked for the work and how to recognise it when it is sent again.
+  WorkContext context = 2;
+  // The encoding of every frame after this one on the stream, both ways. The Work frame itself
+  // is never compressed. The server names only an encoding the node's description lists.
+  Encoding encoding = 3;
+}
+
+message WorkContext {
+  // 16 bytes chosen by the server. A Work whose id the node already holds is not run again:
+  // a running streaming kind re-attaches the new stream, a finished kind returns its result.
+  bytes work_id = 1;
+  // The agent and the session the work serves, for the node's log.
+  string agent = 2;
+  string session = 3;
+  // Unix milliseconds after which the work is no longer wanted.
+  optional uint64 deadline_ms = 4;
+  // When re-attaching a running or finished streaming kind by its work id: the output offset
+  // already received, so the node sends only what follows.
+  optional uint64 resume_offset = 5;
+}
+
+enum Encoding {
+  // Frames are plain protobuf messages.
+  ENCODING_NONE = 0;
+  // Compressed with zstd: one zstd stream per direction of the stream, flushed at every frame,
+  // for kinds of small messages; each frame on its own, with a leading flag byte (0 raw,
+  // 1 compressed), for kinds that carry byte chunks.
+  ZSTD = 1;
+}
+
+// What the server sends after the Work frame, for a kind that streams. On a server_cli stream
+// the node sends them, as the side that opened the stream.
+message Input {
+  oneof kind {
+    // End the work: an exec is killed, an attach detaches. A stream lost without Cancel
+    // leaves a running exec detached for re-attach by its work id. A server_cli call is killed
+    // either way.
+    Cancel cancel = 1;
+    PipeFrame pipe = 71;
+    // Also the input of a server_cli call.
+    ExecInput exec = 10;
+    TermInput term = 24;
+    // The bytes of an FsWrite or FsPwrite, in order, at most MAX_CHUNK each.
+    FileChunk file_chunk = 44;
+    GitChunk git = 60;
+    OseRelayInput ose_relay = 75;
+    // The answer of the person at the terminal to a ServerCliAsk (FR-X8).
+    ServerCliAnswer server_cli_answer = 76;
+  }
+}
+
+// What the node sends back. On a server_cli stream the server sends them, as the side that
+// serves the call.
+message Output {
+  oneof kind {
+    Refused refused = 1;
+    PipeReady pipe_ready = 71;
+    PipeFrame pipe = 72;
+    NodeDescription description = 2;
+    PortList port_list = 70;
+    // Also the events of a server_cli call.
+    ExecEvent exec = 10;
+    TermCreated term_created = 20;
+    TermInfoList term_list = 21;
+    TermInfo term = 22;
+    TermSnapshot term_snapshot = 23;
+    TermEvent term_event = 24;
+    // A unary kind that has nothing to return (control, kill) succeeded.
+    Done done = 25;
+    // Files (SPEC FR-X9j).
+    FileStat file_stat = 40;
+    DirListing dir_listing = 42;
+    // The first answer to an FsRead; FileChunk frames with the bytes follow.
+    FileReadHead file_read = 43;
+    FileChunk file_chunk = 44;
+    FileWritten file_written = 45;
+    LinkTarget link_target = 50;
+    GlobMatches glob_matches = 52;
+    GrepMatches grep_matches = 53;
+    FsWatchEvent fs_watch_event = 54;
+    GitChunk git = 60;
+    EditorSettingsSnapshot editor_settings = 73;
+    EditorApplyResult editor_apply_result = 74;
+    OseLaunched ose_launched = 75;
+    Empty ose_relay_ready = 76;
+    OseRelayEvent ose_relay = 77;
+    OseExtensionResult ose_extension = 78;
+    // A server CLI call whose access is ask and that belongs to no session: ask the person at
+    // the calling terminal (FR-X8).
+    ServerCliAsk server_cli_ask = 79;
+  }
+}
+
+message Done {}
+
+message Cancel {}
+
+message Empty {}
+
+// The work was not carried out. Always the last frame of its stream.
+message Refused {
+  RefusalCode code = 1;
+  string message = 2;
+  // For a failed file operation: the portable name of the OS error (ENOENT, EACCES, ...).
+  string errno = 3;
+  // For PRECONDITION_FAILED: the file's current SHA-256 (hex); unset when the file is absent.
+  optional string actual_sha256 = 4;
+}
+
+enum RefusalCode {
+  REFUSAL_CODE_UNSPECIFIED = 0;
+  // The Work frame names a kind this node's schema does not have.
+  UNKNOWN_KIND = 1;
+  // A frame over the size limit, or one that does not decode.
+  BAD_FRAME = 2;
+  // An Input of another kind than the stream's Work.
+  WRONG_INPUT = 3;
+  // The node does not speak the schema version the server asked for.
+  UNSUPPORTED_VERSION = 4;
+  // The Work names an encoding this node does not support.
+  UNSUPPORTED_ENCODING = 5;
+  // The path resolves outside every allowed root, or a policy refuses it.
+  FORBIDDEN_PATH = 10;
+  NOT_FOUND = 11;
+  BAD_REQUEST = 12;
+  INTERNAL = 13;
+  // The operation conflicts with the state: a terminal create at the running-session cap.
+  CONFLICT = 14;
+  TIMEOUT = 15;
+  TOO_LARGE = 16;
+  // An FsWrite whose expect does not hold; Refused.actual_sha256 has the file's hash.
+  PRECONDITION_FAILED = 20;
+  MANAGER_NOT_INSTALLED = 21;
+  OSE_NOT_INSTALLED = 22;
+  MANAGER_UNREACHABLE = 23;
+  MANAGER_ERROR = 24;
+  // The kind is one the other side serves: a node was sent a server_cli call, or the server
+  // was sent work only a node carries out.
+  WRONG_DIRECTION = 25;
+  // Tools access (SPEC FR-S14) denies the call for its project, agent or session, or the
+  // person asked denied it (FR-X8).
+  ACCESS_DENIED = 26;
+  // The call names an origin the server did not send to this node (FR-X8).
+  UNKNOWN_ORIGIN = 27;
+  // The server cannot see the files of the call's project: it has no project mount for its OS,
+  // or the mount failed (FR-X8).
+  NO_PROJECT_FILES = 28;
+}
+
+// ------------------------------------------------------------------------------------------
+// Describe (FR-X10)
+
+message Describe {}
+
+message NodeDescription {
+  // Schema packages the node speaks, such as "ember.work.v1".
+  repeated string versions = 1;
+  repeated NodeKind kinds = 2;
+  string node_version = 3;
+  // std::env::consts::OS and ARCH of the node.
+  string os = 4;
+  string arch = 5;
+  // Encodings the node reads and writes besides ENCODING_NONE.
+  repeated Encoding encodings = 6;
+}
+
+enum NodeKind {
+  NODE_KIND_UNSPECIFIED = 0;
+  COMMON_AGENT = 1;
+  COMPUTER_USE = 2;
+  MOBILE_USE = 3;
+  BROWSER_USE = 4;
+}
+
+// ------------------------------------------------------------------------------------------
+// Bidirectional stream to the node's SOCKS5 exit. The admitted server runs the SOCKS client.
+message EgressOpen {}
+
+message PipeReady {}
+
+message PipeFrame {
+  oneof kind {
+    bytes data = 1;
+    // No more bytes will be sent in this direction. The other direction stays open.
+    Empty eof = 2;
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// Commands (FR-X1)
+
+message Argv {
+  repeated string args = 1;
+}
+
+message PtySize {
+  uint32 rows = 1;
+  uint32 cols = 2;
+}
+
+message ExitStatus {
+  // Exactly one is set for a process the node started; neither for a status it cannot know.
+  optional int32 code = 1;
+  optional int32 signal = 2;
+}
+
+// Starts a command and streams its output. Replaces GET /exec.
+message ExecStart {
+  oneof program {
+    // Run this argv directly, with no shell.
+    Argv argv = 1;
+    // Run through /bin/sh -c.
+    string shell = 2;
+  }
+  // Working directory; must be inside an allowed root.
+  string cwd = 3;
+  // Variables added to, or overriding, the node's environment.
+  map<string, string> env = 4;
+  // Start from an empty environment plus env.
+  bool env_clear = 5;
+  // Run under a pseudo-terminal of this size; unset runs with pipes.
+  PtySize pty = 6;
+  // The CLIs registered on the server (SPEC FR-X8). The node puts a shim for each in front of the
+  // command's PATH; calling one runs it on the server (ServerCliCall).
+  ServerClis server_clis = 7;
+}
+
+message ExecInput {
+  oneof kind {
+    bytes stdin = 1;
+    // Close stdin (pipes). Under a PTY send 0x04 as stdin instead.
+    Empty close_stdin = 2;
+    // PTY only.
+    PtySize resize = 3;
+    // Signal the process group; 0 is SIGTERM.
+    int32 kill = 4;
+  }
+}
+
+message ExecEvent {
+  oneof kind {
+    // The process id.
+    uint32 started = 1;
+    ExecOutput stdout = 2;
+    ExecOutput stderr = 3;
+    // Last event.
+    ExitStatus exit = 4;
+    // The command could not be started or the session failed; last event.
+    string error = 5;
+  }
+}
+
+// Command output and the offset of its first byte in the command's output, stdout and stderr
+// counted together in the order sent.
+message ExecOutput {
+  uint64 offset = 1;
+  bytes data = 2;
+}
+
+// ------------------------------------------------------------------------------------------
+// Persistent terminal sessions (FR-P*, docs/design/TERMINALS.md)
+
+enum TermOrigin {
+  TERM_ORIGIN_UNSPECIFIED = 0;
+  IDE_VSCODE = 1;
+  IDE_EMBER = 2;
+  AGENT = 3;
+  USER = 4;
+}
+
+enum TermState {
+  TERM_STATE_UNSPECIFIED = 0;
+  RUNNING = 1;
+  EXITED = 2;
+  LOST = 3;
+}
+
+enum TermRefusal {
+  TERM_REFUSAL_UNSPECIFIED = 0;
+  CONTROLLED = 1;
+  READ_ONLY = 2;
+  NOT_RUNNING = 3;
+}
+
+// Starts a session, or returns the running one with the same key. Replaces POST /terms.
+message TermCreate {
+  oneof program {
+    Argv argv = 1;
+    string shell = 2;
+  }
+  string cwd = 3;
+  map<string, string> env = 4;
+  bool env_clear = 5;
+  PtySize size = 6;
+  TermOrigin origin = 7;
+  optional string project = 8;
+  optional string title = 9;
+  optional string key = 10;
+  map<string, string> tags = 11;
+  // The Ember session the terminal serves, so a session's pane lists its own terminals.
+  optional string session = 12;
+  // The CLIs registered on the server, as in ExecStart.server_clis (SPEC FR-X8).
+  ServerClis server_clis = 13;
+}
+
+message TermCreated {
+  // False when key matched a running session.
+  bool created = 1;
+  TermInfo term = 2;
+}
+
+message TermClient {
+  uint64 client = 1;
+  string device = 2;
+  optional string kind = 3;
+  optional uint32 pid = 4;
+  bool read_only = 5;
+  PtySize size = 6;
+  uint64 attached_ms = 7;
+}
+
+message TermInfo {
+  string id = 1;
+  optional string key = 2;
+  string title = 3;
+  TermOrigin origin = 4;
+  optional string project = 5;
+  repeated string argv = 6;
+  string cwd = 7;
+  optional uint32 pid = 8;
+  TermState state = 9;
+  ExitStatus exit = 10;
+  PtySize size = 11;
+  uint64 created_ms = 12;
+  optional uint64 finished_ms = 13;
+  uint64 last_activity_ms = 14;
+  map<string, string> tags = 15;
+  repeated TermClient clients = 16;
+  TermClient controller = 17;
+  bool survives_node_restart = 18;
+  bool adopted = 19;
+  bool has_screen = 20;
+  optional string session = 21;
+}
+
+// Lists sessions. Replaces GET /terms.
+message TermList {
+  optional string project = 1;
+  optional TermOrigin origin = 2;
+  optional bool running = 3;
+  // Only the terminals of this Ember session.
+  optional string session = 4;
+}
+
+message TermInfoList {
+  repeated TermInfo terms = 1;
+}
+
+// One session. Replaces GET /terms/{id}.
+message TermGet {
+  string id = 1;
+}
+
+// The session's screen. Replaces GET /terms/{id}/snapshot.
+message TermSnapshotGet {
+  string id = 1;
+}
+
+message TermSnapshot {
+  PtySize size = 1;
+  // Escape sequences that redraw scrollback, screen, cursor and modes on a reset terminal.
+  bytes data = 2;
+  // The visible screen as plain text, one line per row.
+  string text = 3;
+}
+
+// Attaches to a session and streams it. Replaces GET /terms/{id}/attach.
+message TermAttach {
+  string id = 1;
+  string device = 2;
+  optional string kind = 3;
+  optional uint32 pid = 4;
+  PtySize size = 5;
+  bool active = 6;
+  bool read_only = 7;
+  // Send a snapshot first; unset means yes.
+  optional bool snapshot = 8;
+  // Resume from this output offset: the output from it follows when the node still holds it,
+  // otherwise a snapshot and then live output.
+  optional uint64 from_offset = 9;
+  // The epoch from_offset belongs to (TermAttached.epoch). An offset of another epoch, such as
+  // one from before the node restarted, is ignored.
+  optional uint64 from_epoch = 10;
+}
+
+// Terminal output and the offset of its first byte in the session's output, which only grows.
+message TermOutput {
+  uint64 offset = 1;
+  bytes data = 2;
+}
+
+message TermInput {
+  oneof kind {
+    bytes input = 1;
+    PtySize resize = 2;
+    Empty take_control = 3;
+    Empty release_control = 4;
+    // Signal the session; 0 is SIGHUP, escalating to SIGKILL after a grace period.
+    int32 kill = 5;
+    // Detach; never ends the session.
+    Empty detach = 6;
+  }
+}
+
+message TermClients {
+  repeated TermClient clients = 1;
+}
+
+message TermControlChanged {
+  // Unset: released, everyone may type.
+  TermClient controller = 1;
+}
+
+message TermInputRefused {
+  TermRefusal reason = 1;
+  TermClient controller = 2;
+}
+
+message TermTitle {
+  optional string title = 1;
+}
+
+message TermAttached {
+  uint64 client = 1;
+  TermInfo term = 2;
+  // Output offsets of this attach count within this epoch, which changes whenever the node
+  // starts counting again (a new session, or a session adopted after a node restart).
+  uint64 epoch = 3;
+}
+
+message TermEvent {
+  oneof kind {
+    // First event.
+    TermAttached attached = 1;
+    // Reset the terminal, then write data. Sent once, right after attached.
+    TermSnapshot snapshot = 2;
+    TermOutput output = 3;
+    PtySize resized = 4;
+    TermControlChanged control = 5;
+    TermInputRefused refused = 6;
+    TermClients clients = 7;
+    TermTitle title = 8;
+    // Last event.
+    ExitStatus exit = 9;
+    // Attach failed, or this client was dropped; last event.
+    string error = 10;
+  }
+}
+
+// Takes or releases control for an attached client. Replaces POST /terms/{id}/control.
+message TermControl {
+  string id = 1;
+  uint64 client = 2;
+  bool take = 3;
+}
+
+// Signals a session. Replaces POST /terms/{id}/kill.
+message TermKill {
+  string id = 1;
+  // 0 is SIGHUP, escalating to SIGKILL after a grace period.
+  int32 signal = 2;
+}
+
+// ------------------------------------------------------------------------------------------
+// Files (SPEC FR-X9j)
+//
+// Every path is absolute and checked by the node's path policy. A failed operation is Refused
+// with the portable errno name. Byte payloads travel in FileChunk frames of at most MAX_CHUNK
+// bytes, each with its offset in the file.
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_FILE = 1;
+  FILE_KIND_DIR = 2;
+  FILE_KIND_SYMLINK = 3;
+  FILE_KIND_OTHER = 4;
+}
+
+message FileStat {
+  // The canonical path (symlinks resolved; for lstat, the parent's canonical path plus the final
+  // component as given).
+  string path = 1;
+  FileKind kind = 2;
+  uint64 size = 3;
+  // Milliseconds since the Unix epoch.
+  optional uint64 mtime_ms = 4;
+  // Unix permission bits.
+  uint32 mode = 5;
+  bool readonly = 6;
+  optional uint64 ino = 7;
+  optional uint64 nlink = 8;
+  optional uint64 atime_ms = 9;
+  optional uint64 ctime_ms = 10;
+}
+
+// Follows symbolic links. Replaces POST /fs/stat.
+message FsStat {
+  string path = 1;
+}
+
+// Does not follow a final symbolic link. Replaces POST /fs/lstat.
+message FsLstat {
+  string path = 1;
+}
+
+// Lists a directory. Replaces POST /fs/list.
+message FsList {
+  string path = 1;
+}
+
+message DirEntry {
+  string name = 1;
+  FileKind kind = 2;
+  uint64 size = 3;
+  optional uint64 mtime_ms = 4;
+  // Mode bits of the entry itself (not following a symbolic link).
+  optional uint32 mode = 5;
+  optional uint64 ino = 6;
+}
+
+message DirListing {
+  string path = 1;
+  // Sorted by name.
+  repeated DirEntry entries = 2;
+}
+
+// Reads a range of a file: a FileReadHead, then FileChunk frames carrying exactly its len bytes.
+// Replaces POST /fs/read.
+message FsRead {
+  string path = 1;
+  uint64 offset = 2;
+  // Most bytes to return; unset and the cap are MAX_READ.
+  optional uint64 len = 3;
+  // Hash the whole file.
+  bool hash = 4;
+}
+
+message FileReadHead {
+  string path = 1;
+  // Size of the whole file.
+  uint64 size = 2;
+  optional uint64 mtime_ms = 3;
+  // SHA-256 of the whole file (hex), when the read asked for it.
+  optional string sha256 = 4;
+  uint64 offset = 5;
+  // The number of bytes the FileChunk frames after this one carry.
+  uint64 len = 6;
+  // The range reaches the end of the file.
+  bool eof = 7;
+}
+
+// Bytes of a file at an offset.
+message FileChunk {
+  uint64 offset = 1;
+  bytes data = 2;
+}
+
+// Writes a whole file atomically (a temporary file renamed over the target); its size bytes follow
+// as FileChunk inputs. Replaces POST /fs/write.
+message FsWrite {
+  string path = 1;
+  // The number of bytes the inputs carry, at most MAX_WRITE.
+  uint64 size = 2;
+  // A precondition checked right before the rename; unset writes unconditionally.
+  oneof expect {
+    // The file must not exist (create only).
+    Empty absent = 3;
+    // The file must exist with exactly this SHA-256 (hex).
+    string sha256 = 4;
+  }
+  // Create missing parent directories inside an allowed root.
+  bool create_parents = 5;
+}
+
+message FileWritten {
+  string path = 1;
+  uint64 size = 2;
+  string sha256 = 3;
+}
+
+// Writes bytes at an offset into an existing regular file, in place and not atomically; its size
+// bytes follow as FileChunk inputs. Answers the file's FileStat. Replaces POST /fs/pwrite.
+message FsPwrite {
+  string path = 1;
+  uint64 offset = 2;
+  uint64 size = 3;
+}
+
+// Answers the new directory's FileStat. Replaces POST /fs/mkdir.
+message FsMkdir {
+  string path = 1;
+  // Create missing parents too, and succeed when the directory exists (mkdir -p).
+  bool parents = 2;
+  // Permission bits; unset is 0o777 minus the node's umask.
+  optional uint32 mode = 3;
+}
+
+// Removes a file, a symbolic link (never its target) or a directory. Replaces POST /fs/remove.
+message FsRemove {
+  string path = 1;
+  // For a directory: remove its contents too; otherwise only an empty one (ENOTEMPTY).
+  bool recursive = 2;
+}
+
+// Renames within the roots; a symbolic link is moved, not its target. Replaces POST /fs/rename.
+message FsRename {
+  string from = 1;
+  string to = 2;
+  // Replace an existing `to`, as rename(2); when false an existing `to` is EEXIST.
+  bool overwrite = 3;
+}
+
+// Creates a symbolic link at path pointing to target; a target outside the roots is refused.
+// Answers the link's FileStat. Replaces POST /fs/symlink.
+message FsSymlink {
+  string path = 1;
+  string target = 2;
+}
+
+// Replaces POST /fs/readlink.
+message FsReadlink {
+  string path = 1;
+}
+
+message LinkTarget {
+  string path = 1;
+  // The target exactly as stored (may be relative).
+  string target = 2;
+}
+
+message SetTime {
+  oneof kind {
+    // The node's current time.
+    Empty now = 1;
+    // Milliseconds since the Unix epoch.
+    uint64 unix_ms = 2;
+  }
+}
+
+// Changes attributes in one call, in the order size, mode, times; fields left unset are kept.
+// Follows a symbolic link. Answers the FileStat after the change. Replaces POST /fs/setattr.
+message FsSetattr {
+  string path = 1;
+  optional uint32 mode = 2;
+  // Truncate or extend with zeros.
+  optional uint64 size = 3;
+  SetTime atime = 4;
+  SetTime mtime = 5;
+}
+
+// Finds files whose path relative to root matches pattern. Replaces POST /fs/glob.
+message FsGlob {
+  string root = 1;
+  string pattern = 2;
+  // Skip files ignored by .gitignore and .ignore, and hidden files.
+  bool respect_ignore = 3;
+  optional uint32 limit = 4;
+}
+
+message GlobMatches {
+  // Absolute paths, most recently modified first.
+  repeated string paths = 1;
+  bool truncated = 2;
+}
+
+// Searches files for a regular expression. Replaces POST /fs/grep.
+message FsGrep {
+  string root = 1;
+  string pattern = 2;
+  // Only files whose path relative to root matches this glob.
+  optional string glob = 3;
+  bool case_insensitive = 4;
+  bool respect_ignore = 5;
+  // Most matching lines; unset is 1000.
+  optional uint32 limit = 6;
+}
+
+message GrepMatch {
+  string path = 1;
+  // 1-based.
+  uint64 line = 2;
+  string text = 3;
+}
+
+message GrepMatches {
+  repeated GrepMatch matches = 1;
+  bool truncated = 2;
+}
+
+// Watches one path and streams its changes (SPEC FR-X9j, FR-W4d). The first answer is
+// FsWatchEvent.watching or Refused; Cancel, or the server dropping the stream, ends the watch.
+// Replaces GET /fs/watch.
+message FsWatch {
+  string path = 1;
+  // Also watch everything below the path; otherwise its direct children only.
+  bool recursive = 2;
+}
+
+enum FsChangeKind {
+  FS_CHANGE_KIND_UNSPECIFIED = 0;
+  FS_CHANGE_KIND_CREATED = 1;
+  FS_CHANGE_KIND_CHANGED = 2;
+  FS_CHANGE_KIND_REMOVED = 3;
+  FS_CHANGE_KIND_RENAMED = 4;
+}
+
+message FsChange {
+  FsChangeKind kind = 1;
+  string path = 2;
+  // The new path of a rename.
+  optional string to = 3;
+}
+
+message FsChanges {
+  // One entry per path, in first-seen order.
+  repeated FsChange events = 1;
+}
+
+message FsWatchEvent {
+  oneof kind {
+    // First event: the canonical path watched; event paths are below it.
+    string watching = 1;
+    // Changes collected over the debounce window.
+    FsChanges changes = 2;
+    // Events were lost: read the tree again.
+    Empty overflow = 3;
+  }
+}
+
+// Git request and reply bodies are protobuf messages carried in consecutive chunks.
+// The operation and repository are in the first frame. No git command string is accepted.
+message GitStart {
+  GitOperation operation = 1;
+  string repo = 2;
+}
+
+enum GitOperation {
+  GIT_OPERATION_UNSPECIFIED = 0;
+  GIT_OPERATION_STATUS = 1;
+  GIT_OPERATION_TOPLEVEL = 2;
+  GIT_OPERATION_DIFF = 3;
+  GIT_OPERATION_STAGE = 4;
+  GIT_OPERATION_UNSTAGE = 5;
+  GIT_OPERATION_APPLY = 6;
+  GIT_OPERATION_COMMIT = 7;
+  GIT_OPERATION_CHECKOUT = 8;
+  GIT_OPERATION_BRANCH = 9;
+  GIT_OPERATION_FETCH = 10;
+  GIT_OPERATION_PULL = 11;
+  GIT_OPERATION_PUSH = 12;
+  GIT_OPERATION_CONFLICTS = 13;
+  GIT_OPERATION_LOG = 14;
+  GIT_OPERATION_BRANCHES = 15;
+  GIT_OPERATION_PRS = 16;
+  GIT_OPERATION_PR = 17;
+  GIT_OPERATION_PR_REVIEW = 18;
+  GIT_OPERATION_PR_MERGE = 19;
+  GIT_OPERATION_PR_CREATE = 20;
+  GIT_OPERATION_COMMIT_SHOW = 21;
+  GIT_OPERATION_REVERT = 22;
+  GIT_OPERATION_CHERRY_PICK = 23;
+  GIT_OPERATION_MERGE = 24;
+  GIT_OPERATION_MERGE_ABORT = 25;
+  GIT_OPERATION_MERGE_COMMIT = 26;
+  GIT_OPERATION_STASH_LIST = 27;
+  GIT_OPERATION_STASH_PUSH = 28;
+  GIT_OPERATION_STASH_APPLY = 29;
+  GIT_OPERATION_STASH_POP = 30;
+  GIT_OPERATION_STASH_DROP = 31;
+  GIT_OPERATION_CONFLICT = 32;
+  GIT_OPERATION_RESOLVE = 33;
+  GIT_OPERATION_BLAME = 34;
+  GIT_OPERATION_GITHUB = 35;
+}
+
+message GitChunk {
+  bytes data = 1;
+  bool last = 2;
+}
+
+// Public Git fields use this lossless protobuf tree at the node boundary. In particular, GitHub
+// ids use unsigned integers, so they do not pass through a double.
+message GitValue {
+  oneof kind {
+    Empty null = 1;
+    bool boolean = 2;
+    sint64 signed = 3;
+    uint64 unsigned = 4;
+    double real = 5;
+    string text = 6;
+    GitList list = 7;
+    GitObject object = 8;
+  }
+}
+
+message GitList {
+  repeated GitValue values = 1;
+}
+
+message GitObject {
+  map<string, GitValue> fields = 1;
+}
+
+message GitReply {
+  oneof result {
+    GitValue value = 1;
+    Done done = 2;
+    GitFailure failure = 3;
+  }
+}
+
+enum GitFailureCode {
+  GIT_FAILURE_CODE_UNSPECIFIED = 0;
+  GIT_FAILURE_CODE_FORBIDDEN_PATH = 1;
+  GIT_FAILURE_CODE_NOT_A_REPO = 2;
+  GIT_FAILURE_CODE_NOT_FOUND = 3;
+  GIT_FAILURE_CODE_BAD_REQUEST = 4;
+  GIT_FAILURE_CODE_CONFLICT = 5;
+  GIT_FAILURE_CODE_INTERNAL = 6;
+  GIT_FAILURE_CODE_TIMEOUT = 7;
+  GIT_FAILURE_CODE_TOO_LARGE = 8;
+  GIT_FAILURE_CODE_INVALID_ARGUMENTS = 9;
+}
+
+message GitFailure {
+  GitFailureCode code = 1;
+  string message = 2;
+}
+
+// Listening TCP ports of processes under this node's running terminals and jobs.
+message ListPorts {}
+
+message PortList {
+  repeated ListeningPortEntry ports = 1;
+  // False when the platform has no port collector. The list is then empty.
+  bool supported = 2;
+}
+
+message ListeningPortEntry {
+  uint32 port = 1;
+  ListeningPortScope scope = 2;
+  // Executable name only.
+  string process = 3;
+  ListeningPortOwner owner_kind = 4;
+  string owner_id = 5;
+  // The concrete bind address for loopback and LAN listeners.
+  optional string address = 6;
+}
+
+enum ListeningPortScope {
+  LISTENING_PORT_SCOPE_UNSPECIFIED = 0;
+  LISTENING_PORT_SCOPE_LOOPBACK = 1;
+  LISTENING_PORT_SCOPE_LAN = 2;
+  LISTENING_PORT_SCOPE_ANY = 3;
+}
+
+enum ListeningPortOwner {
+  LISTENING_PORT_OWNER_UNSPECIFIED = 0;
+  LISTENING_PORT_OWNER_TERM = 1;
+  LISTENING_PORT_OWNER_JOB = 2;
+}
+
+enum EditorRuntime {
+  EDITOR_RUNTIME_UNSPECIFIED = 0;
+  EDITOR_RUNTIME_CODE_OSE = 1;
+  EDITOR_RUNTIME_VSCODE = 2;
+  EDITOR_RUNTIME_MANUAL_SCRIPT = 3;
+}
+
+message EditorPresetExtension {
+  string id = 1;
+  optional string version = 2;
+  // The lower-case hex SHA-256 of a VSIX stored in the manager that the extension installs from
+  // (core FR-M10, SPEC FR-W6). Only the server sets it.
+  optional string vsix = 3;
+}
+
+// A VSIX sent with the settings (SPEC FR-W6): the extension id, the lower-case hex SHA-256 of
+// `data`, and the file's bytes. The node stores it in the manager.
+message EditorVsix {
+  string id = 1;
+  string sha256 = 2;
+  bytes data = 3;
+}
+
+message EditorSettingsRecord {
+  EditorRuntime runtime = 1;
+  optional string script = 2;
+  bool vscode_license_accepted = 3;
+  repeated EditorPresetExtension extensions = 4;
+  optional string theme = 5;
+  // The manager's arbitrary settings object. Keep JSON numbers and nested values intact.
+  bytes settings_json = 6;
+  // The VSIX files the extensions name (SPEC FR-W6). Never stored in the node's JSON.
+  repeated EditorVsix vsix = 7;
+}
+
+message EditorApplyField {
+  bool applied = 1;
+  optional string reason = 2;
+  // Kept to apply later (SPEC FR-W6: VS Code was never started); not applied.
+  bool pending = 3;
+}
+
+message EditorApplyResult {
+  int64 applied_at = 1;
+  EditorApplyField editor_server = 2;
+  EditorApplyField extensions = 3;
+  EditorApplyField theme = 4;
+  EditorApplyField settings = 5;
+}
+
+message EditorSettingsSnapshot {
+  EditorSettingsRecord settings = 1;
+  EditorApplyResult applied = 2;
+}
+
+enum OseTarget {
+  EMBER = 0;
+  VSCODE = 1;
+}
+
+message OseLaunch {
+  string folder = 1;
+  OseTarget target = 2;
+}
+
+message OseLaunched {
+  string launch_id = 1;
+  string path = 2;
+  string ticket = 3;
+  optional string ose_commit = 4;
+}
+
+message OseRelayOpen {
+  string launch_id = 1;
+}
+
+message OseRelayInput {
+  oneof kind {
+    bytes data = 1;
+    Empty keepalive = 2;
+  }
+}
+
+message OseRelayEvent {
+  oneof kind {
+    bytes data = 1;
+    Empty manager_unavailable = 2;
+  }
+}
+
+message OseExtensionInstall {
+  string id = 1;
+  optional string version = 2;
+}
+
+message OseExtensionRemove {
+  string id = 1;
+}
+
+message OseExtensionResult {
+  uint32 status = 1;
+  // The response body belongs to the manager's extension API.
+  bytes body = 2;
+}
+
+// Server CLIs (FR-X8)
+
+// A CLI registered on the server (SPEC FR-S14), called in a node terminal and run on the server
+// with the server's install and login. The node opens this stream on the connection the server
+// dialed: it sends this Work, then Input frames (ExecInput: stdin, close_stdin, resize, kill; or
+// Cancel), and the server answers with Output frames as for an exec (ExecEvent: started, stdout,
+// stderr, then exit or error) or one Refused. The node never resolves or runs the command itself.
+message ServerCliCall {
+  // The registered command name the call was made with (the shim's file name).
+  string command = 1;
+  // The arguments after the command name.
+  repeated string args = 2;
+  // Run under a server pseudo-terminal of this size, because the caller's stdin is a terminal;
+  // unset runs with pipes.
+  PtySize pty = 3;
+  // The work id of the exec or terminal work whose process made the call. The server takes the
+  // session, project and agent from its own record of that work, never from the node.
+  bytes origin = 4;
+  // The caller's working directory on the node, for the server's log.
+  string node_cwd = 5;
+  // The caller's working directory relative to the project root of the work (ServerClis), with
+  // `/` between names; empty at the root. The node sets it; the server runs the CLI there, in
+  // the project folder as its project mount shows it.
+  string project_cwd = 6;
+}
+
+// What a process the node starts may call on the server (FR-X8).
+message ServerClis {
+  // The registered command names.
+  repeated string commands = 1;
+  // The project folder on the node that the server-side call works in: a call from outside it
+  // is refused on the node with FORBIDDEN_PATH.
+  string project_root = 2;
+}
+
+// Asks the person at the calling terminal whether this use may run (FR-X8: access ask, no
+// session). The shim writes the prompt to its terminal and reads the answer from it; a shim
+// without a terminal answers no.
+message ServerCliAsk {
+  string prompt = 1;
+}
+
+message ServerCliAnswer {
+  bool allow = 1;
+}

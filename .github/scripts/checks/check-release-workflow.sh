@@ -14,18 +14,35 @@ need 'linux-x86_64' 'Linux x86_64 target missing'
 need 'SHA256SUMS' 'SHA256SUMS missing'
 need '--verify-tag' 'release must verify the tag'
 need 'codesign --force --deep -s -' 'ad hoc signing step missing'
-need 'ember/app' 'client job must build ember/app'
+need 'ember-units/ember-client' 'client job must build ember-units/ember-client'
 need 'ember-app' 'client binary ember-app missing'
-[ -f ember/app/Dioxus.toml ] || { echo 'error: ember/app/Dioxus.toml missing' >&2; fail=1; }
+[ -f ember-units/ember-client/Dioxus.toml ] || { echo 'error: ember-units/ember-client/Dioxus.toml missing' >&2; fail=1; }
 need '^  client:' 'client app job missing'
 need 'EMBER_CLIENT_RELEASE' 'client job must be gated by EMBER_CLIENT_RELEASE'
-for fmt in 'app dmg' 'zip msix' 'AppImage'; do need "formats: \"$fmt\"" "client format list '$fmt' missing"; done
+for fmt in 'app dmg' 'zip msix msi' 'AppImage deb rpm flatpak' 'AppImage deb rpm'; do need "formats: \"$fmt\"" "client format list '$fmt' missing"; done
 need 'scripts/packager-macos/package-macos' 'macOS packager path missing'
 need 'scripts/packager-windows/Cargo\.toml' 'Windows packager path missing'
 need 'scripts/packager-linux/appimage\.sh' 'Linux packager path missing'
 need 'dist/\*\.dmg' 'release must upload .dmg'
 need 'dist/\*\.AppImage' 'release must upload .AppImage'
 need 'dist/\*\.msix' 'release must upload .msix'
+# .msi, .deb, .rpm and Flatpak (NFR-R1, #1222): each is made by compose-rust's packagers and uploaded.
+need 'dist/\*\.msi' 'release must upload .msi'
+need 'dist/\*\.deb' 'release must upload .deb'
+need 'dist/\*\.rpm' 'release must upload .rpm'
+need 'dist/\*\.flatpak' 'release must upload .flatpak'
+need 'COMPOSE_RUST_REF: [0-9a-f]{40}' 'compose-rust ref must be a full commit'
+need '"\$packager" deb ' '.deb must be laid out by packager-linux deb'
+need 'dpkg-deb --root-owner-group .*--build' '.deb must be built with dpkg-deb'
+need '"\$packager" rpm ' '.rpm must be laid out by packager-linux rpm'
+need 'rpmbuild --define' '.rpm must be built with rpmbuild'
+need 'scripts/packager-linux/flatpak\.sh' 'Flatpak packager path missing'
+need 'flatpak build-bundle' 'Flatpak must be exported as a bundle'
+need 'ember-app-\$TAG-\$TARGET\.(deb|rpm|flatpak)' 'package names must be ember-app-<tag>-<target>.<ext>'
+grep -q -- '--msi' .github/scripts/release/pack-velopack.sh 2>/dev/null \
+    || { echo 'error: pack-velopack.sh must pass --msi on Windows' >&2; fail=1; }
+grep -q 'dist/\*' "$f" && grep -Eq 'files=\(.*dist/\*\.msi.*dist/\*\.deb.*dist/\*\.rpm.*dist/\*\.flatpak' "$f" \
+    || { echo "error: $f: the release file list must hold .msi, .deb, .rpm and .flatpak" >&2; fail=1; }
 # Velopack packaging and the feed (NFR-R1, NFR-R2, #880).
 need 'release/check-tag-version\.sh' 'tag version check missing'
 need 'release/pack-velopack\.sh' 'Velopack packaging step missing'
@@ -61,19 +78,28 @@ android_if="$(sed -n '/^  android:/,/^  [a-z-]*:$/p' "$f" | grep -m1 '^    if:' 
 client_if="$(sed -n '/^  client:/,/^  [a-z-]*:$/p' "$f" | grep -m1 '^    if:' || true)"
 [ -n "$android_if" ] && [ "$android_if" = "$client_if" ] \
     || { echo "error: $f: the Android job must run under the client job's condition" >&2; fail=1; }
-grep -q 'proguard-keep\.pro' ember/app/Dioxus.toml 2>/dev/null \
-    || { echo 'error: ember/app/Dioxus.toml must name android/proguard-keep.pro (R8 in a signed build)' >&2; fail=1; }
+grep -q 'proguard-keep\.pro' ember-units/ember-client/Dioxus.toml 2>/dev/null \
+    || { echo 'error: ember-units/ember-client/Dioxus.toml must name android/proguard-keep.pro (R8 in a signed build)' >&2; fail=1; }
+# The app icon (#1206): Dioxus.toml names the brand icon as a 1024 px PNG (macOS .app and .dmg,
+# Linux) and an .ico (Windows Setup.exe), and both files exist, so every packager reads the same
+# icon from the manifest and no step rasterises the SVG on its own.
+for icon in assets/brand/app-icon.png assets/brand/app-icon.ico; do
+    grep -Eq "^icon = \[.*\"$icon\"" ember-units/ember-client/Dioxus.toml 2>/dev/null \
+        || { echo "error: ember-units/ember-client/Dioxus.toml [bundle] icon must list $icon" >&2; fail=1; }
+    [ -f "ember-units/ember-client/$icon" ] || { echo "error: ember-units/ember-client/$icon missing" >&2; fail=1; }
+done
+if grep -q 'rsvg-convert' "$f"; then echo "error: $f: the icon comes from Dioxus.toml, not a rasterising step" >&2; fail=1; fi
 if git ls-files 2>/dev/null | grep -Eiq '\.(jks|keystore)$'; then
     echo 'error: a keystore is committed; it belongs in the EMBER_ANDROID_* secrets' >&2; fail=1
 fi
 [ "$(grep -c 'contents: write' "$f")" = 1 ] || { echo "error: $f: only the publish job may have contents: write" >&2; fail=1; }
 # OSE install bundle in Ember release archives (FR-W4 acceptance step 6, #83).
-need 'ember/ose/VERSION' 'release must read ember/ose/VERSION for OSE_VERSION'
-need 'cp ember/server/scripts/install-ose\.sh "stage/\$name/"' 'release archives must bundle install-ose.sh'
+need '.github/scripts/ose/VERSION' 'release must read .github/scripts/ose/VERSION for OSE_VERSION'
+need 'cp ember-units/ember-server/scripts/install-ose\.sh "stage/\$name/"' 'release archives must bundle install-ose.sh'
 need 'stage/\$name/OSE_VERSION' 'release archives must bundle OSE_VERSION'
 for s in .github/scripts/release/check-tag-version.sh .github/scripts/release/pack-velopack.sh \
-         .github/scripts/release/dry-run-summary.sh ember/app/scripts/build-android.sh \
-         ember/server/scripts/install-ose.sh ember/ose/VERSION; do
+         .github/scripts/release/dry-run-summary.sh ember-units/ember-client/scripts/build-android.sh \
+         ember-units/ember-server/scripts/install-ose.sh .github/scripts/ose/VERSION; do
     [ -f "$s" ] || { echo "error: $s missing" >&2; fail=1; }
 done
 grep -q 'scripts/package-velopack\.py' .github/scripts/release/pack-velopack.sh 2>/dev/null \

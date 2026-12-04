@@ -1,7 +1,7 @@
 # TOOLKIT-WORKAROUNDS.md: Ember workarounds for toolkit gaps (#673)
 
 Status: **marker pass done on 2026-11-15, not compiled.** The table is read from the source of
-`ember/app/` on branch `feat/673-marker-pass`. Line numbers are that branch's. No row here was
+`ember-units/ember-client/src/app/` on branch `feat/673-marker-pass`. Line numbers are that branch's. No row here was
 checked on a display. Branch `feat/673-drop-in-pin` then removes the base screens' workarounds
 whose fix is in the pin; those rows are in their own table and name functions, not lines.
 Branch `feat/673-editor-in-pin` does the same for the editor window, in a table of its own.
@@ -10,7 +10,7 @@ compose-rust issue closed in the current pin; it has a table of its own, and the
 name functions, not lines. Branch `feat/673-app-todos-and-workarounds` (2026-11-22, #673, not
 compiled) then clears the remaining `TODO(#673)` items on the current pin (compose-rust
 `a85f02de`, dioxus-compose `3758928b`), removing `DataNamedOverlay` and wiring the remaining
-in-pin features in its own table; zero `TODO(#673)` markers remain in `ember/app/src/`.
+in-pin features in its own table; zero `TODO(#673)` markers remain in `ember-units/ember-client/src/app/`.
 
 Korean follows the English section with the same content.
 
@@ -55,7 +55,7 @@ dioxus-compose#256 was closed after the pinned commit while its API is in the pi
 
 The counts above are the marker pass's; `feat/673-drop-in-pin`, `feat/673-editor-in-pin`, the
 closed-issue pass, and `feat/673-app-todos-and-workarounds` have not recounted them. Zero
-`TODO(#673)` markers remain in `ember/app/src/`.
+`TODO(#673)` markers remain in `ember-units/ember-client/src/app/`.
 
 The first grep of this pass found 186 lines that name a toolkit issue. The rest of them are
 references to a fix that is already in use (for example `compose-rust#372` beside a container
@@ -132,7 +132,7 @@ files that carried them.
 
 Branch `feat/673-app-todos-and-workarounds` (2026-11-22, against compose-rust `a85f02de` and
 dioxus-compose `3758928b`) removes the workarounds and completes the `#673` items below. None of
-it is compiled or seen on a display yet. Zero `TODO(#673)` markers remain in `ember/app/src/`:
+it is compiled or seen on a display yet. Zero `TODO(#673)` markers remain in `ember-units/ember-client/src/app/`:
 items kept intentionally (`PaneTerminal`, `EmberField` / `BareField`, `model_popover`,
 `CHIP_WRAP_WIDTH`, `PaneLayout::Two`) carry factual comments explaining their layout invariants.
 
@@ -142,21 +142,47 @@ items kept intentionally (`PaneTerminal`, `EmberField` / `BareField`, `model_pop
 | `src/ui/cr/compat.rs` (`CodeText`) | Long monospace lines wrapped instead of scrolling horizontally. | Ember #673 (toolkit `ScrollRow`) | Wrapped the monospace `Text!` in toolkit `ScrollRow`. Test `code_text_scrolls_horizontally_in_a_scroll_row`. | By hand on a screen using `CodeText` with a line wider than the viewport: the line stays unwrapped and scrolls horizontally inside the container. |
 | `src/ui/cr/files.rs` (`ShareSheet`) | `SHARE_SHEET_PICKS_FILES = false` disabled the share sheet's file card picker. | compose-rust#483, Ember #673 | Deleted `SHARE_SHEET_PICKS_FILES` and wired the share sheet's file card to open `FileDialog::open_files()` on macOS when `FILE_PICKER_AVAILABLE` is true. Test `fr_l27_7_share_sheet_file_card_opens_file_dialog_when_available`. | On macOS outside demo mode, open the share sheet and click the file card: the system file panel opens and chosen files fill the draft. |
 | `src/ui/editor_workbench.rs` (tab strip `Shift+F10` / `ContextMenu`, `⋯` menu) | `Shift+F10` on the tab strip routed through a redundant current-tab group in the `⋯` menu. | Ember #673 | `Shift+F10` and the `ContextMenu` key open the tab's own context menu directly for the current tab, and the redundant current-tab group is removed from the `⋯` menu. Test `fr_l31_5_tab_strip_keyboard_menu_opens_tab_context_menu_and_main_menu_omits_tab_group`. | By hand with the keyboard in the editor window: focus a tab, press `Shift+F10` (or the context menu key), and the tab's own menu opens; open the `⋯` menu and confirm the current-tab group is gone. |
-| `src/ui/editor_workbench.rs` (`terminal_body`), `src/terminal_input.rs` | A paste chord in the editor terminal showed `PASTE_UNAVAILABLE` instead of reading the clipboard. | compose-rust#546 (`compose_rust::clipboard::read_text`) | Wired the paste chord to `compose_rust::clipboard::read_text` with `plan_paste` and an inline `role: "alertdialog"` multi-line confirmation bar (`붙여넣기`, `한 줄로 붙여넣기`, `취소`), removing `PASTE_UNAVAILABLE`. Tests `fr_l31_21_single_line_pastes_immediately_and_multiline_confirms`, `fr_l31_21_pending_paste_state_transitions`, `fr_l31_21_editor_terminal_paste_chord_reads_clipboard_and_confirms_multiline`. | By hand in the editor terminal: paste a single line (sent immediately), then paste multi-line text (confirmation bar opens; test `붙여넣기`, `한 줄로 붙여넣기` and `취소`). |
+| `src/ui/editor_workbench.rs` (`terminal_body`), `src/terminal_input.rs` | A paste chord in the editor terminal showed `PASTE_UNAVAILABLE` instead of reading the clipboard. | compose-rust#546 (`compose_rust::clipboard::read_text`) | Wired the paste chord to `compose_rust::clipboard::read_text` with `plan_paste` and an inline `role: "alertdialog"` multi-line confirmation bar (`붙여넣기`, `한 줄로 붙여넣기`, `취소`), removing `PASTE_UNAVAILABLE`; the chord follows `terminal.integrated.enableMultiLinePasteWarning` (old booleans included). Tests `fr_l31_21_the_setting_reads_strings_and_old_booleans`, `fr_l31_21_single_line_pastes_immediately_and_multiline_confirms`, `fr_l31_21_pending_paste_state_transitions`, `fr_l31_21_editor_terminal_paste_chord_reads_clipboard_and_confirms_multiline`. | By hand in the editor terminal: paste a single line (sent immediately), then paste multi-line text (confirmation bar opens; test `붙여넣기`, `한 줄로 붙여넣기` and `취소`). |
 | `src/ui/editor_language.rs` (completion/code-action overlay, parameter hint) | Completion and code-action lists stole focus from the code editor, and the parameter hint stayed pinned to the bottom of `.ed-main`. | compose-rust#553, #554, Ember #673 | Routed `ArrowUp`, `ArrowDown`, `Enter`, `Tab` and `Escape` from `on_key_preview` to the completion or code-action list while keeping focus in the code editor, and anchored the parameter hint above the caret when `caret_rect` is known (falling back to the bottom of `.ed-main`). Tests `fr_l31_13_on_key_preview_routes_list_navigation_accept_and_escape`, `fr_l31_13_parameter_hint_anchors_above_caret_with_bottom_fallback`. | By hand in the editor window: open completion or code actions, move with arrows and accept with `Enter`/`Tab` or close with `Escape` without losing editor focus; trigger parameter hints and confirm the popup sits above the caret. |
+
+### Removed on `feat/1201-cr-workarounds`, to be confirmed by capture
+
+Branch `feat/1201-cr-workarounds` (#1201, 2026-11-29, against compose-rust `9171cd5c` and
+dioxus-compose `a40d3a70`) removes every workaround in `ui/cr` whose toolkit fix is in the pin,
+under the owner rule "No legacy or interim code". None of it is compiled or seen on a display
+yet. The guard test `no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_the_pin` keeps it so.
+
+| Place | What it was | Toolkit issue | Now |
+|---|---|---|---|
+| `channels.rs` (`InputBar`), `conversation.rs`, `session.rs` (`PaneComposer`), `channel_owner.rs`, `home.rs` (model search) | A sent or reset field was cleared by drawing a fresh one under a new key or generation. | compose-rust#1075 | Cleared in place through `TextFieldHandle::set_text` (`FieldOptions::text_handle`). |
+| `home.rs` (composer), `new_session.rs` (folder), `project.rs` (새 프로젝트 fields) | A suggestion or a remembered folder showed as the placeholder; a restacked field lost its text. | compose-rust#374, #1075 | The text is in the field (`text`, `set_text`); a suggestion chip fills and focuses it. |
+| `channels.rs` (`InputBar`) | No `--shadow-lg` on the pill. | compose-rust#375 | `with_shadows(.., shadow_lg())`. |
+| `project.rs` (`ListActions`) | No `/` key hint in the header search. | none (mockup detail) | `SearchFieldKbd`, the `.kbd` cap. |
+| `components.rs` (`NameThenPill*`) | The row measured the room, the name and the pill. | compose-rust#981 | `Modifier::weight_unfilled`. |
+| `components.rs` (`EmberCardSized`, `InsetPanelSized`) | Uniform padding plus 4 dp side spacers. | compose-rust#982 | `Modifier::padding_xy`. |
+| `components.rs` (`IconButton`) | A toolkit glyph button with no name. | compose-rust#372, #425 | A named clickable circle with the mockup SVG. |
+| `theme.rs`, every token-radius rectangle | Corners were plain arcs. | compose-rust#294 | `Squircle::squircle` (`corner_curve(0.6)`). |
+| `theme.rs` (`PRESS_*`) | A `TODO(GAPS)` said the press scale was missing. | none | The toolkit press feedback already runs the mockup's press. |
+| `shell.rs` (`BottomBar`) | No safe-area inset and no glass. | compose-rust#300 | The bottom safe area from `WindowSize::safe_area`; `Modifier::backdrop` on iOS. |
+| `home.rs` (small tiles) | `ROW_TILE_H` copied the success tile's height. | compose-rust#389 | `EqualRow` (`intrinsic_size`). |
+| `home.rs` (status blocks) | Stripes on a canvas 8 dp short of the estimated width. | compose-rust#388 | `DrawList::view_box` scaled to the block. |
+| `session.rs` (`PaneTerminal`) | Terminal rows not selectable as one. | compose-rust#5 | `SelectionContainer`. |
+| `home.rs`, `files.rs`, `project.rs`, `session.rs`, `characters_screen.rs`, `conversation.rs` | `EMBER_CR_SCROLL` left blocks out; the transcript was cut to a tail. | compose-rust#385 | `ScrollState::scroll_to` from the same variables; the whole transcript scrolls and follows the newest. |
+| `routines.rs` (filter row) | A note waited for a capture. | compose-rust#328, #427 | Nothing to change: `.seg.scrollx` is a sideways scroll in the mockup. |
+| `components.rs` (`SHEET_BODY_UNKNOWN_H`) | A note waited for a capture. | compose-rust#467, #479 | Nothing to change: it covers the one composition before the first size report. |
+| `files.rs`, `src/ui/files.rs`, `src/ui/vcs.rs` | `#166` notes; a macOS-only picker; no file drop. | compose-rust#372, #483, #485 | Tiles and rows are clickable containers; the picker is offered until the toolkit answers unavailable; a file dropped on a device tile opens the send sheet. |
 
 ### Toolkit issue open
 
 | Place | Workaround | Toolkit issue | State | Action when it is fixed |
 |---|---|---|---|---|
-| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | The Android Activity calls Ember's `back` itself. | compose-rust#302 | Open | Take the toolkit's BackRequested event and delete the JNI entry. |
+| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | The Android Activity calls Ember's `back` itself. | compose-rust#302 | Removed (#1202) | The shell root takes `BackRequested`; the JNI entry and the Activity's callback are gone. |
 | `src/ui/vcs.rs:18`, `src/ui/cr/vcs.rs:2586` | The history is a list with a dot, with no lane graph. | compose-rust#308 | Open | Draw the graph on a `Canvas` with Path commands. |
-| `src/ui/cr/shell.rs:412` | The bottom bar has no backdrop blur. | compose-rust#300 | Open | Add the blur and the safe-area inset. |
 | `src/ui/cr/vcs.rs:344` `StageCheck` | A painted square lies over an invisible toolkit checkbox; a partial check reports unchecked. | compose-rust#767 | Open | Use the toolkit `Checkbox` with its shape and partial state. |
-| `src/ui/cr/components.rs` (`PopoverMenu`), `home.rs` (`mode_menu`) | A popover menu's arrow keys and focus on the selected row work on macOS (checked 2026-11-21, #888), but the row the keys move to shows no mark, and a bottom sheet at 560 and below has no menu keyboard. | compose-rust#810 | Open (keys in the pinned compose-rust); the mark is compose-rust#941, sheets #940 | Check the mark again when the renderer draws one; use the menu keyboard in sheets when the toolkit offers it. |
+| `src/ui/cr/components.rs` (`PopoverMenu`), `home.rs` (`mode_menu`) | A popover menu's arrow keys and focus on the selected row work on macOS (checked 2026-11-21, #888), but the row the keys move to shows no mark, and a bottom sheet at 560 and below has no menu keyboard. | compose-rust#810, #940, #941 | Closed, in the pin 519ffede (the renderer marks the row the keys moved to and runs the menu keyboard in a `Sheet`); the Host sends nothing new (2026-11-25, #888) | Check on a display that the mark shows and that the arrows wrap in a phone sheet. Tests `fr_l10_4_the_focused_row_of_a_popover_menu_is_the_current_one_and_can_take_the_mark`, `fr_l10_4_arrow_keys_move_within_a_phone_bottom_sheet_menu`. |
 | `src/ui/cr/home.rs` (`model_body`, `ModelRow`) | The Home model picker's search is a plain text field and its rows are list items in a list named 모델, selected on the drawn active row, where the mockup has a combobox, a listbox of options and `aria-activedescendant` ([leader, 2026-11-21], #888). | compose-rust#942 | Open | Make the search a combobox tied to the active option and the rows options when the roles and the relation land. |
 | `src/ui/cr/project.rs:457` | The strip's scroll step is taken from the window's width. | compose-rust#818 | Open | Read the viewport size from `ScrollState`. |
-| `src/lib.rs:206`, `lib.rs:219`, `src/ide.rs:109`, `ide.rs:167`, `src/ui/coexist.rs:281` | The editor is its own process started with `--editor`. | dioxus-compose#161 | Open. dioxus-compose#152 (the `Window` element) is closed and in the pin; the shell is a Compose root and the editor an HTML page. | Open the editor as a `Window` node on the shell's host and delete `editor_command`. |
+| `src/lib.rs:206`, `lib.rs:219`, `src/ide.rs:109`, `ide.rs:167`, `src/ui/coexist.rs:281` | The editor is its own process started with `--editor`. | dioxus-compose#161, dioxus-compose#320 | Removed (#1228). The real gap was a Dioxus tree inside a compose-rust composition, which dioxus-compose FR-55 (`DioxusView`, #320) adds. | Open the editor as a `Window` node on the shell's host and delete `editor_command`. |
 | `src/ui/editor_workbench.rs:3086` | Paste and IME composition handlers run in tests but not on screen. | dioxus-compose#205 | Open | Check the terminal's paste and composition on a display, then drop the note. |
 
 ### In the pin, waits for a display check
@@ -166,27 +192,17 @@ behaves, so a capture or a run decides it.
 
 | Place | Workaround | Toolkit issue | State | Action |
 |---|---|---|---|---|
-| `src/ui/cr/routines.rs` (`ListPane`, the filter row) | The project filter chips scroll sideways in a `ScrollRow`. Their width estimate (`seg_width`) is gone, see the removed rows. | compose-rust#427, #328 | In the pin since v0.0.7 | A capture of `EMBER_CR_ROUTE=routines` at 1440 with six or more projects must show whether the sixth chip still clips; if it does not, the row can become a `ChoiceRow`. |
-| `src/ui/cr/vcs.rs` (`ChangesPane`, `PaneLayout::Two`), `home.rs:328` (`ROW_TILE_H`) | Panes scroll on their own; tiles take a fixed height. | compose-rust#389 | In the pin (`Row::equal_height`), and since compose-rust#766 a scrolling child of fixed height measures at that height. Kept intentionally in `vcs.rs` with a factual layout-invariant comment (no `TODO(#673)` marker): the row is sized by the intrinsic heights of the diff pane's wrapped code, and one page scroll would take the files card out of view. | A capture of the two panes in one page scroll with `equal_height` must show the files card as tall as the diff and still in view while the diff scrolls. For the home tiles: the three tiles of the success row at 1440 and 1024 must be equally tall with `EmberCardSized` and no `ROW_TILE_H`. |
+| `src/ui/cr/vcs.rs` (`ChangesPane`, `PaneLayout::Two`) | Panes scroll on their own. | compose-rust#389 | In the pin (`Row::equal_height`), and since compose-rust#766 a scrolling child of fixed height measures at that height. Kept intentionally in `vcs.rs` with a factual layout-invariant comment (no `TODO(#673)` marker): the row is sized by the intrinsic heights of the diff pane's wrapped code, and one page scroll would take the files card out of view. | A capture of the two panes in one page scroll with `equal_height` must show the files card as tall as the diff and still in view while the diff scrolls. For the home tiles: the three tiles of the success row at 1440 and 1024 must be equally tall with `EmberCardSized` and no `ROW_TILE_H`. |
 | `src/ui/home.rs` (`CHIP_WRAP_WIDTH`) | The Home composer puts its mode and computer chips and the send button on a second line below 1100 dp, by window width. | compose-rust#521 | In the pin (`FlowRow`, already used by `components::ChoiceRow`). Kept intentionally with a factual layout-invariant comment (no `TODO(#673)` marker): the split also moves the send button, which a `FlowRow` would wrap with the chips; the chips need a `FlowRow` in a weighted box with the button after it. | A capture of the composer at 1440, 1100, 1024 and 390 with the chips in a `FlowRow` must show the send button at the end of the last line at every width. |
 | `src/ui/editor_language.rs` module notes | Snippet completions needed `CodeEditorHandle::insert_snippet` wiring. | compose-rust#556 | In the pin (`CodeEditorHandle::insert_snippet`). Wired via `WidgetCommand::InsertSnippet` and no `TODO(#673)` marker remains; awaits a display check in the editor window. | Confirm snippet tab-stops open a snippet session in the editor window on a display. |
-| `src/ui/editor_status.rs:110` `list_window` | A picker list is windowed around the highlighted row. | dioxus-compose#200 | In the pin (`MountedData::scroll_to`). Kept on `feat/673-editor-in-pin`: with the windowed list removed, a capture of the language picker on a JSON file at 1440 showed the list at its top and the highlighted JSON row out of view, also with a reveal sent on every render, so the request does not move this list. | Scroll the row into view and delete `list_window` once a capture shows the row in view. |
-| `src/ui/cr/components.rs:1882` | The first composition falls back when the window reads 0x0. The editor side (a fixed height allowance) is already gone: the page follows the viewport (`editor::editor_page_size_style`, #301), checked on `feat/673-editor-in-pin`. | compose-rust#467, #479 | In the pin (`with_report_size`) | Follow the reported size. |
-| `src/ui/cr/channel_owner.rs:559`, `channels.rs:357`, `home.rs:1508`, `launcher.rs:171`, `new_channel.rs:242`, `new_session.rs:5`, `project.rs:1200`, `project.rs:1712` | Text fields are uncontrolled. | compose-rust#374 | In the pin (`TextField::text`) | Kept: each field needs its value held in state first. By hand, in each field: type in the middle of a Korean word with the IME composing; the caret stays where it is, no syllable is dropped or doubled, and a programmatic value (a suggestion, a reset) replaces the text. A capture cannot show this. |
 | `src/ui/cr/components.rs` (`EmberField`, `BareField`), `channels.rs:627`, `project.rs:371` | A field's frame and its 12 px inset are drawn on a box around a bare field, so a click on the inset does not focus the field. | compose-rust#376, #375, #771 | In the pin: a bare single-line field centres its text in its height and `padding_each` sits inside the field (compose-rust#771). Kept intentionally (no `TODO(#673)` marker): the outer `Row` frame and `BareField` side spacers are pinned by 7 `fr_l10_2_*` display-verified parity tests. | Kept: the move rebuilds `BareField` and changes every field. A capture of the search fields at 1440 and 390, light and dark, with the frame on the field must show the same 1 px `line` ring, the pill ends and the placeholder centred in the height. |
-| `src/ui/cr/components.rs:199`, `components.rs:238` | A modal list stands in for a dropdown popup. | compose-rust#383 | In the pin (`Select`, `Dropdown::closed`) | Kept. A capture of a toolkit `Select` open under its field must show an opaque `surface` box with a 1 px `line` border and the `corner-md` radius, 38 px rows with a left-aligned `text` label, the chosen row on `sel`, opening below the anchor. |
-| `src/ui/cr/theme.rs:341`, `components.rs:1849` | Corners are plain arcs. | compose-rust#294 | In the pin (`Modifier::corner_curve`) | Kept: the value goes on every card, sheet and rounded square at once. Captures of the home, project and session screens and a sheet at 1440, in both schemes, with `corner_curve(0.6)` must match the mockup's corners where it sets `corner-shape: squircle`, with the border and shadow following the same curve and no gap at a clipped child. |
+| `src/ui/cr/components.rs` (`OptionSheet`), `session.rs` (pane reorder, add-member) | A modal list stands in for a dropdown popup. | compose-rust#383 | In the pin (`Select`, `Dropdown::closed`) | The form `Select` no longer uses it: it opens the shared `PopoverMenu` (#888, 2026-11-25, one menu look everywhere). Kept only for the session's pane reorder and add-member lists, which have no menu in the mockup (FR-L10.4). Test `fr_l10_4_every_select_field_is_a_popover_menu_and_only_two_sheets_remain`. |
 | `src/ui/cr/session.rs:5170`, `components.rs:1806` | Escape does not close the drawer; a modal passes its close callback by hand. | compose-rust#476 | In the pin (`on_key_down`, `request_focus`) | Kept. By hand with a keyboard: open the drawer, press Escape, and the drawer closes and the focus returns to the button that opened it; the same for a modal sheet. A capture cannot show it. |
-| `src/ui/cr/session.rs:1285` | The terminal rows are not in a `SelectionContainer`. | compose-rust#5 | In the pin | Kept. By hand with a pointer: drag across several terminal rows; the selection follows the text of each styled row, copies in reading order with line breaks, and a tap on a row's control still works. |
-| `src/ui/cr/home.rs:438`, `session.rs:3794`, `project.rs:1347`, `files.rs:506`, `characters_screen.rs:200`, `conversation.rs:257` | `EMBER_CR_SCROLL` leaves blocks out for review captures. | compose-rust#385 | In the pin (`ScrollState::scroll_to`) | Kept: the review capture script reads `EMBER_CR_SCROLL`. It goes when the script scrolls for real; the captures of the lower half of each of the six screens must then match the ones taken with blocks left out. |
-| `src/ui/cr/home.rs:2087` | The stripes take a fixed height. | compose-rust#388 | In the pin (`Canvas::view_box`) | Kept. A capture of the home 승인 대기 tile at 1440, 1024 and 390 with the stripes in a `view_box` canvas that fills its block must show the stripes reaching both edges of every block, at the same angle and spacing in each. |
-| `src/ui/vcs.rs:16` | A text Button is the hit target of a row or a diff line. | compose-rust#372 | In the pin (container `on_click`) | Migrate the VCS rows. |
-| `src/ui/cr/components.rs` (`EmberCardSized`, `InsetPanelSized`) | A uniform 16 (12 in an inset panel) and two 4 dp spacers make the mockup's 16/20 and 12/16. | compose-rust#826 | In the pin (`Modifier::padding_xy`, `padding_each`). Tried in `1f507612` and reverted: with `padding_xy` the first hatched bar of the home 비용과 토큰 추이 card at 1440 lost its left edge by one pixel (clipped). No captured screen shows an inset panel. | Find why the bar moves, then a capture of home, agents, routines and vcs at 1440 and 390, light and dark, with `padding_xy` must match the one with the spacers pixel for pixel, an inset panel included. |
 | `src/ui/cr/home.rs` (`model_popover`) | The model popover's row takes a fixed height, not `equal_height`, because an `equal_height` row once counted the scrolling list as 0 high (#849). | compose-rust#766 | In the pin: a scrolling child of fixed height measures at that height. Kept intentionally with a factual layout-invariant comment (no `TODO(#673)` marker): this list fills the row and has no height of its own, and test `fr_l15_model_popover_has_a_fixed_height_not_an_equal_height_row` keeps the fixed height. | A capture of the open picker at 1440 and 390 with `equal_height` must show every row; only then change the test with it. |
 
 ### Ember tasks with no toolkit issue
 
-Zero `TODO(#673)` markers remain in `ember/app/src/`. `CodeText` moved to `ScrollRow` on
+Zero `TODO(#673)` markers remain in `ember-units/ember-client/src/app/`. `CodeText` moved to `ScrollRow` on
 `feat/673-app-todos-and-workarounds` (table above).
 
 | Place | Note | Action |
@@ -252,7 +268,7 @@ API는 핀에 있다.
 | 툴킷 이슈 없는 Ember 일(`TODO(#673)`) | 2 |
 
 위 개수는 표시 작업 때의 값이다. `feat/673-drop-in-pin`, `feat/673-editor-in-pin`, 닫힌 이슈
-정리, `feat/673-app-todos-and-workarounds`에서는 다시 세지 않았다. `ember/app/src/`에
+정리, `feat/673-app-todos-and-workarounds`에서는 다시 세지 않았다. `ember-units/ember-client/src/app/`에
 `TODO(#673)` 표시는 하나도 남아 있지 않다.
 
 이번 작업의 첫 grep은 툴킷 이슈를 적은 줄 186개를 찾았다. 나머지는 이미 쓰고 있는 수정을
@@ -328,7 +344,7 @@ API는 핀에 있다.
 
 `feat/673-app-todos-and-workarounds` 브랜치(2026-11-22, compose-rust `a85f02de`와
 dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#673` 항목을 마친다. 아직
-컴파일하지 않았고 화면에서 보지도 않았다. `ember/app/src/`에는 `TODO(#673)` 표시가 하나도 남아
+컴파일하지 않았고 화면에서 보지도 않았다. `ember-units/ember-client/src/app/`에는 `TODO(#673)` 표시가 하나도 남아
 있지 않다. 의도적으로 남긴 항목(`PaneTerminal`, `EmberField` / `BareField`, `model_popover`,
 `CHIP_WRAP_WIDTH`, `PaneLayout::Two`)에는 레이아웃 불변 조건을 설명하는 사실 주석을 두었다.
 
@@ -338,21 +354,47 @@ dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#
 | `src/ui/cr/compat.rs`(`CodeText`) | 긴 고정폭 글이 가로 스크롤 대신 줄바꿈됐다. | Ember #673(툴킷 `ScrollRow`) | 고정폭 `Text!`를 툴킷 `ScrollRow`로 감쌌다. 테스트 `code_text_scrolls_horizontally_in_a_scroll_row`. | 뷰포트보다 긴 줄이 들어간 `CodeText` 화면에서 직접: 줄이 꺾이지 않고 컨테이너 안에서 가로로 스크롤된다. |
 | `src/ui/cr/files.rs`(`ShareSheet`) | `SHARE_SHEET_PICKS_FILES = false`가 공유 시트의 파일 카드 선택기를 막고 있었다. | compose-rust#483, Ember #673 | `SHARE_SHEET_PICKS_FILES`를 지우고 `FILE_PICKER_AVAILABLE`이 true인 macOS에서 공유 시트의 파일 카드가 `FileDialog::open_files()`를 열도록 연결했다. 테스트 `fr_l27_7_share_sheet_file_card_opens_file_dialog_when_available`. | macOS에서 데모 모드가 아닐 때 공유 시트를 열고 파일 카드를 누르면 시스템 파일 패널이 열리고 고른 파일이 초안에 들어간다. |
 | `src/ui/editor_workbench.rs`(탭 줄 `Shift+F10` / `ContextMenu`, `⋯` 메뉴) | 탭 줄의 `Shift+F10`이 `⋯` 메뉴 안의 중복된 현재 탭 묶음으로 이어졌다. | Ember #673 | `Shift+F10`과 `ContextMenu` 키가 현재 탭의 컨텍스트 메뉴를 바로 열고, `⋯` 메뉴에서 중복된 현재 탭 묶음을 지웠다. 테스트 `fr_l31_5_tab_strip_keyboard_menu_opens_tab_context_menu_and_main_menu_omits_tab_group`. | 에디터 창에서 키보드로 직접: 탭에 포커스를 두고 `Shift+F10`(또는 컨텍스트 메뉴 키)을 누르면 탭 자체 메뉴가 열리고, `⋯` 메뉴에는 현재 탭 묶음이 없다. |
-| `src/ui/editor_workbench.rs`(`terminal_body`), `src/terminal_input.rs` | 에디터 터미널의 붙여넣기 단축키가 클립보드를 읽지 않고 `PASTE_UNAVAILABLE` 안내만 띄웠다. | compose-rust#546(`compose_rust::clipboard::read_text`) | 붙여넣기 단축키를 `compose_rust::clipboard::read_text`와 `plan_paste`, 인라인 `role: "alertdialog"` 여러 줄 확인 막대(`붙여넣기`, `한 줄로 붙여넣기`, `취소`)에 연결하고 `PASTE_UNAVAILABLE`을 지웠다. 테스트 `fr_l31_21_single_line_pastes_immediately_and_multiline_confirms`, `fr_l31_21_pending_paste_state_transitions`, `fr_l31_21_editor_terminal_paste_chord_reads_clipboard_and_confirms_multiline`. | 에디터 터미널에서 직접: 한 줄을 붙여넣으면 바로 전송되고, 여러 줄을 붙여넣으면 확인 막대가 열려 `붙여넣기`, `한 줄로 붙여넣기`, `취소`가 동작한다. |
+| `src/ui/editor_workbench.rs`(`terminal_body`), `src/terminal_input.rs` | 에디터 터미널의 붙여넣기 단축키가 클립보드를 읽지 않고 `PASTE_UNAVAILABLE` 안내만 띄웠다. | compose-rust#546(`compose_rust::clipboard::read_text`) | 붙여넣기 단축키를 `compose_rust::clipboard::read_text`와 `plan_paste`, 인라인 `role: "alertdialog"` 여러 줄 확인 막대(`붙여넣기`, `한 줄로 붙여넣기`, `취소`)에 연결하고 `PASTE_UNAVAILABLE`을 지웠다. 단축키는 `terminal.integrated.enableMultiLinePasteWarning`(예전 불리언 값 포함)을 따른다. 테스트 `fr_l31_21_the_setting_reads_strings_and_old_booleans`, `fr_l31_21_single_line_pastes_immediately_and_multiline_confirms`, `fr_l31_21_pending_paste_state_transitions`, `fr_l31_21_editor_terminal_paste_chord_reads_clipboard_and_confirms_multiline`. | 에디터 터미널에서 직접: 한 줄을 붙여넣으면 바로 전송되고, 여러 줄을 붙여넣으면 확인 막대가 열려 `붙여넣기`, `한 줄로 붙여넣기`, `취소`가 동작한다. |
 | `src/ui/editor_language.rs`(자동완성/코드 액션 오버레이, 매개변수 정보) | 자동완성과 코드 액션 목록이 코드 에디터의 포커스를 뺏어 갔고, 매개변수 정보는 `.ed-main` 아래에 고정돼 있었다. | compose-rust#553, #554, Ember #673 | `on_key_preview`에서 `ArrowUp`, `ArrowDown`, `Enter`, `Tab`, `Escape`를 자동완성이나 코드 액션 목록으로 넘겨 코드 에디터 포커스를 유지하고, `caret_rect`를 알 때 매개변수 정보를 캐럿 위에 띄우며 모르면 `.ed-main` 아래로 내린다. 테스트 `fr_l31_13_on_key_preview_routes_list_navigation_accept_and_escape`, `fr_l31_13_parameter_hint_anchors_above_caret_with_bottom_fallback`. | 에디터 창에서 직접: 자동완성이나 코드 액션을 연 채 방향키로 이동하고 `Enter`/`Tab`으로 수락하거나 `Escape`로 닫아도 에디터 포커스가 유지된다. 매개변수 정보를 띄우면 캐럿 위에 열린다. |
+
+### `feat/1201-cr-workarounds`에서 지움, 캡처로 확인할 것
+
+`feat/1201-cr-workarounds` 브랜치(#1201, 2026-11-29, compose-rust `9171cd5c`와 dioxus-compose
+`a40d3a70` 기준)가 핀에 고침이 들어 있는 `ui/cr`의 우회 코드를 모두 지운다. 근거는 소유자 규칙
+"No legacy or interim code"다. 아직 컴파일하지 않았고 화면에서 보지도 않았다. 시험
+`no_workaround_waits_in_ui_cr_for_a_toolkit_fix_that_is_in_the_pin`이 다시 생기지 않게 막는다.
+
+| 위치 | 전에는 | 툴킷 이슈 | 지금 |
+|---|---|---|---|
+| `channels.rs`(`InputBar`), `conversation.rs`, `session.rs`(`PaneComposer`), `channel_owner.rs`, `home.rs`(모델 검색) | 보낸 뒤나 초기화할 때 새 키로 필드를 다시 그려 비웠다. | compose-rust#1075 | `TextFieldHandle::set_text`로 그 자리에서 비운다(`FieldOptions::text_handle`). |
+| `home.rs`(입력창), `new_session.rs`(폴더), `project.rs`(새 프로젝트 필드) | 제안과 기억한 폴더를 자리표시자로 보였고, 다시 배치된 필드는 글을 잃었다. | compose-rust#374, #1075 | 글이 필드에 들어간다(`text`, `set_text`). 제안 칩은 필드를 채우고 커서를 둔다. |
+| `channels.rs`(`InputBar`) | 알약에 `--shadow-lg`가 없었다. | compose-rust#375 | `with_shadows(.., shadow_lg())`. |
+| `project.rs`(`ListActions`) | 헤더 검색에 `/` 키 표시가 없었다. | 없음(목업 세부) | `SearchFieldKbd`, `.kbd` 캡. |
+| `components.rs`(`NameThenPill*`) | 행이 자리, 이름, 알약을 재었다. | compose-rust#981 | `Modifier::weight_unfilled`. |
+| `components.rs`(`EmberCardSized`, `InsetPanelSized`) | 균일한 여백과 4 dp 옆 간격. | compose-rust#982 | `Modifier::padding_xy`. |
+| `components.rs`(`IconButton`) | 이름 없는 툴킷 글리프 버튼. | compose-rust#372, #425 | 목업 SVG를 담은, 이름 있는 누를 수 있는 원. |
+| `theme.rs`, 토큰 반지름의 모든 사각형 | 모서리가 단순 원호였다. | compose-rust#294 | `Squircle::squircle`(`corner_curve(0.6)`). |
+| `theme.rs`(`PRESS_*`) | `TODO(GAPS)`가 누름 크기 변화가 없다고 했다. | 없음 | 툴킷 누름 피드백이 이미 목업의 누름을 그린다. |
+| `shell.rs`(`BottomBar`) | 안전 영역 여백과 유리 효과가 없었다. | compose-rust#300 | `WindowSize::safe_area`의 아래 안전 영역, iOS에서 `Modifier::backdrop`. |
+| `home.rs`(작은 타일) | `ROW_TILE_H`가 성공률 타일 높이를 베꼈다. | compose-rust#389 | `EqualRow`(`intrinsic_size`). |
+| `home.rs`(상태 블록) | 줄무늬 캔버스가 어림 너비보다 8 dp 짧았다. | compose-rust#388 | 블록에 맞춰 늘어나는 `DrawList::view_box`. |
+| `session.rs`(`PaneTerminal`) | 터미널 줄을 한 번에 고를 수 없었다. | compose-rust#5 | `SelectionContainer`. |
+| `home.rs`, `files.rs`, `project.rs`, `session.rs`, `characters_screen.rs`, `conversation.rs` | `EMBER_CR_SCROLL`이 블록을 뺐고, 대화는 끝부분만 그렸다. | compose-rust#385 | 같은 변수로 `ScrollState::scroll_to`. 대화 전체가 스크롤되고 새 메시지를 따라간다. |
+| `routines.rs`(필터 줄) | 캡처를 기다리는 메모. | compose-rust#328, #427 | 바꿀 것 없음: 목업의 `.seg.scrollx`가 옆 스크롤이다. |
+| `components.rs`(`SHEET_BODY_UNKNOWN_H`) | 캡처를 기다리는 메모. | compose-rust#467, #479 | 바꿀 것 없음: 첫 크기 보고 전의 한 번뿐인 구성을 위한 값이다. |
+| `files.rs`, `src/ui/files.rs`, `src/ui/vcs.rs` | `#166` 메모, macOS 전용 선택기, 파일 끌어 놓기 없음. | compose-rust#372, #483, #485 | 타일과 행은 누를 수 있는 컨테이너다. 선택기는 툴킷이 없다고 답할 때까지 보인다. 기기 타일에 놓은 파일은 보내기 시트를 연다. |
 
 ### 툴킷 이슈 열림
 
 | 위치 | 우회 코드 | 툴킷 이슈 | 상태 | 고쳐지면 할 일 |
 |---|---|---|---|---|
-| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | Android Activity가 Ember의 `back`을 직접 부른다. | compose-rust#302 | 열림 | 툴킷의 BackRequested 이벤트를 받고 JNI 진입점을 지운다. |
+| `android/MainActivity.kt:6`, `src/android.rs:59`, `src/ui/back.rs:7` | Android Activity가 Ember의 `back`을 직접 부른다. | compose-rust#302 | 제거됨(#1202) | 셸 루트가 `BackRequested`를 받는다. JNI 진입점과 Activity 콜백은 지웠다. |
 | `src/ui/vcs.rs:18`, `src/ui/cr/vcs.rs:2586` | 히스토리는 점이 붙은 목록이고 레인 그래프가 없다. | compose-rust#308 | 열림 | `Canvas`의 Path 명령으로 그래프를 그린다. |
-| `src/ui/cr/shell.rs:412` | 하단 바에 배경 흐림이 없다. | compose-rust#300 | 열림 | 흐림과 안전 영역 여백을 넣는다. |
 | `src/ui/cr/vcs.rs:344` `StageCheck` | 그린 네모 위에 보이지 않는 툴킷 체크박스를 얹는다. 부분 선택은 선택 안 됨으로 읽힌다. | compose-rust#767 | 열림 | 모양과 부분 상태가 있는 툴킷 `Checkbox`를 쓴다. |
-| `src/ui/cr/components.rs` (`PopoverMenu`), `home.rs` (`mode_menu`) | 팝오버 메뉴의 방향키와 선택된 행 초기 포커스는 macOS에서 동작한다(2026-11-21 확인, #888). 그러나 키로 옮긴 행에 아무 표시가 없고, 560 이하의 바텀 시트에는 메뉴 키보드가 없다. | compose-rust#810 | 열림(고정된 compose-rust에 키 있음). 표시는 compose-rust#941, 시트는 #940 | 렌더러가 표시를 그리면 다시 확인하고, 툴킷이 시트에서 메뉴 키보드를 주면 쓴다. |
+| `src/ui/cr/components.rs` (`PopoverMenu`), `home.rs` (`mode_menu`) | 팝오버 메뉴의 방향키와 선택된 행 초기 포커스는 macOS에서 동작한다(2026-11-21 확인, #888). 그러나 키로 옮긴 행에 아무 표시가 없고, 560 이하의 바텀 시트에는 메뉴 키보드가 없다. | compose-rust#810, #940, #941 | 닫힘, 핀 519ffede에 있음(렌더러가 키로 옮긴 행을 표시하고 `Sheet`에서도 메뉴 키보드를 돌린다). Host가 새로 보내는 것은 없다(2026-11-25, #888) | 화면에서 표시가 보이는지, 폰 시트에서 방향키가 끝에서 돌아가는지 확인한다. 테스트 `fr_l10_4_the_focused_row_of_a_popover_menu_is_the_current_one_and_can_take_the_mark`, `fr_l10_4_arrow_keys_move_within_a_phone_bottom_sheet_menu`. |
 | `src/ui/cr/home.rs` (`model_body`, `ModelRow`) | 홈 모델 선택기의 검색은 평범한 텍스트 필드이고, 행은 이름이 모델인 목록의 목록 항목이며 그려진 활성 행이 선택된 상태다. 목업은 콤보박스, 옵션 목록, `aria-activedescendant`를 쓴다([leader, 2026-11-21], #888). | compose-rust#942 | 열림 | 역할과 관계가 들어오면 검색을 활성 옵션에 묶인 콤보박스로, 행을 옵션으로 바꾼다. |
 | `src/ui/cr/project.rs:457` | 스트립의 스크롤 한 걸음을 창 폭에서 구한다. | compose-rust#818 | 열림 | `ScrollState`에서 뷰포트 크기를 읽는다. |
-| `src/lib.rs:206`, `lib.rs:219`, `src/ide.rs:109`, `ide.rs:167`, `src/ui/coexist.rs:281` | 에디터가 `--editor`로 띄운 별도 프로세스다. | dioxus-compose#161 | 열림. dioxus-compose#152(`Window` 요소)는 닫혔고 핀에 있다. 셸은 Compose 루트이고 에디터는 HTML 페이지다. | 에디터를 셸 호스트의 `Window` 노드로 열고 `editor_command`를 지운다. |
+| `src/lib.rs:206`, `lib.rs:219`, `src/ide.rs:109`, `ide.rs:167`, `src/ui/coexist.rs:281` | 에디터가 `--editor`로 띄운 별도 프로세스다. | dioxus-compose#161, dioxus-compose#320 | 지움(#1228). 실제 빈틈은 compose-rust 컴포지션 안의 Dioxus 트리였고, dioxus-compose FR-55(`DioxusView`, #320)가 그것을 더한다. | 에디터를 셸 호스트의 `Window` 노드로 열고 `editor_command`를 지운다. |
 | `src/ui/editor_workbench.rs:3086` | 붙여넣기와 IME 조합 핸들러가 테스트에서는 돌지만 화면에서는 돌지 않는다. | dioxus-compose#205 | 열림 | 터미널의 붙여넣기와 조합을 화면에서 확인하고 메모를 지운다. |
 
 ### 핀에 있음, 화면 확인을 기다림
@@ -361,27 +403,17 @@ dioxus-compose `3758928b` 기준)가 아래 우회 코드를 지우고 남은 `#
 
 | 위치 | 우회 코드 | 툴킷 이슈 | 상태 | 할 일 |
 |---|---|---|---|---|
-| `src/ui/cr/routines.rs`(`ListPane`의 필터 줄) | 프로젝트 필터 칩이 `ScrollRow` 안에서 가로로 스크롤된다. 폭 어림값(`seg_width`)은 지웠다(지운 행 참고). | compose-rust#427, #328 | v0.0.7부터 핀에 있음 | 프로젝트가 여섯 개 이상인 `EMBER_CR_ROUTE=routines`를 1440으로 찍어 여섯 번째 칩이 아직 잘리는지 본다. 잘리지 않으면 이 줄을 `ChoiceRow`로 바꿀 수 있다. |
-| `src/ui/cr/vcs.rs`(`ChangesPane`의 `PaneLayout::Two`), `home.rs:328`(`ROW_TILE_H`) | 두 칸이 따로 스크롤된다. 타일 높이가 고정이다. | compose-rust#389 | 핀에 있음(`Row::equal_height`). compose-rust#766부터 높이가 고정된 스크롤 자식은 그 높이로 잰다. `vcs.rs`에서는 레이아웃 불변 조건을 적은 사실 주석과 함께 의도적으로 남겼다(`TODO(#673)` 표시 없음): 행 높이를 diff 칸의 줄바꿈된 코드의 고유 높이로 정하고, 페이지 스크롤 하나로 묶으면 파일 카드가 화면 밖으로 나간다. | 두 칸을 페이지 스크롤 하나에 넣고 `equal_height`를 쓴 캡처에서 파일 카드가 diff만큼 높고, diff를 스크롤하는 동안에도 보여야 한다. 홈 타일은 1440과 1024에서 성공 행의 세 타일이 `EmberCardSized`로 같은 높이여야 하고 `ROW_TILE_H`가 없어야 한다. |
+| `src/ui/cr/vcs.rs`(`ChangesPane`의 `PaneLayout::Two`) | 두 칸이 따로 스크롤된다. | compose-rust#389 | 핀에 있음(`Row::equal_height`). compose-rust#766부터 높이가 고정된 스크롤 자식은 그 높이로 잰다. `vcs.rs`에서는 레이아웃 불변 조건을 적은 사실 주석과 함께 의도적으로 남겼다(`TODO(#673)` 표시 없음): 행 높이를 diff 칸의 줄바꿈된 코드의 고유 높이로 정하고, 페이지 스크롤 하나로 묶으면 파일 카드가 화면 밖으로 나간다. | 두 칸을 페이지 스크롤 하나에 넣고 `equal_height`를 쓴 캡처에서 파일 카드가 diff만큼 높고, diff를 스크롤하는 동안에도 보여야 한다. 홈 타일은 1440과 1024에서 성공 행의 세 타일이 `EmberCardSized`로 같은 높이여야 하고 `ROW_TILE_H`가 없어야 한다. |
 | `src/ui/home.rs`(`CHIP_WRAP_WIDTH`) | 홈 입력창이 1100 dp 아래에서 모드 칩, 컴퓨터 칩, 보내기 버튼을 창 폭을 보고 둘째 줄에 둔다. | compose-rust#521 | 핀에 있음(`FlowRow`, `components::ChoiceRow`가 이미 쓴다). 레이아웃 불변 조건을 적은 사실 주석과 함께 의도적으로 남겼다(`TODO(#673)` 표시 없음): 이 나눔은 보내기 버튼도 옮기는데, `FlowRow`는 버튼을 칩과 함께 줄바꿈한다. 칩을 weight 상자 안의 `FlowRow`에 넣고 버튼을 그 뒤에 두어야 한다. | 칩을 `FlowRow`에 넣은 입력창을 1440, 1100, 1024, 390으로 찍어 모든 폭에서 보내기 버튼이 마지막 줄 끝에 있어야 한다. |
 | `src/ui/editor_language.rs` 모듈 메모 | 스니펫 완성에 `CodeEditorHandle::insert_snippet` 연결이 필요했다. | compose-rust#556 | 핀에 있음(`CodeEditorHandle::insert_snippet`). `WidgetCommand::InsertSnippet`으로 연결됐고 `TODO(#673)` 표시는 남아 있지 않으며 에디터 창 화면 확인만 기다린다. | 에디터 창 화면에서 스니펫 탭 정지가 스니펫 세션을 여는지 확인한다. |
-| `src/ui/editor_status.rs:110` `list_window` | 고르기 목록을 강조된 행 둘레로 잘라 그린다. | dioxus-compose#200 | 핀에 있음(`MountedData::scroll_to`). `feat/673-editor-in-pin`에서 남겼다: 자른 목록을 지운 빌드에서 JSON 파일의 언어 고르기를 1440으로 찍으니 목록이 맨 위에 있고 강조된 JSON 행이 보이지 않았다. 렌더마다 요청을 보내도 같아서, 이 요청이 이 목록을 움직이지 못한다. | 캡처에서 행이 보이면 행을 보이게 스크롤하고 `list_window`를 지운다. |
-| `src/ui/cr/components.rs:1882` | 창이 0x0으로 읽히면 첫 구성이 대체값을 쓴다. 에디터 쪽(고정 높이 여유)은 이미 없다: 페이지가 뷰포트를 따른다(`editor::editor_page_size_style`, #301). `feat/673-editor-in-pin`에서 확인했다. | compose-rust#467, #479 | 핀에 있음(`with_report_size`) | 보고된 크기를 따른다. |
-| `src/ui/cr/channel_owner.rs:559`, `channels.rs:357`, `home.rs:1508`, `launcher.rs:171`, `new_channel.rs:242`, `new_session.rs:5`, `project.rs:1200`, `project.rs:1712` | 텍스트 필드가 비제어다. | compose-rust#374 | 핀에 있음(`TextField::text`) | 그대로 둔다. 먼저 필드마다 값을 상태로 쥐어야 한다. 필드마다 직접: IME로 조합하면서 한글 단어 중간에 입력한다. 캐럿이 제자리에 있고, 음절이 빠지거나 겹치지 않으며, 코드로 넣은 값(추천, 초기화)이 글을 바꾼다. 캡처로는 볼 수 없다. |
 | `src/ui/cr/components.rs`(`EmberField`, `BareField`), `channels.rs:627`, `project.rs:371` | 필드 테두리와 12 px 안쪽 여백을 맨 필드를 감싼 상자에 그려서, 여백을 눌러도 필드에 포커스가 가지 않는다. | compose-rust#376, #375, #771 | 핀에 있음: 맨 한 줄 필드가 받은 높이 가운데에 글을 두고, `padding_each`가 필드 안쪽에 들어간다(compose-rust#771). 의도적으로 남겼다(`TODO(#673)` 표시 없음): 바깥 `Row` 테두리와 `BareField` 양옆 스페이서는 화면 검증된 `fr_l10_2_*` 일치 테스트 7개로 고정돼 있다. | 그대로 둔다. 옮기면 `BareField`를 다시 짜고 모든 필드가 바뀐다. 테두리를 필드에 둔 검색 필드를 1440과 390, 라이트와 다크로 찍어 1 px `line` 고리, 알약 끝, 높이 가운데의 플레이스홀더가 같아야 한다. |
-| `src/ui/cr/components.rs:199`, `components.rs:238` | 모달 목록이 드롭다운 팝업을 대신한다. | compose-rust#383 | 핀에 있음(`Select`, `Dropdown::closed`) | 그대로 둔다. 필드 아래에 열린 툴킷 `Select` 캡처에서 불투명한 `surface` 상자, 1 px `line` 테두리, `corner-md` 반지름, 왼쪽 정렬 `text` 라벨의 38 px 행, `sel` 위의 고른 행이 보이고 앵커 아래로 열려야 한다. |
-| `src/ui/cr/theme.rs:341`, `components.rs:1849` | 모서리가 단순 원호다. | compose-rust#294 | 핀에 있음(`Modifier::corner_curve`) | 그대로 둔다. 이 값은 모든 카드, 시트, 둥근 네모에 한꺼번에 들어간다. `corner_curve(0.6)`을 준 홈, 프로젝트, 세션 화면과 시트를 1440, 두 테마로 찍어, 목업이 `corner-shape: squircle`을 준 곳의 모서리와 같고 테두리와 그림자가 같은 곡선을 따르며 잘린 자식에 틈이 없어야 한다. |
+| `src/ui/cr/components.rs`(`OptionSheet`), `session.rs`(창 순서 바꾸기, 팀원 추가) | 모달 목록이 드롭다운 팝업을 대신한다. | compose-rust#383 | 핀에 있음(`Select`, `Dropdown::closed`) | 폼 `Select`는 더 이상 쓰지 않는다. 공용 `PopoverMenu`를 연다(#888, 2026-11-25, 어디서나 한 가지 메뉴 모양). 목업에 메뉴가 없는 세션의 창 순서 바꾸기와 팀원 추가 목록에만 남는다(FR-L10.4). 테스트 `fr_l10_4_every_select_field_is_a_popover_menu_and_only_two_sheets_remain`. |
 | `src/ui/cr/session.rs:5170`, `components.rs:1806` | Escape로 서랍이 닫히지 않는다. 모달은 닫기 콜백을 직접 넘긴다. | compose-rust#476 | 핀에 있음(`on_key_down`, `request_focus`) | 그대로 둔다. 키보드로 직접: 서랍을 열고 Escape를 누르면 서랍이 닫히고 포커스가 서랍을 연 버튼으로 돌아간다. 모달 시트도 같다. 캡처로는 볼 수 없다. |
-| `src/ui/cr/session.rs:1285` | 터미널 행이 `SelectionContainer` 안에 없다. | compose-rust#5 | 핀에 있음 | 그대로 둔다. 포인터로 직접: 터미널 행 여러 개를 끌어 선택한다. 선택이 꾸민 행의 글자를 따르고, 줄바꿈과 함께 읽는 순서로 복사되며, 행의 컨트롤은 여전히 눌린다. |
-| `src/ui/cr/home.rs:438`, `session.rs:3794`, `project.rs:1347`, `files.rs:506`, `characters_screen.rs:200`, `conversation.rs:257` | `EMBER_CR_SCROLL`이 검토 캡처용으로 블록을 뺀다. | compose-rust#385 | 핀에 있음(`ScrollState::scroll_to`) | 그대로 둔다. 검토 캡처 스크립트가 `EMBER_CR_SCROLL`을 읽는다. 스크립트가 실제로 스크롤하면 지운다. 그때 여섯 화면 아래쪽 절반의 캡처가 블록을 뺀 캡처와 같아야 한다. |
-| `src/ui/cr/home.rs:2087` | 줄무늬 높이가 고정이다. | compose-rust#388 | 핀에 있음(`Canvas::view_box`) | 그대로 둔다. 줄무늬를 블록을 채우는 `view_box` 캔버스에 그린 홈 승인 대기 타일을 1440, 1024, 390으로 찍어, 줄무늬가 모든 블록의 양끝에 닿고 각도와 간격이 같아야 한다. |
-| `src/ui/vcs.rs:16` | 텍스트 Button이 행이나 diff 줄의 누르는 대상이다. | compose-rust#372 | 핀에 있음(컨테이너 `on_click`) | VCS 행을 옮긴다. |
-| `src/ui/cr/components.rs`(`EmberCardSized`, `InsetPanelSized`) | 모든 변 16(안쪽 패널은 12)과 4 dp 스페이서 둘이 목업의 16/20과 12/16을 만든다. | compose-rust#826 | 핀에 있음(`Modifier::padding_xy`, `padding_each`). `1f507612`에서 바꿨다가 되돌렸다: `padding_xy`를 쓰면 1440의 홈 비용과 토큰 추이 카드에서 첫 빗금 막대의 왼쪽 가장자리가 1 px 잘렸다. 찍은 화면 어디에도 안쪽 패널이 없다. | 막대가 움직이는 까닭을 찾은 뒤, `padding_xy`로 홈, agents, routines, vcs를 1440과 390, 라이트와 다크로 찍은 캡처가 스페이서 캡처와 픽셀까지 같아야 하고 안쪽 패널도 담겨야 한다. |
 | `src/ui/cr/home.rs`(`model_popover`) | 모델 팝오버의 행이 `equal_height` 대신 고정 높이를 쓴다. `equal_height` 행이 스크롤 목록을 0으로 셌기 때문이다(#849). | compose-rust#766 | 핀에 있음: 높이가 고정된 스크롤 자식은 그 높이로 잰다. 레이아웃 불변 조건을 적은 사실 주석과 함께 의도적으로 남겼다(`TODO(#673)` 표시 없음): 이 목록은 행을 채울 뿐 제 높이가 없고, 테스트 `fr_l15_model_popover_has_a_fixed_height_not_an_equal_height_row`가 고정 높이를 지킨다. | `equal_height`로 연 고르기를 1440과 390으로 찍은 캡처에서 모든 행이 보여야 한다. 그때 테스트도 함께 바꾼다. |
 
 ### 툴킷 이슈 없는 Ember 일
 
-`ember/app/src/`에 `TODO(#673)` 표시는 하나도 남아 있지 않다. `CodeText`는
+`ember-units/ember-client/src/app/`에 `TODO(#673)` 표시는 하나도 남아 있지 않다. `CodeText`는
 `feat/673-app-todos-and-workarounds`에서 `ScrollRow`로 옮겼다(위 표 참고).
 
 | 위치 | 메모 | 할 일 |

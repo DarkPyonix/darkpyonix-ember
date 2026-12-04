@@ -1,0 +1,245 @@
+[package]
+name = "ember-server"
+version = "0.1.0"
+edition = "2021"
+description = "Ember main server: wraps agent CLIs, stores sessions, pushes updates to clients"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+# The one exception to FR-D1 (owner, 2026-11-30, "이거만 예외로 허용"): only the binary entry,
+# src/main.rs, composes this machine's node, behind the feature `local-node`.
+ember-node = { path = "../ember-node", optional = true }
+# The platform driver (SPEC FR-D3, #1178): PTY keeper, env description, file hashes, fs kind.
+ember-platform = { path = "../../drivers/ember-platform" }
+# The network driver, one crate (INTENT D58). Its transport (SPEC FR-N1, FR-N3, FR-N5) with the
+# default features (`letify`, `http`). `hub`: the darkpyonix.dev hub (registration, device list,
+# address directory, SPEC FR-N2). `transfer`: device-to-device file transfer over transport
+# streams (SPEC FR-F1..FR-F10, #487). `node-client`: the node API's messages, the key store, the
+# enrolment seal and the one typed node client (SPEC FR-D1, #1182). `work`: the node work wire and
+# its client (SPEC FR-X9a, FR-X9b, FR-X9i), and
+# the server CLI calls nodes make (SPEC FR-X8).
+ember-network = { path = "../../drivers/ember-network", features = ["hub", "transfer", "node-client", "work"] }
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+# Scheduled tasks (FR-A8): instants and IANA time zones for cron schedules.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
+# Cron expressions for schedules (FR-A8; MIT): five fields, L/W/#, evaluated in any chrono zone.
+croner = "2"
+futures = "0.3"
+getrandom = "0.3"
+libc = "0.2"
+# Sign in with ChatGPT (FR-U4): OAuth token endpoint and the Responses API over HTTPS.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+# In-process node for the local computer (git relay, FR-G4).
+tower = { version = "0.5", features = ["util"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = "0.29"
+# The guest door's own HTTP/1 server (header-read timeout, which axum::serve lacks): both are
+# already in the tree through axum, no new crate. Features checked in the registry sources
+# (hyper 1.11.1, hyper-util 0.1.21): `server-graceful` is hyper-util's graceful shutdown helper.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "server-graceful", "tokio", "http1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
+# Project mount, macOS server: loopback NFSv3 server (BSD-3-Clause). See src/computers/mount.rs.
+nfsserve = { version = "0.11", optional = true }
+
+# axum::body::to_bytes reports a size-limit error as http_body_util::LengthLimitError; the enrol door tells it
+# apart from other read errors by type (it was a dev dependency only until #591).
+http-body-util = "0.1"
+
+# The owner claim pipe on Windows (FR-S12, #815): the pipe's access list, the client's pid and
+# user, and the process snapshot. windows-sys 0.61.2 is already in Cargo.lock (through tokio and
+# others); these features were checked in its registry sources.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[features]
+default = ["local-node"]
+# The server binary with this machine's node in the same process (SPEC FR-D1 process structure).
+local-node = ["dep:ember-node"]
+# Mount a Claude Code session's project directory from its computer (src/computers/mount.rs).
+# macOS: `mount-nfs`; Linux: `mount-fuse` (or `mount-nfs`, which needs root to mount there);
+# Windows: `mount-projfs` (a ProjFS projection, SPEC FR-X8; the Windows feature Client-ProjFS).
+mount-nfs = ["dep:nfsserve"]
+# The FUSE and ProjFS front ends are the platform driver's (`ember_platform::fuse`: fuser and
+# fusermount3 on Linux; `ember_platform::projfs`: the Projected File System on Windows; each
+# answers `Unsupported` elsewhere). Both serve `RemoteFs` as an `ember_platform::vfs::Filesystem`.
+mount-fuse = ["ember-platform/fuse"]
+mount-projfs = ["ember-platform/projfs"]
+# The letify transport backend (SPEC FR-N5; the only backend since #1163). Already on through ember-network's default features (INTENT D36).
+letify = ["ember-network/letify"]
+
+# The server binary's composition (SPEC FR-D1, the one exception): tests/composed/, one process
+# per file as before, each built only with the feature `local-node`.
+[[test]]
+name = "browser_egress"
+path = "tests/composed/browser_egress.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_c2_enrol_node"
+path = "tests/composed/fr_c2_enrol_node.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_f14_transfer_relay"
+path = "tests/composed/fr_f14_transfer_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_l31_14_extensions"
+path = "tests/composed/fr_l31_14_extensions.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_n3_revocation_streams"
+path = "tests/composed/fr_n3_revocation_streams.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p3_ws_origin"
+path = "tests/composed/fr_p3_ws_origin.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p5_local_node_endpoint_file"
+path = "tests/composed/fr_p5_local_node_endpoint_file.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p6_local_terms_survive_restart"
+path = "tests/composed/fr_p6_local_terms_survive_restart.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_p7_ports_relay"
+path = "tests/composed/fr_p7_ports_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_fs_relay"
+path = "tests/composed/fr_w4_fs_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_node_denied"
+path = "tests/composed/fr_w4_local_node_denied.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_node_hardening"
+path = "tests/composed/fr_w4_local_node_hardening.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_node_no_proxy"
+path = "tests/composed/fr_w4_local_node_no_proxy.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_local_terms"
+path = "tests/composed/fr_w4_local_terms.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4_ose_relay"
+path = "tests/composed/fr_w4_ose_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4c_node_ose_relay"
+path = "tests/composed/fr_w4c_node_ose_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w4d_fs_watch_relay"
+path = "tests/composed/fr_w4d_fs_watch_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_w7_editor_settings"
+path = "tests/composed/fr_w7_editor_settings.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_x6_egress"
+path = "tests/composed/fr_x6_egress.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "fr_x7_metrics_relay"
+path = "tests/composed/fr_x7_metrics_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "git_relay"
+path = "tests/composed/git_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "hub"
+path = "tests/composed/hub.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "letify_e2e_node"
+path = "tests/composed/letify_e2e_node.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "letify_e2e_relay"
+path = "tests/composed/letify_e2e_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "peer_mount"
+path = "tests/composed/peer_mount.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "terms_relay"
+path = "tests/composed/terms_relay.rs"
+required-features = ["local-node"]
+
+[[test]]
+name = "transport"
+path = "tests/composed/transport.rs"
+required-features = ["local-node"]
+
+# build.rs packs extensions/vscode-darkpyonix-theme into the VSIX the binary embeds (SPEC FR-W6
+# (2), #1235): a pure-Rust zip writer (stored entries only, so no compressor) and package.json.
+# zip 8.6.0 is already in the workspace's other lock files (ember-client, ember-platform).
+[build-dependencies]
+serde_json = "1"
+zip = { version = "8", default-features = false }
+
+[dev-dependencies]
+# The FR-W6 unit tests open the embedded VSIX and pack the theme again (build/theme_vsix.rs).
+zip = { version = "8", default-features = false }
+# Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
+ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
+# The in-process hub for the hub tests.
+ember-network = { path = "../../drivers/ember-network", features = ["fake"] }
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+hyper = { version = "1", features = ["client", "http1"] }

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Working agreements for every agent (Claude Code, Codex, Antigravity, sub-agents) in this
-repository. `CLAUDE.md` only imports this file.
+repository.
 
 ## Project
 
@@ -22,6 +22,27 @@ VS Code questions. Kernel, manager and hub APIs belong to `darkpyonix-core`; Emb
 5. The client stays on `dioxus-compose`, with no webview in the launcher or conversation UI
    (`.github/scripts/checks/check-no-webview.sh`). [user, 2026-10-03]
 
+## No legacy or interim code
+
+Owner, 2026-11-29: "레거시 코드들 임시로 남겨둔것들 있던데 왜 일을 그딴식으로 하는거야? 이번에 정상적으로
+바로잡도록 하고, 그딴식으로 작업하게 허용한 규정 메모리 문서 전부 리바이즈 진행해".
+
+1. **Nothing temporary merges.** No legacy, interim, transitional, compatibility or parallel code
+   path, no "kept for now", no "removed in a later PR". A migration deletes the old path in the
+   same PR that adds the new one.
+2. **Toolkit bugs are fixed in the toolkit.** A bug in compose-rust, dioxus-compose or
+   compose-multiplatform-core-extended gets an issue there and is fixed there first. No workaround
+   for it merges in the code that uses the toolkit; that PR waits for the fix or lands with the new
+   pin. When a fix ships, the code that waited is cleaned in the next PR and checked on a display
+   then, never "kept until checked".
+3. **No stand-ins for a missing part.** A screen or client whose server side is missing gets the
+   server side built (SPEC first), not a local or demo stand-in in production code.
+4. **Old data formats** are migrated once, on read, by a tested migration that has a removal
+   date in the SPEC; no field is kept only "for backwards compatibility".
+5. Plans and reviews reject any step that schedules a leftover. An existing marker of this kind
+   (`TODO(server)`, `TODO(<toolkit>#N)`, "workaround kept until", "legacy", "transitional") is a
+   bug to fix, not a convention to copy.
+
 ## Sub-agents and builds
 
 - **Coding, research and document sub-agents never run builds.** No `cargo build`, `test`,
@@ -35,10 +56,11 @@ VS Code questions. Kernel, manager and hub APIs belong to `darkpyonix-core`; Emb
   시켜야지", "니가 작업 붙잡고 있으면 다른 일들도 진행이 안되잖아".)
 - Use sub-agents generously for parallel work, each in its own worktree under
   `.claude/worktrees/<name>/`.
-- `ember/client/` depends on `ember/server/`, and `ember/server/` on `ember/node/`, by path,
-  and CI runs `cargo test --locked` per crate. When a dependency changes in `ember/node/` or
-  `ember/server/`, rebuild the dependants so their `Cargo.lock` files update, and commit them in
-  the same PR.
+- Crates depend on each other by path, and CI runs `cargo test --locked` per crate. When a
+  dependency changes, rebuild the dependants so their `Cargo.lock` files update, and commit them
+  in the same PR. Today `ember-units/ember-server/` still depends on
+  `ember-units/ember-node/`, and the client crate uses both in tests; D58 removes every
+  unit-to-unit dependency (FR-D1, lane B of the D58 plan).
 
 ## Where files go
 
@@ -47,13 +69,19 @@ throwaway work, probes and downloads in `.scratch/<name>/` (both ignored). Not `
 directory beside this checkout, not the home directory. Large files in a worktree are linked, not
 copied. If a task seems to need a path outside the repository, ask first.
 
-**The repository root is fixed.** The root holds one product folder, `ember/`, like core: `.github/`,
-`.gitignore`, `.vscode/`, `AGENTS.md`, `CLAUDE.md`, `LICENSE`, `PROJECT.md`, `README.md`, `docs/`,
-`ember/` and `extensions/`, plus the ignored `.claude/` and `.scratch/`. [user, 2026-10-04: the
+**The repository root is fixed.** The root holds `.github/`, `.gitignore`, `.vscode/`,
+`AGENTS.md`, `CLAUDE.md`, `LICENSE`, `PROJECT.md`, `README.md`, `docs/`, `drivers/`,
+`ember-units/` and `extensions/`, plus the ignored `.claude/` and `.scratch/`. [user, 2026-10-04: the
 root holds one product folder like core; the previous root set was never approved.] A new root
 entry is added only after the user approves it, and the approval is recorded beside it with the
-date and the user's quote. Rust crates live in `ember/<name>/`, the VS Code Web wrapper in
-`ember/proxy/`, the OSE build pipeline in `ember/ose/`, shared test vectors in `ember/vectors/`,
+date and the user's quote. `ember-units/` and `drivers/` are approved root folders [user,
+2026-11-27, INTENT D58: "ember-units 폴더 (유닛 간은 절대 참조해서는 안됨)", "drivers 폴더",
+"extentions 폴더"]: the units (ember-client, ember-server, ember-node, which never reference each
+other) live in `ember-units/`, the shared drivers (ember-network, ember-platform) in `drivers/`, and
+the IDE extensions in `extensions/`. A unit or driver folder is its crate root, two levels deep
+[user, 2026-11-29: "1번 2단으로 해"]: `ember-units/<unit>/` and `drivers/<driver>/` each hold one
+crate, and its former crates are modules under `src/` (#1173). The root no longer has `ember/`: its
+last content, the VS Code Web wrapper, was deleted [user, 2026-11-29: "2번 지워"] (#1184). The OSE build pipeline lives in `.github/scripts/ose/` [user, 2026-11-27: "아니 근데 왜 빌드하는 코드를 크레이트 폴더에 넣는데? script에 넣어야지"], shared test vectors in `ember-units/ember-server/vectors/`,
 and CI scripts and repository checks in `.github/scripts/`.
 
 ## Git

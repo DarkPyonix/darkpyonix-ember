@@ -1,6 +1,8 @@
 // DarkPyonix notebooks for VS Code: serializer, the "DarkPyonix" controller, collaboration and
-// kernel commands. The logic lives in editor-agnostic modules (format/, manager/, collab/, run/,
-// connection.ts); this file wires them to the VS Code API.
+// kernel commands, plus Ember's persistent terminals and debuggees (terminals/, FR-P5, FR-P6,
+// #1184). The logic lives in editor-agnostic modules (format/, manager/, collab/, run/,
+// connection.ts, terminals/core.ts, terminals/debug.ts); this file wires them to the VS Code API.
+// This is the Node entry (`main`); src/web.ts is the web worker entry (`browser`).
 import * as vscode from "vscode";
 import { NotebookConnection } from "./connection";
 import { ApiError } from "./manager/client";
@@ -8,6 +10,7 @@ import { NotebookUiState, VsExecSink, VsNotebookHost } from "./vscode/notebookHo
 import { ManagerService, TOKEN_SECRET } from "./vscode/managerService";
 import { DarkPyonixSerializer, NOTEBOOK_TYPES, SERIALIZER_OPTIONS, cellIdOf } from "./vscode/serializer";
 import { CellStatusProvider, KernelStatusItem, RemoteDecorations, type NotebookEntry } from "./vscode/status";
+import { activateTerminals, deactivateTerminals, hostGlobals } from "./terminals/activate";
 
 const CONTROLLER_LABEL = "DarkPyonix";
 
@@ -24,6 +27,11 @@ export interface DarkPyonixApi {
 }
 
 export function activate(ctx: vscode.ExtensionContext): DarkPyonixApi {
+  // Persistent terminals first, so a notebook setup failure never takes them down. In the Node
+  // extension host there is no window origin: /__terms comes from ember.terminals.proxyUrl.
+  const g = hostGlobals();
+  activateTerminals(ctx, { ...g, userAgent: "", os: process.platform === "darwin" ? "osx" : "linux" });
+
   const log = vscode.window.createOutputChannel("DarkPyonix", { log: true });
   const service = new ManagerService(ctx, log);
   const entries = new Map<string, Entry>();
@@ -309,7 +317,9 @@ export function activate(ctx: vscode.ExtensionContext): DarkPyonixApi {
 }
 
 export function deactivate(): void {
-  // Disposables registered on the context release locks and leave presence.
+  // Disposables registered on the context release locks and leave presence. Terminals closing
+  // from here on are the window going away: they detach, never kill.
+  deactivateTerminals();
 }
 
 function describe(err: unknown): string {

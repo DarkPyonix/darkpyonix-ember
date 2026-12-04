@@ -1,4 +1,6 @@
-// Bundles the extension into dist/extension.js (CommonJS, `vscode` external).
+// Bundles the extension into dist/extension.js (Node extension host, package.json `main`) and
+// dist/web/extension.js (web worker extension host, package.json `browser`: persistent terminals
+// only, see src/web.ts). Both CommonJS, `vscode` external.
 // --e2e also bundles the VS Code integration suite into dist/e2e/suite.js.
 import * as esbuild from "esbuild";
 
@@ -15,7 +17,12 @@ const common = {
   logLevel: "info",
 };
 
-const builds = [{ ...common, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js" }];
+const web = { ...common, platform: "browser", target: "es2022" };
+
+const builds = [
+  { ...common, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js" },
+  { ...web, entryPoints: ["src/web.ts"], outfile: "dist/web/extension.js" },
+];
 if (e2e) {
   builds.push({ ...common, entryPoints: ["test/e2e/suite.ts"], outfile: "dist/e2e/suite.js" });
 }

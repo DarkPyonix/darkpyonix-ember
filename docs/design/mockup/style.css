@@ -24,13 +24,15 @@
  --fs-xl:18px;--lh-xl:26px;--fs-2xl:28px;--lh-2xl:34px;--fs-3xl:32px;--lh-3xl:40px;--fs-4xl:40px;--lh-4xl:44px;
  --fw-regular:400;--fw-medium:500;--fw-semibold:600;--ls-tight:-.02em;--ls-normal:0;
  --pad-card:var(--sp4) var(--sp5);--pad-row:var(--sp3) var(--sp4);--gap-card:var(--sp4);--gap-block:var(--sp3);
- --h-btn:40px;--h-ctl:32px;--h-pill:24px;--h-pill-sm:20px;}
+ --h-btn:40px;--h-ctl:32px;--h-pill:24px;--h-pill-sm:20px;
+ --brand-mark:#e8642f;}
 :root[data-theme=dark]{--bg:#151514;--surface:#1f1f1d;--surface-2:#252523;--line:#2f2e2b;--text:#f0eee9;--text-2:#c3bfb7;--muted:#8b877f;
  --hover:#2a2927;--sel:#2f2e2b;--ink:#f0eee9;--ink-text:#151514;
  --c-blue:#6b95e0;--c-orange:#e6a76a;--c-sky:#8fb1df;--c-grey:#8d8b86;--c-red:#e07264;--c-green:#6fb287;
  --c-blue-soft:#1e2a3f;--c-orange-soft:#3a2c1d;--c-sky-soft:#1f2834;--c-grey-soft:#2a2927;--c-red-soft:#3b221e;--c-green-soft:#1d3125;
  --track:#2f2e2b;
- --shadow:0 1px 2px rgba(0,0,0,.3),0 2px 8px rgba(0,0,0,.2);--shadow-lg:0 10px 32px rgba(0,0,0,.45);}
+ --shadow:0 1px 2px rgba(0,0,0,.3),0 2px 8px rgba(0,0,0,.2);--shadow-lg:0 10px 32px rgba(0,0,0,.45);
+ --brand-mark:#ff8a4c;}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--text);font:var(--fw-regular) var(--fs-md)/1.5 var(--font);-webkit-font-smoothing:antialiased}
@@ -48,11 +50,11 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .wrap{flex-wrap:wrap}
 .ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app{display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);height:100vh}
-.side{padding:var(--sp5) var(--sp3);display:flex;flex-direction:column;gap:2px;border-right:1px solid var(--line);background:var(--bg);overflow:auto}
+.side{padding:var(--sp5) var(--sp3) var(--sp2);display:flex;flex-direction:column;gap:2px;border-right:1px solid var(--line);background:var(--bg);overflow:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:0 6px var(--sp5)}
 .logo{width:32px;height:32px;border-radius:var(--r-sm);background:var(--ink);color:var(--ink-text);display:grid;place-items:center;font-weight:var(--fw-semibold);flex:none}
-.brand b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-semibold)}
-.brand small{font-size:var(--fs-xs);color:var(--muted)}
+.brand b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-semibold);line-height:1.2}
+.brand small{display:block;font-size:var(--fs-xs);color:var(--muted);line-height:1.2}
 .navlabel{font-size:var(--fs-xs);color:var(--muted);padding:var(--sp4) var(--sp3) var(--sp2)}
 .nav{position:relative;display:flex;align-items:center;gap:var(--sp3);height:38px;padding:0 var(--sp3);border-radius:var(--pill);color:var(--text-2);cursor:pointer;font-weight:var(--fw-medium)}
 .nav:hover{background:var(--hover)}
@@ -60,7 +62,10 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .nav .count{margin-left:auto;font-size:var(--fs-xs);color:var(--muted)}
 .nav.on .count{color:inherit;opacity:.7}
 .nav .redbadge{margin-left:auto}
-.me{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp3) var(--sp2);margin-top:var(--sp2)}
+.me{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp2);margin-top:var(--sp2)}
+.me>div:not(.av){min-width:0;line-height:1.25}
+.me-srv{display:flex;align-items:center;gap:5px;line-height:1.25}
+.me-srv i{width:6px;height:6px;border-radius:50%;background:var(--c-green);flex:none}
 .main{overflow:auto;padding:var(--sp8) var(--sp8) var(--sp8);min-width:0}
 .head{display:flex;align-items:flex-start;gap:var(--sp3);margin-bottom:var(--sp6);flex-wrap:wrap}
 .head h1{font-size:var(--fs-3xl);font-weight:var(--fw-regular);letter-spacing:var(--ls-tight);margin:0;line-height:var(--lh-3xl)}
@@ -83,6 +88,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .pill.green{background:var(--c-green-soft);color:var(--c-green)}
 .pill.sm{height:var(--h-pill-sm);font-size:var(--fs-2xs)}
 .pill.sky{background:var(--c-sky-soft);color:var(--c-blue)}
+.pill.rsm .i{width:12px;height:12px}
 .redbadge{min-width:18px;height:18px;padding:0 5px;border-radius:var(--pill);background:var(--badge-red);color:#fff;font-size:var(--fs-2xs);font-weight:700;display:inline-grid;place-items:center}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--s-idle);flex:none;display:inline-block}
 .dot.run{background:var(--s-run)}
@@ -199,15 +205,23 @@ body.view-detail .listpane,body.view-detail .side{display:none}
 .sidetoggle{margin-left:auto;width:30px;height:30px;border-radius:var(--r-sm);border:0;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer;flex:none}
 .sidetoggle:hover{background:var(--hover);color:var(--text)}
 .sidetoggle .i-open{display:none}
-.app.collapsed{--side-w:72px}
-.app.collapsed .side{align-items:center;padding:var(--sp4) 0}
-.app.collapsed .brand{flex-direction:column;padding:0 0 var(--sp3);gap:8px}
-.app.collapsed .brand div,.app.collapsed .navlabel,.app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .me div{display:none}
-.app.collapsed .sidetoggle{margin:0}
+.app.collapsed{--side-w:66px}
+/* collapse (owner review 2026-11-30, FR-L10.6): only the width changes. Padding, row heights and every icon's x and y stay
+   as expanded; the rail clips the rest and labels fade. Animated, none under prefers-reduced-motion. */
+.app{transition:grid-template-columns .22s cubic-bezier(.2,0,0,1)}
+.side{overflow-x:hidden;min-width:0}
+.side .nav,.side .tool,.side .me,.side .brand{white-space:nowrap;flex-wrap:nowrap}
+.side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:opacity .16s ease}
+.app.collapsed .nav .lbl,.app.collapsed .nav .count,.app.collapsed .tool .lbl,.app.collapsed .me>div:not(.av),.app.collapsed .brand>div,.app.collapsed .navlabel{opacity:0;pointer-events:none}
+/* the rail is 66px so the fixed icon column (x 24 to 42) sits on its center line. The expand button keeps working on the
+   rail: it takes the mark's place, so nothing below the mark moves (the D58 rail had it under the mark). Not on hover,
+   because compose-rust has no hover state for the client to follow. */
+.app.collapsed .brand .sidetoggle{position:absolute;left:7px;top:1px;opacity:1;pointer-events:auto}
+.app.collapsed .brand .logobtn{opacity:0;pointer-events:none}
 .app.collapsed .sidetoggle .i-open{display:block}
 .app.collapsed .sidetoggle .i-close{display:none}
-.app.collapsed .nav{width:44px;height:44px;padding:0;justify-content:center;border-radius:var(--r)}
-.app.collapsed .nav .redbadge{position:absolute;top:2px;right:0;margin:0}
+.app.collapsed .nav .redbadge{position:absolute;top:2px;left:30px;margin:0}
+@media (prefers-reduced-motion:reduce){.app,.side .nav .lbl,.side .nav .count,.side .tool .lbl,.side .me>div:not(.av),.side .brand>div,.side .sidetoggle,.side .navlabel{transition:none}}
 @media (min-width:1280px) and (max-width:1439px){
 .app:not(.collapsed) .split{grid-template-columns:300px minmax(0,1fr)}
 }
@@ -305,7 +319,6 @@ a.kpi .l svg{width:12px;height:12px;vertical-align:middle}
 .sendround,.chip.outline,.selchip{corner-shape:round}
 }
 .util{display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--line);padding-top:var(--sp2);margin-top:var(--sp2)}
-.app.collapsed .util{align-items:center}
 @media (max-width:1279px){
 .util{align-items:center}
 .app.overlay .util{align-items:stretch}
@@ -327,9 +340,6 @@ body.view-detail .phonemenu{display:none}
 .sidetools{display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--line);padding-top:var(--sp2);margin-top:var(--sp2)}
 .tool{display:flex;align-items:center;gap:var(--sp3);height:34px;padding:0 var(--sp3);border:0;background:none;border-radius:var(--r-sm);color:var(--muted);font:var(--fw-medium) var(--fs-sm) var(--font);cursor:pointer;text-align:left}
 .tool:hover{background:var(--hover);color:var(--text)}
-.app.collapsed .sidetools{align-items:center}
-.app.collapsed .tool{width:44px;height:40px;padding:0;justify-content:center}
-.app.collapsed .tool .lbl{display:none}
 @media (max-width:1279px){
 .sidetools{align-items:center}
 .tool{width:44px;height:40px;padding:0;justify-content:center}
@@ -582,3 +592,31 @@ span.mp-k{background:none}
 @media (max-width:560px){.cs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .mp-prof{color:var(--text-2)}
 .logo.logo-img{background:none;border-radius:0;object-fit:contain}
+
+/* ---------- app bar mark (owner 2026-11-27, D58) ----------
+   The simplified DarkPyonix mark: one flat colour (--brand-mark), no tile behind it. The full logo (gradient phoenix) is kept
+   for the Ember editor's top left (BRAND.full) and the taskbar/dock icon only. Pressing the mark opens the Home dashboard;
+   the sidebar toggle is its own button again. */
+.logo.logo-mark{background:none;border-radius:0;color:var(--brand-mark);display:inline-grid;place-items:center;flex:none}
+.logo.logo-mark>svg{width:100%;height:100%;display:block}
+.logobtn{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--r-sm);margin:-2px}
+.logobtn:hover,.logobtn:focus-visible{background:var(--hover)}
+.logobtn:hover .logo,.logobtn:focus-visible .logo{visibility:visible}
+.logobtn .lg-ico{display:none!important}
+.brand .sidetoggle{display:grid!important}
+.brand .sidetoggle svg.i{width:18px;height:18px;display:block}
+@media (max-width:1279px){
+.brand .sidetoggle{width:36px;height:30px}
+}
+/* chat mode (INTENT D59, FR-L42): badge in the conversation top bar; 대화 종류 toggle at the composer's top-left */
+.chatbadge{gap:3px;flex:none}
+.chatbadge .i{width:12px;height:12px}
+.chatbadge.cb-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
+.chatbadge.cb-agent{background:var(--c-grey-soft);color:var(--text-2)}
+.ct-row{display:flex;align-items:flex-start;gap:var(--sp2);min-width:0}
+.ct-row>textarea{flex:1 1 auto;min-width:0}
+.ct-row>.small{align-self:center}
+.chattoggle{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:var(--pill);border:1px solid transparent;font:inherit;font-size:var(--fs-sm);font-weight:var(--fw-medium);cursor:pointer;white-space:nowrap;flex:none}
+.chattoggle .i{width:14px;height:14px}
+.chattoggle.ct-knowledge{background:var(--c-sky-soft);color:var(--c-blue)}
+.chattoggle.ct-agent{background:var(--ink);color:var(--bg)}

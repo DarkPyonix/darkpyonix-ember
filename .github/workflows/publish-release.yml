@@ -2,10 +2,9 @@
 # SHA256SUMS to a GitHub release (SPEC NFR-R1, #72). Owner decision 2026-10-25: macOS gets ad hoc
 # signing only (no Apple account, no notarization); the client app ships in every format
 # compose-rust packages, and an Android APK (job "Client app (android-arm64)", #880). The client
-# jobs run only when the repository variable EMBER_CLIENT_RELEASE is "true" (see the TODOs on
-# the client job).
+# jobs run only when the repository variable EMBER_CLIENT_RELEASE is "true".
 # A manual dispatch is a dry run (#880, leader 2026-11-15): it builds and packs everything a tag
-# would, at ember/app/Cargo.toml's version, keeps the files as workflow artifacts for 3 days and
+# would, at ember-units/ember-client/Cargo.toml's version, keeps the files as workflow artifacts for 3 days and
 # checks them in "Dry run summary". Only a v* tag push runs the publish job.
 name: Publish to GitHub release
 
@@ -28,13 +27,13 @@ concurrency:
 
 jobs:
   version:
-    # The app shows ember/app's crate version and its Velopack package carries the tag's, so a
+    # The app shows ember-units/ember-client's crate version and its Velopack package carries the tag's, so a
     # tag that differs fails here, before anything builds (NFR-R1, #880).
     name: Tag matches the client version
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      # v<version>: the pushed tag, or on a dry run the version in ember/app/Cargo.toml.
+      # v<version>: the pushed tag, or on a dry run the version in ember-units/ember-client/Cargo.toml.
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
@@ -44,9 +43,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag="$GITHUB_REF_NAME"
           else
-            tag="v$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' ember/app/Cargo.toml | head -n 1)"
+            tag="v$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' ember-units/ember-client/Cargo.toml | head -n 1)"
           fi
-          bash .github/scripts/release/check-tag-version.sh "$tag" ember/app/Cargo.toml
+          bash .github/scripts/release/check-tag-version.sh "$tag" ember-units/ember-client/Cargo.toml
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build:
@@ -72,18 +71,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            ember/server
-            ember/node
+            ember-units/ember-server
+            ember-units/ember-node
       - name: Build server and node
         run: |
-          (cd ember/server && cargo build --release --locked)
-          (cd ember/node && cargo build --release --locked)
+          (cd ember-units/ember-server && cargo build --release --locked)
+          (cd ember-units/ember-node && cargo build --release --locked)
       - name: Ad hoc sign macOS binaries
         if: runner.os == 'macOS'
         run: |
-          for b in ember/server/target/release/ember-server ember/server/target/release/ember-exec \
-                   ember/server/target/release/ember-a2a ember/node/target/release/ember-node \
-                   ember/node/target/release/ember-term; do
+          for b in ember-units/ember-server/target/release/ember-server ember-units/ember-server/target/release/ember-exec \
+                   ember-units/ember-server/target/release/ember-a2a ember-units/ember-node/target/release/ember-node \
+                   ember-units/ember-node/target/release/ember-term; do
             codesign --force --deep -s - "$b"
             codesign --verify --verbose "$b"
           done
@@ -95,20 +94,20 @@ jobs:
           mkdir -p dist
           # install-ose.sh and OSE_VERSION name and fetch the OSE release that matches this
           # build (SPEC FR-W4 acceptance step 6, #83): both programs start OSE for the editor.
-          ose_release="ose-v$(tr -d '[:space:]' < ember/ose/VERSION)"
+          ose_release="ose-v$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
           pack() { # crate, program...
             crate="$1"; shift
             name="ember-${crate}-${TAG}-${TARGET}"
             mkdir -p "stage/$name"
-            for p in "$@"; do cp "ember/$crate/target/release/$p" "stage/$name/"; done
-            cp ember/server/scripts/install-ose.sh "stage/$name/"
+            for p in "$@"; do cp "ember-units/ember-$crate/target/release/$p" "stage/$name/"; done
+            cp ember-units/ember-server/scripts/install-ose.sh "stage/$name/"
             echo "$ose_release" > "stage/$name/OSE_VERSION"
             tar -C stage -czf "dist/$name.tar.gz" "$name"
             (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
           }
           # ember-term ships next to ember-server too: the server puts that folder on the
           # OSE's PATH for VS Code tasks (SPEC FR-P5, #26).
-          cp ember/node/target/release/ember-term ember/server/target/release/ember-term
+          cp ember-units/ember-node/target/release/ember-term ember-units/ember-server/target/release/ember-term
           pack server ember-server ember-exec ember-a2a ember-term
           pack node ember-node ember-term
           ls -l dist
@@ -120,17 +119,19 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && '3' || '' }}
 
   client:
-    # TODO(compose-rust): the packagers live in compose-rust #505 (#115 macOS .app/.dmg in
-    # scripts/packager-macos/package-macos, #114 Linux .AppImage in
-    # scripts/packager-linux/appimage.sh and #116 Windows .msix in
-    # scripts/packager-windows/Cargo.toml); the Velopack formats (Setup.exe, .msi, .pkg, .deb,
-    # .rpm, Flatpak) are spec only (FR-22.6).
+    # The packagers are compose-rust's, at COMPOSE_RUST_REF: macOS .app and .dmg
+    # (scripts/packager-macos/package-macos), Linux .AppImage (scripts/packager-linux/appimage.sh),
+    # .deb and .rpm (the packager-linux command, then dpkg-deb and rpmbuild) and a Flatpak bundle
+    # (scripts/packager-linux/flatpak.sh, x86_64 only: Flathub builds the other architectures from
+    # the same manifest), Windows .msix (scripts/packager-windows/Cargo.toml) and .msi (Velopack's
+    # vpk pack --msi). Each reads the name, identifier and icon from
+    # ember-units/ember-client/Dioxus.toml (NFR-R1, #1222).
     # Velopack (NFR-R1, NFR-R2, #880): .github/scripts/release/pack-velopack.sh calls
     # compose-rust's scripts/package-velopack.py (on compose-rust develop since
     # DarkPyonix/compose-rust#777) for Setup.exe, the Velopack .dmg and .AppImage, the .nupkg
     # files and releases.<channel>.json, one channel per OS and architecture.
-    # COMPOSE_RUST_REF is pinned to the commit that landed the Velopack packager; move it when a
-    # newer packager is needed. The job runs once the variable EMBER_CLIENT_RELEASE is "true"
+    # COMPOSE_RUST_REF is pinned to the commit that holds every packager above and the revision the
+    # client links; move it with the client's compose-rust pin. The job runs once the variable EMBER_CLIENT_RELEASE is "true"
     # ([OWNER ACTION REQUIRED] for that variable, the tag push and external distribution).
     name: Client app (${{ matrix.target }})
     needs: version
@@ -144,33 +145,39 @@ jobs:
       matrix:
         include:
           - { os: macos-15, target: macos-arm64, formats: "app dmg", channel: osx-arm64 }
-          - { os: windows-2022, target: windows-x86_64, formats: "zip msix", channel: win-x64 }
-          - { os: ubuntu-24.04, target: linux-x86_64, formats: "AppImage", channel: linux-x64 }
-          - { os: ubuntu-24.04-arm, target: linux-aarch64, formats: "AppImage", channel: linux-arm64 }
+          - { os: windows-2022, target: windows-x86_64, formats: "zip msix msi", channel: win-x64 }
+          - { os: ubuntu-24.04, target: linux-x86_64, formats: "AppImage deb rpm flatpak", channel: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-aarch64, formats: "AppImage deb rpm", channel: linux-arm64 }
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
-      # compose-rust develop at the merge of DarkPyonix/compose-rust#777 (Velopack packager).
-      COMPOSE_RUST_REF: 10590ba75945dd3ed24c06cab4dba75b55699e09
-      # Matches the velopack crate in ember/app/Cargo.toml.
+      # The compose-rust rev ember-units/ember-client links: its .deb, .rpm and Flatpak packagers
+      # and the Velopack packager (with --msi) are in it.
+      COMPOSE_RUST_REF: 9171cd5c2abc04e448a135acc1183236d0860097
+      FLATPAK_RUNTIME: "25.08"
+      # Matches the velopack crate in drivers/ember-platform/Cargo.toml (feature `self-update`).
       VPK_VERSION: "1.2.161"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember/app
+          workspaces: ember-units/ember-client
       - name: Renderer system libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev libwebkit2gtk-4.1-dev libgtk-3-dev
       - name: Build ember-app
-        run: cd ember/app && cargo build --release --locked
+        run: cd ember-units/ember-client && cargo build --release --locked
+      # The same crate, with the feature that links the webview, and only that binary: ember-app
+      # above is built with the default features, so it links no webview (SPEC NFR-L2).
+      - name: Build ember-ide-webview
+        run: cd ember-units/ember-client && cargo build --release --locked --features ide-webview --bin ember-ide-webview
       # Windows' default main-thread stack is 1 MiB and the renderer overflowed it in v0.1.0 (#880).
       - name: The main thread stack is 64 MiB (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: python .github/scripts/checks/pe-stack-reserve.py ember/app/target/release/ember-app.exe --min-bytes 67108864
+        run: python .github/scripts/checks/pe-stack-reserve.py ember-units/ember-client/target/release/ember-app.exe --min-bytes 67108864
       - uses: actions/checkout@v5
         with:
           repository: DarkPyonix/compose-rust
@@ -181,8 +188,11 @@ jobs:
         run: |
           mkdir -p dist
           python3 compose-rust/scripts/packager-macos/package-macos app \
-            --manifest-dir ember/app --executable ember/app/target/release/ember-app \
+            --manifest-dir ember-units/ember-client --executable ember-units/ember-client/target/release/ember-app \
             --out stage
+          for app in stage/*.app; do
+            cp ember-units/ember-client/target/release/ember-ide-webview "$app/Contents/MacOS/ember-ide-webview"
+          done
           codesign --force --deep -s - stage/*.app
           codesign --verify --deep --verbose stage/*.app
           python3 compose-rust/scripts/packager-macos/package-macos dmg --app stage/*.app --out "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.dmg"
@@ -192,28 +202,89 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive ember/app/target/release/ember-app.exe "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.zip"
+          Compress-Archive -Path ember-units/ember-client/target/release/ember-app.exe, ember-units/ember-client/target/release/ember-ide-webview.exe -DestinationPath "dist/ember-app-${{ needs.version.outputs.tag }}-${{ matrix.target }}.zip"
           # The .msix is the Store channel (P2): the packager needs the identity Partner Center
           # assigns ([windows.msix] identity_name and publisher in Dioxus.toml). Until that exists
           # the release has no .msix; Setup.exe from the Velopack step is the Windows installer.
-          if (Select-String -Path ember/app/Dioxus.toml -Pattern '^\s*identity_name\s*=' -Quiet) {
+          if (Select-String -Path ember-units/ember-client/Dioxus.toml -Pattern '^\s*identity_name\s*=' -Quiet) {
             # One line: this step is PowerShell, where a trailing backslash does not continue a line.
-            cargo run --release --manifest-path compose-rust/scripts/packager-windows/Cargo.toml -- --project ember/app --exe ember/app/target/release/ember-app.exe --version "${{ needs.version.outputs.tag }}" --out dist
+            cargo run --release --manifest-path compose-rust/scripts/packager-windows/Cargo.toml -- --project ember-units/ember-client --exe ember-units/ember-client/target/release/ember-app.exe --version "${{ needs.version.outputs.tag }}" --out dist
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            Write-Host "No [windows.msix] identity in ember/app/Dioxus.toml: the .msix is skipped."
+            Write-Host "No [windows.msix] identity in ember-units/ember-client/Dioxus.toml: the .msix is skipped."
           }
       - name: Package the client (Linux .AppImage)
         if: runner.os == 'Linux'
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          mkdir -p dist
+          mkdir -p dist stage/linux-payload
+          cp ember-units/ember-client/target/release/ember-app stage/linux-payload/ember-app
+          cp ember-units/ember-client/target/release/ember-ide-webview stage/linux-payload/ember-ide-webview
           compose-rust/scripts/packager-linux/appimage.sh \
-            --dioxus-toml ember/app/Dioxus.toml --exec ember-app \
-            --payload ember/app/target/release/ember-app \
-            --icon ember/app/assets/brand/app-icon.svg \
+            --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
+            --payload stage/linux-payload \
+            --icon ember-units/ember-client/assets/brand/app-icon.png \
             --version "${TAG#v}" --out-dir dist
+      - name: Package the client (Linux .deb and .rpm)
+        if: runner.os == 'Linux'
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends rpm
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo build --release --locked --manifest-path compose-rust/Cargo.toml -p packager-linux
+          packager="$PWD/compose-rust/target/release/packager-linux"
+          common=(--dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app
+                  --icon ember-units/ember-client/assets/brand/app-icon.png
+                  --version "${TAG#v}" --payload stage/linux-payload)
+          "$packager" deb "${common[@]}" --out stage/deb
+          # xz, not zstd: older dpkg and the package checks read it.
+          dpkg-deb --root-owner-group -Zxz --build stage/deb "dist/ember-app-$TAG-$TARGET.deb"
+          dpkg-deb --info "dist/ember-app-$TAG-$TARGET.deb"
+          topdir="$PWD/stage/rpm"
+          "$packager" rpm "${common[@]}" --out "$topdir"
+          rpmbuild --define "_topdir $topdir" -bb "$topdir"/SPECS/*.spec
+          made=("$topdir"/RPMS/*/*.rpm)
+          [ "${#made[@]}" = 1 ] && [ -f "${made[0]}" ] || { echo "::error::rpmbuild wrote ${#made[@]} packages, expected one" >&2; exit 1; }
+          cp "${made[0]}" "dist/ember-app-$TAG-$TARGET.rpm"
+          rpm -qp --info "dist/ember-app-$TAG-$TARGET.rpm"
+      # x86_64 only: Flathub builds the other architectures from the same manifest. The manifest
+      # wraps the built programs in an archive (a top directory holding the executable and what
+      # sits beside it), and Flathub's own flatpak-builder builds it (flatpak.sh).
+      - name: Package the client (Linux Flatpak)
+        if: runner.os == 'Linux' && matrix.target == 'linux-x86_64'
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          # Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, and bubblewrap,
+          # which builds every sandbox, needs them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y --no-install-recommends flatpak elfutils dbus-daemon patchelf
+          flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak --user install --noninteractive flathub org.flatpak.Builder \
+            "org.freedesktop.Platform//$FLATPAK_RUNTIME" "org.freedesktop.Sdk//$FLATPAK_RUNTIME"
+          export FLATPAK_BUILDER="flatpak run --filesystem=$HOME/.local/share/flatpak --env=FLATPAK_USER_DIR=$HOME/.local/share/flatpak --command=flatpak-builder org.flatpak.Builder"
+          export PACKAGER_LINUX="$PWD/compose-rust/target/release/packager-linux"
+          id="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["bundle"]["identifier"])' ember-units/ember-client/Dioxus.toml)"
+          out="$PWD/stage/flatpak"; repo="$PWD/stage/flatpak-repo"
+          mkdir -p "$out" stage/flatpak-archive/ember-app
+          cp stage/linux-payload/* stage/flatpak-archive/ember-app/
+          tar -czf "$out/ember-app-flatpak.tar.gz" -C stage/flatpak-archive ember-app
+          # flatpak talks to its system helper over the session bus, which a runner has none of
+          # until one is started.
+          dbus-run-session -- compose-rust/scripts/packager-linux/flatpak.sh \
+            --dioxus-toml ember-units/ember-client/Dioxus.toml --exec ember-app \
+            --icon ember-units/ember-client/assets/brand/app-icon.png \
+            --version "${TAG#v}" --prebuilt-path ember-app-flatpak.tar.gz \
+            --out "$out" --build "$repo"
+          flatpak build-bundle "$repo" "dist/ember-app-$TAG-$TARGET.flatpak" "$id"
+          ls -l "dist/ember-app-$TAG-$TARGET.flatpak"
       # Velopack (NFR-R2, #880). vpk is a .NET tool; package-velopack.py needs Python 3.11+.
       - uses: actions/setup-python@v5
         with:
@@ -226,27 +297,8 @@ jobs:
         run: |
           dotnet tool install --tool-path "$RUNNER_TEMP/vpk" vpk --version "$VPK_VERSION"
           echo "$RUNNER_TEMP/vpk" >> "$GITHUB_PATH"
-      # The icon from assets/brand/app-icon.svg: an .icns on macOS, a PNG on Linux. Windows gets
-      # vpk's default icon until the repository has an .ico (Dioxus.toml has no icon yet).
-      - name: App icon (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install librsvg
-          mkdir -p icon/Ember.iconset
-          rsvg-convert -w 1024 -h 1024 ember/app/assets/brand/app-icon.svg -o icon/ember.png
-          for pt in 16 32 128 256 512; do
-            sips -z "$pt" "$pt" icon/ember.png --out "icon/Ember.iconset/icon_${pt}x${pt}.png" >/dev/null
-            sips -z "$((pt * 2))" "$((pt * 2))" icon/ember.png --out "icon/Ember.iconset/icon_${pt}x${pt}@2x.png" >/dev/null
-          done
-          iconutil -c icns icon/Ember.iconset -o icon/Ember.icns
-          echo "ICON=icon/Ember.icns" >> "$GITHUB_ENV"
-      - name: App icon (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y librsvg2-bin
-          mkdir -p icon
-          rsvg-convert -w 512 -h 512 ember/app/assets/brand/app-icon.svg -o icon/ember.png
-          echo "ICON=icon/ember.png" >> "$GITHUB_ENV"
+      # The icon is Dioxus.toml's [bundle] icon: package-velopack.py reads it through --project
+      # and gives vpk the .ico on Windows and the PNG on macOS and Linux.
       - name: Package the client with Velopack
         shell: bash
         env:
@@ -255,7 +307,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           CHANNEL: ${{ matrix.channel }}
           COMPOSE_RUST_DIR: compose-rust
-          EXECUTABLE: ember/app/target/release/ember-app${{ runner.os == 'Windows' && '.exe' || '' }}
+          EXECUTABLE: ember-units/ember-client/target/release/ember-app${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           PACK_VERSION="${TAG#v}" bash .github/scripts/release/pack-velopack.sh
       - name: Checksums
@@ -276,7 +328,7 @@ jobs:
 
   android:
     # The Android client (NFR-R1, FR-L36, #880, leader 2026-11-15): one APK for arm64-v8a, built
-    # with ember/app/scripts/build-android.sh the way compose-rust's sample job builds its APKs
+    # with ember-units/ember-client/scripts/build-android.sh the way compose-rust's sample job builds its APKs
     # (test-samples.yml there: dioxus-cli 0.7.10, NDK 27.1.12297006, JDK 21). Same gate as the
     # desktop client job. Signed with the release keystore when the four EMBER_ANDROID_* secrets
     # are set ([OWNER ACTION REQUIRED] to create them); otherwise debug-signed with the runner's
@@ -305,7 +357,7 @@ jobs:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ember/app
+          workspaces: ember-units/ember-client
           key: android
       # The Android Gradle plugin's jlink step fails on a JDK newer than 21 (build-android.sh).
       - uses: actions/setup-java@v4
@@ -327,7 +379,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-ember-${{ hashFiles('ember/app/Cargo.lock') }}
+          key: gradle-android-ember-${{ hashFiles('ember-units/ember-client/Cargo.lock') }}
           restore-keys: gradle-android-ember-
       - name: Install the Dioxus CLI
         # Pinned, so an upstream release cannot change what a tag was built with. rust-cache keeps
@@ -365,13 +417,13 @@ jobs:
           jks="$RUNNER_TEMP/ember-release.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$jks"
           chmod 600 "$jks"
-          # dx resolves jks_file against ember/app (seven levels above the generated app module).
-          rel="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], "ember/app"))' "$jks")"
+          # dx resolves jks_file against ember-units/ember-client (seven levels above the generated app module).
+          rel="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], "ember-units/ember-client"))' "$jks")"
           printf '\n[bundle.android]\njks_file = "%s"\njks_password = "%s"\nkey_alias = "%s"\nkey_password = "%s"\n' \
-            "$rel" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" >> ember/app/Dioxus.toml
+            "$rel" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" >> ember-units/ember-client/Dioxus.toml
           echo "present=true" >> "$GITHUB_OUTPUT"
       - name: Build the APK
-        run: cd ember/app && ./scripts/build-android.sh --release --cargo-args=--locked
+        run: cd ember-units/ember-client && ./scripts/build-android.sh --release --cargo-args=--locked
       - name: Check, name and sign-check the APK
         id: sign
         env:
@@ -379,7 +431,7 @@ jobs:
           KEYSTORE: ${{ steps.keystore.outputs.present }}
         run: |
           set -euo pipefail
-          out=ember/app/target/dx/ember-app/release/android/app/app/build/outputs/apk
+          out=ember-units/ember-client/target/dx/ember-app/release/android/app/app/build/outputs/apk
           if [ "$KEYSTORE" = true ]; then apk="$out/release/app-release.apk"; else apk="$out/debug/app-debug.apk"; fi
           [ -f "$apk" ] || { echo "::error::no APK at $apk; found:" >&2; find "$out" -name '*.apk' >&2 || true; exit 1; }
           # The name claims arm64-v8a, so the library must be there (compose-rust's sample check).
@@ -404,7 +456,7 @@ jobs:
       - name: Remove the keystore and the generated Gradle project
         # The generated build.gradle.kts holds the passwords; nothing of it may reach a cache.
         if: always()
-        run: rm -rf "$RUNNER_TEMP/ember-release.jks" ember/app/target/dx
+        run: rm -rf "$RUNNER_TEMP/ember-release.jks" ember-units/ember-client/target/dx
       - uses: actions/upload-artifact@v4
         with:
           name: dpx-ember-app-android-arm64
@@ -421,10 +473,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      # ember/ose/VERSION names the OSE release in the notes (#83).
+      # .github/scripts/ose/VERSION names the OSE release in the notes (#83).
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: ember/ose/VERSION
+          sparse-checkout: .github/scripts/ose/VERSION
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v5
         with:
@@ -445,13 +497,13 @@ jobs:
         run: |
           # The client files are absent when the client job was skipped.
           shopt -s nullglob
-          files=(dist/*.tar.gz dist/*.dmg dist/*.zip dist/*.msix dist/*.AppImage dist/*-Setup.exe dist/*.nupkg dist/releases.*.json dist/*.apk dist/SHA256SUMS)
+          files=(dist/*.tar.gz dist/*.dmg dist/*.zip dist/*.msix dist/*.msi dist/*.deb dist/*.rpm dist/*.flatpak dist/*.AppImage dist/*-Setup.exe dist/*.nupkg dist/releases.*.json dist/*.apk dist/SHA256SUMS)
           case "$ANDROID_SIGNING" in
             release) android="The Android APK (arm64-v8a) is signed with the project's release key; it installs over an earlier APK signed with the same key." ;;
             debug) android="The Android APK (arm64-v8a) is debug-signed: it cannot be upgraded by a later release signed with another key; uninstall first (this deletes the app's data and device key)." ;;
             *) android="" ;;
           esac
-          ose_release="ose-v$(tr -d '[:space:]' < ember/ose/VERSION)"
+          ose_release="ose-v$(tr -d '[:space:]' < .github/scripts/ose/VERSION)"
           gh release create "$TAG" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \

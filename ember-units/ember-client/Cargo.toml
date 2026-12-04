@@ -1,9 +1,9 @@
 [package]
 name = "ember-client"
 version = "0.1.1"
-# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate follows it.
+# dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Ember's client unit in one crate (INTENT D58): the client core below the UI, the launcher and conversation UI on dioxus-compose with no webview (SPEC §L, E1), the editor core, the Code-OSS client, the OSE gateway and the IDE window bridge"
 license = "Apache-2.0"
 publish = false

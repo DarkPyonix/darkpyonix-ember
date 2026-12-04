@@ -74,3 +74,8 @@ tempfile = "3"
 tokio-tungstenite = "0.29"
 # A paused clock for the merging tests (SPEC FR-X9f).
 tokio = { version = "1", features = ["full", "test-util"] }
+
+# The NFR harnesses read a process's memory and CPU time on Windows (tests/common/proc_stats.rs):
+# GetProcessMemoryInfo needs ProcessStatus; Foundation and Threading are already enabled above.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

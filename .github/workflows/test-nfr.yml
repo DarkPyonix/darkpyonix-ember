@@ -4,9 +4,11 @@
 #   NFR-L1  launcher cold start and idle memory: builds the release ember-app and runs
 #           .github/scripts/measure/nfr-l1.py against a fresh release ember-server per run, which prints one `NFR-L1 os=.. cold_start_ms=..
 #           idle_mb=.. ..` line and FAILS above 56 MB idle (compose-rust#939 tracks the memory work).
-#   NFR-P1  ember-units/ember-node/tests/term_nfr.rs (#[ignore] harness, Unix `ps`; skipped on Windows)
+#   NFR-P1  ember-units/ember-node/tests/term_nfr.rs (#[ignore] harness; Windows: ConPTY with the default shell)
 #   NFR-N1  drivers/ember-network/tests/letify_perf.rs (#[ignore] harness, loopback)
-#   NFR-X1  ember-units/ember-node/tests/memory.rs (#[ignore] harness, uses libc; skipped on Windows)
+#   NFR-X1  ember-units/ember-node/tests/memory.rs (#[ignore] harness)
+#   P1 and X1 read memory and CPU through tests/common/proc_stats.rs: /proc or ps and getrusage on
+#   Unix, GetProcessMemoryInfo and GetProcessTimes on Windows (working set, private bytes).
 #
 # Each job collects its metric lines (NFRMETRIC, `NFR-P1 ...`, `perf ...`, the memory CSV, the
 # NFR-L1 line) into $GITHUB_STEP_SUMMARY and an artifact. The harnesses run as
@@ -106,48 +108,35 @@ jobs:
         # One entry per harness and OS (listed in full: an `include` without the `os` axis would
         # be merged into every combination).
         include:
-          - { os: ubuntu-latest, id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr, flags: "--test-threads=1", unix_only: true, features: "" }
-          - { os: ubuntu-latest, id: X1, what: node memory, dir: ember-units/ember-node, test: memory, flags: "", unix_only: true, features: "" }
-          - { os: ubuntu-latest, id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf, flags: "letify", unix_only: false, features: "--features letify" }
-          - { os: macos-15, id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr, flags: "--test-threads=1", unix_only: true, features: "" }
-          - { os: macos-15, id: X1, what: node memory, dir: ember-units/ember-node, test: memory, flags: "", unix_only: true, features: "" }
-          - { os: macos-15, id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf, flags: "letify", unix_only: false, features: "--features letify" }
-          - { os: windows-2022, id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr, flags: "--test-threads=1", unix_only: true, features: "" }
-          - { os: windows-2022, id: X1, what: node memory, dir: ember-units/ember-node, test: memory, flags: "", unix_only: true, features: "" }
-          - { os: windows-2022, id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf, flags: "letify", unix_only: false, features: "--features letify" }
+          - { os: ubuntu-latest, id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr, flags: "--test-threads=1", features: "" }
+          - { os: ubuntu-latest, id: X1, what: node memory, dir: ember-units/ember-node, test: memory, flags: "", features: "" }
+          - { os: ubuntu-latest, id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf, flags: "letify", features: "--features letify" }
+          - { os: macos-15, id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr, flags: "--test-threads=1", features: "" }
+          - { os: macos-15, id: X1, what: node memory, dir: ember-units/ember-node, test: memory, flags: "", features: "" }
+          - { os: macos-15, id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf, flags: "letify", features: "--features letify" }
+          - { os: windows-2022, id: P1, what: terminal session cost, dir: ember-units/ember-node, test: term_nfr, flags: "--test-threads=1", features: "" }
+          - { os: windows-2022, id: X1, what: node memory, dir: ember-units/ember-node, test: memory, flags: "", features: "" }
+          - { os: windows-2022, id: N1, what: transport loopback, dir: drivers/ember-network, test: letify_perf, flags: "letify", features: "--features letify" }
     steps:
       - uses: actions/checkout@v5
-      - id: gate
-        name: Can this harness run on ${{ matrix.os }}?
-        shell: bash
-        run: |
-          if [ "${{ matrix.unix_only }}" = true ] && [ "$RUNNER_OS" = Windows ]; then
-            echo "SKIP NFR-${{ matrix.id }} (${{ matrix.test }}) on Windows: the harness reads RSS with ps or libc and does not build there" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.gate.outputs.run == 'true'
       - uses: Swatinem/rust-cache@v2
-        if: steps.gate.outputs.run == 'true'
         with:
           workspaces: ${{ matrix.dir }}
       - name: Run the harness (release, ignored tests)
-        if: steps.gate.outputs.run == 'true'
         shell: bash
         working-directory: ${{ matrix.dir }}
         run: |
           set -o pipefail
           cargo test --locked --release ${{ matrix.features }} --test ${{ matrix.test }} -- --ignored --nocapture ${{ matrix.flags }} 2>&1 | tee "$RUNNER_TEMP/harness.out"
       - name: Collect the metric lines
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' }}
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           grep -E "$METRIC_RE" "$RUNNER_TEMP/harness.out" > "nfr-${{ matrix.id }}.out" || echo "no metric lines" > "nfr-${{ matrix.id }}.out"
           { echo "### NFR-${{ matrix.id }} (${{ matrix.os }})"; echo '```'; cat "nfr-${{ matrix.id }}.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the numbers
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: nfr-${{ matrix.id }}-${{ matrix.os }}

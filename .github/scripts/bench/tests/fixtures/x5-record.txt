@@ -1,0 +1,16 @@
+    Finished `release` profile [optimized] target(s) in 2m 41s
+     Running tests/memory.rs (target/release/deps/memory-3f1c2a9b8d7e6f50)
+
+running 1 test
+sessions,rss_kib,cpu_ms
+0,8560,6
+10,14144,38
+50,14320,163
+100,14400,317
+200,14400,615
+500,14528,1578
+1000,14624,3021
+test record_per_session_cost ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 3.12s
+

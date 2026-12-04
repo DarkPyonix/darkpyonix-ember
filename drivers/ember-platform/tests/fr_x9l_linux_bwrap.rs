@@ -250,18 +250,9 @@ fn fr_x9l_linux_registry_follows_the_node_state_dir_not_home() {
     assert!(refused.reason.contains("state directory"), "{refused}");
 }
 
-/// Run as root by CI (`sudo`, with `EMBER_TEST_AS_ROOT=1`): a root node's command cannot read a
-/// denied file, still writes its writable entry, and is not root inside. Run as another user it
-/// has nothing to check, unless `EMBER_TEST_AS_ROOT` says it must be root.
-#[test]
-fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
-    // SAFETY: geteuid has no preconditions.
-    let is_root = unsafe { libc::geteuid() } == 0;
-    if !is_root {
-        assert!(std::env::var_os("EMBER_TEST_AS_ROOT").is_none(), "EMBER_TEST_AS_ROOT is set but this test is not running as root");
-        return;
-    }
-    let (_dir, root) = scratch();
+/// A root node's sandbox in `root`: `proj` writable with `proj/secret.txt` denied, and a state
+/// directory beside it.
+fn root_node_layout(root: &Path) -> (PathBuf, PathBuf, Sandbox) {
     let proj = root.join("proj");
     std::fs::create_dir(&proj).unwrap();
     std::fs::write(proj.join("secret.txt"), "top-secret").unwrap();
@@ -273,27 +264,79 @@ fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
         network: false,
         deny_read_globs: vec![],
     };
+    (proj, state, sandbox)
+}
+
+/// Wraps `script` for a root node, in `proj`.
+fn wrap_as_root(sandbox: &Sandbox, proj: &Path, state: &Path, script: &str) -> Result<Vec<String>, ember_platform::sandbox::Unavailable> {
+    let mut command =
+        CommandSpec { program: Program::Shell(script.into()), cwd: proj.to_path_buf(), env: Default::default(), env_clear: false };
+    let context = RunContext { terminal: false, state_dir: Some(state) };
+    Bubblewrap::new().wrap_run(sandbox, &mut command, &context)?;
+    let Program::Argv(argv) = command.program else { panic!("not wrapped") };
+    Ok(argv)
+}
+
+/// The first directory above `path` that a root node's namespace (uid and gid 65534, mapped to
+/// root, with no capability over files of unmapped owners) cannot search, if any.
+fn unsearchable_ancestor(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors().skip(1).find(|dir| {
+        let meta = std::fs::metadata(dir).unwrap();
+        let bit = if meta.uid() == 0 { 0o100 } else if meta.gid() == 0 { 0o010 } else { 0o001 };
+        meta.mode() & bit == 0
+    }).map(Path::to_path_buf)
+}
+
+/// Run as root by CI (`sudo`, with `EMBER_TEST_AS_ROOT=1`). A root node's command cannot read a
+/// denied file, still writes its writable entry, and is not root inside. A project under a
+/// directory its namespace cannot search (a 0700 directory of another user) is refused by name
+/// before it runs. The real run stays in .scratch/; CI's root step makes the workspace's ancestors
+/// searchable. Run as another user it has nothing to check, unless `EMBER_TEST_AS_ROOT` says it must be
+/// root.
+#[test]
+fn fr_x9l_linux_root_node_cannot_read_denied_files_and_still_writes() {
+    // SAFETY: geteuid has no preconditions.
+    let is_root = unsafe { libc::geteuid() } == 0;
+    if !is_root {
+        assert!(std::env::var_os("EMBER_TEST_AS_ROOT").is_none(), "EMBER_TEST_AS_ROOT is set but this test is not running as root");
+        return;
+    }
+
+    // A 0700 directory owned by another user (nobody): refused, naming it, before anything runs.
+    let (_blocked_dir, blocked_root) = scratch();
+    let blocked = blocked_root.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    let (proj, state, sandbox) = root_node_layout(&blocked);
+    std::os::unix::fs::chown(&blocked, Some(65534), Some(65534)).unwrap();
+    std::fs::set_permissions(&blocked, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(unsearchable_ancestor(&proj).as_deref(), Some(blocked.as_path()));
+    let refused = wrap_as_root(&sandbox, &proj, &state, "true").expect_err("a sandbox its namespace cannot search was wrapped");
+    assert!(refused.reason.contains(&*blocked.to_string_lossy()), "{refused}");
+    std::os::unix::fs::chown(&blocked, Some(0), Some(0)).unwrap();
+
+    // Under the repository's .scratch: the denial and the write, for real. CI's root step grants
+    // search to others on each ancestor of the workspace, which the runner's home lacks.
+    let (_dir, root) = scratch();
+    assert_eq!(unsearchable_ancestor(&root.join("proj")), None, "{} is not searchable by a root node's sandbox", root.display());
+    let (proj, state, sandbox) = root_node_layout(&root);
     let run_as_root = |script: &str| -> Output {
-        let mut command =
-            CommandSpec { program: Program::Shell(script.into()), cwd: proj.clone(), env: Default::default(), env_clear: false };
-        let context = RunContext { terminal: false, state_dir: Some(&state) };
-        match Bubblewrap::new().wrap_run(&sandbox, &mut command, &context) {
-            Ok(_) => {}
+        let argv = wrap_as_root(&sandbox, &proj, &state, script).unwrap_or_else(|refused| {
             // A host that cannot drop root refuses with the reason; nothing runs unprotected.
-            Err(refused) => {
-                assert!(refused.reason.contains("root"), "{refused}");
-                panic!("this CI host cannot drop root in the sandbox: {refused}");
-            }
-        }
-        let Program::Argv(argv) = &command.program else { panic!("not wrapped") };
+            assert!(refused.reason.contains("root"), "{refused}");
+            panic!("this CI host cannot drop root in the sandbox: {refused}");
+        });
         assert!(argv.windows(5).any(|w| w == ["--unshare-user", "--uid", "65534", "--gid", "65534"]), "{argv:?}");
         std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(&proj).output().unwrap()
     };
 
-    let read = run_as_root("cat secret.txt");
+    // The command starts (it prints first), and only then the read of the denied file fails.
+    let read = run_as_root("echo started; cat secret.txt");
+    let stdout = String::from_utf8_lossy(&read.stdout);
     let stderr = String::from_utf8_lossy(&read.stderr);
-    assert!(!read.status.success(), "root read a denied file: {}", String::from_utf8_lossy(&read.stdout));
-    assert!(stderr.contains("Permission denied"), "{stderr}");
+    assert_eq!(stdout.trim(), "started", "the command did not start: {stderr}");
+    assert!(!read.status.success(), "root read a denied file: {stdout}");
+    assert!(stderr.contains("secret.txt") && stderr.contains("Permission denied"), "{stderr}");
 
     let write = run_as_root("echo ok > written.txt && id -u");
     assert!(write.status.success(), "a root node's command could not write its writable entry: {}", String::from_utf8_lossy(&write.stderr));

@@ -251,22 +251,23 @@ fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
     let sid = turns.sid().to_string();
     let key = model_key(&sid, &surface.id);
     let editing = remember_with_key(format!("{key}/edit"), || mutable_state_of(false));
+    let pending = remember_with_key(format!("{key}/pending"), || mutable_state_of(None::<PendingEdit>));
     let overrides = remember_with_key(key.clone(), || mutable_state_of(Vec::<Override>::new()));
+    let shown = shown_surface(turns, surface, pending.get().as_ref());
     let on_action: Rc<dyn Fn(String)> = {
         let sid = sid.clone();
         Rc::new(move |text: String| send_to_conversation(&sid, text))
     };
     let on_edit: Rc<dyn Fn(String)> = Rc::new(move |_id: String| editing.set(true));
-    SurfaceBody(&sid, surface, overrides, on_action, on_edit);
+    SurfaceBody(&sid, &shown, overrides, on_action, on_edit);
     if editing.get() {
-        let initial = effective_surface(surface, &overrides.get_untracked()).to_edit_json();
-        let store = turns.store().clone();
-        let surface_id = surface.id.clone();
+        let initial = effective_surface(&shown, &overrides.get_untracked()).to_edit_json();
         super::a2ui_edit::A2uiEditSheet(
             initial,
             move |text: String| {
-                let mut store = store.clone();
-                if let Ok(block) = store.apply_edit(&surface_id, &text) {
+                if let Ok(edited) = shown.parse_edit(&text) {
+                    let block = edited.recreate_block();
+                    pending.set(Some(PendingEdit { body: block_body(&block), surface: edited }));
                     overrides.set(Vec::new());
                     editing.set(false);
                     send_to_conversation(&sid, block);
@@ -274,6 +275,35 @@ fn A2uiSurfaceEditable(turns: &A2uiTurns, surface: &Surface) {
             },
             move || editing.set(false),
         );
+    }
+}
+
+/// A structure edit the person applied and sent, drawn at once while its message is on the
+/// way. `body` is the sent block's body: once a block with that body is in the transcript the
+/// transcript's surface is the edited one, and this is no longer used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEdit {
+    pub body: String,
+    pub surface: Surface,
+}
+
+/// The body of the first fenced block of `block`.
+pub fn block_body(block: &str) -> String {
+    parse_markdown_blocks(block)
+        .into_iter()
+        .find_map(|b| match b {
+            MdBlock::Code { code, .. } => Some(code),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The surface to draw: a sent edit until its message has come back, else the transcript's.
+/// The edit is never applied on top of its own returned message.
+pub fn shown_surface(turns: &A2uiTurns, surface: &Surface, pending: Option<&PendingEdit>) -> Surface {
+    match pending {
+        Some(p) if p.surface.id == surface.id && !turns.applied(&p.body) => p.surface.clone(),
+        _ => surface.clone(),
     }
 }
 
@@ -1251,6 +1281,25 @@ mod tests {
         let mut released = Vec::new();
         turns.release_deleted(&mut |id: &str| released.push(id.to_string()));
         assert!(released.is_empty(), "{released:?}");
+    }
+
+    #[test]
+    fn fr_l43_a5_an_applied_edit_shows_at_once_and_gives_way_to_its_message() {
+        let first = format!("```a2ui\n{}\n```", create(r#"[{"id":"root","component":"Text","text":"old"}]"#, "{}"));
+        let before = A2uiTurns::build("sid", &[assistant(1, &first, false)]);
+        let current = before.store().get("s").unwrap().clone();
+        let edit = r#"{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"new"}],"dataModel":{}}"#;
+        let edited = current.parse_edit(edit).unwrap();
+        let block = edited.recreate_block();
+        let pending = PendingEdit { body: block_body(&block), surface: edited };
+        let shown = shown_surface(&before, &current, Some(&pending));
+        assert_eq!(shown.root().unwrap().prop("text"), Some(&json!("new")), "drawn before the message returns");
+
+        let items = vec![assistant(1, &first, false), TranscriptItem::User { seq: 2, text: block }];
+        let after = A2uiTurns::build("sid", &items);
+        assert!(after.applied(&pending.body));
+        let from_transcript = after.store().get("s").unwrap();
+        assert_eq!(&shown_surface(&after, from_transcript, Some(&pending)), from_transcript, "not applied twice");
     }
 
     #[test]

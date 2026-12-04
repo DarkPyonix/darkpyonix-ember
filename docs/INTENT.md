@@ -1288,3 +1288,11 @@ Options weighed on 2026-12-04:
 - (c) A Windows main server refuses a Claude Code session on a Mac or Linux node with a clear error. This is one check, and ProjFS stays useful for the `FR-X8` CLIs.
 
 Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
+
+### D64: Extension regressions block a release, against our own record *[user, 2026-12-04, Q-E84a and Q-E84b, leader relay]*
+
+The owner decided both open questions of #84 on 2026-12-04:
+
+- Q-E84a, "안 함": the extension regression is not run against Microsoft's VS Code build for a side-by-side comparison. A run compares with `expected.json`, recorded from Ember's own green OSE runs.
+- Q-E84b, "이 5개로 확정, 릴리스 차단": the pinned list stays `ms-python.python`, `ms-python.debugpy`, `dbaeumer.vscode-eslint`, `redhat.vscode-yaml` and `mhutchie.git-graph`, and both NFR-W1 steps (activation and deep checks) of `test-ose.yml` block the OSE build, so a regression blocks a release (`publish-ose.yml` runs only after a green OSE build).
+

@@ -16,27 +16,23 @@ use std::sync::{Arc, OnceLock};
 use tokio::runtime::Handle;
 use windows_sys::core::{GUID, HRESULT, PCWSTR};
 use windows_sys::Win32::Storage::ProjectedFileSystem::{
-    PRJ_CALLBACKS, PRJ_CALLBACK_DATA, PRJ_CB_DATA_FLAG_ENUM_RESTART_SCAN,
-    PRJ_DIR_ENTRY_BUFFER_HANDLE, PRJ_EXTENDED_INFO, PRJ_EXTENDED_INFO_0, PRJ_EXTENDED_INFO_0_0,
-    PRJ_EXT_INFO_TYPE_SYMLINK, PRJ_FILE_BASIC_INFO, PRJ_FLAG_NONE,
-    PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT, PRJ_NOTIFICATION,
-    PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED, PRJ_NOTIFICATION_FILE_OVERWRITTEN,
-    PRJ_NOTIFICATION_FILE_RENAMED, PRJ_NOTIFICATION_MAPPING, PRJ_NOTIFICATION_NEW_FILE_CREATED,
-    PRJ_NOTIFICATION_PARAMETERS, PRJ_NOTIFICATION_PRE_DELETE, PRJ_NOTIFICATION_PRE_RENAME,
-    PRJ_NOTIFICATION_PRE_SET_HARDLINK, PRJ_NOTIFY_FILE_HANDLE_CLOSED_FILE_MODIFIED,
-    PRJ_NOTIFY_FILE_OVERWRITTEN, PRJ_NOTIFY_FILE_RENAMED, PRJ_NOTIFY_NEW_FILE_CREATED,
-    PRJ_NOTIFY_PRE_DELETE, PRJ_NOTIFY_PRE_RENAME, PRJ_NOTIFY_PRE_SET_HARDLINK, PRJ_NOTIFY_TYPES,
-    PRJ_PLACEHOLDER_INFO, PRJ_PLACEHOLDER_VERSION_INFO, PRJ_STARTVIRTUALIZING_OPTIONS,
-    PRJ_UPDATE_ALLOW_DIRTY_DATA, PRJ_UPDATE_ALLOW_DIRTY_METADATA, PRJ_UPDATE_ALLOW_READ_ONLY,
-    PRJ_UPDATE_ALLOW_TOMBSTONE, PRJ_UPDATE_FAILURE_CAUSES, PRJ_UPDATE_TYPES,
+    PRJ_CALLBACKS, PRJ_CALLBACK_DATA, PRJ_CB_DATA_FLAG_ENUM_RESTART_SCAN, PRJ_DIR_ENTRY_BUFFER_HANDLE,
+    PRJ_EXTENDED_INFO, PRJ_EXTENDED_INFO_0, PRJ_EXTENDED_INFO_0_0, PRJ_EXT_INFO_TYPE_SYMLINK, PRJ_FILE_BASIC_INFO, PRJ_FLAG_NONE,
+    PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT, PRJ_NOTIFICATION, PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED,
+    PRJ_NOTIFICATION_FILE_OVERWRITTEN, PRJ_NOTIFICATION_FILE_RENAMED, PRJ_NOTIFICATION_MAPPING,
+    PRJ_NOTIFICATION_NEW_FILE_CREATED, PRJ_NOTIFICATION_PARAMETERS, PRJ_NOTIFICATION_PRE_DELETE,
+    PRJ_NOTIFICATION_PRE_RENAME, PRJ_NOTIFICATION_PRE_SET_HARDLINK, PRJ_NOTIFY_FILE_HANDLE_CLOSED_FILE_MODIFIED,
+    PRJ_NOTIFY_FILE_OVERWRITTEN, PRJ_NOTIFY_FILE_RENAMED, PRJ_NOTIFY_NEW_FILE_CREATED, PRJ_NOTIFY_PRE_DELETE,
+    PRJ_NOTIFY_PRE_RENAME, PRJ_NOTIFY_PRE_SET_HARDLINK, PRJ_NOTIFY_TYPES, PRJ_PLACEHOLDER_INFO,
+    PRJ_PLACEHOLDER_VERSION_INFO, PRJ_STARTVIRTUALIZING_OPTIONS, PRJ_UPDATE_ALLOW_DIRTY_DATA,
+    PRJ_UPDATE_ALLOW_DIRTY_METADATA, PRJ_UPDATE_ALLOW_READ_ONLY, PRJ_UPDATE_ALLOW_TOMBSTONE,
+    PRJ_UPDATE_FAILURE_CAUSES, PRJ_UPDATE_TYPES,
 };
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 use super::{
-    components, filetime_of_ms, hresult_from_win32, hresult_of, win32, Control, Entry, Fill,
-    FillError, Notice, Provider, ENABLE_HINT,
+    components, filetime_of_ms, hresult_from_win32, hresult_of, win32, Control, Entry, Fill, FillError, Notice,
+    Provider, ENABLE_HINT,
 };
 use crate::vfs::{Attr, Filesystem, Kind};
 
@@ -55,12 +51,7 @@ const MASK: PRJ_NOTIFY_TYPES = PRJ_NOTIFY_NEW_FILE_CREATED
 
 /// The `ProjectedFSLib.dll` functions this module calls.
 struct Api {
-    mark_root: unsafe extern "system" fn(
-        PCWSTR,
-        PCWSTR,
-        *const PRJ_PLACEHOLDER_VERSION_INFO,
-        *const GUID,
-    ) -> HRESULT,
+    mark_root: unsafe extern "system" fn(PCWSTR, PCWSTR, *const PRJ_PLACEHOLDER_VERSION_INFO, *const GUID) -> HRESULT,
     start: unsafe extern "system" fn(
         PCWSTR,
         *const PRJ_CALLBACKS,
@@ -76,22 +67,12 @@ struct Api {
         u32,
         *const PRJ_EXTENDED_INFO,
     ) -> HRESULT,
-    fill_entry: unsafe extern "system" fn(
-        PRJ_DIR_ENTRY_BUFFER_HANDLE,
-        PCWSTR,
-        *const PRJ_FILE_BASIC_INFO,
-        *const PRJ_EXTENDED_INFO,
-    ) -> HRESULT,
+    fill_entry:
+        unsafe extern "system" fn(PRJ_DIR_ENTRY_BUFFER_HANDLE, PCWSTR, *const PRJ_FILE_BASIC_INFO, *const PRJ_EXTENDED_INFO) -> HRESULT,
     name_match: unsafe extern "system" fn(PCWSTR, PCWSTR) -> bool,
     alloc: unsafe extern "system" fn(PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT, usize) -> *mut c_void,
     free: unsafe extern "system" fn(*const c_void),
-    write_data: unsafe extern "system" fn(
-        PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT,
-        *const GUID,
-        *const c_void,
-        u64,
-        u32,
-    ) -> HRESULT,
+    write_data: unsafe extern "system" fn(PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT, *const GUID, *const c_void, u64, u32) -> HRESULT,
     delete: unsafe extern "system" fn(
         PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT,
         PCWSTR,
@@ -105,9 +86,7 @@ fn load() -> Result<Api, String> {
     // SAFETY: a NUL-terminated name; System32 only, so no other directory is searched.
     let lib = unsafe { LoadLibraryExW(dll.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if lib.is_null() {
-        return Err(format!(
-            "ProjFS is not turned on here (no ProjectedFSLib.dll); {ENABLE_HINT}"
-        ));
+        return Err(format!("ProjFS is not turned on here (no ProjectedFSLib.dll); {ENABLE_HINT}"));
     }
     macro_rules! sym {
         ($name:literal) => {{
@@ -140,9 +119,7 @@ fn load() -> Result<Api, String> {
 
 fn api() -> io::Result<&'static Api> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
-    API.get_or_init(load)
-        .as_ref()
-        .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.clone()))
+    API.get_or_init(load).as_ref().map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.clone()))
 }
 
 /// Whether ProjFS can be used here.
@@ -177,19 +154,14 @@ unsafe fn from_wide(p: PCWSTR) -> Option<String> {
 }
 
 fn guid_key(g: &GUID) -> u128 {
-    (u128::from(g.data1) << 96)
-        | (u128::from(g.data2) << 80)
-        | (u128::from(g.data3) << 64)
-        | u128::from(u64::from_be_bytes(g.data4))
+    (u128::from(g.data1) << 96) | (u128::from(g.data2) << 80) | (u128::from(g.data3) << 64) | u128::from(u64::from_be_bytes(g.data4))
 }
 
 /// A fresh instance id for a new root (unique per process and time; ProjFS only compares it).
 fn new_guid() -> GUID {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     GUID {
         data1: std::process::id(),
@@ -208,11 +180,7 @@ fn basic_info(a: &Attr) -> PRJ_FILE_BASIC_INFO {
         LastAccessTime: filetime_of_ms(a.atime_ms),
         LastWriteTime: filetime_of_ms(a.mtime_ms),
         ChangeTime: filetime_of_ms(a.ctime_ms),
-        FileAttributes: if dir {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_NORMAL
-        },
+        FileAttributes: if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL },
     }
 }
 
@@ -220,11 +188,7 @@ fn symlink_info(target: &[u16]) -> PRJ_EXTENDED_INFO {
     PRJ_EXTENDED_INFO {
         InfoType: PRJ_EXT_INFO_TYPE_SYMLINK,
         NextInfoOffset: 0,
-        Anonymous: PRJ_EXTENDED_INFO_0 {
-            Symlink: PRJ_EXTENDED_INFO_0_0 {
-                TargetName: target.as_ptr(),
-            },
-        },
+        Anonymous: PRJ_EXTENDED_INFO_0 { Symlink: PRJ_EXTENDED_INFO_0_0 { TargetName: target.as_ptr() } },
     }
 }
 
@@ -238,9 +202,7 @@ struct Ctx<F: Filesystem> {
 
 /// # Safety
 /// `data` is the callback data ProjFS passed, whose `InstanceContext` is a live `Ctx<F>`.
-unsafe fn ctx<'a, F: Filesystem>(
-    data: *const PRJ_CALLBACK_DATA,
-) -> (&'a Ctx<F>, &'a PRJ_CALLBACK_DATA) {
+unsafe fn ctx<'a, F: Filesystem>(data: *const PRJ_CALLBACK_DATA) -> (&'a Ctx<F>, &'a PRJ_CALLBACK_DATA) {
     // SAFETY: the caller's contract; the Ctx outlives the virtualization instance.
     unsafe {
         let d = &*data;
@@ -248,20 +210,14 @@ unsafe fn ctx<'a, F: Filesystem>(
     }
 }
 
-unsafe extern "system" fn start_enum<F: Filesystem>(
-    data: *const PRJ_CALLBACK_DATA,
-    id: *const GUID,
-) -> HRESULT {
+unsafe extern "system" fn start_enum<F: Filesystem>(data: *const PRJ_CALLBACK_DATA, id: *const GUID) -> HRESULT {
     // SAFETY: ProjFS passes valid callback data and enumeration id.
     let (c, _) = unsafe { ctx::<F>(data) };
     c.provider.enum_start(guid_key(unsafe { &*id }));
     S_OK
 }
 
-unsafe extern "system" fn end_enum<F: Filesystem>(
-    data: *const PRJ_CALLBACK_DATA,
-    id: *const GUID,
-) -> HRESULT {
+unsafe extern "system" fn end_enum<F: Filesystem>(data: *const PRJ_CALLBACK_DATA, id: *const GUID) -> HRESULT {
     // SAFETY: as in `start_enum`.
     let (c, _) = unsafe { ctx::<F>(data) };
     c.provider.enum_end(guid_key(unsafe { &*id }));
@@ -282,9 +238,7 @@ unsafe extern "system" fn get_enum<F: Filesystem>(
     };
     let search = unsafe { from_wide(search) };
     let restart = d.Flags & PRJ_CB_DATA_FLAG_ENUM_RESTART_SCAN != 0;
-    if let Err(e) =
-        c.rt.block_on(c.provider.enum_load(key, &rel, restart, search.as_deref()))
-    {
+    if let Err(e) = c.rt.block_on(c.provider.enum_load(key, &rel, restart, search.as_deref())) {
         return hresult_of(e);
     }
     let api = c.api;
@@ -298,9 +252,7 @@ unsafe extern "system" fn get_enum<F: Filesystem>(
         let info = basic_info(&e.attr);
         let target = e.link.as_deref().map(wide);
         let ext = target.as_deref().map(symlink_info);
-        let ext_ptr = ext
-            .as_ref()
-            .map_or(null(), |x| x as *const PRJ_EXTENDED_INFO);
+        let ext_ptr = ext.as_ref().map_or(null(), |x| x as *const PRJ_EXTENDED_INFO);
         // SAFETY: the buffer handle of this callback, and strings and structs that live across the call.
         match unsafe { (api.fill_entry)(buffer, name.as_ptr(), &info, ext_ptr) } {
             S_OK => Fill::Added,
@@ -315,9 +267,7 @@ unsafe extern "system" fn get_enum<F: Filesystem>(
     }
 }
 
-unsafe extern "system" fn get_placeholder<F: Filesystem>(
-    data: *const PRJ_CALLBACK_DATA,
-) -> HRESULT {
+unsafe extern "system" fn get_placeholder<F: Filesystem>(data: *const PRJ_CALLBACK_DATA) -> HRESULT {
     // SAFETY: ProjFS passes valid callback data.
     let (c, d) = unsafe { ctx::<F>(data) };
     let Some(rel) = (unsafe { from_wide(d.FilePathName) }) else {
@@ -327,17 +277,12 @@ unsafe extern "system" fn get_placeholder<F: Filesystem>(
         Ok(p) => p,
         Err(e) => return hresult_of(e),
     };
-    let info = PRJ_PLACEHOLDER_INFO {
-        FileBasicInfo: basic_info(&p.attr),
-        ..Default::default()
-    };
+    let info = PRJ_PLACEHOLDER_INFO { FileBasicInfo: basic_info(&p.attr), ..Default::default() };
     // The filesystem's case, so the name on disk is the computer's.
     let path = wide(&p.path);
     let target = p.link.as_deref().map(wide);
     let ext = target.as_deref().map(symlink_info);
-    let ext_ptr = ext
-        .as_ref()
-        .map_or(null(), |x| x as *const PRJ_EXTENDED_INFO);
+    let ext_ptr = ext.as_ref().map_or(null(), |x| x as *const PRJ_EXTENDED_INFO);
     // SAFETY: this callback's context; strings and structs live across the call.
     unsafe {
         (c.api.write_placeholder)(
@@ -350,11 +295,7 @@ unsafe extern "system" fn get_placeholder<F: Filesystem>(
     }
 }
 
-unsafe extern "system" fn get_data<F: Filesystem>(
-    data: *const PRJ_CALLBACK_DATA,
-    offset: u64,
-    length: u32,
-) -> HRESULT {
+unsafe extern "system" fn get_data<F: Filesystem>(data: *const PRJ_CALLBACK_DATA, offset: u64, length: u32) -> HRESULT {
     // SAFETY: ProjFS passes valid callback data.
     let (c, d) = unsafe { ctx::<F>(data) };
     let Some(rel) = (unsafe { from_wide(d.FilePathName) }) else {
@@ -378,10 +319,7 @@ unsafe extern "system" fn get_data<F: Filesystem>(
             }
         }
     };
-    match c
-        .rt
-        .block_on(c.provider.read(&rel, offset, length, &mut sink))
-    {
+    match c.rt.block_on(c.provider.read(&rel, offset, length, &mut sink)) {
         Ok(()) => S_OK,
         Err(e) => hresult_of(e),
     }
@@ -399,23 +337,12 @@ unsafe extern "system" fn notify<F: Filesystem>(
     let rel = unsafe { from_wide(d.FilePathName) }.unwrap_or_default();
     let dest = unsafe { from_wide(destination) }.unwrap_or_default();
     let n = match notification {
-        PRJ_NOTIFICATION_NEW_FILE_CREATED => Notice::Created {
-            rel: &rel,
-            dir: is_dir,
-        },
+        PRJ_NOTIFICATION_NEW_FILE_CREATED => Notice::Created { rel: &rel, dir: is_dir },
         PRJ_NOTIFICATION_FILE_OVERWRITTEN => Notice::Overwritten { rel: &rel },
-        PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED if !is_dir => {
-            Notice::Modified { rel: &rel }
-        }
+        PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED if !is_dir => Notice::Modified { rel: &rel },
         PRJ_NOTIFICATION_PRE_DELETE => Notice::PreDelete { rel: &rel },
-        PRJ_NOTIFICATION_PRE_RENAME => Notice::PreRename {
-            from: &rel,
-            to: &dest,
-        },
-        PRJ_NOTIFICATION_FILE_RENAMED => Notice::Renamed {
-            from: &rel,
-            to: &dest,
-        },
+        PRJ_NOTIFICATION_PRE_RENAME => Notice::PreRename { from: &rel, to: &dest },
+        PRJ_NOTIFICATION_FILE_RENAMED => Notice::Renamed { from: &rel, to: &dest },
         PRJ_NOTIFICATION_PRE_SET_HARDLINK => Notice::PreHardlink { rel: &rel },
         _ => return S_OK,
     };
@@ -437,10 +364,7 @@ pub fn mark(root: &Path) -> io::Result<()> {
     // SAFETY: a NUL-terminated path; no target, no version info.
     let hr = unsafe { (api.mark_root)(w.as_ptr(), null(), null(), &id) };
     if hr < 0 {
-        return Err(io::Error::other(format!(
-            "PrjMarkDirectoryAsPlaceholder {}: 0x{hr:08x}",
-            root.display()
-        )));
+        return Err(io::Error::other(format!("PrjMarkDirectoryAsPlaceholder {}: 0x{hr:08x}", root.display())));
     }
     Ok(())
 }
@@ -462,11 +386,7 @@ pub struct Session {
 unsafe impl Send for Session {}
 
 /// Start projecting `provider` at `root` (already a virtualization root).
-pub fn start<F: Filesystem>(
-    provider: Arc<Provider<F>>,
-    root: &Path,
-    rt: Handle,
-) -> io::Result<Session> {
+pub fn start<F: Filesystem>(provider: Arc<Provider<F>>, root: &Path, rt: Handle) -> io::Result<Session> {
     let api = api()?;
     let callbacks = PRJ_CALLBACKS {
         StartDirectoryEnumerationCallback: Some(start_enum::<F>),
@@ -479,17 +399,9 @@ pub fn start<F: Filesystem>(
         CancelCommandCallback: None,
     };
     let control: Arc<dyn Control> = provider.clone();
-    let ctx = Box::into_raw(Box::new(Ctx {
-        provider,
-        rt: rt.clone(),
-        api,
-        callbacks,
-    }));
+    let ctx = Box::into_raw(Box::new(Ctx { provider, rt: rt.clone(), api, callbacks }));
     let everywhere = wide("");
-    let mut mappings = [PRJ_NOTIFICATION_MAPPING {
-        NotificationBitMask: MASK,
-        NotificationRoot: everywhere.as_ptr(),
-    }];
+    let mut mappings = [PRJ_NOTIFICATION_MAPPING { NotificationBitMask: MASK, NotificationRoot: everywhere.as_ptr() }];
     let options = PRJ_STARTVIRTUALIZING_OPTIONS {
         Flags: PRJ_FLAG_NONE,
         PoolThreadCount: 0,
@@ -501,33 +413,13 @@ pub fn start<F: Filesystem>(
     let mut instance: PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT = null_mut();
     // SAFETY: the callbacks table and the context live in the boxed Ctx until `free_ctx`; the
     // options and strings live across the call.
-    let hr = unsafe {
-        (api.start)(
-            w.as_ptr(),
-            &(*ctx).callbacks,
-            ctx as *const c_void,
-            &options,
-            &mut instance,
-        )
-    };
+    let hr = unsafe { (api.start)(w.as_ptr(), &(*ctx).callbacks, ctx as *const c_void, &options, &mut instance) };
     if hr < 0 {
         // SAFETY: the instance never started, so no callback holds the context.
         unsafe { free_ctx::<F>(ctx as *mut c_void) };
-        return Err(io::Error::other(format!(
-            "PrjStartVirtualizing {}: 0x{hr:08x}",
-            root.display()
-        )));
+        return Err(io::Error::other(format!("PrjStartVirtualizing {}: 0x{hr:08x}", root.display())));
     }
-    Ok(Session {
-        api,
-        instance,
-        ctx: ctx as *mut c_void,
-        free: free_ctx::<F>,
-        control,
-        root: root.to_path_buf(),
-        rt,
-        running: true,
-    })
+    Ok(Session { api, instance, ctx: ctx as *mut c_void, free: free_ctx::<F>, control, root: root.to_path_buf(), rt, running: true })
 }
 
 impl Session {
@@ -550,11 +442,7 @@ impl Session {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io::Error::new(
                 e.kind(),
-                format!(
-                    "{} could not be removed ({e}); left inside: {}",
-                    self.root.display(),
-                    left.join(", ")
-                ),
+                format!("{} could not be removed ({e}); left inside: {}", self.root.display(), left.join(", ")),
             )),
         }
     }
@@ -563,18 +451,10 @@ impl Session {
     /// reaches the filesystem), and the tombstones of earlier deletes. Returns what stayed.
     fn clear(&self) -> Vec<String> {
         fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
             for e in entries.flatten() {
-                let Ok(name) = e.file_name().into_string() else {
-                    continue;
-                };
-                let child = if rel.is_empty() {
-                    name
-                } else {
-                    format!("{rel}\\{name}")
-                };
+                let Ok(name) = e.file_name().into_string() else { continue };
+                let child = if rel.is_empty() { name } else { format!("{rel}\\{name}") };
                 if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
                     walk(&e.path(), &child, out);
                 }

@@ -17,19 +17,10 @@ pub fn scratch_root() -> &'static Path {
             .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()
-            .expect(
-                "git rev-parse --git-common-dir runs (tests keep their sockets in the repository)",
-            );
-        assert!(
-            out.status.success(),
-            "git rev-parse --git-common-dir: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+            .expect("git rev-parse --git-common-dir runs (tests keep their sockets in the repository)");
+        assert!(out.status.success(), "git rev-parse --git-common-dir: {}", String::from_utf8_lossy(&out.stderr));
         let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        let main = common
-            .parent()
-            .expect("the common git dir has a parent")
-            .to_path_buf();
+        let main = common.parent().expect("the common git dir has a parent").to_path_buf();
         main.join(".scratch").join("s")
     })
 }
@@ -49,14 +40,10 @@ impl ScratchSocketDir {
     pub fn new() -> ScratchSocketDir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let root = scratch_root();
-        private_builder()
-            .recursive(true)
-            .create(root)
-            .expect("create .scratch/s");
+        private_builder().recursive(true).create(root).expect("create .scratch/s");
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let tag =
-                (std::process::id().wrapping_mul(2654435761)).wrapping_add(n.wrapping_mul(40503));
+            let tag = (std::process::id().wrapping_mul(2654435761)).wrapping_add(n.wrapping_mul(40503));
             let path = root.join(format!("{tag:08x}"));
             match private_builder().create(&path) {
                 Ok(()) => return ScratchSocketDir { path },
@@ -115,11 +102,7 @@ impl CoreKeepers {
             "DARKPYONIX_CORE must name a darkpyonix core checkout: the terminal keepers (FR-P9) come from its Python package",
         );
         let kernel = core.join("darkpyonix").join("kernel");
-        assert!(
-            kernel.join("_term.py").is_file(),
-            "{} has no _term.py",
-            kernel.display()
-        );
+        assert!(kernel.join("_term.py").is_file(), "{} has no _term.py", kernel.display());
         let home = ScratchSocketDir::new();
         let src = home.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -164,16 +147,8 @@ impl CoreKeepers {
 
     /// `darkpyonix term <args>`, its standard output.
     pub fn term(&self, args: &[&str]) -> String {
-        let out = std::process::Command::new(&self.bin)
-            .arg("term")
-            .args(args)
-            .output()
-            .expect("run darkpyonix term");
-        assert!(
-            out.status.success(),
-            "darkpyonix term {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = std::process::Command::new(&self.bin).arg("term").args(args).output().expect("run darkpyonix term");
+        assert!(out.status.success(), "darkpyonix term {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 

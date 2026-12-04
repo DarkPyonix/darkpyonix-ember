@@ -35,32 +35,16 @@ pub fn os_name_version() -> (Option<String>, Option<String>) {
 pub fn os_release(text: &str) -> (Option<String>, Option<String>) {
     let field = |key: &str| {
         text.lines()
-            .find_map(|l| {
-                l.trim()
-                    .strip_prefix(key)
-                    .and_then(|rest| rest.strip_prefix('='))
-            })
-            .map(|v| {
-                v.trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .trim()
-                    .to_string()
-            })
+            .find_map(|l| l.trim().strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+            .map(|v| v.trim().trim_matches('"').trim_matches('\'').trim().to_string())
             .filter(|v| !v.is_empty())
     };
-    (
-        field("NAME"),
-        field("VERSION_ID").or_else(|| field("VERSION")),
-    )
+    (field("NAME"), field("VERSION_ID").or_else(|| field("VERSION")))
 }
 
 /// First line of `/usr/bin/sw_vers <arg>` (a fixed path, as `envinfo` runs it).
 fn sw_vers(arg: &str) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/sw_vers")
-        .arg(arg)
-        .output()
-        .ok()?;
+    let out = std::process::Command::new("/usr/bin/sw_vers").arg(arg).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -91,23 +75,13 @@ mod energy {
             ri_reserved: [u64; 9],
         }
         extern "C" {
-            fn proc_pid_rusage(
-                pid: libc::c_int,
-                flavor: libc::c_int,
-                buffer: *mut libc::c_void,
-            ) -> libc::c_int;
+            fn proc_pid_rusage(pid: libc::c_int, flavor: libc::c_int, buffer: *mut libc::c_void) -> libc::c_int;
         }
         const RUSAGE_INFO_V6: libc::c_int = 6;
         // SAFETY: an all-zero bit pattern is valid for this plain integer struct, and the call
         // writes at most one `rusage_info_v6` into the buffer we own.
         let mut info: RusageInfoV6 = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            proc_pid_rusage(
-                pid as libc::c_int,
-                RUSAGE_INFO_V6,
-                &mut info as *mut _ as *mut libc::c_void,
-            )
-        };
+        let rc = unsafe { proc_pid_rusage(pid as libc::c_int, RUSAGE_INFO_V6, &mut info as *mut _ as *mut libc::c_void) };
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -118,10 +92,7 @@ mod energy {
 #[cfg(not(target_os = "macos"))]
 mod energy {
     pub fn read(_pid: u32) -> std::io::Result<u64> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "no per-process energy API on this OS",
-        ))
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no per-process energy API on this OS"))
     }
 }
 
@@ -142,9 +113,7 @@ pub struct AmdGpu {
 /// The AMD GPUs of this computer, in card order; `None` where the driver has no GPU reader
 /// (every OS but Linux). Reads only when called.
 pub fn amd_gpus() -> Option<Vec<AmdGpu>> {
-    os::current()
-        .is_linux()
-        .then(|| amd_gpus_at(Path::new("/sys/class/drm")))
+    os::current().is_linux().then(|| amd_gpus_at(Path::new("/sys/class/drm")))
 }
 
 /// The AMD GPUs under the DRM class directory `drm`, in card order. A card is listed when its
@@ -166,26 +135,13 @@ pub fn amd_gpus_at(drm: &Path) -> Vec<AmdGpu> {
             }
             let counter = |name| read(name)?.trim().parse::<u64>().ok();
             // The driver documents this as a percent, and the two VRAM counters as bytes.
-            let utilization_percent = counter("gpu_busy_percent")
-                .filter(|n| *n <= 100)
-                .map(|n| n as f32);
+            let utilization_percent = counter("gpu_busy_percent").filter(|n| *n <= 100).map(|n| n as f32);
             let memory_total_bytes = counter("mem_info_vram_total");
             let memory_used_bytes = counter("mem_info_vram_used");
-            if utilization_percent.is_none()
-                && memory_total_bytes.is_none()
-                && memory_used_bytes.is_none()
-            {
+            if utilization_percent.is_none() && memory_total_bytes.is_none() && memory_used_bytes.is_none() {
                 return None;
             }
-            Some((
-                index,
-                AmdGpu {
-                    card: name.to_string(),
-                    utilization_percent,
-                    memory_total_bytes,
-                    memory_used_bytes,
-                },
-            ))
+            Some((index, AmdGpu { card: name.to_string(), utilization_percent, memory_total_bytes, memory_used_bytes }))
         })
         .collect();
     devices.sort_by_key(|(index, _)| *index);
@@ -204,9 +160,7 @@ pub struct Fan {
 /// The fans of this computer; `None` where the driver has no fan reader (every OS but Linux:
 /// macOS and Windows offer no fan reading to an unprivileged process through a public interface).
 pub fn fans() -> Option<Vec<Fan>> {
-    os::current()
-        .is_linux()
-        .then(|| fans_at(Path::new("/sys/class/hwmon")))
+    os::current().is_linux().then(|| fans_at(Path::new("/sys/class/hwmon")))
 }
 
 /// Every `fan<N>_input` (RPM) under a hwmon class directory, in the kernel's hwmon sysfs
@@ -214,29 +168,14 @@ pub fn fans() -> Option<Vec<Fan>> {
 /// An input that cannot be read or parsed is left out. Ordered by hwmon index, then fan index.
 pub fn fans_at(hwmon: &Path) -> Vec<Fan> {
     let mut out: Vec<(u32, u32, Fan)> = Vec::new();
-    for entry in std::fs::read_dir(hwmon)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-    {
+    for entry in std::fs::read_dir(hwmon).into_iter().flatten().filter_map(Result::ok) {
         let dir_name = entry.file_name();
-        let Some(m) = dir_name
-            .to_str()
-            .and_then(|n| n.strip_prefix("hwmon"))
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
+        let Some(m) = dir_name.to_str().and_then(|n| n.strip_prefix("hwmon")).and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
         let dir = entry.path();
-        let chip = std::fs::read_to_string(dir.join("name"))
-            .ok()
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
-        for file in std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
+        let chip = std::fs::read_to_string(dir.join("name")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        for file in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
             let file_name = file.file_name();
             let Some(n) = file_name
                 .to_str()
@@ -246,10 +185,7 @@ pub fn fans_at(hwmon: &Path) -> Vec<Fan> {
             else {
                 continue;
             };
-            let Some(rpm) = std::fs::read_to_string(file.path())
-                .ok()
-                .and_then(|t| t.trim().parse::<u32>().ok())
-            else {
+            let Some(rpm) = std::fs::read_to_string(file.path()).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
                 continue;
             };
             let label = std::fs::read_to_string(dir.join(format!("fan{n}_label")))
@@ -274,24 +210,12 @@ mod tests {
     #[test]
     fn fr_x7_os_release_gives_name_and_version() {
         let text = "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.1 LTS (Noble Numbat)\"\nID=ubuntu\n";
-        assert_eq!(
-            os_release(text),
-            (Some("Ubuntu".into()), Some("24.04".into()))
-        );
+        assert_eq!(os_release(text), (Some("Ubuntu".into()), Some("24.04".into())));
         // No VERSION_ID (a rolling release): VERSION, else nothing.
-        assert_eq!(
-            os_release("NAME=Arch Linux\nVERSION=rolling\n"),
-            (Some("Arch Linux".into()), Some("rolling".into()))
-        );
-        assert_eq!(
-            os_release("NAME='Alpine Linux'\n"),
-            (Some("Alpine Linux".into()), None)
-        );
+        assert_eq!(os_release("NAME=Arch Linux\nVERSION=rolling\n"), (Some("Arch Linux".into()), Some("rolling".into())));
+        assert_eq!(os_release("NAME='Alpine Linux'\n"), (Some("Alpine Linux".into()), None));
         // PRETTY_NAME and VERSION_CODENAME are not NAME or VERSION.
-        assert_eq!(
-            os_release("PRETTY_NAME=x\nVERSION_CODENAME=noble\n"),
-            (None, None)
-        );
+        assert_eq!(os_release("PRETTY_NAME=x\nVERSION_CODENAME=noble\n"), (None, None));
         assert_eq!(os_release("NAME=\"\"\n"), (None, None));
     }
 
@@ -342,10 +266,7 @@ mod tests {
         std::fs::create_dir_all(&device).unwrap();
         std::fs::write(device.join("vendor"), "0x1002").unwrap();
         std::fs::write(device.join("gpu_busy_percent"), "101").unwrap();
-        assert!(
-            amd_gpus_at(drm.path()).is_empty(),
-            "an out-of-range percent alone is no counter"
-        );
+        assert!(amd_gpus_at(drm.path()).is_empty(), "an out-of-range percent alone is no counter");
 
         std::fs::write(device.join("mem_info_vram_total"), "4096").unwrap();
         let gpus = amd_gpus_at(drm.path());
@@ -376,10 +297,7 @@ mod tests {
             x = std::hint::black_box(x.wrapping_add(1));
         }
         let second = process_energy_nj(pid).expect("a second reading");
-        assert!(
-            second >= first,
-            "the counter does not go down for a live process"
-        );
+        assert!(second >= first, "the counter does not go down for a live process");
         // A pid that does not exist is an error, not a value.
         assert!(process_energy_nj(u32::MAX >> 1).is_err());
     }
@@ -406,18 +324,9 @@ mod tests {
         assert_eq!(
             fans_at(root.path()),
             vec![
-                Fan {
-                    label: "CPU Fan".into(),
-                    rpm: 950
-                },
-                Fan {
-                    label: "nct6775 fan2".into(),
-                    rpm: 1180
-                },
-                Fan {
-                    label: "fan1".into(),
-                    rpm: 2400
-                },
+                Fan { label: "CPU Fan".into(), rpm: 950 },
+                Fan { label: "nct6775 fan2".into(), rpm: 1180 },
+                Fan { label: "fan1".into(), rpm: 2400 },
             ]
         );
     }

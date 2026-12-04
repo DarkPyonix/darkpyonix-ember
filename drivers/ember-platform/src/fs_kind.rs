@@ -29,23 +29,13 @@ pub enum FsKind {
 
 /// Filesystem type names of network filesystems, as `statfs` reports them in `f_fstypename`
 /// (macOS) and as `/proc/mounts` names them (Linux).
-pub const NETWORK_FS_NAMES: [&str; 12] = [
-    "smbfs", "nfs", "nfs4", "afpfs", "webdav", "ftp", "cifs", "smb3", "ncpfs", "9p", "ceph", "afs",
-];
+pub const NETWORK_FS_NAMES: [&str; 12] =
+    ["smbfs", "nfs", "nfs4", "afpfs", "webdav", "ftp", "cifs", "smb3", "ncpfs", "9p", "ceph", "afs"];
 
 /// Linux `statfs` `f_type` magics of network filesystems (`linux/magic.h` and the filesystems'
 /// own headers): NFS, SMB, CIFS, SMB2, NCP, Coda, AFS, 9p, Ceph.
-pub const NETWORK_FS_MAGICS: [u32; 9] = [
-    0x6969,
-    0x517B,
-    0xFF53_4D42,
-    0xFE53_4D42,
-    0x564C,
-    0x7375_7245,
-    0x5346_414F,
-    0x0102_1997,
-    0x00C3_6400,
-];
+pub const NETWORK_FS_MAGICS: [u32; 9] =
+    [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42, 0x564C, 0x7375_7245, 0x5346_414F, 0x0102_1997, 0x00C3_6400];
 
 /// Windows `GetDriveTypeW` answer for a network drive.
 pub const DRIVE_REMOTE: u32 = 4;
@@ -53,29 +43,17 @@ pub const DRIVE_REMOTE: u32 = 4;
 /// Classify a filesystem type name (macOS `f_fstypename`). Case is ignored.
 pub fn kind_of_fs_name(name: &str) -> FsKind {
     let name = name.trim().to_ascii_lowercase();
-    if NETWORK_FS_NAMES.contains(&name.as_str()) {
-        FsKind::Network
-    } else {
-        FsKind::Local
-    }
+    if NETWORK_FS_NAMES.contains(&name.as_str()) { FsKind::Network } else { FsKind::Local }
 }
 
 /// Classify a Linux `statfs` `f_type` magic.
 pub fn kind_of_fs_magic(magic: u32) -> FsKind {
-    if NETWORK_FS_MAGICS.contains(&magic) {
-        FsKind::Network
-    } else {
-        FsKind::Local
-    }
+    if NETWORK_FS_MAGICS.contains(&magic) { FsKind::Network } else { FsKind::Local }
 }
 
 /// Classify a Windows `GetDriveTypeW` answer.
 pub fn kind_of_drive_type(drive_type: u32) -> FsKind {
-    if drive_type == DRIVE_REMOTE {
-        FsKind::Network
-    } else {
-        FsKind::Local
-    }
+    if drive_type == DRIVE_REMOTE { FsKind::Network } else { FsKind::Local }
 }
 
 /// The volume root `GetDriveTypeW` wants for a Windows path, with its trailing backslash:
@@ -131,12 +109,7 @@ mod imp {
     /// `f_fstypename` of the filesystem `path` is on, for example `apfs` or `smbfs`.
     pub fn fs_type_name(path: &Path) -> Option<String> {
         let st = statfs(path)?;
-        let bytes: Vec<u8> = st
-            .f_fstypename
-            .iter()
-            .take_while(|c| **c != 0)
-            .map(|c| *c as u8)
-            .collect();
+        let bytes: Vec<u8> = st.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
         String::from_utf8(bytes).ok()
     }
 
@@ -196,12 +169,7 @@ mod tests {
         let secret = "sk-cmd-0123456789";
         let mut env = std::collections::BTreeMap::new();
         env.insert("API_KEY".to_string(), secret.to_string());
-        let c = CommandSpec {
-            program: Program::Shell("true".into()),
-            cwd: "/w".into(),
-            env,
-            env_clear: false,
-        };
+        let c = CommandSpec { program: Program::Shell("true".into()), cwd: "/w".into(), env, env_clear: false };
         let text = format!("{c:?}");
         assert!(!text.contains(secret), "{text}");
         assert!(text.contains("API_KEY"), "{text}");
@@ -210,9 +178,7 @@ mod tests {
     /// #789: the owner's projects are on `/Volumes/macMini`, a local external APFS disk.
     #[test]
     fn fr_l31_24_local_filesystems_are_local_whatever_the_mount_point() {
-        for name in [
-            "apfs", "hfs", "exfat", "msdos", "ntfs", "ext4", "btrfs", "xfs", "tmpfs", "APFS", "",
-        ] {
+        for name in ["apfs", "hfs", "exfat", "msdos", "ntfs", "ext4", "btrfs", "xfs", "tmpfs", "APFS", ""] {
             assert_eq!(kind_of_fs_name(name), FsKind::Local, "{name}");
         }
     }
@@ -246,19 +212,10 @@ mod tests {
 
     #[test]
     fn fr_l31_24_windows_volume_root_of_drive_and_unc_paths() {
-        assert_eq!(
-            windows_volume_root(r"C:\Users\u\proj").as_deref(),
-            Some(r"C:\")
-        );
+        assert_eq!(windows_volume_root(r"C:\Users\u\proj").as_deref(), Some(r"C:\"));
         assert_eq!(windows_volume_root(r"\\?\D:\proj").as_deref(), Some(r"D:\"));
-        assert_eq!(
-            windows_volume_root(r"\\nas\share\proj\a").as_deref(),
-            Some(r"\\nas\share\")
-        );
-        assert_eq!(
-            windows_volume_root(r"\\?\UNC\nas\share\proj").as_deref(),
-            Some(r"\\nas\share\")
-        );
+        assert_eq!(windows_volume_root(r"\\nas\share\proj\a").as_deref(), Some(r"\\nas\share\"));
+        assert_eq!(windows_volume_root(r"\\?\UNC\nas\share\proj").as_deref(), Some(r"\\nas\share\"));
         assert_eq!(windows_volume_root("e:/proj").as_deref(), Some(r"e:\"));
         assert_eq!(windows_volume_root(r"\\nas").as_deref(), None);
         assert_eq!(windows_volume_root("relative").as_deref(), None);
@@ -280,14 +237,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn fr_l31_24_a_local_disk_below_volumes_is_local() {
-        let Ok(volumes) = std::fs::read_dir("/Volumes") else {
-            return;
-        };
+        let Ok(volumes) = std::fs::read_dir("/Volumes") else { return };
         for volume in volumes.flatten() {
             let path = volume.path();
-            let Some(name) = fs_type_name(&path) else {
-                continue;
-            };
+            let Some(name) = fs_type_name(&path) else { continue };
             assert_eq!(fs_kind(&path), kind_of_fs_name(&name), "{}", path.display());
             if name == "apfs" || name == "hfs" || name == "exfat" {
                 assert_eq!(fs_kind(&path), FsKind::Local, "{} ({name})", path.display());

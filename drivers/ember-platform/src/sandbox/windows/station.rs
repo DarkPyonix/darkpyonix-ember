@@ -20,16 +20,14 @@ use std::io;
 
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-    NO_MULTIPLE_TRUSTEE, SE_WINDOW_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_WINDOW_OBJECT,
+    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CreateDesktopW, GetProcessWindowStation, GetUserObjectInformationW,
-    DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW, DESKTOP_DELETE, DESKTOP_ENUMERATE,
-    DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK, DESKTOP_JOURNALRECORD, DESKTOP_READOBJECTS,
-    DESKTOP_READ_CONTROL, DESKTOP_SWITCHDESKTOP, DESKTOP_WRITEOBJECTS, DESKTOP_WRITE_DAC,
-    DESKTOP_WRITE_OWNER, HDESK, UOI_NAME,
+    CloseDesktop, CreateDesktopW, GetProcessWindowStation, GetUserObjectInformationW, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,
+    DESKTOP_DELETE, DESKTOP_ENUMERATE, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK, DESKTOP_JOURNALRECORD, DESKTOP_READOBJECTS,
+    DESKTOP_READ_CONTROL, DESKTOP_SWITCHDESKTOP, DESKTOP_WRITEOBJECTS, DESKTOP_WRITE_DAC, DESKTOP_WRITE_OWNER, HDESK, UOI_NAME,
 };
 
 use super::sid::{LocalSid, RESTRICTED};
@@ -50,8 +48,7 @@ const DESKTOP_ALL_ACCESS: u32 = DESKTOP_READOBJECTS
     | DESKTOP_WRITE_OWNER;
 
 /// codex-rs `DESKTOP_PARTICIPANT_ACCESS`: everything but changing or deleting the object.
-const DESKTOP_PARTICIPANT_ACCESS: u32 =
-    DESKTOP_ALL_ACCESS & !(DESKTOP_WRITE_DAC | DESKTOP_WRITE_OWNER | DESKTOP_DELETE);
+const DESKTOP_PARTICIPANT_ACCESS: u32 = DESKTOP_ALL_ACCESS & !(DESKTOP_WRITE_DAC | DESKTOP_WRITE_OWNER | DESKTOP_DELETE);
 
 /// `WINSTA_ALL_ACCESS` (`0x37F`) with `READ_CONTROL`, without `DELETE`, `WRITE_DAC` and
 /// `WRITE_OWNER`.
@@ -78,33 +75,16 @@ impl PrivateDesktop {
 
     fn create(owner: *mut c_void, participant: *mut c_void) -> io::Result<PrivateDesktop> {
         let station = station_name()?;
-        let desktop_name = format!(
-            "EmberSandboxDesktop{}",
-            super::sid::random_sid_string().replace('-', "")
-        );
+        let desktop_name = format!("EmberSandboxDesktop{}", super::sid::random_sid_string().replace('-', ""));
         // SAFETY: a NUL-terminated name, no device or mode, no security attributes; the DACL is
         // set below. The desktop is made on this process's window station.
-        let desktop = unsafe {
-            CreateDesktopW(
-                wide(&desktop_name).as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                DESKTOP_ALL_ACCESS,
-                std::ptr::null(),
-            )
-        };
+        let desktop =
+            unsafe { CreateDesktopW(wide(&desktop_name).as_ptr(), std::ptr::null(), std::ptr::null(), 0, DESKTOP_ALL_ACCESS, std::ptr::null()) };
         if desktop.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let made = PrivateDesktop {
-            desktop,
-            name: format!("{station}\\{desktop_name}"),
-        };
-        let entries = [
-            entry(owner, DESKTOP_ALL_ACCESS),
-            entry(participant, DESKTOP_PARTICIPANT_ACCESS),
-        ];
+        let made = PrivateDesktop { desktop, name: format!("{station}\\{desktop_name}") };
+        let entries = [entry(owner, DESKTOP_ALL_ACCESS), entry(participant, DESKTOP_PARTICIPANT_ACCESS)];
         set_dacl(desktop as HANDLE, &entries, std::ptr::null_mut())?;
         Ok(made)
     }
@@ -133,13 +113,7 @@ fn station_name() -> io::Result<String> {
     let mut needed = 0u32;
     // SAFETY: a window station handle and a buffer of the given size in bytes.
     let ok = unsafe {
-        GetUserObjectInformationW(
-            station as HANDLE,
-            UOI_NAME,
-            buffer.as_mut_ptr().cast(),
-            (buffer.len() * 2) as u32,
-            &mut needed,
-        )
+        GetUserObjectInformationW(station as HANDLE, UOI_NAME, buffer.as_mut_ptr().cast(), (buffer.len() * 2) as u32, &mut needed)
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
@@ -189,10 +163,7 @@ fn allow_on_station(sids: &[*mut c_void]) -> io::Result<()> {
     if code != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
-    let entries: Vec<EXPLICIT_ACCESS_W> = sids
-        .iter()
-        .map(|&sid| entry(sid, WINSTA_PARTICIPANT_ACCESS))
-        .collect();
+    let entries: Vec<EXPLICIT_ACCESS_W> = sids.iter().map(|&sid| entry(sid, WINSTA_PARTICIPANT_ACCESS)).collect();
     let result = set_dacl(station as HANDLE, &entries, old);
     // SAFETY: allocated by GetSecurityInfo; `old` points into it and is no longer used.
     unsafe { LocalFree(descriptor as HLOCAL) };
@@ -224,17 +195,8 @@ fn set_dacl(object: HANDLE, entries: &[EXPLICIT_ACCESS_W], old: *mut ACL) -> io:
         return Err(io::Error::from_raw_os_error(code as i32));
     }
     // SAFETY: a window object handle this process holds and the ACL above.
-    let code = unsafe {
-        SetSecurityInfo(
-            object,
-            SE_WINDOW_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            acl,
-            std::ptr::null(),
-        )
-    };
+    let code =
+        unsafe { SetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), acl, std::ptr::null()) };
     // SAFETY: allocated by SetEntriesInAclW.
     unsafe { LocalFree(acl as HLOCAL) };
     if code != ERROR_SUCCESS {

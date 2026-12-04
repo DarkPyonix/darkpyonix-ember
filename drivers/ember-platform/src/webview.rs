@@ -13,9 +13,7 @@ pub fn integrated_title_bar(wb: WindowBuilder) -> WindowBuilder {
     #[cfg(target_os = "macos")]
     {
         use tao::platform::macos::WindowBuilderExtMacOS;
-        wb.with_titlebar_transparent(true)
-            .with_fullsize_content_view(true)
-            .with_title_hidden(true)
+        wb.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -30,17 +28,11 @@ pub fn build(builder: WebViewBuilder<'_>, window: &Window) -> Result<WebView, St
     {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
-        let vbox = window
-            .default_vbox()
-            .ok_or_else(|| "GTK window has no default vbox".to_owned())?;
-        builder
-            .build_gtk(vbox)
-            .map_err(|e| format!("failed to create GTK webview: {e}"))
+        let vbox = window.default_vbox().ok_or_else(|| "GTK window has no default vbox".to_owned())?;
+        builder.build_gtk(vbox).map_err(|e| format!("failed to create GTK webview: {e}"))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        builder
-            .build(window)
-            .map_err(|e| format!("failed to create webview: {e}"))
+        builder.build(window).map_err(|e| format!("failed to create webview: {e}"))
     }
 }

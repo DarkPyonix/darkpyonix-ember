@@ -15,20 +15,17 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, DENY_ACCESS, EXPLICIT_ACCESS_W,
-    GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SET_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
-    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
+    REVOKE_ACCESS, SET_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    AclSizeInformation, EqualSid, GetAce, GetAclInformation, MapGenericMask, ACCESS_ALLOWED_ACE,
-    ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    AclSizeInformation, EqualSid, GetAce, GetAclInformation, MapGenericMask, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    READ_CONTROL, WRITE_DAC,
+    DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FILE_WRITE_EA, READ_CONTROL, WRITE_DAC,
 };
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -53,8 +50,7 @@ const DENY_READ_MASK: u32 = FILE_GENERIC_READ | GENERIC_READ_MASK;
 
 /// codex-rs `WRITE_ALLOW_MASK`: `DELETE` on each inheriting descendant instead of
 /// `FILE_DELETE_CHILD` on its parent, which would bypass a deny-write ACE on a child.
-const WRITE_ALLOW_MASK: u32 =
-    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+const WRITE_ALLOW_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
 
 /// codex-rs `DenyAceKind::Write`.
 const DENY_WRITE_MASK: u32 = FILE_GENERIC_WRITE
@@ -70,10 +66,7 @@ fn win32(code: u32, what: &str, path: &Path) -> io::Result<()> {
     if code == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(io::Error::new(
-            io::Error::from_raw_os_error(code as i32).kind(),
-            format!("{what} {}: error {code}", path.display()),
-        ))
+        Err(io::Error::new(io::Error::from_raw_os_error(code as i32).kind(), format!("{what} {}: error {code}", path.display())))
     }
 }
 
@@ -101,10 +94,7 @@ fn open(path: &Path, access: u32) -> io::Result<std::fs::File> {
 }
 
 fn read_dacl(file: &std::fs::File, path: &Path) -> io::Result<Dacl> {
-    let mut dacl = Dacl {
-        acl: std::ptr::null_mut(),
-        descriptor: std::ptr::null_mut(),
-    };
+    let mut dacl = Dacl { acl: std::ptr::null_mut(), descriptor: std::ptr::null_mut() };
     // SAFETY: a file handle with READ_CONTROL and out pointers.
     let code = unsafe {
         GetSecurityInfo(
@@ -131,13 +121,7 @@ unsafe fn aces(acl: *mut ACL) -> Vec<(ACE_HEADER, u32, *mut c_void)> {
         return Vec::new();
     }
     let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
-    if GetAclInformation(
-        acl,
-        (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
-        std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-        AclSizeInformation,
-    ) == 0
-    {
+    if GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -190,10 +174,7 @@ unsafe fn allow_needs_refresh(acl: *mut ACL, sid: *mut c_void, wanted: u32) -> b
 /// ACE for `sid` with a bit of `denied`.
 unsafe fn has_deny(acl: *mut ACL, sid: *mut c_void, denied: u32) -> bool {
     aces(acl).iter().any(|(h, mask, s)| {
-        h.AceType == ACCESS_DENIED_ACE_TYPE
-            && h.AceFlags & INHERIT_ONLY_ACE == 0
-            && EqualSid(*s, sid) != 0
-            && mask & denied != 0
+        h.AceType == ACCESS_DENIED_ACE_TYPE && h.AceFlags & INHERIT_ONLY_ACE == 0 && EqualSid(*s, sid) != 0 && mask & denied != 0
     })
 }
 
@@ -213,12 +194,7 @@ fn explicit(sid: *mut c_void, mask: u32, mode: i32) -> EXPLICIT_ACCESS_W {
 }
 
 /// Merges `entry` into `old` and writes the result to `file`.
-fn write_entry(
-    file: &std::fs::File,
-    path: &Path,
-    old: *mut ACL,
-    entry: &EXPLICIT_ACCESS_W,
-) -> io::Result<()> {
+fn write_entry(file: &std::fs::File, path: &Path, old: *mut ACL, entry: &EXPLICIT_ACCESS_W) -> io::Result<()> {
     let mut new: *mut ACL = std::ptr::null_mut();
     // SAFETY: one explicit entry, an existing ACL (or null) and an out pointer.
     let code = unsafe { SetEntriesInAclW(1, entry, old, &mut new) };
@@ -252,12 +228,7 @@ pub fn allow_write(path: &Path, sid: *mut c_void) -> io::Result<()> {
         return Ok(());
     }
     let file = open(path, READ_CONTROL | WRITE_DAC)?;
-    write_entry(
-        &file,
-        path,
-        dacl.acl,
-        &explicit(sid, WRITE_ALLOW_MASK, SET_ACCESS),
-    )
+    write_entry(&file, path, dacl.acl, &explicit(sid, WRITE_ALLOW_MASK, SET_ACCESS))
 }
 
 /// Grants `sid` read and execute on `path` and everything below it, keeping its other ACEs
@@ -270,12 +241,7 @@ pub fn allow_read(path: &Path, sid: *mut c_void) -> io::Result<()> {
         return Ok(());
     }
     let file = open(path, READ_CONTROL | WRITE_DAC)?;
-    write_entry(
-        &file,
-        path,
-        dacl.acl,
-        &explicit(sid, READ_ALLOW_MASK, GRANT_ACCESS),
-    )
+    write_entry(&file, path, dacl.acl, &explicit(sid, READ_ALLOW_MASK, GRANT_ACCESS))
 }
 
 /// Denies `sid` every read of `path` and everything below it (codex-rs `add_deny_read_ace`);
@@ -283,13 +249,7 @@ pub fn allow_read(path: &Path, sid: *mut c_void) -> io::Result<()> {
 /// refuses it.
 pub fn deny_read(path: &Path, sid: *mut c_void) -> io::Result<()> {
     if path.parent().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "refusing to deny reads of the drive root {}",
-                path.display()
-            ),
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to deny reads of the drive root {}", path.display())));
     }
     let file = open(path, READ_CONTROL | WRITE_DAC)?;
     let dacl = read_dacl(&file, path)?;
@@ -297,12 +257,7 @@ pub fn deny_read(path: &Path, sid: *mut c_void) -> io::Result<()> {
     if unsafe { has_deny(dacl.acl, sid, DENY_READ_MASK) } {
         return Ok(());
     }
-    write_entry(
-        &file,
-        path,
-        dacl.acl,
-        &explicit(sid, DENY_READ_MASK, DENY_ACCESS),
-    )
+    write_entry(&file, path, dacl.acl, &explicit(sid, DENY_READ_MASK, DENY_ACCESS))
 }
 
 /// Removes every explicit ACE for `sid` on `path` (codex-rs `revoke_ace`); a path without one,
@@ -315,9 +270,7 @@ pub fn revoke(path: &Path, sid: *mut c_void) -> io::Result<()> {
     };
     let dacl = read_dacl(&file, path)?;
     // SAFETY: the ACL lives as long as `dacl`.
-    let present = unsafe { aces(dacl.acl) }
-        .iter()
-        .any(|(h, _, s)| h.AceFlags & INHERITED_ACE == 0 && unsafe { EqualSid(*s, sid) } != 0);
+    let present = unsafe { aces(dacl.acl) }.iter().any(|(h, _, s)| h.AceFlags & INHERITED_ACE == 0 && unsafe { EqualSid(*s, sid) } != 0);
     if !present {
         return Ok(());
     }
@@ -333,12 +286,7 @@ pub fn deny_write(path: &Path, sid: *mut c_void) -> io::Result<()> {
     if unsafe { has_deny(dacl.acl, sid, DENY_WRITE_MASK) } {
         return Ok(());
     }
-    write_entry(
-        &file,
-        path,
-        dacl.acl,
-        &explicit(sid, DENY_WRITE_MASK, DENY_ACCESS),
-    )
+    write_entry(&file, path, dacl.acl, &explicit(sid, DENY_WRITE_MASK, DENY_ACCESS))
 }
 
 /// Grants `sid` read and write on the null device (codex-rs `allow_null_device`), whose DACL

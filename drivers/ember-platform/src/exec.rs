@@ -35,13 +35,8 @@ pub struct Running {
 }
 
 pub enum Control {
-    Pipe {
-        stdin: Option<ChildStdin>,
-    },
-    Pty {
-        writer: Arc<Mutex<Box<dyn Write + Send>>>,
-        master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
-    },
+    Pipe { stdin: Option<ChildStdin> },
+    Pty { writer: Arc<Mutex<Box<dyn Write + Send>>>, master: Arc<Mutex<Box<dyn MasterPty + Send>>> },
 }
 
 impl Control {
@@ -116,20 +111,11 @@ pub fn argv(program: &Program) -> anyhow::Result<Vec<String>> {
 #[cfg(unix)]
 fn exit_event_from_wait(status: libc::c_int) -> ExecEvent {
     if libc::WIFEXITED(status) {
-        ExecEvent::Exit {
-            code: Some(libc::WEXITSTATUS(status)),
-            signal: None,
-        }
+        ExecEvent::Exit { code: Some(libc::WEXITSTATUS(status)), signal: None }
     } else if libc::WIFSIGNALED(status) {
-        ExecEvent::Exit {
-            code: None,
-            signal: Some(libc::WTERMSIG(status)),
-        }
+        ExecEvent::Exit { code: None, signal: Some(libc::WTERMSIG(status)) }
     } else {
-        ExecEvent::Exit {
-            code: None,
-            signal: None,
-        }
+        ExecEvent::Exit { code: None, signal: None }
     }
 }
 
@@ -166,18 +152,12 @@ pub fn spawn_pipes(spec: &CommandSpec, cwd: &Path, stdin: bool) -> anyhow::Resul
         cmd.env_clear();
     }
     cmd.envs(&spec.env);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("spawn {}: {e}", argv[0]))?;
+    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("spawn {}: {e}", argv[0]))?;
     let pid = child.id().unwrap_or_default();
 
     let (tx, rx) = mpsc::channel(256);
-    let out = tokio::spawn(pump(child.stdout.take().unwrap(), tx.clone(), |data| {
-        ExecEvent::Stdout { data }
-    }));
-    let err = tokio::spawn(pump(child.stderr.take().unwrap(), tx.clone(), |data| {
-        ExecEvent::Stderr { data }
-    }));
+    let out = tokio::spawn(pump(child.stdout.take().unwrap(), tx.clone(), |data| ExecEvent::Stdout { data }));
+    let err = tokio::spawn(pump(child.stderr.take().unwrap(), tx.clone(), |data| ExecEvent::Stderr { data }));
     let stdin = child.stdin.take();
     tokio::spawn(async move {
         let status = child.wait().await;
@@ -195,31 +175,17 @@ pub fn spawn_pipes(spec: &CommandSpec, cwd: &Path, stdin: bool) -> anyhow::Resul
                 };
                 #[cfg(not(unix))]
                 let signal = None;
-                ExecEvent::Exit {
-                    code: s.code(),
-                    signal,
-                }
+                ExecEvent::Exit { code: s.code(), signal }
             }
-            Err(e) => ExecEvent::Error {
-                message: format!("wait: {e}"),
-            },
+            Err(e) => ExecEvent::Error { message: format!("wait: {e}") },
         };
         let _ = tx.send(ev).await;
     });
-    Ok(Running {
-        pid,
-        events: rx,
-        control: Control::Pipe { stdin },
-    })
+    Ok(Running { pid, events: rx, control: Control::Pipe { stdin } })
 }
 
 fn pty_size(s: PtySize) -> portable_pty::PtySize {
-    portable_pty::PtySize {
-        rows: s.rows,
-        cols: s.cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    }
+    portable_pty::PtySize { rows: s.rows, cols: s.cols, pixel_width: 0, pixel_height: 0 }
 }
 
 /// Start under a pseudo-terminal. All output arrives as `Stdout`.
@@ -241,9 +207,7 @@ pub fn spawn_pty(spec: &CommandSpec, cwd: &Path, size: PtySize) -> anyhow::Resul
     let mut child = pair.slave.spawn_command(cmd)?;
     // The parent must not keep the slave open, or the reader never sees end-of-file.
     drop(pair.slave);
-    let pid = child
-        .process_id()
-        .ok_or_else(|| anyhow::anyhow!("pty child has no pid"))?;
+    let pid = child.process_id().ok_or_else(|| anyhow::anyhow!("pty child has no pid"))?;
     #[cfg(unix)]
     // The child is reaped below with waitpid, which reports the exact signal number.
     drop(child);
@@ -261,12 +225,7 @@ pub fn spawn_pty(spec: &CommandSpec, cwd: &Path, size: PtySize) -> anyhow::Resul
                     // Linux reports EIO once the slave side is closed.
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx
-                            .blocking_send(ExecEvent::Stdout {
-                                data: buf[..n].to_vec(),
-                            })
-                            .is_err()
-                        {
+                        if tx.blocking_send(ExecEvent::Stdout { data: buf[..n].to_vec() }).is_err() {
                             break;
                         }
                     }
@@ -282,28 +241,18 @@ pub fn spawn_pty(spec: &CommandSpec, cwd: &Path, size: PtySize) -> anyhow::Resul
             loop {
                 // SAFETY: waiting on our own child pid.
                 let r = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
-                if r == -1
-                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                {
+                if r == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
-                return if r == -1 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(status)
-                };
+                return if r == -1 { Err(std::io::Error::last_os_error()) } else { Ok(status) };
             }
         })
         .await;
         let _ = tokio::time::timeout(DRAIN_GRACE, done_rx).await;
         let ev = match status {
             Ok(Ok(s)) => exit_event_from_wait(s),
-            Ok(Err(e)) => ExecEvent::Error {
-                message: format!("waitpid: {e}"),
-            },
-            Err(e) => ExecEvent::Error {
-                message: format!("waitpid: {e}"),
-            },
+            Ok(Err(e)) => ExecEvent::Error { message: format!("waitpid: {e}") },
+            Err(e) => ExecEvent::Error { message: format!("waitpid: {e}") },
         };
         let _ = tx.send(ev).await;
     });
@@ -312,25 +261,15 @@ pub fn spawn_pty(spec: &CommandSpec, cwd: &Path, size: PtySize) -> anyhow::Resul
         let status = tokio::task::spawn_blocking(move || child.wait()).await;
         let _ = tokio::time::timeout(DRAIN_GRACE, done_rx).await;
         let ev = match status {
-            Ok(Ok(s)) => ExecEvent::Exit {
-                code: Some(s.exit_code() as i32),
-                signal: None,
-            },
-            Ok(Err(e)) => ExecEvent::Error {
-                message: format!("wait: {e}"),
-            },
-            Err(e) => ExecEvent::Error {
-                message: format!("wait: {e}"),
-            },
+            Ok(Ok(s)) => ExecEvent::Exit { code: Some(s.exit_code() as i32), signal: None },
+            Ok(Err(e)) => ExecEvent::Error { message: format!("wait: {e}") },
+            Err(e) => ExecEvent::Error { message: format!("wait: {e}") },
         };
         let _ = tx.send(ev).await;
     });
     Ok(Running {
         pid,
         events: rx,
-        control: Control::Pty {
-            writer: Arc::new(Mutex::new(writer)),
-            master: Arc::new(Mutex::new(pair.master)),
-        },
+        control: Control::Pty { writer: Arc::new(Mutex::new(writer)), master: Arc::new(Mutex::new(pair.master)) },
     })
 }

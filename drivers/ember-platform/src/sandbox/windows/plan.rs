@@ -40,11 +40,7 @@ pub struct Placeholder {
 
 impl Placeholder {
     pub fn read_only(path: PathBuf, kind: PlaceholderKind) -> Placeholder {
-        Placeholder {
-            path,
-            kind,
-            deny_read: false,
-        }
+        Placeholder { path, kind, deny_read: false }
     }
 }
 
@@ -82,34 +78,21 @@ pub struct Elevated {
 }
 
 fn refuse(reason: impl Into<String>) -> Unavailable {
-    Unavailable {
-        reason: reason.into(),
-    }
+    Unavailable { reason: reason.into() }
 }
 
 /// Plans `sandbox` on this computer. `tmpdir` is the node's temporary folder; `recorded` says
 /// whether another running sandbox recorded a path as its placeholder; `setup` says whether the
 /// elevated backend is set up, or why it is not (see [`super::setup::not_set_up`]), and is asked
 /// only when the run needs it.
-pub fn plan(
-    sandbox: &Sandbox,
-    tmpdir: &Path,
-    recorded: &dyn Fn(&Path) -> bool,
-    setup: &dyn Fn() -> Result<(), String>,
-) -> Result<Plan, Unavailable> {
+pub fn plan(sandbox: &Sandbox, tmpdir: &Path, recorded: &dyn Fn(&Path) -> bool, setup: &dyn Fn() -> Result<(), String>) -> Result<Plan, Unavailable> {
     let reads_all = sandbox.read_all
-        || sandbox.paths.iter().any(|p| {
-            p.access == Access::Read
-                && matches!(&p.target, Target::Path(path) if path.as_os_str() == "/")
-        });
+        || sandbox.paths.iter().any(|p| p.access == Access::Read && matches!(&p.target, Target::Path(path) if path.as_os_str() == "/"));
     let needs = elevated_needs(sandbox, reads_all)?;
     let elevated = !needs.is_empty();
     if elevated {
         if let Err(missing) = setup() {
-            return Err(refuse(format!(
-                "the request {}, which needs the elevated Windows sandbox; {missing}",
-                needs.join(" and ")
-            )));
+            return Err(refuse(format!("the request {}, which needs the elevated Windows sandbox; {missing}", needs.join(" and "))));
         }
     }
 
@@ -133,18 +116,11 @@ pub fn plan(
                 Access::Write => every_root = true,
                 // Reads of every root: the run reads everything.
                 Access::Read => {}
-                Access::Deny => {
-                    return Err(refuse(
-                        "the sandbox denies reads of every root, so no command can start in it",
-                    ))
-                }
+                Access::Deny => return Err(refuse("the sandbox denies reads of every root, so no command can start in it")),
             },
             Target::Path(p) => {
                 if !p.is_absolute() {
-                    return Err(refuse(format!(
-                        "sandbox path {} is not absolute",
-                        p.display()
-                    )));
+                    return Err(refuse(format!("sandbox path {} is not absolute", p.display())));
                 }
                 add(normalize(p), entry.access);
             }
@@ -153,18 +129,13 @@ pub fn plan(
             Target::SlashTmp => {}
             Target::Minimal => {
                 if entry.access != Access::Read {
-                    return Err(refuse(
-                        "the platform defaults (minimal) can only be readable",
-                    ));
+                    return Err(refuse("the platform defaults (minimal) can only be readable"));
                 }
             }
         }
     }
 
-    let drive_root_write = entries
-        .values()
-        .find(|(p, a)| *a == Access::Write && p.parent().is_none())
-        .map(|(p, _)| p.clone());
+    let drive_root_write = entries.values().find(|(p, a)| *a == Access::Write && p.parent().is_none()).map(|(p, _)| p.clone());
     if every_root {
         if !elevated && entries.values().all(|(_, a)| *a == Access::Write) {
             return Ok(Plan::Unconfined);
@@ -183,19 +154,8 @@ pub fn plan(
     add_gitdirs(&mut entries);
 
     // A denied path wins over the writable or readable entries inside it.
-    let denied: Vec<PathBuf> = entries
-        .values()
-        .filter(|(_, a)| *a == Access::Deny)
-        .map(|(p, _)| p.clone())
-        .collect();
-    let denied_real: Vec<PathBuf> = denied
-        .iter()
-        .map(|p| {
-            std::fs::canonicalize(p)
-                .map(|r| simplify(&r))
-                .unwrap_or_else(|_| p.clone())
-        })
-        .collect();
+    let denied: Vec<PathBuf> = entries.values().filter(|(_, a)| *a == Access::Deny).map(|(p, _)| p.clone()).collect();
+    let denied_real: Vec<PathBuf> = denied.iter().map(|p| std::fs::canonicalize(p).map(|r| simplify(&r)).unwrap_or_else(|_| p.clone())).collect();
     let is_denied = |p: &Path| denied.iter().chain(&denied_real).any(|d| under(p, d));
 
     let mut confined = Confined::default();
@@ -229,37 +189,22 @@ pub fn plan(
                     return Err(crosses_link(path, &real));
                 }
                 if recorded(&real) {
-                    placeholders.push(Placeholder::read_only(
-                        real.clone(),
-                        kind_of_existing(&real),
-                    ));
+                    placeholders.push(Placeholder::read_only(real.clone(), kind_of_existing(&real)));
                 }
                 read_only.push(real);
             }
             Err(_) => {
-                let Some(missing) = first_missing_component(path) else {
-                    continue;
-                };
-                let Some(parent) = missing.parent() else {
-                    continue;
-                };
-                let real_parent = std::fs::canonicalize(parent)
-                    .map(|p| simplify(&p))
-                    .unwrap_or_else(|_| parent.to_path_buf());
+                let Some(missing) = first_missing_component(path) else { continue };
+                let Some(parent) = missing.parent() else { continue };
+                let real_parent = std::fs::canonicalize(parent).map(|p| simplify(&p)).unwrap_or_else(|_| parent.to_path_buf());
                 if !in_write(&real_parent) {
                     continue;
                 }
                 if key(&real_parent) != key(parent) {
                     return Err(crosses_link(path, &real_parent));
                 }
-                let name = missing
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default();
-                let kind = if PROTECTED_METADATA_NAMES
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(name))
-                {
+                let name = missing.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let kind = if PROTECTED_METADATA_NAMES.iter().any(|m| m.eq_ignore_ascii_case(name)) {
                     PlaceholderKind::Dir
                 } else {
                     PlaceholderKind::File
@@ -284,20 +229,13 @@ pub fn plan(
         let mut deny = Vec::new();
         for path in &denied {
             if path.parent().is_none() {
-                return Err(refuse(format!(
-                    "the sandbox denies reads of the drive root {}, so no command can start in it",
-                    path.display()
-                )));
+                return Err(refuse(format!("the sandbox denies reads of the drive root {}, so no command can start in it", path.display())));
             }
             match std::fs::canonicalize(path) {
                 Ok(real) => {
                     let real = simplify(&real);
                     if in_write(&real) && recorded(&real) {
-                        placeholders.push(Placeholder {
-                            path: real.clone(),
-                            kind: kind_of_existing(&real),
-                            deny_read: true,
-                        });
+                        placeholders.push(Placeholder { path: real.clone(), kind: kind_of_existing(&real), deny_read: true });
                     }
                     deny.push(path.clone());
                     deny.push(real);
@@ -306,24 +244,14 @@ pub fn plan(
                     // A missing denied path inside a writable root gets an empty folder the
                     // command can neither read nor change (codex-rs `apply_deny_read_acls`
                     // creates it); elsewhere the command cannot create it.
-                    let Some(missing) = first_missing_component(path) else {
-                        continue;
-                    };
-                    let Some(parent) = missing.parent() else {
-                        continue;
-                    };
-                    let real_parent = std::fs::canonicalize(parent)
-                        .map(|p| simplify(&p))
-                        .unwrap_or_else(|_| parent.to_path_buf());
+                    let Some(missing) = first_missing_component(path) else { continue };
+                    let Some(parent) = missing.parent() else { continue };
+                    let real_parent = std::fs::canonicalize(parent).map(|p| simplify(&p)).unwrap_or_else(|_| parent.to_path_buf());
                     if in_write(&real_parent) {
                         if key(&real_parent) != key(parent) {
                             return Err(crosses_link(path, &real_parent));
                         }
-                        placeholders.push(Placeholder {
-                            path: missing,
-                            kind: PlaceholderKind::Dir,
-                            deny_read: true,
-                        });
+                        placeholders.push(Placeholder { path: missing, kind: PlaceholderKind::Dir, deny_read: true });
                     }
                 }
             }
@@ -373,10 +301,7 @@ fn elevated_needs(sandbox: &Sandbox, reads_all: bool) -> Result<Vec<String>, Una
         needs.push(format!("denies reads of {}", denied.join(", ")));
     }
     if !sandbox.deny_read_globs.is_empty() {
-        needs.push(format!(
-            "denies reads matching {}",
-            sandbox.deny_read_globs.join(", ")
-        ));
+        needs.push(format!("denies reads matching {}", sandbox.deny_read_globs.join(", ")));
     }
     Ok(needs)
 }
@@ -393,20 +318,14 @@ fn crosses_link(path: &Path, real: &Path) -> Unavailable {
 /// worktree or submodule), as codex-rs protocol `permissions.rs` (`resolve_gitdir_from_file`)
 /// does, unless the sandbox names that folder itself.
 fn add_gitdirs(entries: &mut BTreeMap<String, (PathBuf, Access)>) {
-    let roots: Vec<PathBuf> = entries
-        .values()
-        .filter(|(_, a)| *a == Access::Write)
-        .map(|(p, _)| p.clone())
-        .collect();
+    let roots: Vec<PathBuf> = entries.values().filter(|(_, a)| *a == Access::Write).map(|(p, _)| p.clone()).collect();
     for root in roots {
         let dot_git = root.join(".git");
         if !dot_git.is_file() {
             continue;
         }
         if let Some(gitdir) = gitdir_from_file(&dot_git) {
-            entries
-                .entry(key(&gitdir))
-                .or_insert((gitdir, Access::Read));
+            entries.entry(key(&gitdir)).or_insert((gitdir, Access::Read));
         }
     }
 }
@@ -494,8 +413,7 @@ mod tests {
 
     /// A fresh folder in the repository's `.scratch/`, by its real path.
     fn scratch() -> (tempfile::TempDir, PathBuf) {
-        let base =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
         std::fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(&base).unwrap();
         let real = simplify(&std::fs::canonicalize(dir.path()).unwrap());
@@ -503,19 +421,11 @@ mod tests {
     }
 
     fn entry(path: &Path, access: Access) -> SandboxPath {
-        SandboxPath {
-            target: Target::Path(path.to_path_buf()),
-            access,
-        }
+        SandboxPath { target: Target::Path(path.to_path_buf()), access }
     }
 
     fn open(paths: Vec<SandboxPath>) -> Sandbox {
-        Sandbox {
-            read_all: true,
-            paths,
-            network: true,
-            deny_read_globs: vec![],
-        }
+        Sandbox { read_all: true, paths, network: true, deny_read_globs: vec![] }
     }
 
     fn confined(plan: Plan) -> Confined {
@@ -527,12 +437,8 @@ mod tests {
 
     const NONE: &dyn Fn(&Path) -> bool = &|_| false;
     const SET_UP: &dyn Fn() -> Result<(), String> = &|| Ok(());
-    const NOT_SET_UP: &dyn Fn() -> Result<(), String> = &|| {
-        Err(crate::sandbox::windows::setup::not_set_up(
-            Some(Path::new(r"C:\state")),
-            "C:\\state\\sandbox\\setup.json does not exist",
-        ))
-    };
+    const NOT_SET_UP: &dyn Fn() -> Result<(), String> =
+        &|| Err(crate::sandbox::windows::setup::not_set_up(Some(Path::new(r"C:\state")), "C:\\state\\sandbox\\setup.json does not exist"));
 
     #[test]
     fn fr_x9l_windows_network_off_and_deny_read_before_setup_are_refused_with_the_reason() {
@@ -543,20 +449,14 @@ mod tests {
         assert!(err.reason.contains("turns the network off"), "{err}");
         assert!(err.reason.contains("ember-node sandbox setup"), "{err}");
 
-        let sandbox = open(vec![
-            entry(&root, Access::Write),
-            entry(&root.join("secret"), Access::Deny),
-        ]);
+        let sandbox = open(vec![entry(&root, Access::Write), entry(&root.join("secret"), Access::Deny)]);
         let err = plan(&sandbox, &root, NONE, NOT_SET_UP).unwrap_err();
         assert!(err.reason.contains("denies reads of"), "{err}");
         assert!(err.reason.contains("ember-node sandbox setup"), "{err}");
 
         let mut sandbox = open(vec![]);
         sandbox.deny_read_globs = vec!["**/.env".into()];
-        assert!(plan(&sandbox, &root, NONE, NOT_SET_UP)
-            .unwrap_err()
-            .reason
-            .contains("denies reads matching **/.env"));
+        assert!(plan(&sandbox, &root, NONE, NOT_SET_UP).unwrap_err().reason.contains("denies reads matching **/.env"));
 
         let mut sandbox = open(vec![]);
         sandbox.read_all = false;
@@ -564,10 +464,7 @@ mod tests {
         assert!(err.reason.contains("limits reads"), "{err}");
         assert!(err.reason.contains(r#"setup.json does not exist). An administrator runs "ember-node sandbox setup --state-dir C:\state" once"#), "{err}");
         // Reads of every root are full reads.
-        sandbox.paths = vec![SandboxPath {
-            target: Target::Path("/".into()),
-            access: Access::Read,
-        }];
+        sandbox.paths = vec![SandboxPath { target: Target::Path("/".into()), access: Access::Read }];
         assert!(plan(&sandbox, &root, NONE, NOT_SET_UP).is_ok());
     }
 
@@ -593,10 +490,7 @@ mod tests {
         assert_eq!(e.account, Account::LimitedOnline);
         // Without a need the run stays on the restricted token alone.
         sandbox.read_all = true;
-        assert_eq!(
-            confined(plan(&sandbox, &root, NONE, SET_UP).unwrap()).elevated,
-            None
-        );
+        assert_eq!(confined(plan(&sandbox, &root, NONE, SET_UP).unwrap()).elevated, None);
     }
 
     #[test]
@@ -622,31 +516,11 @@ mod tests {
         assert_eq!(e.read, vec![root.join("data")]);
         assert_eq!(e.deny, vec![root.join("proj").join("secrets")]);
         assert_eq!(e.deny_globs, ["**/*.pem"]);
-        assert!(
-            c.placeholders.contains(&Placeholder {
-                path: root.join("proj").join("later.env"),
-                kind: PlaceholderKind::Dir,
-                deny_read: true
-            }),
-            "{:?}",
-            c.placeholders
-        );
-        assert!(!c
-            .placeholders
-            .iter()
-            .any(|p| p.path.starts_with(root.join("elsewhere"))));
+        assert!(c.placeholders.contains(&Placeholder { path: root.join("proj").join("later.env"), kind: PlaceholderKind::Dir, deny_read: true }), "{:?}", c.placeholders);
+        assert!(!c.placeholders.iter().any(|p| p.path.starts_with(root.join("elsewhere"))));
 
-        let every = open(vec![
-            entry(&root, Access::Write),
-            SandboxPath {
-                target: Target::Path("/".into()),
-                access: Access::Deny,
-            },
-        ]);
-        assert!(plan(&every, &root, NONE, SET_UP)
-            .unwrap_err()
-            .reason
-            .contains("every root"));
+        let every = open(vec![entry(&root, Access::Write), SandboxPath { target: Target::Path("/".into()), access: Access::Deny }]);
+        assert!(plan(&every, &root, NONE, SET_UP).unwrap_err().reason.contains("every root"));
     }
 
     #[test]
@@ -689,9 +563,7 @@ mod tests {
         let held = root.join("proj").join(".codex");
         let recorded = |p: &Path| key(p) == key(&held);
         let c = confined(plan(&sandbox, &root, &recorded, NOT_SET_UP).unwrap());
-        assert!(c
-            .placeholders
-            .contains(&Placeholder::read_only(held.clone(), PlaceholderKind::Dir)));
+        assert!(c.placeholders.contains(&Placeholder::read_only(held.clone(), PlaceholderKind::Dir)));
         assert!(c.read_only.contains(&held));
     }
 
@@ -701,50 +573,24 @@ mod tests {
         std::fs::create_dir_all(root.join("main/.git/worktrees/wt")).unwrap();
         std::fs::create_dir_all(root.join("wt")).unwrap();
         std::fs::write(root.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
-        let sandbox = open(vec![
-            entry(&root.join("wt"), Access::Write),
-            entry(&root.join("main"), Access::Write),
-        ]);
+        let sandbox = open(vec![entry(&root.join("wt"), Access::Write), entry(&root.join("main"), Access::Write)]);
         let c = confined(plan(&sandbox, &root, NONE, NOT_SET_UP).unwrap());
-        assert!(
-            c.read_only
-                .contains(&root.join("main").join(".git").join("worktrees").join("wt")),
-            "{:?}",
-            c.read_only
-        );
+        assert!(c.read_only.contains(&root.join("main").join(".git").join("worktrees").join("wt")), "{:?}", c.read_only);
     }
 
     #[test]
     fn fr_x9l_windows_drive_roots_run_unconfined_only_with_full_access() {
         let (_d, root) = scratch();
         let every = |extra: Vec<SandboxPath>| {
-            let mut paths = vec![SandboxPath {
-                target: Target::Path("/".into()),
-                access: Access::Write,
-            }];
+            let mut paths = vec![SandboxPath { target: Target::Path("/".into()), access: Access::Write }];
             paths.extend(extra);
             open(paths)
         };
-        assert_eq!(
-            plan(&every(vec![]), &root, NONE, NOT_SET_UP).unwrap(),
-            Plan::Unconfined
-        );
-        let err = plan(
-            &every(vec![entry(&root.join("x"), Access::Read)]),
-            &root,
-            NONE,
-            NOT_SET_UP,
-        )
-        .unwrap_err();
+        assert_eq!(plan(&every(vec![]), &root, NONE, NOT_SET_UP).unwrap(), Plan::Unconfined);
+        let err = plan(&every(vec![entry(&root.join("x"), Access::Read)]), &root, NONE, NOT_SET_UP).unwrap_err();
         assert!(err.reason.contains("drive root"), "{err}");
         let drive = PathBuf::from(&root.to_string_lossy()[..3]);
-        let err = plan(
-            &open(vec![entry(&drive, Access::Write)]),
-            &root,
-            NONE,
-            NOT_SET_UP,
-        )
-        .unwrap_err();
+        let err = plan(&open(vec![entry(&drive, Access::Write)]), &root, NONE, NOT_SET_UP).unwrap_err();
         assert!(err.reason.contains("drive root"), "{err}");
     }
 
@@ -752,51 +598,24 @@ mod tests {
     fn fr_x9l_windows_special_paths_resolve_on_the_node() {
         let (_d, root) = scratch();
         let sandbox = open(vec![
-            SandboxPath {
-                target: Target::Tmpdir,
-                access: Access::Write,
-            },
-            SandboxPath {
-                target: Target::SlashTmp,
-                access: Access::Write,
-            },
-            SandboxPath {
-                target: Target::Minimal,
-                access: Access::Read,
-            },
+            SandboxPath { target: Target::Tmpdir, access: Access::Write },
+            SandboxPath { target: Target::SlashTmp, access: Access::Write },
+            SandboxPath { target: Target::Minimal, access: Access::Read },
         ]);
         let c = confined(plan(&sandbox, &root, NONE, NOT_SET_UP).unwrap());
         assert_eq!(c.write_roots, vec![root.clone()]);
-        let minimal = open(vec![SandboxPath {
-            target: Target::Minimal,
-            access: Access::Write,
-        }]);
+        let minimal = open(vec![SandboxPath { target: Target::Minimal, access: Access::Write }]);
         assert!(plan(&minimal, &root, NONE, NOT_SET_UP).is_err());
         let relative = open(vec![entry(Path::new("rel"), Access::Write)]);
-        assert!(plan(&relative, &root, NONE, NOT_SET_UP)
-            .unwrap_err()
-            .reason
-            .contains("not absolute"));
+        assert!(plan(&relative, &root, NONE, NOT_SET_UP).unwrap_err().reason.contains("not absolute"));
     }
 
     #[test]
     fn fr_x9l_windows_paths_compare_without_case() {
-        assert!(under(
-            Path::new(r"C:\Work\Proj\src"),
-            Path::new(r"c:\work\proj")
-        ));
-        assert!(!under(
-            Path::new(r"C:\Work\Project"),
-            Path::new(r"C:\Work\Proj")
-        ));
+        assert!(under(Path::new(r"C:\Work\Proj\src"), Path::new(r"c:\work\proj")));
+        assert!(!under(Path::new(r"C:\Work\Project"), Path::new(r"C:\Work\Proj")));
         assert_eq!(simplify(Path::new(r"\\?\C:\x")), PathBuf::from(r"C:\x"));
-        assert_eq!(
-            simplify(Path::new(r"\\?\UNC\h\s\x")),
-            PathBuf::from(r"\\h\s\x")
-        );
-        assert_eq!(
-            normalize(Path::new(r"C:\a\.\b\..\c")),
-            PathBuf::from(r"C:\a\c")
-        );
+        assert_eq!(simplify(Path::new(r"\\?\UNC\h\s\x")), PathBuf::from(r"\\h\s\x"));
+        assert_eq!(normalize(Path::new(r"C:\a\.\b\..\c")), PathBuf::from(r"C:\a\c"));
     }
 }

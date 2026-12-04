@@ -33,25 +33,17 @@ pub fn size() -> Option<PtySize> {
     // SAFETY: TIOCGWINSZ fills a winsize; a failure leaves it unread.
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
-        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) != 0
-            || ws.ws_row == 0
-            || ws.ws_col == 0
-        {
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) != 0 || ws.ws_row == 0 || ws.ws_col == 0 {
             return None;
         }
-        Some(PtySize {
-            rows: ws.ws_row,
-            cols: ws.ws_col,
-        })
+        Some(PtySize { rows: ws.ws_row, cols: ws.ws_col })
     }
 }
 
 /// The size of the console window on standard output; `None` when it is not a console.
 #[cfg(windows)]
 pub fn size() -> Option<PtySize> {
-    use windows_sys::Win32::System::Console::{
-        GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
-    };
+    use windows_sys::Win32::System::Console::{GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE};
     // SAFETY: GetConsoleScreenBufferInfo fills the struct for a console handle and fails otherwise.
     unsafe {
         let out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -61,10 +53,7 @@ pub fn size() -> Option<PtySize> {
         }
         let rows = i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1;
         let cols = i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1;
-        (rows > 0 && cols > 0).then(|| PtySize {
-            rows: rows as u16,
-            cols: cols as u16,
-        })
+        (rows > 0 && cols > 0).then(|| PtySize { rows: rows as u16, cols: cols as u16 })
     }
 }
 
@@ -114,10 +103,9 @@ impl RawMode {
     /// `None` when standard input or output is not a console or its mode cannot be changed.
     pub fn enter() -> Option<RawMode> {
         use windows_sys::Win32::System::Console::{
-            GetConsoleMode, GetStdHandle, SetConsoleMode, DISABLE_NEWLINE_AUTO_RETURN,
-            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
-            ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_INPUT_HANDLE,
-            STD_OUTPUT_HANDLE,
+            GetConsoleMode, GetStdHandle, SetConsoleMode, DISABLE_NEWLINE_AUTO_RETURN, ENABLE_ECHO_INPUT,
+            ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
         };
         // SAFETY: Get/SetConsoleMode on the standard handles with modes they returned.
         unsafe {
@@ -127,13 +115,8 @@ impl RawMode {
             if GetConsoleMode(stdin, &mut input) == 0 || GetConsoleMode(stdout, &mut output) == 0 {
                 return None;
             }
-            let raw_input = (input
-                & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
-                | ENABLE_VIRTUAL_TERMINAL_INPUT;
-            let raw_output = output
-                | ENABLE_PROCESSED_OUTPUT
-                | ENABLE_VIRTUAL_TERMINAL_PROCESSING
-                | DISABLE_NEWLINE_AUTO_RETURN;
+            let raw_input = (input & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
+            let raw_output = output | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
             if SetConsoleMode(stdin, raw_input) == 0 {
                 return None;
             }
@@ -149,9 +132,7 @@ impl RawMode {
 #[cfg(windows)]
 impl Drop for RawMode {
     fn drop(&mut self) {
-        use windows_sys::Win32::System::Console::{
-            GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-        };
+        use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
         // SAFETY: restores the modes read in enter.
         unsafe {
             SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.input);
@@ -217,24 +198,15 @@ pub fn ask(prompt: &str) -> std::io::Result<bool> {
 
 #[cfg(unix)]
 fn open_terminal() -> std::io::Result<(std::fs::File, std::fs::File)> {
-    let tty = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")?;
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     let output = tty.try_clone()?;
     Ok((tty, output))
 }
 
 #[cfg(windows)]
 fn open_terminal() -> std::io::Result<(std::fs::File, std::fs::File)> {
-    let input = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("CONIN$")?;
-    let output = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("CONOUT$")?;
+    let input = std::fs::OpenOptions::new().read(true).write(true).open("CONIN$")?;
+    let output = std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$")?;
     Ok((input, output))
 }
 

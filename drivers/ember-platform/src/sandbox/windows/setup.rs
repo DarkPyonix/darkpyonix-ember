@@ -13,32 +13,21 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ALIAS_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MEMBER_IN_ALIAS,
-    ERROR_MEMBER_NOT_IN_ALIAS, ERROR_SUCCESS, HLOCAL,
-};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALIAS_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MEMBER_IN_ALIAS, ERROR_MEMBER_NOT_IN_ALIAS, ERROR_SUCCESS, HLOCAL};
 use windows_sys::Win32::NetworkManagement::NetManagement::{
-    NERR_GroupExists, NERR_Success, NERR_UserExists, NetLocalGroupAdd, NetLocalGroupAddMembers,
-    NetLocalGroupDelMembers, NetUserAdd, NetUserDel, LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3,
-    UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
+    NetLocalGroupAdd, NetLocalGroupAddMembers, NetLocalGroupDelMembers, NetUserAdd, NetUserDel, LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_GroupExists,
+    NERR_Success, NERR_UserExists, UF_DONT_EXPIRE_PASSWD, UF_SCRIPT, USER_INFO_1, USER_PRIV_USER,
 };
 use windows_sys::Win32::Security::Authentication::Identity::{
-    LsaAddAccountRights, LsaClose, LsaNtStatusToWinError, LsaOpenPolicy, LSA_HANDLE,
-    LSA_OBJECT_ATTRIBUTES, LSA_UNICODE_STRING, POLICY_CREATE_ACCOUNT, POLICY_LOOKUP_NAMES,
+    LsaAddAccountRights, LsaClose, LsaNtStatusToWinError, LsaOpenPolicy, LSA_HANDLE, LSA_OBJECT_ATTRIBUTES, LSA_UNICODE_STRING, POLICY_CREATE_ACCOUNT,
+    POLICY_LOOKUP_NAMES,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::Cryptography::{
-    BCryptGenRandom, CryptProtectData, CryptUnprotectData, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-    CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    BCryptGenRandom, CryptProtectData, CryptUnprotectData, BCRYPT_USE_SYSTEM_PREFERRED_RNG, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
-use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, LookupAccountNameW, LookupAccountSidW,
-    WinBuiltinAdministratorsSid, SECURITY_MAX_SID_SIZE, SID_NAME_USE,
-};
-use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE,
-};
+use windows_sys::Win32::Security::{CheckTokenMembership, CreateWellKnownSid, LookupAccountNameW, LookupAccountSidW, WinBuiltinAdministratorsSid, SECURITY_MAX_SID_SIZE, SID_NAME_USE};
+use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE};
 
 use super::sid::LocalSid;
 use super::{acl, wfp, wide};
@@ -68,12 +57,7 @@ pub enum Account {
 }
 
 impl Account {
-    pub const ALL: [Account; 4] = [
-        Account::Offline,
-        Account::Online,
-        Account::LimitedOffline,
-        Account::LimitedOnline,
-    ];
+    pub const ALL: [Account; 4] = [Account::Offline, Account::Online, Account::LimitedOffline, Account::LimitedOnline];
 
     /// The account a run uses.
     pub fn for_run(network: bool, read_all: bool) -> Account {
@@ -135,8 +119,7 @@ pub fn temp_dir(state_dir: &Path, account: Account) -> PathBuf {
 }
 
 /// The registry key whose `DWORD` 0 values hide accounts from the sign-in screen.
-pub const HIDDEN_USERS_KEY: &str =
-    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList";
+pub const HIDDEN_USERS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList";
 
 /// `<state dir>/sandbox/users.json`: the accounts and their DPAPI-protected passwords.
 pub fn users_file(state_dir: &Path) -> PathBuf {
@@ -196,42 +179,27 @@ pub fn not_set_up(state_dir: Option<&Path>, missing: &str) -> String {
 /// Whether the node's setup is done: `Ok` when it is, else what is missing (SPEC `FR-X9l`
 /// detection).
 pub fn status(state_dir: &Path) -> Result<(), String> {
-    check(state_dir, &|name| account_sid(name).is_ok(), &|blob| {
-        dpapi(blob, false).is_ok()
-    })
+    check(state_dir, &|name| account_sid(name).is_ok(), &|blob| dpapi(blob, false).is_ok())
 }
 
 /// [`status`] with the account lookup and the DPAPI decryption given: both files parse, carry
 /// [`SETUP_VERSION`], name the same accounts, every account resolves and every password
 /// decrypts. The first check that fails is the answer.
-pub fn check(
-    state_dir: &Path,
-    resolves: &dyn Fn(&str) -> bool,
-    decrypts: &dyn Fn(&[u8]) -> bool,
-) -> Result<(), String> {
+pub fn check(state_dir: &Path, resolves: &dyn Fn(&str) -> bool, decrypts: &dyn Fn(&[u8]) -> bool) -> Result<(), String> {
     let marker_path = setup_file(state_dir);
     let users_path = users_file(state_dir);
     let marker: SetupMarker = read_json(&marker_path)?;
     let users: UsersFile = read_json(&users_path)?;
     for (path, version) in [(&marker_path, marker.version), (&users_path, users.version)] {
         if version != SETUP_VERSION {
-            return Err(format!(
-                "{} is from setup version {version} and this node needs version {SETUP_VERSION}",
-                path.display()
-            ));
+            return Err(format!("{} is from setup version {version} and this node needs version {SETUP_VERSION}", path.display()));
         }
     }
     let named = [
         (&marker.offline_username, &users.offline.username),
         (&marker.online_username, &users.online.username),
-        (
-            &marker.limited_offline_username,
-            &users.limited_offline.username,
-        ),
-        (
-            &marker.limited_online_username,
-            &users.limited_online.username,
-        ),
+        (&marker.limited_offline_username, &users.limited_offline.username),
+        (&marker.limited_online_username, &users.limited_online.username),
     ];
     for (account, (in_marker, in_users)) in Account::ALL.into_iter().zip(named) {
         if in_marker != in_users || in_marker != account.username() {
@@ -249,15 +217,9 @@ pub fn check(
         }
     }
     for account in Account::ALL {
-        let decrypted = base64::engine::general_purpose::STANDARD
-            .decode(&users.record(account).password)
-            .map(|blob| decrypts(&blob));
+        let decrypted = base64::engine::general_purpose::STANDARD.decode(&users.record(account).password).map(|blob| decrypts(&blob));
         if !matches!(decrypted, Ok(true)) {
-            return Err(format!(
-                "the password of {} in {} does not decrypt for this account",
-                account.username(),
-                users_path.display()
-            ));
+            return Err(format!("the password of {} in {} does not decrypt for this account", account.username(), users_path.display()));
         }
     }
     Ok(())
@@ -266,17 +228,10 @@ pub fn check(
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(format!("{} does not exist", path.display()))
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(format!("{} does not exist", path.display())),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    serde_json::from_slice(&bytes).map_err(|e| {
-        format!(
-            "{} is not a setup file this node reads: {e}",
-            path.display()
-        )
-    })
+    serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a setup file this node reads: {e}", path.display()))
 }
 
 /// The password of `account`, unprotected with DPAPI for the node's own account.
@@ -285,20 +240,9 @@ pub fn password(state_dir: &Path, account: Account) -> io::Result<String> {
     let users: UsersFile = read_json(&path).map_err(io::Error::other)?;
     let blob = base64::engine::general_purpose::STANDARD
         .decode(&users.record(account).password)
-        .map_err(|e| {
-            io::Error::other(format!(
-                "{}: the password of {} is not base64: {e}",
-                path.display(),
-                account.username()
-            ))
-        })?;
+        .map_err(|e| io::Error::other(format!("{}: the password of {} is not base64: {e}", path.display(), account.username())))?;
     let plain = dpapi(&blob, false)?;
-    String::from_utf8(plain).map_err(|e| {
-        io::Error::other(format!(
-            "the password of {} is not UTF-8: {e}",
-            account.username()
-        ))
-    })
+    String::from_utf8(plain).map_err(|e| io::Error::other(format!("the password of {} is not UTF-8: {e}", account.username())))
 }
 
 /// `ember-node sandbox setup`: provisions the elevated backend for the node whose state
@@ -331,89 +275,48 @@ pub fn run(state_dir: &Path) -> Result<Vec<String>, String> {
         ensure_group(group).map_err(|e| format!("cannot make the local group {group}: {e}"))?;
         report.push(format!("local group {group}"));
     }
-    allow_local_logon(USERS_GROUP)
-        .map_err(|e| format!("cannot let {USERS_GROUP} log on locally: {e}"))?;
+    allow_local_logon(USERS_GROUP).map_err(|e| format!("cannot let {USERS_GROUP} log on locally: {e}"))?;
     report.push(format!("{USERS_GROUP} may log on locally"));
-    let users_group = account_name_of_sid(BUILTIN_USERS)
-        .map_err(|e| format!("cannot find the Users group: {e}"))?;
+    let users_group = account_name_of_sid(BUILTIN_USERS).map_err(|e| format!("cannot find the Users group: {e}"))?;
     let mut records = Vec::new();
     for account in Account::ALL {
         let name = account.username();
-        let secret =
-            random_password().map_err(|e| format!("cannot make a password for {name}: {e}"))?;
-        ensure_user(name, &secret)
-            .map_err(|e| format!("cannot make the local account {name}: {e}"))?;
+        let secret = random_password().map_err(|e| format!("cannot make a password for {name}: {e}"))?;
+        ensure_user(name, &secret).map_err(|e| format!("cannot make the local account {name}: {e}"))?;
         // NetUserAdd puts every new account in Users. Only the accounts that read everything
         // stay there: a limited account reads only what its run grants it.
-        let groups = if account.reads_all() {
-            vec![USERS_GROUP, users_group.as_str(), READERS_GROUP]
-        } else {
-            vec![USERS_GROUP]
-        };
+        let groups = if account.reads_all() { vec![USERS_GROUP, users_group.as_str(), READERS_GROUP] } else { vec![USERS_GROUP] };
         for group in groups {
             add_member(group, name).map_err(|e| format!("cannot add {name} to {group}: {e}"))?;
         }
         if !account.reads_all() {
-            remove_member(&users_group, name)
-                .map_err(|e| format!("cannot remove {name} from {users_group}: {e}"))?;
+            remove_member(&users_group, name).map_err(|e| format!("cannot remove {name} from {users_group}: {e}"))?;
         }
-        let protected = dpapi(secret.as_bytes(), true)
-            .map_err(|e| format!("cannot protect the password of {name}: {e}"))?;
-        records.push(UserRecord {
-            username: name.to_string(),
-            password: base64::engine::general_purpose::STANDARD.encode(protected),
-        });
+        let protected = dpapi(secret.as_bytes(), true).map_err(|e| format!("cannot protect the password of {name}: {e}"))?;
+        records.push(UserRecord { username: name.to_string(), password: base64::engine::general_purpose::STANDARD.encode(protected) });
         report.push(format!("local account {name}"));
     }
     let names = Account::ALL.map(Account::username);
-    hide_users(&names)
-        .map_err(|e| format!("cannot hide the sandbox accounts from the sign-in screen: {e}"))?;
-    report.push(format!(
-        "{} hidden from the sign-in screen",
-        names.join(", ")
-    ));
+    hide_users(&names).map_err(|e| format!("cannot hide the sandbox accounts from the sign-in screen: {e}"))?;
+    report.push(format!("{} hidden from the sign-in screen", names.join(", ")));
     for account in Account::ALL {
         let dir = temp_dir(state_dir, account);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        let sid = account_sid(account.username())
-            .and_then(|sid| LocalSid::from_string(&sid))
-            .map_err(|e| format!("cannot find {}: {e}", account.username()))?;
-        acl::allow_write(&dir, sid.as_ptr()).map_err(|e| {
-            format!(
-                "cannot let {} write {}: {e}",
-                account.username(),
-                dir.display()
-            )
-        })?;
+        let sid = account_sid(account.username()).and_then(|sid| LocalSid::from_string(&sid)).map_err(|e| format!("cannot find {}: {e}", account.username()))?;
+        acl::allow_write(&dir, sid.as_ptr()).map_err(|e| format!("cannot let {} write {}: {e}", account.username(), dir.display()))?;
         report.push(format!("temporary folder {}", dir.display()));
     }
     let mut records = records.into_iter();
     let mut next = || records.next().expect("one record per account");
-    let users = UsersFile {
-        version: SETUP_VERSION,
-        offline: next(),
-        online: next(),
-        limited_offline: next(),
-        limited_online: next(),
-    };
+    let users = UsersFile { version: SETUP_VERSION, offline: next(), online: next(), limited_offline: next(), limited_online: next() };
     write_json(&users_file(state_dir), &users)?;
     report.push(format!("passwords in {}", users_file(state_dir).display()));
 
-    let offline = [
-        Account::Offline.username(),
-        Account::LimitedOffline.username(),
-    ];
-    let count =
-        wfp::install(&offline).map_err(|e| format!("cannot install the network filters: {e}"))?;
-    report.push(format!(
-        "{count} WFP block filters for {}",
-        offline.join(" and ")
-    ));
+    let offline = [Account::Offline.username(), Account::LimitedOffline.username()];
+    let count = wfp::install(&offline).map_err(|e| format!("cannot install the network filters: {e}"))?;
+    report.push(format!("{count} WFP block filters for {}", offline.join(" and ")));
 
-    let created_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let marker = SetupMarker {
         version: SETUP_VERSION,
         offline_username: Account::Offline.username().into(),
@@ -428,11 +331,9 @@ pub fn run(state_dir: &Path) -> Result<Vec<String>, String> {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let text = serde_json::to_vec_pretty(value)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let text = serde_json::to_vec_pretty(value).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let partial = path.with_extension("partial");
-    std::fs::write(&partial, text)
-        .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
+    std::fs::write(&partial, text).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
     std::fs::rename(&partial, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
@@ -443,17 +344,7 @@ fn hide_users(names: &[&str]) -> io::Result<()> {
     let mut key: HKEY = std::ptr::null_mut();
     // SAFETY: a NUL-terminated key path and an out key, closed below.
     let status = unsafe {
-        RegCreateKeyExW(
-            HKEY_LOCAL_MACHINE,
-            path.as_ptr(),
-            0,
-            std::ptr::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            std::ptr::null(),
-            &mut key,
-            std::ptr::null_mut(),
-        )
+        RegCreateKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, std::ptr::null(), &mut key, std::ptr::null_mut())
     };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status as i32));
@@ -463,21 +354,9 @@ fn hide_users(names: &[&str]) -> io::Result<()> {
         let value: u32 = 0;
         let name_w = wide(name);
         // SAFETY: an open key, a NUL-terminated value name and four bytes of data.
-        let status = unsafe {
-            RegSetValueExW(
-                key,
-                name_w.as_ptr(),
-                0,
-                REG_DWORD,
-                (&value as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
+        let status = unsafe { RegSetValueExW(key, name_w.as_ptr(), 0, REG_DWORD, (&value as *const u32).cast(), std::mem::size_of::<u32>() as u32) };
         if status != ERROR_SUCCESS {
-            result = Err(io::Error::other(format!(
-                "{name}: {}",
-                io::Error::from_raw_os_error(status as i32)
-            )));
+            result = Err(io::Error::other(format!("{name}: {}", io::Error::from_raw_os_error(status as i32))));
             break;
         }
     }
@@ -491,22 +370,12 @@ fn is_admin() -> io::Result<bool> {
     let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut size = SECURITY_MAX_SID_SIZE;
     // SAFETY: a buffer of the maximum SID size.
-    if unsafe {
-        CreateWellKnownSid(
-            WinBuiltinAdministratorsSid,
-            std::ptr::null_mut(),
-            sid.as_mut_ptr().cast(),
-            &mut size,
-        )
-    } == 0
-    {
+    if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut size) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut member = 0;
     // SAFETY: the calling thread's token, the SID above and an out flag.
-    if unsafe { CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member) }
-        == 0
-    {
+    if unsafe { CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(member != 0)
@@ -523,19 +392,9 @@ fn net(code: u32, what: &str) -> io::Result<()> {
 fn ensure_group(name: &str) -> io::Result<()> {
     let name_w = wide(name);
     let comment = wide("Ember sandbox accounts");
-    let info = LOCALGROUP_INFO_1 {
-        lgrpi1_name: name_w.as_ptr() as *mut u16,
-        lgrpi1_comment: comment.as_ptr() as *mut u16,
-    };
+    let info = LOCALGROUP_INFO_1 { lgrpi1_name: name_w.as_ptr() as *mut u16, lgrpi1_comment: comment.as_ptr() as *mut u16 };
     // SAFETY: level 1 group information whose strings outlive the call.
-    let code = unsafe {
-        NetLocalGroupAdd(
-            std::ptr::null(),
-            1,
-            (&info as *const LOCALGROUP_INFO_1).cast(),
-            std::ptr::null_mut(),
-        )
-    };
+    let code = unsafe { NetLocalGroupAdd(std::ptr::null(), 1, (&info as *const LOCALGROUP_INFO_1).cast(), std::ptr::null_mut()) };
     if code == NERR_GroupExists || code == ERROR_ALIAS_EXISTS {
         return Ok(());
     }
@@ -559,42 +418,22 @@ fn ensure_user(name: &str, secret: &str) -> io::Result<()> {
         ..Default::default()
     };
     // SAFETY: level 1 user information whose strings outlive the call.
-    let add = || unsafe {
-        NetUserAdd(
-            std::ptr::null(),
-            1,
-            (&info as *const USER_INFO_1).cast(),
-            std::ptr::null_mut(),
-        )
-    };
+    let add = || unsafe { NetUserAdd(std::ptr::null(), 1, (&info as *const USER_INFO_1).cast(), std::ptr::null_mut()) };
     let added = add();
     if added != NERR_UserExists {
         return net(added, "NetUserAdd");
     }
     // SAFETY: a NUL-terminated account name.
-    net(
-        unsafe { NetUserDel(std::ptr::null(), name_w.as_ptr()) },
-        "NetUserDel of the earlier account",
-    )?;
+    net(unsafe { NetUserDel(std::ptr::null(), name_w.as_ptr()) }, "NetUserDel of the earlier account")?;
     net(add(), "NetUserAdd after deleting the earlier account")
 }
 
 fn add_member(group: &str, member: &str) -> io::Result<()> {
     let group_w = wide(group);
     let member_w = wide(member);
-    let info = LOCALGROUP_MEMBERS_INFO_3 {
-        lgrmi3_domainandname: member_w.as_ptr() as *mut u16,
-    };
+    let info = LOCALGROUP_MEMBERS_INFO_3 { lgrmi3_domainandname: member_w.as_ptr() as *mut u16 };
     // SAFETY: one level 3 member whose string outlives the call.
-    let code = unsafe {
-        NetLocalGroupAddMembers(
-            std::ptr::null(),
-            group_w.as_ptr(),
-            3,
-            (&info as *const LOCALGROUP_MEMBERS_INFO_3).cast(),
-            1,
-        )
-    };
+    let code = unsafe { NetLocalGroupAddMembers(std::ptr::null(), group_w.as_ptr(), 3, (&info as *const LOCALGROUP_MEMBERS_INFO_3).cast(), 1) };
     if code == ERROR_MEMBER_IN_ALIAS {
         return Ok(());
     }
@@ -604,19 +443,9 @@ fn add_member(group: &str, member: &str) -> io::Result<()> {
 fn remove_member(group: &str, member: &str) -> io::Result<()> {
     let group_w = wide(group);
     let member_w = wide(member);
-    let info = LOCALGROUP_MEMBERS_INFO_3 {
-        lgrmi3_domainandname: member_w.as_ptr() as *mut u16,
-    };
+    let info = LOCALGROUP_MEMBERS_INFO_3 { lgrmi3_domainandname: member_w.as_ptr() as *mut u16 };
     // SAFETY: one level 3 member whose string outlives the call.
-    let code = unsafe {
-        NetLocalGroupDelMembers(
-            std::ptr::null(),
-            group_w.as_ptr(),
-            3,
-            (&info as *const LOCALGROUP_MEMBERS_INFO_3).cast(),
-            1,
-        )
-    };
+    let code = unsafe { NetLocalGroupDelMembers(std::ptr::null(), group_w.as_ptr(), 3, (&info as *const LOCALGROUP_MEMBERS_INFO_3).cast(), 1) };
     if code == ERROR_MEMBER_NOT_IN_ALIAS {
         return Ok(());
     }
@@ -627,42 +456,24 @@ fn remove_member(group: &str, member: &str) -> io::Result<()> {
 /// `CreateProcessWithLogonW` needs and which the limited accounts no longer get through `Users`.
 fn allow_local_logon(group: &str) -> io::Result<()> {
     let sid = LocalSid::from_string(&account_sid(group)?)?;
-    let attributes = LSA_OBJECT_ATTRIBUTES {
-        Length: std::mem::size_of::<LSA_OBJECT_ATTRIBUTES>() as u32,
-        ..Default::default()
-    };
+    let attributes = LSA_OBJECT_ATTRIBUTES { Length: std::mem::size_of::<LSA_OBJECT_ATTRIBUTES>() as u32, ..Default::default() };
     let mut policy: LSA_HANDLE = 0;
     // SAFETY: the local policy, zeroed attributes and an out handle.
-    let status = unsafe {
-        LsaOpenPolicy(
-            std::ptr::null(),
-            &attributes,
-            (POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES) as u32,
-            &mut policy,
-        )
-    };
+    let status = unsafe { LsaOpenPolicy(std::ptr::null(), &attributes, (POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES) as u32, &mut policy) };
     if status != 0 {
         // SAFETY: converts an NTSTATUS.
-        return Err(io::Error::from_raw_os_error(
-            unsafe { LsaNtStatusToWinError(status) } as i32,
-        ));
+        return Err(io::Error::from_raw_os_error(unsafe { LsaNtStatusToWinError(status) } as i32));
     }
     let mut right = wide("SeInteractiveLogonRight");
     let bytes = ((right.len() - 1) * 2) as u16;
-    let name = LSA_UNICODE_STRING {
-        Length: bytes,
-        MaximumLength: bytes + 2,
-        Buffer: right.as_mut_ptr(),
-    };
+    let name = LSA_UNICODE_STRING { Length: bytes, MaximumLength: bytes + 2, Buffer: right.as_mut_ptr() };
     // SAFETY: the open policy, the group's SID and one right whose buffer outlives the call.
     let status = unsafe { LsaAddAccountRights(policy, sid.as_ptr(), &name, 1) };
     // SAFETY: the handle LsaOpenPolicy returned.
     unsafe { LsaClose(policy) };
     if status != 0 {
         // SAFETY: converts an NTSTATUS.
-        return Err(io::Error::from_raw_os_error(
-            unsafe { LsaNtStatusToWinError(status) } as i32,
-        ));
+        return Err(io::Error::from_raw_os_error(unsafe { LsaNtStatusToWinError(status) } as i32));
     }
     Ok(())
 }
@@ -670,61 +481,26 @@ fn allow_local_logon(group: &str) -> io::Result<()> {
 /// 24 characters from the system's preferred RNG (codex-rs `random_password` draws them the
 /// same way from its RNG).
 fn random_password() -> io::Result<String> {
-    const CHARS: &[u8] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+";
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+";
     let mut bytes = [0u8; 24];
     // SAFETY: the system RNG filling a buffer of the given length.
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            bytes.as_mut_ptr(),
-            bytes.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
+    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     if status != 0 {
-        return Err(io::Error::other(format!(
-            "BCryptGenRandom failed: 0x{status:08X}"
-        )));
+        return Err(io::Error::other(format!("BCryptGenRandom failed: 0x{status:08X}")));
     }
-    Ok(bytes
-        .iter()
-        .map(|b| CHARS[*b as usize % CHARS.len()] as char)
-        .collect())
+    Ok(bytes.iter().map(|b| CHARS[*b as usize % CHARS.len()] as char).collect())
 }
 
 /// DPAPI for the current account: protects (`protect`) or unprotects `data`.
 fn dpapi(data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: data.len() as u32,
-        pbData: data.as_ptr() as *mut u8,
-    };
-    let mut output = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: std::ptr::null_mut(),
-    };
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
     // SAFETY: an input blob over `data` and an output blob DPAPI allocates.
     let ok = unsafe {
         if protect {
-            CryptProtectData(
-                &input,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
+            CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
         } else {
-            CryptUnprotectData(
-                &input,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
+            CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
         }
     };
     if ok == 0 {
@@ -743,35 +519,14 @@ pub fn account_sid(name: &str) -> io::Result<String> {
     let mut domain_len = 0u32;
     let mut use_type: SID_NAME_USE = 0;
     // SAFETY: a size query with null buffers.
-    unsafe {
-        LookupAccountNameW(
-            std::ptr::null(),
-            name_w.as_ptr(),
-            std::ptr::null_mut(),
-            &mut sid_len,
-            std::ptr::null_mut(),
-            &mut domain_len,
-            &mut use_type,
-        )
-    };
+    unsafe { LookupAccountNameW(std::ptr::null(), name_w.as_ptr(), std::ptr::null_mut(), &mut sid_len, std::ptr::null_mut(), &mut domain_len, &mut use_type) };
     if sid_len == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut sid = vec![0u8; sid_len as usize];
     let mut domain = vec![0u16; domain_len.max(1) as usize];
     // SAFETY: buffers of the sizes the query answered.
-    if unsafe {
-        LookupAccountNameW(
-            std::ptr::null(),
-            name_w.as_ptr(),
-            sid.as_mut_ptr().cast(),
-            &mut sid_len,
-            domain.as_mut_ptr(),
-            &mut domain_len,
-            &mut use_type,
-        )
-    } == 0
-    {
+    if unsafe { LookupAccountNameW(std::ptr::null(), name_w.as_ptr(), sid.as_mut_ptr().cast(), &mut sid_len, domain.as_mut_ptr(), &mut domain_len, &mut use_type) } == 0 {
         return Err(io::Error::last_os_error());
     }
     sid_string(sid.as_mut_ptr().cast())
@@ -805,17 +560,7 @@ fn account_name_of_sid(sid: &str) -> io::Result<String> {
     let result = (|| {
         let (mut name_len, mut domain_len, mut use_type) = (0u32, 0u32, 0 as SID_NAME_USE);
         // SAFETY: a size query.
-        let ok = unsafe {
-            LookupAccountSidW(
-                std::ptr::null(),
-                psid,
-                std::ptr::null_mut(),
-                &mut name_len,
-                std::ptr::null_mut(),
-                &mut domain_len,
-                &mut use_type,
-            )
-        };
+        let ok = unsafe { LookupAccountSidW(std::ptr::null(), psid, std::ptr::null_mut(), &mut name_len, std::ptr::null_mut(), &mut domain_len, &mut use_type) };
         if ok == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
@@ -825,18 +570,7 @@ fn account_name_of_sid(sid: &str) -> io::Result<String> {
         let mut name = vec![0u16; name_len as usize];
         let mut domain = vec![0u16; domain_len.max(1) as usize];
         // SAFETY: buffers of the sizes the query answered.
-        if unsafe {
-            LookupAccountSidW(
-                std::ptr::null(),
-                psid,
-                name.as_mut_ptr(),
-                &mut name_len,
-                domain.as_mut_ptr(),
-                &mut domain_len,
-                &mut use_type,
-            )
-        } == 0
-        {
+        if unsafe { LookupAccountSidW(std::ptr::null(), psid, name.as_mut_ptr(), &mut name_len, domain.as_mut_ptr(), &mut domain_len, &mut use_type) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(String::from_utf16_lossy(&name[..name_len as usize]))
@@ -851,17 +585,13 @@ mod tests {
     use super::*;
 
     fn scratch() -> tempfile::TempDir {
-        let base =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/platform-sandbox-windows");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(&base).unwrap()
     }
 
     fn record(account: Account) -> UserRecord {
-        UserRecord {
-            username: account.username().into(),
-            password: "AAAA".into(),
-        }
+        UserRecord { username: account.username().into(), password: "AAAA".into() }
     }
 
     fn write_setup(state: &Path, version: u32, offline: &str) {
@@ -877,10 +607,7 @@ mod tests {
         std::fs::write(setup_file(state), serde_json::to_vec(&marker).unwrap()).unwrap();
         let users = UsersFile {
             version,
-            offline: UserRecord {
-                username: offline.into(),
-                password: "AAAA".into(),
-            },
+            offline: UserRecord { username: offline.into(), password: "AAAA".into() },
             online: record(Account::Online),
             limited_offline: record(Account::LimitedOffline),
             limited_online: record(Account::LimitedOnline),
@@ -898,10 +625,7 @@ mod tests {
         write_setup(state, SETUP_VERSION, Account::Offline.username());
         assert_eq!(check(state, EVERY_ACCOUNT, DECRYPTS), Ok(()));
         assert!(setup_file(state).starts_with(state) && users_file(state).starts_with(state));
-        assert_eq!(
-            temp_dir(state, Account::LimitedOnline),
-            state.join("sandbox-temp").join("limited-online")
-        );
+        assert_eq!(temp_dir(state, Account::LimitedOnline), state.join("sandbox-temp").join("limited-online"));
     }
 
     #[test]
@@ -918,48 +642,28 @@ mod tests {
 
         write_setup(state, SETUP_VERSION - 1, Account::Offline.username());
         let older = check(state, EVERY_ACCOUNT, DECRYPTS).unwrap_err();
-        assert!(
-            older.contains(&format!("setup version {}", SETUP_VERSION - 1))
-                && older.contains("needs version"),
-            "{older}"
-        );
+        assert!(older.contains(&format!("setup version {}", SETUP_VERSION - 1)) && older.contains("needs version"), "{older}");
 
         write_setup(state, SETUP_VERSION, "SomeoneElse");
         let other = check(state, EVERY_ACCOUNT, DECRYPTS).unwrap_err();
         assert!(other.contains("SomeoneElse"), "{other}");
 
         write_setup(state, SETUP_VERSION, Account::Offline.username());
-        let gone = check(
-            state,
-            &|name| name != Account::LimitedOnline.username(),
-            DECRYPTS,
-        )
-        .unwrap_err();
+        let gone = check(state, &|name| name != Account::LimitedOnline.username(), DECRYPTS).unwrap_err();
         assert_eq!(gone, "the account EmberLimitedOnline does not exist");
 
         write_setup(state, SETUP_VERSION, Account::Offline.username());
         let undecryptable = check(state, EVERY_ACCOUNT, &|_| false).unwrap_err();
-        assert!(
-            undecryptable.contains("password of EmberSandboxOffline")
-                && undecryptable.contains("does not decrypt"),
-            "{undecryptable}"
-        );
+        assert!(undecryptable.contains("password of EmberSandboxOffline") && undecryptable.contains("does not decrypt"), "{undecryptable}");
 
-        let mut users: UsersFile =
-            serde_json::from_slice(&std::fs::read(users_file(state)).unwrap()).unwrap();
+        let mut users: UsersFile = serde_json::from_slice(&std::fs::read(users_file(state)).unwrap()).unwrap();
         users.online.password = "not base64!".into();
         std::fs::write(users_file(state), serde_json::to_vec(&users).unwrap()).unwrap();
         let garbled = check(state, EVERY_ACCOUNT, DECRYPTS).unwrap_err();
-        assert!(
-            garbled.contains("password of EmberSandboxOnline")
-                && garbled.contains("does not decrypt"),
-            "{garbled}"
-        );
+        assert!(garbled.contains("password of EmberSandboxOnline") && garbled.contains("does not decrypt"), "{garbled}");
 
         std::fs::write(setup_file(state), "not json").unwrap();
-        assert!(check(state, EVERY_ACCOUNT, DECRYPTS)
-            .unwrap_err()
-            .contains("is not a setup file"));
+        assert!(check(state, EVERY_ACCOUNT, DECRYPTS).unwrap_err().contains("is not a setup file"));
     }
 
     #[test]
@@ -968,10 +672,7 @@ mod tests {
         let reason = status(dir.path()).unwrap_err();
         assert!(reason.contains("does not exist"), "{reason}");
         let text = not_set_up(Some(dir.path()), &reason);
-        assert!(
-            text.contains("ember-node sandbox setup --state-dir"),
-            "{text}"
-        );
+        assert!(text.contains("ember-node sandbox setup --state-dir"), "{text}");
     }
 
     #[test]
@@ -983,10 +684,7 @@ mod tests {
         for account in Account::ALL {
             assert!(account.username().len() <= 20, "{}", account.username());
             assert_eq!(Account::from_arg(account.arg()), Some(account));
-            assert_eq!(
-                account.network(),
-                matches!(account, Account::Online | Account::LimitedOnline)
-            );
+            assert_eq!(account.network(), matches!(account, Account::Online | Account::LimitedOnline));
         }
     }
 }

@@ -93,20 +93,10 @@ pub fn parse_proc_net_tcp(text: &str, v6: bool) -> Vec<ProcListener> {
         if f.len() < 10 || f[3] != "0A" {
             continue;
         }
-        let Some((addr, port)) = f[1].split_once(':') else {
-            continue;
-        };
-        let Ok(port) = u16::from_str_radix(port, 16) else {
-            continue;
-        };
-        let ip = if v6 {
-            parse_v6(addr).map(IpAddr::V6)
-        } else {
-            parse_v4(addr).map(IpAddr::V4)
-        };
-        let (Some(ip), Ok(inode)) = (ip, f[9].parse::<u64>()) else {
-            continue;
-        };
+        let Some((addr, port)) = f[1].split_once(':') else { continue };
+        let Ok(port) = u16::from_str_radix(port, 16) else { continue };
+        let ip = if v6 { parse_v6(addr).map(IpAddr::V6) } else { parse_v4(addr).map(IpAddr::V4) };
+        let (Some(ip), Ok(inode)) = (ip, f[9].parse::<u64>()) else { continue };
         if inode == 0 {
             continue;
         }
@@ -131,10 +121,7 @@ pub fn classify(ip: IpAddr) -> PortScope {
 /// An IPv4-mapped IPv6 address as its IPv4 address; any other address unchanged.
 fn unmapped(ip: IpAddr) -> IpAddr {
     match ip {
-        IpAddr::V6(v6) => v6
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
         v4 => v4,
     }
 }
@@ -152,17 +139,12 @@ pub fn filter_by_inodes<'a>(
     listeners: &'a [ProcListener],
     inode_pid: &'a HashMap<u64, u32>,
 ) -> impl Iterator<Item = (&'a ProcListener, u32)> + 'a {
-    listeners
-        .iter()
-        .filter_map(move |l| inode_pid.get(&l.inode).map(|p| (l, *p)))
+    listeners.iter().filter_map(move |l| inode_pid.get(&l.inode).map(|p| (l, *p)))
 }
 
 /// Keep only the lsof listeners whose pid is in `allowed`.
 pub fn filter_by_pids(listeners: Vec<LsofListener>, allowed: &HashSet<u32>) -> Vec<LsofListener> {
-    listeners
-        .into_iter()
-        .filter(|l| allowed.contains(&l.pid))
-        .collect()
+    listeners.into_iter().filter(|l| allowed.contains(&l.pid)).collect()
 }
 
 /// Parse `lsof -nP -iTCP -sTCP:LISTEN -F pcn`: `p<pid>`, `c<command>`, then one `n<addr>:<port>`
@@ -172,9 +154,7 @@ pub fn parse_lsof(text: &str) -> Vec<LsofListener> {
     let mut pid: Option<u32> = None;
     let mut command = String::new();
     for line in text.lines() {
-        let Some(tag) = line.chars().next() else {
-            continue;
-        };
+        let Some(tag) = line.chars().next() else { continue };
         let rest = &line[tag.len_utf8()..];
         match tag {
             'p' => {
@@ -189,12 +169,8 @@ pub fn parse_lsof(text: &str) -> Vec<LsofListener> {
                 if name.contains("->") {
                     continue;
                 }
-                let Some((host, port)) = name.rsplit_once(':') else {
-                    continue;
-                };
-                let Ok(port) = port.parse::<u16>() else {
-                    continue;
-                };
+                let Some((host, port)) = name.rsplit_once(':') else { continue };
+                let Ok(port) = port.parse::<u16>() else { continue };
                 let host = host.trim_start_matches('[').trim_end_matches(']');
                 let ip = if host == "*" {
                     None
@@ -204,12 +180,7 @@ pub fn parse_lsof(text: &str) -> Vec<LsofListener> {
                         Err(_) => continue,
                     }
                 };
-                out.push(LsofListener {
-                    pid,
-                    command: command.clone(),
-                    ip,
-                    port,
-                });
+                out.push(LsofListener { pid, command: command.clone(), ip, port });
             }
             _ => {}
         }
@@ -240,10 +211,7 @@ pub fn owned_pids(
             }
             owned.insert(
                 pid,
-                Owned {
-                    owner: root.owner.clone(),
-                    name: names.get(&pid).cloned().unwrap_or_default(),
-                },
+                Owned { owner: root.owner.clone(), name: names.get(&pid).cloned().unwrap_or_default() },
             );
             if let Some(kids) = children.get(&pid) {
                 queue.extend(kids.iter().copied());
@@ -255,17 +223,10 @@ pub fn owned_pids(
 
 fn dedupe_sorted(mut v: Vec<ListeningPort>) -> Vec<ListeningPort> {
     v.sort_by(|a, b| {
-        (a.port, a.scope as u8, &a.address, &a.owner.id).cmp(&(
-            b.port,
-            b.scope as u8,
-            &b.address,
-            &b.owner.id,
-        ))
+        (a.port, a.scope as u8, &a.address, &a.owner.id).cmp(&(b.port, b.scope as u8, &b.address, &b.owner.id))
     });
     // Two specific addresses on one port are two rows: each answers on its own address only.
-    v.dedup_by(|a, b| {
-        a.port == b.port && a.scope == b.scope && a.address == b.address && a.owner == b.owner
-    });
+    v.dedup_by(|a, b| a.port == b.port && a.scope == b.scope && a.address == b.address && a.owner == b.owner);
     v
 }
 
@@ -298,11 +259,7 @@ fn from_lsof(listeners: Vec<LsofListener>, owned: &HashMap<u32, Owned>) -> Vec<L
             Some(ListeningPort {
                 port: l.port,
                 scope: l.ip.map(classify).unwrap_or(PortScope::Any),
-                process: if o.name.is_empty() {
-                    l.command.clone()
-                } else {
-                    o.name.clone()
-                },
+                process: if o.name.is_empty() { l.command.clone() } else { o.name.clone() },
                 owner: o.owner.clone(),
                 address: l.ip.and_then(bound_address),
             })
@@ -322,10 +279,7 @@ pub async fn listening(roots: Vec<Root>) -> Vec<ListeningPort> {
     }
     // Every call walks the process list (and runs lsof on macOS): repeated polls inside a second
     // for the same roots reuse the last answer.
-    let key: Vec<(u32, String)> = roots
-        .iter()
-        .map(|r| (r.pid, format!("{:?}{}", r.owner.kind, r.owner.id)))
-        .collect();
+    let key: Vec<(u32, String)> = roots.iter().map(|r| (r.pid, format!("{:?}{}", r.owner.kind, r.owner.id))).collect();
     if let Some((at, k, ports)) = PORTS_CACHE.lock().ok().and_then(|g| g.clone()) {
         if k == key && at.elapsed() < PORTS_CACHE_TTL {
             return ports;
@@ -345,16 +299,12 @@ type PortsCache = Option<(std::time::Instant, Vec<(u32, String)>, Vec<ListeningP
 static PORTS_CACHE: std::sync::Mutex<PortsCache> = std::sync::Mutex::new(None);
 
 async fn listening_uncached(roots: Vec<Root>) -> Vec<ListeningPort> {
-    let owned = tokio::task::spawn_blocking(move || snapshot_owned(&roots))
-        .await
-        .unwrap_or_default();
+    let owned = tokio::task::spawn_blocking(move || snapshot_owned(&roots)).await.unwrap_or_default();
     if owned.is_empty() {
         return Vec::new();
     }
     if cfg!(target_os = "linux") {
-        tokio::task::spawn_blocking(move || linux_ports(&owned))
-            .await
-            .unwrap_or_default()
+        tokio::task::spawn_blocking(move || linux_ports(&owned)).await.unwrap_or_default()
     } else if cfg!(target_os = "macos") {
         let mut pids: Vec<u32> = owned.keys().copied().collect();
         pids.sort_unstable();
@@ -399,13 +349,9 @@ fn linux_ports(owned: &HashMap<u32, Owned>) -> Vec<ListeningPort> {
     let wanted: HashSet<u64> = listeners.iter().map(|l| l.inode).collect();
     let mut inode_pid: HashMap<u64, u32> = HashMap::new();
     for &pid in owned.keys() {
-        let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-            continue;
-        };
+        let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
         for entry in dir.flatten() {
-            let Ok(target) = std::fs::read_link(entry.path()) else {
-                continue;
-            };
+            let Ok(target) = std::fs::read_link(entry.path()) else { continue };
             let t = target.to_string_lossy();
             if let Some(inode) = t.strip_prefix("socket:[").and_then(|r| r.strip_suffix(']')) {
                 if let Ok(inode) = inode.parse::<u64>() {
@@ -428,39 +374,20 @@ const LSOF_MAX_BYTES: u64 = 1 << 20;
 /// `lsof` limited to `pids`; `None` when it is missing, fails to start or times out.
 pub async fn run_lsof(pids: &[u32]) -> Option<String> {
     use tokio::io::AsyncReadExt;
-    let bin = LSOF_PATHS
-        .iter()
-        .find(|p| std::path::Path::new(p).exists())?;
-    let list = pids
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
+    let bin = LSOF_PATHS.iter().find(|p| std::path::Path::new(p).exists())?;
+    let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.args([
-        "-nP",
-        "-iTCP",
-        "-sTCP:LISTEN",
-        "-F",
-        "pcn",
-        "-a",
-        "-p",
-        &list,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
+    cmd.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn", "-a", "-p", &list])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take()?;
     // lsof exits 1 when nothing matches; its stdout is still the answer.
     let read = async {
         let mut buf = Vec::new();
-        stdout
-            .take(LSOF_MAX_BYTES)
-            .read_to_end(&mut buf)
-            .await
-            .ok()?;
+        stdout.take(LSOF_MAX_BYTES).read_to_end(&mut buf).await.ok()?;
         let _ = child.kill().await;
         Some(buf)
     };
@@ -489,30 +416,9 @@ mod tests {
     fn fr_p7_proc_net_tcp_keeps_only_listen_rows() {
         let v = parse_proc_net_tcp(TCP, false);
         assert_eq!(v.len(), 3);
-        assert_eq!(
-            v[0],
-            ProcListener {
-                ip: "127.0.0.1".parse().unwrap(),
-                port: 3000,
-                inode: 12345
-            }
-        );
-        assert_eq!(
-            v[1],
-            ProcListener {
-                ip: "0.0.0.0".parse().unwrap(),
-                port: 8080,
-                inode: 23456
-            }
-        );
-        assert_eq!(
-            v[2],
-            ProcListener {
-                ip: "192.168.0.10".parse().unwrap(),
-                port: 80,
-                inode: 45678
-            }
-        );
+        assert_eq!(v[0], ProcListener { ip: "127.0.0.1".parse().unwrap(), port: 3000, inode: 12345 });
+        assert_eq!(v[1], ProcListener { ip: "0.0.0.0".parse().unwrap(), port: 8080, inode: 23456 });
+        assert_eq!(v[2], ProcListener { ip: "192.168.0.10".parse().unwrap(), port: 80, inode: 45678 });
     }
 
     #[test]
@@ -550,9 +456,7 @@ mod tests {
     fn fr_p7_inode_filter_drops_unowned_sockets() {
         let l = parse_proc_net_tcp(TCP, false);
         let map = HashMap::from([(12345u64, 77u32)]);
-        let got: Vec<_> = filter_by_inodes(&l, &map)
-            .map(|(l, p)| (l.port, p))
-            .collect();
+        let got: Vec<_> = filter_by_inodes(&l, &map).map(|(l, p)| (l.port, p)).collect();
         assert_eq!(got, vec![(3000, 77)]);
     }
 
@@ -562,33 +466,14 @@ mod tests {
     fn fr_p7_lsof_output_parses() {
         let v = parse_lsof(LSOF);
         assert_eq!(v.len(), 5);
-        assert_eq!(
-            v[0],
-            LsofListener {
-                pid: 501,
-                command: "node".into(),
-                ip: Some("127.0.0.1".parse().unwrap()),
-                port: 3000
-            }
-        );
+        assert_eq!(v[0], LsofListener { pid: 501, command: "node".into(), ip: Some("127.0.0.1".parse().unwrap()), port: 3000 });
         assert_eq!(v[1].ip, None);
         assert_eq!(v[1].port, 8080);
-        assert_eq!(
-            v[2],
-            LsofListener {
-                pid: 502,
-                command: "Python".into(),
-                ip: Some("::1".parse().unwrap()),
-                port: 4000
-            }
-        );
+        assert_eq!(v[2], LsofListener { pid: 502, command: "Python".into(), ip: Some("::1".parse().unwrap()), port: 4000 });
         assert_eq!(v[3].ip, Some("::".parse().unwrap()));
         assert_eq!(v[4].pid, 503);
         assert!(parse_lsof("").is_empty());
-        assert!(
-            parse_lsof("n127.0.0.1:1\n").is_empty(),
-            "a name before any pid is dropped"
-        );
+        assert!(parse_lsof("n127.0.0.1:1\n").is_empty(), "a name before any pid is dropped");
     }
 
     #[test]
@@ -600,35 +485,18 @@ mod tests {
     }
 
     fn root(pid: u32, kind: PortOwnerKind, id: &str) -> Root {
-        Root {
-            pid,
-            owner: PortOwner {
-                kind,
-                id: id.into(),
-            },
-        }
+        Root { pid, owner: PortOwner { kind, id: id.into() } }
     }
 
     #[test]
     fn fr_p7_process_tree_walk_owns_descendants_only() {
         // 1 -> 10 (term t1) -> 11 -> 12 ; 1 -> 20 (job j1) -> 21 ; 1 -> 30 (unowned) -> 31
-        let edges = [
-            (10, 1),
-            (11, 10),
-            (12, 11),
-            (20, 1),
-            (21, 20),
-            (30, 1),
-            (31, 30),
-        ];
+        let edges = [(10, 1), (11, 10), (12, 11), (20, 1), (21, 20), (30, 1), (31, 30)];
         let names: HashMap<u32, String> = [(10, "bash"), (12, "python3"), (21, "node")]
             .into_iter()
             .map(|(p, n)| (p, n.to_string()))
             .collect();
-        let roots = [
-            root(10, PortOwnerKind::Term, "t1"),
-            root(20, PortOwnerKind::Job, "j1"),
-        ];
+        let roots = [root(10, PortOwnerKind::Term, "t1"), root(20, PortOwnerKind::Job, "j1")];
         let owned = owned_pids(&edges, &names, &roots);
         let mut pids: Vec<u32> = owned.keys().copied().collect();
         pids.sort();
@@ -642,20 +510,13 @@ mod tests {
     #[test]
     fn fr_p7_process_tree_walk_survives_cycles() {
         let edges = [(2, 1), (1, 2)];
-        let owned = owned_pids(
-            &edges,
-            &HashMap::new(),
-            &[root(1, PortOwnerKind::Term, "t")],
-        );
+        let owned = owned_pids(&edges, &HashMap::new(), &[root(1, PortOwnerKind::Term, "t")]);
         assert_eq!(owned.len(), 2);
     }
 
     #[test]
     fn fr_p7_unsupported_platforms_say_so() {
-        assert_eq!(
-            ports_supported(),
-            cfg!(any(target_os = "linux", target_os = "macos"))
-        );
+        assert_eq!(ports_supported(), cfg!(any(target_os = "linux", target_os = "macos")));
     }
 
     #[test]
@@ -663,13 +524,7 @@ mod tests {
         let l = parse_proc_net_tcp(TCP, false);
         let owned = HashMap::from([(
             77u32,
-            Owned {
-                owner: PortOwner {
-                    kind: PortOwnerKind::Job,
-                    id: "j".into(),
-                },
-                name: "node".into(),
-            },
+            Owned { owner: PortOwner { kind: PortOwnerKind::Job, id: "j".into() }, name: "node".into() },
         )]);
         let inode_pid = HashMap::from([(12345u64, 77u32), (23456u64, 99u32)]);
         let ports = from_proc(&l, &inode_pid, &owned);
@@ -677,11 +532,7 @@ mod tests {
         assert_eq!(ports[0].port, 3000);
         assert_eq!(ports[0].scope, PortScope::Loopback);
         assert_eq!(ports[0].process, "node");
-        assert_eq!(
-            ports[0].address.as_deref(),
-            Some("127.0.0.1"),
-            "the bound address (FR-L18, #519)"
-        );
+        assert_eq!(ports[0].address.as_deref(), Some("127.0.0.1"), "the bound address (FR-L18, #519)");
     }
 
     // ---- The bound address (FR-L18, #519) ----------------------------------------------------
@@ -693,16 +544,8 @@ mod tests {
         assert_eq!(a("127.0.0.2").as_deref(), Some("127.0.0.2"));
         assert_eq!(a("::1").as_deref(), Some("::1"));
         assert_eq!(a("fd00::2").as_deref(), Some("fd00::2"));
-        assert_eq!(
-            a("::ffff:10.0.0.2").as_deref(),
-            Some("10.0.0.2"),
-            "IPv4-mapped reads as IPv4"
-        );
-        assert_eq!(
-            a("0.0.0.0"),
-            None,
-            "every address: nothing specific to report"
-        );
+        assert_eq!(a("::ffff:10.0.0.2").as_deref(), Some("10.0.0.2"), "IPv4-mapped reads as IPv4");
+        assert_eq!(a("0.0.0.0"), None, "every address: nothing specific to report");
         assert_eq!(a("::"), None);
     }
 
@@ -710,20 +553,11 @@ mod tests {
     fn fr_p7_bound_address_lsof_rows_carry_it_and_two_binds_of_one_port_stay_apart() {
         let owned = HashMap::from([(
             501u32,
-            Owned {
-                owner: PortOwner {
-                    kind: PortOwnerKind::Term,
-                    id: "t".into(),
-                },
-                name: "node".into(),
-            },
+            Owned { owner: PortOwner { kind: PortOwnerKind::Term, id: "t".into() }, name: "node".into() },
         )]);
         let text = "p501\ncnode\nn192.168.0.10:3000\nn10.8.0.5:3000\nn*:8080\nn10.8.0.5:3000\n";
         let ports = from_lsof(parse_lsof(text), &owned);
-        let got: Vec<_> = ports
-            .iter()
-            .map(|p| (p.port, p.scope, p.address.as_deref()))
-            .collect();
+        let got: Vec<_> = ports.iter().map(|p| (p.port, p.scope, p.address.as_deref())).collect();
         assert_eq!(
             got,
             vec![
@@ -740,10 +574,7 @@ mod tests {
             port: 8080,
             scope: PortScope::Any,
             process: "n".into(),
-            owner: PortOwner {
-                kind: PortOwnerKind::Job,
-                id: "j".into(),
-            },
+            owner: PortOwner { kind: PortOwnerKind::Job, id: "j".into() },
             address: None,
         };
         let v = serde_json::to_value(&any).unwrap();
@@ -751,14 +582,7 @@ mod tests {
         // An older node's row (no address) still reads.
         let old: ListeningPort = serde_json::from_value(v).unwrap();
         assert_eq!(old.address, None);
-        let lan = ListeningPort {
-            address: Some("192.168.0.10".into()),
-            scope: PortScope::Lan,
-            ..any
-        };
-        assert_eq!(
-            serde_json::to_value(&lan).unwrap()["address"],
-            "192.168.0.10"
-        );
+        let lan = ListeningPort { address: Some("192.168.0.10".into()), scope: PortScope::Lan, ..any };
+        assert_eq!(serde_json::to_value(&lan).unwrap()["address"], "192.168.0.10");
     }
 }

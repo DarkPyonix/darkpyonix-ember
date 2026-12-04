@@ -36,8 +36,7 @@ pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const BASE_POLICY: &str = include_str!("seatbelt/base_policy.sbpl");
 const NETWORK_POLICY: &str = include_str!("seatbelt/network_policy.sbpl");
 // System libcurl needs this service for TLS (codex-rs `MACOS_SEATBELT_TLS_TRUST_POLICY`).
-const TLS_TRUST_POLICY: &str =
-    "(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))\n";
+const TLS_TRUST_POLICY: &str = "(allow mach-lookup (global-name \"com.apple.TrustEvaluationAgent\"))\n";
 const PREFERENCES_POLICY: &str = include_str!("seatbelt/preferences_policy.sbpl");
 const PLATFORM_DEFAULTS: &str = include_str!("seatbelt/read_only_platform_defaults.sbpl");
 
@@ -100,16 +99,8 @@ pub struct Profile {
 impl Profile {
     /// The argv that runs `command` under this profile.
     pub fn command_argv(&self, command: Vec<String>) -> Vec<String> {
-        let mut argv = vec![
-            SANDBOX_EXEC.to_string(),
-            "-p".to_string(),
-            self.text.clone(),
-        ];
-        argv.extend(
-            self.params
-                .iter()
-                .map(|(key, value)| format!("-D{key}={value}")),
-        );
+        let mut argv = vec![SANDBOX_EXEC.to_string(), "-p".to_string(), self.text.clone()];
+        argv.extend(self.params.iter().map(|(key, value)| format!("-D{key}={value}")));
         argv.push("--".to_string());
         argv.extend(command);
         argv
@@ -118,11 +109,7 @@ impl Profile {
 
 /// Resolve a request's paths on this node. `tmpdir` is the node's `TMPDIR`; a special path that
 /// does not exist here (no `TMPDIR`, no `/tmp`) names nothing and is left out, as Codex leaves it.
-pub fn resolve(
-    request: &Sandbox,
-    cwd: &Path,
-    tmpdir: Option<&Path>,
-) -> Result<Resolved, Unavailable> {
+pub fn resolve(request: &Sandbox, cwd: &Path, tmpdir: Option<&Path>) -> Result<Resolved, Unavailable> {
     let mut minimal = false;
     let mut accesses: BTreeMap<PathBuf, (Access, bool)> = BTreeMap::new();
     let mut write_roots = Vec::new();
@@ -160,32 +147,15 @@ pub fn resolve(
                     )));
                 }
                 let logical = normalize_top_level_alias(&raw);
-                let file = std::fs::symlink_metadata(&logical)
-                    .map(|m| !m.is_dir())
-                    .unwrap_or(false);
+                let file = std::fs::symlink_metadata(&logical).map(|m| !m.is_dir()).unwrap_or(false);
                 write_roots.push(logical.clone());
                 put(&mut accesses, logical, Access::Write, file);
             }
-            Access::Read => put(
-                &mut accesses,
-                canonicalize_existing_prefix(&raw),
-                Access::Read,
-                false,
-            ),
+            Access::Read => put(&mut accesses, canonicalize_existing_prefix(&raw), Access::Read, false),
             Access::Deny => {
                 // Deny both spellings, so neither the logical path nor its target is reachable.
-                put(
-                    &mut accesses,
-                    normalize_top_level_alias(&raw),
-                    Access::Deny,
-                    false,
-                );
-                put(
-                    &mut accesses,
-                    canonicalize_existing_prefix(&raw),
-                    Access::Deny,
-                    false,
-                );
+                put(&mut accesses, normalize_top_level_alias(&raw), Access::Deny, false);
+                put(&mut accesses, canonicalize_existing_prefix(&raw), Access::Deny, false);
             }
         }
     }
@@ -234,12 +204,7 @@ pub fn resolve(
 }
 
 /// Records `access` for `path`; a path named twice keeps the strictest access.
-fn put(
-    accesses: &mut BTreeMap<PathBuf, (Access, bool)>,
-    path: PathBuf,
-    access: Access,
-    file: bool,
-) {
+fn put(accesses: &mut BTreeMap<PathBuf, (Access, bool)>, path: PathBuf, access: Access, file: bool) {
     let slot = accesses.entry(path).or_insert((access, file));
     if strictness(access) > strictness(slot.0) {
         *slot = (access, file);
@@ -268,22 +233,13 @@ fn gitdir_of(dot_git: &Path) -> Option<PathBuf> {
 
 fn checked_absolute(path: &Path) -> Result<PathBuf, Unavailable> {
     if !path.is_absolute() {
-        return Err(refuse(format!(
-            "sandbox path {} is not absolute",
-            path.display()
-        )));
+        return Err(refuse(format!("sandbox path {} is not absolute", path.display())));
     }
     if path.to_str().is_none() {
-        return Err(refuse(format!(
-            "sandbox path {} is not UTF-8",
-            path.display()
-        )));
+        return Err(refuse(format!("sandbox path {} is not UTF-8", path.display())));
     }
     if path.components().any(|c| c == Component::ParentDir) {
-        return Err(refuse(format!(
-            "sandbox path {} contains `..`",
-            path.display()
-        )));
+        return Err(refuse(format!("sandbox path {} contains `..`", path.display())));
     }
     // `components` drops `.` and repeated separators.
     Ok(path.components().collect())
@@ -294,9 +250,7 @@ fn checked_absolute(path: &Path) -> Result<PathBuf, Unavailable> {
 fn nested_symlink_component(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|ancestor| {
-            std::fs::symlink_metadata(ancestor)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false)
+            std::fs::symlink_metadata(ancestor).map(|m| m.file_type().is_symlink()).unwrap_or(false)
                 && ancestor.parent().and_then(Path::parent).is_some()
         })
         .map(Path::to_path_buf)
@@ -305,15 +259,12 @@ fn nested_symlink_component(path: &Path) -> Option<PathBuf> {
 /// `/tmp/x` as `/private/tmp/x` when `/tmp` is a top-level symlink, as Seatbelt sees it.
 fn normalize_top_level_alias(path: &Path) -> PathBuf {
     let mut components = path.components();
-    let (Some(Component::RootDir), Some(Component::Normal(first))) =
-        (components.next(), components.next())
+    let (Some(Component::RootDir), Some(Component::Normal(first))) = (components.next(), components.next())
     else {
         return path.to_path_buf();
     };
     let top = Path::new("/").join(first);
-    let is_link = std::fs::symlink_metadata(&top)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
+    let is_link = std::fs::symlink_metadata(&top).map(|m| m.file_type().is_symlink()).unwrap_or(false);
     if !is_link {
         return path.to_path_buf();
     }
@@ -329,10 +280,7 @@ fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     let mut current = path;
     loop {
         if let Ok(canonical) = std::fs::canonicalize(current) {
-            return missing
-                .iter()
-                .rev()
-                .fold(canonical, |acc, name| acc.join(name));
+            return missing.iter().rev().fold(canonical, |acc, name| acc.join(name));
         }
         match (current.parent(), current.file_name()) {
             (Some(parent), Some(name)) => {
@@ -347,9 +295,7 @@ fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
 /// The glob with its static directory prefix canonicalized, when that changes it (codex-rs
 /// `canonicalize_glob_static_prefix_for_sandbox`).
 fn canonicalize_glob_static_prefix(pattern: &str) -> Option<String> {
-    let first_glob = pattern
-        .char_indices()
-        .find_map(|(i, c)| "*?[]{\\".contains(c).then_some(i));
+    let first_glob = pattern.char_indices().find_map(|(i, c)| "*?[]{\\".contains(c).then_some(i));
     let Some(first_glob) = first_glob else {
         let canonical = canonicalize_existing_prefix(Path::new(pattern));
         let canonical = canonical.to_str()?.to_string();
@@ -388,10 +334,8 @@ pub fn profile(resolved: &Resolved) -> Result<Profile, Unavailable> {
     let writable: Vec<&ResolvedPath> = of(Access::Write).collect();
     let read_only: Vec<&ResolvedPath> = of(Access::Read).collect();
     let root_writable = writable.iter().any(|w| w.path == Path::new("/"));
-    let full_disk_write = root_writable
-        && denied.is_empty()
-        && read_only.is_empty()
-        && resolved.deny_globs.is_empty();
+    let full_disk_write =
+        root_writable && denied.is_empty() && read_only.is_empty() && resolved.deny_globs.is_empty();
 
     // Reads.
     let read_policy = if resolved.read_all {
@@ -399,12 +343,7 @@ pub fn profile(resolved: &Resolved) -> Result<Profile, Unavailable> {
             "; allow read-only file operations\n(allow file-read*)".to_string()
         } else {
             let excluded: Vec<&Path> = denied.iter().map(|d| d.path.as_path()).collect();
-            let rule = access_rule(
-                "file-read*",
-                "READABLE_ROOT",
-                &[(Path::new("/"), false, excluded)],
-                &mut params,
-            )?;
+            let rule = access_rule("file-read*", "READABLE_ROOT", &[(Path::new("/"), false, excluded)], &mut params)?;
             format!("; allow read-only file operations\n{rule}")
         }
     } else {
@@ -413,21 +352,15 @@ pub fn profile(resolved: &Resolved) -> Result<Profile, Unavailable> {
             .iter()
             .filter(|p| p.access != Access::Deny)
             .map(|root| {
-                let excluded = denied
-                    .iter()
-                    .map(|d| d.path.as_path())
-                    .filter(|d| beneath(d, &root.path))
-                    .collect();
+                let excluded =
+                    denied.iter().map(|d| d.path.as_path()).filter(|d| beneath(d, &root.path)).collect();
                 (root.path.as_path(), false, excluded)
             })
             .collect();
         if roots.is_empty() {
             String::new()
         } else {
-            format!(
-                "; allow read-only file operations\n{}",
-                access_rule("file-read*", "READABLE_ROOT", &roots, &mut params)?
-            )
+            format!("; allow read-only file operations\n{}", access_rule("file-read*", "READABLE_ROOT", &roots, &mut params)?)
         }
     };
 
@@ -473,19 +406,12 @@ pub fn profile(resolved: &Resolved) -> Result<Profile, Unavailable> {
     };
 
     let network_policy = if resolved.network {
-        format!(
-            "(allow network-outbound)\n(allow network-inbound)\n{NETWORK_POLICY}{TLS_TRUST_POLICY}"
-        )
+        format!("(allow network-outbound)\n(allow network-inbound)\n{NETWORK_POLICY}{TLS_TRUST_POLICY}")
     } else {
         String::new()
     };
 
-    let mut sections = vec![
-        BASE_POLICY.to_string(),
-        read_policy,
-        write_policy,
-        network_policy,
-    ];
+    let mut sections = vec![BASE_POLICY.to_string(), read_policy, write_policy, network_policy];
     if resolved.read_all {
         sections.push(PREFERENCES_POLICY.to_string());
     }
@@ -517,11 +443,7 @@ pub fn profile(resolved: &Resolved) -> Result<Profile, Unavailable> {
         sections.push("(deny system-fcntl (fcntl-command 80 110))".to_string());
     }
 
-    let text = sections
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = sections.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     Ok(Profile { text, params })
 }
 
@@ -551,12 +473,8 @@ fn access_rule(
             let excluded_key = format!("{key}_EXCLUDED_{excluded_index}");
             params.push((excluded_key.clone(), path_str(path)?));
             // The literal also closes the first creation of the excluded path itself.
-            parts.push(format!(
-                "(require-not (literal (param \"{excluded_key}\")))"
-            ));
-            parts.push(format!(
-                "(require-not (subpath (param \"{excluded_key}\")))"
-            ));
+            parts.push(format!("(require-not (literal (param \"{excluded_key}\")))"));
+            parts.push(format!("(require-not (subpath (param \"{excluded_key}\")))"));
         }
         components.push(format!("(require-all {} )", parts.join(" ")));
     }
@@ -576,11 +494,8 @@ fn glob_deny_policy(globs: &[String]) -> Result<String, Unavailable> {
         let global_literal_basename = pattern.strip_prefix("/**/").map_or(false, |name| {
             !matches!(name, "" | "." | "..") && !name.chars().any(|c| "/*?[]{}\\".contains(c))
         });
-        let mut regex = glob_regex(pattern, true).ok_or_else(|| {
-            refuse(format!(
-                "deny glob {pattern:?} cannot be turned into a Seatbelt regex"
-            ))
-        })?;
+        let mut regex = glob_regex(pattern, true)
+            .ok_or_else(|| refuse(format!("deny glob {pattern:?} cannot be turned into a Seatbelt regex")))?;
         if global_literal_basename {
             // Also protect what is below a matching directory.
             regex.pop();
@@ -717,27 +632,16 @@ mod tests {
     use crate::sandbox::SandboxPath;
 
     fn path(p: &str, access: Access) -> ResolvedPath {
-        ResolvedPath {
-            path: PathBuf::from(p),
-            access,
-            file: false,
-        }
+        ResolvedPath { path: PathBuf::from(p), access, file: false }
     }
 
     fn param<'a>(profile: &'a Profile, key: &str) -> Option<&'a str> {
-        profile
-            .params
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+        profile.params.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
     }
 
     /// The profile text after Codex's base policy: the rules this module adds.
     fn added(profile: &Profile) -> &str {
-        profile
-            .text
-            .strip_prefix(BASE_POLICY)
-            .expect("the profile starts with Codex's base policy")
+        profile.text.strip_prefix(BASE_POLICY).expect("the profile starts with Codex's base policy")
     }
 
     #[test]
@@ -745,16 +649,9 @@ mod tests {
         let p = profile(&Resolved::default()).unwrap();
         assert!(p.text.starts_with(BASE_POLICY));
         assert!(BASE_POLICY.contains("(deny default)"));
-        assert!(
-            BASE_POLICY.contains("rust-v0.167.0"),
-            "the copied policy names its source"
-        );
-        assert!(p
-            .text
-            .contains("(deny mach-lookup (xpc-service-name-prefix \"\"))"));
-        assert!(p
-            .text
-            .contains("(deny system-fcntl (fcntl-command 80 110))"));
+        assert!(BASE_POLICY.contains("rust-v0.167.0"), "the copied policy names its source");
+        assert!(p.text.contains("(deny mach-lookup (xpc-service-name-prefix \"\"))"));
+        assert!(p.text.contains("(deny system-fcntl (fcntl-command 80 110))"));
     }
 
     #[test]
@@ -767,10 +664,7 @@ mod tests {
         let p = profile(&r).unwrap();
         let rules = added(&p);
         assert_eq!(rules.matches("(allow file-write*").count(), 1, "{rules}");
-        assert!(
-            rules.contains("(allow file-write*\n(subpath (param \"WRITABLE_ROOT_0\"))\n)"),
-            "{rules}"
-        );
+        assert!(rules.contains("(allow file-write*\n(subpath (param \"WRITABLE_ROOT_0\"))\n)"), "{rules}");
         assert!(!rules.contains(r#"(regex #"^/")"#));
         assert_eq!(param(&p, "WRITABLE_ROOT_0"), Some("/work"));
         assert!(rules.contains(
@@ -782,10 +676,7 @@ mod tests {
 
     #[test]
     fn fr_x9l_macos_no_write_entry_means_no_write_allow() {
-        let r = Resolved {
-            read_all: true,
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, ..Resolved::default() };
         let p = profile(&r).unwrap();
         assert!(!added(&p).contains("(allow file-write*"));
     }
@@ -793,11 +684,7 @@ mod tests {
     #[test]
     fn fr_x9l_macos_writable_file_is_a_literal() {
         let r = Resolved {
-            paths: vec![ResolvedPath {
-                path: PathBuf::from("/work/a.txt"),
-                access: Access::Write,
-                file: true,
-            }],
+            paths: vec![ResolvedPath { path: PathBuf::from("/work/a.txt"), access: Access::Write, file: true }],
             ..Resolved::default()
         };
         let p = profile(&r).unwrap();
@@ -806,11 +693,7 @@ mod tests {
 
     #[test]
     fn fr_x9l_macos_root_write_without_carve_outs_is_full_disk_write() {
-        let r = Resolved {
-            read_all: true,
-            paths: vec![path("/", Access::Write)],
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, paths: vec![path("/", Access::Write)], ..Resolved::default() };
         let p = profile(&r).unwrap();
         let rules = added(&p);
         assert!(rules.contains(r#"(allow file-write* (regex #"^/"))"#));
@@ -821,22 +704,16 @@ mod tests {
     fn fr_x9l_macos_read_entry_inside_write_entry_stays_read_only() {
         let r = Resolved {
             read_all: true,
-            paths: vec![
-                path("/work", Access::Write),
-                path("/work/.git", Access::Read),
-            ],
+            paths: vec![path("/work", Access::Write), path("/work/.git", Access::Read)],
             ..Resolved::default()
         };
         let p = profile(&r).unwrap();
         let rules = added(&p);
-        assert!(
-            rules.contains(
-                "(require-all (subpath (param \"WRITABLE_ROOT_0\")) \
+        assert!(rules.contains(
+            "(require-all (subpath (param \"WRITABLE_ROOT_0\")) \
              (require-not (literal (param \"WRITABLE_ROOT_0_EXCLUDED_0\"))) \
              (require-not (subpath (param \"WRITABLE_ROOT_0_EXCLUDED_0\"))) )"
-            ),
-            "{rules}"
-        );
+        ), "{rules}");
         assert_eq!(param(&p, "WRITABLE_ROOT_0_EXCLUDED_0"), Some("/work/.git"));
         // Renaming /work would move .git past its carve-out.
         assert_eq!(param(&p, "PROTECTED_ANCESTOR_0"), Some("/work"));
@@ -864,47 +741,27 @@ mod tests {
             .find("(deny file-read* file-write* (literal (param \"DENIED_ROOT_0\")) (subpath (param \"DENIED_ROOT_0\")))")
             .expect("the denied path has its own deny rule");
         let last_allow = rules.rfind("(allow ").unwrap();
-        assert!(
-            deny > last_allow,
-            "the deny comes after every allow, platform defaults included"
-        );
+        assert!(deny > last_allow, "the deny comes after every allow, platform defaults included");
         assert_eq!(param(&p, "DENIED_ROOT_0"), Some("/work/secret"));
         // The writable and readable roots also carve the denied path out.
-        assert_eq!(
-            param(&p, "WRITABLE_ROOT_0_EXCLUDED_0"),
-            Some("/work/secret")
-        );
-        assert_eq!(
-            param(&p, "READABLE_ROOT_0_EXCLUDED_0"),
-            Some("/work/secret")
-        );
+        assert_eq!(param(&p, "WRITABLE_ROOT_0_EXCLUDED_0"), Some("/work/secret"));
+        assert_eq!(param(&p, "READABLE_ROOT_0_EXCLUDED_0"), Some("/work/secret"));
     }
 
     #[test]
     fn fr_x9l_macos_deny_entry_is_carved_out_of_read_all() {
-        let r = Resolved {
-            read_all: true,
-            paths: vec![path("/home/u/.ssh", Access::Deny)],
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, paths: vec![path("/home/u/.ssh", Access::Deny)], ..Resolved::default() };
         let p = profile(&r).unwrap();
         let rules = added(&p);
         assert!(!rules.contains("(allow file-read*)"));
         assert_eq!(param(&p, "READABLE_ROOT_0"), Some("/"));
-        assert_eq!(
-            param(&p, "READABLE_ROOT_0_EXCLUDED_0"),
-            Some("/home/u/.ssh")
-        );
+        assert_eq!(param(&p, "READABLE_ROOT_0_EXCLUDED_0"), Some("/home/u/.ssh"));
         assert_eq!(param(&p, "DENIED_ROOT_0"), Some("/home/u/.ssh"));
     }
 
     #[test]
     fn fr_x9l_macos_network_off_allows_no_network() {
-        let r = Resolved {
-            read_all: true,
-            network: false,
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, network: false, ..Resolved::default() };
         let p = profile(&r).unwrap();
         let rules = added(&p);
         assert!(!rules.contains("(allow network"), "{rules}");
@@ -914,11 +771,7 @@ mod tests {
 
     #[test]
     fn fr_x9l_macos_network_on_allows_network() {
-        let r = Resolved {
-            read_all: true,
-            network: true,
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, network: true, ..Resolved::default() };
         let p = profile(&r).unwrap();
         let rules = added(&p);
         assert!(rules.contains("(allow network-outbound)\n(allow network-inbound)\n"));
@@ -928,100 +781,55 @@ mod tests {
 
     #[test]
     fn fr_x9l_macos_minimal_adds_read_only_platform_defaults() {
-        let with = profile(&Resolved {
-            minimal: true,
-            ..Resolved::default()
-        })
-        .unwrap();
+        let with = profile(&Resolved { minimal: true, ..Resolved::default() }).unwrap();
         assert!(added(&with).contains(PLATFORM_DEFAULTS));
         assert!(added(&with).contains("(allow file-read* (subpath \"/Applications\"))"));
         let without = profile(&Resolved::default()).unwrap();
         assert!(!added(&without).contains("(subpath \"/usr/lib\")"));
         // Under read_all the defaults add nothing, so Codex leaves them out.
-        let read_all = profile(&Resolved {
-            minimal: true,
-            read_all: true,
-            ..Resolved::default()
-        })
-        .unwrap();
+        let read_all = profile(&Resolved { minimal: true, read_all: true, ..Resolved::default() }).unwrap();
         assert!(!added(&read_all).contains(PLATFORM_DEFAULTS));
         assert!(added(&read_all).contains(PREFERENCES_POLICY));
     }
 
     #[test]
     fn fr_x9l_macos_deny_glob_becomes_anchored_read_and_write_denies() {
-        let r = Resolved {
-            read_all: true,
-            deny_globs: vec!["/work/**/*.env".into()],
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, deny_globs: vec!["/work/**/*.env".into()], ..Resolved::default() };
         let rules = profile(&r).unwrap().text;
-        assert!(
-            rules.contains(r#"(deny file-read* (regex #"^/work/(.*/)?[^/]*\.env$"))"#),
-            "{rules}"
-        );
+        assert!(rules.contains(r#"(deny file-read* (regex #"^/work/(.*/)?[^/]*\.env$"))"#), "{rules}");
         assert!(rules.contains(r#"(deny file-write* (regex #"^/work/(.*/)?[^/]*\.env$"))"#));
-        assert!(rules.contains(
-            r#"(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"^/work$")))"#
-        ));
+        assert!(rules.contains(r#"(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"^/work$")))"#));
         let deny = rules.find(r#"(deny file-read* (regex"#).unwrap();
         assert!(deny > rules.rfind("(allow ").unwrap());
     }
 
     #[test]
     fn fr_x9l_macos_global_basename_glob_covers_descendants() {
-        let r = Resolved {
-            read_all: true,
-            deny_globs: vec!["/**/.env".into()],
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, deny_globs: vec!["/**/.env".into()], ..Resolved::default() };
         let rules = profile(&r).unwrap().text;
-        assert!(
-            rules.contains(r#"(deny file-read* (regex #"^/(.*/)?\.env(/.*)?$"))"#),
-            "{rules}"
-        );
-        assert!(
-            !rules.contains("(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex")
-        );
+        assert!(rules.contains(r#"(deny file-read* (regex #"^/(.*/)?\.env(/.*)?$"))"#), "{rules}");
+        assert!(!rules.contains("(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex"));
     }
 
     #[test]
     fn fr_x9l_macos_glob_regex_matches_codex() {
         // The expectations of codex-rs seatbelt_tests.rs at rust-v0.167.0.
-        assert_eq!(
-            glob_regex("/tmp/repo/**/*.env", true).as_deref(),
-            Some(r"^/tmp/repo/(.*/)?[^/]*\.env$")
-        );
+        assert_eq!(glob_regex("/tmp/repo/**/*.env", true).as_deref(), Some(r"^/tmp/repo/(.*/)?[^/]*\.env$"));
         assert_eq!(
             glob_regex("/tmp/repo/*/file[0-9]?.txt", true).as_deref(),
             Some(r"^/tmp/repo/[^/]*/file[0-9][^/]\.txt$")
         );
-        assert_eq!(
-            glob_regex("/tmp/repo/{.env,secrets.yml}", true).as_deref(),
-            Some(r"^/tmp/repo/(\.env|secrets\.yml)$")
-        );
-        assert_eq!(
-            glob_regex("/tmp/repo/{private", false).as_deref(),
-            Some(r"^/tmp/repo/(private)$")
-        );
-        assert_eq!(
-            glob_regex(r"/tmp/repo/config\?.env", true).as_deref(),
-            Some(r"^/tmp/repo/config\?\.env(/.*)?$")
-        );
-        assert_eq!(
-            glob_regex("/tmp/repo/[*.env", true).as_deref(),
-            Some(r"^/tmp/repo/\[[^/]*\.env$")
-        );
+        assert_eq!(glob_regex("/tmp/repo/{.env,secrets.yml}", true).as_deref(), Some(r"^/tmp/repo/(\.env|secrets\.yml)$"));
+        assert_eq!(glob_regex("/tmp/repo/{private", false).as_deref(), Some(r"^/tmp/repo/(private)$"));
+        assert_eq!(glob_regex(r"/tmp/repo/config\?.env", true).as_deref(), Some(r"^/tmp/repo/config\?\.env(/.*)?$"));
+        assert_eq!(glob_regex("/tmp/repo/[*.env", true).as_deref(), Some(r"^/tmp/repo/\[[^/]*\.env$"));
         assert_eq!(glob_regex("", true), None);
     }
 
     #[test]
     fn fr_x9l_macos_glob_a_regex_cannot_carry_is_refused() {
         for bad in ["/work/\"*.env", "/work/a\nb"] {
-            let r = Resolved {
-                deny_globs: vec![bad.to_string()],
-                ..Resolved::default()
-            };
+            let r = Resolved { deny_globs: vec![bad.to_string()], ..Resolved::default() };
             assert!(profile(&r).is_err(), "{bad:?} must be refused, not dropped");
         }
     }
@@ -1031,10 +839,7 @@ mod tests {
         let cwd = Path::new("/");
         for p in ["work", "/work/../etc"] {
             let request = Sandbox {
-                paths: vec![SandboxPath {
-                    target: Target::Path(PathBuf::from(p)),
-                    access: Access::Write,
-                }],
+                paths: vec![SandboxPath { target: Target::Path(PathBuf::from(p)), access: Access::Write }],
                 ..Sandbox::default()
             };
             assert!(resolve(&request, cwd, None).is_err(), "{p}");
@@ -1045,27 +850,14 @@ mod tests {
     fn fr_x9l_macos_same_path_takes_the_strictest_access() {
         let dir = crate::test_support::ScratchSocketDir::new();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        let entry = |access| SandboxPath {
-            target: Target::Path(root.join("x")),
-            access,
-        };
+        let entry = |access| SandboxPath { target: Target::Path(root.join("x")), access };
         let request = Sandbox {
             paths: vec![entry(Access::Write), entry(Access::Read)],
             ..Sandbox::default()
         };
         let resolved = resolve(&request, &root, None).unwrap();
-        assert_eq!(
-            resolved.paths,
-            vec![ResolvedPath {
-                path: root.join("x"),
-                access: Access::Read,
-                file: false
-            }]
-        );
-        let request = Sandbox {
-            paths: vec![entry(Access::Read), entry(Access::Deny)],
-            ..Sandbox::default()
-        };
+        assert_eq!(resolved.paths, vec![ResolvedPath { path: root.join("x"), access: Access::Read, file: false }]);
+        let request = Sandbox { paths: vec![entry(Access::Read), entry(Access::Deny)], ..Sandbox::default() };
         let resolved = resolve(&request, &root, None).unwrap();
         assert!(resolved.paths.iter().all(|p| p.access == Access::Deny));
     }
@@ -1076,27 +868,14 @@ mod tests {
         let tmpdir = std::fs::canonicalize(dir.path()).unwrap();
         let request = Sandbox {
             paths: vec![
-                SandboxPath {
-                    target: Target::Tmpdir,
-                    access: Access::Write,
-                },
-                SandboxPath {
-                    target: Target::Minimal,
-                    access: Access::Read,
-                },
+                SandboxPath { target: Target::Tmpdir, access: Access::Write },
+                SandboxPath { target: Target::Minimal, access: Access::Read },
             ],
             ..Sandbox::default()
         };
         let resolved = resolve(&request, Path::new("/"), Some(tmpdir.as_path())).unwrap();
         assert!(resolved.minimal);
-        assert_eq!(
-            resolved.paths,
-            vec![ResolvedPath {
-                path: tmpdir.clone(),
-                access: Access::Write,
-                file: false
-            }]
-        );
+        assert_eq!(resolved.paths, vec![ResolvedPath { path: tmpdir.clone(), access: Access::Write, file: false }]);
         // Without a TMPDIR the entry names nothing.
         let resolved = resolve(&request, Path::new("/"), None).unwrap();
         assert!(resolved.paths.is_empty());
@@ -1104,15 +883,9 @@ mod tests {
 
     #[test]
     fn fr_x9l_macos_relative_glob_is_taken_against_the_cwd() {
-        let request = Sandbox {
-            deny_read_globs: vec!["**/*.pem".into()],
-            ..Sandbox::default()
-        };
+        let request = Sandbox { deny_read_globs: vec!["**/*.pem".into()], ..Sandbox::default() };
         let resolved = resolve(&request, Path::new("/no-such-dir-ember"), None).unwrap();
-        assert_eq!(
-            resolved.deny_globs,
-            vec!["/no-such-dir-ember/**/*.pem".to_string()]
-        );
+        assert_eq!(resolved.deny_globs, vec!["/no-such-dir-ember/**/*.pem".to_string()]);
     }
 
     #[test]
@@ -1128,38 +901,22 @@ mod tests {
         let sandbox = Sandbox {
             read_all: true,
             paths: vec![
-                SandboxPath {
-                    target: Target::Path(worktree.clone()),
-                    access: Access::Write,
-                },
-                SandboxPath {
-                    target: Target::Path(worktree.join(".git")),
-                    access: Access::Read,
-                },
+                SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write },
+                SandboxPath { target: Target::Path(worktree.join(".git")), access: Access::Read },
             ],
             ..Sandbox::default()
         };
         let resolved = resolve(&sandbox, &worktree, None).unwrap();
         assert!(
-            resolved.paths.contains(&ResolvedPath {
-                path: gitdir.clone(),
-                access: Access::Read,
-                file: false
-            }),
+            resolved.paths.contains(&ResolvedPath { path: gitdir.clone(), access: Access::Read, file: false }),
             "{:?}",
             resolved.paths
         );
         // Inside another writable root (the main checkout), the gitdir is carved out of it.
         let sandbox = Sandbox {
             paths: vec![
-                SandboxPath {
-                    target: Target::Path(root.join("main")),
-                    access: Access::Write,
-                },
-                SandboxPath {
-                    target: Target::Path(worktree.clone()),
-                    access: Access::Write,
-                },
+                SandboxPath { target: Target::Path(root.join("main")), access: Access::Write },
+                SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write },
             ],
             ..Sandbox::default()
         };
@@ -1167,23 +924,15 @@ mod tests {
         let p = profile(&resolved).unwrap();
         let gitdir = gitdir.to_str().unwrap();
         assert!(
-            p.params.iter().any(|(k, v)| k.starts_with("WRITABLE_ROOT_")
-                && k.contains("_EXCLUDED_")
-                && v == gitdir),
+            p.params.iter().any(|(k, v)| k.starts_with("WRITABLE_ROOT_") && k.contains("_EXCLUDED_") && v == gitdir),
             "{:?}",
             p.params
         );
         // A sandbox that names the gitdir itself keeps its own access.
         let sandbox = Sandbox {
             paths: vec![
-                SandboxPath {
-                    target: Target::Path(worktree.clone()),
-                    access: Access::Write,
-                },
-                SandboxPath {
-                    target: Target::Path(PathBuf::from(gitdir)),
-                    access: Access::Write,
-                },
+                SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write },
+                SandboxPath { target: Target::Path(PathBuf::from(gitdir)), access: Access::Write },
             ],
             ..Sandbox::default()
         };
@@ -1192,10 +941,7 @@ mod tests {
         // A `.git` folder or a file without a pointer adds nothing.
         std::fs::write(worktree.join(".git"), "not a pointer").unwrap();
         let sandbox = Sandbox {
-            paths: vec![SandboxPath {
-                target: Target::Path(worktree.clone()),
-                access: Access::Write,
-            }],
+            paths: vec![SandboxPath { target: Target::Path(worktree.clone()), access: Access::Write }],
             ..Sandbox::default()
         };
         assert_eq!(resolve(&sandbox, &worktree, None).unwrap().paths.len(), 1);
@@ -1209,10 +955,7 @@ mod tests {
         std::fs::create_dir(root.join("real")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         let request = Sandbox {
-            paths: vec![SandboxPath {
-                target: Target::Path(root.join("link")),
-                access: Access::Write,
-            }],
+            paths: vec![SandboxPath { target: Target::Path(root.join("link")), access: Access::Write }],
             ..Sandbox::default()
         };
         let refusal = resolve(&request, &root, None).unwrap_err();
@@ -1221,21 +964,14 @@ mod tests {
 
     #[test]
     fn fr_x9l_macos_argv_runs_usr_bin_sandbox_exec_with_params() {
-        let r = Resolved {
-            read_all: true,
-            paths: vec![path("/work", Access::Write)],
-            ..Resolved::default()
-        };
+        let r = Resolved { read_all: true, paths: vec![path("/work", Access::Write)], ..Resolved::default() };
         let p = profile(&r).unwrap();
         let argv = p.command_argv(vec!["/bin/echo".into(), "hi".into()]);
         assert_eq!(argv[0], "/usr/bin/sandbox-exec");
         assert_eq!(argv[1], "-p");
         assert_eq!(argv[2], p.text);
         assert_eq!(argv[3], "-DWRITABLE_ROOT_0=/work");
-        assert_eq!(
-            &argv[argv.len() - 3..],
-            &["--".to_string(), "/bin/echo".into(), "hi".into()]
-        );
+        assert_eq!(&argv[argv.len() - 3..], &["--".to_string(), "/bin/echo".into(), "hi".into()]);
     }
 
     #[test]
@@ -1246,17 +982,9 @@ mod tests {
             env: BTreeMap::new(),
             env_clear: false,
         };
-        let sandbox = Sandbox {
-            read_all: true,
-            ..Sandbox::default()
-        };
-        assert_eq!(
-            Seatbelt.wrap(&sandbox, &mut command),
-            Ok(Mechanism::MacosSeatbelt)
-        );
-        let Program::Argv(argv) = &command.program else {
-            panic!("the command is an argv now")
-        };
+        let sandbox = Sandbox { read_all: true, ..Sandbox::default() };
+        assert_eq!(Seatbelt.wrap(&sandbox, &mut command), Ok(Mechanism::MacosSeatbelt));
+        let Program::Argv(argv) = &command.program else { panic!("the command is an argv now") };
         assert_eq!(argv[0], SANDBOX_EXEC);
         assert!(argv[2].contains("(deny default)"));
         let shell = crate::exec::argv(&Program::Shell("echo hi".into())).unwrap();
@@ -1273,10 +1001,7 @@ mod tests {
             env: BTreeMap::new(),
             env_clear: false,
         };
-        let sandbox = Sandbox {
-            deny_read_globs: vec!["/a/\"b".into()],
-            ..Sandbox::default()
-        };
+        let sandbox = Sandbox { deny_read_globs: vec!["/a/\"b".into()], ..Sandbox::default() };
         assert!(Seatbelt.wrap(&sandbox, &mut command).is_err());
         assert_eq!(command.program, Program::Argv(vec!["/bin/ls".into()]));
     }
@@ -1290,16 +1015,8 @@ mod tests {
 
         fn run(request: &Sandbox, cwd: &Path, script: &str) -> std::process::Output {
             let resolved = resolve(request, cwd, None).unwrap();
-            let argv = profile(&resolved).unwrap().command_argv(vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                script.into(),
-            ]);
-            Command::new(&argv[0])
-                .args(&argv[1..])
-                .current_dir(cwd)
-                .output()
-                .unwrap()
+            let argv = profile(&resolved).unwrap().command_argv(vec!["/bin/sh".into(), "-c".into(), script.into()]);
+            Command::new(&argv[0]).args(&argv[1..]).current_dir(cwd).output().unwrap()
         }
 
         #[test]
@@ -1310,14 +1027,8 @@ mod tests {
                 env: Default::default(),
                 env_clear: false,
             };
-            let sandbox = Sandbox {
-                read_all: true,
-                ..Sandbox::default()
-            };
-            assert_eq!(
-                crate::sandbox::enforcer().wrap(&sandbox, &mut command),
-                Ok(Mechanism::MacosSeatbelt)
-            );
+            let sandbox = Sandbox { read_all: true, ..Sandbox::default() };
+            assert_eq!(crate::sandbox::enforcer().wrap(&sandbox, &mut command), Ok(Mechanism::MacosSeatbelt));
         }
 
         #[test]
@@ -1332,44 +1043,21 @@ mod tests {
             let request = Sandbox {
                 read_all: true,
                 paths: vec![
-                    SandboxPath {
-                        target: Target::Path(work.clone()),
-                        access: Access::Write,
-                    },
-                    SandboxPath {
-                        target: Target::Path(work.join("ro")),
-                        access: Access::Read,
-                    },
-                    SandboxPath {
-                        target: Target::Path(work.join("secret")),
-                        access: Access::Deny,
-                    },
+                    SandboxPath { target: Target::Path(work.clone()), access: Access::Write },
+                    SandboxPath { target: Target::Path(work.join("ro")), access: Access::Read },
+                    SandboxPath { target: Target::Path(work.join("secret")), access: Access::Deny },
                 ],
                 network: false,
                 deny_read_globs: vec![format!("{}/**/*.env", work.display())],
             };
 
             let ok = run(&request, &work, "echo ok > allowed.txt");
-            assert!(
-                ok.status.success(),
-                "allowed write failed: {}",
-                String::from_utf8_lossy(&ok.stderr)
-            );
-            assert_eq!(
-                std::fs::read_to_string(work.join("allowed.txt")).unwrap(),
-                "ok\n"
-            );
+            assert!(ok.status.success(), "allowed write failed: {}", String::from_utf8_lossy(&ok.stderr));
+            assert_eq!(std::fs::read_to_string(work.join("allowed.txt")).unwrap(), "ok\n");
 
-            let outside = run(
-                &request,
-                &work,
-                &format!("echo x > {}", root.join("outside.txt").display()),
-            );
+            let outside = run(&request, &work, &format!("echo x > {}", root.join("outside.txt").display()));
             assert!(!outside.status.success());
-            assert!(
-                !root.join("outside.txt").exists(),
-                "a write outside the writable root went through"
-            );
+            assert!(!root.join("outside.txt").exists(), "a write outside the writable root went through");
 
             let read_only = run(&request, &work, "echo x > ro/new.txt");
             assert!(!read_only.status.success());
@@ -1391,26 +1079,11 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let script = format!("/usr/bin/nc -z 127.0.0.1 {port}");
-            let off = Sandbox {
-                read_all: true,
-                network: false,
-                ..Sandbox::default()
-            };
-            assert!(
-                !run(&off, &root, &script).status.success(),
-                "a connection went out with the network off"
-            );
-            let on = Sandbox {
-                read_all: true,
-                network: true,
-                ..Sandbox::default()
-            };
+            let off = Sandbox { read_all: true, network: false, ..Sandbox::default() };
+            assert!(!run(&off, &root, &script).status.success(), "a connection went out with the network off");
+            let on = Sandbox { read_all: true, network: true, ..Sandbox::default() };
             let out = run(&on, &root, &script);
-            assert!(
-                out.status.success(),
-                "network on: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            assert!(out.status.success(), "network on: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
 }

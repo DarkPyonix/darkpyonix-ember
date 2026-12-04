@@ -67,41 +67,16 @@ mod tests {
         assert_eq!(current(), CURRENT);
         assert_eq!(CURRENT.is_macos(), cfg!(target_os = "macos"));
         assert_eq!(CURRENT.is_windows(), cfg!(target_os = "windows"));
-        assert_eq!(
-            CURRENT.is_linux(),
-            cfg!(all(target_os = "linux", not(target_os = "android")))
-        );
-        assert_eq!(
-            CURRENT.is_mobile(),
-            cfg!(any(target_os = "android", target_os = "ios"))
-        );
+        assert_eq!(CURRENT.is_linux(), cfg!(all(target_os = "linux", not(target_os = "android"))));
+        assert_eq!(CURRENT.is_mobile(), cfg!(any(target_os = "android", target_os = "ios")));
     }
 
     #[test]
     fn fr_d3_each_os_answers_exactly_its_own_questions() {
-        let all = [
-            Os::MacOs,
-            Os::Ios,
-            Os::Windows,
-            Os::Linux,
-            Os::Android,
-            Os::Other,
-        ];
-        assert_eq!(
-            all.iter().filter(|o| o.is_macos()).collect::<Vec<_>>(),
-            [&Os::MacOs]
-        );
-        assert_eq!(
-            all.iter().filter(|o| o.is_windows()).collect::<Vec<_>>(),
-            [&Os::Windows]
-        );
-        assert_eq!(
-            all.iter().filter(|o| o.is_linux()).collect::<Vec<_>>(),
-            [&Os::Linux]
-        );
-        assert_eq!(
-            all.iter().filter(|o| o.is_mobile()).collect::<Vec<_>>(),
-            [&Os::Ios, &Os::Android]
-        );
+        let all = [Os::MacOs, Os::Ios, Os::Windows, Os::Linux, Os::Android, Os::Other];
+        assert_eq!(all.iter().filter(|o| o.is_macos()).collect::<Vec<_>>(), [&Os::MacOs]);
+        assert_eq!(all.iter().filter(|o| o.is_windows()).collect::<Vec<_>>(), [&Os::Windows]);
+        assert_eq!(all.iter().filter(|o| o.is_linux()).collect::<Vec<_>>(), [&Os::Linux]);
+        assert_eq!(all.iter().filter(|o| o.is_mobile()).collect::<Vec<_>>(), [&Os::Ios, &Os::Android]);
     }
 }

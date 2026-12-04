@@ -13,9 +13,7 @@ pub struct Keychain {
 
 impl Keychain {
     pub fn new(service: impl Into<String>) -> Self {
-        Keychain {
-            service: service.into(),
-        }
+        Keychain { service: service.into() }
     }
 
     /// The service name the entries are stored under.

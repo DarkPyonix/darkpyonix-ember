@@ -36,10 +36,7 @@ mod tests {
     fn fr_d3_each_os_has_its_url_handler_and_the_url_is_one_argument() {
         let link = "jetbrains-gateway://connect#a=1&b=2";
         assert_eq!(command_for(Os::MacOs, link), ["open", link]);
-        assert_eq!(
-            command_for(Os::Windows, link),
-            ["rundll32", "url.dll,FileProtocolHandler", link]
-        );
+        assert_eq!(command_for(Os::Windows, link), ["rundll32", "url.dll,FileProtocolHandler", link]);
         assert_eq!(command_for(Os::Linux, link), ["xdg-open", link]);
         assert_eq!(command_for(Os::Other, link), ["xdg-open", link]);
         assert_eq!(command("u"), command_for(os::current(), "u"));

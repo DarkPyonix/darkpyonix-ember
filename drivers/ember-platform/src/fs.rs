@@ -12,11 +12,7 @@ use sha2::{Digest, Sha256};
 
 /// Modification time in milliseconds since the Unix epoch.
 pub fn mtime_ms(m: &Metadata) -> Option<u64> {
-    m.modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis() as u64)
+    m.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
 
 /// SHA-256 of the file at `path`, as lowercase hex.
@@ -99,19 +95,13 @@ mod tests {
         let p = dir.path().join("f");
         std::fs::write(&p, b"hello").unwrap();
         assert_eq!(sha256_file(&p).unwrap(), sha256_bytes(b"hello"));
-        assert_eq!(
-            sha256_reader(&mut &b"hello"[..]).unwrap(),
-            sha256_bytes(b"hello")
-        );
+        assert_eq!(sha256_reader(&mut &b"hello"[..]).unwrap(), sha256_bytes(b"hello"));
     }
 
     #[test]
     fn errno_names_are_portable() {
         assert_eq!(errno_name(libc::ENOENT), Some("ENOENT"));
-        assert_eq!(
-            io_errno(&io::Error::from(io::ErrorKind::NotFound)),
-            Some("ENOENT")
-        );
+        assert_eq!(io_errno(&io::Error::from(io::ErrorKind::NotFound)), Some("ENOENT"));
         assert_eq!(io_errno(&io::Error::other("x")), None);
     }
 }

@@ -102,11 +102,7 @@ mod backend {
                 Source::Dir(dir) => UpdateManager::new(sources::FileSource::new(dir), None, None),
             }
             .map_err(|e| e.to_string())?;
-            Ok(Inner {
-                um,
-                found: Mutex::new(None),
-                ready: Mutex::new(None),
-            })
+            Ok(Inner { um, found: Mutex::new(None), ready: Mutex::new(None) })
         }
 
         pub fn check(&self) -> Result<Check, String> {
@@ -134,9 +130,7 @@ mod backend {
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .ok_or_else(|| "내려받을 새 버전이 없습니다".to_string())?;
-            self.um
-                .download_updates(&info, None)
-                .map_err(|e| e.to_string())?;
+            self.um.download_updates(&info, None).map_err(|e| e.to_string())?;
             *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.TargetFullRelease);
             Ok(())
         }
@@ -148,9 +142,7 @@ mod backend {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .ok_or_else(|| "적용할 새 버전이 없습니다".to_string())?;
-            self.um
-                .apply_updates_and_restart(&asset)
-                .map_err(|e| e.to_string())
+            self.um.apply_updates_and_restart(&asset).map_err(|e| e.to_string())
         }
     }
 }
@@ -191,9 +183,7 @@ mod tests {
     #[test]
     fn nfr_r2_an_uninstalled_build_has_no_installer() {
         let dir = tempfile::tempdir().unwrap();
-        let err = Installer::open(&Source::Dir(dir.path().to_path_buf()))
-            .err()
-            .expect("not installed");
+        let err = Installer::open(&Source::Dir(dir.path().to_path_buf())).err().expect("not installed");
         assert!(!err.is_empty());
         if crate::os::current().is_mobile() {
             assert_eq!(err, NOT_ON_THIS_PLATFORM);

@@ -906,15 +906,27 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    installer of its own. The node pins the OSE release in `OSE_RELEASE`
    (`ember-units/ember-node/src/editor_manager.rs`, equal to `ose-v` + `.github/scripts/ose/VERSION`)
    and has its manager install it with `darkpyonix editor install --runtime ose --release
-   <OSE_RELEASE>` when the editor settings apply (`FR-W7a`). The manager downloads
+   <OSE_RELEASE>` when the editor settings apply (`FR-W7a`) and, *[leader, 2026-12-05,
+   `INTENT.md` D64]* on first start: when the node starts and its manager's `GET /api/editor`
+   does not list `ose`, the node runs that install once, also when no editor settings were ever
+   sent, before it applies kept settings again (one install at a time, so the two never install
+   twice). The manager downloads
    `dpx-ose-<version>-<target>.tar.gz` and `SHA256SUMS` of that release and refuses an archive they
    do not match (darkpyonix-core SPEC, `darkpyonix editor install`). When the manager answers that
    the OSE runtime is not installed (its 409), the node's `ose_not_installed` refusal, and with it
    the Ember target's `reason` and the extension routes' 503, says `OSE is not installed on this
    computer`, the manager's text, and the step `darkpyonix editor install --runtime ose --release
-   <OSE_RELEASE>`. Rejected: putting OSE inside the server archive (about 100 MB on every server
+   <OSE_RELEASE>`. The state of the first-start install is reported there too, where the editor
+   target status is shown: while it runs the refusal says `OSE is being installed on this
+   computer`; once it succeeds the Ember target is available; when it fails the refusal adds
+   `the install at start failed: <reason>` and keeps the explicit command, which is the retry (a
+   failed install is not retried by itself). Rejected: putting OSE inside the server archive (about 100 MB on every server
    download, and an OSE rebuild tied to an Ember release). Test
-   `fr_w4b_manager_refusal_maps_to_codes` (`ember-units/ember-node/tests/fr_w4_node_ose.rs`).
+   `fr_w4b_manager_refusal_maps_to_codes` (`ember-units/ember-node/tests/fr_w4_node_ose.rs`);
+   `fr_w4_first_start_installs_a_missing_ose_once_and_reports_installing`,
+   `fr_w4_first_start_install_failure_keeps_the_explicit_command` and
+   `fr_w4_first_start_does_not_install_an_ose_the_manager_has`
+   (`ember-units/ember-node/tests/fr_w7a_node_editor_settings.rs`).
    Not yet verified: a fresh install against the published release showing the `ember` target
    available and the editor opening (a person's check, darkpyonix#141).
 

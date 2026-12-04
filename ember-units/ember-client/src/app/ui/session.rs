@@ -219,8 +219,6 @@ pub const UI_STRINGS: &[&str] = &[
     crate::app::ui::agents::NOT_INSTALLED_REASON,
     crate::app::ui::agents::HARNESS_SOON_REASON,
     crate::app::ui::agents::NO_LOGIN_WINDOW_NOTE,
-    crate::app::ui::agents::DEMO_ADD_NOTE,
-    crate::app::ui::agents::DEMO_CHOICE_NOTE,
     crate::app::ui::agents::ADD_FAILED,
     crate::app::ui::agents::CHECK_FAILED,
     NO_PROJECT,

@@ -755,8 +755,8 @@ pub fn rescan_enabled(h: AgentHarness, state: &Rescan) -> (bool, Option<&'static
 }
 
 /// The path line of a harness card: the path the server reported for an installed harness,
-/// [`SOON`] for Gemini, otherwise [`NO_INFO`]. `example` marks sample or demo data.
-pub fn harness_path_text(h: AgentHarness, detected: &[DetectedAgent], example: bool) -> String {
+/// [`SOON`] for Gemini, otherwise [`NO_INFO`].
+pub fn harness_path_text(h: AgentHarness, detected: &[DetectedAgent]) -> String {
     if h == AgentHarness::Gemini {
         return SOON.to_string();
     }
@@ -766,7 +766,6 @@ pub fn harness_path_text(h: AgentHarness, detected: &[DetectedAgent], example: b
         .and_then(|d| d.path.as_deref())
         .filter(|p| !p.is_empty());
     match path {
-        Some(p) if example => format!("{p} (예시)"),
         Some(p) => p.to_string(),
         None => NO_INFO.to_string(),
     }
@@ -790,12 +789,11 @@ pub fn pin_verdict(detected: Option<&str>, pinned: &str) -> Option<&'static str>
     }
 }
 
-pub fn version_text(installed: bool, version: Option<&str>, example: bool) -> Option<String> {
+pub fn version_text(installed: bool, version: Option<&str>) -> Option<String> {
     if !installed {
         return None;
     }
-    let v = version_pill(version).unwrap_or_else(|| NO_VERSION.to_string());
-    Some(if example && version.is_some() { format!("{v} (예시)") } else { v })
+    Some(version_pill(version).unwrap_or_else(|| NO_VERSION.to_string()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1039,37 +1037,20 @@ impl Default for AgentStore {
 
 /// What the client knows about one computer beyond its name and reachability. The client holds
 /// no OS, IP or per-computer session counts (`crate::core::state::Computer`), so a live
-/// computer has every field `None` (FR-L20); only a sample capture fills them, marked 예시.
+/// computer has every field `None` (FR-L20) until the server reports them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComputerFacts {
     pub os: Option<String>,
     pub ip: Option<String>,
     pub sessions: Option<u32>,
     pub connections: Option<u32>,
-    /// The computer the sessions move to when this one drops (sample only).
+    /// The computer the sessions move to when this one drops.
     pub fallback: Option<String>,
 }
 
-/// The facts for a computer. Live (`sample == false`) is always empty; the name-keyed table
-/// is the review window's sample data.
-pub fn computer_facts(name: &str, sample: bool) -> ComputerFacts {
-    if !sample {
-        return ComputerFacts::default();
-    }
-    let s = |v: &str| Some(v.to_string());
-    match name {
-        "mac-mini" => ComputerFacts { os: s("macOS 26 · 메인 서버"), ip: s("211.36.142.18"), sessions: Some(7), connections: Some(12), fallback: None },
-        "ws-linux-01" => ComputerFacts { os: s("Ubuntu 24.04"), ip: s("121.134.77.205"), sessions: Some(6), connections: Some(9), fallback: None },
-        "macbook-pro" => ComputerFacts { os: s("macOS 26"), ip: s("175.223.10.91"), sessions: Some(0), connections: Some(0), fallback: None },
-        "win-desktop" => ComputerFacts { os: s("Windows 11"), ip: None, sessions: Some(3), connections: Some(0), fallback: s("mac-mini") },
-        _ => ComputerFacts::default(),
-    }
-}
-
-/// A fact's text: the value, or [`NO_INFO`]. A sample value carries 예시.
-pub fn fact_text(value: Option<&str>, sample: bool) -> String {
+/// A fact's text: the value, or [`NO_INFO`].
+pub fn fact_text(value: Option<&str>) -> String {
     match value {
-        Some(v) if sample => format!("{v} (예시)"),
         Some(v) => v.to_string(),
         None => NO_INFO.to_string(),
     }
@@ -1088,17 +1069,13 @@ pub fn disconnect_note(r: Reachability, facts: &ComputerFacts) -> Option<String>
     }
     let n = facts.sessions.filter(|n| *n > 0)?;
     let to = facts.fallback.as_deref()?;
-    Some(format!("연결이 끊겨 세션 {n}개가 {to}(으)로 연결됩니다. (예시)"))
+    Some(format!("연결이 끊겨 세션 {n}개가 {to}(으)로 연결됩니다."))
 }
 
-/// The account tile's second line: the harness, and a reset time only when one is known. The
-/// accounts API carries none, so only a sample shows one, marked 예시.
-pub fn account_reset_line(harness_label: &str, sample: bool) -> String {
-    if sample {
-        format!("{harness_label} · 리셋 3일 뒤 (예시)")
-    } else {
-        format!("{harness_label} · 리셋 시각 {NO_INFO}")
-    }
+/// The account tile's second line: the harness, and the reset time, which the accounts API does
+/// not carry yet.
+pub fn account_reset_line(harness_label: &str) -> String {
+    format!("{harness_label} · 리셋 시각 {NO_INFO}")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1118,15 +1095,9 @@ pub const DEFAULTS_STORAGE_NOTE: &str =
 pub const NOT_INSTALLED_REASON: &str = "감지되지 않았습니다";
 /// Why Gemini cannot be picked: the server has no adapter yet (D40).
 pub const HARNESS_SOON_REASON: &str = "준비 중입니다";
-/// The mark on a sample or demo value.
-pub const EXAMPLE_MARK: &str = "예시";
 /// Said in the 계정 추가 sheet: the app opens no login window; the server's user logs in.
 pub const NO_LOGIN_WINDOW_NOTE: &str =
     "앱 안에서 로그인 창을 여는 기능은 아직 없습니다. 아래 명령을 서버를 실행하는 사용자로 터미널에서 실행한 뒤 로그인 확인을 누르세요.";
-/// The demo sheet calls nothing.
-pub const DEMO_ADD_NOTE: &str = "예시입니다. 서버를 호출하지 않았고 계정을 만들지 않았습니다.";
-/// A demo choice changes nothing.
-pub const DEMO_CHOICE_NOTE: &str = "예시입니다. 서버를 호출하지 않았습니다.";
 /// The server refused to create the account.
 pub const ADD_FAILED: &str = "계정을 만들지 못했습니다";
 /// The check call failed.
@@ -1179,36 +1150,22 @@ pub fn default_chips(accounts: &[AccountInfo], default_ids: &[String], store: &A
     DefaultChips { harness, model: harness.and(store.default_model.clone()), account }
 }
 
-/// The chips with the account picked in the demo (or the sample) in place of the server's
-/// default: the demo calls no server, so the pick shows on this screen only, as the harness pick
-/// does (review r8: the account chip stayed 아직 정하지 않았습니다 after a pick).
-pub fn with_local_account(mut chips: DefaultChips, picked: Option<String>) -> DefaultChips {
-    if picked.is_some() {
-        chips.account = picked;
-    }
-    chips
-}
-
-fn mark(text: String, example: bool) -> String {
-    if example { format!("{text} ({EXAMPLE_MARK})") } else { text }
-}
-
 /// The harness chip: [`NOT_CHOSEN`] until the owner chose; the model only when chosen too.
-pub fn harness_chip_text(chips: &DefaultChips, model_name: impl Fn(AgentHarness, &str) -> String, example: bool) -> String {
+pub fn harness_chip_text(chips: &DefaultChips, model_name: impl Fn(AgentHarness, &str) -> String) -> String {
     match (chips.harness, chips.model.as_deref()) {
         (None, _) => NOT_CHOSEN.to_string(),
-        (Some(h), Some(m)) => mark(format!("{} · {}", h.label(), model_name(h, m)), example),
-        (Some(h), None) => mark(h.label().to_string(), example),
+        (Some(h), Some(m)) => format!("{} · {}", h.label(), model_name(h, m)),
+        (Some(h), None) => h.label().to_string(),
     }
 }
 
 /// The account chip: [`NO_ACCOUNTS`] when the server lists none, [`NOT_CHOSEN`] when none is default.
-pub fn account_chip_text(chips: &DefaultChips, account_count: usize, example: bool) -> String {
+pub fn account_chip_text(chips: &DefaultChips, account_count: usize) -> String {
     if account_count == 0 {
         return NO_ACCOUNTS.to_string();
     }
     match &chips.account {
-        Some(a) => mark(a.clone(), example),
+        Some(a) => a.clone(),
         None => NOT_CHOSEN.to_string(),
     }
 }
@@ -1355,13 +1312,6 @@ pub fn account_note_ko(kind: &str, server_note: &str) -> String {
     }
 }
 
-/// The note line of the login block: the sample note once (the sheet header draws it for the
-/// example already, so the block draws it only when the header did not); a server note is
-/// English, so it is not drawn.
-pub fn login_block_note(c: &CreatedLogin, header_has_sample_note: bool) -> Option<String> {
-    (c.note == DEMO_ADD_NOTE && !header_has_sample_note).then(|| c.note.clone())
-}
-
 /// What the server returned for a new account: the command to run, never logged.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CreatedLogin {
@@ -1428,24 +1378,12 @@ pub fn check_line(status: &str) -> String {
     }
 }
 
-/// Demo mode's sample result: marked 예시, nothing was created.
-pub fn sample_created() -> AddPhase {
-    AddPhase::Created(CreatedLogin {
-        id: String::new(),
-        command: "CLAUDE_CONFIG_DIR=/example/claude claude auth login (예시)".to_string(),
-        note: DEMO_ADD_NOTE.to_string(),
-        status: None,
-        checking: false,
-    })
-}
-
 /// A sheet a capture can open at start (`EMBER_CR_AGENTS_SHEET`, debug builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetHook {
     Harness,
     Account,
     AddAccount,
-    AddAccountLogin,
 }
 
 /// Pure parse of the hook value. A release build (`debug == false`) never opens a sheet.
@@ -1457,7 +1395,6 @@ pub fn parse_sheet_hook(value: Option<&str>, debug: bool) -> Option<SheetHook> {
         "harness" => Some(SheetHook::Harness),
         "account" => Some(SheetHook::Account),
         "add-account" => Some(SheetHook::AddAccount),
-        "add-account-login" => Some(SheetHook::AddAccountLogin),
         _ => None,
     }
 }
@@ -1467,25 +1404,10 @@ pub fn sheet_hook() -> Option<SheetHook> {
     parse_sheet_hook(std::env::var("EMBER_CR_AGENTS_SHEET").ok().as_deref(), cfg!(debug_assertions))
 }
 
-/// The sample login command of the capture hook: it carries no secret.
-pub const SAMPLE_LOGIN_COMMAND: &str = "claude login (예시)";
-
-/// The 계정 추가 state a capture opens: the form, or the sample login block.
+/// The 계정 추가 state a capture opens: the form.
 pub fn hook_add_account(hook: Option<SheetHook>) -> AddAccount {
     match hook {
         Some(SheetHook::AddAccount) => AddAccount { open: true, ..AddAccount::closed() },
-        Some(SheetHook::AddAccountLogin) => AddAccount {
-            open: true,
-            kind: Some("claude-code"),
-            label: EXAMPLE_MARK.to_string(),
-            phase: AddPhase::Created(CreatedLogin {
-                id: String::new(),
-                command: SAMPLE_LOGIN_COMMAND.to_string(),
-                note: DEMO_ADD_NOTE.to_string(),
-                status: None,
-                checking: false,
-            }),
-        },
         _ => AddAccount::closed(),
     }
 }
@@ -2044,23 +1966,21 @@ mod tests {
     #[test]
     fn fr_l20_path_shown_only_when_reported() {
         let mut c = det("claude-code", true, Some("2.1.4"));
-        assert_eq!(harness_path_text(AgentHarness::ClaudeCode, &[c.clone()], false), NO_INFO);
+        assert_eq!(harness_path_text(AgentHarness::ClaudeCode, &[c.clone()]), NO_INFO);
         c.path = Some("/opt/x/claude".into());
-        assert_eq!(harness_path_text(AgentHarness::ClaudeCode, &[c.clone()], false), "/opt/x/claude");
-        assert_eq!(harness_path_text(AgentHarness::ClaudeCode, &[c.clone()], true), "/opt/x/claude (예시)");
+        assert_eq!(harness_path_text(AgentHarness::ClaudeCode, &[c.clone()]), "/opt/x/claude");
         // Not installed: a stale path is not shown. Other harness: nothing.
         let mut n = det("codex", false, None);
         n.path = Some("/old/codex".into());
-        assert_eq!(harness_path_text(AgentHarness::Codex, &[n], false), NO_INFO);
-        assert_eq!(harness_path_text(AgentHarness::Codex, &[c], false), NO_INFO);
-        assert_eq!(harness_path_text(AgentHarness::Gemini, &[], false), SOON);
+        assert_eq!(harness_path_text(AgentHarness::Codex, &[n]), NO_INFO);
+        assert_eq!(harness_path_text(AgentHarness::Codex, &[c]), NO_INFO);
+        assert_eq!(harness_path_text(AgentHarness::Gemini, &[]), SOON);
     }
 
     #[test]
     fn fr_l20_version_text_says_unknown_for_null() {
-        assert_eq!(version_text(true, None, false).as_deref(), Some(NO_VERSION));
-        assert_eq!(version_text(false, Some("1.0"), false), None);
-        assert!(version_text(true, Some("2.1.0"), true).unwrap().ends_with("(예시)"));
+        assert_eq!(version_text(true, None).as_deref(), Some(NO_VERSION));
+        assert_eq!(version_text(false, Some("1.0")), None);
     }
 
     #[test]
@@ -2111,24 +2031,16 @@ mod tests {
 
     #[test]
     fn fr_l20_live_computer_has_no_invented_facts() {
-        assert_eq!(computer_facts("mac-mini", false), ComputerFacts::default());
-        assert_eq!(computer_facts("win-desktop", false), ComputerFacts::default());
-        assert_eq!(fact_text(None, false), NO_INFO);
+        assert_eq!(fact_text(None), NO_INFO);
+        assert_eq!(fact_text(Some("10.0.0.2")), "10.0.0.2", "a reported value is drawn as it is");
         assert_eq!(count_text(None), NO_INFO);
     }
 
     #[test]
-    fn fr_l20_sample_computer_facts_are_marked_example() {
-        let f = computer_facts("mac-mini", true);
-        assert_eq!(fact_text(f.ip.as_deref(), true), "211.36.142.18 (예시)");
-        assert_eq!(count_text(f.sessions), "7");
-        assert_eq!(computer_facts("gpu-box", true), ComputerFacts::default());
-    }
-
-    #[test]
     fn fr_l20_disconnect_note_needs_an_offline_computer_with_sessions() {
-        let w = computer_facts("win-desktop", true);
-        assert!(disconnect_note(Reachability::Offline, &w).unwrap().contains("세션 3개"));
+        let w = ComputerFacts { sessions: Some(3), fallback: Some("mac-mini".into()), ..Default::default() };
+        let note = disconnect_note(Reachability::Offline, &w).unwrap();
+        assert!(note.contains("세션 3개") && !note.contains("예시"), "{note}");
         assert_eq!(disconnect_note(Reachability::Online, &w), None);
         assert_eq!(disconnect_note(Reachability::Unknown, &w), None);
         assert_eq!(disconnect_note(Reachability::Offline, &ComputerFacts::default()), None);
@@ -2138,9 +2050,8 @@ mod tests {
 
     #[test]
     fn fr_x6_reset_text_only_when_a_source_exists() {
-        assert!(!account_reset_line("Codex", false).contains("3일"));
-        assert!(account_reset_line("Codex", false).contains(NO_INFO));
-        assert!(account_reset_line("Codex", true).contains("(예시)"));
+        assert!(!account_reset_line("Codex").contains("3일"));
+        assert!(account_reset_line("Codex").contains(NO_INFO));
     }
 
     fn acct(id: &str, label: &str, h: AgentHarness, limited: bool) -> AccountInfo {
@@ -2159,9 +2070,9 @@ mod tests {
     fn fr_l20_default_chips_say_not_chosen_when_nothing_is_stored() {
         let chips = default_chips(&[], &[], &AgentStore::new());
         assert_eq!(chips, DefaultChips { harness: None, model: None, account: None });
-        assert_eq!(harness_chip_text(&chips, |_, m| m.to_string(), false), NOT_CHOSEN);
-        assert_eq!(account_chip_text(&chips, 0, false), NO_ACCOUNTS);
-        assert_eq!(account_chip_text(&chips, 2, false), NOT_CHOSEN);
+        assert_eq!(harness_chip_text(&chips, |_, m| m.to_string()), NOT_CHOSEN);
+        assert_eq!(account_chip_text(&chips, 0), NO_ACCOUNTS);
+        assert_eq!(account_chip_text(&chips, 2), NOT_CHOSEN);
         assert!(!NO_ACCOUNTS.contains("ncmnd"));
     }
 
@@ -2170,17 +2081,13 @@ mod tests {
         assert_eq!(parse_sheet_hook(Some("harness"), true), Some(SheetHook::Harness));
         assert_eq!(parse_sheet_hook(Some("account"), true), Some(SheetHook::Account));
         assert_eq!(parse_sheet_hook(Some("add-account"), true), Some(SheetHook::AddAccount));
-        assert_eq!(parse_sheet_hook(Some("add-account-login"), true), Some(SheetHook::AddAccountLogin));
+        assert_eq!(parse_sheet_hook(Some("add-account-login"), true), None, "no sample login block");
         assert_eq!(parse_sheet_hook(Some("nope"), true), None);
         assert_eq!(parse_sheet_hook(None, true), None);
-        for v in ["harness", "account", "add-account", "add-account-login"] {
+        for v in ["harness", "account", "add-account"] {
             assert_eq!(parse_sheet_hook(Some(v), false), None);
         }
-        let login = hook_add_account(Some(SheetHook::AddAccountLogin));
-        match login.phase {
-            AddPhase::Created(c) => assert!(c.command.contains(EXAMPLE_MARK) && !c.command.contains("CONFIG_DIR")),
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(hook_add_account(Some(SheetHook::AddAccount)).phase, AddPhase::Form);
         assert!(!hook_add_account(None).open);
     }
 
@@ -2214,20 +2121,7 @@ mod tests {
         let row = PickRow { harness: AgentHarness::Codex, model: Some("gpt-5".into()), label: String::new(), enabled: true };
         assert!(apply_pick(&mut chosen, &row));
         let chips = default_chips(&[], &[], &chosen);
-        assert_eq!(harness_chip_text(&chips, |_, m| m.to_uppercase(), false), "Codex · GPT-5");
-        assert_eq!(harness_chip_text(&chips, |_, m| m.to_uppercase(), true), "Codex · GPT-5 (예시)");
-    }
-
-    #[test]
-    fn fr_l20_a_demo_account_pick_shows_on_the_chip() {
-        let chips = default_chips(&[], &[], &AgentStore::new());
-        assert_eq!(with_local_account(chips.clone(), None), chips, "no pick, the server's answer");
-        let picked = with_local_account(chips, Some("Claude Max".into()));
-        assert_eq!(picked.account.as_deref(), Some("Claude Max"));
-        assert_eq!(account_chip_text(&picked, 5, true), format!("Claude Max ({EXAMPLE_MARK})"));
-        let src = include_str!("cr/agents.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(src.contains("crate::app::ui::agents::with_local_account(chips, local_account.get())"));
-        assert!(src.contains("picked.set(labels.get(i).cloned());"));
+        assert_eq!(harness_chip_text(&chips, |_, m| m.to_uppercase()), "Codex · GPT-5");
     }
 
     #[test]
@@ -2290,15 +2184,6 @@ mod tests {
         assert_eq!(account_note_ko("antigravity", ANTIGRAVITY_NOTE), "지원 준비 중입니다. 지금은 계정을 만들 수 없습니다");
         assert_eq!(account_note_ko("acp", ACP_NOTE), "이 에이전트는 자신의 명령줄 도구로 로그인합니다. 서버가 계정을 만들지 않습니다");
         assert_eq!(account_note_ko("acp", "Something new."), "지금은 만들 수 없습니다");
-    }
-
-    #[test]
-    fn fr_l17_login_block_sample_note_once() {
-        let AddPhase::Created(c) = sample_created() else { panic!() };
-        // the header draws the sample note in example mode, so the block draws none
-        let drawn = usize::from(true) + login_block_note(&c, true).iter().count();
-        assert_eq!(drawn, 1);
-        assert_eq!(login_block_note(&c, false).as_deref(), Some(DEMO_ADD_NOTE));
     }
 
     #[test]

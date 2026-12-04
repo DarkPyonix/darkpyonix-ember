@@ -555,13 +555,27 @@ pub fn open_pipes(names: &[String; 3]) -> io::Result<()> {
     Ok(())
 }
 
+/// The sandbox account an elevated run starts as, and the node's desktop it starts on.
+pub struct Logon<'a> {
+    /// The account's name.
+    pub username: &'a str,
+    /// Its password.
+    pub password: &'a str,
+    /// Its SID, which alone may open the pipes.
+    pub sid: &'a str,
+    /// `<station>\<desktop>`.
+    pub desktop: &'a str,
+}
+
 /// Starts `<program> __sandbox-run --as-account --stdin .. --stdout .. --stderr .. <tail>` as
 /// `username` through `CreateProcessWithLogonW` as codex-rs starts its command runner: no
 /// profile, no standard handles, this process's folder and environment with `TEMP` and `TMP` at
 /// `temp`, suspended until it is in `job`. Its standard handles are three pipes only the account
 /// may open, which this process connects and copies to and from its own; then it waits for the
-/// exit code.
-pub fn run_as(username: &str, password: &str, account_sid: &str, program: &str, tail: &[String], temp: &Path, job: &OwnedHandle) -> io::Result<i32> {
+/// exit code. It starts on `logon.desktop`, which the node made, so `CreateProcessWithLogonW`
+/// grants the new logon session that desktop and its window station.
+pub fn run_as(logon: &Logon<'_>, program: &str, tail: &[String], temp: &Path, job: &OwnedHandle) -> io::Result<i32> {
+    let (username, password, account_sid) = (logon.username, logon.password, logon.sid);
     let names = pipe_names(&nonce()?);
     let input = create_pipe(&names[0], PIPE_ACCESS_OUTBOUND, account_sid)?;
     let output = create_pipe(&names[1], PIPE_ACCESS_INBOUND, account_sid)?;
@@ -587,6 +601,8 @@ pub fn run_as(username: &str, password: &str, account_sid: &str, program: &str, 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
     startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
+    let mut desktop = wide(logon.desktop);
+    startup.lpDesktop = desktop.as_mut_ptr();
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: NUL-terminated strings, a writable command line, an environment block and out info.
     let ok = unsafe {

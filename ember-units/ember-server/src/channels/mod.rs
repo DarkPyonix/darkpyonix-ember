@@ -74,6 +74,9 @@ pub const USER_LABEL: &str = "나";
 /// The author of a message the server writes into a channel, such as a delivery failure
 /// (FR-T13). Not a member, not an agent session id, and never written to the JSONL (FR-T16).
 pub const SYSTEM: &str = "system";
+/// The author prefix of a message an integration brought in (FR-L38a): `integration:<id>`.
+/// Not a member and never written to the JSONL (FR-T16); its name is the integration's.
+pub const INTEGRATION_PREFIX: &str = "integration:";
 /// The name a default channel gets.
 pub const DEFAULT_NAME: &str = "전체";
 /// Messages in a channel detail (the latest ones); older ones come from `?after=`.
@@ -180,6 +183,8 @@ fn msg(seq: i64, author: String, body: String, at_ms: i64, last_seq: i64, mentio
         (SYSTEM, "system")
     } else if author.starts_with(guest::AUTHOR_PREFIX) {
         ("guest", "guest")
+    } else if author.starts_with(INTEGRATION_PREFIX) {
+        ("integration", "integration")
     } else {
         ("agent", "agent")
     };
@@ -304,7 +309,7 @@ impl Store {
     /// the guest names in one query, and only when the page holds a guest message. Must not be
     /// called with the connection held.
     pub(crate) fn annotate(&self, channel: &str, messages: &mut [Message]) -> Result<(), ChannelError> {
-        if !messages.iter().any(|m| m.author_kind == "agent" || m.author_kind == "guest") {
+        if !messages.iter().any(|m| matches!(m.author_kind.as_str(), "agent" | "guest" | "integration")) {
             return Ok(());
         }
         let members = if messages.iter().any(|m| m.author_kind == "agent") {
@@ -332,6 +337,17 @@ impl Store {
                 "guest" => {
                     if let Some(name) = m.from.strip_prefix(guest::AUTHOR_PREFIX).and_then(|id| guests.get(id)) {
                         m.author_name = name.clone();
+                    }
+                }
+                "integration" => {
+                    if let Some(id) = m.from.strip_prefix(INTEGRATION_PREFIX) {
+                        let name: Option<String> = self
+                            .conn()
+                            .query_row("SELECT name FROM tool_integrations WHERE id = ?1", params![id], |r| r.get(0))
+                            .optional()?;
+                        if let Some(name) = name {
+                            m.author_name = name;
+                        }
                     }
                 }
                 _ => {}
@@ -514,6 +530,30 @@ impl Store {
             params![channel, SYSTEM, text, at],
         )?;
         Ok(msg(conn.last_insert_rowid(), SYSTEM.to_string(), text.to_string(), at, last, "[]"))
+    }
+
+    /// Append a message an integration brought in (FR-L38a), authored `integration:<id>`. It
+    /// skips the member check and mention parsing, and the caller writes no JSONL line for it.
+    pub fn post_channel_integration_message(&self, channel: &str, integration: &str, text: &str) -> Result<Message, ChannelError> {
+        if text.trim().is_empty() {
+            return Err(ChannelError::BadRequest("message text must not be empty".into()));
+        }
+        self.channel_row(channel)?;
+        let author = format!("{INTEGRATION_PREFIX}{integration}");
+        let at = now_ms();
+        let last = self.read_cursor(channel)?;
+        let message = {
+            let conn = self.conn();
+            conn.execute(
+                "INSERT INTO channel_messages (channel_id, author, body, at) VALUES (?1, ?2, ?3, ?4)",
+                params![channel, author, text, at],
+            )?;
+            msg(conn.last_insert_rowid(), author, text.to_string(), at, last, "[]")
+        };
+        let mut one = [message];
+        self.annotate(channel, &mut one)?;
+        let [message] = one;
+        Ok(message)
     }
 
     /// The members of a channel (404 when it does not exist).

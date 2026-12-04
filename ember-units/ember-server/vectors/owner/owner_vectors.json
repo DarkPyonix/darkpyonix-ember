@@ -1135,6 +1135,16 @@
       "class": "token"
     },
     {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/discord/bridges",
+      "class": "token"
+    },
+    {
+      "method": "PUT",
+      "template": "/api/tools/integrations/{id}/discord/bridges",
+      "class": "owner"
+    },
+    {
       "method": "PUT",
       "template": "/api/tools/{kind}/{id}/access",
       "class": "owner"

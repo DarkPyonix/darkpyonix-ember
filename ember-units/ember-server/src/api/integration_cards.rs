@@ -10,6 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+pub mod discord_bridge;
 mod providers;
 pub(crate) use providers::gmail_summary::MIGRATION as GMAIL_SUMMARY_MIGRATION;
 pub mod slack;
@@ -42,7 +43,12 @@ pub struct Provisioning {
     connections: BTreeMap<String, providers::ProvisionedConnection>,
     http: reqwest::Client,
     slack_api: Url,
+    /// Discord's REST base, `https://discord.com/api/v10` outside tests.
+    discord_api: String,
 }
+
+/// Discord's REST API version 10, the version the Discord calls are written against.
+pub const DISCORD_API: &str = "https://discord.com/api/v10";
 
 impl Provisioning {
     pub fn from_data_dir(data_dir: &Path) -> anyhow::Result<Self> {
@@ -59,6 +65,11 @@ impl Provisioning {
     }
 
     pub fn from_json(text: &str) -> anyhow::Result<Self> {
+        Self::from_json_with_discord_api(text, DISCORD_API)
+    }
+
+    /// As [`Self::from_json`], with Discord's REST base at `discord_api` (tests use a mock server).
+    pub fn from_json_with_discord_api(text: &str, discord_api: &str) -> anyhow::Result<Self> {
         let connections: BTreeMap<String, providers::ProvisionedConnection> =
             serde_json::from_str(text).map_err(|err| {
                 anyhow::anyhow!(
@@ -80,6 +91,7 @@ impl Provisioning {
             connections,
             http,
             slack_api: Url::parse(SLACK_API)?,
+            discord_api: discord_api.trim_end_matches('/').to_owned(),
         })
     }
 
@@ -100,7 +112,7 @@ impl Provisioning {
     pub(super) async fn metrics(&self, row: RegisteredIntegration) -> Metrics {
         match self.connections.get(&row.connection) {
             Some(connection) if connection.provider() == row.provider => {
-                providers::metrics(&self.http, &self.slack_api, connection).await
+                providers::metrics(&self.http, &self.slack_api, &self.discord_api, connection).await
             }
             _ => Metrics::disconnected(row.provider),
         }

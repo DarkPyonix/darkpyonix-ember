@@ -413,13 +413,6 @@ pub fn AgentsScreenWith(
         }) };
 }
 
-/// A review window (`EMBER_CR_ROUTE=agents`).
-#[compose_rust::runtime::Composable]
-pub fn preview_agents() {
-    let p = ember_theme().palette;
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_size().background(paint(p.bg)), content = AgentsScreen) };
-}
-
 // ---------------------------------------------------------------------------------------------
 // Shared section components and helpers
 // ---------------------------------------------------------------------------------------------
@@ -2707,7 +2700,7 @@ fn HarnessCostCard(m: &usage::SectionModel, bars: &[crate::app::ui::home::Harnes
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sample data for review captures (`EMBER_CR_ROUTE=agents`)
+// Test and preview fixtures
 // ---------------------------------------------------------------------------------------------
 
 /// The fixture settings for tests and previews: two profiles over the sample

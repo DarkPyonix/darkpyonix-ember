@@ -721,8 +721,9 @@ fn ProcessRowViewWith(row: &ProcessRow, layout: TableLayout, max_cpu: f32, mut o
     }
 }
 
-/// A review window (`EMBER_CR_ROUTE=monitor`): the monitor sheet of a demo computer, chosen by
-/// `EMBER_CR_COMPUTER` (an index: 0 is the online "이 컴퓨터", 1 the offline "스튜디오 PC").
+/// A review window (`EMBER_CR_ROUTE=monitor`): the monitor sheet over the shell, for the
+/// computer at index `EMBER_CR_COMPUTER` (0 when unset) of the client's own computer list. With no
+/// server there is no computer, and the sheet says so.
 #[compose_rust::runtime::Composable]
 pub fn preview() {
     let ui = shared_ui().clone();

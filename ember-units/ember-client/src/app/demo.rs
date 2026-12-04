@@ -271,12 +271,6 @@ pub fn usage_summary(now: i64) -> crate::core::api::UsageSummary {
     }
 }
 
-/// A demo member's name; with `EMBER_CR_DEMO_LONG_NAMES=1` (review captures of a header that
-/// has to cut a long name) it carries a long role after it.
-pub fn demo_member_name(name: &str, long: bool) -> String {
-    if long { format!("{name} \u{b7} 결제 모듈 리팩터링과 통합 테스트 정리, 배포 전 회귀 확인 담당") } else { name.to_string() }
-}
-
 /// The second project's team: every demo member has its own name, so the box's deck card reads
 /// `김하늘, 이서연` and not the repeated `second-project-codex`. Demo data only; ids stay stable.
 pub fn second_team() -> crate::core::wire::TeamView {
@@ -290,7 +284,6 @@ pub fn second_team() -> crate::core::wire::TeamView {
         ("demo-s8", "이서연", "claude-code"),
         ("demo-s9", "오준서", "codex"),
     ];
-    let long = std::env::var("EMBER_CR_DEMO_LONG_NAMES").as_deref() == Ok("1");
     TeamView {
         id: "demo-team-second".into(),
         project: "second-project".into(),
@@ -300,7 +293,7 @@ pub fn second_team() -> crate::core::wire::TeamView {
             .iter()
             .map(|(id, name, agent)| TeamMember {
                 session_id: (*id).into(),
-                name: demo_member_name(name, long),
+                name: (*name).into(),
                 role: if *id == "demo-s3" { TeamRole::Leader } else { TeamRole::Teammate },
                 joined_at: 0,
                 ended_at: None,
@@ -2433,13 +2426,6 @@ fn demo_pr_details(now: i64) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn fr_l28_demo_long_member_names_are_only_for_captures() {
-        assert_eq!(super::demo_member_name("박도윤", false), "박도윤");
-        let long = super::demo_member_name("박도윤", true);
-        assert!(long.starts_with("박도윤 \u{b7} ") && long.chars().count() > 30, "{long}");
-    }
 
     #[test]
     fn fr_l18_demo_ports_show_open_and_note_only_rows() {

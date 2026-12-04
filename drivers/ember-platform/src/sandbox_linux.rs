@@ -142,9 +142,22 @@ pub fn create_registry(registry: &Path) -> io::Result<()> {
     let denied = denied_file(registry);
     let ok = std::fs::symlink_metadata(&denied).is_ok_and(|m| m.is_file() && m.len() == 0 && m.permissions().mode() & 0o777 == 0);
     if !ok {
-        let _ = std::fs::remove_file(&denied);
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o000).open(&denied)?;
-        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000))?;
+        // Made under a name of its own and renamed into place: runs that make the registry at
+        // the same time never see `denied` missing and never collide on one name (EEXIST).
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let fresh = registry.join(format!(".denied.{}.{n}", std::process::id()));
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o000)
+            .open(&fresh)
+            .and_then(|_| std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o000)))
+            .and_then(|()| std::fs::rename(&fresh, &denied));
+        if made.is_err() {
+            let _ = std::fs::remove_file(&fresh);
+        }
+        made?;
     }
     Ok(())
 }
@@ -1721,6 +1734,35 @@ mod tests {
         let sandbox = Sandbox { read_all: true, paths: vec![entry(&proj.join("k"), Access::Deny)], network: true, deny_read_globs: vec![] };
         let refused = bwrap_args(&sandbox, &proj, &Host::default(), false).unwrap_err();
         assert!(refused.reason.contains("state directory"), "{refused}");
+    }
+
+    #[test]
+    fn fr_x9l_linux_registry_is_made_again_and_concurrently_without_eexist() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, root) = scratch();
+        let registry = registry_in(&root.join("state"));
+        create_registry(&registry).unwrap();
+        create_registry(&registry).unwrap();
+        // Every run finds the stand-in changed and makes it again at the same time.
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let registry = registry.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        let _ = std::fs::set_permissions(denied_file(&registry), std::fs::Permissions::from_mode(0o600));
+                        create_registry(&registry).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        create_registry(&registry).unwrap();
+        let denied = std::fs::metadata(denied_file(&registry)).unwrap();
+        assert!(denied.is_file() && denied.len() == 0 && denied.permissions().mode() & 0o777 == 0);
+        let left: Vec<_> = std::fs::read_dir(&registry).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from("denied")], "no half-made stand-in is left behind");
     }
 
     #[test]

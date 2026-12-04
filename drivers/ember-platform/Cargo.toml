@@ -37,6 +37,9 @@ webview = ["dep:tao", "dep:wry"]
 # the user's registry on Windows (through `windows-sys`), an XDG autostart entry on Linux.
 # ember-client takes it.
 login-item = ["dep:windows-sys"]
+# Installed web-screen apps (SPEC FR-L41.2, #1243): the install record, the OS app-list entry
+# texts, and writing, listing and removing them (`app_install`). ember-client and ember-web-window take it.
+app-entry = ["dep:serde", "dep:serde_json"]
 # A short socket directory inside the repository for tests (SPEC FR-D3a,
 # `test_support::ScratchSocketDir`). Units turn it on in their dev-dependencies only.
 test-support = []
@@ -51,6 +54,7 @@ futures = { version = "0.3", optional = true }
 hex = { version = "0.4", optional = true }
 portable-pty = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 # Process tree walk for the listening ports (SPEC FR-P7). Pinned: the API changes between minors.
 sysinfo = { version = "=0.33.1", default-features = false, features = ["system"], optional = true }
@@ -75,7 +79,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"], optional = true }
 
 [dev-dependencies]
-ember-platform = { path = ".", features = ["test-support", "login-item"] }
+ember-platform = { path = ".", features = ["test-support", "login-item", "app-entry"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

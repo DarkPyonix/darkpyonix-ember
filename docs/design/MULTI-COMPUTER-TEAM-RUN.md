@@ -1,10 +1,10 @@
 # Multi-computer and multi-account team run (FR-T7, #82)
 
-Status: **server wiring and scripted tests are in place (`ember-units/ember-server/src/a2a/team.rs`,
-`ember-units/ember-server/tests/a2a_team.rs`, `ember-units/ember-server/tests/accounts_flow.rs`), and so is the runner
-skeleton (`ember-units/ember-server/tests/live_team.rs`, tier T0 in CI). The runner's real-agent tiers are not
-built yet (V2 of `docs/design/POST-1-0-REAL-TEAMS.md`), so the real two-computer, two-account run
-still follows the manual steps in section 3. It is not yet verified and requires the owner.**
+Status: **the server side is built and the T0 runner judges I1 to I7 in CI
+(`ember-units/ember-server/tests/live_team.rs`). The real-agent tiers are not built (G3, V2 of
+`docs/design/POST-1-0-REAL-TEAMS.md`), so a real two-computer, two-account run still follows the
+manual steps in section 3. It is not yet verified and requires the owner (G4). This document keeps
+only what the runner does not do.**
 
 Requirement (`docs/SPEC.md` `FR-T7`, `FR-T1`, `FR-X1`..`FR-X3`, `FR-U1`..`FR-U2`, #82): a leader
 session spawns teammate sessions across two real computers and two isolated accounts (Claude Code
@@ -23,19 +23,20 @@ EMBER_E2E_TEAM_LEAD_ACCOUNT=<claude account id> EMBER_E2E_TEAM_MATE_ACCOUNT=<cod
   ember-units/ember-server/scripts/team-run.sh
 ```
 
-What exists today:
+What the runner does (tier T0, in CI, `fr_t7_team_runner_judges_a_scripted_team`): a scripted
+team copies a marker only "computer B" has, mails it to the leader and closes its task. Midway,
+computer B stops answering and comes back (simulated through the same `teammate_moved` call the
+FR-X3 watcher makes). The runner judges I1 to I7 and writes `evidence.json` from an allow list,
+with no token, account credential, marker value or prompt text in it:
 
-- Tier T0 runs in CI: a scripted team copies a marker that only "computer B" has, mails it to
-  the leader and closes its task. The runner judges invariants I1 to I5 and writes
-  `evidence.json` from an allow list, with no token, account credential, marker value or prompt
-  text in it (`fr_t7_team_runner_judges_a_scripted_team`).
-- `team-run.sh` reads the configuration and reports `skipped`. Logins are the owner's, so a missing
-  account is a skip, not a failure (FR-U1). The real-agent tiers T1 and T2 are not built (V2).
-- I6 (the leader learns of the result without polling) can now be judged, because FR-T8 reports
-  reach the leader. Each report names the teammate's computer and account label (#995, #82 P3).
+- I1 to I5: roles, accounts apart, the marker reported, the file on B, task done and mail sent.
+- I6: the leader holds the FR-T8 report of the teammate's finished turn without asking for it.
+- I7: the teammate continued on the main server while B was away and returned to B, and the
+  leader got exactly one notice per move.
 
-Until V2, the owner's part is the same as below: two logins (section 1, item 2), registering
-computer B (item 1), and one run of section 3.
+`team-run.sh` reads the configuration and reports `skipped`; logins are the owner's, so a missing
+account is a skip, not a failure (FR-U1). Until V2 the owner does section 1 and one run of
+section 3.
 
 ---
 
@@ -208,8 +209,8 @@ Approve the Bash tool calls (or enable approve-all on both sessions for the test
 
 ### Step 6: Verify the completion criteria (`FR-T7`, #82)
 
-Once both turns settle, verify all four invariants via the HTTP API and record the outputs in
-`docs/SPEC.md` under `FR-T7`:
+Once both turns settle, check the invariants the T0 runner judges in-process (section 0), here
+against real agents and hardware, and record the outputs in `docs/SPEC.md` under `FR-T7`:
 
 1. **Team membership and roles**:
    ```sh
@@ -239,3 +240,8 @@ Once both turns settle, verify all four invariants via the HTTP API and record t
    - `lead`'s transcript has an `[ember a2a] Report ... from session $WORKER_ID` message with
      `Outcome: done`, `Computer: <computer B's name>` and `Account: <the Codex account's label>`.
      Before it arrived, the leader made no status call.
+6. **Lost computer (I7, D20)**: give `worker` a second task, then stop `ember-node` on computer B
+   while it works. Within about 20 s (`EMBER_FALLBACK_PROBES` x `EMBER_FALLBACK_INTERVAL_SECS`)
+   `GET /api/teams` shows `worker` with `current_computer: "local"` and `lead` has one
+   `[Ember team notice]` naming the move. Start `ember-node` again: `current_computer` returns to
+   `$COMP_B` and `lead` has exactly one more notice. Only this step needs the owner's hands on B.

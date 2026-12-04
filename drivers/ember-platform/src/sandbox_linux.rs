@@ -95,6 +95,24 @@ fn user_namespace(args: &mut Vec<String>, root: bool) {
     }
 }
 
+/// The first existing directory above `path` that a root node's namespace cannot search. Its
+/// uid and gid (65534) map to root and nothing else is mapped, so its capabilities do not apply
+/// to files of other owners: bubblewrap resolves each bind as that uid, and only the owner bits
+/// of a root directory, the group bits of a group-root one or the other bits help.
+fn unsearchable_ancestor(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors().skip(1).filter_map(|dir| std::fs::metadata(dir).ok().map(|m| (dir, m))).find_map(|(dir, meta)| {
+        let bit = if meta.uid() == 0 {
+            0o100
+        } else if meta.gid() == 0 {
+            0o010
+        } else {
+            0o001
+        };
+        (meta.mode() & bit == 0).then(|| dir.to_path_buf())
+    })
+}
+
 /// Codex's protected metadata names (codex-rs protocol `PROTECTED_METADATA_PATH_NAMES`): a
 /// missing one gets an empty directory as its placeholder.
 pub const PROTECTED_METADATA_NAMES: &[&str] = &[".git", ".agents", ".codex", ".aws"];
@@ -215,6 +233,20 @@ pub fn bwrap_args(sandbox: &Sandbox, cwd: &Path, host: &Host, terminal: bool) ->
                 "the sandbox cannot use paths under {WSLG_DISTRO_ROOT} ({}); use the same path under /",
                 path.display()
             )));
+        }
+    }
+
+    if host.root {
+        let state = host.registry.as_deref().and_then(Path::parent);
+        for path in entries.keys().map(PathBuf::as_path).chain([cwd]).chain(state) {
+            if let Some(dir) = unsearchable_ancestor(path) {
+                return Err(refuse(format!(
+                    "this node runs as root and its sandbox cannot search {} (needed for {}): inside the user namespace only \
+                     root is mapped, so a directory of another user must be searchable by its other bits",
+                    dir.display(),
+                    path.display()
+                )));
+            }
         }
     }
 

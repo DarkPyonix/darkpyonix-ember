@@ -1289,7 +1289,7 @@ Options weighed on 2026-12-04:
 
 Recommendation: (c) now, with (b) recorded as the later path. The owner's choice replaces this entry's tag.
 
-### D64: A fresh node's manager installs the pinned OSE release on first start *[leader, 2026-12-05]*
+### D65: A fresh node's manager installs the pinned OSE release on first start *[leader, 2026-12-05]*
 
 Decision [leader, 2026-12-05, #83]: "yes, a fresh node's manager installs the pinned OSE release on first start (OSE is our own open-source build; D27's no-download rule is about Microsoft's VSC only), with a visible progress/failure state, and the explicit install command stays for retries."
 

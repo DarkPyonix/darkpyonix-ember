@@ -907,7 +907,7 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    (`ember-units/ember-node/src/editor_manager.rs`, equal to `ose-v` + `.github/scripts/ose/VERSION`)
    and has its manager install it with `darkpyonix editor install --runtime ose --release
    <OSE_RELEASE>` when the editor settings apply (`FR-W7a`) and, *[leader, 2026-12-05,
-   `INTENT.md` D64]* on first start: when the node starts and its manager's `GET /api/editor`
+   `INTENT.md` D65]* on first start: when the node starts and its manager's `GET /api/editor`
    does not list `ose`, the node runs that install once, also when no editor settings were ever
    sent, before it applies kept settings again (one install at a time, so the two never install
    twice). The manager downloads

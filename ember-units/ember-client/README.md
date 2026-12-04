@@ -72,7 +72,7 @@ compose-rust writes no Activity over Ember's own, and with the Gradle daemon off
 | Piece | What |
 |---|---|
 | `android/MainActivity.kt` | The Activity (named by `android_main_activity` in `Dioxus.toml`). It sets `EMBER_DATA_DIR` to the application's files directory, passes the launch settings of a debug run, and reports the battery saver to the client. It has no back code: the renderer turns the system back into the toolkit's `BackRequested` on the shell's root (`src/app/ui/back.rs`). Its package (`dev.dioxus.main`) and the library name (`libmain.so`) are dx's; the application id is `dev.darkpyonix.ember` |
-| `src/app/android.rs` | The entry point and the JNI function behind back |
+| `src/app/android.rs` | The entry point and the JNI function behind the battery-saver report |
 | `src/app/ui/back.rs` | The back order: sheet, detail view, 홈, then leave the app |
 
 The launch settings are the string extras `EMBER_DEMO_DATA`, `EMBER_SERVER_URL`,

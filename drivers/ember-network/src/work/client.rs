@@ -50,6 +50,8 @@ use crate::editor_config::{ApplyReport, EditorSettingsState, NodeEditorSettings}
 use crate::transport::{CloseReason, Connection, Dialer, PeerAddr, RecvHalf, SendHalf, TransportError};
 
 mod jobs;
+mod manager;
+pub use manager::ManagerForward;
 #[cfg(feature = "node-proto")]
 mod metrics;
 mod ose;
@@ -366,6 +368,15 @@ impl WorkClient {
     /// Opens one SOCKS5 byte tunnel to the selected computer.
     pub async fn open_egress(&self) -> Result<Pipe> {
         let mut stream = self.start(work::Kind::Egress(super::EgressOpen {})).await?;
+        match stream.read().await? {
+            output::Kind::PipeReady(_) => Ok(Pipe(stream)),
+            other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),
+        }
+    }
+
+    /// Opens one byte tunnel to the selected computer's DarkPyonix manager (SPEC `FR-X12`).
+    pub async fn open_manager(&self) -> Result<Pipe> {
+        let mut stream = self.start(work::Kind::ManagerOpen(super::ManagerOpen {})).await?;
         match stream.read().await? {
             output::Kind::PipeReady(_) => Ok(Pipe(stream)),
             other => Err(WorkError::Protocol(format!("expected the tunnel to be ready, got {other:?}"))),

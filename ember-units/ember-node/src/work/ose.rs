@@ -199,3 +199,35 @@ pub(super) async fn relay(
         _ = idle => {}
     }
 }
+
+/// A byte tunnel to this computer's DarkPyonix manager (`FR-X12`, D62). The node adds no bytes:
+/// the caller authenticates to the manager with the manager's own token.
+pub(super) async fn tunnel(node: &Node, inputs: &mut Inputs, output: &mut Outputs) {
+    let endpoint = match node.editor().source().resolve() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let _ = output.send(&manager_error(error)).await;
+            return;
+        }
+    };
+    let stream = match tokio::time::timeout(CONNECT_TIMEOUT, connect_endpoint(&endpoint)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            let message = format!("the manager does not accept connections: {error}");
+            let _ = output.send(&wire::refused(RefusalCode::ManagerUnreachable, message)).await;
+            return;
+        }
+        Err(_) => {
+            let message = "the manager did not accept the connection in time";
+            let _ = output.send(&wire::refused(RefusalCode::ManagerUnreachable, message)).await;
+            return;
+        }
+    };
+    if output.send(&out(output::Kind::PipeReady(wire::PipeReady {}))).await.is_err() {
+        return;
+    }
+    let (mut read, mut write) = tokio::io::split(stream);
+    if let Err(error) = super::bridge_pipe(&mut read, &mut write, inputs, output).await {
+        tracing::debug!("manager tunnel: {error}");
+    }
+}

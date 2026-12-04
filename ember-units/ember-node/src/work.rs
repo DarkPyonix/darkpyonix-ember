@@ -160,6 +160,7 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
         // An attach is never deduplicated: re-attaching resumes by output offset instead.
         work::Kind::TermAttach(attach) => attach_work(&node, attach, &mut inputs, &mut out).await,
         work::Kind::OseRelay(request) => ose::relay(&node, &request.launch_id, &mut inputs, &mut out).await,
+        work::Kind::ManagerOpen(_) => ose::tunnel(&node, &mut inputs, &mut out).await,
         work::Kind::Egress(_) => {
             let policy = node.egress_policy().clone();
             if !policy.enabled {
@@ -258,36 +259,9 @@ async fn handle(node: Node, works: Arc<Works>, first: wire::Work, mut inputs: In
 
 /// Bridges the tunnel's pipe frames to a SOCKS5 service on this node (`FR-X6`).
 async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Inputs, out: &mut Outputs) {
-    use tokio::io::AsyncReadExt;
-
     let (near, socks) = tokio::io::duplex(2 * wire::MAX_CHUNK);
     let (mut read, mut write) = tokio::io::split(near);
-    let bridge = async {
-        let receive = async {
-            loop {
-                let frame = match inputs.recv().await {
-                    Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
-                    Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
-                    Some(Err(error)) => return Err(io::Error::other(error)),
-                    None => None,
-                };
-                if wire::pipe::deliver(&mut write, frame).await? {
-                    return Ok(());
-                }
-            }
-        };
-        let send = async {
-            let mut buf = vec![0; wire::MAX_CHUNK];
-            loop {
-                let n = read.read(&mut buf).await?;
-                out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
-                if n == 0 {
-                    return Ok::<_, io::Error>(());
-                }
-            }
-        };
-        tokio::try_join!(receive, send)
-    };
+    let bridge = bridge_pipe(&mut read, &mut write, inputs, out);
     let service = async move { crate::egress::serve_socks5(socks, crate::egress::SocksAuth::None, policy).await };
     tokio::pin!(bridge, service);
     tokio::select! {
@@ -300,6 +274,43 @@ async fn run_egress(policy: Arc<crate::egress::EgressPolicy>, inputs: &mut Input
             let _ = bridge.await;
         }
     }
+}
+
+/// Joins a tunnel's pipe frames to a local byte stream until both directions ended (`FR-X6`,
+/// `FR-X12`): each side's EOF is a typed half-close, the other direction stays open.
+async fn bridge_pipe(
+    read: &mut (impl tokio::io::AsyncRead + Unpin),
+    write: &mut (impl tokio::io::AsyncWrite + Unpin),
+    inputs: &mut Inputs,
+    out: &mut Outputs,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let receive = async {
+        loop {
+            let frame = match inputs.recv().await {
+                Some(Ok(wire::Input { kind: Some(input::Kind::Pipe(frame)) })) => Some(frame),
+                Some(Ok(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected node work tunnel frame")),
+                Some(Err(error)) => return Err(io::Error::other(error)),
+                None => None,
+            };
+            if wire::pipe::deliver(&mut *write, frame).await? {
+                return Ok(());
+            }
+        }
+    };
+    let send = async {
+        let mut buf = vec![0; wire::MAX_CHUNK];
+        loop {
+            let n = read.read(&mut buf).await?;
+            out.send(&self::out(output::Kind::Pipe(wire::pipe::frame(&buf[..n])))).await.map_err(io::Error::other)?;
+            if n == 0 {
+                return Ok::<_, io::Error>(());
+            }
+        }
+    };
+    tokio::try_join!(receive, send)?;
+    Ok(())
 }
 
 /// The answer of work that gets one: carried out once per work id (`FR-X9c`). With an id the node
@@ -533,6 +544,7 @@ async fn unary_work(node: &Node, kind: work::Kind) -> wire::Output {
         | work::Kind::TermAttach(_)
         | work::Kind::Git(_)
         | work::Kind::Egress(_)
+        | work::Kind::ManagerOpen(_)
         | work::Kind::OseRelay(_)
         | work::Kind::FsRead(_)
         | work::Kind::FsWrite(_)

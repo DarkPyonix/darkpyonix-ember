@@ -71,6 +71,9 @@ message Work {
     TransferResumeOffset transfer_resume_offset = 94;
     TransferControl transfer_control = 95;
     Empty transfer_history_clear = 96;
+    // A byte tunnel to this computer's DarkPyonix manager (SPEC FR-X12). Answers PipeReady, then
+    // PipeFrame both ways, as EgressOpen.
+    ManagerOpen manager_open = 97;
   }
   // Who asked for the work and how to recognise it when it is sent again.
   WorkContext context = 2;
@@ -308,6 +311,10 @@ enum NodeKind {
 // ------------------------------------------------------------------------------------------
 // Bidirectional stream to the node's SOCKS5 exit. The admitted server runs the SOCKS client.
 message EgressOpen {}
+
+// Bidirectional stream to this computer's DarkPyonix manager (SPEC FR-X12). The node adds no
+// bytes: the caller authenticates to the manager with the manager's own token.
+message ManagerOpen {}
 
 message PipeReady {}
 

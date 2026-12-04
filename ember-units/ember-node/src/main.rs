@@ -89,7 +89,7 @@ async fn serve() -> anyhow::Result<()> {
     // FR-W4b (D55): the editor server is the DarkPyonix manager's; the node only asks it for
     // launches and relays bytes to it.
     let node = Node::new(cfg)?;
-    // FR-W4 step 6 (D64) and FR-W7a (D56): once the manager answers, a missing OSE is installed,
+    // FR-W4 step 6 (D65) and FR-W7a (D56): once the manager answers, a missing OSE is installed,
     // then the editor settings the server sent last are applied again.
     let _reapply = ember_node::editor_settings::spawn_reapply(&node);
     if let Some(socks) = std::env::var("EMBER_NODE_SOCKS_LISTEN").ok().filter(|s| !s.is_empty()) {

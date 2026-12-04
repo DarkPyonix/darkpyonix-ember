@@ -473,7 +473,7 @@ pub fn save(dir: &Path, state: &EditorSettingsState) -> std::io::Result<()> {
 }
 
 /// The state of the OSE install the node runs on first start when its manager has no OSE (SPEC
-/// FR-W4 acceptance step 6, `INTENT.md` D64). It is shown with the Ember target's refusal.
+/// FR-W4 acceptance step 6, `INTENT.md` D65). It is shown with the Ember target's refusal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum OseInstall {
     /// No install was started by the node (OSE was there, or the manager never answered).
@@ -538,7 +538,7 @@ impl EditorSettingsHost {
         *self.ose_install.lock().unwrap_or_else(|e| e.into_inner()) = state;
     }
 
-    /// The first-start install (SPEC FR-W4 step 6, `INTENT.md` D64): when the manager answers and
+    /// The first-start install (SPEC FR-W4 step 6, `INTENT.md` D65): when the manager answers and
     /// does not list `ose`, runs `darkpyonix editor install --runtime ose --release
     /// <OSE_RELEASE>` and keeps its state. It runs at most once per node: under the apply lock,
     /// and not again after it was started (a failure is retried only by the explicit command).

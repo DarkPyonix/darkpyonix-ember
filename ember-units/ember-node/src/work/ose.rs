@@ -12,7 +12,7 @@ use crate::editor_settings::OseInstall;
 
 /// The refusal text when the manager has no `runtime` (its 409). For OSE it is the manager's
 /// own text, the state of the node's first-start install, and the step that installs the pinned
-/// release, which is also the retry (SPEC FR-W4 acceptance step 6, `INTENT.md` D64, #83); another
+/// release, which is also the retry (SPEC FR-W4 acceptance step 6, `INTENT.md` D65, #83); another
 /// runtime is installed through the editor settings (FR-W7a), so its text stays as is.
 fn not_installed(runtime: &str, error: String, install: OseInstall) -> String {
     if runtime != OSE_RUNTIME {

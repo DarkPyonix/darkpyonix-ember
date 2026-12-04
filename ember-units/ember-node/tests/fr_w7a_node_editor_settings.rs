@@ -861,7 +861,7 @@ async fn fr_w6_node_prunes_kept_vsix_files_no_setting_names() {
     assert_eq!(std::fs::read_dir(state.join("editor").join("vsix")).unwrap().count(), 0);
 }
 
-/// SPEC FR-W4 step 6 (`INTENT.md` D64): a node whose manager has no OSE installs the pinned
+/// SPEC FR-W4 step 6 (`INTENT.md` D65): a node whose manager has no OSE installs the pinned
 /// release on first start with no editor settings ever sent, once even when the start runs twice;
 /// while it runs the Ember target's refusal says it is being installed, and afterwards the state
 /// is `Installed`.
@@ -899,7 +899,7 @@ async fn fr_w4_first_start_installs_a_missing_ose_once_and_reports_installing() 
     );
 }
 
-/// SPEC FR-W4 step 6 (`INTENT.md` D64): a failed first-start install is kept with its reason,
+/// SPEC FR-W4 step 6 (`INTENT.md` D65): a failed first-start install is kept with its reason,
 /// is not retried by itself (not by the kept OSE settings either), and the Ember target's
 /// refusal names the reason and the explicit install command.
 #[tokio::test]

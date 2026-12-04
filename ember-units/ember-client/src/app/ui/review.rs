@@ -26,6 +26,8 @@ pub fn var(name: &str) -> Result<String, VarError> {
     })
 }
 
+/// Test and preview builds only.
+#[cfg(any(test, compose_rust_preview))]
 /// Sets this thread's hooks to `hooks` (`Some`), or goes back to the environment (`None`).
 pub fn set(hooks: Option<&[(&str, &str)]>) {
     let owned = hooks.map(|h| h.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect());

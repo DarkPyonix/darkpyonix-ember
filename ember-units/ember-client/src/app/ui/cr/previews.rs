@@ -401,4 +401,48 @@ mod tests {
         reset();
         compose_rust::window::reset_window_size();
     }
+
+    /// The previews' demo services, pinned clock and hooks are built only for tests and the
+    /// preview build, so the shipping app cannot reach them: each item carries the gate, and no
+    /// other source file names them.
+    #[test]
+    fn fr_l37_preview_code_is_not_in_the_shipping_app() {
+        const GATE: &str = "#[cfg(any(test, compose_rust_preview))]";
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let read = |rel: &str| std::fs::read_to_string(src.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        for (file, item) in [
+            ("app/services.rs", "pub fn demo_services("),
+            ("app/ui/cr/mod.rs", "pub mod previews;"),
+            ("app/clock.rs", "pub fn pin("),
+            ("app/ui/review.rs", "pub fn set("),
+        ] {
+            let text = read(file);
+            let at = text.find(item).unwrap_or_else(|| panic!("{file}: {item} not found"));
+            let before: Vec<&str> = text[..at].lines().rev().take_while(|l| l.trim_start().starts_with("///") || l.trim_start().starts_with("#[")).collect();
+            assert!(before.iter().any(|l| l.trim() == GATE), "{file}: {item} is not behind {GATE}");
+        }
+        // Outside these files and test modules, nothing calls them.
+        let mut stack = vec![src.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+                if ["app/services.rs", "app/clock.rs", "app/ui/review.rs", "app/ui/cr/previews.rs"].contains(&rel.as_str()) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let shipping = text.split("#[cfg(test)]").next().unwrap_or_default();
+                for name in ["demo_services(", "clock::pin(", "review::set(", "previews::"] {
+                    assert!(!shipping.contains(name), "{rel} reaches preview-only {name} outside tests");
+                }
+            }
+        }
+    }
 }

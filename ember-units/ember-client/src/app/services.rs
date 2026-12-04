@@ -334,7 +334,9 @@ pub fn test_services() -> &'static Services {
 /// Services that serve the demo data (#199) and contact no server, with `data` as the data
 /// directory, for what composes screens without the app's launch: the screen previews (FR-L37)
 /// and the unit tests. Installed once per process; a later call returns the installed services
-/// whatever `data` it names.
+/// whatever `data` it names. Built only for tests and the preview build
+/// (`--cfg compose_rust_preview`), so the shipping app cannot reach it.
+#[cfg(any(test, compose_rust_preview))]
 pub fn demo_services(data: std::path::PathBuf) -> &'static Services {
     use std::sync::Once;
     static ONCE: Once = Once::new();

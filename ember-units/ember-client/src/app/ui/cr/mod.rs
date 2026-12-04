@@ -7,6 +7,8 @@ pub mod components;
 pub mod a11y;
 pub mod compat;
 pub mod gallery;
+/// Test and preview builds only (`--cfg compose_rust_preview`): never in the shipping app.
+#[cfg(any(test, compose_rust_preview))]
 pub mod previews;
 pub mod shell;
 pub mod launcher;

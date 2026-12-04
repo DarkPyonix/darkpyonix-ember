@@ -24,6 +24,8 @@ pub fn now_ms() -> i64 {
     })
 }
 
+/// Test and preview builds only.
+#[cfg(any(test, compose_rust_preview))]
 /// Holds this thread's clock at `ms` (`Some`) or lets it run again (`None`).
 pub fn pin(ms: Option<i64>) {
     PINNED.with(|p| p.set(ms));

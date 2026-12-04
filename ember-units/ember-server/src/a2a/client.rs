@@ -69,9 +69,9 @@ Channels (FR-T12):
   ember-a2a mcp ember
       The stdio MCP server `ember` exposing `list_agents` and `send_message` (the same calls as
       `list` and `send`), started by the harness, not for people.
-  ember-a2a mcp gateway <server-id> -- <command> [args...]
-      The Ember MCP gateway in front of a Tools-section MCP server (FR-S14): starts the server
-      and asks Ember before each tool call. Started by the harness, not for people.
+  ember-a2a mcp gateway <server-id> (--http | -- <command> [args...])
+      The agent harness starts this for a Tools-section MCP server. Ember checks each tool
+      call, whether the gateway launches a command or relays Streamable HTTP.
 
 Environment (set by Ember for every agent session):
   EMBER_URL, EMBER_RUNTIME_TOKEN";

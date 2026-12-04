@@ -32,6 +32,9 @@ use RouteClass::{Exempt, OtherDoor, Owner, Token};
 pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("POST", "/api/a2a/mcp/calls", Exempt),
     ("DELETE", "/api/a2a/mcp/calls/{call}", Exempt),
+    ("DELETE", "/api/a2a/mcp/http/{server}", Exempt),
+    ("GET", "/api/a2a/mcp/http/{server}", Exempt),
+    ("POST", "/api/a2a/mcp/http/{server}", Exempt),
     ("POST", "/api/a2a/messages", Exempt),
     ("GET", "/api/a2a/messages/{id}", Exempt),
     ("GET", "/api/a2a/schedules", Exempt),
@@ -250,6 +253,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/test-hooks/transport", Token),
     ("GET", "/api/tools", Token),
     ("POST", "/api/tools/clis", Owner),
+    ("POST", "/api/tools/integrations", Owner),
+    ("GET", "/api/tools/integrations/{id}/metrics", Token),
     ("PUT", "/api/tools/{kind}/{id}/access", Owner),
     ("GET", "/api/transfers", Token),
     ("DELETE", "/api/transfers/history", Token),

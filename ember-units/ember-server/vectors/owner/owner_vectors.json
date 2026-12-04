@@ -15,6 +15,21 @@
       "class": "exempt"
     },
     {
+      "method": "DELETE",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "GET",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
+      "method": "POST",
+      "template": "/api/a2a/mcp/http/{server}",
+      "class": "exempt"
+    },
+    {
       "method": "POST",
       "template": "/api/a2a/messages",
       "class": "exempt"
@@ -1103,6 +1118,16 @@
       "method": "POST",
       "template": "/api/tools/clis",
       "class": "owner"
+    },
+    {
+      "method": "POST",
+      "template": "/api/tools/integrations",
+      "class": "owner"
+    },
+    {
+      "method": "GET",
+      "template": "/api/tools/integrations/{id}/metrics",
+      "class": "token"
     },
     {
       "method": "PUT",

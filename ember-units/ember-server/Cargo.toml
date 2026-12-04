@@ -234,7 +234,16 @@ name = "transport"
 path = "tests/composed/transport.rs"
 required-features = ["local-node"]
 
+# build.rs packs extensions/vscode-darkpyonix-theme into the VSIX the binary embeds (SPEC FR-W6
+# (2), #1235): a pure-Rust zip writer (stored entries only, so no compressor) and package.json.
+# zip 8.6.0 is already in the workspace's other lock files (ember-client, ember-platform).
+[build-dependencies]
+serde_json = "1"
+zip = { version = "8", default-features = false }
+
 [dev-dependencies]
+# The FR-W6 unit tests open the embedded VSIX and pack the theme again (build/theme_vsix.rs).
+zip = { version = "8", default-features = false }
 # Tests keep their sockets in a short directory inside the repository (SPEC FR-D3a).
 ember-platform = { path = "../../drivers/ember-platform", features = ["test-support"] }
 # The in-process hub for the hub tests.

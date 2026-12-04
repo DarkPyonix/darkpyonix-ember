@@ -5,8 +5,10 @@
 //!   the address saved in 설정 (`Prefs::server_peer`); see [`server_choice`] for the order.
 //! - Files live under the OS data directory (`dirs::data_dir()`), in `ember/`:
 //!   `client-cache.json` (the client's cold-start snapshot, FR-L1), `prefs.json` (per-device
-//!   choices: last-used combination, IDE target), `exports/` (FR-L9 exports) and
-//!   `editor/User/` (the editor's `settings.json` and `keybindings.json`, FR-L31.17).
+//!   choices: last-used combination, IDE target), `open-windows.json` (the IDE and editor windows
+//!   open, reopened at the next start, FR-P8 (3)), `instance.lock` (the running app, FR-P8 (3)),
+//!   `exports/` (FR-L9 exports) and `editor/User/` (the editor's `settings.json` and
+//!   `keybindings.json`, FR-L31.17).
 //! - `EMBER_DATA_DIR` overrides that directory (tests, portable installs).
 
 use std::path::{Path, PathBuf};
@@ -88,6 +90,12 @@ impl AppConfig {
 
     pub fn prefs_path(&self) -> Option<PathBuf> {
         self.data_dir.as_deref().map(|d| d.join("prefs.json"))
+    }
+
+    /// The record of the IDE and editor windows open on this device (FR-P8 (3)), read at start
+    /// to open them again.
+    pub fn open_windows_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_deref().map(|d| d.join(crate::app::open_windows::OPEN_WINDOWS_FILE))
     }
 
     /// The folder of the editor's user settings on this machine (FR-L31.17): `settings.json` and

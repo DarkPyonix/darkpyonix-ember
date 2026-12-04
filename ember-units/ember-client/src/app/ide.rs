@@ -917,6 +917,8 @@ mod tests {
             ticket: "tk-v1".into(),
             folder: "/work/repo".into(),
             server_url: "http://127.0.0.1:8740".into(),
+            computer: "node-a".into(),
+            project: "p".into(),
         }
     }
 
@@ -969,6 +971,10 @@ mod tests {
                 "/work/repo",
                 "--ose-path",
                 "/ide/ose/",
+                "--computer",
+                "node-a",
+                "--project",
+                "p",
             ]
         );
         assert!(!args.iter().any(|a| a.contains("ember-ide-webview")), "the shell does not start the window itself");
@@ -1055,18 +1061,22 @@ mod tests {
                 folder: "/work/repo".into(),
                 ose_path: "/ide/ose/".into(),
                 ticket: "tk-v1".into(),
+                computer: "node-a".into(),
+                project: "p".into(),
             }
         );
         assert!(!format!("{parsed:?}").contains("tk-v1"));
         let good = [
             "--relay-path", "/api/computers/c/ide/relay/l", "--server-url", "http://127.0.0.1:8740", "--folder", "/w",
-            "--ose-path", "/ide/ose/",
+            "--ose-path", "/ide/ose/", "--computer", "c", "--project", "p",
         ];
         let parse_with = |args: &[&str], ticket: &str| {
             parse_vscode_window_args_with_ticket(["ember-app", "--vscode-window"].iter().chain(args.iter()).copied(), ticket.to_owned())
         };
         let parse = |args: &[&str]| parse_with(args, "tk");
         assert!(parse(&good).unwrap().is_ok());
+        assert!(parse(&good[..8]).unwrap().unwrap_err().contains("--computer"));
+        assert!(parse(&good[..10]).unwrap().unwrap_err().contains("--project"));
         assert!(parse(&good[..6]).unwrap().unwrap_err().contains("--ose-path"));
         assert!(parse(&good[..4]).unwrap().unwrap_err().contains("--folder"));
         assert!(parse(&good[2..]).unwrap().unwrap_err().contains("--relay-path"));
@@ -1089,6 +1099,8 @@ mod tests {
             (7, "http://evil/"),
             (7, "/ide/../x/"),
             (7, "/ide/ose/?x=1"),
+            (9, "node\na"),
+            (11, "p\u{7}"),
         ] {
             let mut args = good.to_vec();
             args[i] = bad;
@@ -1106,7 +1118,45 @@ mod tests {
             folder: folder.into(),
             ose_path: "/ide/ose/".into(),
             ticket: "tk-v1".into(),
+            computer: "node-a".into(),
+            project: "p".into(),
         }
+    }
+
+    /// SPEC FR-P8 (3), #1259: the `--vscode-window` helper forgets its own window when the user
+    /// closes it, so a window closed after the app quit (no parent left to read the exit code)
+    /// does not open again at the next start. Any other end keeps the entry.
+    #[test]
+    fn fr_p8_windows_the_helper_forgets_its_own_window_on_a_user_close() {
+        use crate::app::open_windows::{load, record_in, WindowEntry, WindowKind, OPEN_WINDOWS_FILE};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(OPEN_WINDOWS_FILE);
+        let launch = vscode_launch();
+        let mine = WindowEntry::of_vscode(&launch, 1);
+        let other = WindowEntry { folder: "/work/other".into(), ..mine.clone() };
+        record_in(&path, mine.clone()).unwrap();
+        record_in(&path, other.clone()).unwrap();
+        // The helper's key is the shell's entry's key, built from the arguments the shell gives it.
+        let relay = relay_of_launch(&launch).unwrap();
+        let (_, argv) = vscode_window_command(Path::new("ember-app"), "peer:abcd", &relay);
+        let args = parse_vscode_window_args_with_ticket(std::iter::once("ember-app".to_owned()).chain(argv), relay.ticket.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.window_key(), mine.key());
+        assert_eq!(args.window_key().kind, WindowKind::Vscode);
+
+        forget_ended_window_in(&path, &args, WindowEnd::Ended).unwrap();
+        assert_eq!(load(&path).windows.len(), 2, "a quit or the parent's end keeps the window");
+        forget_ended_window_in(&path, &args, WindowEnd::ClosedByUser).unwrap();
+        assert_eq!(load(&path).windows, vec![other], "a user close forgets only this window");
+        // The launch path wires it: the helper forgets on its own end, before it exits.
+        let src = include_str!("mod.rs");
+        let helper = src.split("ide::run_vscode_window(&args)").nth(1).unwrap();
+        let before_exit = helper.split("std::process::exit(code)").next().unwrap();
+        assert!(before_exit.contains("ide::forget_ended_window(&args, end);"), "{before_exit}");
+        // The shell's waiter no longer forgets (the helper does, even after the shell quit).
+        let waiter = include_str!("ide.rs").split("fn open_vscode_launch(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(!waiter.contains("open_windows::forget("), "{waiter}");
     }
 
     /// SPEC FR-L7, FR-W4c (1c), FR-W5b, INTENT D55: the window's first page is the manager's path

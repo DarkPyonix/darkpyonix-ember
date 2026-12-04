@@ -23,7 +23,6 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 use windows_sys::Win32::Security::Authorization::{BuildExplicitAccessWithNameW, BuildSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS};
 use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
-use windows_sys::Win32::System::Threading::INFINITE;
 
 use super::wide;
 
@@ -123,12 +122,16 @@ pub fn install(accounts: &[&str]) -> io::Result<usize> {
 /// An open WFP engine session, closed on drop.
 struct Engine(HANDLE);
 
+/// How long a transaction waits for one another session holds.
+const TRANSACTION_WAIT_MS: u32 = 30_000;
+
 impl Engine {
     fn open() -> io::Result<Engine> {
         let name = wide(NAME);
         let session = FWPM_SESSION0 {
             displayData: FWPM_DISPLAY_DATA0 { name: name.as_ptr() as *mut _, description: null_mut() },
-            txnWaitTimeoutInMSec: INFINITE,
+            // Bounded, so a transaction another session holds fails the setup with the reason.
+            txnWaitTimeoutInMSec: TRANSACTION_WAIT_MS,
             ..Default::default()
         };
         let mut handle: HANDLE = null_mut();

@@ -21,6 +21,7 @@
 //! - [`ui`]: the screens.
 
 pub mod a2ui;
+pub mod a2ui_assets;
 pub mod android;
 pub mod atomic_file;
 pub mod bridge;

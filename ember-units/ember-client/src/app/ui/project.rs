@@ -1846,6 +1846,7 @@ mod tests {
             account_reason: None,
             pinned: false,
             archived: false,
+            resumed: false,
         };
         let mut state = State::default();
         state.apply(Input::SessionsLoaded(vec![rec("s1"), rec("s2"), rec("s3")]));
@@ -2487,6 +2488,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         };
         let mut state = State::default();
         state.apply(Input::SessionsLoaded(vec![

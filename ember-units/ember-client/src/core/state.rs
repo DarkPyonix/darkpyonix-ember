@@ -684,8 +684,13 @@ impl State {
                     if let Some(st) = status {
                         rec.status = st;
                     }
-                    if let AgentEvent::NativeSession { native_id } = &ev.event {
-                        rec.native_id = Some(native_id.clone());
+                    match &ev.event {
+                        AgentEvent::NativeSession { native_id } => rec.native_id = Some(native_id.clone()),
+                        // FR-P8: resumed from the relaunch until the next message, as the
+                        // server's record says.
+                        AgentEvent::Resumed {} => rec.resumed = true,
+                        AgentEvent::UserMessage { .. } => rec.resumed = false,
+                        _ => {}
                     }
                     ch.sessions.insert(id.clone());
                     ch.persist = true;
@@ -794,6 +799,7 @@ mod tests {
             pinned: false,
             archived: false,
             chat_mode: crate::core::wire::ChatMode::Agent,
+            resumed: false,
         }
     }
 
@@ -822,6 +828,28 @@ mod tests {
             event: StoredEvent { session_id: id.into(), seq, at: seq, event },
             activity: None,
         })
+    }
+
+    #[test]
+    fn fr_p8_a_pushed_relaunch_marks_the_session_resumed_until_the_next_message() {
+        let mut s = State::new();
+        s.apply(Input::SessionsLoaded(vec![rec("a", "p", SessionStatus::Idle, 1)]));
+        assert!(!s.session("a").unwrap().record.resumed);
+
+        let ch = s.apply(push("a", 2, SessionStatus::Idle, AgentEvent::Resumed {}));
+        assert!(ch.sessions.contains("a"), "the row and the header redraw");
+        assert!(s.session("a").unwrap().record.resumed);
+
+        s.apply(push("a", 3, SessionStatus::Idle, AgentEvent::AssistantMessage { text: "late".into() }));
+        assert!(s.session("a").unwrap().record.resumed, "an agent event alone does not end it");
+
+        s.apply(push("a", 4, SessionStatus::Running, AgentEvent::UserMessage { text: "next".into() }));
+        assert!(!s.session("a").unwrap().record.resumed, "the next message ends it");
+
+        // A client that connects after the relaunch takes it from the record.
+        let mut later = State::new();
+        later.apply(Input::SessionsLoaded(vec![SessionRecord { resumed: true, ..rec("a", "p", SessionStatus::Idle, 2) }]));
+        assert!(later.session("a").unwrap().record.resumed);
     }
 
     #[test]

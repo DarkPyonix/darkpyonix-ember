@@ -1087,6 +1087,13 @@ pub(crate) enum ViewAction {
         uri: UriComponents,
         line: u32,
     },
+    /// Edit Breakpoint on a source breakpoint's row: open its file at its line with the
+    /// condition and log-message editor open (FR-L31.42, #1158).
+    EditBreakpoint {
+        id: String,
+        uri: UriComponents,
+        line: u32,
+    },
     /// Open `launch.json` (it exists) from the header's gear.
     OpenLaunch,
     /// Show the 확장 window to find a debugger.
@@ -1102,6 +1109,10 @@ fn act(s: &Shared, action: ViewAction) {
             s.host.send(HostCommand::Debug(request));
         }
         ViewAction::Goto { uri, line } => goto(s, &uri, line),
+        ViewAction::EditBreakpoint { id, uri, line } => {
+            super::editor_debug::edit_breakpoint(s, id);
+            goto(s, &uri, line);
+        }
         ViewAction::OpenLaunch => open_launch_json(s, initial_launch_json(&[], &[])),
         ViewAction::FindDebuggers => show(s, ToolWindow::Extensions),
         ViewAction::Hide => {
@@ -1531,6 +1542,7 @@ fn RunDebugWindow(
                                 let line = b.adapter_line.unwrap_or(b.line);
                                 let unverified = !b.verified;
                                 let uri = b.uri.clone();
+                                let edit_editor = ViewAction::EditBreakpoint { id: b.id.clone(), uri: b.uri.clone(), line };
                                 let class = if unverified { "ed-tn ed-dbg-bp unverified" } else { "ed-tn ed-dbg-bp" };
                                 rsx! {
                                     div { key: "b{b.id}", id: "debug-bp-{b.id}", class, role: "listitem", style: "--d:0", title: "{detail}",
@@ -1543,6 +1555,8 @@ fn RunDebugWindow(
                                         span { class: "ed-dbg-muted ellipsis", "{dir}" }
                                         div { class: "spacer" }
                                         span { class: "ed-dbg-place", "{line}" }
+                                        button { id: "debug-bp-edit-{b.id}", class: "ed-ib ed-dbg-rowbtn", title: "중단점 편집", "aria-label": "중단점 편집",
+                                            onclick: move |e| { e.stop_propagation(); act.call(edit_editor.clone()); }, {icon("edit")} }
                                         button { id: "debug-bp-remove-{b.id}", class: "ed-ib ed-dbg-rowbtn", title: "중단점 제거", "aria-label": "중단점 제거", disabled: !connected,
                                             onclick: move |e| { e.stop_propagation(); act.call(ViewAction::Debug(remove.clone())); }, {icon("close")} }
                                     }

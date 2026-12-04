@@ -504,6 +504,17 @@ fn fr_l31_42_run_and_debug_window_selects_frames_and_edits_breakpoints() {
             line: 2
         }]
     );
+    // FR-L31.42 (#1158): Edit Breakpoint on the row opens the condition and log-message editor
+    // at its line.
+    click(&mut dom, "debug-bp-edit-b1");
+    assert_eq!(
+        actions(),
+        [ViewAction::EditBreakpoint {
+            id: "b1".into(),
+            uri: uri("/w/src/main.py"),
+            line: 2
+        }]
+    );
     click(&mut dom, "debug-breakpoints-clear");
     assert_eq!(
         requests(),

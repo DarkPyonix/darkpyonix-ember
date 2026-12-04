@@ -6,13 +6,27 @@ use ember_network::editor_config::extension_spec;
 
 use super::{input, out, output, policy_refusal, wire, Inputs, Node, Outputs, RefusalCode};
 use crate::editor_manager::{
-    connect_endpoint, ManagerError, RelayLookupError, CONNECT_TIMEOUT, OSE_RUNTIME,
+    connect_endpoint, ManagerError, RelayLookupError, CONNECT_TIMEOUT, OSE_RELEASE, OSE_RUNTIME,
 };
 
-fn manager_error(error: ManagerError) -> wire::Output {
+/// The refusal text when the manager has no `runtime` (its 409). For OSE it is the manager's
+/// own text and the step that installs the pinned release (SPEC FR-W4 acceptance step 6, #83);
+/// another runtime is installed through the editor settings (FR-W7a), so its text stays as is.
+fn not_installed(runtime: &str, error: String) -> String {
+    if runtime != OSE_RUNTIME {
+        return error;
+    }
+    format!(
+        "OSE is not installed on this computer ({error}); install it with \
+         `darkpyonix editor install --runtime {OSE_RUNTIME} --release {OSE_RELEASE}`"
+    )
+}
+
+/// The refusal for a manager error on `runtime`.
+fn manager_error(runtime: &str, error: ManagerError) -> wire::Output {
     let (code, message) = match error {
         ManagerError::NotInstalled(message) => (RefusalCode::ManagerNotInstalled, message),
-        ManagerError::Refused { status: 409, error } => (RefusalCode::OseNotInstalled, error),
+        ManagerError::Refused { status: 409, error } => (RefusalCode::OseNotInstalled, not_installed(runtime, error)),
         ManagerError::Refused { status, error } => (
             RefusalCode::ManagerError,
             format!("the manager answered {status}: {error}"),
@@ -58,7 +72,7 @@ pub(super) async fn launch(node: &Node, request: wire::OseLaunch) -> wire::Outpu
                 ose_commit: launched.launch.commit,
             }))
         }
-        Err(error) => manager_error(error),
+        Err(error) => manager_error(runtime, error),
     }
 }
 
@@ -90,7 +104,7 @@ fn extension_answer(answer: Result<(u16, Vec<u8>), ManagerError>) -> wire::Outpu
             status: u32::from(status),
             body,
         })),
-        Err(error) => manager_error(error),
+        Err(error) => manager_error(OSE_RUNTIME, error),
     }
 }
 

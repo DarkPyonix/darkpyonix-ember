@@ -322,7 +322,8 @@ async fn fr_w4b_no_manager_refuses_launch_and_install() {
     assert_eq!(error.code(), Some(RefusalCode::ManagerNotInstalled));
 }
 
-/// FR-W4b (D55): the manager's 409 is 503 `ose_not_installed` with its reason, another refusal
+/// FR-W4b (D55): the manager's 409 is 503 `ose_not_installed` with its reason and the install
+/// step (FR-W4 step 6), another refusal
 /// (here a wrong manager token, 401) is 502 `manager_error`, and a manager that does not answer is
 /// 502 `manager_unreachable`.
 #[tokio::test]
@@ -334,6 +335,9 @@ async fn fr_w4b_manager_refusal_maps_to_codes() {
     let e = f.client.ide_ose(&f.root).await.unwrap_err();
     assert_eq!(e.code(), Some(RefusalCode::OseNotInstalled));
     assert!(e.to_string().contains("the ose editor server is not installed"));
+    assert!(e.to_string().contains("OSE is not installed on this computer"), "{e}");
+    let step = format!("darkpyonix editor install --runtime ose --release {}", ember_node::editor_manager::OSE_RELEASE);
+    assert!(e.to_string().contains(&step), "the refusal names the install step: {e}");
 
     *m.launch_status.lock().unwrap() = 500;
     let e = f.client.ide_ose(&f.root).await.unwrap_err();

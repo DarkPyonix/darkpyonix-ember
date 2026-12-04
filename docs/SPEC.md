@@ -907,8 +907,10 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    (`ember-units/ember-node/src/editor_manager.rs`, equal to `ose-v` + `.github/scripts/ose/VERSION`)
    and has its manager install it with `darkpyonix editor install --runtime ose --release
    <OSE_RELEASE>` when the editor settings apply (`FR-W7a`) and, *[leader, 2026-12-05,
-   `INTENT.md` D65]* on first start: when the node starts and its manager's `GET /api/editor`
-   does not list `ose`, the node runs that install once, also when no editor settings were ever
+   `INTENT.md` D65]* on first start, on every computer, the server's own included (one rule for
+   every computer: the server's local node runs the same start, `spawn_reapply` in
+   `ember-units/ember-node/src/editor_settings.rs`, as a standalone node): when the node starts
+   and its manager's `GET /api/editor` does not list `ose`, the node runs that install once, also when no editor settings were ever
    sent, before it applies kept settings again (one install at a time, so the two never install
    twice). The manager downloads
    `dpx-ose-<version>-<target>.tar.gz` and `SHA256SUMS` of that release and refuses an archive they
@@ -926,7 +928,9 @@ for every target (linux-x64, linux-arm64, darwin-arm64, darwin-x64, and windows-
    `fr_w4_first_start_installs_a_missing_ose_once_and_reports_installing`,
    `fr_w4_first_start_install_failure_keeps_the_explicit_command` and
    `fr_w4_first_start_does_not_install_an_ose_the_manager_has`
-   (`ember-units/ember-node/tests/fr_w7a_node_editor_settings.rs`).
+   (`ember-units/ember-node/tests/fr_w7a_node_editor_settings.rs`);
+   `fr_w4_local_computer_first_start_installs_a_missing_ose`
+   (`ember-units/ember-server/tests/composed/fr_w4_local_node_first_start.rs`).
    Not yet verified: a fresh install against the published release showing the `ember` target
    available and the editor opening (a person's check, darkpyonix#141).
 

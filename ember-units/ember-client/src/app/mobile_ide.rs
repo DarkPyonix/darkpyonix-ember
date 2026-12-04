@@ -38,10 +38,11 @@ impl IdePlatform {
     }
 }
 
-/// Whether the IDE chooser offers `kind` on `platform`. A phone does not offer VS Code: its
-/// screen needs the toolkit's webview widget, which comes with a later change.
+/// Whether the IDE chooser offers `kind` on `platform`. A phone offers only the Ember 에디터: VS
+/// Code's screen needs the toolkit's webview widget, which comes with a later change, and
+/// JetBrains Gateway does not run on a phone.
 pub fn offered(platform: IdePlatform, kind: IdeKind) -> bool {
-    !(platform.is_mobile() && kind == IdeKind::VsCode)
+    !platform.is_mobile() || kind == IdeKind::Ember
 }
 
 /// The IDE a pick opens on `platform`: one the phone does not offer (a VS Code remembered from
@@ -166,7 +167,15 @@ mod tests {
 
     #[test]
     fn fr_w5_gateway_is_not_offered_on_a_phone() {
-        assert!(matches!(editor_endpoint(IdePlatform::Android, IdeKind::Gateway, &relayed()), EditorEndpoint::Unavailable(_)));
+        for platform in [IdePlatform::Android, IdePlatform::Ios] {
+            assert!(!offered(platform, IdeKind::Gateway));
+            assert_eq!(phone_kind(platform, IdeKind::Gateway), IdeKind::Ember);
+            assert!(matches!(editor_endpoint(platform, IdeKind::Gateway, &relayed()), EditorEndpoint::Unavailable(_)));
+        }
+        assert!(offered(IdePlatform::Desktop, IdeKind::Gateway));
+        // The chooser filters by `offered`.
+        let choices = include_str!("ui/session.rs").split("pub fn ide_choices(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(choices.contains("mobile_ide::offered("));
     }
 
     #[test]

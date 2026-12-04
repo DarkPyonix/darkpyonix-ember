@@ -1261,7 +1261,9 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     cfg.state_dir = Some(node_dir.path().to_path_buf());
     let node = Node::new(cfg).unwrap();
     let gate = PeerGate::allow_list(allowed);
-    let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node, gate).unwrap());
+    let node_srv = tokio::spawn(ember_node::transport::serve(&node_t, node.clone(), gate.clone()).unwrap());
+    // The environment is `Describe` work on the work wire (FR-X9n).
+    let work_srv = tokio::spawn(ember_node::work::serve(&node_t, node, gate).unwrap());
 
     // 6. `GET /api/computers` and `GET /api/computers/{id}` list the transport-only node online!
     let (st, list) = app_req(&owner_app, "GET", "/api/computers", None).await;
@@ -1282,6 +1284,7 @@ async fn fr_c2_enrolled_node_authenticates_and_is_listed_online() {
     assert!(status["env"]["hostname"].as_str().is_some(), "{status}");
 
     node_srv.abort();
+    work_srv.abort();
 }
 
 /// FR-C2: a revoked computer needs a new code; a fresh code with `--replace` re-enrols the node

@@ -751,7 +751,8 @@ pub fn IdeMenu(session: &str) {
     let open = remember_with_key(sid.clone(), || {
         mutable_state_of(std::env::var("EMBER_CR_SESSION_MENU").as_deref() == Ok("ide"))
     });
-    let is_phone = window.width_dp <= 560.0;
+    // Only the icon at phone width and where IDE 열기 would crowd the header out (#1220).
+    let is_phone = session_header_ide_icon_only(window.width_dp);
     let show_cur = window.width_dp >= 1280.0;
 
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
@@ -5212,6 +5213,10 @@ pub fn SessionScreen(focus: Option<String>) {
                                         // while capping long project names so + stays clear of the
                                         // floating menu button.
                                         proj_mod = proj_mod.max_width(phone_header_title_max_w(current_window_size().width_dp));
+                                    } else {
+                                        // The mockup's project column shrinks so IDE 열기 stays
+                                        // inside the window (#1220 capture 18 at 640).
+                                        proj_mod = proj_mod.max_width(session_header_title_max_w(current_window_size().width_dp, mode));
                                     }
                                     // The control says whether its menu is open; its text is its name.
                                     let proj_open = project_menu.get();
@@ -5425,6 +5430,61 @@ pub fn SessionScreen(focus: Option<String>) {
             }
 
         }) };
+}
+
+/// The session header's row inside its 12 dp padding, from 561 dp up: the window less the
+/// navigation (the full sidebar from 1280 dp, the rail below) and the session list with its
+/// 1 dp line (the 264 column or the 64 rail), as `SessionScreen` lays them out.
+pub fn session_header_column_w(window_w: f32, mode: SideListMode) -> f32 {
+    let nav = if window_w >= 1280.0 { SIDE_W } else { RAIL_W };
+    let list = match mode {
+        SideListMode::Column => SIDE_LIST_W + 1.0,
+        SideListMode::Rail => 64.0 + 1.0,
+        SideListMode::Drawer => 0.0,
+    };
+    (window_w - nav - list - 2.0 * SP[2]).max(0.0)
+}
+
+/// The header's controls after the title, with the row's 6 dp gaps, from 561 dp up: the
+/// weighted spacer and six gaps (36), the view chips (three 44 dp icon chips in 2 dp of
+/// padding, 136; about 220 with their labels from 1280), 새 팀원 and 버전 관리 (32 each), the
+/// 웹 페이지 button with its chevron (57) and the IDE split: 120 with IDE 열기, about 190 with
+/// the IDE's name from 1280, 59 as the icon and the chevron. Rounded up, so an upper bound.
+pub fn session_header_controls_w(window_w: f32, ide_icon_only: bool) -> f32 {
+    let wide = window_w >= 1280.0;
+    let chips = if wide { 220.0 } else { 136.0 };
+    let ide = if ide_icon_only {
+        59.0
+    } else if wide {
+        190.0
+    } else {
+        120.0
+    };
+    36.0 + chips + 32.0 + 32.0 + 57.0 + ide
+}
+
+/// The narrowest the project title gets: its chevron and a few letters before the ellipsis.
+pub const SESSION_HEADER_TITLE_MIN_W: f32 = 48.0;
+
+/// Whether the IDE split shows only its icon: at 560 dp and below, as the phone header, and
+/// above that where IDE 열기 would leave the title less than `SESSION_HEADER_TITLE_MIN_W`
+/// (561 to about 620 dp). The mockup keeps the label at every width above 560 and its header
+/// runs past the window there; this keeps every control on screen instead.
+pub fn session_header_ide_icon_only(window_w: f32) -> bool {
+    if window_w <= 560.0 {
+        return true;
+    }
+    let mode = crate::app::ui::session::side_list_mode(window_w, false);
+    session_header_column_w(window_w, mode) - session_header_controls_w(window_w, false)
+        < SESSION_HEADER_TITLE_MIN_W
+}
+
+/// Maximum width of the project title button in the session header from 561 dp up (FR-L18,
+/// #1220): what the controls leave of the row, so a long name ends in an ellipsis and
+/// IDE 열기 stays inside the window, as the mockup's shrinking `.sesshead>.col`.
+pub fn session_header_title_max_w(window_w: f32, mode: SideListMode) -> f32 {
+    let controls = session_header_controls_w(window_w, session_header_ide_icon_only(window_w));
+    (session_header_column_w(window_w, mode) - controls).max(SESSION_HEADER_TITLE_MIN_W)
 }
 
 /// Maximum width of the project title button in the phone session header (FR-L36, #770):
@@ -5731,6 +5791,48 @@ mod tests {
             "active member character image"
         );
         assert!(says("ember-리더"), "active member name");
+    }
+
+    /// FR-L18 (#1220 capture 18): at 640 the header ran past the window and cut IDE 열기 off.
+    /// The mockup's project column shrinks (`.sesshead>.col{flex:0 1 auto;min-width:0}`) and
+    /// IDE 열기 keeps its label above 560, so the title is capped at what the controls leave.
+    #[test]
+    fn fr_l18_session_header_fits_its_column_from_561_up() {
+        use super::{
+            SESSION_HEADER_TITLE_MIN_W, SideListMode, session_header_column_w,
+            session_header_controls_w, session_header_ide_icon_only, session_header_title_max_w,
+        };
+        // 640: the 72 rail, the 64 list rail and its line, 12 dp padding on each side.
+        assert_eq!(session_header_column_w(640.0, SideListMode::Rail), 479.0);
+        // IDE 열기 keeps its label at 640, as the mockup; only the narrowest band drops it.
+        assert!(!session_header_ide_icon_only(640.0));
+        assert!(session_header_ide_icon_only(561.0));
+        assert!(session_header_ide_icon_only(390.0));
+        assert!(!session_header_ide_icon_only(1440.0));
+        for (w, mode) in [
+            (561.0, SideListMode::Rail),
+            (600.0, SideListMode::Rail),
+            (640.0, SideListMode::Rail),
+            (768.0, SideListMode::Rail),
+            (900.0, SideListMode::Rail),
+            (1024.0, SideListMode::Column),
+            (1279.0, SideListMode::Column),
+            (1440.0, SideListMode::Column),
+            (1440.0, SideListMode::Rail),
+        ] {
+            let title = session_header_title_max_w(w, mode);
+            let controls = session_header_controls_w(w, session_header_ide_icon_only(w));
+            assert!(title >= SESSION_HEADER_TITLE_MIN_W, "{w}: title {title}");
+            assert!(
+                title + controls <= session_header_column_w(w, mode),
+                "{w}: title {title} and controls {controls} overflow the column"
+            );
+        }
+        // Wide windows leave the title its full room.
+        assert!(session_header_title_max_w(1440.0, SideListMode::Column) > 300.0);
+        let src = include_str!("session.rs").split("mod tests {").next().unwrap();
+        assert!(src.contains("proj_mod = proj_mod.max_width(session_header_title_max_w(current_window_size().width_dp, mode));"));
+        assert!(src.contains("let is_phone = session_header_ide_icon_only(window.width_dp);"));
     }
 
     #[test]

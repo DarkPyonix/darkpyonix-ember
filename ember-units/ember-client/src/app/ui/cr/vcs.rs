@@ -3,9 +3,10 @@
 //! Pure decisions (sections, tabs, ahead/behind text, diff parsing, line/hunk/file staging,
 //! file tree, commit validation, merge gate) are re-exported from `crate::app::ui::vcs`.
 //!
-//! The repository view loads the selected project's server or demo data asynchronously.
-//! When `std::env::var("EMBER_CR_ROUTE") == Ok("vcs")`, sample data from mockup v8 is used
-//! so review captures show the full layout.
+//! The repository view loads the selected project's data from the server asynchronously. The
+//! screen draws what the server returned, or its loading and not loaded states: the shipping app
+//! has no sample data. The repository fixtures a pane draws when it is composed without a server
+//! are built for tests and preview builds only.
 
 #![allow(non_snake_case)]
 
@@ -44,6 +45,37 @@ use super::components::{
 use super::notice;
 use super::shell::NavIcon;
 use super::theme::*;
+
+/// What a pane draws when it is composed without a server to ask (its `actions` is `None`): `$none`
+/// in the shipping app, which composes the panes with a server only, and the fixture `$fixture` in
+/// tests and preview builds.
+macro_rules! without_server {
+    ($none:expr, $fixture:expr $(,)?) => {{
+        // The fixture build still type-checks the shipping value, so both stay in step.
+        #[cfg(any(test, compose_rust_preview))]
+        let value = {
+            let mut value = $fixture;
+            if false {
+                value = $none;
+            }
+            value
+        };
+        #[cfg(not(any(test, compose_rust_preview)))]
+        let value = $none;
+        value
+    }};
+}
+
+/// The note of a conflict file that cannot be read without a server.
+const CONFLICT_OFFLINE: &str = "서버에 연결되어 있지 않아 충돌 파일을 불러올 수 없습니다.";
+/// The note of the pull requests, which cannot be read without a server.
+const PRS_OFFLINE: &str = "서버에 연결되어 있지 않아 풀 리퀘스트를 불러올 수 없습니다.";
+/// The notes of the branches, the team work and the stashes, which cannot be read without a server.
+const BRANCHES_OFFLINE: &str = "서버에 연결되어 있지 않아 브랜치를 불러올 수 없습니다.";
+const TEAM_OFFLINE: &str = "서버에 연결되어 있지 않아 팀 작업을 불러올 수 없습니다.";
+const STASH_OFFLINE: &str = "서버에 연결되어 있지 않아 스태시를 불러올 수 없습니다.";
+/// The note of a history that cannot be read without a server.
+const HISTORY_OFFLINE: &str = "서버에 연결되어 있지 않아 히스토리를 불러올 수 없습니다.";
 
 /// Open 버전 관리 for a project in compose-rust shell.
 pub fn open_for_project_cr(ui: &SharedUi, project: &str) {
@@ -126,11 +158,7 @@ fn text_after_success(current: &str, submitted: &str) -> String {
     if current == submitted { String::new() } else { current.to_string() }
 }
 
-fn screen_subtitle(project: &ProjectBox, snap: Option<&RepoSnapshot>, sample: bool) -> String {
-    if sample
-        && let Some(s) = snap {
-            return format!("darkpyonix-ember · {} · 변경 {} · PR {}", s.branch, s.changes.len(), sample_pr_count());
-        }
+fn screen_subtitle(project: &ProjectBox, snap: Option<&RepoSnapshot>) -> String {
     match snap {
         Some(s) => format!("{} · {} · {} · 변경 {}", project.name, s.branch, ahead_behind_text(s.ahead, s.behind), s.changes.len()),
         None => project.name.clone(),
@@ -144,138 +172,6 @@ fn branch_input(name: &str) -> Option<String> {
 
 fn commit_request(snap: &RepoSnapshot, staging: &Staging, summary: &str, description: &str, amend: bool) -> CommitRequest {
     CommitRequest { ops: plan_staging(snap, staging), summary: summary.to_string(), description: description.to_string(), amend }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Sample data for review captures (mockup v8)
-// ---------------------------------------------------------------------------------------------
-
-const SAMPLE_DIFF: &str = "\
-diff --git a/ember-units/ember-server/src/session_shim.rs b/ember-units/ember-server/src/session_shim.rs
-index 111..222 100644
---- a/ember-units/ember-server/src/session_shim.rs
-+++ b/ember-units/ember-server/src/session_shim.rs
-@@ -41,5 +41,8 @@ impl SessionShim {
-     pub fn attach(&mut self, session: &Session) -> Result<()> {
-         let id = session.id().clone();
--        self.router.insert(id, session.handle());
-+        // Clone before the IDE router takes ownership (#128).
-+        let handle = session.handle().clone();
-+        self.router.insert(id.clone(), handle);
-+        self.egress.watch(&id)?;
-         Ok(())
-     }
-@@ -88,4 +92,7 @@ impl SessionShim {
-     pub fn detach(&mut self, id: &SessionId) {
--        self.router.remove(id);
--        // TODO: stop egress
-+        if let Some(h) = self.router.remove(id) {
-+            h.close();
-         }
-         self.egress.stop(id);
-         tracing::debug!(%id, \"shim detached\");
-     }
-diff --git a/ember-units/ember-server/src/session.rs b/ember-units/ember-server/src/session.rs
-index 333..444 100644
---- a/ember-units/ember-server/src/session.rs
-+++ b/ember-units/ember-server/src/session.rs
-@@ -12,3 +12,4 @@ use crate::shim::SessionShim;
- pub struct IdeRouter {
--    routes: HashMap<SessionId, Handle>,
-+    routes: HashMap<SessionId, Handle>,
-+    attached: HashSet<SessionId>,
- }
-diff --git a/ember-units/ember-server/tests/session_flow.rs b/ember-units/ember-server/tests/session_flow.rs
-new file mode 100644
---- /dev/null
-+++ b/ember-units/ember-server/tests/session_flow.rs
-@@ -0,0 +1,9 @@
-+use demo_server::session_shim::SessionShim;
-+
-+#[tokio::test]
-+async fn attach_clones_handle_before_router() {
-+    let mut shim = SessionShim::for_test();
-+    let s = shim.spawn_session().await;
-+    shim.attach(&s).unwrap();
-+    assert!(s.handle().is_alive());
-+}
-diff --git a/docs/SPEC.md b/docs/SPEC.md
-index 555..666 100644
---- a/docs/SPEC.md
-+++ b/docs/SPEC.md
-@@ -204,2 +204,3 @@ ## Proxy
- - PX-12 The proxy serves the VS Code Web workbench.
--- PX-13 Sessions attach through the shim.
-+- PX-13 Sessions attach through the shim.
-+- PX-14 Detach stops egress for that session.
-diff --git a/ember-units/ember-server/src/auth.rs b/ember-units/ember-server/src/auth.rs
-deleted file mode 100644
---- a/ember-units/ember-server/src/auth.rs
-+++ /dev/null
-@@ -1,4 +0,0 @@
--//! Bridge kept for the pre-shim proxy. Removed with PX-13.
--use crate::router::IdeRouter;
--
--pub fn bridge(r: &mut IdeRouter) { /* ... */ }
-";
-
-/// Sample snapshot from mockup v8 (project ember).
-pub fn sample_snapshot() -> RepoSnapshot {
-    RepoSnapshot {
-        branch: "feat/session-shim".to_string(),
-        upstream: Some("origin/feat/session-shim".to_string()),
-        ahead: 2,
-        behind: 1,
-        fetched_age_secs: Some(180),
-        branches: vec![
-            "feat/session-shim".into(),
-            "develop".into(),
-            "main".into(),
-            "feat/vendor-workbench-css".into(),
-            "fix/session-clone-race".into(),
-            "feat/egress-stop".into(),
-            "feat/ose-windows".into(),
-            "feat/channel-unread-push".into(),
-            "feat/routine-scheduler".into(),
-        ],
-        changes: parse_unified(SAMPLE_DIFF),
-        staged: Default::default(),
-        conflicts: vec!["ember-units/ember-client/src/app/ui/cr/shell.rs".to_string(), "docs/SPEC.md".to_string()],
-        notes: Vec::new(),
-    }
-}
-
-/// Sample project box from mockup v8.
-pub fn sample_project_box() -> ProjectBox {
-    ProjectBox {
-        id: "ember".into(),
-        name: "Ember".into(),
-        members: Vec::new(),
-        running: 3,
-        waiting: 1,
-        computers: vec!["mac-mini".into()],
-        top: None,
-        repo: Some("github.com/DarkPyonix/darkpyonix-ember".into()),
-        branch: Some("feat/session-shim".into()),
-    }
-}
-
-/// Sample projects list from mockup v8.
-pub fn sample_projects() -> Vec<ProjectBox> {
-    vec![
-        sample_project_box(),
-        ProjectBox {
-            id: "core".into(),
-            name: "Core".into(),
-            members: Vec::new(),
-            running: 1,
-            waiting: 0,
-            computers: vec!["mac-mini".into()],
-            top: None,
-            repo: Some("github.com/DarkPyonix/darkpyonix-core".into()),
-            branch: Some("feat/hub-api".into()),
-        },
-    ]
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1076,44 +972,31 @@ pub fn SectionList(
     snap: Option<&RepoSnapshot>,
     on_pick: impl FnMut(Section) + Clone + 'static,
 ) {
-    SectionListWithSample(SectionNavProps { active, snap, is_sample: false, stash_count: None, pr_count: None, branch_count: None, team_count: None }, on_pick);
+    SectionListWith(SectionNavProps { active, snap, stash_count: None, pr_count: None, branch_count: None, team_count: None }, on_pick);
 }
 
 /// What a section list or rail shows: the open section and the count beside each section.
 struct SectionNavProps<'a> {
     active: Section,
     snap: Option<&'a RepoSnapshot>,
-    is_sample: bool,
     stash_count: Option<usize>,
     pr_count: Option<usize>,
     branch_count: Option<usize>,
     team_count: Option<usize>,
 }
 
-fn SectionListWithSample(
+fn SectionListWith(
     props: SectionNavProps<'_>,
     on_pick: impl FnMut(Section) + Clone + 'static,
 ) {
-    let SectionNavProps { active, snap, is_sample, stash_count, pr_count, branch_count, team_count } = props;
+    let SectionNavProps { active, snap, stash_count, pr_count, branch_count, team_count } = props;
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(200.0), spacing = 2.0, {
         for sec in Section::ALL {
             let is_active = sec == active;
             let bg = if is_active { paint(p.surface) } else { Paint::Literal(Color::argb(0)) };
             let fg = if is_active { p.text } else { p.muted };
-            let count = section_count_with_team(sec, snap, stash_count, pr_count, branch_count, team_count).or_else(|| {
-                if is_sample {
-                    match sec {
-                        Section::PullRequests => Some(sample_pr_count()),
-                        Section::Stash => Some(2),
-                        Section::Conflicts => Some(SAMPLE_CONFLICT_COUNT),
-                        Section::Team => Some(sample_team_len()),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            });
+            let count = shown_section_count(sec, snap, stash_count, pr_count, branch_count, team_count);
             let mut pick = on_pick.clone();
 
             let mut m = Modifier::new()
@@ -2178,7 +2061,8 @@ fn SectionContent(
     }
 }
 
-/// A conflict file for the review captures and a screen without a server.
+/// Test and preview fixture: a conflict file.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_conflict() -> ConflictFile {
     use crate::core::api::{GitConflict, GitConflictBlock};
     let block = |ours: &str, theirs: &str| GitConflictBlock::Conflict {
@@ -2199,10 +2083,13 @@ fn sample_conflict() -> ConflictFile {
     ConflictFile::from_node("ember-units/ember-client/src/app/ui/cr/shell.rs", &c)
 }
 
-/// How many conflict files the sample screen lists (the tab count and the banner agree).
+/// Test and preview fixture: how many conflict files the fixture snapshot lists (the tab count and
+/// the banner agree).
+#[cfg(any(test, compose_rust_preview))]
 const SAMPLE_CONFLICT_COUNT: usize = 2;
 
-/// The merge banner state for the sample screen (no services).
+/// Test and preview fixture: the merge banner state.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_merge() -> MergeLoad {
     MergeLoad::Ready(Some(MergeView { from: "origin/main".into(), into: "feat/session-shim".into(), remaining: SAMPLE_CONFLICT_COUNT, can_commit: false }))
 }
@@ -2226,8 +2113,9 @@ fn auto_disarm_effect(armed: &MutableState<Option<(usize, i64)>>) {
 
 /// 충돌 with the merge banner (FR-G16, FR-G17, #382): the banner card above the list or editor
 /// while a merge is in progress, with 병합 취소 and 병합 커밋 (each asks twice). A conflict list
-/// without a merge (a stash pop, a cherry-pick) shows no banner. `actions` is `None` for the
-/// sample screen. A finished abort or commit remounts the body so an open editor closes.
+/// without a merge (a stash pop, a cherry-pick) shows no banner. `actions` is `None` without a
+/// server, and then there is nothing to read. A finished abort or commit remounts the body so an
+/// open editor closes.
 fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
     let merge = remember(|| mutable_state_of(MergeLoad::Idle));
     let mlocal = remember(|| mutable_state_of(0_u64));
@@ -2252,7 +2140,7 @@ fn ConflictsPane(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
             }
         });
     }
-    let current = if actions.is_some() { merge.get() } else { sample_merge() };
+    let current = if actions.is_some() { merge.get() } else { without_server!(merge.get(), sample_merge()) };
     let failed = match &current {
         MergeLoad::Failed(text) if actions.is_some() => Some(text.clone()),
         _ => None,
@@ -2379,16 +2267,16 @@ fn MergeBanner(v: &MergeView, armed: &MutableState<Option<(usize, i64)>>, busy: 
 
 /// 충돌: the unmerged files, and (after a tap) the editor of one file. `paths` is the list from
 /// the repository snapshot; resolving a file bumps the screen's reload counter so the list and
-/// 변경 사항 read again. `actions` is `None` for the sample screen, which edits a sample file.
+/// 변경 사항 read again. `actions` is `None` without a server, and then a file cannot be read.
 fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout) {
     let p = ember_theme().palette;
     // `EMBER_CR_VCS_CONFLICT=<path>` opens that file's editor directly, for captures without clicks.
     let open = remember(|| mutable_state_of(std::env::var("EMBER_CR_VCS_CONFLICT").ok().filter(|p| !p.is_empty())));
-    // #878: the sample screen has `actions == None`, so it opens the sample conflict directly
-    // instead of staying on "불러오는 중입니다".
-    let use_sample = actions.is_none();
+    // Without a server there is nothing to load, so the editor says so instead of staying on
+    // "불러오는 중입니다" (#878).
+    let offline = actions.is_none();
     let state = remember(|| {
-        mutable_state_of(if use_sample { ConflictLoad::Ready(sample_conflict()) } else { ConflictLoad::Loading })
+        mutable_state_of(if offline { without_server!(ConflictLoad::Failed(CONFLICT_OFFLINE.to_string()), ConflictLoad::Ready(sample_conflict())) } else { ConflictLoad::Loading })
     });
     let local = remember(|| mutable_state_of(0_u64));
     let busy = remember(|| mutable_state_of(false));
@@ -2397,7 +2285,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
     let pick_armed = remember(|| mutable_state_of(None::<(usize, i64)>));
     auto_disarm_effect(&pick_armed);
 
-    if !use_sample
+    if !offline
         && let (Some(a), Some(path)) = (actions.clone(), open.get()) {
             let st = state;
             launched_effect((a.project.clone(), path.clone(), local.get()), move || async move {
@@ -2406,7 +2294,7 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                     let name = a.project.clone();
                     crate::app::services::run_shared(async move { fetch_conflict(&name, &path).await }, move |result| st.set(result));
                 } else {
-                    st.set(ConflictLoad::Failed("서버에 연결되어 있지 않아 충돌 파일을 불러올 수 없습니다.".to_string()));
+                    st.set(ConflictLoad::Failed(CONFLICT_OFFLINE.to_string()));
                 }
             });
         }
@@ -2431,10 +2319,10 @@ fn ConflictsBody(paths: &[String], actions: Option<Actions>, layout: PaneLayout)
                 // the explanation (the old full-width pills centred the path and touched the text).
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), content = move || {
                     for path in paths {
-                        let (open, state, has_server) = (open, state, !use_sample);
+                        let (open, state, has_server) = (open, state, !offline);
                         let target = path.clone();
                         ConflictFileRow(&path, move || {
-                            state.set(if has_server { ConflictLoad::Loading } else { ConflictLoad::Ready(sample_conflict()) });
+                            state.set(if has_server { ConflictLoad::Loading } else { without_server!(ConflictLoad::Failed(CONFLICT_OFFLINE.to_string()), ConflictLoad::Ready(sample_conflict())) });
                             open.set(Some(target.clone()));
                         });
                     }
@@ -2753,8 +2641,8 @@ fn HistoryRow(e: &HistoryEntry, layout: PaneLayout, selected: bool, on_select: i
     });
 }
 
-/// Commits for the review captures (`EMBER_CR_ROUTE=vcs`): the only path that reaches `HistoryPane`
-/// without actions, because a screen without services has no snapshot.
+/// Test and preview fixture: commits for a `HistoryPane` composed without a server.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_history() -> HistoryLoad {
     let e = |short: &str, subject: &str, author: &str, time: &str, merge: bool, refs: &[(&str, crate::core::api::GitLogRefKind)], unpushed: bool, remote_only: bool| HistoryEntry {
         sha: format!("{short}0000000000000000000000000000000000"),
@@ -2780,7 +2668,8 @@ fn sample_history() -> HistoryLoad {
     }
 }
 
-/// The sample detail of a sample commit (captures and a screen without a server).
+/// Test and preview fixture: the detail of a fixture commit.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_commit_detail(sha: &str) -> CommitDetailLoad {
     use crate::core::api::{GitCommitDetail, GitCommitFile, GitCommitFileStatus as S, GitLogRef};
     let HistoryLoad::Ready { entries, .. } = sample_history() else { return CommitDetailLoad::Idle };
@@ -2974,7 +2863,7 @@ fn CommitDetailBody(v: &CommitDetailView, ctl: &CommitCtl) {
 /// 히스토리: the commits of the current branch as a list, newest first, and the selected commit
 /// in full (changed files, 여기서 브랜치, 되돌리기, Cherry-pick, SHA 복사; FR-G14, FR-G15, #484).
 /// `actions` is the project and the screen's reload counter (a commit or a branch change reads
-/// the list again); `None` shows sample commits. `dirty` is whether the work tree has tracked
+/// the list again); `None` is no server, and then there is no list. `dirty` is whether the work tree has tracked
 /// changes (the node refuses a revert or cherry-pick then). The wide layout shows the list and
 /// the detail side by side, each with its own scroll (the first commit selected until a tap); the
 /// compact one shows one at a time, with 목록으로.
@@ -2986,15 +2875,18 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     let retry = remember(|| mutable_state_of(0_u64));
     // `EMBER_CR_VCS_COMMIT=<n>` opens the n-th commit of the list directly, for captures without clicks.
     let env_index = std::env::var("EMBER_CR_VCS_COMMIT").ok().and_then(|v| v.parse::<usize>().ok());
-    let sample_pick = if actions.is_none() {
-        env_index.and_then(|i| match sample_history() {
-            HistoryLoad::Ready { entries, .. } => entries.get(i).map(|e| e.sha.clone()),
-            _ => None,
-        })
+    let offline_pick = if actions.is_none() {
+        without_server!(
+            None,
+            env_index.and_then(|i| match sample_history() {
+                HistoryLoad::Ready { entries, .. } => entries.get(i).map(|e| e.sha.clone()),
+                _ => None,
+            }),
+        )
     } else {
         None
     };
-    let selected = remember_with_key(key_project.clone(), || mutable_state_of(sample_pick));
+    let selected = remember_with_key(key_project.clone(), || mutable_state_of(offline_pick));
     let env_done = remember_with_key(key_project.clone(), || mutable_state_of(false));
     let detail = remember_with_key(key_project, || mutable_state_of(CommitDetailLoad::Idle));
     let wanted = remember(|| mutable_state_of(None::<String>));
@@ -3025,11 +2917,11 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
                     st.set(result);
                 });
             } else {
-                st.set(HistoryLoad::Failed("서버에 연결되어 있지 않아 히스토리를 불러올 수 없습니다.".to_string()));
+                st.set(HistoryLoad::Failed(HISTORY_OFFLINE.to_string()));
             }
         });
     }
-    let current = if actions.is_some() { state.get() } else { sample_history() };
+    let current = if actions.is_some() { state.get() } else { without_server!(HistoryLoad::Failed(HISTORY_OFFLINE.to_string()), sample_history()) };
     let first_sha = match &current {
         HistoryLoad::Ready { entries, .. } if two => {
             let shown = filter_history_entries(entries, filter.get());
@@ -3070,7 +2962,7 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     let detail_now = if actions.is_some() {
         detail.get()
     } else {
-        effective.as_deref().map(sample_commit_detail).unwrap_or(CommitDetailLoad::Idle)
+        without_server!(CommitDetailLoad::Idle, effective.as_deref().map(sample_commit_detail).unwrap_or(CommitDetailLoad::Idle))
     };
     let is_busy = busy.get();
     let ready = match &detail_now {
@@ -3323,8 +3215,9 @@ fn HistoryPane(actions: Option<Actions>, layout: PaneLayout, dirty: bool, branch
     }
 }
 
-/// Pull requests for the review captures (`EMBER_CR_ROUTE=vcs`) and for a screen without a server.
-/// How many pull requests the sample list holds (the header and the tab count follow it).
+/// Test and preview fixture: how many open pull requests the fixture list holds (the header and
+/// the tab count follow it).
+#[cfg(any(test, compose_rust_preview))]
 fn sample_pr_count() -> usize {
     match sample_prs() {
         PrLoad::Ready(list) => list.iter().filter(|e| e.state == crate::core::api::GitPrState::Open).count(),
@@ -3332,6 +3225,8 @@ fn sample_pr_count() -> usize {
     }
 }
 
+/// Test and preview fixture: pull requests for a `PullRequestsPane` composed without a server.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_prs() -> PrLoad {
     use crate::core::api::{GitPrReview::*, GitPrState::*};
     let e = |number: u64, title: &str, author: &str, head: &str, time: &str, state, draft: bool, review, checks: (u32, u32, u32), gate: (bool, &str)| PrEntry {
@@ -3426,7 +3321,8 @@ fn PullRequestRow(e: &PrEntry, selected: bool, on_select: impl FnMut() + 'static
     });
 }
 
-/// The sample detail of a sample pull request (captures and a screen without a server).
+/// Test and preview fixture: the detail of a fixture pull request.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_pr_detail(number: u64) -> PrDetailLoad {
     let PrLoad::Ready(list) = sample_prs() else { return PrDetailLoad::Idle };
     let Some(e) = list.iter().find(|e| e.number == number) else {
@@ -3713,8 +3609,8 @@ fn PrDetailActions<R: Fn(GitPrReviewAction) + Clone + 'static, M: Fn() + Clone +
 
 /// 풀 리퀘스트: the repository's pull requests with checks, review and the merge gate, and the
 /// selected one in full (checks, reviewers, comments, review box, merge; FR-G10 to FR-G12,
-/// #483). `actions` is the project and the screen's reload counter; `None` shows sample pull
-/// requests. `count` is written for the section list (the open ones). `branch` is the current
+/// #483). `actions` is the project and the screen's reload counter; `None` is no server, and then
+/// there is no list. `count` is written for the section list (the open ones). `branch` is the current
 /// branch, the head of a new pull request. The wide layout shows the list and the detail side by
 /// side (the first one selected until a tap); the compact one shows one at a time, with 목록으로.
 fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>, shared: MutableState<Option<Vec<PrEntry>>>, selected: MutableState<Option<u64>>, layout: PaneLayout, branch: Option<String>) {
@@ -3749,12 +3645,12 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
                     st.set(result);
                 });
             } else {
-                st.set(PrLoad::Failed("서버에 연결되어 있지 않아 풀 리퀘스트를 불러올 수 없습니다.".to_string()));
+                st.set(PrLoad::Failed(PRS_OFFLINE.to_string()));
             }
         });
     }
     let shown = filter.get();
-    let current = if actions.is_some() { state.get() } else { sample_prs() };
+    let current = if actions.is_some() { state.get() } else { without_server!(PrLoad::Failed(PRS_OFFLINE.to_string()), sample_prs()) };
     let two = layout == PaneLayout::Two;
     let first = match &current {
         PrLoad::Ready(list) if two => list.first().map(|e| e.number),
@@ -3805,7 +3701,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
     let detail_now = if actions.is_some() {
         detail.get()
     } else {
-        effective.map(sample_pr_detail).unwrap_or(PrDetailLoad::Idle)
+        without_server!(PrDetailLoad::Idle, effective.map(sample_pr_detail).unwrap_or(PrDetailLoad::Idle))
     };
     let is_busy = busy.get();
     // The head the user sees; the merge carries it, and a view without one cannot merge.
@@ -3966,7 +3862,7 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
             VcsRadioRow(&PrFilter::ALL, PrFilter::label, shown, filter, || {});
         }
     };
-    let open_count = if actions.is_some() { count.get() } else { Some(sample_pr_count()) };
+    let open_count = if actions.is_some() { count.get() } else { without_server!(None, Some(sample_pr_count())) };
     let new_form = {
         let (form_open, f_title, f_body, f_draft, f_gen, branch) = (form_open, f_title, f_body, f_draft, f_gen, branch.clone());
         move || {
@@ -4134,9 +4030,10 @@ fn PullRequestsPane(actions: Option<Actions>, count: MutableState<Option<usize>>
     }
 }
 
-/// Branches for the review captures (`EMBER_CR_ROUTE=vcs`) and for a screen without a server.
-/// The sample 브랜치 list: its current branch is the sample snapshot's (#878, review r10: the page
-/// header said `feat/session-shim` while this list marked `feat/git-api` current).
+/// Test and preview fixture: the 브랜치 list of a pane composed without a server. Its current
+/// branch is the fixture snapshot's (#878, review r10: the page header said `feat/session-shim`
+/// while this list marked `feat/git-api` current).
+#[cfg(any(test, compose_rust_preview))]
 fn sample_branches() -> BranchLoad {
     let e = |name: &str, current: bool, default: bool, upstream: Option<&str>, ahead: u32, behind: u32, last: &str, worktree: Option<&str>| BranchEntry {
         name: name.to_string(),
@@ -4275,7 +4172,8 @@ pub(super) fn BaseMenu(open: MutableState<bool>, text: &str, names: &[String], c
 
 /// 브랜치: create a branch from a base and switch to it, then the 기본 브랜치 row and the 작업
 /// 브랜치 rows (the node's order: current, default, newest). `actions` is the project and the
-/// screen's reload counter; `None` shows sample branches. `count` is written for the section list.
+/// screen's reload counter; `None` is no server, and then there is no list. `count` is written
+/// for the section list.
 fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layout: PaneLayout) {
     let p = ember_theme().palette;
     let key_project = actions.as_ref().map(|a| a.project.clone());
@@ -4302,11 +4200,11 @@ fn BranchesPane(actions: Option<Actions>, count: MutableState<Option<usize>>, la
                     st.set(result);
                 });
             } else {
-                st.set(BranchLoad::Failed("서버에 연결되어 있지 않아 브랜치를 불러올 수 없습니다.".to_string()));
+                st.set(BranchLoad::Failed(BRANCHES_OFFLINE.to_string()));
             }
         });
     }
-    let current = if actions.is_some() { state.get() } else { sample_branches() };
+    let current = if actions.is_some() { state.get() } else { without_server!(BranchLoad::Failed(BRANCHES_OFFLINE.to_string()), sample_branches()) };
     let names: Vec<String> = if let BranchLoad::Ready(list) = &current { list.iter().map(|b| b.name.clone()).collect() } else { Vec::new() };
     let base_text = match base.get() {
         Some(b) => format!("기준: {b}"),
@@ -4467,7 +4365,8 @@ fn member_cwds(state: &crate::core::State, project: &str) -> Vec<MemberCwd> {
         .unwrap_or_default()
 }
 
-/// Sessions for the review captures: one in the main checkout, one in the ui worktree.
+/// Test and preview fixture: sessions, one in the main checkout and one in the ui worktree.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_members() -> Vec<MemberCwd> {
     use crate::core::LauncherStatus as S;
     let m = |name: &str, harness: &str, leader: bool, cwd: &str, status: S, session_id: &str, title: &str| MemberCwd {
@@ -4486,7 +4385,9 @@ fn sample_members() -> Vec<MemberCwd> {
     ]
 }
 
-/// The sample rows of 팀 작업 (the sample branches, members and pull requests).
+/// Test and preview fixture: the rows of 팀 작업 (the fixture branches, members and pull
+/// requests).
+#[cfg(any(test, compose_rust_preview))]
 fn sample_team_rows() -> Vec<TeamRow> {
     let (BranchLoad::Ready(mut branches), PrLoad::Ready(prs)) = (sample_branches(), sample_prs()) else { return Vec::new() };
     branches.push(BranchEntry {
@@ -4506,10 +4407,6 @@ fn sample_team_rows() -> Vec<TeamRow> {
         r.dirty_count = Some(0);
     }
     rows
-}
-
-fn sample_team_len() -> usize {
-    sample_team_rows().len()
 }
 
 /// One worktree card: the member's character, name, subtitle (title and harness), state pill,
@@ -4686,8 +4583,8 @@ fn TeamRowView(
 /// 팀 작업: one card per worktree with its member, branch, ahead/behind and pull request. The
 /// branches come from the branches API; the members from the project's sessions (a session belongs
 /// to the worktree that holds its folder). `prs` are the pull requests the 풀 리퀘스트 section has
-/// read (or loaded here across all states if unread). `None` actions show sample rows. `count` is
-/// written for the section list.
+/// read (or loaded here across all states if unread). `None` actions are no server, and then
+/// there are no rows. `count` is written for the section list.
 fn TeamPane(
     actions: Option<Actions>,
     count: MutableState<Option<usize>>,
@@ -4725,7 +4622,7 @@ fn TeamPane(
                     },
                 );
             } else {
-                st.set(BranchLoad::Failed("서버에 연결되어 있지 않아 팀 작업을 불러올 수 없습니다.".to_string()));
+                st.set(BranchLoad::Failed(TEAM_OFFLINE.to_string()));
             }
         });
 
@@ -4751,23 +4648,23 @@ fn TeamPane(
                     },
                 );
             } else {
-                pr_load_state.set(PrLoad::Failed("서버에 연결되어 있지 않아 풀 리퀘스트를 불러올 수 없습니다.".to_string()));
+                pr_load_state.set(PrLoad::Failed(PRS_OFFLINE.to_string()));
             }
         });
     }
 
     let project = actions.as_ref().map(|a| a.project.clone()).unwrap_or_default();
-    let status = if actions.is_some() { state.get() } else { sample_branches() };
+    let status = if actions.is_some() { state.get() } else { without_server!(BranchLoad::Failed(TEAM_OFFLINE.to_string()), sample_branches()) };
     let members = match &actions {
         Some(a) => crate::app::services::try_services().map(|s| s.client.read(|st| member_cwds(st, &a.project))).unwrap_or_default(),
-        None => sample_members(),
+        None => without_server!(Vec::new(), sample_members()),
     };
 
     let pr_load_for_rows = if actions.is_some() {
         let shared = prs.get();
         resolve_team_pr_load(&team_pr_load.get(), shared.as_deref())
     } else {
-        sample_prs()
+        without_server!(PrLoad::Failed(PRS_OFFLINE.to_string()), sample_prs())
     };
 
     let retry_state = retry;
@@ -4789,7 +4686,7 @@ fn TeamPane(
                 let mut rows = if has_actions {
                     team_rows_with_pr_load(&entries, &members, &pr_load_for_rows)
                 } else {
-                    sample_team_rows()
+                    without_server!(Vec::new(), sample_team_rows())
                 };
                 if rows.is_empty() {
                     VcsCard(|| {
@@ -4847,7 +4744,8 @@ fn TeamPane(
     }
 }
 
-/// Stashes for the review captures (`EMBER_CR_ROUTE=vcs`) and for a screen without a server.
+/// Test and preview fixture: stashes for a `StashPane` composed without a server.
+#[cfg(any(test, compose_rust_preview))]
 fn sample_stashes() -> StashLoad {
     let e = |index: u32, message: &str, branch: &str, time: &str| StashEntry {
         index,
@@ -4868,8 +4766,8 @@ fn stash_meta(e: &StashEntry) -> String {
 }
 
 /// 스태시: make a stash, and apply, pop or drop the saved ones. `actions` is the project and the
-/// screen's reload counter (an action bumps it so 변경 사항 reads the work tree again); `None`
-/// shows sample stashes. `count` is written for the section list.
+/// screen's reload counter (an action bumps it so 변경 사항 reads the work tree again); `None` is
+/// no server, and then there is no list. `count` is written for the section list.
 ///
 /// `dirty` is whether the work tree has changes (the snapshot's `changes` is not empty; no snapshot
 /// counts as clean): 적용 and 꺼내기 then ask once before acting (#350).
@@ -4900,11 +4798,11 @@ fn StashPane(actions: Option<Actions>, count: MutableState<Option<usize>>, layou
                     st.set(result);
                 });
             } else {
-                st.set(StashLoad::Failed("서버에 연결되어 있지 않아 스태시를 불러올 수 없습니다.".to_string()));
+                st.set(StashLoad::Failed(STASH_OFFLINE.to_string()));
             }
         });
     }
-    let current = if actions.is_some() { state.get() } else { sample_stashes() };
+    let current = if actions.is_some() { state.get() } else { without_server!(StashLoad::Failed(STASH_OFFLINE.to_string()), sample_stashes()) };
     let is_busy = busy.get();
 
     // One finished action: say what happened, read the list again after a success.
@@ -5116,28 +5014,14 @@ fn StashPill(text: &str, access: &str, kind: ButtonKind, enabled: bool, on_click
 
 /// The screen wired as 버전 관리.
 pub fn VcsScreen() {
-    let is_sample_route = std::env::var("EMBER_CR_ROUTE").as_deref() == Ok("vcs");
-    let boxes = if is_sample_route {
-        sample_projects()
-    } else if let Some(s) = crate::app::services::try_services() {
+    let boxes = if let Some(s) = crate::app::services::try_services() {
         let _ = s.ui.live.launcher.get();
         s.client.read(project_boxes)
     } else {
         Vec::new()
     };
-    let selected = if is_sample_route {
-        Some("ember".to_string())
-    } else if let Some(s) = crate::app::services::try_services() {
-        s.ui.selected_project.get()
-    } else {
-        None
-    };
+    let selected = crate::app::services::try_services().and_then(|s| s.ui.selected_project.get());
     let current = pick_project(selected.as_deref(), &boxes);
-    if is_sample_route {
-        let reload = remember(|| mutable_state_of(0_u64));
-        VcsScreenWithLoad(Load::Ready(sample_snapshot()), boxes, current, reload, true, None);
-        return;
-    }
     let load = remember_with_key(current.clone(), || mutable_state_of(Load::Loading));
     let reload = remember_with_key(current.clone(), || mutable_state_of(0_u64));
     let key = (current.clone(), reload.get());
@@ -5151,7 +5035,7 @@ pub fn VcsScreen() {
     });
     crate::app::ui::vcs_watch::watch_and_refresh(current.as_deref(), &load);
     let state = load.get();
-    VcsScreenWithLoad(state, boxes, current, reload, false, None);
+    VcsScreenWithLoad(state, boxes, current, reload, None);
 }
 
 /// VCS screen with explicit snapshot and projects.
@@ -5162,7 +5046,7 @@ pub fn VcsScreenWith(
 ) {
     let state = snap.map(Load::Ready).unwrap_or_else(|| Load::Unavailable(String::new()));
     let reload = remember(|| mutable_state_of(0_u64));
-    VcsScreenWithLoad(state, boxes, current_id, reload, false, None);
+    VcsScreenWithLoad(state, boxes, current_id, reload, None);
 }
 
 fn VcsScreenWithLoad(
@@ -5170,7 +5054,6 @@ fn VcsScreenWithLoad(
     boxes: Vec<ProjectBox>,
     current_id: Option<String>,
     reload: MutableState<u64>,
-    sample: bool,
     sheet_ctl: Option<VcsSheetCtl>,
 ) {
     let snap = load.snapshot().cloned();
@@ -5226,7 +5109,7 @@ fn VcsScreenWithLoad(
     let sec = section.get();
     let active_tab = effective_tab(sec, tab.get());
     // The commit box's state lives here, so the sheet's footer and the changes card share it.
-    let draft_scope = current.clone().filter(|_| !sample && crate::app::services::try_services().is_some()).map(|id| (id, reload.get()));
+    let draft_scope = current.clone().filter(|_| crate::app::services::try_services().is_some()).map(|id| (id, reload.get()));
     let draft = commit_draft(snap.as_ref(), draft_scope);
     let footer = project.is_some() && sheet_commit_footer(sheet, layout, sec, snap.is_some());
     let footer_body_h = match sheet_ctl.as_ref() {
@@ -5234,7 +5117,7 @@ fn VcsScreenWithLoad(
         None => (window.height_dp > 100.0).then(|| page_footer_body_h(window.height_dp)),
     };
     let footer_compact = footer_body_h.is_some_and(|h| sheet_footer_compact(h, pad));
-    let footer_actions = project.as_ref().filter(|_| !sample).and_then(|pr| crate::app::services::try_services().map(|_| Actions { project: pr.id.clone(), reload }));
+    let footer_actions = project.as_ref().and_then(|pr| crate::app::services::try_services().map(|_| Actions { project: pr.id.clone(), reload }));
 
     let body = || {
         // The sheet's header carries the title and the summary line (FR-L18.1), so the sheet
@@ -5247,7 +5130,7 @@ fn VcsScreenWithLoad(
                     Label("버전 관리", Fs::Xl3, PAGE_TITLE_WEIGHT, None, None);
                 }
                 if let Some(ref proj) = project {
-                    let subtitle = screen_subtitle(proj, snap.as_ref(), sample);
+                    let subtitle = screen_subtitle(proj, snap.as_ref());
                     Label(&subtitle, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }
             }) };
@@ -5263,10 +5146,7 @@ fn VcsScreenWithLoad(
 
         if let Some(project) = project {
                     let sel_proj = selected_proj;
-                    let actions = (!sample)
-                        .then(crate::app::services::try_services)
-                        .flatten()
-                        .map(|_| Actions { project: project.id.clone(), reload });
+                    let actions = crate::app::services::try_services().map(|_| Actions { project: project.id.clone(), reload });
                     RepoBarWithActions(
                         &projects,
                         &project,
@@ -5300,10 +5180,10 @@ fn VcsScreenWithLoad(
                             let sec_state = section;
                             let sec_for_list = sec_state;
                             if sheet {
-                                SectionRail(SectionNavProps { active: sec, snap: snap.as_ref(), is_sample: sample, stash_count: stash_count.get(), pr_count: pr_count.get(), branch_count: branch_count.get(), team_count: team_count.get() }, move |s| sec_for_list.set(s));
+                                SectionRail(SectionNavProps { active: sec, snap: snap.as_ref(), stash_count: stash_count.get(), pr_count: pr_count.get(), branch_count: branch_count.get(), team_count: team_count.get() }, move |s| sec_for_list.set(s));
                             } else {
                                 { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().width(200.0).fill_max_height(), {
-                                    SectionListWithSample(SectionNavProps { active: sec, snap: snap.as_ref(), is_sample: sample, stash_count: stash_count.get(), pr_count: pr_count.get(), branch_count: branch_count.get(), team_count: team_count.get() }, move |s| sec_for_list.set(s));
+                                    SectionListWith(SectionNavProps { active: sec, snap: snap.as_ref(), stash_count: stash_count.get(), pr_count: pr_count.get(), branch_count: branch_count.get(), team_count: team_count.get() }, move |s| sec_for_list.set(s));
                                 }) };
                             }
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).fill_max_height(), {
@@ -5329,7 +5209,7 @@ fn VcsScreenWithLoad(
                                 sec,
                                 section_width,
                                 (section_width - nav).max(0.0),
-                                &|s| shown_section_count(s, pill_snap, sample, stashes, prs, branches, team),
+                                &|s| shown_section_count(s, pill_snap, stashes, prs, branches, team),
                                 move |s| sec_for_pills.set(s),
                             );
                             if layout == PaneLayout::Tabs && snap.is_none() && !pane_tabs(sec).is_empty() {
@@ -5381,8 +5261,7 @@ fn VcsScreenWithLoad(
     match sheet_ctl {
         Some(ctl) => {
             let project_name = boxes.iter().find(|b| Some(&b.id) == current.as_ref()).map(|b| b.name.clone()).unwrap_or_default();
-            let prs = if sample { Some(sample_pr_count()) } else { pr_count.get() };
-            let subtitle = vcs_sheet_subtitle(snap.as_ref(), prs);
+            let subtitle = vcs_sheet_subtitle(snap.as_ref(), pr_count.get());
             let phone = vcs_sheet_full_window(ctl.window_w);
             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
                 if ctl.top_inset > 0.0 {
@@ -5516,13 +5395,13 @@ fn SectionRail(
     props: SectionNavProps<'_>,
     on_pick: impl FnMut(Section) + Clone + 'static,
 ) {
-    let SectionNavProps { active, snap, is_sample, stash_count, pr_count, branch_count, team_count } = props;
+    let SectionNavProps { active, snap, stash_count, pr_count, branch_count, team_count } = props;
     let p = ember_theme().palette;
     let (item_w, item_h) = VCS_SHEET_RAIL_ITEM;
     { use ::compose_rust::ui::Column; Column!(alignment = Alignment::TopCenter, spacing = 2.0, modifier = Modifier::new().width(VCS_SHEET_RAIL_W), {
         for sec in Section::ALL {
             let on = sec == active;
-            let count = shown_section_count(sec, snap, is_sample, stash_count, pr_count, branch_count, team_count);
+            let count = shown_section_count(sec, snap, stash_count, pr_count, branch_count, team_count);
             let mut m = Modifier::new()
                 .size(item_w, item_h)
                 .background(if on { paint(p.surface) } else { Paint::Literal(Color::argb(0)) })
@@ -5549,24 +5428,12 @@ fn SectionRail(
     }) };
 }
 
-/// A section's count as the list and the rail show it: what the server reported, else the
-/// sample's own numbers on the review screen.
+/// A section's count as the list and the rail show it: what the server reported, and nothing for
+/// a section not read yet.
 fn shown_section_count(
-    sec: Section, snap: Option<&RepoSnapshot>, is_sample: bool, stash_count: Option<usize>, pr_count: Option<usize>, branch_count: Option<usize>, team_count: Option<usize>,
+    sec: Section, snap: Option<&RepoSnapshot>, stash_count: Option<usize>, pr_count: Option<usize>, branch_count: Option<usize>, team_count: Option<usize>,
 ) -> Option<usize> {
-    section_count_with_team(sec, snap, stash_count, pr_count, branch_count, team_count).or_else(|| {
-        if is_sample {
-            match sec {
-                Section::PullRequests => Some(sample_pr_count()),
-                Section::Stash => Some(2),
-                Section::Conflicts => Some(SAMPLE_CONFLICT_COUNT),
-                Section::Team => Some(sample_team_len()),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    })
+    section_count_with_team(sec, snap, stash_count, pr_count, branch_count, team_count)
 }
 
 /// Whether the sheet is the whole window (`.svcs-box` at 560 px and below, session.css): the shared
@@ -5627,7 +5494,6 @@ pub fn VcsSheet(project_id: &str, open: bool, on_close: impl FnMut() + Clone + '
     } else {
         Vec::new()
     };
-    let sample = crate::app::services::try_services().is_none();
     let current = Some(project_id.to_string());
     let load = remember_with_key(project_id.to_string(), || mutable_state_of(Load::Loading));
     let reload = remember_with_key(project_id.to_string(), || mutable_state_of(0_u64));
@@ -5645,9 +5511,7 @@ pub fn VcsSheet(project_id: &str, open: bool, on_close: impl FnMut() + Clone + '
     let (win_w, win_h) = vcs_sheet_window(window.width_dp, window.height_dp);
     let body_height = vcs_sheet_body_height(win_w, win_h);
     let sheet_w = vcs_sheet_width(win_w);
-    let state = if sample { Load::Ready(sample_snapshot()) } else { load.get() };
-    let boxes = if sample { sample_projects() } else { boxes };
-    let current = if sample { Some("ember".to_string()) } else { current };
+    let state = load.get();
     let ctl = VcsSheetCtl {
         window_w: win_w,
         sheet_w,
@@ -5658,19 +5522,9 @@ pub fn VcsSheet(project_id: &str, open: bool, on_close: impl FnMut() + Clone + '
     // No shared title: the mounted screen draws the mockup's header (`.vcs-mhead`, FR-L18.1).
     EmberSheetSized("", true, sheet_w, true, on_close, None, || {
         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(body_height + VCS_SHEET_CHROME_H), {
-            VcsScreenWithLoad(state, boxes, current, reload, sample, Some(ctl));
+            VcsScreenWithLoad(state, boxes, current, reload, Some(ctl));
         }) };
     });
-}
-
-/// A review window (`EMBER_CR_ROUTE=vcs`): sample repository view in compose-rust.
-#[compose_rust::runtime::Composable]
-pub fn preview_vcs() {
-    let p = ember_theme().palette;
-    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_size().background(paint(p.bg)), {
-        let reload = remember(|| mutable_state_of(0_u64));
-        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, true, None);
-    }) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5681,6 +5535,134 @@ pub fn preview_vcs() {
 mod tests {
     use super::*;
     use crate::app::ui::vcs::{section_count_with, TeamMember, PR_SELF_APPROVAL_DISALLOWED};
+
+    const SAMPLE_DIFF: &str = "\
+diff --git a/ember-units/ember-server/src/session_shim.rs b/ember-units/ember-server/src/session_shim.rs
+index 111..222 100644
+--- a/ember-units/ember-server/src/session_shim.rs
++++ b/ember-units/ember-server/src/session_shim.rs
+@@ -41,5 +41,8 @@ impl SessionShim {
+     pub fn attach(&mut self, session: &Session) -> Result<()> {
+         let id = session.id().clone();
+-        self.router.insert(id, session.handle());
++        // Clone before the IDE router takes ownership (#128).
++        let handle = session.handle().clone();
++        self.router.insert(id.clone(), handle);
++        self.egress.watch(&id)?;
+         Ok(())
+     }
+@@ -88,4 +92,7 @@ impl SessionShim {
+     pub fn detach(&mut self, id: &SessionId) {
+-        self.router.remove(id);
+-        // TODO: stop egress
++        if let Some(h) = self.router.remove(id) {
++            h.close();
+         }
+         self.egress.stop(id);
+         tracing::debug!(%id, \"shim detached\");
+     }
+diff --git a/ember-units/ember-server/src/session.rs b/ember-units/ember-server/src/session.rs
+index 333..444 100644
+--- a/ember-units/ember-server/src/session.rs
++++ b/ember-units/ember-server/src/session.rs
+@@ -12,3 +12,4 @@ use crate::shim::SessionShim;
+ pub struct IdeRouter {
+-    routes: HashMap<SessionId, Handle>,
++    routes: HashMap<SessionId, Handle>,
++    attached: HashSet<SessionId>,
+ }
+diff --git a/ember-units/ember-server/tests/session_flow.rs b/ember-units/ember-server/tests/session_flow.rs
+new file mode 100644
+--- /dev/null
++++ b/ember-units/ember-server/tests/session_flow.rs
+@@ -0,0 +1,9 @@
++use demo_server::session_shim::SessionShim;
++
++#[tokio::test]
++async fn attach_clones_handle_before_router() {
++    let mut shim = SessionShim::for_test();
++    let s = shim.spawn_session().await;
++    shim.attach(&s).unwrap();
++    assert!(s.handle().is_alive());
++}
+diff --git a/docs/SPEC.md b/docs/SPEC.md
+index 555..666 100644
+--- a/docs/SPEC.md
++++ b/docs/SPEC.md
+@@ -204,2 +204,3 @@ ## Proxy
+ - PX-12 The proxy serves the VS Code Web workbench.
+-- PX-13 Sessions attach through the shim.
++- PX-13 Sessions attach through the shim.
++- PX-14 Detach stops egress for that session.
+diff --git a/ember-units/ember-server/src/auth.rs b/ember-units/ember-server/src/auth.rs
+deleted file mode 100644
+--- a/ember-units/ember-server/src/auth.rs
++++ /dev/null
+@@ -1,4 +0,0 @@
+-//! Bridge kept for the pre-shim proxy. Removed with PX-13.
+-use crate::router::IdeRouter;
+-
+-pub fn bridge(r: &mut IdeRouter) { /* ... */ }
+";
+
+    /// Fixture: a snapshot from mockup v8 (project ember).
+    fn sample_snapshot() -> RepoSnapshot {
+        RepoSnapshot {
+            branch: "feat/session-shim".to_string(),
+            upstream: Some("origin/feat/session-shim".to_string()),
+            ahead: 2,
+            behind: 1,
+            fetched_age_secs: Some(180),
+            branches: vec![
+                "feat/session-shim".into(),
+                "develop".into(),
+                "main".into(),
+                "feat/vendor-workbench-css".into(),
+                "fix/session-clone-race".into(),
+                "feat/egress-stop".into(),
+                "feat/ose-windows".into(),
+                "feat/channel-unread-push".into(),
+                "feat/routine-scheduler".into(),
+            ],
+            changes: parse_unified(SAMPLE_DIFF),
+            staged: Default::default(),
+            conflicts: vec!["ember-units/ember-client/src/app/ui/cr/shell.rs".to_string(), "docs/SPEC.md".to_string()],
+            notes: Vec::new(),
+        }
+    }
+
+    /// Fixture: a project box from mockup v8.
+    fn sample_project_box() -> ProjectBox {
+        ProjectBox {
+            id: "ember".into(),
+            name: "Ember".into(),
+            members: Vec::new(),
+            running: 3,
+            waiting: 1,
+            computers: vec!["mac-mini".into()],
+            top: None,
+            repo: Some("github.com/DarkPyonix/darkpyonix-ember".into()),
+            branch: Some("feat/session-shim".into()),
+        }
+    }
+
+    /// Fixture: the projects list from mockup v8.
+    fn sample_projects() -> Vec<ProjectBox> {
+        vec![
+            sample_project_box(),
+            ProjectBox {
+                id: "core".into(),
+                name: "Core".into(),
+                members: Vec::new(),
+                running: 1,
+                waiting: 0,
+                computers: vec!["mac-mini".into()],
+                top: None,
+                repo: Some("github.com/DarkPyonix/darkpyonix-core".into()),
+                branch: Some("feat/hub-api".into()),
+            },
+        ]
+    }
 
     /// The label of a stash's delete button: the first tap asks, the second deletes.
     fn drop_label(confirming: bool) -> &'static str {
@@ -5720,10 +5702,9 @@ mod tests {
     fn fr_l19_subtitle_uses_snapshot_and_project() {
         let project = ProjectBox { name: "프로젝트".into(), repo: None, ..sample_project_box() };
         let snap = RepoSnapshot { branch: "main".into(), ahead: 3, behind: 2, ..Default::default() };
-        assert_eq!(screen_subtitle(&project, Some(&snap), false), "프로젝트 · main · 앞섬 3 · 뒤처짐 2 · 변경 0");
-        assert_eq!(screen_subtitle(&project, None, false), "프로젝트");
-        assert!(screen_subtitle(&sample_project_box(), Some(&sample_snapshot()), true).contains(&format!("PR {}", sample_pr_count())));
-        assert!(!screen_subtitle(&project, Some(&snap), false).contains("PR "));
+        assert_eq!(screen_subtitle(&project, Some(&snap)), "프로젝트 · main · 앞섬 3 · 뒤처짐 2 · 변경 0");
+        assert_eq!(screen_subtitle(&project, None), "프로젝트");
+        assert!(!screen_subtitle(&project, Some(&snap)).contains("PR "));
     }
 
     #[test]
@@ -7410,7 +7391,7 @@ mod tests {
         assert!(badge.mods.iter().any(|m| m == "Height(18.0)"), "{:?}", badge.mods);
         // The screen passes the counts the list and the rail show.
         let production = include_str!("vcs.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("&|s| shown_section_count(s, pill_snap, sample, stashes, prs, branches, team),"));
+        assert!(production.contains("&|s| shown_section_count(s, pill_snap, stashes, prs, branches, team),"));
         assert!(!production.contains("PickChip("));
     }
 
@@ -7717,7 +7698,7 @@ mod tests {
     #[test]
     fn fr_l19_the_sample_sources_name_one_current_branch() {
         // #878: the header, the bar's picker, the 브랜치 list, the merge banner and the conflict
-        // editor's ours side all read the same current branch on the sample screen.
+        // editor's ours side all read the same current branch in the fixtures.
         let snap = sample_snapshot();
         let BranchLoad::Ready(list) = sample_branches() else { panic!("sample branches") };
         let current: Vec<_> = list.iter().filter(|b| b.current).collect();
@@ -7959,7 +7940,7 @@ mod tests {
         compose_rust::window::reset_window_size();
         let _ = vcs_sheet_window(1440.0, 900.0);
         // The test services are installed, so `VcsSheet` would load a real (empty) project;
-        // mount the sheet's screen on the sample, as `VcsSheet` does without services.
+        // mount the sheet's screen on the fixture snapshot instead.
         let text = text_of(open_vcs_sheet_sample);
         let project = sample_project_box();
         assert!(text.contains(&vcs_sheet_title(&project.name)), "the header names the project");
@@ -8017,7 +7998,7 @@ mod tests {
     fn fr_l18_vcs_sheet_leaves_the_selected_project_and_wires_dismiss() {
         let src = include_str!("vcs.rs");
         let start = src.find("pub fn VcsSheet(").expect("VcsSheet");
-        let end = start + src[start..].find("pub fn preview_vcs()").expect("preview_vcs");
+        let end = start + src[start..].find("\n}\n").expect("the end of VcsSheet");
         let body = &src[start..end];
         assert!(!body.contains("set_selected_project"));
     }
@@ -8052,14 +8033,14 @@ mod tests {
     fn open_vcs_sheet_sample() {
         let reload = remember(|| mutable_state_of(0_u64));
         let ctl = VcsSheetCtl { window_w: 1440.0, sheet_w: vcs_sheet_width(1440.0), top_inset: 0.0, body_h: Some(vcs_sheet_body_height(1440.0, 900.0)), on_close: std::rc::Rc::new(std::cell::RefCell::new(|| {})) };
-        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, true, Some(ctl));
+        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, Some(ctl));
     }
 
     #[compose_rust::runtime::Composable]
     fn open_vcs_sheet_800_sample() {
         let reload = remember(|| mutable_state_of(0_u64));
         let ctl = VcsSheetCtl { window_w: 800.0, sheet_w: vcs_sheet_width(800.0), top_inset: 0.0, body_h: Some(vcs_sheet_body_height(800.0, 800.0)), on_close: std::rc::Rc::new(std::cell::RefCell::new(|| {})) };
-        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, true, Some(ctl));
+        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, Some(ctl));
     }
 
     #[test]
@@ -8112,7 +8093,7 @@ mod tests {
     #[compose_rust::runtime::Composable]
     fn open_vcs_page_sample() {
         let reload = remember(|| mutable_state_of(0_u64));
-        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, true, None);
+        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, None);
     }
 
     #[test]
@@ -8161,7 +8142,7 @@ mod tests {
         let reload = remember(|| mutable_state_of(0_u64));
         let lights = crate::app::ui::safe_area::SafeArea { top: 28.0, leading: 72.0, trailing: 0.0 };
         let ctl = VcsSheetCtl { window_w: 390.0, sheet_w: 390.0, top_inset: vcs_sheet_top_inset(390.0, lights), body_h: None, on_close: std::rc::Rc::new(std::cell::RefCell::new(|| {})) };
-        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, true, Some(ctl));
+        VcsScreenWithLoad(Load::Ready(sample_snapshot()), sample_projects(), Some("ember".into()), reload, Some(ctl));
     }
 
     #[test]
@@ -8213,7 +8194,7 @@ mod tests {
     }
 
     #[test]
-    fn fr_l19_sample_route_renders_full_mockup_layout_in_compose_rust() {
+    fn fr_l19_screen_renders_full_mockup_layout_from_a_snapshot() {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(sample_screen)));
@@ -9094,16 +9075,50 @@ mod tests {
     }
 
     #[test]
-    fn issue_878_conflict_body_loads_sample_without_actions() {
+    fn fr_l19_vcs_without_a_server_shows_no_sample_rows() {
+        const GATE: &str = "#[cfg(any(test, compose_rust_preview))]";
         let src = include_str!("vcs.rs");
-        let start = src.find("fn ConflictsBody(").expect("ConflictsBody");
-        let mut end = (start + 1800).min(src.len());
-        while !src.is_char_boundary(end) {
-            end += 1;
+        let production = &src[..src.find("#[cfg(test)]").expect("tests")];
+        // No review route opens a sample repository.
+        assert!(!production.contains("EMBER_CR_ROUTE"));
+        assert!(!production.contains("is_sample"));
+        // Every fixture is built for tests and preview builds only.
+        let mut rest = production.to_string();
+        for item in ["fn sample_", "const SAMPLE_"] {
+            while let Some(at) = rest.find(item) {
+                let before: Vec<&str> = rest[..at].lines().rev().take_while(|l| l.trim_start().starts_with("///") || l.trim_start().starts_with("#[")).collect();
+                assert!(before.iter().any(|l| l.trim() == GATE), "{} is not behind {GATE}", &rest[at..at + 40]);
+                let end = if item == "fn sample_" { at + rest[at..].find("\n}\n").expect("the end of the fixture") + 3 } else { at + rest[at..].find(";\n").expect("the end of the const") + 2 };
+                rest.replace_range(at..end, "");
+            }
         }
-        let body = &src[start..end];
-        assert!(body.contains("let use_sample = actions.is_none();"), "{body}");
-        assert!(body.contains("ConflictLoad::Ready(sample_conflict())"), "{body}");
+        // Outside the fixtures, only a `without_server!` call names one, and only in its fixture
+        // argument, which the shipping app does not compile.
+        while let Some(at) = rest.find("without_server!(") {
+            let open = at + "without_server!".len();
+            let mut depth = 0;
+            let mut end = open;
+            for (i, c) in rest[open..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = open + i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            rest.replace_range(at..end, "");
+        }
+        assert!(!rest.contains("sample_") && !rest.contains("SAMPLE_"), "a fixture is reached outside without_server!");
+        // Without a server a conflict file says it cannot be read (#878: not "불러오는 중입니다").
+        let body = &production[production.find("fn ConflictsBody(").expect("ConflictsBody")..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("let offline = actions.is_none();"), "{body}");
+        assert!(body.contains("without_server!(ConflictLoad::Failed(CONFLICT_OFFLINE.to_string()), ConflictLoad::Ready(sample_conflict()))"), "{body}");
     }
 
     fn row_equal_height_props(equal: bool) -> Vec<String> {

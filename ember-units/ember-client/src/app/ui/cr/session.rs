@@ -917,7 +917,11 @@ fn status_dot_color(s: LauncherStatus, p: &Palette) -> Color {
 /// any other session. The decision is [`crate::app::ui::project::resumed_pill`].
 fn ResumedPill(on: bool) {
     if on {
-        Pill(crate::app::ui::project::RESUMED_LABEL, PillTone::Sky, true);
+        // The mockup's `title` as the toolkit's tooltip, as the rail buttons do.
+        let tip = crate::app::ui::project::RESUMED_TIP.to_string();
+        { use ::compose_rust::ui::Tooltip; Tooltip!(tip, {
+            Pill(crate::app::ui::project::RESUMED_LABEL, PillTone::Sky, true);
+        }) };
     }
 }
 

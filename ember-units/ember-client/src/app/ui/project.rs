@@ -194,6 +194,10 @@ pub fn resumed_pill(state: &State, session_id: &str) -> Option<(&'static str, Pi
 /// The label of the resumed pill.
 pub const RESUMED_LABEL: &str = "재개됨";
 
+/// Its tooltip (the mockup's `title`).
+pub const RESUMED_TIP: &str =
+    "재부팅 뒤 서버가 이 세션의 에이전트를 같은 세션으로 다시 시작했습니다. 다음 턴부터 사라집니다.";
+
 /// The pill for a status: label and colour family.
 pub fn status_pill(s: LauncherStatus) -> (&'static str, PillTone) {
     match s {

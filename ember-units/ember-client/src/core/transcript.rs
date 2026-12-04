@@ -86,10 +86,6 @@ pub struct Transcript {
     pub usage: Usage,
     /// Highest sequence number applied.
     pub last_seq: i64,
-    /// The server relaunched the session's agent after a restart and no turn has started since
-    /// (SPEC FR-P8): the row and the header show it as resumed.
-    #[serde(default)]
-    pub resumed: bool,
     #[serde(skip)]
     held: BTreeMap<i64, AgentEvent>,
     #[serde(skip)]
@@ -150,7 +146,6 @@ impl Transcript {
         self.last_seq = seq;
         match event {
             AgentEvent::UserMessage { text } => {
-                self.resumed = false;
                 self.end_stream();
                 self.items.push(TranscriptItem::User { seq, text: text.clone() });
             }
@@ -273,8 +268,7 @@ impl Transcript {
                 self.items.push(TranscriptItem::Notice { seq, text: message.clone() });
             }
             // `Resumed` (FR-P8) is shown as a badge on the session, not as a transcript item.
-            AgentEvent::Resumed {} => self.resumed = true,
-            AgentEvent::NativeSession { .. } | AgentEvent::Unknown => {}
+            AgentEvent::NativeSession { .. } | AgentEvent::Resumed {} | AgentEvent::Unknown => {}
         }
     }
 
@@ -471,22 +465,5 @@ mod tests {
         t.apply(&ev(1, AgentEvent::UserMessage { text: "hi @@beta".into() }));
         t.apply(&ev(2, AgentEvent::Notice { message: "Mentioned session \"beta\"".into() }));
         assert_eq!(t.items[1], TranscriptItem::Notice { seq: 2, text: "Mentioned session \"beta\"".into() });
-    }
-
-    /// FR-P8: a `Resumed` event marks the session resumed until its next user message; it adds no row.
-    #[test]
-    fn fr_p8_resumed_flag_is_set_by_the_event_and_cleared_by_the_next_turn() {
-        let mut t = Transcript::new();
-        assert!(!t.resumed);
-        t.apply(&ev(1, AgentEvent::UserMessage { text: "hi".into() }));
-        t.apply(&ev(2, AgentEvent::TurnEnded { outcome: TurnOutcome::Interrupted }));
-        t.apply(&ev(3, AgentEvent::Resumed {}));
-        assert!(t.resumed);
-        assert_eq!(t.items.len(), 2, "the badge is not a transcript row");
-        t.apply(&ev(4, AgentEvent::UserMessage { text: "again".into() }));
-        assert!(!t.resumed);
-        // A second reboot sets it again.
-        t.apply(&ev(5, AgentEvent::Resumed {}));
-        assert!(t.resumed);
     }
 }

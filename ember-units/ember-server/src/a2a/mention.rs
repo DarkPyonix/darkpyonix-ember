@@ -177,7 +177,7 @@ impl A2a {
                 Ok(receipt) => {
                     let how = match receipt.status {
                         super::Delivery::Delivered => "delivered",
-                        super::Delivery::Queued => "queued until its turn ends",
+                        super::Delivery::Queued => "queued for its next tool step or turn end",
                     };
                     self.notice(
                         from,

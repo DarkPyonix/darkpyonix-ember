@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Captures every client screen next to its mockup render and writes one joined image per
 # screen, size and theme (FR-L37, #222). The app runs with no server and a fresh data folder,
-# so a screen shows what the client shows then: its not connected and empty states, or the
-# sample of a screen's own EMBER_CR_* review hook. Captures with the fixture data come from the
-# `#[Preview]` entries once `compose-rust-preview export` calls them (compose-rust#1183).
+# so a screen shows what the client shows then: its not connected and empty states. The
+# EMBER_CR_* review hooks pick a section, sheet or item and bring no sample data. Captures with
+# the fixture data come from the `#[Preview]` entries once `compose-rust-preview export` calls
+# them (compose-rust#1183).
 # macOS only for now: the capture uses screencapture, CoreGraphics window ids and sips. On any other OS it stops with an error.
 #
 # usage: [MOCKUP_DIR=<mockup folder>] .github/scripts/preview/side-by-side.sh [options]

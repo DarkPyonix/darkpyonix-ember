@@ -16,9 +16,10 @@ For each row of `.github/scripts/preview/screens.tsv`, at each size and theme, i
 2. starts the debug client with no server, a fresh `EMBER_DATA_DIR`, `EMBER_CR_SHELL`,
    `EMBER_CR_SIZE`, `EMBER_CR_ROUTE` and the row's other `EMBER_CR_*` hooks, waits for the first
    frame, and captures the window by its own window id (`window-id.js`). The client has no demo
-   data, so a screen shows its not connected and empty states, or the sample of its own
-   `EMBER_CR_*` review hook. Captures with the fixture data come from the `#[Preview]` entries
-   once `compose-rust-preview export` calls them (compose-rust issue #1183);
+   data, so a screen shows its not connected and empty states. The `EMBER_CR_*` review hooks
+   pick a section, a sheet or an item and bring no sample data. Captures with the fixture data
+   come from the `#[Preview]` entries once `compose-rust-preview export` calls them
+   (compose-rust issue #1183);
 3. converts the capture to sRGB with `sips`, because a capture carries the display profile and
    token colours match only on the converted copy;
 4. joins the two images, app on the left and mockup on the right
@@ -101,7 +102,8 @@ a window capture (#222).
 2. 디버그 클라이언트를 서버 없이, 새 `EMBER_DATA_DIR`, `EMBER_CR_SHELL`, `EMBER_CR_SIZE`,
    `EMBER_CR_ROUTE`, 그리고 그 행의 다른 `EMBER_CR_*` 훅과 함께 띄우고, 첫 프레임을 기다린 뒤 그
    창을 자기 창 id로 캡처한다 (`window-id.js`). 클라이언트에는 데모 데이터가 없으므로 화면은
-   연결되지 않은 상태와 빈 상태, 또는 그 화면의 `EMBER_CR_*` 리뷰 훅 예시를 보여 준다. 테스트
+   연결되지 않은 상태와 빈 상태를 보여 준다. `EMBER_CR_*` 리뷰 훅은 구역, 시트, 항목을 고를 뿐
+   예시 데이터를 넣지 않는다. 테스트
    데이터가 들어간 캡처는 `compose-rust-preview export`가 `#[Preview]` 항목을 부르게 된 뒤
    그 항목에서 나온다 (compose-rust 이슈 #1183).
 3. 캡처를 `sips`로 sRGB로 바꾼다. 캡처에는 디스플레이 프로필이 붙어 있어서, 바꾼 사본에서만

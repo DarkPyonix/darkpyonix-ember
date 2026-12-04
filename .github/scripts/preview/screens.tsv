@@ -3,6 +3,12 @@
 # its hash, mockup localStorage (key=value pairs joined by ';'), mockup action (JavaScript run
 # after load). A lone '-' means none. A '-' in the mockup page column means the mockup has no
 # state with a deterministic entry for that screen: the app is captured alone and no pair is made.
+# The hooks only pick a section, a sheet or an item of what the client has loaded; none of them
+# brings sample data. Captured with no server, a row shows the screen's not connected and empty
+# states. The vcs-* rows (vcs-changes, vcs-history, vcs-branches, vcs-prs, vcs-stash,
+# vcs-conflict, vcs-team, vcs-pr-detail), routines and routines-detail drew sample screens on
+# their routes until #1366. Their data comes back in the captures of the #[Preview] entries over
+# the test fixtures once compose-rust-preview export calls them (compose-rust#1183).
 home	home	-	home.html	-	-
 project-list	project	-	project.html	-	-
 project-detail	project-detail	-	project.html#ember	-	-
